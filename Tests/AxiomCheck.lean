@@ -1,0 +1,40 @@
+import Lean
+import Sqlemma.Core.Dialect
+import Sqlemma.Core.Ctx
+import Sqlemma.Core.Plan
+import Sqlemma.Core.Subst
+import Sqlemma.Core.Exec
+import Sqlemma.Dialects.Generic
+
+/-!
+# Axiom check
+
+Every declaration of the `Sqlemma` modules may depend only on `propext`,
+`Quot.sound` and `Classical.choice` (`SPEC.md` §13). This rejects `sorry`
+(`sorryAx`), `native_decide` (`Lean.ofReduceBool`) and any declared axiom.
+
+The check runs while this file is compiled, so `lake test` fails if it fails.
+-/
+
+open Lean Elab Command
+
+/-- Fail if any declaration from a module under `Sqlemma` depends on an axiom
+other than `propext`, `Quot.sound` and `Classical.choice`. -/
+elab "#check_sqlemma_axioms" : command => do
+  let env ← getEnv
+  let allowed : List Name := [``propext, ``Quot.sound, ``Classical.choice]
+  let mut checked : Nat := 0
+  let mut bad : Array (Name × Name) := #[]
+  for (n, _) in env.constants.map₁.toList do
+    let some idx := env.getModuleIdxFor? n | continue
+    let some mod := env.header.moduleNames[idx.toNat]? | continue
+    unless (`Sqlemma).isPrefixOf mod do continue
+    checked := checked + 1
+    for ax in ← liftCoreM (collectAxioms n) do
+      unless allowed.contains ax do bad := bad.push (n, ax)
+  if checked == 0 then throwError "axiom check found no Sqlemma declarations"
+  unless bad.isEmpty do
+    throwError m!"forbidden axioms:\n{bad.toList.map fun (n, ax) => m!"{n} uses {ax}"}"
+  logInfo m!"axiom check: {checked} declarations, all within propext, Quot.sound, Classical.choice"
+
+#check_sqlemma_axioms

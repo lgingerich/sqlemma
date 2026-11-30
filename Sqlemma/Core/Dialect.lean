@@ -1,0 +1,109 @@
+/-!
+# Dialects
+
+A dialect is data: its types, values, grouping keys, ordering, equality and
+scalar functions (`SPEC.md` §5). Whether a dialect is lawful is a separate
+proposition, proved in a proof module.
+
+This module holds the Core (M1) fields only. The aggregate fields of `SPEC.md` §5
+arrive with M2.
+-/
+
+namespace Sqlemma
+
+/-- A heterogeneous list: one element of type `f a` for each `a` in the index list. -/
+inductive HList {α : Type} (f : α → Type) : List α → Type where
+  | nil : HList f []
+  | cons {a : α} {as : List α} : f a → HList f as → HList f (a :: as)
+
+namespace HList
+
+variable {α : Type} {f : α → Type}
+
+/-- Concatenation, whose index is the concatenation of the indices. -/
+def append : {as bs : List α} → HList f as → HList f bs → HList f (as ++ bs)
+  | [], _, .nil, ys => ys
+  | _ :: _, _, .cons x xs, ys => .cons x (append xs ys)
+
+instance decEq [∀ a, DecidableEq (f a)] : {as : List α} → DecidableEq (HList f as)
+  | [], .nil, .nil => isTrue rfl
+  | _ :: _, .cons x xs, .cons y ys =>
+    if hx : x = y then
+      match decEq xs ys with
+      | isTrue hxs => isTrue (hx ▸ hxs ▸ rfl)
+      | isFalse hxs => isFalse fun h => by cases h; exact hxs rfl
+    else isFalse fun h => by cases h; exact hx rfl
+
+end HList
+
+/-- A SQL dialect (`SPEC.md` §5), Core fields.
+
+* `Ty` are the column types and `Val t` the non-null values of type `t`; a column
+  value is `Option (Val t)`, with `none` standing for `NULL`.
+* `GKey t` is the grouping key of a value: `distinct` and `notDistinct` compare
+  values by key, which may identify values that remain distinguishable.
+* `cmp t` orders non-null values; `evalEq t` is SQL `=` on non-null values, which
+  may fail or be `NULL`.
+* `eqIsKeyEq t` and `keyIsId t` are flags: `true` promises that `=` coincides
+  with key equality, respectively that `gkey t` is injective, at `t`. A flag may
+  always be `false`.
+* `Env` is the statement environment; `Op args ret` are the scalar functions, and
+  `evalOp` their meaning. `opStrict f` promises that a `NULL` argument gives
+  `NULL`; `opErrorFree f` promises that `evalOp` never fails. -/
+structure Dialect where
+  Ty : Type
+  tyDecEq : DecidableEq Ty
+  boolTy : Ty
+  Val : Ty → Type
+  valDecEq : ∀ t, DecidableEq (Val t)
+  ofBool : Bool → Val boolTy
+  toBool : Val boolTy → Bool
+  GKey : Ty → Type
+  keyDecEq : ∀ t, DecidableEq (GKey t)
+  gkey : (t : Ty) → Val t → GKey t
+  cmp : (t : Ty) → Val t → Val t → Ordering
+  evalEq : (t : Ty) → Val t → Val t → Except Unit (Option Bool)
+  eqIsKeyEq : Ty → Bool
+  keyIsId : Ty → Bool
+  Env : Type
+  Op : List Ty → Ty → Type
+  evalOp : {args : List Ty} → {ret : Ty} →
+    Env → Op args ret → HList (fun t => Option (Val t)) args → Except Unit (Option (Val ret))
+  opStrict : {args : List Ty} → {ret : Ty} → Op args ret → Bool
+  opErrorFree : {args : List Ty} → {ret : Ty} → Op args ret → Bool
+
+instance (D : Dialect) : DecidableEq D.Ty := D.tyDecEq
+instance (D : Dialect) (t : D.Ty) : DecidableEq (D.Val t) := D.valDecEq t
+instance (D : Dialect) (t : D.Ty) : DecidableEq (D.GKey t) := D.keyDecEq t
+
+/-- A schema is a list of column types; columns are positional (`SPEC.md` §3, decision 2). -/
+abbrev Schema (D : Dialect) := List D.Ty
+
+/-- A row of schema `s`: one possibly-`NULL` value per column. -/
+abbrev Row (D : Dialect) (s : Schema D) := HList (fun t => Option (D.Val t)) s
+
+namespace Row
+
+variable {D : Dialect}
+
+/-- The row of the empty schema. -/
+abbrev nil : Row D [] := HList.nil
+
+/-- The concatenation of two rows, as produced by a join. -/
+abbrev append {a b : Schema D} (x : Row D a) (y : Row D b) : Row D (a ++ b) := HList.append x y
+
+/-- Grouping equality of two values (`SPEC.md` §5.1): `NULL` equals `NULL`, two
+non-null values are equal when their keys are, and `NULL` differs from any value. -/
+def keyEqVal (t : D.Ty) : Option (D.Val t) → Option (D.Val t) → Bool
+  | none, none => true
+  | some x, some y => decide (D.gkey t x = D.gkey t y)
+  | _, _ => false
+
+/-- Grouping equality of rows: `keyEqVal` on every column. -/
+def keyEq : {s : Schema D} → Row D s → Row D s → Bool
+  | [], .nil, .nil => true
+  | t :: _, .cons x xs, .cons y ys => keyEqVal t x y && keyEq xs ys
+
+end Row
+
+end Sqlemma

@@ -115,7 +115,7 @@ inductive RelVar : Ctx D → Schema D → Type      -- a reference to a bound re
 - The right side of a `depJoin` lives in `.row a :: Γ`, where `a` is the left schema.
 - Statement parameters, when they arrive, are the outermost row frame.
 
-**Renaming and substitution.** `Ren Γ Γ'` maps variables to variables and relation variables to relation variables. `Sub Γ Γ'` maps variables to expressions. Both act on the whole mutual family, with proved identity and composition laws. `strengthen : Plan D (b :: Γ) s → Option (Plan D Γ s)` succeeds when a plan does not mention the head binding.
+**Renaming and substitution.** `Ren Γ Γ'` maps variables to variables and relation variables to relation variables. `Sub Γ Γ'` maps variables to expressions and relation variables to relation variables. Both act on the whole mutual family, with proved identity and composition laws. `strengthen : Plan D (b :: Γ) s → Option (Plan D Γ s)` succeeds when a plan does not mention the head binding. `Ren` is defined with the contexts; `Sub`, the actions on the mutual family and `strengthen` follow the syntax, in `Core/Subst.lean`.
 
 ### 4.2 The mutual family
 
@@ -535,8 +535,9 @@ sqlemma/
 ├── Sqlemma/
 │   ├── Core/
 │   │   ├── Dialect.lean        -- Dialect, Row, HList                      compute
-│   │   ├── Ctx.lean            -- Binding, Col, Var, RelVar, Ren, Sub      compute
+│   │   ├── Ctx.lean            -- Binding, Col, Var, RelVar, Ren           compute
 │   │   ├── Plan.lean           -- mutual Expr/Exprs/Plan/Rows, Query       compute
+│   │   ├── Subst.lean          -- renaming, Sub, strengthen, their laws    compute
 │   │   ├── Exec.lean           -- evaluator                                compute
 │   │   ├── Lawful.lean         -- LawfulDialect                            proof
 │   │   ├── Semantics.lean      -- Model, eval, relations, constraints      proof (trusted)
@@ -574,7 +575,7 @@ sqlemma/
 
 Everything in the Core row of §2, in this order.
 
-1. **IR and evaluator.** `Dialect` (Core fields) and the `Generic` instance; `Ctx.lean` with `Ren`, `Sub`, `strengthen` and their laws; `Plan.lean`; `Exec.lean` with `#guard` tests.
+1. **IR and evaluator.** `Dialect` (Core fields) and the `Generic` instance; `Ctx.lean`; `Plan.lean`; `Subst.lean` with `Ren`, `Sub`, `strengthen` and their laws; `Exec.lean` with `#guard` tests.
 2. **Conformance harness.** `Runner/`, the `conformance/` crate, the `sqllogictest` corpus pinned; first `baseline.toml` and first `unsupported` histogram.
 3. **Semantics.** `Semantics.lean`, the three relations, congruence for every Core constructor; agreement and totality of `exec`; `LawfulDialect` for `Generic`.
 4. **Encoding checkpoint.** With filter split and merge, join commutation and join association proved, confirm:

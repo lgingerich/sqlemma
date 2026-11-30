@@ -1,0 +1,120 @@
+import Sqlemma.Core.Ctx
+
+/-!
+# The IR
+
+Plans and expressions are indexed by their context and their output schema or
+type, so ill-scoped and ill-typed plans cannot be written (`SPEC.md` §4).
+
+This module holds the Core (M1) subset of the target IR of `SPEC.md` §4.2. Later
+stages add constructors and enumeration members; they never change the shape of
+the ones here. `Expr`, `Exprs`, `Plan` and `Rows` are one mutual block already,
+because subquery expressions (M3) contain plans.
+-/
+
+namespace Sqlemma
+
+variable {D : Dialect}
+
+/-- A base table: a name and a schema. -/
+structure Table (D : Dialect) where
+  name : String
+  schema : Schema D
+
+/-- A database for evaluation: a list of rows for each table, read as a bag. -/
+structure DB (D : Dialect) where
+  rows : (t : Table D) → List (Row D t.schema)
+
+/-- The kind of a join. Core has `inner` only; the other kinds of `SPEC.md` §4.2
+arrive with M2 and M3. -/
+inductive JoinKind where
+  | inner
+  deriving DecidableEq, Repr
+
+/-- The output schema of a join of kind `k` with inputs of schemas `a` and `b`. -/
+def JoinKind.out (k : JoinKind) (D : Dialect) (a b : Schema D) : Schema D :=
+  match k with
+  | .inner => a ++ b
+
+/-- A set operation. Core has `union` only; `intersect` and `except` arrive with M2. -/
+inductive SetOp where
+  | union
+  deriving DecidableEq, Repr
+
+/-- A sort key: a column, its direction, and where its `NULL`s go. `nullsFirst` is
+explicit, so no default `NULL` ordering is assumed (`SPEC.md` §5.2). -/
+structure SortKey {D : Dialect} (s : Schema D) where
+  ty : D.Ty
+  col : Col s ty
+  desc : Bool
+  nullsFirst : Bool
+
+mutual
+
+/-- Scalar expressions of type `t` in context `Γ`. -/
+inductive Expr (D : Dialect) : Ctx D → D.Ty → Type where
+  /-- A column of an enclosing row frame. -/
+  | var {Γ : Ctx D} {t : D.Ty} : Var Γ t → Expr D Γ t
+  /-- A constant; `none` is `NULL`. -/
+  | lit {Γ : Ctx D} {t : D.Ty} : Option (D.Val t) → Expr D Γ t
+  /-- A dialect function applied to arguments. -/
+  | call {Γ : Ctx D} {ts : Schema D} {t : D.Ty} : D.Op ts t → Exprs D Γ ts → Expr D Γ t
+  /-- Kleene `AND`; both operands are evaluated. -/
+  | and {Γ : Ctx D} : Expr D Γ D.boolTy → Expr D Γ D.boolTy → Expr D Γ D.boolTy
+  /-- Kleene `OR`; both operands are evaluated. -/
+  | or {Γ : Ctx D} : Expr D Γ D.boolTy → Expr D Γ D.boolTy → Expr D Γ D.boolTy
+  /-- Kleene `NOT`. -/
+  | not {Γ : Ctx D} : Expr D Γ D.boolTy → Expr D Γ D.boolTy
+  /-- `CASE WHEN c THEN a ELSE b END`: only the chosen branch is evaluated. -/
+  | ite {Γ : Ctx D} {t : D.Ty} : Expr D Γ D.boolTy → Expr D Γ t → Expr D Γ t → Expr D Γ t
+  /-- `COALESCE(a, b)`: `b` is evaluated only when `a` is `NULL`. -/
+  | coalesce {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Expr D Γ t → Expr D Γ t
+  /-- `e IS NULL`. -/
+  | isNull {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Expr D Γ D.boolTy
+  /-- SQL `=`. -/
+  | eq {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Expr D Γ t → Expr D Γ D.boolTy
+  /-- `a IS NOT DISTINCT FROM b`: grouping equality. -/
+  | notDistinct {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Expr D Γ t → Expr D Γ D.boolTy
+
+/-- A list of expressions with types `ts`. -/
+inductive Exprs (D : Dialect) : Ctx D → Schema D → Type where
+  | nil {Γ : Ctx D} : Exprs D Γ []
+  | cons {Γ : Ctx D} {t : D.Ty} {ts : Schema D} : Expr D Γ t → Exprs D Γ ts → Exprs D Γ (t :: ts)
+
+/-- Relational plans with output schema `s` in context `Γ`. -/
+inductive Plan (D : Dialect) : Ctx D → Schema D → Type where
+  /-- The rows of a base table. -/
+  | scan {Γ : Ctx D} (t : Table D) : Plan D Γ t.schema
+  /-- A literal list of rows (`VALUES`). -/
+  | values {Γ : Ctx D} {s : Schema D} : Rows D Γ s → Plan D Γ s
+  /-- The rows of the input on which the predicate is `TRUE`. -/
+  | filter {Γ : Ctx D} {s : Schema D} : Plan D Γ s → Expr D (.row s :: Γ) D.boolTy → Plan D Γ s
+  /-- One output row per input row, computed by the expressions. -/
+  | project {Γ : Ctx D} {s s' : Schema D} : Plan D Γ s → Exprs D (.row s :: Γ) s' → Plan D Γ s'
+  /-- One member of each key class of the input. -/
+  | distinct {Γ : Ctx D} {s : Schema D} : Plan D Γ s → Plan D Γ s
+  /-- A join of kind `k` on a condition over the concatenated row. -/
+  | join {Γ : Ctx D} {a b : Schema D} (k : JoinKind) : Plan D Γ a → Plan D Γ b →
+      Expr D (.row (a ++ b) :: Γ) D.boolTy → Plan D Γ (k.out D a b)
+  /-- A set operation; `all` keeps duplicates. -/
+  | setOp {Γ : Ctx D} {s : Schema D} : SetOp → (all : Bool) → Plan D Γ s → Plan D Γ s → Plan D Γ s
+
+/-- The rows of a `values` plan. -/
+inductive Rows (D : Dialect) : Ctx D → Schema D → Type where
+  | nil {Γ : Ctx D} {s : Schema D} : Rows D Γ s
+  | cons {Γ : Ctx D} {s : Schema D} : Exprs D Γ s → Rows D Γ s → Rows D Γ s
+
+end
+
+/-- A query: a closed plan, an ordering, a window, and the columns returned.
+`full` is the schema the ordering sees; `output` selects the result columns after
+sorting, so a query can order by a column it does not return. -/
+structure Query (D : Dialect) (out : Schema D) where
+  full : Schema D
+  plan : Plan D [] full
+  order : List (SortKey full)
+  fetch : Option Nat
+  offset : Nat
+  output : Cols full out
+
+end Sqlemma

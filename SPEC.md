@@ -58,7 +58,7 @@ Features arrive in stages. Each stage is complete — semantics, executable eval
 | **Extended** (M2) | left and full outer joins; `INTERSECT`/`EXCEPT` and the `DISTINCT` set operations; `aggregate`; `limit` inside a plan | — | Implementation-defined choice; integrity constraints; keys and functional dependencies |
 | **Subqueries** (M3) | `semi`, `anti`, `antiNA`, `mark`, `mark2`, `single` joins; `depJoin`; `letRel`, `relRef` | `scalar`, `quant` | Correlation; decorrelation |
 
-**Staging rule.** A stage adds constructors and enumeration members. It never changes the shape of an existing constructor or the type of an index, so the IR of §4 is the target and each stage implements a subset of it.
+**Staging rule.** A stage adds constructors and enumeration members. It never changes the shape of an existing constructor or the type of an index, so the IR of §4 is the target and each stage implements a subset of it. Where an existing constructor already admits a later stage's case — `setOp` with `all = false` is the `DISTINCT` form of M2 — `exec` defines it from the start, since every plan must evaluate, but the conformance front end reports it `unsupported` and no law covers it until its stage.
 
 **What comes next is chosen by data.** The conformance harness reports, for every query it cannot yet represent, the construct that stopped it (§9.3). Within a stage and after M3, the most frequent reasons are built first.
 
@@ -297,7 +297,7 @@ noncomputable def evalE (M : Model D) : Expr D Γ t → Valuation Γ → Outcome
 noncomputable def evalQ (M : Model D) : Query D out → Outcomes (List (Row D out))
 ```
 
-- `Valuation Γ` assigns a row to each row frame and a bag to each relation variable.
+- `Valuation Γ` assigns a row to each row frame and a bag to each relation variable. Both `DB` and the relation frames of `Valuation` hold lists, read as bags (a `Multiset` is a quotient of `List`), so `exec` and `eval` share one database and one valuation type.
 - `M ⊨ C` says the database satisfies a list of constraints (not-null, unique, primary key, foreign key).
 - Each outcome is either `error ()` or a result. A set with more than one element means implementation-defined choice.
 - `eval` is set-valued from M1 so its type never changes, although every Core plan has exactly one outcome when `gkey` is injective. A Core query can have several: ties in its ordering.

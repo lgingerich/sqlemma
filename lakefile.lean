@@ -22,7 +22,22 @@ lean_lib SqlemmaRuntime where
     `Sqlemma.Dialects.Generic]
   leanOptions := sqlemmaOptions
 
-/-- `#guard` tests of `exec` and the axiom check; they run while this library builds. -/
+/-- The Lean side of the conformance harness (`SPEC.md` §9.2): raw plans and their
+JSON decoding, the elaborator, the `Generic` front end and the request handler.
+Untrusted test tooling; it imports no Mathlib. -/
+@[default_target]
+lean_lib Runner where
+  roots := #[`Runner.RawPlan, `Runner.Elaborate, `Runner.Generic, `Runner.Handler]
+  leanOptions := sqlemmaOptions
+
+/-- `sqlemma-run`: the JSON-lines driver the Rust harness talks to. -/
+@[default_target]
+lean_exe «sqlemma-run» where
+  root := `Runner.Main
+  leanOptions := sqlemmaOptions
+
+/-- `#guard` tests of `exec` and the runner, and the axiom check; they run while
+this library builds. -/
 lean_lib Tests where
   globs := #[.submodules `Tests]
   leanOptions := sqlemmaOptions

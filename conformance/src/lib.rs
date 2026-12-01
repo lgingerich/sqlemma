@@ -1,0 +1,19 @@
+//! The conformance harness of `sqlemma` (SPEC.md §9): reads the SQLite `sqllogictest` corpus,
+//! translates each record for the Lean runner `sqlemma-run`, and compares its answers with the
+//! records. It is test tooling: no proof depends on it.
+
+pub mod baseline;
+pub mod compare;
+pub mod cursor;
+pub mod exclusions;
+pub mod file;
+pub mod frontend;
+pub mod raw;
+pub mod report;
+pub mod runner;
+pub mod schedule;
+pub mod status;
+pub mod suite;
+#[cfg(test)]
+mod testing;
+pub mod util;

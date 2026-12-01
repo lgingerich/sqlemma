@@ -1,0 +1,11 @@
+# Records excluded from the conformance run (SPEC.md §9.3). An excluded record is not run; an
+# excluded statement is not applied, and the tables it may change are treated as changed by an
+# unsupported statement. Each entry names the record by file (relative to the suite root,
+# testdata/sqllogictest) and the line of its header, with a written justification:
+#
+#   [[exclusion]]
+#   file = "test/evidence/example.test"
+#   line = 123
+#   reason = "why this record is engine-specific although it carries no skipif/onlyif"
+#
+# Adding an entry needs the project owner's approval (AGENTS.md, Conformance).

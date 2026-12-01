@@ -1,0 +1,177 @@
+//! The runner client against a stub runner, for what the real runner cannot be made to do on
+//! demand: hang, crash and break the protocol. The stub is a shell script that logs its
+//! arguments and each request, and answers with canned lines: it sleeps on a query of table
+//! `slow`, exits on one of `crash`, and answers rows to a change of table `rows`.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use conformance::raw::{Change, RawPlan, RawQuery, ResultSet, TypeName, Value};
+use conformance::runner::{Engine, EngineError, Runner};
+
+/// A fresh directory holding the stub, removed when dropped.
+struct Stub {
+    dir: PathBuf,
+}
+
+impl Stub {
+    fn new(name: &str) -> Stub {
+        let dir =
+            std::env::temp_dir().join(format!("sqlemma-conformance-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let stub = Stub { dir };
+        std::fs::write(
+            stub.script(),
+            format!(
+                r#"#!/bin/sh
+printf 'args %s\n' "$*" >> '{log}'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> '{log}'
+  case "$line" in
+    *'"op":"query"'*)
+      case "$line" in
+        *'"scan":"slow"'*) sleep 30 ;;
+        *'"scan":"crash"'*) exit 3 ;;
+      esac
+      echo '{{"rows":{{"rows":[[1],[null]],"types":["int"]}}}}' ;;
+    *'"name":"rows"'*) echo '{{"rows":{{"rows":[],"types":[]}}}}' ;;
+    *) echo '{{"ok":null}}' ;;
+  esac
+done
+"#,
+                log = stub.log().display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(stub.script(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        stub
+    }
+
+    fn script(&self) -> PathBuf {
+        self.dir.join("stub-runner.sh")
+    }
+
+    fn log(&self) -> PathBuf {
+        self.dir.join("requests.log")
+    }
+
+    fn log_lines(&self) -> Vec<String> {
+        std::fs::read_to_string(self.log())
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn runner(&self, timeout: Duration, max_rows: Option<u64>) -> Runner {
+        Runner::new(self.script(), timeout, max_rows)
+    }
+}
+
+impl Drop for Stub {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+fn scan(table: &str) -> RawQuery {
+    RawQuery {
+        plan: RawPlan::Scan(table.into()),
+        order: vec![],
+        fetch: None,
+        offset: 0,
+        width: 1,
+    }
+}
+
+fn create(name: &str) -> Change {
+    Change::CreateTable {
+        name: name.into(),
+        columns: vec![TypeName::Int],
+    }
+}
+
+fn two_rows() -> ResultSet {
+    ResultSet {
+        types: vec![TypeName::Int],
+        rows: vec![vec![Value::Int(1)], vec![Value::Null]],
+    }
+}
+
+#[test]
+fn a_timeout_kills_the_runner_and_the_next_request_starts_a_fresh_one() {
+    let stub = Stub::new("timeout");
+    // Long enough for the stub to start and answer on a loaded machine, well short of its sleep.
+    let mut runner = stub.runner(Duration::from_secs(2), None);
+    runner.apply(&create("t1")).unwrap();
+    assert_eq!(runner.query(&scan("slow")), Err(EngineError::Timeout));
+    assert_eq!(runner.query(&scan("t1")), Ok(two_rows()));
+    let lines = stub.log_lines();
+    let creates = lines.iter().filter(|l| l.contains("createTable")).count();
+    let starts = lines.iter().filter(|l| l.starts_with("args")).count();
+    assert_eq!((creates, starts), (1, 2), "nothing is replayed: {lines:?}");
+}
+
+#[test]
+fn reset_on_a_dead_runner_starts_a_fresh_one_without_replaying() {
+    let stub = Stub::new("crash");
+    let mut runner = stub.runner(Duration::from_secs(5), None);
+    runner.apply(&create("t1")).unwrap();
+    assert!(matches!(
+        runner.query(&scan("crash")),
+        Err(EngineError::Crashed(_))
+    ));
+    runner.reset().unwrap();
+    assert_eq!(runner.query(&scan("t1")), Ok(two_rows()));
+    let lines = stub.log_lines();
+    assert_eq!(
+        lines.iter().filter(|l| l.starts_with("args")).count(),
+        2,
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains(r#""op":"reset""#)),
+        "a fresh runner has no tables to reset: {lines:?}"
+    );
+    assert_eq!(
+        lines.iter().filter(|l| l.contains("createTable")).count(),
+        1
+    );
+}
+
+#[test]
+fn an_answer_of_the_wrong_kind_is_malformed() {
+    let stub = Stub::new("kind");
+    let mut runner = stub.runner(Duration::from_secs(5), None);
+    assert!(matches!(
+        runner.apply(&create("rows")),
+        Err(EngineError::Malformed(_))
+    ));
+}
+
+#[test]
+fn max_rows_is_passed_to_the_runner() {
+    let stub = Stub::new("args");
+    let mut runner = stub.runner(Duration::from_secs(5), Some(123));
+    runner.reset().unwrap();
+    runner.apply(&create("t1")).unwrap();
+    assert_eq!(
+        stub.log_lines().first().map(String::as_str),
+        Some("args --max-rows 123")
+    );
+}
+
+#[test]
+fn a_missing_runner_is_an_error_not_a_panic() {
+    let mut runner = Runner::new(
+        PathBuf::from("/nonexistent/sqlemma-run"),
+        Duration::from_secs(1),
+        None,
+    );
+    assert!(matches!(
+        runner.apply(&create("t1")),
+        Err(EngineError::Spawn(_))
+    ));
+}

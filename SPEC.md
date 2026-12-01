@@ -470,7 +470,7 @@ record ──► SQL text ──► AST ──► RawPlan ──► Query D out 
 
 | Step | Where | What |
 |---|---|---|
-| 1. Read records, sort modes, result hashing | Rust, `sqllogictest` crate | The suite's own format rules |
+| 1. Read records, sort modes, result hashing | Rust, the crate's own reader, following the corpus's `src/sqllogictest.c` | The suite's own format rules |
 | 2. Parse | Rust, `sqlparser` with `GenericDialect` | — |
 | 3. Resolve names, expand `*`, desugar into the derived forms of §4.2 | Rust | Produces a positional, untyped `RawPlan`, or `unsupported(reason)` |
 | 4. Elaborate: infer types, resolve overloads, insert numeric promotions | Lean, `Runner/Elaborate.lean` | Produces the typed IR, or `unsupported(reason)` |
@@ -479,7 +479,13 @@ record ──► SQL text ──► AST ──► RawPlan ──► Query D out 
 
 - The Lean side is one long-running executable, `sqlemma-run`, driven over standard input and output with one JSON message per line. It holds table contents, so `CREATE TABLE` and `INSERT` in a test file are interpreted by the runner.
 - `RawPlan` and `elaborate` are test tooling with no stability promise. They are not a public API.
-- Each run reports, for the first dialect, only **engine-independent records**: those with no `skipif` or `onlyif`.
+- Each run reports, for the first dialect, only **engine-independent records**: those with no `skipif` or `onlyif`, and not after a conditional `halt` (the engines it names stop reading the file there, so what follows holds for some engines only).
+- **Statements.** The runner interprets `CREATE TABLE` (column constraints are ignored), `INSERT` from `VALUES` or a query, and `DROP TABLE`; `CREATE INDEX` and `DROP INDEX` are accepted and do nothing. A record of several statements runs each in order. A `statement error` record is never applied, since the reference engines rejected it, and is `unsupported`: the harness cannot check why a statement fails. Every other statement is `unsupported`.
+- **Poisoning.** A statement that is not applied as the reference engines applied it (unsupported, failed, engine-specific or excluded) poisons the tables it may change, or every table when they cannot be determined. A later record of the file that reads or writes a poisoned table is `unsupported`, naming the statement.
+- **No implicit casts.** Elaboration inserts none in M1, since `Generic` has one numeric type and no cast functions: a bare `NULL` with no type from its context (ISO SQL types a `NULL` by its context), an operand of another type than its position requires (a Boolean where an integer is required, or the reverse), and a result column whose type does not match its record's type letter (`I`, `T`, `R`) are `unsupported`, never coerced.
+- **Chained comparisons.** A comparison with an unparenthesized comparison as an operand (`a = b < c`) is `unsupported`: `sqlparser` nests it left to right, engines differ, and ISO SQL's <comparison predicate> admits no such operand.
+- **Operators and functions.** The front end sends SQL operators (`+`, `<`, `||`, `IN (list)`, ...) and SQL function calls as different wire nodes, resolved separately, so a function name written in SQL (`add(1, 2)`) never reaches an operator.
+- **Default `NULL` ordering.** Without `NULLS FIRST` or `NULLS LAST`, the front end sorts `NULL` as the smallest value (`nullsFirst = !desc`). The standard leaves this implementation-defined, and no engine-independent record pins it (`Dialects/Generic.lean`).
 
 ### 9.3 Record status and the ratchet
 
@@ -493,7 +499,8 @@ Every record ends in exactly one status:
 | `fail` | Anything else, including a crash or an elaboration error on a supported construct |
 
 - **No `fail` is ever accepted.** A failing record is a wrong semantics, a wrong front end, or an engine-specific record that needs an exclusion.
-- **`conformance/baseline.toml`** records the `pass` count per test file. A change may raise it and may not lower it.
+- **Resource guard.** `exec` materializes cross products, and the corpus joins up to dozens of tables. Before evaluating, the runner bounds the largest intermediate row count (a scan its table's size, a join the product, a union the sum, other operators their input) and answers `tooLarge` above a limit (2,000,000 rows; `sqlemma-run --max-rows`, which `check --max-rows` passes on). The harness also restarts a runner whose request outlives a timeout (20 s; `check --timeout`) and replays the file's state. A file's statements run once, in order, on one runner; its queries are spread over all runners (`check --jobs`), each of which replays the file's applied changes up to the query's record, so at most `--jobs` queries are evaluated at once. Both are reported as `fail`, with reason `resource limit` or `timeout`, counted apart from other fails. **Open decision for the project owner:** whether these become a status of their own, exclusions, or a reason to make `exec` cheaper. Until then the full corpus cannot pass.
+- **`conformance/baseline.toml`** records the `pass` count per test file. A change may raise it and may not lower it. `check --update-baseline` raises it from a run even when records fail, and refuses to lower any count; `check` exits nonzero on any `fail` and on any file below its baseline.
 - **The `unsupported` histogram**, by reason, is printed on every run. It is the backlog (§2).
 - **The smoke set** (`conformance/smoke.txt`, a fixed list of files) runs on every change; the whole corpus runs before a milestone closes.
 
@@ -530,7 +537,8 @@ Modules marked *compute* import no Mathlib. Modules marked *proof* may.
 sqlemma/
 ├── AGENTS.md
 ├── SPEC.md
-├── lakefile.lean               -- libraries `SqlemmaRuntime` (compute) and `SqlemmaProofs` (proof)
+├── lakefile.lean               -- libraries `SqlemmaRuntime` (compute), `SqlemmaProofs` (proof, from M1 step 3),
+│                               --   `Runner` and `Tests`; executables `sqlemma-run` and `sqlemma-test` (`lake test`)
 ├── lean-toolchain
 ├── Sqlemma/
 │   ├── Core/
@@ -554,17 +562,39 @@ sqlemma/
 │   ├── Normalize.lean          -- M4                                       compute
 │   └── NormalizeSound.lean     -- M4                                       proof
 ├── Runner/                     -- Lean side of the conformance harness (not trusted, no Mathlib)
-│   ├── RawPlan.lean            -- positional untyped plan, JSON decoding
-│   ├── Elaborate.lean          -- RawPlan → typed IR
-│   └── Main.lean               -- `sqlemma-run`
+│   ├── RawPlan.lean            -- positional untyped plan, requests, JSON decoding
+│   ├── Elaborate.lean          -- RawPlan → typed IR, for any dialect's `FrontEnd`
+│   ├── Generic.lean            -- `Generic`'s front end: type names, literals, overloads, rendering
+│   ├── Handler.lean            -- table state, requests to responses, resource guard
+│   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
 ├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison
+│   ├── src/main.rs             -- `check`: command line, file list, baseline ratchet
+│   ├── src/suite.rs            -- the crate's own reader of SQLite `sqllogictest` files,
+│   │                           --   following the corpus's `src/sqllogictest.c`
+│   ├── src/frontend/           -- SQL text → requests: names, `*`, desugaring, statements, poisoning
+│   ├── src/raw.rs              -- the wire protocol's types
+│   ├── src/runner.rs           -- the `Engine` interface; `sqlemma-run` client with a timeout
+│   ├── src/cursor.rs           -- an engine at a point of a file's log: the one replay mechanism
+│   ├── src/file.rs             -- a file's statement pass and query jobs; each record's status
+│   ├── src/schedule.rs         -- spreads files and query jobs over workers
+│   ├── src/status.rs           -- record statuses and fail kinds
+│   ├── src/compare.rs          -- result rendering, sort modes, hashing, as `sqllogictest.c`
+│   ├── src/report.rs           -- the run report
+│   ├── src/baseline.rs         -- `baseline.toml` and the ratchet
+│   ├── src/exclusions.rs       -- `exclusions.toml`
+│   ├── src/util.rs             -- variant names, TOML file reading
+│   ├── tests/contract.rs       -- every wire shape against the built `sqlemma-run`
+│   ├── tests/runner.rs         -- the client against a stub runner: timeout, crash, protocol
 │   ├── baseline.toml
 │   ├── exclusions.toml
 │   └── smoke.txt
 ├── testdata/                   -- pinned suites (submodules)
+│   └── sqllogictest/           -- the SQLite corpus
 └── Tests/
     ├── Guards.lean             -- #guard tests of exec and of each rule
-    └── AxiomCheck.lean
+    ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler
+    ├── AxiomCheck.lean
+    └── Main.lean               -- `lake test`: escape-hatch scan
 ```
 
 ---
@@ -623,7 +653,7 @@ Everything in the Subqueries row of §2, and §8.2.
 ## 13. CI guardrails
 
 1. **Axioms.** Every theorem depends only on `propext`, `Quot.sound` and `Classical.choice`.
-2. **No escape hatches.** No `sorry`, `admit`, `axiom`, `native_decide`, `@[implemented_by]`, `@[extern]`, `unsafe` or `partial` anywhere under `Sqlemma/`.
+2. **No escape hatches.** No `sorry`, `admit`, `axiom`, `native_decide`, `@[implemented_by]`, `@[extern]`, `unsafe` or `partial` anywhere under `Sqlemma/`. `lake test` scans `Runner/` too. One loop it cannot see: `Runner/Main.lean` reads requests with core's `repeat`, which core defines with `partial`; it is the runner's only unbounded loop, and each step of it is the total `handleLine`.
 3. **Warnings are errors.** `lake build --wfail`.
 4. **Compute modules import no Mathlib.** `SqlemmaRuntime` builds on its own.
 5. **Semantics validation.** A constructor is added to `Semantics.lean` only together with `#guard` tests for it and with the conformance records that exercise it passing.

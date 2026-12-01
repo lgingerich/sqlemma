@@ -65,7 +65,7 @@ The suites under `testdata/` are the evidence that the semantics is SQL (`SPEC.m
 - `match` on `sqlparser` AST enums exhaustively, with no catch-all arm that returns a result. An unhandled variant returns `unsupported` naming the variant, so a parser upgrade surfaces every new case.
 
 ## Verification
-The Lake package, the test driver and the conformance harness do not exist yet; M1 creates them under these names. Once they exist, run after every change:
+The Lake package, the test driver and the conformance harness exist under these names. Run after every change:
 
 ```bash
 lake exe cache get      # after a clone or a dependency bump

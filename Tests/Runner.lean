@@ -1,0 +1,310 @@
+import Runner.Handler
+import Runner.Generic
+
+/-!
+# `#guard` tests of the runner
+
+Decoding, elaboration (`NULL` typing in each position, overloads, every
+`unsupported` reason, `fail` on ill-typed plans), the request handler and the JSON
+rendering of results. Most tests drive `handleLine` with request lines built by
+the helpers below and compare the exact response lines, so they also pin the wire
+format, which `conformance/src/raw.rs` must match. A `fail` is always compared
+with its exact message, so a malformed test request cannot pass as some other
+`fail`.
+-/
+
+namespace Sqlemma.Tests.Runner
+
+open Lean (Json)
+open Sqlemma.Runner
+
+/-! ## Helpers: wire-format builders -/
+
+def lit (ty : String) (v : Json) : Json := json% {"lit": {"ty": $(ty), "value": $(v)}}
+def int (n : Int) : Json := lit "int" n
+def txt (s : String) : Json := lit "text" s
+def bool (b : Bool) : Json := lit "bool" b
+def col (i : Nat) : Json := json% {"col": {"depth": 0, "index": $(i)}}
+def nul : Json := json% {"null": null}
+def op (name : String) (args : List Json) : Json := json% {"op": {"name": $(name), "args": $(args)}}
+def call (fn : String) (args : List Json) : Json := json% {"call": {"fn": $(fn), "args": $(args)}}
+def un (k : String) (a : Json) : Json := Json.mkObj [(k, a)]
+def bin (k : String) (a b : Json) : Json := Json.mkObj [(k, Json.arr #[a, b])]
+def ite (c a b : Json) : Json := json% {"ite": [$(c), $(a), $(b)]}
+
+def scan (t : String) : Json := json% {"scan": $(t)}
+def values (arity : Nat) (rows : List (List Json)) : Json :=
+  json% {"values": {"arity": $(arity), "rows": $(rows)}}
+def filter (p e : Json) : Json := json% {"filter": {"input": $(p), "pred": $(e)}}
+def project (p : Json) (es : List Json) : Json := json% {"project": {"input": $(p), "exprs": $(es)}}
+def distinct (p : Json) : Json := json% {"distinct": $(p)}
+def join (kind : String) (l r on : Json) : Json :=
+  json% {"join": {"kind": $(kind), "left": $(l), "right": $(r), "on": $(on)}}
+def setOp (op : String) (all : Bool) (l r : Json) : Json :=
+  json% {"setOp": {"op": $(op), "all": $(all), "left": $(l), "right": $(r)}}
+/-- `SELECT es` with no `FROM`. -/
+def select (es : List Json) : Json := project (values 0 [[]]) es
+
+def rawQuery (plan : Json) (width : Nat) (order : List Json := []) (fetch : Option Nat := none)
+    (offset : Nat := 0) : Json :=
+  json% {"plan": $(plan), "order": $(order), "fetch": $(fetch), "offset": $(offset),
+         "width": $(width)}
+def key (c : Nat) (desc nullsFirst : Bool) : Json :=
+  json% {"col": $(c), "desc": $(desc), "nullsFirst": $(nullsFirst)}
+
+def query (plan : Json) (width : Nat) (order : List Json := []) (fetch : Option Nat := none)
+    (offset : Nat := 0) : String :=
+  (json% {"op": "query", "query": $(rawQuery plan width order fetch offset)}).compress
+def create (name : String) (cols : List String) : String :=
+  (json% {"op": "createTable", "name": $(name), "columns": $(cols)}).compress
+def drop (name : String) : String := (json% {"op": "dropTable", "name": $(name)}).compress
+def insert (table : String) (cols : List Nat) (plan : Json) (width : Nat) : String :=
+  (json% {"op": "insert", "table": $(table), "columns": $(cols),
+          "query": $(rawQuery plan width)}).compress
+def reset : String := "{\"op\":\"reset\"}"
+
+/-- The response lines of a session that starts with no tables. -/
+def session (lines : List String) (maxRows : Nat := defaultMaxRows) : List String :=
+  (lines.foldl (init := (([] : State Generic), (#[] : Array String))) fun (st, outs) l =>
+    let (st', o) := handleLine generic maxRows st l
+    (st', outs.push o)).2.toList
+
+/-- The last response line of a session. -/
+def last (lines : List String) (maxRows : Nat := defaultMaxRows) : String :=
+  (session lines maxRows).getLastD ""
+
+/-- The response line of one request in a fresh session. -/
+def answer (line : String) : String := (session [line]).headD ""
+
+def ok : String := r#"{"ok":null}"#
+def unsupported (reason : String) : String := (Json.mkObj [("unsupported", reason)]).compress
+def fail (message : String) : String := (Json.mkObj [("fail", message)]).compress
+/-- The `fail` response to a line that does not decode. -/
+def malformed (message : String) : String := fail s!"malformed request: {message}"
+
+/-- A session with `t(int, text)` holding `(1,'a'), (NULL,'b'), (3,NULL), (1,'a')`. -/
+def setup : List String :=
+  [create "t" ["int", "text"],
+   insert "t" [0, 1] (values 2 [[int 1, txt "a"], [nul, txt "b"], [int 3, nul], [int 1, txt "a"]]) 2]
+
+/-- The response to a request after `setup`. -/
+def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
+
+/-! ## Decoding -/
+
+#guard parseRequest reset matches .ok .reset
+#guard parseRequest (create "t" ["int"]) matches .ok (.createTable "t" ["int"])
+#guard parseRequest (query (filter (scan "t") (bin "eq" (col 0) nul)) 1 [key 0 true false] (some 2) 1)
+  matches .ok (.query ⟨.filter (.scan "t") (.cmp .eq (.col 0 0) .null), [⟨0, true, false⟩], some 2, 1, 1⟩)
+#guard parseRequest (query (select [ite (bool true) (op "add" [int 1, nul]) (un "not" (col 0))]) 1)
+  matches .ok (.query ⟨.project (.values 0 [[]])
+    [.ite (.lit "bool" _) (.op "add" [.lit "int" _, .null]) (.not (.col 0 0))], [], none, 0, 1⟩)
+#guard parseRequest (query (select [call "abs" [int 1], bin "and" nul nul, bin "notDistinct" nul nul]) 3)
+  matches .ok (.query ⟨.project _ [.call "abs" [.lit "int" _], .conn .and .null .null,
+    .cmp .notDistinct .null .null], [], none, 0, 3⟩)
+#guard parseRequest (query (join "inner" (scan "t") (setOp "union" false (scan "u") (scan "v")) (bool true)) 0)
+  matches .ok (.query ⟨.join .inner (.scan "t") (.setOp .union false (.scan "u") (.scan "v")) _, [], none, 0, 0⟩)
+#guard parseRequest (insert "t" [1, 0] (scan "u") 2)
+  matches .ok (.insert "t" [1, 0] ⟨.scan "u", [], none, 0, 2⟩)
+-- A node with two keys, an unknown key, a wrong operand count, a missing field,
+-- a non-null `null` payload, a join kind or set operation outside Core, an
+-- unknown op and non-JSON are all decoding errors, answered `fail`.
+#guard answer (query (Json.mkObj [("scan", "t"), ("distinct", scan "t")]) 0)
+  = malformed "expected an object with exactly one key"
+#guard answer (query (un "frob" (scan "t")) 0) = malformed "unknown plan `frob`"
+#guard answer (query (select [Json.mkObj [("eq", Json.arr #[int 1])]]) 1)
+  = malformed "unknown expression `eq` with 1 operands"
+#guard answer r#"{"op":"query","query":{"plan":{"scan":"t"},"order":[],"offset":0,"width":0}}"#
+  = malformed "property not found: fetch"
+#guard answer r#"{"op":"query","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"output":[]}}"#
+  = malformed "property not found: width"
+#guard answer (query (select [un "null" (1 : Nat)]) 1) = malformed "`null` expects the value null"
+#guard answer (query (join "left" (scan "t") (scan "t") (bool true)) 0)
+  = malformed "unknown join kind `left`"
+#guard answer (query (setOp "intersect" true (scan "t") (scan "t")) 0)
+  = malformed "unknown set operation `intersect`"
+#guard answer r#"{"op":"vacuum"}"# = malformed "unknown op `vacuum`"
+#guard answer "{\"op\":\"reset\"" = malformed "offset 13: unexpected end of input"
+#guard answer "not json" = malformed "offset 0: expected: null"
+
+/-! ## Rendering of results -/
+
+#guard answer (query (select [int (-9223372036854775808), txt "q\"\\\n", bool false, bool true]) 4)
+  = r#"{"rows":{"rows":[[-9223372036854775808,"q\"\\\n",false,true]],"types":["int","text","bool","bool"]}}"#
+#guard answer (query (values 1 [[int 1], [nul]]) 1)
+  = r#"{"rows":{"rows":[[1],[null]],"types":["int"]}}"#
+#guard answer (query (values 0 [[], []]) 0) = r#"{"rows":{"rows":[[],[]],"types":[]}}"#
+#guard withT (query (scan "t") 2)
+  = r#"{"rows":{"rows":[[1,"a"],[null,"b"],[3,null],[1,"a"]],"types":["int","text"]}}"#
+
+/-! ## Typing of `NULL` -/
+
+-- No context: a bare `NULL` in a select list, both sides of `eq`, both branches of
+-- `coalesce`, `IS NULL`, and every argument of an operator.
+#guard answer (query (select [nul]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [bin "eq" nul nul]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [bin "coalesce" nul nul]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [un "isNull" nul]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [op "lt" [nul, nul]]) 1) = unsupported "untyped NULL"
+#guard answer (query (values 1 [[nul], [nul]]) 1) = unsupported "untyped NULL"
+#guard answer (query (setOp "union" true (select [int 1]) (select [nul])) 1)
+  = unsupported "untyped NULL"
+-- One `NULL` side takes the other side's type, in either position.
+#guard answer (query (select [bin "eq" (int 1) nul, bin "notDistinct" nul (txt "a")]) 2)
+  = r#"{"rows":{"rows":[[null,false]],"types":["bool","bool"]}}"#
+#guard answer (query (select [ite (bool false) nul (txt "x"), bin "coalesce" nul (int 2)]) 2)
+  = r#"{"rows":{"rows":[["x",2]],"types":["text","int"]}}"#
+#guard answer (query (select [ite (bool true) (int 1) nul, ite (bool false) (int 1) nul]) 2)
+  = r#"{"rows":{"rows":[[1,null]],"types":["int","int"]}}"#
+-- Operator arguments: the signature types a `NULL`.
+#guard answer (query (select [op "add" [nul, int 1], op "lt" [nul, txt "a"], op "neg" [nul]]) 3)
+  = r#"{"rows":{"rows":[[null,null,null]],"types":["int","bool","int"]}}"#
+-- Predicates: `NULL` is checked at `bool`.
+#guard answer (query (filter (values 1 [[int 1]]) nul) 1) = r#"{"rows":{"rows":[],"types":["int"]}}"#
+#guard answer (query (select [bin "and" nul (bool true), un "not" nul, bin "or" (bool false) nul]) 3)
+  = r#"{"rows":{"rows":[[null,null,null]],"types":["bool","bool","bool"]}}"#
+-- `VALUES`: a column takes the type of its first typed cell.
+#guard answer (query (values 2 [[nul, txt "a"], [int 2, nul]]) 2)
+  = r#"{"rows":{"rows":[[null,"a"],[2,null]],"types":["int","text"]}}"#
+-- `INSERT`: the target column types `NULL`s in `VALUES`, `project` and nested branches.
+#guard session [create "u" ["int", "text"],
+    insert "u" [0, 1] (values 2 [[nul, nul]]) 2,
+    insert "u" [1, 0] (select [nul, ite (bool true) nul nul]) 2,
+    query (scan "u") 2]
+  = [ok, ok, ok, r#"{"rows":{"rows":[[null,null],[null,null]],"types":["int","text"]}}"#]
+
+/-! ## Operators, functions and casts -/
+
+#guard answer (query (select [op "lt" [txt "a", txt "b"], op "ge" [bool false, bool true],
+    op "ne" [int 1, int 1], op "concat" [txt "a", txt "b"], op "neg" [int 5],
+    op "mod" [int (-7), int 2]]) 6)
+  = r#"{"rows":{"rows":[[true,false,false,"ab",-5,-1]],"types":["bool","bool","bool","text","int","int"]}}"#
+-- A SQL function call never reaches an operator, even under an operator's name:
+-- `SELECT add(1, 2)` is a call of a function `Generic` lacks.
+#guard answer (query (select [call "add" [int 1, int 2]]) 1) = unsupported "function add/2"
+#guard answer (query (select [call "abs" [int 1]]) 1) = unsupported "function abs/1"
+-- `IN (list)` is an operator `Generic` lacks in M1; an operator name or arity the
+-- front end never sends is a protocol error.
+#guard answer (query (select [op "in" [int 1, int 2, int 3]]) 1) = unsupported "operator in/3"
+#guard answer (query (select [op "abs" [int 1]]) 1) = fail "unknown operator abs/1"
+#guard answer (query (select [op "add" [int 1]]) 1) = fail "unknown operator add/1"
+#guard answer (query (select [op "add" [txt "a", int 1]]) 1) = unsupported "implicit cast text to int"
+#guard answer (query (select [op "lt" [int 1, bool true]]) 1) = unsupported "implicit cast bool to int"
+#guard answer (query (select [bin "eq" (int 1) (txt "1")]) 1) = unsupported "implicit cast text to int"
+#guard answer (query (filter (values 1 [[int 1]]) (int 1)) 1) = unsupported "implicit cast int to bool"
+#guard answer (query (select [bin "or" (bool true) (txt "x")]) 1) = unsupported "implicit cast text to bool"
+#guard answer (query (select [ite (int 1) (int 1) (int 2)]) 1) = unsupported "implicit cast int to bool"
+#guard answer (query (values 1 [[int 1], [txt "a"]]) 1) = unsupported "implicit cast text to int"
+#guard answer (query (setOp "union" true (select [int 1]) (select [txt "a"])) 1)
+  = unsupported "implicit cast text to int"
+#guard withT (insert "t" [0] (select [txt "a"]) 1) = unsupported "implicit cast text to int"
+
+/-! ## Other `unsupported` reasons -/
+
+#guard answer (create "r" ["real"]) = unsupported "type real"
+#guard answer (query (select [lit "real" "1.5"]) 1) = unsupported "type real"
+
+/-! ## `fail`: ill-formed plans on supported constructs -/
+
+#guard answer (query (scan "nope") 0) = fail "unknown table nope"
+#guard withT (query (project (scan "t") [col 2]) 1) = fail "column 0.2 is out of range"
+#guard withT (query (project (scan "t") [json% {"col": {"depth": 1, "index": 0}}]) 1)
+  = fail "column 1.0 is out of range"
+#guard withT (query (scan "t") 3) = fail "output column 2 is out of range"
+#guard withT (query (scan "t") 1 [key 5 false true]) = fail "sort column 5 is out of range"
+#guard answer (query (values 2 [[int 1]]) 1) = fail "a row of 1 values in VALUES of arity 2"
+#guard answer (query (setOp "union" true (select [int 1]) (select [int 1, int 2])) 1)
+  = fail "set operation sides have 1 and 2 columns"
+#guard answer (query (select [lit "date" "2020-01-01"]) 1) = fail "unknown type name date"
+#guard answer (query (select [lit "int" "1"]) 1) = fail "an int literal needs a JSON integer"
+#guard answer (query (select [int 9223372036854775808]) 1)
+  = fail "integer literal 9223372036854775808 is outside the 64-bit range"
+#guard answer (create "x" ["varchar"]) = fail "unknown type name varchar"
+
+/-! ## Evaluation through the handler -/
+
+-- Filter, join (columns of the concatenated row), distinct, union all.
+#guard withT (query (project (filter (scan "t") (bin "eq" (col 0) (int 1))) [col 1]) 1)
+  = r#"{"rows":{"rows":[["a"],["a"]],"types":["text"]}}"#
+#guard withT (query (project (join "inner" (scan "t") (values 1 [[int 3]]) (bin "eq" (col 0) (col 2)))
+    [col 1, col 2]) 2)
+  = r#"{"rows":{"rows":[[null,3]],"types":["text","int"]}}"#
+#guard withT (query (distinct (scan "t")) 2)
+  = r#"{"rows":{"rows":[[1,"a"],[null,"b"],[3,null]],"types":["int","text"]}}"#
+#guard withT (query (setOp "union" true (select [int 7, txt "z"]) (scan "t")) 1)
+  = r#"{"rows":{"rows":[[7],[1],[null],[3],[1]],"types":["int"]}}"#
+-- `all = false` is elaborated as sent: `exec` defines the `DISTINCT` union, which the
+-- front end does not send in M1 (`SPEC.md` §2, staging rule).
+#guard withT (query (setOp "union" false (select [int 1, txt "a"]) (scan "t")) 2)
+  = r#"{"rows":{"rows":[[1,"a"],[null,"b"],[3,null]],"types":["int","text"]}}"#
+-- Ordering on a column that is not returned, with `NULLS LAST`, offset and fetch.
+#guard withT (query (project (scan "t") [col 1, col 0]) 1 [key 1 true false] (some 2) 1)
+  = r#"{"rows":{"rows":[["a"],["a"]],"types":["text"]}}"#
+#guard withT (query (scan "t") 1 [key 0 false true]) = r#"{"rows":{"rows":[[null],[1],[1],[3]],"types":["int"]}}"#
+-- A runtime error is `error`.
+#guard answer (query (select [op "div" [int 1, int 0]]) 1) = r#"{"error":null}"#
+
+/-! ## State requests -/
+
+-- An insert with permuted columns; the unlisted column is `NULL`.
+#guard session [create "u" ["int", "text", "bool"], insert "u" [2, 0] (select [bool true, int 5]) 2,
+    query (scan "u") 3]
+  = [ok, ok, r#"{"rows":{"rows":[[5,null,true]],"types":["int","text","bool"]}}"#]
+-- An insert from a query over another table.
+#guard last (setup ++ [create "u" ["text"], insert "u" [0] (project (scan "t") [col 1]) 1,
+    query (scan "u") 1])
+  = r#"{"rows":{"rows":[["a"],["b"],[null],["a"]],"types":["text"]}}"#
+-- Successive inserts keep insertion order, across and within inserts.
+#guard last (setup ++ [insert "t" [0] (values 1 [[int 5], [int 6]]) 1,
+    insert "t" [0] (select [int 7]) 1, query (scan "t") 1])
+  = r#"{"rows":{"rows":[[1],[null],[3],[1],[5],[6],[7]],"types":["int"]}}"#
+-- Creating an existing table, dropping or inserting into a missing one, and bad
+-- insert positions fail.
+#guard session [create "u" ["int"], create "u" ["text"]] = [ok, fail "table u already exists"]
+#guard answer (drop "u") = fail "unknown table u"
+#guard answer (insert "u" [0] (select [int 1]) 1) = fail "unknown table u"
+#guard withT (insert "t" [0, 0] (select [int 1, int 2]) 2)
+  = fail "insert columns must be distinct positions of the table"
+#guard withT (insert "t" [2] (select [int 1]) 1)
+  = fail "insert columns must be distinct positions of the table"
+#guard withT (insert "t" [0] (select [int 1, int 2]) 2)
+  = fail "the query has 2 columns, the insert lists 1"
+-- Drop and reset.
+#guard session [create "u" ["int"], drop "u", query (scan "u") 1, create "u" ["text"]]
+  = [ok, ok, fail "unknown table u", ok]
+#guard session [create "u" ["int"], create "v" ["int"], reset, query (scan "u") 1,
+    query (scan "v") 1, create "u" ["int"]]
+  = [ok, ok, ok, fail "unknown table u", fail "unknown table v", ok]
+
+/-! ## A failed request leaves the state unchanged -/
+
+-- A runtime error in the middle of an insert adds no row.
+#guard (session (setup ++ [insert "t" [0] (values 1 [[int 9], [op "div" [int 1, int 0]]]) 1,
+    query (scan "t") 1])).drop 2
+  = [r#"{"error":null}"#, r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#]
+-- So does an unsupported insert, a failed create and a malformed line.
+#guard (session (setup ++ [insert "t" [1] (select [int 1]) 1, create "t" ["int"], "{",
+    query (project (scan "t") [col 1]) 1])).drop 2
+  = [unsupported "implicit cast int to text", fail "table t already exists",
+     malformed "offset 1: unexpected end of input",
+     r#"{"rows":{"rows":[["a"],["b"],[null],["a"]],"types":["text"]}}"#]
+
+/-! ## The resource guard -/
+
+/-- A join of `t` with itself on `TRUE`, filtered to nothing. -/
+def selfJoin : String :=
+  query (filter (join "inner" (scan "t") (scan "t") (bool true)) (bool false)) 1
+
+-- The bound is the largest intermediate count: here the 4 × 4 join, although the
+-- filter keeps no row.
+#guard last (setup ++ [selfJoin]) (maxRows := 15) = r#"{"tooLarge":16}"#
+#guard last (setup ++ [selfJoin]) (maxRows := 16) = r#"{"rows":{"rows":[],"types":["int"]}}"#
+-- Unions add; a too-large insert changes nothing.
+#guard (session (setup ++ [insert "t" [0, 1] (setOp "union" true (scan "t") (scan "t")) 2,
+    query (scan "t") 1]) (maxRows := 7)).drop 2
+  = [r#"{"tooLarge":8}"#, r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#]
+-- An unsupported query reports its reason, not the bound.
+#guard last (setup ++ [query (join "inner" (scan "t") (scan "t") (call "abs" [int 1])) 1])
+    (maxRows := 1) = unsupported "function abs/1"
+
+end Sqlemma.Tests.Runner

@@ -1,0 +1,340 @@
+//! The wire contract with the real runner: every request, plan, expression, operator, literal
+//! and type name this crate can serialize is sent to the built `.lake/build/bin/sqlemma-run`,
+//! and its decoded answer is checked exactly. A shape the two sides disagree on would come back
+//! as a `malformed request` fail, which no assertion here accepts.
+//!
+//! The runner must be built first (`lake build`); without it these tests fail.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use conformance::raw::{
+    Change, JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, ResultSet, SetOpKind, SortKey,
+    TypeName, Value,
+};
+use conformance::runner::{Engine, EngineError, Runner};
+
+/// A client of the built runner, with the given row bound.
+fn runner_with(max_rows: Option<u64>) -> Runner {
+    let program = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.lake/build/bin/sqlemma-run");
+    assert!(
+        program.is_file(),
+        "{} is missing: build it with `lake build sqlemma-run` before `cargo test`",
+        program.display()
+    );
+    Runner::new(program, Duration::from_secs(30), max_rows)
+}
+
+/// A runner holding `t(int, text, bool)` with rows `(1, 'a', TRUE)` and `(2, NULL, NULL)`,
+/// inserted through a permuted column list.
+fn runner_with_t() -> Runner {
+    let mut runner = runner_with(None);
+    runner
+        .apply(&Change::CreateTable {
+            name: "t".into(),
+            columns: vec![TypeName::Int, TypeName::Text, TypeName::Bool],
+        })
+        .unwrap();
+    runner
+        .apply(&Change::Insert {
+            table: "t".into(),
+            columns: vec![2, 0, 1],
+            query: query(
+                RawPlan::Values {
+                    arity: 3,
+                    rows: vec![
+                        vec![boolean(true), int(1), text("a")],
+                        vec![NULL, int(2), NULL],
+                    ],
+                },
+                3,
+            ),
+        })
+        .unwrap();
+    runner
+}
+
+fn bx<T>(x: T) -> Box<T> {
+    Box::new(x)
+}
+
+fn int(n: i64) -> RawExpr {
+    RawExpr::Lit(Literal::Int(n))
+}
+
+fn text(s: &str) -> RawExpr {
+    RawExpr::Lit(Literal::Text(s.into()))
+}
+
+fn boolean(b: bool) -> RawExpr {
+    RawExpr::Lit(Literal::Bool(b))
+}
+
+const NULL: RawExpr = RawExpr::Null(());
+
+fn op(name: Operator, args: Vec<RawExpr>) -> RawExpr {
+    RawExpr::op(name, args)
+}
+
+fn scan_t() -> RawPlan {
+    RawPlan::Scan("t".into())
+}
+
+/// `SELECT exprs`, with no `FROM`.
+fn select(exprs: Vec<RawExpr>) -> RawPlan {
+    RawPlan::Project {
+        input: bx(RawPlan::Values {
+            arity: 0,
+            rows: vec![vec![]],
+        }),
+        exprs,
+    }
+}
+
+fn query(plan: RawPlan, width: usize) -> RawQuery {
+    RawQuery {
+        plan,
+        order: vec![],
+        fetch: None,
+        offset: 0,
+        width,
+    }
+}
+
+fn result(types: &[TypeName], rows: Vec<Vec<Value>>) -> ResultSet {
+    ResultSet {
+        types: types.to_vec(),
+        rows,
+    }
+}
+
+fn unsupported(reason: &str) -> Result<ResultSet, EngineError> {
+    Err(EngineError::Unsupported(reason.into()))
+}
+
+/// Each expression form over `t`, its result type, and its value on `t`'s two rows.
+fn expression_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
+    use TypeName::{Bool, Int, Text};
+    use Value::Null;
+    let c = RawExpr::col;
+    let num = Value::Int;
+    let truth = Value::Bool;
+    let txt = |s: &str| Value::Text(s.into());
+    vec![
+        (op(Operator::Neg, vec![c(0)]), Int, [num(-1), num(-2)]),
+        (op(Operator::Add, vec![c(0), int(1)]), Int, [num(2), num(3)]),
+        (op(Operator::Sub, vec![c(0), int(1)]), Int, [num(0), num(1)]),
+        (op(Operator::Mul, vec![c(0), int(3)]), Int, [num(3), num(6)]),
+        (op(Operator::Div, vec![int(7), c(0)]), Int, [num(7), num(3)]),
+        (op(Operator::Mod, vec![int(7), c(0)]), Int, [num(0), num(1)]),
+        (
+            op(Operator::Concat, vec![c(1), text("z")]),
+            Text,
+            [txt("az"), Null],
+        ),
+        (
+            op(Operator::Lt, vec![c(0), int(2)]),
+            Bool,
+            [truth(true), truth(false)],
+        ),
+        (
+            op(Operator::Le, vec![c(0), int(2)]),
+            Bool,
+            [truth(true), truth(true)],
+        ),
+        (
+            op(Operator::Gt, vec![c(0), int(1)]),
+            Bool,
+            [truth(false), truth(true)],
+        ),
+        (
+            op(Operator::Ge, vec![c(0), int(2)]),
+            Bool,
+            [truth(false), truth(true)],
+        ),
+        (
+            op(Operator::Ne, vec![c(0), int(1)]),
+            Bool,
+            [truth(false), truth(true)],
+        ),
+        (
+            RawExpr::And(bx(c(2)), bx(boolean(true))),
+            Bool,
+            [truth(true), Null],
+        ),
+        (
+            RawExpr::Or(bx(c(2)), bx(boolean(false))),
+            Bool,
+            [truth(true), Null],
+        ),
+        (RawExpr::Not(bx(c(2))), Bool, [truth(false), Null]),
+        (
+            RawExpr::Ite(bx(c(2)), bx(text("y")), bx(text("n"))),
+            Text,
+            [txt("y"), txt("n")],
+        ),
+        (
+            RawExpr::Coalesce(bx(c(1)), bx(text("d"))),
+            Text,
+            [txt("a"), txt("d")],
+        ),
+        (RawExpr::IsNull(bx(c(1))), Bool, [truth(false), truth(true)]),
+        (
+            RawExpr::Eq(bx(c(0)), bx(int(1))),
+            Bool,
+            [truth(true), truth(false)],
+        ),
+        (
+            RawExpr::NotDistinct(bx(c(1)), bx(NULL)),
+            Bool,
+            [truth(false), truth(true)],
+        ),
+    ]
+}
+
+#[test]
+fn state_requests_and_type_names() {
+    let mut runner = runner_with_t();
+    assert_eq!(
+        runner.query(&query(RawPlan::Scan("t".into()), 3)),
+        Ok(result(
+            &[TypeName::Int, TypeName::Text, TypeName::Bool],
+            vec![
+                vec![Value::Int(1), Value::Text("a".into()), Value::Bool(true)],
+                vec![Value::Int(2), Value::Null, Value::Null],
+            ]
+        ))
+    );
+    assert_eq!(
+        runner.apply(&Change::CreateTable {
+            name: "r".into(),
+            columns: vec![TypeName::Real],
+        }),
+        Err(EngineError::Unsupported("type real".into()))
+    );
+    runner
+        .apply(&Change::DropTable { name: "t".into() })
+        .unwrap();
+    assert_eq!(
+        runner.query(&query(RawPlan::Scan("t".into()), 0)),
+        Err(EngineError::Fail("unknown table t".into()))
+    );
+    runner
+        .apply(&Change::CreateTable {
+            name: "u".into(),
+            columns: vec![TypeName::Int],
+        })
+        .unwrap();
+    // A reset of a running runner is sent as a request.
+    runner.reset().unwrap();
+    assert_eq!(
+        runner.query(&query(RawPlan::Scan("u".into()), 1)),
+        Err(EngineError::Fail("unknown table u".into()))
+    );
+}
+
+#[test]
+fn every_expression_form_and_operator() {
+    let mut runner = runner_with_t();
+    let cases = expression_cases();
+    let types: Vec<TypeName> = cases.iter().map(|(_, ty, _)| *ty).collect();
+    let rows = (0..2)
+        .map(|row| {
+            cases
+                .iter()
+                .map(|(_, _, values)| values.get(row).cloned().unwrap_or(Value::Null))
+                .collect()
+        })
+        .collect();
+    let exprs: Vec<RawExpr> = cases.into_iter().map(|(e, _, _)| e).collect();
+    let width = exprs.len();
+    assert_eq!(
+        runner.query(&query(
+            RawPlan::Project {
+                input: bx(scan_t()),
+                exprs
+            },
+            width
+        )),
+        Ok(result(&types, rows))
+    );
+}
+
+#[test]
+fn refusals_name_what_is_refused() {
+    let mut runner = runner_with(None);
+    let one = |e| query(select(vec![e]), 1);
+    assert_eq!(
+        runner.query(&one(op(Operator::In, vec![int(1), int(2)]))),
+        unsupported("operator in/2")
+    );
+    assert_eq!(
+        runner.query(&one(RawExpr::Call {
+            func: "add".into(),
+            args: vec![int(1), int(2)],
+        })),
+        unsupported("function add/2")
+    );
+    assert_eq!(
+        runner.query(&one(RawExpr::Lit(Literal::Real("1.5".into())))),
+        unsupported("type real")
+    );
+    assert_eq!(
+        runner.query(&one(op(Operator::Div, vec![int(1), int(0)]))),
+        Err(EngineError::RuntimeError)
+    );
+}
+
+#[test]
+fn every_plan_form_with_order_window_and_width() {
+    let mut runner = runner_with_t();
+    let c = RawExpr::col;
+    let plan = RawPlan::SetOp {
+        op: SetOpKind::Union,
+        all: true,
+        left: bx(RawPlan::Distinct(bx(RawPlan::Filter {
+            input: bx(RawPlan::Join {
+                kind: JoinKind::Inner,
+                left: bx(scan_t()),
+                right: bx(RawPlan::Values {
+                    arity: 1,
+                    rows: vec![vec![int(10)]],
+                }),
+                on: boolean(true),
+            }),
+            pred: op(Operator::Gt, vec![c(0), int(0)]),
+        }))),
+        right: bx(RawPlan::Project {
+            input: bx(scan_t()),
+            exprs: vec![c(0), c(1), c(2), int(20)],
+        }),
+    };
+    let key = |col, desc, nulls_first| SortKey {
+        col,
+        desc,
+        nulls_first,
+    };
+    assert_eq!(
+        runner.query(&RawQuery {
+            plan,
+            order: vec![key(3, true, false), key(0, false, true)],
+            fetch: Some(2),
+            offset: 1,
+            width: 1,
+        }),
+        Ok(result(
+            &[TypeName::Int],
+            vec![vec![Value::Int(2)], vec![Value::Int(1)]]
+        ))
+    );
+}
+
+#[test]
+fn the_resource_guard_answers_too_large() {
+    let mut runner = runner_with(Some(1));
+    let two = RawPlan::Values {
+        arity: 1,
+        rows: vec![vec![int(1)], vec![int(2)]],
+    };
+    assert_eq!(runner.query(&query(two, 1)), Err(EngineError::TooLarge));
+}

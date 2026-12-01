@@ -1,0 +1,94 @@
+//! A stand-in engine for the crate's tests.
+
+use std::collections::BTreeMap;
+
+use crate::raw::{Change, Literal, RawExpr, RawPlan, RawQuery, ResultSet, TypeName, Value};
+use crate::runner::{Engine, EngineError};
+
+/// Holds tables of integers and logs what it is sent, as `reset`, `create t`, `drop t`,
+/// `insert t` and `query t` (or `query` without a table).
+///
+/// An insert stores the first value of each `VALUES` row; a query of a scanned table answers its
+/// values as one integer column, and any other query one row holding `1`. A table named `real*`
+/// is unsupported, `bad` fails to be created, and a query of `slow` times out and loses every
+/// table, as a killed runner does.
+#[derive(Default)]
+pub struct Fake {
+    pub sent: Vec<String>,
+    tables: BTreeMap<String, Vec<Value>>,
+}
+
+/// The table a plan scans, through the operators that keep it.
+fn scanned(plan: &RawPlan) -> Option<&str> {
+    match plan {
+        RawPlan::Scan(table) => Some(table),
+        RawPlan::Filter { input, .. }
+        | RawPlan::Project { input, .. }
+        | RawPlan::Distinct(input) => scanned(input),
+        RawPlan::Values { .. } | RawPlan::Join { .. } | RawPlan::SetOp { .. } => None,
+    }
+}
+
+impl Engine for Fake {
+    fn reset(&mut self) -> Result<(), EngineError> {
+        self.sent.push("reset".into());
+        self.tables.clear();
+        Ok(())
+    }
+
+    fn apply(&mut self, change: &Change) -> Result<(), EngineError> {
+        match change {
+            Change::CreateTable { name, .. } => {
+                self.sent.push(format!("create {name}"));
+                if name.starts_with("real") {
+                    return Err(EngineError::Unsupported("type real".into()));
+                }
+                if name == "bad" || self.tables.contains_key(name) {
+                    return Err(EngineError::Fail(format!("the fake fails {name}")));
+                }
+                self.tables.insert(name.clone(), Vec::new());
+            }
+            Change::DropTable { name } => {
+                self.sent.push(format!("drop {name}"));
+                self.tables.remove(name);
+            }
+            Change::Insert { table, query, .. } => {
+                self.sent.push(format!("insert {table}"));
+                let Some(rows) = self.tables.get_mut(table) else {
+                    return Err(EngineError::Fail(format!("unknown table {table}")));
+                };
+                if let RawPlan::Values { rows: values, .. } = &query.plan {
+                    for row in values {
+                        if let Some(RawExpr::Lit(Literal::Int(n))) = row.first() {
+                            rows.push(Value::Int(*n));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn query(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError> {
+        let Some(table) = scanned(&query.plan) else {
+            self.sent.push("query".into());
+            return Ok(ResultSet {
+                types: vec![TypeName::Int],
+                rows: vec![vec![Value::Int(1)]],
+            });
+        };
+        self.sent.push(format!("query {table}"));
+        if table == "slow" {
+            self.tables.clear();
+            return Err(EngineError::Timeout);
+        }
+        let Some(values) = self.tables.get(table) else {
+            return Err(EngineError::Fail(format!("unknown table {table}")));
+        };
+        let rows = values.iter().map(|v| vec![v.clone()]).collect();
+        Ok(ResultSet {
+            types: vec![TypeName::Int],
+            rows,
+        })
+    }
+}

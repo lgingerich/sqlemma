@@ -1,0 +1,280 @@
+//! Result comparison by the rules of SQLite's `sqllogictest.c` and `slt_sqlite.c` (in the
+//! corpus under `src/`): values are rendered one per line, sorted by the record's sort mode, and
+//! compared line by line, or as an MD5 hash above the hash threshold.
+//!
+//! One rendering differs: an integer is rendered in full, where `slt_sqlite.c` reads it with
+//! `sqlite3_column_int` and so prints its low 32 bits. The two agree on every value in the
+//! 32-bit range; outside it this harness shows the value the query computed.
+
+use md5::{Digest, Md5};
+
+use crate::raw::{ResultSet, TypeName, Value};
+use crate::status::Status;
+use crate::suite::{QueryRecord, SortMode, TypeLetter};
+
+fn wrong(actual: Vec<String>) -> Status {
+    Status::Fail {
+        kind: crate::status::FailKind::Other,
+        reason: "wrong result".to_owned(),
+        actual,
+    }
+}
+
+/// The canonical type a type letter stands for.
+fn letter_type(letter: TypeLetter) -> TypeName {
+    match letter {
+        TypeLetter::Integer => TypeName::Int,
+        TypeLetter::Text => TypeName::Text,
+        TypeLetter::Real => TypeName::Real,
+    }
+}
+
+/// Compares `result` with a query record, under the file's hash threshold.
+pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) -> Status {
+    let letters = &record.types;
+    if result.types.len() != letters.len() {
+        return Status::fail(format!(
+            "{} result columns, {} expected",
+            result.types.len(),
+            letters.len()
+        ));
+    }
+    // A value is never converted to its column's letter type: that would be an implicit cast.
+    for (&ty, &letter) in result.types.iter().zip(letters) {
+        let want = letter_type(letter);
+        if ty != want {
+            return Status::Unsupported(format!("implicit cast {ty} to {want}"));
+        }
+    }
+    let mut rows = Vec::with_capacity(result.rows.len());
+    for row in &result.rows {
+        if row.len() != result.types.len() {
+            return Status::fail("malformed result: row width");
+        }
+        let mut rendered = Vec::with_capacity(row.len());
+        for (value, &ty) in row.iter().zip(&result.types) {
+            match render(value, ty) {
+                Some(text) => rendered.push(text),
+                None => return Status::fail("malformed result: value does not match its type"),
+            }
+        }
+        rows.push(rendered);
+    }
+    let values = order(rows, record.sort);
+    let n = values.len();
+    if hash_threshold == 0 || u64::try_from(n).is_ok_and(|n| n <= hash_threshold) {
+        if values == record.expected {
+            Status::Pass
+        } else {
+            wrong(values)
+        }
+    } else {
+        let line = format!("{n} values hashing to {}", hash(&values));
+        if record.expected == [line.as_str()] {
+            Status::Pass
+        } else {
+            wrong(vec![line])
+        }
+    }
+}
+
+/// Renders a value of type `ty`, or `None` if it is not one. `NULL` is `NULL`; the empty string
+/// is `(empty)`; in other strings every byte outside printable ASCII becomes `@`.
+fn render(value: &Value, ty: TypeName) -> Option<String> {
+    match (value, ty) {
+        (Value::Null, _) => Some("NULL".to_owned()),
+        (Value::Int(n), TypeName::Int) => Some(n.to_string()),
+        (Value::Text(s), TypeName::Text) if s.is_empty() => Some("(empty)".to_owned()),
+        (Value::Text(s), TypeName::Text) => Some(
+            s.bytes()
+                .map(|b| {
+                    if (b' '..=b'~').contains(&b) {
+                        char::from(b)
+                    } else {
+                        '@'
+                    }
+                })
+                .collect(),
+        ),
+        (Value::Bool(b), TypeName::Bool) => Some(b.to_string()),
+        (Value::Int(_) | Value::Text(_) | Value::Bool(_), _) => None,
+    }
+}
+
+/// The values one per line after sorting: by rows for `rowsort`, each value on its own for
+/// `valuesort`. Comparison is by bytes, as `strcmp` does.
+fn order(mut rows: Vec<Vec<String>>, sort: SortMode) -> Vec<String> {
+    match sort {
+        SortMode::NoSort => rows.into_iter().flatten().collect(),
+        SortMode::RowSort => {
+            rows.sort();
+            rows.into_iter().flatten().collect()
+        }
+        SortMode::ValueSort => {
+            let mut values: Vec<String> = rows.into_iter().flatten().collect();
+            values.sort();
+            values
+        }
+    }
+}
+
+/// The MD5 of the values, each followed by a newline, in lower-case hex.
+fn hash(values: &[String]) -> String {
+    let mut md5 = Md5::new();
+    for value in values {
+        md5.update(value.as_bytes());
+        md5.update(b"\n");
+    }
+    format!("{:x}", md5.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(types: Vec<TypeName>, rows: Vec<Vec<Value>>) -> ResultSet {
+        ResultSet { types, rows }
+    }
+
+    fn record(types: &[TypeLetter], sort: SortMode, expected: &str) -> QueryRecord {
+        QueryRecord {
+            sql: String::new(),
+            types: types.to_vec(),
+            sort,
+            expected: expected.lines().map(str::to_owned).collect(),
+        }
+    }
+
+    fn int(n: i64) -> Value {
+        Value::Int(n)
+    }
+
+    #[test]
+    fn rowsort_sorts_rows_by_rendered_text() {
+        let r = result(
+            vec![TypeName::Int, TypeName::Text],
+            vec![
+                vec![int(9), Value::Text("b".into())],
+                vec![int(10), Value::Text("a".into())],
+                vec![Value::Null, Value::Text(String::new())],
+            ],
+        );
+        let letters = [TypeLetter::Integer, TypeLetter::Text];
+        let check = |sort, expected| compare(&record(&letters, sort, expected), 0, &r);
+        assert_eq!(
+            check(SortMode::RowSort, "10\na\n9\nb\nNULL\n(empty)"),
+            Status::Pass
+        );
+        assert_eq!(
+            check(SortMode::NoSort, "9\nb\n10\na\nNULL\n(empty)"),
+            Status::Pass
+        );
+        assert_eq!(
+            check(SortMode::NoSort, "10\na\n9\nb\nNULL\n(empty)"),
+            wrong(
+                ["9", "b", "10", "a", "NULL", "(empty)"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+    }
+
+    #[test]
+    fn valuesort_sorts_each_value() {
+        let r = result(
+            vec![TypeName::Int, TypeName::Int],
+            vec![vec![int(3), int(1)], vec![int(2), Value::Null]],
+        );
+        let letters = [TypeLetter::Integer, TypeLetter::Integer];
+        assert_eq!(
+            compare(
+                &record(&letters, SortMode::ValueSort, "1\n2\n3\nNULL"),
+                0,
+                &r
+            ),
+            Status::Pass
+        );
+    }
+
+    #[test]
+    fn renders_unprintable_bytes_as_at_signs() {
+        assert_eq!(
+            render(&Value::Text("a\tb\u{e9}".into()), TypeName::Text),
+            Some("a@b@@".into())
+        );
+        assert_eq!(render(&Value::Int(-7), TypeName::Int), Some("-7".into()));
+        assert_eq!(render(&Value::Int(1), TypeName::Text), None);
+    }
+
+    /// `testdata/sqllogictest/test/select1.test` line 94: `SELECT CASE WHEN c>(SELECT avg(c)
+    /// FROM t1) THEN a*2 ELSE b*10 END FROM t1 ORDER BY 1`, `nosort`, 30 values under the
+    /// default threshold of 8. The values are the query's result on the file's preceding
+    /// `INSERT`s, computed with the `sqlite3` shell.
+    #[test]
+    fn hashes_like_the_corpus() {
+        let values: [i64; 30] = [
+            358, 364, 376, 382, 398, 402, 410, 426, 432, 440, 458, 468, 478, 486, 490, 1000, 1050,
+            1120, 1180, 1240, 1290, 1300, 1390, 1430, 1450, 1510, 1580, 1600, 1670, 1700,
+        ];
+        let r = result(
+            vec![TypeName::Int],
+            values.into_iter().map(|v| vec![int(v)]).collect(),
+        );
+        let expected = record(
+            &[TypeLetter::Integer],
+            SortMode::NoSort,
+            "30 values hashing to 3c13dee48d9356ae19af2515e05e6b54",
+        );
+        assert_eq!(compare(&expected, 8, &r), Status::Pass);
+    }
+
+    #[test]
+    fn threshold_zero_never_hashes() {
+        let r = result(vec![TypeName::Int], (0..20).map(|v| vec![int(v)]).collect());
+        let expected: Vec<String> = (0..20).map(|v: i64| v.to_string()).collect();
+        let expected = record(
+            &[TypeLetter::Integer],
+            SortMode::NoSort,
+            &expected.join("\n"),
+        );
+        assert_eq!(compare(&expected, 0, &r), Status::Pass);
+        assert!(matches!(compare(&expected, 8, &r), Status::Fail { .. }));
+    }
+
+    #[test]
+    fn empty_result_matches_no_lines() {
+        let r = result(vec![TypeName::Text], vec![]);
+        assert_eq!(
+            compare(&record(&[TypeLetter::Text], SortMode::RowSort, ""), 8, &r),
+            Status::Pass
+        );
+    }
+
+    #[test]
+    fn type_letter_mismatch_is_unsupported() {
+        let r = result(vec![TypeName::Bool], vec![vec![Value::Bool(true)]]);
+        assert_eq!(
+            compare(
+                &record(&[TypeLetter::Integer], SortMode::NoSort, "1"),
+                8,
+                &r
+            ),
+            Status::Unsupported("implicit cast bool to int".into())
+        );
+        let r = result(vec![TypeName::Int], vec![]);
+        assert_eq!(
+            compare(&record(&[TypeLetter::Real], SortMode::NoSort, ""), 8, &r),
+            Status::Unsupported("implicit cast int to real".into())
+        );
+    }
+
+    #[test]
+    fn column_count_mismatch_fails() {
+        let r = result(vec![TypeName::Int], vec![]);
+        let letters = [TypeLetter::Integer, TypeLetter::Integer];
+        assert_eq!(
+            compare(&record(&letters, SortMode::NoSort, ""), 8, &r),
+            Status::fail("1 result columns, 2 expected")
+        );
+    }
+}

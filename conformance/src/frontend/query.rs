@@ -1,0 +1,728 @@
+//! Queries: `SELECT`, `FROM`, `UNION ALL`, `VALUES` and the root's `ORDER BY`/`LIMIT`/`OFFSET`.
+
+use sqlparser::ast::{
+    Distinct, Expr, Fetch, GroupByExpr, Join, JoinConstraint, JoinOperator, LimitClause, Offset,
+    OrderBy, OrderByExpr, OrderByKind, OrderByOptions, OrderBySort, Query, Select, SelectFlavor,
+    SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator, SetQuantifier, TableAlias,
+    TableAliasColumnDef, TableFactor, TableWithJoins, Values, WildcardAdditionalOptions,
+};
+
+use super::expr::{expr, unsigned_integer};
+use super::scope::{Expanded, Scope};
+use super::{Catalog, Name, Result, fail, ident_name, object_name, refuse, unsupported};
+use crate::raw::{JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
+use crate::util::variant_name;
+
+/// A translated query expression: its plan and the names of its output columns.
+struct Body {
+    plan: RawPlan,
+    names: Vec<Option<Name>>,
+}
+
+/// A translated query expression before its projection is fixed: a `SELECT` keeps its parts,
+/// so that the root can sort by expressions it does not return.
+enum Translated {
+    Select(SelectParts),
+    Other(Body),
+}
+
+impl Translated {
+    fn finish(self) -> Body {
+        match self {
+            Translated::Select(parts) => {
+                let names = parts.names.clone();
+                Body {
+                    plan: parts.finish(Vec::new()),
+                    names,
+                }
+            }
+            Translated::Other(body) => body,
+        }
+    }
+}
+
+/// The clauses of a `Query` that Core knows, after refusing the others.
+struct Clauses<'a> {
+    body: &'a SetExpr,
+    order_by: Option<&'a OrderBy>,
+    limit_clause: Option<&'a LimitClause>,
+    fetch: Option<&'a Fetch>,
+}
+
+fn clauses(q: &Query) -> Result<Clauses<'_>> {
+    let Query {
+        with,
+        body,
+        order_by,
+        limit_clause,
+        fetch,
+        locks,
+        for_clause,
+        settings,
+        format_clause,
+        pipe_operators,
+    } = q;
+    refuse(with.is_some(), "with")?;
+    refuse(!locks.is_empty(), "locking clause")?;
+    refuse(for_clause.is_some(), "for clause")?;
+    refuse(settings.is_some(), "settings")?;
+    refuse(format_clause.is_some(), "format clause")?;
+    refuse(!pipe_operators.is_empty(), "pipe operator")?;
+    Ok(Clauses {
+        body,
+        order_by: order_by.as_ref(),
+        limit_clause: limit_clause.as_ref(),
+        fetch: fetch.as_ref(),
+    })
+}
+
+/// Translates a query at the root, where `ORDER BY`, `LIMIT` and `OFFSET` are allowed.
+pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
+    let c = clauses(q)?;
+    let (fetch, offset) = window(c.limit_clause, c.fetch)?;
+    let items = order_items(c.order_by)?;
+    let mut order = Vec::with_capacity(items.len());
+    let (plan, width) = match translate(cat, c.body)? {
+        Translated::Select(parts) => {
+            let mut extra = Vec::new();
+            for (e, options) in items {
+                order.push(sort_key(parts.sort_column(e, &mut extra)?, options)?);
+            }
+            let width = parts.exprs.len();
+            (parts.finish(extra), width)
+        }
+        Translated::Other(body) => {
+            for (e, options) in items {
+                // Two output columns are never the same column here.
+                let col = output_column(&body.names, |_, _| false, e)?;
+                let Some(col) = col else {
+                    return unsupported("order by non-output column with set operation");
+                };
+                order.push(sort_key(col, options)?);
+            }
+            (body.plan, body.names.len())
+        }
+    };
+    Ok(RawQuery {
+        plan,
+        order,
+        fetch,
+        offset,
+        width,
+    })
+}
+
+/// Translates a query below the root (a derived table or a parenthesized set operand).
+fn subquery(cat: &Catalog, q: &Query) -> Result<Body> {
+    let c = clauses(q)?;
+    refuse(c.order_by.is_some(), "order by in subquery")?;
+    refuse(
+        c.limit_clause.is_some() || c.fetch.is_some(),
+        "limit in subquery",
+    )?;
+    Ok(translate(cat, c.body)?.finish())
+}
+
+fn translate(cat: &Catalog, s: &SetExpr) -> Result<Translated> {
+    match s {
+        SetExpr::Select(select) => Ok(Translated::Select(select_parts(cat, select)?)),
+        SetExpr::Query(q) => Ok(Translated::Other(subquery(cat, q)?)),
+        SetExpr::SetOperation {
+            left,
+            op,
+            set_quantifier,
+            right,
+        } => {
+            set_operation(*op, *set_quantifier)?;
+            let left = translate(cat, left)?.finish();
+            let right = translate(cat, right)?.finish();
+            if left.names.len() != right.names.len() {
+                return fail("set operation sides differ in arity");
+            }
+            Ok(Translated::Other(Body {
+                plan: RawPlan::SetOp {
+                    op: SetOpKind::Union,
+                    all: true,
+                    left: Box::new(left.plan),
+                    right: Box::new(right.plan),
+                },
+                names: left.names,
+            }))
+        }
+        SetExpr::Values(values) => {
+            let (plan, arity) = values_plan(values)?;
+            Ok(Translated::Other(Body {
+                plan,
+                names: vec![None; arity],
+            }))
+        }
+        SetExpr::Insert(_)
+        | SetExpr::Update(_)
+        | SetExpr::Delete(_)
+        | SetExpr::Merge(_)
+        | SetExpr::Table(_) => unsupported(format!("query body {}", variant_name(s))),
+    }
+}
+
+/// Refuses every set operation but `UNION ALL`, the only one Core has. `UNION` (distinct) has a
+/// Core shape, `setOp union false`, but belongs to M2, so it is refused here (`SPEC.md` §2).
+fn set_operation(op: SetOperator, quantifier: SetQuantifier) -> Result<()> {
+    let all = match quantifier {
+        SetQuantifier::All => true,
+        SetQuantifier::None | SetQuantifier::Distinct => false,
+        SetQuantifier::ByName | SetQuantifier::AllByName | SetQuantifier::DistinctByName => {
+            return unsupported("set operation by name");
+        }
+    };
+    match (op, all) {
+        (SetOperator::Union, true) => Ok(()),
+        (SetOperator::Union, false) => unsupported("union distinct"),
+        (SetOperator::Intersect, true) => unsupported("intersect all"),
+        (SetOperator::Intersect, false) => unsupported("intersect distinct"),
+        (SetOperator::Except, true) => unsupported("except all"),
+        (SetOperator::Except, false) => unsupported("except distinct"),
+        (SetOperator::Minus, _) => unsupported("minus"),
+    }
+}
+
+/// A `VALUES` list as a plan, with its arity.
+fn values_plan(values: &Values) -> Result<(RawPlan, usize)> {
+    let Values {
+        explicit_row,
+        value_keyword,
+        rows,
+    } = values;
+    refuse(*explicit_row, "values ROW")?;
+    refuse(*value_keyword, "values VALUE")?;
+    let arity = rows.first().map_or(0, |row| row.content.len());
+    let empty = Scope::default();
+    let mut raw = Vec::with_capacity(rows.len());
+    for row in rows {
+        if row.content.len() != arity {
+            return fail("values rows differ in arity");
+        }
+        raw.push(
+            row.content
+                .iter()
+                .map(|e| expr(&empty, e))
+                .collect::<Result<Vec<_>>>()?,
+        );
+    }
+    Ok((RawPlan::Values { arity, rows: raw }, arity))
+}
+
+/// A translated `SELECT` before its projection is built, so that the root can add `ORDER BY`
+/// expressions to it.
+struct SelectParts {
+    /// The `FROM` and `WHERE` plan.
+    input: RawPlan,
+    scope: Scope,
+    /// The select-list expressions over `input`.
+    exprs: Vec<RawExpr>,
+    names: Vec<Option<Name>>,
+    distinct: bool,
+}
+
+impl SelectParts {
+    /// The projection of the select list followed by `extra`, under `distinct` if asked.
+    fn finish(self, extra: Vec<RawExpr>) -> RawPlan {
+        let mut exprs = self.exprs;
+        exprs.extend(extra);
+        let project = RawPlan::Project {
+            input: Box::new(self.input),
+            exprs,
+        };
+        if self.distinct {
+            RawPlan::Distinct(Box::new(project))
+        } else {
+            project
+        }
+    }
+
+    /// The column of the full schema an `ORDER BY` expression sorts by: an ordinal, an output
+    /// column name, a select-list expression, or else a new column appended to `extra`.
+    fn sort_column(&self, e: &Expr, extra: &mut Vec<RawExpr>) -> Result<usize> {
+        let width = self.exprs.len();
+        // Output columns of one name are the same column if they compute the same expression.
+        let same = |i: usize, j: usize| self.exprs.get(i) == self.exprs.get(j);
+        if let Some(col) = output_column(&self.names, same, e)? {
+            return Ok(col);
+        }
+        let raw = expr(&self.scope, e)?;
+        if let Some(i) = self.exprs.iter().position(|x| *x == raw) {
+            return Ok(i);
+        }
+        if let Some(j) = extra.iter().position(|x| *x == raw) {
+            return Ok(width + j);
+        }
+        refuse(self.distinct, "order by non-output column with distinct")?;
+        extra.push(raw);
+        Ok(width + extra.len() - 1)
+    }
+}
+
+/// The output column an `ORDER BY` expression names, by ordinal (possibly in parentheses) or by
+/// output name, among output columns called `names`; `None` if it does neither. Several columns
+/// of the name are ambiguous unless `same` says each is the first one.
+fn output_column(
+    names: &[Option<Name>],
+    same: impl Fn(usize, usize) -> bool,
+    e: &Expr,
+) -> Result<Option<usize>> {
+    if let Some(k) = unsigned_integer(e) {
+        return ordinal(k, names.len()).map(Some);
+    }
+    let Expr::Identifier(ident) = e else {
+        return Ok(None);
+    };
+    let name = ident_name(ident);
+    let mut positions = names
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.as_deref() == Some(name.as_str()))
+        .map(|(i, _)| i);
+    let Some(first) = positions.next() else {
+        return Ok(None);
+    };
+    if positions.all(|i| same(first, i)) {
+        Ok(Some(first))
+    } else {
+        fail(format!("ambiguous output column {name}"))
+    }
+}
+
+fn ordinal(k: u64, width: usize) -> Result<usize> {
+    match usize::try_from(k) {
+        Ok(k) if (1..=width).contains(&k) => Ok(k - 1),
+        _ => fail(format!("order by ordinal {k} out of range")),
+    }
+}
+
+fn order_items(order_by: Option<&OrderBy>) -> Result<Vec<(&Expr, &OrderByOptions)>> {
+    let Some(OrderBy { kind, interpolate }) = order_by else {
+        return Ok(Vec::new());
+    };
+    refuse(interpolate.is_some(), "order by INTERPOLATE")?;
+    match kind {
+        OrderByKind::All(_) => unsupported("order by all"),
+        OrderByKind::Expressions(items) => items
+            .iter()
+            .map(
+                |OrderByExpr {
+                     expr,
+                     options,
+                     with_fill,
+                 }| {
+                    refuse(with_fill.is_some(), "order by WITH FILL")?;
+                    Ok((expr, options))
+                },
+            )
+            .collect(),
+    }
+}
+
+/// A sort key. Without `NULLS FIRST`/`LAST`, NULLs sort as the smallest value.
+fn sort_key(col: usize, options: &OrderByOptions) -> Result<SortKey> {
+    let desc = match &options.sort {
+        None | Some(OrderBySort::Asc) => false,
+        Some(OrderBySort::Desc) => true,
+        Some(OrderBySort::Using(_)) => return unsupported("order by USING"),
+    };
+    Ok(SortKey {
+        col,
+        desc,
+        nulls_first: options.nulls_first.unwrap_or(!desc),
+    })
+}
+
+/// The root's row window: `(fetch, offset)`.
+fn window(limit: Option<&LimitClause>, fetch: Option<&Fetch>) -> Result<(Option<u64>, u64)> {
+    let (mut count, offset) = match limit {
+        None => (None, 0),
+        Some(LimitClause::LimitOffset {
+            limit,
+            offset,
+            limit_by,
+        }) => {
+            refuse(!limit_by.is_empty(), "limit by")?;
+            let count = match limit {
+                None => None,
+                Some(e) => {
+                    Some(unsigned_integer(e).map_or_else(|| unsupported("limit expression"), Ok)?)
+                }
+            };
+            let offset = match offset {
+                None => 0,
+                Some(Offset { value, rows: _ }) => {
+                    unsigned_integer(value).map_or_else(|| unsupported("offset expression"), Ok)?
+                }
+            };
+            (count, offset)
+        }
+        Some(LimitClause::OffsetCommaLimit { .. }) => return unsupported("limit with comma"),
+    };
+    if let Some(Fetch {
+        with_ties,
+        percent,
+        quantity,
+    }) = fetch
+    {
+        refuse(*with_ties, "fetch WITH TIES")?;
+        refuse(*percent, "fetch PERCENT")?;
+        if count.is_some() {
+            return fail("both limit and fetch");
+        }
+        count = Some(match quantity {
+            None => 1,
+            Some(e) => unsigned_integer(e).map_or_else(|| unsupported("fetch expression"), Ok)?,
+        });
+    }
+    Ok((count, offset))
+}
+
+/// Refuses every clause of a `SELECT` outside Core. The full destructuring makes a new
+/// `sqlparser` field a compile error here rather than a silently ignored clause.
+fn refuse_select_clauses(select: &Select) -> Result<()> {
+    let Select {
+        select_token: _,
+        optimizer_hints,
+        distinct: _,
+        select_modifiers,
+        top,
+        top_before_distinct: _,
+        projection: _,
+        exclude,
+        into,
+        from: _,
+        lateral_views,
+        prewhere,
+        selection: _,
+        connect_by,
+        group_by,
+        cluster_by,
+        distribute_by,
+        sort_by,
+        having,
+        named_window,
+        qualify,
+        window_before_qualify: _,
+        value_table_mode,
+        flavor,
+    } = select;
+    refuse(!optimizer_hints.is_empty(), "optimizer hint")?;
+    refuse(select_modifiers.is_some(), "select modifier")?;
+    refuse(top.is_some(), "select TOP")?;
+    refuse(exclude.is_some(), "select EXCLUDE")?;
+    refuse(into.is_some(), "select INTO")?;
+    refuse(!lateral_views.is_empty(), "lateral view")?;
+    refuse(prewhere.is_some(), "prewhere")?;
+    refuse(!connect_by.is_empty(), "connect by")?;
+    match group_by {
+        GroupByExpr::Expressions(exprs, modifiers) if exprs.is_empty() && modifiers.is_empty() => {}
+        GroupByExpr::Expressions(..) | GroupByExpr::All(_) => return unsupported("group by"),
+    }
+    refuse(having.is_some(), "having")?;
+    refuse(
+        !cluster_by.is_empty() || !distribute_by.is_empty() || !sort_by.is_empty(),
+        "hive clauses",
+    )?;
+    refuse(!named_window.is_empty(), "window clause")?;
+    refuse(qualify.is_some(), "qualify")?;
+    refuse(value_table_mode.is_some(), "select AS VALUE")?;
+    match flavor {
+        SelectFlavor::Standard => Ok(()),
+        SelectFlavor::FromFirst | SelectFlavor::FromFirstNoSelect => {
+            unsupported("from-first select")
+        }
+    }
+}
+
+fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
+    refuse_select_clauses(select)?;
+    let Select {
+        distinct,
+        projection,
+        from,
+        selection,
+        ..
+    } = select;
+    let distinct = match distinct {
+        None | Some(Distinct::All) => false,
+        Some(Distinct::Distinct) => true,
+        Some(Distinct::On(_)) => return unsupported("distinct on"),
+    };
+    let (mut input, scope) = from_clause(cat, from)?;
+    if let Some(pred) = selection {
+        input = RawPlan::Filter {
+            input: Box::new(input),
+            pred: expr(&scope, pred)?,
+        };
+    }
+    let mut exprs = Vec::with_capacity(projection.len());
+    let mut names = Vec::with_capacity(projection.len());
+    for item in projection {
+        let expanded: Expanded = match item {
+            SelectItem::UnnamedExpr(e) => {
+                exprs.push(expr(&scope, e)?);
+                names.push(implicit_name(e));
+                continue;
+            }
+            SelectItem::ExprWithAlias { expr: e, alias } => {
+                exprs.push(expr(&scope, e)?);
+                names.push(Some(ident_name(alias)));
+                continue;
+            }
+            SelectItem::ExprWithAliases { .. } => {
+                return unsupported("select item with several aliases");
+            }
+            SelectItem::Wildcard(options) => {
+                plain_wildcard(options)?;
+                if from.is_empty() {
+                    return fail("* without FROM");
+                }
+                scope.all()
+            }
+            SelectItem::QualifiedWildcard(kind, options) => {
+                plain_wildcard(options)?;
+                match kind {
+                    SelectItemQualifiedWildcardKind::ObjectName(name) => {
+                        scope.qualified_all(&object_name(name)?)?
+                    }
+                    SelectItemQualifiedWildcardKind::Expr(_) => {
+                        return unsupported("wildcard on expression");
+                    }
+                }
+            }
+        };
+        for (position, name) in expanded {
+            exprs.push(RawExpr::col(position));
+            names.push(name.cloned());
+        }
+    }
+    Ok(SelectParts {
+        input,
+        scope,
+        exprs,
+        names,
+        distinct,
+    })
+}
+
+/// The name of an unaliased select-list column: the column name of a column reference.
+fn implicit_name(e: &Expr) -> Option<Name> {
+    if let Expr::Identifier(ident) = e {
+        Some(ident_name(ident))
+    } else if let Expr::CompoundIdentifier(parts) = e {
+        parts.last().map(ident_name)
+    } else {
+        None
+    }
+}
+
+fn plain_wildcard(options: &WildcardAdditionalOptions) -> Result<()> {
+    let WildcardAdditionalOptions {
+        wildcard_token: _,
+        opt_ilike,
+        opt_exclude,
+        opt_except,
+        opt_replace,
+        opt_rename,
+        opt_alias,
+    } = options;
+    refuse(
+        opt_ilike.is_some()
+            || opt_exclude.is_some()
+            || opt_except.is_some()
+            || opt_replace.is_some()
+            || opt_rename.is_some()
+            || opt_alias.is_some(),
+        "wildcard options",
+    )
+}
+
+/// `FROM a, b, ...`: comma joins are inner joins on `TRUE`. Without `FROM`, one empty row.
+fn from_clause(cat: &Catalog, from: &[TableWithJoins]) -> Result<(RawPlan, Scope)> {
+    let mut acc: Option<(RawPlan, Scope)> = None;
+    for item in from {
+        let (plan, scope) = table_with_joins(cat, item)?;
+        acc = Some(match acc {
+            None => (plan, scope),
+            Some((left, left_scope)) => (cross(left, plan), left_scope.concat(scope)),
+        });
+    }
+    Ok(acc.unwrap_or_else(|| {
+        (
+            RawPlan::Values {
+                arity: 0,
+                rows: vec![Vec::new()],
+            },
+            Scope::default(),
+        )
+    }))
+}
+
+fn cross(left: RawPlan, right: RawPlan) -> RawPlan {
+    RawPlan::Join {
+        kind: JoinKind::Inner,
+        left: Box::new(left),
+        right: Box::new(right),
+        on: RawExpr::Lit(Literal::Bool(true)),
+    }
+}
+
+fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Scope)> {
+    let (mut plan, mut scope) = factor(cat, &item.relation)?;
+    for Join {
+        relation,
+        global,
+        join_operator,
+    } in &item.joins
+    {
+        refuse(*global, "join GLOBAL")?;
+        let (right, right_scope) = factor(cat, relation)?;
+        let scope_after = scope.concat(right_scope);
+        let on = match join_operator {
+            JoinOperator::Join(constraint) | JoinOperator::Inner(constraint) => match constraint {
+                JoinConstraint::On(e) => expr(&scope_after, e)?,
+                JoinConstraint::Using(_) | JoinConstraint::UsingAlias(..) => {
+                    return unsupported("join USING");
+                }
+                JoinConstraint::Natural => return unsupported("natural join"),
+                JoinConstraint::None => return unsupported("join without condition"),
+            },
+            JoinOperator::CrossJoin(constraint) => match constraint {
+                JoinConstraint::None => RawExpr::Lit(Literal::Bool(true)),
+                JoinConstraint::On(_)
+                | JoinConstraint::Using(_)
+                | JoinConstraint::UsingAlias(..)
+                | JoinConstraint::Natural => return unsupported("cross join with condition"),
+            },
+            // Every other join has no Core shape. A right join is a left join swapped (M2).
+            JoinOperator::Left(_) | JoinOperator::LeftOuter(_) => return unsupported("join left"),
+            JoinOperator::Right(_) | JoinOperator::RightOuter(_) => {
+                return unsupported("join right");
+            }
+            JoinOperator::FullOuter(_) => return unsupported("join full"),
+            JoinOperator::Semi(_) => return unsupported("join semi"),
+            JoinOperator::LeftSemi(_) => return unsupported("join left semi"),
+            JoinOperator::RightSemi(_) => return unsupported("join right semi"),
+            JoinOperator::Anti(_) => return unsupported("join anti"),
+            JoinOperator::LeftAnti(_) => return unsupported("join left anti"),
+            JoinOperator::RightAnti(_) => return unsupported("join right anti"),
+            JoinOperator::CrossApply => return unsupported("cross apply"),
+            JoinOperator::OuterApply => return unsupported("outer apply"),
+            JoinOperator::AsOf { .. } => return unsupported("asof join"),
+            JoinOperator::StraightJoin(_) => return unsupported("straight join"),
+            JoinOperator::ArrayJoin
+            | JoinOperator::LeftArrayJoin
+            | JoinOperator::InnerArrayJoin => return unsupported("array join"),
+        };
+        plan = RawPlan::Join {
+            kind: JoinKind::Inner,
+            left: Box::new(plan),
+            right: Box::new(right),
+            on,
+        };
+        scope = scope_after;
+    }
+    Ok((plan, scope))
+}
+
+fn factor(cat: &Catalog, f: &TableFactor) -> Result<(RawPlan, Scope)> {
+    match f {
+        TableFactor::Table {
+            name,
+            alias,
+            args,
+            with_hints,
+            version,
+            with_ordinality,
+            partitions,
+            json_path,
+            sample,
+            index_directives,
+            inheritance,
+        } => {
+            refuse(args.is_some(), "table function")?;
+            refuse(
+                !with_hints.is_empty()
+                    || version.is_some()
+                    || *with_ordinality
+                    || !partitions.is_empty()
+                    || json_path.is_some()
+                    || sample.is_some()
+                    || !index_directives.is_empty()
+                    || inheritance.is_some(),
+                "table reference options",
+            )?;
+            let table = object_name(name)?;
+            let columns = cat.table(&table)?.iter().cloned().map(Some).collect();
+            let (qualifier, columns) = aliased(alias.as_ref(), Some(table.clone()), columns)?;
+            Ok((RawPlan::Scan(table), Scope::single(qualifier, columns)))
+        }
+        TableFactor::Derived {
+            lateral,
+            subquery: q,
+            alias,
+            sample,
+        } => {
+            refuse(*lateral, "lateral")?;
+            refuse(sample.is_some(), "table sample")?;
+            let body = subquery(cat, q)?;
+            let (qualifier, columns) = aliased(alias.as_ref(), None, body.names)?;
+            Ok((body.plan, Scope::single(qualifier, columns)))
+        }
+        TableFactor::NestedJoin {
+            table_with_joins: inner,
+            alias,
+        } => {
+            refuse(alias.is_some(), "aliased parenthesized join")?;
+            table_with_joins(cat, inner)
+        }
+        TableFactor::TableFunction { .. }
+        | TableFactor::Function { .. }
+        | TableFactor::UNNEST { .. }
+        | TableFactor::JsonTable { .. }
+        | TableFactor::OpenJsonTable { .. }
+        | TableFactor::Pivot { .. }
+        | TableFactor::Unpivot { .. }
+        | TableFactor::UnpivotExpr { .. }
+        | TableFactor::MatchRecognize { .. }
+        | TableFactor::XmlTable { .. }
+        | TableFactor::SemanticView { .. } => {
+            unsupported(format!("table factor {}", variant_name(f)))
+        }
+    }
+}
+
+/// The qualifier and column names of a `FROM` item after its alias.
+fn aliased(
+    alias: Option<&TableAlias>,
+    qualifier: Option<Name>,
+    columns: Vec<Option<Name>>,
+) -> Result<(Option<Name>, Vec<Option<Name>>)> {
+    let Some(TableAlias {
+        explicit: _,
+        name,
+        columns: renamed,
+        at,
+    }) = alias
+    else {
+        return Ok((qualifier, columns));
+    };
+    refuse(at.is_some(), "table alias AT")?;
+    if renamed.is_empty() {
+        return Ok((Some(ident_name(name)), columns));
+    }
+    if renamed.len() != columns.len() {
+        return fail("column alias count differs from the relation's arity");
+    }
+    let renamed = renamed
+        .iter()
+        .map(|TableAliasColumnDef { name, data_type }| {
+            refuse(data_type.is_some(), "typed column alias")?;
+            Ok(Some(ident_name(name)))
+        })
+        .collect::<Result<_>>()?;
+    Ok((Some(ident_name(name)), renamed))
+}

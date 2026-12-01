@@ -1,24 +1,31 @@
 import Tests.Guards
+import Tests.Runner
 import Tests.AxiomCheck
 
 /-!
 # `lake test`
 
-Importing `Tests.Guards` and `Tests.AxiomCheck` makes Lake build them first, which
-runs every `#guard` and the axiom check. This executable then scans the sources
-for escape hatches (`SPEC.md` §13, `AGENTS.md`).
+Importing `Tests.Guards`, `Tests.Runner` and `Tests.AxiomCheck` makes Lake build
+them first, which runs every `#guard` and the axiom check. This executable then
+scans the sources under `Sqlemma/` and `Runner/` for escape hatches (`SPEC.md`
+§13, `AGENTS.md`).
 
 Comments and string literals are stripped before scanning, so prose may name
 the forbidden words.
 -/
 
-/-- Words forbidden in every source file under `Sqlemma/`. -/
+/-- The directories scanned. `Runner/` is untrusted test tooling, but it is held to
+the same rules as the compute modules: no escape hatches and no Mathlib. -/
+def scannedDirs : List System.FilePath := ["Sqlemma", "Runner"]
+
+/-- Words forbidden in every scanned source file. -/
 def forbiddenEverywhere : List String :=
   ["sorry", "admit", "axiom", "native_decide", "implemented_by", "extern", "unsafe", "partial",
    "opaque"]
 
 /-- Words also forbidden in compute modules; every module under `Sqlemma/` is a
-compute module until the proof library arrives in M1 step 3. -/
+compute module until the proof library arrives in M1 step 3, and `Runner/` follows
+the same rules. -/
 def forbiddenInCompute : List String :=
   ["noncomputable", "Classical", "panic!", "get!", "unreachable!", "Mathlib"]
 
@@ -56,10 +63,13 @@ partial def leanFiles (dir : System.FilePath) : IO (Array System.FilePath) := do
   return out
 
 def main : IO UInt32 := do
-  let files ← leanFiles "Sqlemma"
-  if files.isEmpty then
-    IO.eprintln "escape-hatch scan: no files under Sqlemma/"
-    return 1
+  let mut files := #[]
+  for dir in scannedDirs do
+    let found ← leanFiles dir
+    if found.isEmpty then
+      IO.eprintln s!"escape-hatch scan: no files under {dir}/"
+      return 1
+    files := files ++ found
   let forbidden := forbiddenEverywhere ++ forbiddenInCompute
   let mut failures := 0
   for file in files do

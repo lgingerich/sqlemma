@@ -7,35 +7,64 @@ Portable SQL as parsed by the `sqlparser` crate's `GenericDialect` (`SPEC.md` §
 Core (M1) has 64-bit integers, text and Booleans.
 
 Behaviour comes first from the engine-independent records of the conformance
-corpus and, where no record pins it, from the SQL standard. The conformance
-harness does not exist yet (M1 step 2), so every behaviour below is currently
-**unpinned**: it follows the cited standard rule (ISO/IEC 9075-2) and is
-revisited once the corpus runs.
+corpus and, where no record pins it, from the SQL standard. A behaviour is
+**pinned** when some engine-independent record passes with it and fails with
+the alternative. Each pinned behaviour below cites one such record, as a file
+under `testdata/sqllogictest` and the line of its header; they were found by
+running the whole corpus against a runner with that one behaviour changed.
+
+## Pinned behaviours
+
+* Integer division truncates toward zero:
+  `test/random/aggregates/slt_good_48.test:34551`,
+  `SELECT DISTINCT * FROM tab0 AS cor0 WHERE NOT col1 / - col0 > - col1`, expects
+  no row and returns rows if division rounds toward negative infinity (three
+  more records in `test/random/aggregates` agree). The standard leaves the
+  precision and scale of an exact quotient implementation-defined.
+* Arithmetic is strict, a `NULL` operand gives `NULL`:
+  `test/random/expr/slt_good_35.test:86872`,
+  `SELECT ALL 97 + NULLIF ( ( - 56 ), - ( - - 56 ) ) AS col1`, expects `NULL`
+  (about a thousand records agree).
+* Comparisons are strict: `test/random/aggregates/slt_good_0.test:397`,
+  `SELECT ALL * FROM tab1 AS cor0 WHERE NOT NULL <= 43`, expects no row (over
+  ten thousand records agree).
 
 ## Unpinned behaviours
 
 Each cites the rule of ISO/IEC 9075-2 (SQL/Foundation) it follows, by subclause
-name. Subclause numbers differ between editions, so none are given.
+name. Subclause numbers differ between editions, so none are given. For each,
+the whole corpus gives the same statuses with the alternative named, unless
+stated otherwise.
 
 * Integer arithmetic whose exact result is outside the 64-bit range is an error:
   "data exception — numeric value out of range" (SQLSTATE 22003),
-  <numeric value expression>, General Rules.
+  <numeric value expression>, General Rules. Alternative tried: wrapping.
 * Division by zero is an error: "data exception — division by zero"
   (SQLSTATE 22012), <numeric value expression>; likewise `MOD` with a zero
-  divisor, <numeric value function>.
-* Integer division truncates toward zero. The standard leaves the precision and
-  scale of an exact quotient implementation-defined; `SPEC.md` §5 fixes
-  truncation.
+  divisor, <numeric value function>. **Contradicted** by two engine-independent
+  records, which expect a result where a division by zero is evaluated:
+  `test/random/aggregates/slt_good_7.test:72147`
+  (`SELECT DISTINCT * FROM tab1 WHERE NOT - col2 / - 0 < ( NULL )`) and
+  `test/random/aggregates/slt_good_124.test:60038`
+  (`SELECT * FROM tab1 WHERE NOT ( NULL ) NOT BETWEEN col0 / - - 0 AND ( - ( - col1 ) )`),
+  both expecting no row. With division by zero giving `NULL` both pass and no
+  other record changes. `SPEC.md` §5 leaves this to the project owner.
 * The remainder has the sign of the dividend, as `MOD` in <numeric value
-  function> specifies.
+  function> specifies. Alternative tried: the sign of the divisor.
 * Text compares by code point, both for `=` and for ordering; there is no
-  collation. `SPEC.md` §5 fixes this.
+  collation. `SPEC.md` §5 fixes this. Alternative tried: case-insensitive
+  ordering.
 * `FALSE` sorts before `TRUE` (<comparison predicate>, General Rules).
-* Every function is strict: a `NULL` operand gives `NULL` (<numeric value
-  expression>, <comparison predicate> and <string value expression>, General
-  Rules).
+  Alternative tried: `TRUE` first.
+* `||` is strict: a `NULL` operand gives `NULL` (<string value expression>,
+  General Rules).
 * Grouping equality is identity at every type, so `keyIsId` and `eqIsKeyEq`
   hold.
+* Without `NULLS FIRST` or `NULLS LAST`, `NULL` sorts as the smallest value: the
+  conformance front end sets `nullsFirst = !desc` on every sort key. The
+  standard makes the default null ordering implementation-defined (<sort
+  specification list>, General Rules). Alternative tried: `NULL` as the largest
+  value.
 -/
 
 namespace Sqlemma.Generic

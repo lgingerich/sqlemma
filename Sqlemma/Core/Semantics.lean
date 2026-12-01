@@ -1,0 +1,368 @@
+module
+
+public import Mathlib.Data.Multiset.Basic
+public import Mathlib.Data.Multiset.Bind
+public import Mathlib.Data.Set.Basic
+public import Sqlemma.Core.Plan
+
+/-!
+# Trusted SQL semantics
+
+This module is the trusted specification (`SPEC.md` §1.2, §6). Every rewrite
+law in `Laws/` is proved against `eval` and the three relations defined here,
+and `Core/ExecSound.lean` proves that the executable evaluator `exec` agrees
+with `eval`.
+
+Key design points (`SPEC.md` §6):
+
+* **Bags:** a plan returns a finite bag (`Multiset`) of rows.
+* **Choice:** every evaluation returns a set of outcomes (`Outcomes`), where
+  a set with more than one element represents implementation-defined choice
+  (e.g., choosing a representative from a grouping-key class when `gkey` is
+  non-injective, or breaking ties in a query's `ORDER BY`).
+* **Errors:** there is a single indistinguishable error value `.error ()`.
+  Operators absorb errors and evaluate all children and expressions; `and`,
+  `or`, `eq`, `notDistinct`, `Exprs.cons`, `Rows.cons`, `join` and `setOp`
+  evaluate both operands symmetrically via `Outcomes.both`; only `ite` and
+  `coalesce` are lazy via `Outcomes.bind`.
+* **Relations:** `Equiv` (`O₂ = O₁`), `Refines` (`O₂ ⊆ O₁`) and
+  `RefinesRemoveErr` (`.error () ∉ O₁ → O₂ ⊆ O₁`), all parameterized by a list
+  of integrity constraints `C`.
+-/
+
+@[expose] public section
+
+namespace Sqlemma
+
+variable {D : Dialect}
+
+/-- A model for evaluation: a finite database and a statement environment
+(`SPEC.md` §6.1). -/
+structure Model (D : Dialect) where
+  db : DB D
+  env : D.Env
+
+/-- A finite bag of rows of schema `s` (`SPEC.md` §6.1). -/
+abbrev Bag (D : Dialect) (s : Schema D) := Multiset (Row D s)
+
+/-- A set of possible evaluation outcomes: each outcome is either `.error ()`
+or a value of type `α` (`SPEC.md` §6.1). -/
+abbrev Outcomes (α : Type) := Set (Except Unit α)
+
+namespace Outcomes
+
+/-- A single successful outcome. -/
+def pure {α : Type} (a : α) : Outcomes α := {.ok a}
+
+/-- A single error outcome. -/
+def err {α : Type} : Outcomes α := {.error ()}
+
+/-- The singleton outcome set of a deterministic `Except` result. -/
+def ofExcept {α : Type} (r : Except Unit α) : Outcomes α := {r}
+
+/-- Apply a pure function to every successful outcome, keeping errors unchanged. -/
+def map {α β : Type} (f : α → β) (ox : Outcomes α) : Outcomes β :=
+  { r | ∃ x ∈ ox, r = x.map f }
+
+/-- Sequential (lazy) composition of outcomes: an error in `ox` propagates without
+evaluating `f`; every successful outcome of `ox` is passed to `f`. -/
+def bind {α β : Type} (ox : Outcomes α) (f : α → Outcomes β) : Outcomes β :=
+  { r | (r = .error () ∧ .error () ∈ ox) ∨ ∃ a, .ok a ∈ ox ∧ r ∈ f a }
+
+/-- Symmetric strict binary composition of outcomes (`SPEC.md` §6.3): both `ox`
+and `oy` are evaluated; if either yields `.error ()`, the combined outcome is
+`.error ()`; if both succeed, `g` combines their values. -/
+def both {α β γ : Type} (ox : Outcomes α) (oy : Outcomes β) (g : α → β → Outcomes γ) :
+    Outcomes γ :=
+  { r | ∃ rx ∈ ox, ∃ ry ∈ oy,
+      match rx, ry with
+      | .ok a, .ok b => r ∈ g a b
+      | _, _ => r = .error () }
+
+end Outcomes
+
+/-- `out` is a valid `DISTINCT` representative of bag `b` (`SPEC.md` §5.1, §6.4):
+every row of `out` comes from `b`, no two rows of `out` share a grouping key,
+and every grouping key present in `b` is represented in `out`. -/
+def IsDistinctRep {s : Schema D} (b out : Bag D s) : Prop :=
+  (∀ r ∈ out, r ∈ b) ∧
+  (out.map Row.key).Nodup ∧
+  (∀ r ∈ b, Row.key r ∈ out.map Row.key)
+
+/-- All valid outcomes of `DISTINCT` on a bag `b`: one member of each key class
+of `b`. -/
+def distinctOutcomes {s : Schema D} (b : Bag D s) : Outcomes (Bag D s) :=
+  { r | ∃ out, IsDistinctRep b out ∧ r = .ok out }
+
+/-- Evaluate `f` on every element of a list, collecting the outputs or failing if
+any element fails. -/
+def evalListMap {α β : Type} : List α → (α → Outcomes β) → Outcomes (List β)
+  | [], _ => Outcomes.pure []
+  | x :: xs, f => Outcomes.both (f x) (evalListMap xs f) fun y ys => Outcomes.pure (y :: ys)
+
+/-- Lift per-row evaluation `f` to a bag `b`: evaluate `f` on every element of
+any list representation of `b` and read the resulting list back as a bag.
+(The outcome set is independent of the chosen list order.) -/
+def evalBagMap {α β : Type} (b : Multiset α) (f : α → Outcomes β) : Outcomes (Multiset β) :=
+  { r | ∃ xs : List α, (xs : Multiset α) = b ∧
+      r ∈ (evalListMap xs f).map Multiset.ofList }
+
+/-- Evaluate a three-valued predicate `p` on every element of a list, keeping
+elements where `p` evaluates to `some true` and failing if any element fails. -/
+def evalListFilter {α : Type} : List α → (α → Outcomes (Option Bool)) → Outcomes (List α)
+  | [], _ => Outcomes.pure []
+  | x :: xs, p =>
+    Outcomes.both (p x) (evalListFilter xs p) fun v ys =>
+      Outcomes.pure (if v = some true then x :: ys else ys)
+
+/-- Lift per-row three-valued filtering `p` to a bag `b`: evaluate `p` on every
+element of any list representation of `b`, keeping elements where `p` is
+`some true` and failing if any element fails. (The outcome set is independent
+of the chosen list order.) -/
+def evalBagFilter {α : Type} (b : Multiset α) (p : α → Outcomes (Option Bool)) :
+    Outcomes (Multiset α) :=
+  { r | ∃ xs : List α, (xs : Multiset α) = b ∧
+      r ∈ (evalListFilter xs p).map Multiset.ofList }
+
+mutual
+
+/-- Evaluate a scalar expression under a model and valuation (`SPEC.md` §6.1, §6.3). -/
+def evalE (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {t : D.Ty} → Expr D Γ t → Outcomes (Option (D.Val t))
+  | _, .var v => Outcomes.pure (ρ.lookup v)
+  | _, .lit c => Outcomes.pure c
+  | _, .call f es =>
+    (evalEs M ρ es).bind fun xs => Outcomes.ofExcept (D.evalOp M.env f xs)
+  | _, .and a b =>
+    Outcomes.both (evalE M ρ a) (evalE M ρ b) fun x y =>
+      Outcomes.pure (ofTruth (kleeneAnd (truthOf x) (truthOf y)))
+  | _, .or a b =>
+    Outcomes.both (evalE M ρ a) (evalE M ρ b) fun x y =>
+      Outcomes.pure (ofTruth (kleeneOr (truthOf x) (truthOf y)))
+  | _, .not a =>
+    (evalE M ρ a).bind fun x => Outcomes.pure (ofTruth ((truthOf x).map (!·)))
+  | _, .ite c a b =>
+    (evalE M ρ c).bind fun x =>
+      if truthOf x = some true then evalE M ρ a else evalE M ρ b
+  | _, .coalesce a b =>
+    (evalE M ρ a).bind fun x =>
+      match x with
+      | some v => Outcomes.pure (some v)
+      | none => evalE M ρ b
+  | _, .isNull a =>
+    (evalE M ρ a).bind fun x => Outcomes.pure (some (D.ofBool x.isNone))
+  | _, .eq (t := t) a b =>
+    Outcomes.both (evalE M ρ a) (evalE M ρ b) fun x y =>
+      match x, y with
+      | some x, some y => Outcomes.ofExcept ((D.evalEq t x y).map ofTruth)
+      | _, _ => Outcomes.pure none
+  | _, .notDistinct (t := t) a b =>
+    Outcomes.both (evalE M ρ a) (evalE M ρ b) fun x y =>
+      Outcomes.pure (some (D.ofBool (Row.keyEqVal t x y)))
+
+/-- Evaluate a list of scalar expressions into a row, evaluating every expression
+symmetrically (`SPEC.md` §6.3). -/
+def evalEs (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {ts : Schema D} → Exprs D Γ ts → Outcomes (Row D ts)
+  | _, .nil => Outcomes.pure .nil
+  | _, .cons e es =>
+    Outcomes.both (evalE M ρ e) (evalEs M ρ es) fun x xs => Outcomes.pure (.cons x xs)
+
+/-- Evaluate a relational plan to a set of possible bag outcomes (`SPEC.md` §6.1, §6.4). -/
+def eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {s : Schema D} → Plan D Γ s → Outcomes (Bag D s)
+  | _, .scan t => Outcomes.pure (M.db.rows t : Bag D t.schema)
+  | _, .values rs => evalRows M ρ rs
+  | _, .filter p e =>
+    (eval M ρ p).bind fun b =>
+      evalBagFilter b fun r => (evalE M (.row r ρ) e).map truthOf
+  | _, .project p es =>
+    (eval M ρ p).bind fun b =>
+      evalBagMap b fun r => evalEs M (.row r ρ) es
+  | _, .distinct p =>
+    (eval M ρ p).bind distinctOutcomes
+  | _, .join .inner l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalBagFilter ((bl.product br).map fun xy => Row.append xy.1 xy.2) fun xy =>
+        (evalE M (.row xy ρ) c).map truthOf
+  | _, .setOp .union all l r =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      if all then Outcomes.pure (bl + br)
+      else distinctOutcomes (bl + br)
+
+/-- Evaluate the rows of a `values` plan into a bag, evaluating every row
+symmetrically. -/
+def evalRows (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {s : Schema D} → Rows D Γ s → Outcomes (Bag D s)
+  | _, .nil => Outcomes.pure 0
+  | _, .cons es rs =>
+    Outcomes.both (evalEs M ρ es) (evalRows M ρ rs) fun r b => Outcomes.pure (r ::ₘ b)
+
+end
+
+/-- Evaluate a top-level query (`SPEC.md` §6.1, §6.4): evaluate the underlying
+plan, take any ordering of its output bag consistent with `q.order`, apply
+`offset` and `fetch`, and select the output columns `q.output`. -/
+def evalQ (M : Model D) {out : Schema D} (q : Query D out) : Outcomes (List (Row D out)) :=
+  (eval M .nil q.plan).bind fun b =>
+    { r | ∃ xs : List (Row D q.full),
+        (xs : Bag D q.full) = b ∧
+        xs.Pairwise (fun x y => cmpRows q.order x y ≠ .gt) ∧
+        r = .ok ((sliceRows q.offset q.fetch xs).map fun row => row.select q.output) }
+
+/-! ## Integrity constraints -/
+
+/-- An integrity constraint on a database (`SPEC.md` §6.1). Core (M1) has no
+constraint constructors; `notNull`, `unique`, `primaryKey` and `foreignKey`
+arrive with M2 without changing any relation signature. -/
+inductive Constraint (D : Dialect) : Type where
+
+/-- Whether model `M` satisfies a single integrity constraint. -/
+def Constraint.Holds (_M : Model D) (c : Constraint D) : Prop :=
+  nomatch c
+
+/-- Whether model `M` satisfies every constraint in `C` (`SPEC.md` §6.1). -/
+def Satisfies (M : Model D) (C : List (Constraint D)) : Prop :=
+  ∀ c ∈ C, c.Holds M
+
+/-- Notation `M ⊨ C` for `Satisfies M C`. -/
+infix:50 " ⊨ " => Satisfies
+
+/-! ## Semantic relations -/
+
+/-- The three nested semantic guarantees a rewrite rule can satisfy (`SPEC.md` §6.5). -/
+inductive Guarantee where
+  /-- Indistinguishable: the rewritten outcome set equals the original (`O₂ = O₁`). -/
+  | equiv
+  /-- Choice refinement: the rewritten outcome set is a subset of the original (`O₂ ⊆ O₁`). -/
+  | refines
+  /-- Error-removing refinement: whenever the original cannot fail, the rewritten
+  outcome set is a subset of the original (`.error () ∉ O₁ → O₂ ⊆ O₁`). -/
+  | refinesRemoveErr
+  deriving DecidableEq, Repr
+
+/-- The outcome-set relation corresponding to a guarantee `g`, where `o₁` is the
+original outcome set and `o₂` is the rewritten outcome set (`SPEC.md` §6.5). -/
+def Outcomes.Rel {α : Type} : Guarantee → Outcomes α → Outcomes α → Prop
+  | .equiv, o₁, o₂ => o₂ = o₁
+  | .refines, o₁, o₂ => o₂ ⊆ o₁
+  | .refinesRemoveErr, o₁, o₂ => .error () ∉ o₁ → o₂ ⊆ o₁
+
+/-- Plan `q` satisfies guarantee `g` with respect to original plan `p` under
+constraints `C`: for every model `M ⊨ C` and valuation `ρ`, `eval M ρ q` is
+related to `eval M ρ p` by `Outcomes.Rel g` (`SPEC.md` §6.5). -/
+def Rel (g : Guarantee) (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (p q : Plan D Γ s) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), Outcomes.Rel g (eval M ρ p) (eval M ρ q)
+
+/-- Plan equivalence (`O₂ = O₁`) under constraints `C` (`SPEC.md` §6.5). -/
+abbrev Equiv (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D} (p q : Plan D Γ s) : Prop :=
+  Rel .equiv C p q
+
+/-- Choice refinement (`O₂ ⊆ O₁`) under constraints `C` (`SPEC.md` §6.5). -/
+abbrev Refines (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D} (p q : Plan D Γ s) : Prop :=
+  Rel .refines C p q
+
+/-- Error-removing refinement (`.error () ∉ O₁ → O₂ ⊆ O₁`) under constraints `C`
+(`SPEC.md` §6.5). -/
+abbrev RefinesRemoveErr (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (p q : Plan D Γ s) : Prop :=
+  Rel .refinesRemoveErr C p q
+
+namespace Expr
+
+/-- Scalar expression `e₂` satisfies guarantee `g` with respect to `e₁` under
+constraints `C`. -/
+def Rel (g : Guarantee) (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty}
+    (e₁ e₂ : Expr D Γ t) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), Outcomes.Rel g (evalE M ρ e₁) (evalE M ρ e₂)
+
+/-- Scalar expression equivalence (`O₂ = O₁`) under constraints `C`. -/
+abbrev Equiv (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty} (e₁ e₂ : Expr D Γ t) : Prop :=
+  Rel .equiv C e₁ e₂
+
+/-- Scalar expression choice refinement (`O₂ ⊆ O₁`) under constraints `C`. -/
+abbrev Refines (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty} (e₁ e₂ : Expr D Γ t) : Prop :=
+  Rel .refines C e₁ e₂
+
+/-- Scalar expression error-removing refinement under constraints `C`. -/
+abbrev RefinesRemoveErr (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty}
+    (e₁ e₂ : Expr D Γ t) : Prop :=
+  Rel .refinesRemoveErr C e₁ e₂
+
+end Expr
+
+namespace Exprs
+
+/-- Expression list `es₂` satisfies guarantee `g` with respect to `es₁` under
+constraints `C`. -/
+def Rel (g : Guarantee) (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
+    (es₁ es₂ : Exprs D Γ ts) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), Outcomes.Rel g (evalEs M ρ es₁) (evalEs M ρ es₂)
+
+/-- Expression list equivalence (`O₂ = O₁`) under constraints `C`. -/
+abbrev Equiv (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
+    (es₁ es₂ : Exprs D Γ ts) : Prop :=
+  Rel .equiv C es₁ es₂
+
+/-- Expression list choice refinement (`O₂ ⊆ O₁`) under constraints `C`. -/
+abbrev Refines (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
+    (es₁ es₂ : Exprs D Γ ts) : Prop :=
+  Rel .refines C es₁ es₂
+
+/-- Expression list error-removing refinement under constraints `C`. -/
+abbrev RefinesRemoveErr (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
+    (es₁ es₂ : Exprs D Γ ts) : Prop :=
+  Rel .refinesRemoveErr C es₁ es₂
+
+end Exprs
+
+namespace Rows
+
+/-- `VALUES` row list `rs₂` satisfies guarantee `g` with respect to `rs₁` under
+constraints `C`. -/
+def Rel (g : Guarantee) (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (rs₁ rs₂ : Rows D Γ s) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ),
+    Outcomes.Rel g (evalRows M ρ rs₁) (evalRows M ρ rs₂)
+
+/-- `VALUES` row list equivalence (`O₂ = O₁`) under constraints `C`. -/
+abbrev Equiv (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (rs₁ rs₂ : Rows D Γ s) : Prop :=
+  Rel .equiv C rs₁ rs₂
+
+/-- `VALUES` row list choice refinement (`O₂ ⊆ O₁`) under constraints `C`. -/
+abbrev Refines (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (rs₁ rs₂ : Rows D Γ s) : Prop :=
+  Rel .refines C rs₁ rs₂
+
+/-- `VALUES` row list error-removing refinement under constraints `C`. -/
+abbrev RefinesRemoveErr (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (rs₁ rs₂ : Rows D Γ s) : Prop :=
+  Rel .refinesRemoveErr C rs₁ rs₂
+
+end Rows
+
+namespace Query
+
+/-- Top-level query `q₂` satisfies guarantee `g` with respect to `q₁` under
+constraints `C`. -/
+def Rel (g : Guarantee) (C : List (Constraint D)) {out : Schema D}
+    (q₁ q₂ : Query D out) : Prop :=
+  ∀ (M : Model D), M ⊨ C → Outcomes.Rel g (evalQ M q₁) (evalQ M q₂)
+
+/-- Top-level query equivalence (`O₂ = O₁`) under constraints `C`. -/
+abbrev Equiv (C : List (Constraint D)) {out : Schema D} (q₁ q₂ : Query D out) : Prop :=
+  Rel .equiv C q₁ q₂
+
+/-- Top-level query choice refinement (`O₂ ⊆ O₁`) under constraints `C`. -/
+abbrev Refines (C : List (Constraint D)) {out : Schema D} (q₁ q₂ : Query D out) : Prop :=
+  Rel .refines C q₁ q₂
+
+/-- Top-level query error-removing refinement under constraints `C`. -/
+abbrev RefinesRemoveErr (C : List (Constraint D)) {out : Schema D} (q₁ q₂ : Query D out) : Prop :=
+  Rel .refinesRemoveErr C q₁ q₂
+
+end Query
+
+end Sqlemma

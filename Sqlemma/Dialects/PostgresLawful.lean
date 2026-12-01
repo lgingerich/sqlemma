@@ -1,0 +1,170 @@
+module
+
+public import Sqlemma.Core.Lawful
+public import Sqlemma.Dialects.Postgres
+
+/-!
+# Lawfulness of the `Postgres` dialect
+
+Proves `LawfulDialect Postgres` (`SPEC.md` §5, §12).
+-/
+
+@[expose] public section
+
+namespace Sqlemma
+
+namespace Postgres
+
+private theorem cmpText_swap : ∀ (xs ys : List Char), (cmpText xs ys).swap = cmpText ys xs
+  | [], [] => rfl
+  | [], _ :: _ => rfl
+  | _ :: _, [] => rfl
+  | c :: cs, d :: ds => by
+    simp only [cmpText, Ordering.swap_then, cmpText_swap cs ds]
+    congr 1
+    exact (Std.OrientedOrd.eq_swap (a := d.val) (b := c.val)).symm
+
+private theorem cmpText_le_trans : ∀ (xs ys zs : List Char),
+    cmpText xs ys ≠ .gt → cmpText ys zs ≠ .gt → cmpText xs zs ≠ .gt
+  | [], [], [], _, _ => by intro h; cases h
+  | [], [], _ :: _, _, _ => by intro h; cases h
+  | [], _ :: _, [], _, hyz => absurd rfl hyz
+  | [], _ :: _, _ :: _, _, _ => by intro h; cases h
+  | _ :: _, [], _, hxy, _ => absurd rfl hxy
+  | _ :: _, _ :: _, [], _, hyz => absurd rfl hyz
+  | c :: cs, d :: ds, e :: es, hxy, hyz => by
+    simp only [cmpText] at hxy hyz ⊢
+    cases hcd : compare c.val d.val <;> cases hde : compare d.val e.val
+    · have hce : compare c.val e.val = .lt :=
+        Std.TransCmp.lt_trans (cmp := fun x y : UInt32 => compare x y) hcd hde
+      rw [hce]; intro h; cases h
+    · have hce : compare c.val e.val = .lt :=
+        Std.TransCmp.lt_of_lt_of_eq (cmp := fun x y : UInt32 => compare x y) hcd hde
+      rw [hce]; intro h; cases h
+    · rw [hde] at hyz; exact absurd rfl hyz
+    · have hce : compare c.val e.val = .lt :=
+        Std.TransCmp.lt_of_eq_of_lt (cmp := fun x y : UInt32 => compare x y) hcd hde
+      rw [hce]; intro h; cases h
+    · have hce : compare c.val e.val = .eq :=
+        Std.TransCmp.eq_trans (cmp := fun x y : UInt32 => compare x y) hcd hde
+      rw [hcd] at hxy; rw [hde] at hyz; rw [hce]
+      exact cmpText_le_trans cs ds es hxy hyz
+    · rw [hde] at hyz; exact absurd rfl hyz
+    · rw [hcd] at hxy; exact absurd rfl hxy
+    · rw [hcd] at hxy; exact absurd rfl hxy
+    · rw [hcd] at hxy; exact absurd rfl hxy
+
+private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x := by
+  cases t with
+  | int => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
+  | text => exact cmpText_swap x.toList y.toList
+  | bool => cases x <;> cases y <;> rfl
+
+private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
+    cmp t x y ≠ .gt → cmp t y z ≠ .gt → cmp t x z ≠ .gt := by
+  cases t with
+  | int =>
+    intro hxy hyz
+    have hxy' : (compare x.toInt y.toInt).isLE := by
+      cases h : compare x.toInt y.toInt
+      · rfl
+      · rfl
+      · exact absurd h hxy
+    have hyz' : (compare y.toInt z.toInt).isLE := by
+      cases h : compare y.toInt z.toInt
+      · rfl
+      · rfl
+      · exact absurd h hyz
+    have hxz' := Std.TransCmp.isLE_trans (cmp := fun a b : Int => compare a b) hxy' hyz'
+    intro hgt
+    change compare x.toInt z.toInt = .gt at hgt
+    rw [hgt] at hxz'
+    cases hxz'
+  | text => exact cmpText_le_trans x.toList y.toList z.toList
+  | bool => cases x <;> cases y <;> cases z <;> decide
+
+private theorem strict2_of_hasNull {a b r : Ty}
+    (f : Val a → Val b → Except Unit (Option (Val r)))
+    (xs : Args [a, b]) (h : Row.hasNull (D := Postgres) xs = true) :
+    strict2 f xs = .ok none := by
+  cases xs with
+  | cons x xs =>
+    cases xs with
+    | cons y xs =>
+      cases xs with
+      | nil =>
+        cases x with
+        | none => rfl
+        | some x =>
+          cases y with
+          | none => rfl
+          | some y => cases h
+
+private theorem strict2_ne_error {a b r : Ty}
+    (f : Val a → Val b → Except Unit (Option (Val r)))
+    (hf : ∀ x y, f x y ≠ .error ()) (xs : Args [a, b]) :
+    strict2 f xs ≠ .error () := by
+  cases xs with
+  | cons x xs =>
+    cases xs with
+    | cons y xs =>
+      cases xs with
+      | nil =>
+        cases x with
+        | none => intro h; cases h
+        | some x =>
+          cases y with
+          | none => intro h; cases h
+          | some y => exact hf x y
+
+private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
+    (_ : opStrict f = true) (env : Unit) (xs : Args args)
+    (h : Row.hasNull (D := Postgres) xs = true) :
+    evalOp env f xs = .ok none := by
+  cases f with
+  | pos =>
+    cases xs with
+    | cons x xs =>
+      cases xs with
+      | nil =>
+        cases x with
+        | none => rfl
+        | some _ => cases h
+  | neg =>
+    cases xs with
+    | cons x xs =>
+      cases xs with
+      | nil =>
+        cases x with
+        | none => rfl
+        | some _ => cases h
+  | add | sub | mul | div | mod | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
+    exact strict2_of_hasNull _ xs h
+
+private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
+    (hf : opErrorFree f = true) (env : Unit) (xs : Args args) :
+    evalOp env f xs ≠ .error () := by
+  cases f with
+  | neg | add | sub | mul | div | mod => cases hf
+  | pos =>
+    cases xs with
+    | cons x xs =>
+      cases xs with
+      | nil => intro h; cases h
+  | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
+    exact strict2_ne_error _ (fun _ _ h => by cases h) xs
+
+end Postgres
+
+/-- `Postgres` satisfies every Core `LawfulDialect` obligation. -/
+instance : LawfulDialect Postgres where
+  toBool_ofBool _ := rfl
+  ofBool_toBool _ := rfl
+  cmp_swap := Postgres.cmp_swap
+  cmp_le_trans := Postgres.cmp_le_trans
+  opStrict_spec := Postgres.opStrict_spec
+  opErrorFree_spec := Postgres.opErrorFree_spec
+  eqIsKeyEq_spec _ _ _ _ := rfl
+  keyIsId_spec _ _ _ _ h := h
+
+end Sqlemma

@@ -10,7 +10,7 @@ The design (the plan language, the semantics, what is proved, and what is only t
 
 ## Where the project is
 
-Early in the first milestone: a typed plan language, an evaluator, and a conformance harness. The semantics and the proofs of the rewrite laws come next in that milestone. A verified normalizer is a later one.
+In Milestone 1: the typed plan language, executable evaluator, conformance harness, trusted SQL semantics (`Core/Semantics.lean`), dialect lawfulness (`LawfulDialect Postgres`), agreement and totality proofs (`Core/ExecSound.lean`), and full Core congruence (`Laws/Congruence.lean`) are in place. Verified static analyses and the first Core rewrite laws come next in Milestone 1. A verified normalizer is a later milestone.
 
 The dialect is `Postgres`: PostgreSQL, parsed with the `sqlparser` crate's `PostgreSqlDialect`. These counts are from the PostgreSQL-applicable records of the SQLite [sqllogictest](https://www.sqlite.org/sqllogictest/doc/trunk/about.wiki) corpus:
 
@@ -27,9 +27,10 @@ The dialect is `Postgres`: PostgreSQL, parsed with the `sqlparser` crate's `Post
 
 ## Build
 
-Needs the Lean version in `lean-toolchain` (4.36) and a Rust toolchain for the harness.
+Needs the Lean version in `lean-toolchain` (4.36) and a Rust toolchain for the harness. On a fresh clone, fetch prebuilt Mathlib oleans before building so Mathlib is never compiled from source:
 
 ```bash
+lake exe cache get
 lake build --wfail
 lake test
 
@@ -37,4 +38,4 @@ cd conformance
 cargo run --release -- check
 ```
 
-`lake build` checks the Lean code. `lake test` runs the `#guard` tests and scans for proof escape hatches. `cargo run -- check` runs the smoke set of SQL tests against the committed baseline.
+`lake build --wfail` builds the compute layer (`SqlemmaRuntime`, Mathlib-free), the proof layer (`SqlemmaProofs`), and the runner (`sqlemma-run`). `lake test` runs the `#guard` tests, checks that every `Sqlemma` declaration uses only Lean's standard axioms (`propext`, `Quot.sound`, `Classical.choice`), and scans for proof escape hatches. `cargo run --release -- check` runs the smoke set of SQL tests against the committed baseline.

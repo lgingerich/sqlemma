@@ -1,4 +1,6 @@
-import Sqlemma.Core.Ctx
+module
+
+public import Sqlemma.Core.Ctx
 
 /-!
 # The IR
@@ -11,6 +13,8 @@ stages add constructors and enumeration members; they never change the shape of
 the ones here. `Expr`, `Exprs`, `Plan` and `Rows` are one mutual block already,
 because subquery expressions (M3) contain plans.
 -/
+
+@[expose] public section
 
 namespace Sqlemma
 
@@ -48,6 +52,26 @@ structure SortKey {D : Dialect} (s : Schema D) where
   col : Col s ty
   desc : Bool
   nullsFirst : Bool
+
+/-- Compare two possibly-`NULL` values for one sort key. -/
+def SortKey.cmpVal {s : Schema D} (k : SortKey s) :
+    Option (D.Val k.ty) → Option (D.Val k.ty) → Ordering
+  | none, none => .eq
+  | none, some _ => if k.nullsFirst then .lt else .gt
+  | some _, none => if k.nullsFirst then .gt else .lt
+  | some x, some y => if k.desc then D.cmp k.ty y x else D.cmp k.ty x y
+
+/-- Compare two rows by a list of sort keys, the first key first. -/
+def cmpRows {s : Schema D} : List (SortKey s) → Row D s → Row D s → Ordering
+  | [], _, _ => .eq
+  | k :: ks, x, y => (k.cmpVal (x.get k.col) (y.get k.col)).then (cmpRows ks x y)
+
+/-- Drop `offset` elements and keep at most `fetch` elements of a list. -/
+def sliceRows {α : Type} (offset : Nat) (fetch : Option Nat) (xs : List α) : List α :=
+  let window := xs.drop offset
+  match fetch with
+  | none => window
+  | some n => window.take n
 
 mutual
 

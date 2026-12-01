@@ -1,4 +1,6 @@
-import Sqlemma.Core.Dialect
+module
+
+public import Sqlemma.Core.Dialect
 
 /-!
 # Contexts, variables and renamings
@@ -12,6 +14,8 @@ column of type `t` in it. Renamings (`Ren`) map variables to variables;
 substitutions, which map variables to expressions, live in `Core/Subst.lean`
 because they need the syntax.
 -/
+
+@[expose] public section
 
 namespace Sqlemma
 

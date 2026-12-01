@@ -11,15 +11,27 @@ abbrev sqlemmaOptions : Array LeanOption := #[
 package sqlemma where
   leanOptions := sqlemmaOptions
 
+require mathlib from git
+  "https://github.com/leanprover-community/mathlib4.git" @ "v4.36.0"
+
 /-- The compute layer (`SPEC.md` §11): syntax, the `Postgres` dialect and the
 evaluator. It imports no Mathlib and no proof module; every compute module is
-listed here by name. The proof library `SqlemmaProofs` arrives with the semantics
-in M1 step 3. -/
+listed here by name. -/
 @[default_target]
 lean_lib SqlemmaRuntime where
   roots := #[`Sqlemma.Core.Dialect, `Sqlemma.Core.Ctx, `Sqlemma.Core.Plan, `Sqlemma.Core.Subst,
     `Sqlemma.Core.Exec,
     `Sqlemma.Dialects.Postgres]
+  leanOptions := sqlemmaOptions
+
+/-- The proof layer (`SPEC.md` §11): dialect lawfulness, the trusted SQL
+semantics, evaluator agreement and totality, and rewrite-law proofs. May import
+targeted Mathlib modules. -/
+@[default_target]
+lean_lib SqlemmaProofs where
+  roots := #[`Sqlemma.Core.Lawful, `Sqlemma.Core.Semantics, `Sqlemma.Core.ExecSound,
+    `Sqlemma.Dialects.PostgresLawful,
+    `Sqlemma.Laws.Congruence]
   leanOptions := sqlemmaOptions
 
 /-- The Lean side of the conformance harness (`SPEC.md` §9.2): raw plans and their
@@ -42,8 +54,20 @@ lean_lib Tests where
   globs := #[.submodules `Tests]
   leanOptions := sqlemmaOptions
 
-/-- `lake test`: builds the tests (running every `#guard` and the axiom check),
-then scans the sources for escape hatches. -/
-@[test_driver]
+/-- The `#guard` + escape-hatch scanner executable (Mathlib-free). -/
 lean_exe «sqlemma-test» where
   root := `Tests.Main
+
+/-- `lake test`: builds `Tests.AxiomCheck` (elaborating the axiom check without
+linking Mathlib C objects) and `sqlemma-test` (running every `#guard`), then
+runs the escape-hatch scan. -/
+@[test_driver]
+script test do
+  let lake := (← getLakeInstall).lake.toString
+  let s1 ← (← IO.Process.spawn {
+    cmd := lake
+    args := #["build", "Tests.AxiomCheck", "sqlemma-test", "--wfail"]
+  }).wait
+  if s1 != 0 then return s1
+  let bin := ((← getRootPackage).binDir / "sqlemma-test").toString
+  (← IO.Process.spawn { cmd := bin }).wait

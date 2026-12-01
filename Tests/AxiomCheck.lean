@@ -4,7 +4,12 @@ import Sqlemma.Core.Ctx
 import Sqlemma.Core.Plan
 import Sqlemma.Core.Subst
 import Sqlemma.Core.Exec
+import Sqlemma.Core.Lawful
+import Sqlemma.Core.Semantics
+import Sqlemma.Core.ExecSound
 import Sqlemma.Dialects.Postgres
+import Sqlemma.Dialects.PostgresLawful
+import Sqlemma.Laws.Congruence
 
 /-!
 # Axiom check

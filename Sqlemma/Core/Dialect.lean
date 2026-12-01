@@ -1,3 +1,5 @@
+module
+
 /-!
 # Dialects
 
@@ -8,6 +10,8 @@ proposition, proved in a proof module.
 This module holds the Core (M1) fields only. The aggregate fields of `SPEC.md` §5
 arrive with M2.
 -/
+
+@[expose] public section
 
 namespace Sqlemma
 
@@ -82,6 +86,27 @@ abbrev Schema (D : Dialect) := List D.Ty
 /-- A row of schema `s`: one possibly-`NULL` value per column. -/
 abbrev Row (D : Dialect) (s : Schema D) := HList (fun t => Option (D.Val t)) s
 
+/-- The grouping-key tuple of a row of schema `s`: one possibly-`NULL` key per column. -/
+abbrev RowKey (D : Dialect) (s : Schema D) := HList (fun t => Option (D.GKey t)) s
+
+/-- `TRUE`, `FALSE` or `NULL` as `Option Bool`. -/
+def truthOf {D : Dialect} (v : Option (D.Val D.boolTy)) : Option Bool := v.map D.toBool
+
+/-- A truth value as a dialect value. -/
+def ofTruth {D : Dialect} (b : Option Bool) : Option (D.Val D.boolTy) := b.map D.ofBool
+
+/-- Kleene `AND`: `FALSE` if either side is `FALSE`, else `NULL` if either is `NULL`. -/
+def kleeneAnd : Option Bool → Option Bool → Option Bool
+  | some false, _ | _, some false => some false
+  | some true, some true => some true
+  | _, _ => none
+
+/-- Kleene `OR`: `TRUE` if either side is `TRUE`, else `NULL` if either is `NULL`. -/
+def kleeneOr : Option Bool → Option Bool → Option Bool
+  | some true, _ | _, some true => some true
+  | some false, some false => some false
+  | _, _ => none
+
 namespace Row
 
 variable {D : Dialect}
@@ -91,6 +116,18 @@ abbrev nil : Row D [] := HList.nil
 
 /-- The concatenation of two rows, as produced by a join. -/
 abbrev append {a b : Schema D} (x : Row D a) (y : Row D b) : Row D (a ++ b) := HList.append x y
+
+/-- Whether any column of the row is `NULL`. -/
+def hasNull : {s : Schema D} → Row D s → Bool
+  | [], .nil => false
+  | _ :: _, .cons none _ => true
+  | _ :: _, .cons (some _) xs => hasNull xs
+
+/-- The grouping-key tuple of a row (`SPEC.md` §5.1): `NULL` stays `none`, and
+each non-null value maps through `D.gkey`. -/
+def key : {s : Schema D} → Row D s → RowKey D s
+  | [], .nil => .nil
+  | t :: _, .cons x xs => .cons (x.map (D.gkey t)) (key xs)
 
 /-- Grouping equality of two values (`SPEC.md` §5.1): `NULL` equals `NULL`, two
 non-null values are equal when their keys are, and `NULL` differs from any value. -/

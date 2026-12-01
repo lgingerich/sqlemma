@@ -1,4 +1,6 @@
-import Sqlemma.Core.Plan
+module
+
+public import Sqlemma.Core.Plan
 
 /-!
 # Renaming, substitution and strengthening
@@ -11,6 +13,8 @@ one case to each.
 These definitions sit after the syntax rather than in `Core/Ctx.lean`, because
 renaming and substitution are functions on `Expr` and `Plan`.
 -/
+
+@[expose] public section
 
 namespace Sqlemma
 

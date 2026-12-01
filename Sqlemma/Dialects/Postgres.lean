@@ -1,4 +1,6 @@
-import Sqlemma.Core.Dialect
+module
+
+public import Sqlemma.Core.Dialect
 
 /-!
 # The `Postgres` dialect
@@ -27,6 +29,8 @@ conformance corpus (`testdata/sqllogictest`):
   (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`), set explicitly on every
   `SortKey` by the conformance front end.
 -/
+
+@[expose] public section
 
 namespace Sqlemma
 

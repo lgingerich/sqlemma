@@ -1,12 +1,14 @@
-import Sqlemma.Core.Plan
+module
+
+public import Sqlemma.Core.Plan
 
 /-!
 # The executable evaluator
 
 `exec` is a computable, list-based evaluator that resolves every choice
 deterministically (`SPEC.md` §6.6). It is what the `#guard` tests and the
-conformance suites run, and M1 step 3 proves that its outcome, read as a bag, is
-one of the outcomes of the trusted semantics `eval`.
+conformance suites run, and `Core/ExecSound.lean` proves that its outcome, read
+as a bag, is one of the outcomes of the trusted semantics `eval`.
 
 Errors follow `SPEC.md` §6.3: there is one error value; a plan operator fails if
 any of its children or any evaluation of its expressions fails; `and` and `or`
@@ -18,27 +20,11 @@ Deterministic choices: `distinct` keeps the first row of each key class, and
 sorting is stable, so ties keep the plan's order.
 -/
 
+@[expose] public section
+
 namespace Sqlemma
 
 variable {D : Dialect}
-
-/-- `TRUE`, `FALSE` or `NULL` as `Option Bool`. -/
-def truthOf (v : Option (D.Val D.boolTy)) : Option Bool := v.map D.toBool
-
-/-- A truth value as a dialect value. -/
-def ofTruth (b : Option Bool) : Option (D.Val D.boolTy) := b.map D.ofBool
-
-/-- Kleene `AND`: `FALSE` if either side is `FALSE`, else `NULL` if either is `NULL`. -/
-def kleeneAnd : Option Bool → Option Bool → Option Bool
-  | some false, _ | _, some false => some false
-  | some true, some true => some true
-  | _, _ => none
-
-/-- Kleene `OR`: `TRUE` if either side is `TRUE`, else `NULL` if either is `NULL`. -/
-def kleeneOr : Option Bool → Option Bool → Option Bool
-  | some true, _ | _, some true => some true
-  | some false, some false => some false
-  | _, _ => none
 
 /-- Keep the rows that are not key-equal to an earlier row or to a row of `seen`. -/
 def dedupKeyFrom {s : Schema D} (seen : List (Row D s)) : List (Row D s) → List (Row D s)
@@ -110,9 +96,9 @@ def exec (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
   | _, .values rs => execRows env db ρ rs
   | _, .filter p e => do
     let rows ← exec env db ρ p
-    rows.filterM fun r => do
+    rows.filterMapM fun r => do
       let x ← execE env db (.row r ρ) e
-      pure (truthOf x = some true)
+      pure (if truthOf x = some true then some r else none)
   | _, .project p es => do
     let rows ← exec env db ρ p
     rows.mapM fun r => execEs env db (.row r ρ) es
@@ -123,9 +109,9 @@ def exec (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     let ls ← exec env db ρ l
     let rs ← exec env db ρ r
     let pairs := ls.flatMap fun x => rs.map fun y => Row.append x y
-    pairs.filterM fun xy => do
+    pairs.filterMapM fun xy => do
       let v ← execE env db (.row xy ρ) c
-      pure (truthOf v = some true)
+      pure (if truthOf v = some true then some xy else none)
   | _, .setOp .union all l r => do
     let ls ← exec env db ρ l
     let rs ← exec env db ρ r
@@ -142,29 +128,13 @@ def execRows (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
 
 end
 
-/-- Compare two possibly-`NULL` values for one sort key. -/
-def SortKey.cmpVal {s : Schema D} (k : SortKey s) :
-    Option (D.Val k.ty) → Option (D.Val k.ty) → Ordering
-  | none, none => .eq
-  | none, some _ => if k.nullsFirst then .lt else .gt
-  | some _, none => if k.nullsFirst then .gt else .lt
-  | some x, some y => if k.desc then D.cmp k.ty y x else D.cmp k.ty x y
-
-/-- Compare two rows by a list of sort keys, the first key first. -/
-def cmpRows {s : Schema D} : List (SortKey s) → Row D s → Row D s → Ordering
-  | [], _, _ => .eq
-  | k :: ks, x, y => (k.cmpVal (x.get k.col) (y.get k.col)).then (cmpRows ks x y)
-
 /-- Evaluate a query: evaluate the plan, sort it stably by the ordering, drop
 `offset` rows, keep `fetch` rows, and select the output columns. -/
 def execQ {out : Schema D} (env : D.Env) (db : DB D) (q : Query D out) :
     Except Unit (List (Row D out)) := do
   let rows ← exec env db .nil q.plan
   let sorted := rows.mergeSort fun x y => cmpRows q.order x y != .gt
-  let window := sorted.drop q.offset
-  let kept := match q.fetch with
-    | none => window
-    | some n => window.take n
+  let kept := sliceRows q.offset q.fetch sorted
   pure (kept.map fun r => r.select q.output)
 
 end Sqlemma

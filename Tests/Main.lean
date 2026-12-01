@@ -1,14 +1,15 @@
 import Tests.Guards
 import Tests.Runner
-import Tests.AxiomCheck
 
 /-!
 # `lake test`
 
-Importing `Tests.Guards`, `Tests.Runner` and `Tests.AxiomCheck` makes Lake build
-them first, which runs every `#guard` and the axiom check. This executable then
-scans the sources under `Sqlemma/` and `Runner/` for escape hatches (`SPEC.md`
-§13, `AGENTS.md`).
+Importing `Tests.Guards` and `Tests.Runner` makes Lake build them first, which
+runs every `#guard`. This executable then scans the sources under `Sqlemma/` and
+`Runner/` for escape hatches (`SPEC.md` §13, `AGENTS.md`).
+
+`Tests.AxiomCheck` is built separately by the `lakefile.lean` `test` script so
+this executable stays Mathlib-free (no Mathlib C compilation on clean builds).
 
 Comments and string literals are stripped before scanning, so prose may name
 the forbidden words.
@@ -18,16 +19,28 @@ the forbidden words.
 the same rules as the compute modules: no escape hatches and no Mathlib. -/
 def scannedDirs : List System.FilePath := ["Sqlemma", "Runner"]
 
-/-- Words forbidden in every scanned source file. -/
+/-- Modules that belong to the proof layer (`SqlemmaProofs` in `lakefile.lean`).
+Every other file under `Sqlemma/` and `Runner/` is treated as a compute module
+and checked against `forbiddenInCompute`. -/
+def proofFiles : List System.FilePath :=
+  [ "Sqlemma/Core/Lawful.lean"
+  , "Sqlemma/Core/Semantics.lean"
+  , "Sqlemma/Core/ExecSound.lean"
+  , "Sqlemma/Dialects/PostgresLawful.lean"
+  ]
+
+/-- Whether a file is in the proof layer (`SqlemmaProofs`). -/
+def isProofFile (path : System.FilePath) : Bool :=
+  proofFiles.contains path || path.toString.startsWith "Sqlemma/Laws/"
+
+/-- Words forbidden in every scanned source file (both compute and proof). -/
 def forbiddenEverywhere : List String :=
   ["sorry", "admit", "axiom", "native_decide", "implemented_by", "extern", "unsafe", "partial",
-   "opaque"]
+   "opaque", "panic!", "get!", "unreachable!"]
 
-/-- Words also forbidden in compute modules; every module under `Sqlemma/` is a
-compute module until the proof library arrives in M1 step 3, and `Runner/` follows
-the same rules. -/
+/-- Words additionally forbidden in compute modules (`SqlemmaRuntime` and `Runner`). -/
 def forbiddenInCompute : List String :=
-  ["noncomputable", "Classical", "panic!", "get!", "unreachable!", "Mathlib"]
+  ["noncomputable", "Classical", "Mathlib"]
 
 /-- Remove `--` line comments, nested `/- -/` block comments and string literals. -/
 partial def stripCode (cs : List Char) (depth : Nat := 0) (acc : Array Char := #[]) : String :=
@@ -36,7 +49,7 @@ partial def stripCode (cs : List Char) (depth : Nat := 0) (acc : Array Char := #
   | 0, '-' :: '-' :: rest => stripCode (rest.dropWhile (· != '\n')) 0 acc
   | d, '/' :: '-' :: rest => stripCode rest (d + 1) (acc.push ' ')
   | d + 1, '-' :: '/' :: rest => stripCode rest d acc
-  | d + 1, _ :: rest => stripCode rest (d + 1) acc
+  | d + 1, _ :: rest => stripCode rest (d + 1) (acc.push ' ')
   | 0, '"' :: rest => stripCode (skipString rest) 0 (acc.push ' ')
   | 0, c :: rest => stripCode rest 0 (acc.push c)
 where
@@ -70,9 +83,11 @@ def main : IO UInt32 := do
       IO.eprintln s!"escape-hatch scan: no files under {dir}/"
       return 1
     files := files ++ found
-  let forbidden := forbiddenEverywhere ++ forbiddenInCompute
   let mut failures := 0
   for file in files do
+    let forbidden :=
+      if isProofFile file then forbiddenEverywhere
+      else forbiddenEverywhere ++ forbiddenInCompute
     let toks := tokens (stripCode (← IO.FS.readFile file).toList)
     for tok in toks do
       -- A qualified name such as `Classical.choice` is caught by its components.

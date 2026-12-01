@@ -145,11 +145,14 @@ fn literals() {
     assert_eq!(expr_of("TRUE"), TRUE);
     assert_eq!(expr_of("NULL"), NULL);
     assert_eq!(expr_of("1.50"), RawExpr::Lit(Literal::Real("1.50".into())));
+    assert_eq!(expr_of("+7"), op(Operator::Pos, vec![int(7)]));
     assert_eq!(expr_of("-7"), op(Operator::Neg, vec![int(7)]));
 }
 
 #[test]
 fn operators() {
+    assert_eq!(expr_of("+a"), op(Operator::Pos, vec![c(0)]));
+    assert_eq!(expr_of("-a"), op(Operator::Neg, vec![c(0)]));
     for (sql, name) in [
         ("a + b", Operator::Add),
         ("a - b", Operator::Sub),
@@ -393,8 +396,8 @@ fn order_by_alias_ordinal_and_hidden_expression() {
         RawQuery {
             plan: project(scan("t1"), vec![c(0), c(1), c(2)]),
             order: vec![
-                key(0, true, false),
-                key(1, false, true),
+                key(0, true, true),
+                key(1, false, false),
                 key(2, false, true)
             ],
             fetch: Some(5),
@@ -420,7 +423,7 @@ fn order_by_alias_ordinal_and_hidden_expression() {
         query("SELECT a FROM t1 UNION ALL SELECT d FROM t2 ORDER BY a DESC")
             .unwrap()
             .order,
-        vec![key(0, true, false)]
+        vec![key(0, true, true)]
     );
     assert_eq!(
         unsupported_reason("SELECT a FROM t1 UNION ALL SELECT d FROM t2 ORDER BY d"),
@@ -475,7 +478,7 @@ fn unsupported_constructs_name_the_construct() {
         ("SELECT * FROM t1 NATURAL JOIN t2", "natural join"),
         ("SELECT CAST(a AS TEXT) FROM t1", "expression Cast"),
         ("SELECT a LIKE 'x' FROM t1", "expression Like"),
-        ("SELECT +a FROM t1", "unary operator Plus"),
+        ("SELECT ~a FROM t1", "unary operator BitwiseNot"),
         ("SELECT a & b FROM t1", "binary operator BitwiseAnd"),
         ("SELECT row_number() OVER () FROM t1", "window function"),
         ("SELECT a FROM t1 LIMIT a", "limit expression"),

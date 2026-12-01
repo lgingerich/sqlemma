@@ -321,7 +321,8 @@ fn order_items(order_by: Option<&OrderBy>) -> Result<Vec<(&Expr, &OrderByOptions
     }
 }
 
-/// A sort key. Without `NULLS FIRST`/`LAST`, NULLs sort as the smallest value.
+/// A sort key. Without `NULLS FIRST`/`LAST`, PostgreSQL sorts NULLs as larger than any non-null
+/// value (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`).
 fn sort_key(col: usize, options: &OrderByOptions) -> Result<SortKey> {
     let desc = match &options.sort {
         None | Some(OrderBySort::Asc) => false,
@@ -331,7 +332,7 @@ fn sort_key(col: usize, options: &OrderByOptions) -> Result<SortKey> {
     Ok(SortKey {
         col,
         desc,
-        nulls_first: options.nulls_first.unwrap_or(!desc),
+        nulls_first: options.nulls_first.unwrap_or(desc),
     })
 }
 

@@ -7,13 +7,18 @@ Step 4 of the conformance pipeline (`SPEC.md` §9.2). The elaborator infers type
 resolves overloads and builds a `Query D out`. It translates only: the typed plan
 has the same operators, in the same order, as the raw plan.
 
-Typing is bidirectional. `elabExpr` infers a type and takes an
-optional expected type, which only a bare `NULL` needs, and which `ite` and
-`coalesce` pass down to their branches. A caller that needs a particular type
-then checks the inferred one with `coerce`. There are no implicit casts (`SPEC.md`
-§2), so a type that differs from the one required is
-`unsupported "implicit cast <from> to <to>"`. Any other ill-typed or ill-scoped
-plan is `fail`.
+Typing is bidirectional. `elabExpr` infers a type and takes an optional expected
+type, which only a bare `NULL` needs, and which `ite` and `coalesce` pass down to
+their branches. A caller that needs a particular type then checks the inferred one
+with `coerce`. There are no implicit casts (`SPEC.md` §2), so a type that differs
+from the one required is `unsupported "implicit cast <from> to <to>"`. Any other
+ill-typed or ill-scoped plan is `fail`.
+
+Where an expression's type does not escape and cannot affect the result (`IS NULL`,
+`=`, `IS NOT DISTINCT FROM`), an untyped-`NULL` operand is given `D.boolTy`, since
+its only non-erroring value is `none` and none of those operators inspects the type
+on `none`. Everywhere a type escapes (`SELECT NULL`, `VALUES (NULL)`), an untyped
+`NULL` stays `unsupported "untyped NULL"`.
 
 The dialect-specific parts (type names, literals, overload resolution, value
 rendering) are a `FrontEnd` record, so this module works for every dialect.
@@ -29,13 +34,14 @@ the current stage or the dialect, with a short reason naming the construct;
 inductive ElabError where
   | unsupported (reason : String)
   | fail (message : String)
+  deriving BEq
 
 /-- The elaboration monad. -/
 abbrev ElabM := Except ElabError
 
 /-- An overload resolver: the dialect operation named by a string for arguments of
-the given types, where `none` is a bare `NULL` argument, whose type the signature
-decides. -/
+the given types, where `none` is an untyped-`NULL` argument, whose type the
+signature decides. -/
 abbrev Resolver (D : Dialect) :=
   String → List (Option D.Ty) → ElabM ((args : List D.Ty) × (ret : D.Ty) × D.Op args ret)
 
@@ -100,18 +106,29 @@ def typeOf? {Γ : Ctx D} : Option (Σ t, Expr D Γ t) → Option D.Ty :=
   Option.map (·.1)
 
 /-- Two operands that must share a type (the branches of `ite` and `coalesce`, the
-sides of a comparison). The first is inferred, with the type the context expects,
-unless it is a bare `NULL` (`aIsNull`); the second is then elaborated expecting
-the first one's type, or the context's if the first is a bare `NULL`, and must
-have it. `elabA` and `elabB` elaborate the operands at an expected type; they are
-passed as functions so that the caller's recursion stays structural. -/
-def sharedPair {Γ : Ctx D} (aIsNull : Bool) (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D Γ t))
-    (expected : Option D.Ty) : ElabM (Σ t, Expr D Γ t × Expr D Γ t) := do
-  let a ← if aIsNull then pure none else some <$> elabA expected
-  let b ← elabB ((typeOf? a).or expected)
-  match a with
-  | none => pure ⟨b.1, .lit none, b.2⟩
-  | some ⟨t, a⟩ => return ⟨t, a, ← coerce fe t b⟩
+sides of a comparison). When `expected` is given, both receive it (with `b`
+preferring `a`'s inferred type). Otherwise, if `a` is an untyped-`NULL` expression,
+`b` is inferred first and its type is passed back to `a`; if both are untyped
+`NULL`s, `untypedNull` is raised. `elabA` and `elabB` are passed as functions so
+that the caller's recursion stays structural. -/
+def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D Γ t))
+    (expected : Option D.Ty) : ElabM (Σ t, Expr D Γ t × Expr D Γ t) :=
+  match expected with
+  | some t => do
+    let a ← elabA (some t)
+    let b ← elabB (some a.1)
+    return ⟨a.1, a.2, ← coerce fe a.1 b⟩
+  | none =>
+    match elabA none with
+    | .ok ⟨t, a⟩ => do
+      let b ← elabB (some t)
+      return ⟨t, a, ← coerce fe t b⟩
+    | .error e =>
+      if e == untypedNull then do
+        let ⟨t, b⟩ ← elabB none
+        let a ← coerce fe t (← elabA (some t))
+        pure ⟨t, a, b⟩
+      else throw e
 
 /-- The expression a connective builds. -/
 def Connective.build {Γ : Ctx D} : Connective → Expr D Γ D.boolTy → Expr D Γ D.boolTy →
@@ -142,37 +159,58 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t
   | .op name args, _ => do
     let es ← elabArgs Γ args
     let ⟨ts, ret, op⟩ ← fe.resolveOp name (es.map typeOf?)
-    return ⟨ret, .call op (← fitExprs fe ts es)⟩
+    return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
   | .call fn args, _ => do
     let es ← elabArgs Γ args
     let ⟨ts, ret, op⟩ ← fe.resolveFn fn (es.map typeOf?)
-    return ⟨ret, .call op (← fitExprs fe ts es)⟩
+    return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
   | .conn c a b, _ => do
     let a ← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))
     let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
     pure ⟨D.boolTy, c.build a b⟩
   | .cmp c a b, _ => do
-    let ⟨_, a, b⟩ ← sharedPair fe (a matches .null) (elabExpr Γ a ·) (elabExpr Γ b ·) none
+    let ⟨_, a, b⟩ ← match sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) none with
+      | .ok v => pure v
+      | .error e =>
+        if e == untypedNull then sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) (some D.boolTy)
+        else throw e
     pure ⟨D.boolTy, c.build a b⟩
   | .not a, _ => do
     pure ⟨D.boolTy, .not (← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy)))⟩
   | .ite c a b, expected => do
     let c ← coerce fe D.boolTy (← elabExpr Γ c (some D.boolTy))
-    let ⟨t, a, b⟩ ← sharedPair fe (a matches .null) (elabExpr Γ a ·) (elabExpr Γ b ·) expected
+    let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
     pure ⟨t, .ite c a b⟩
   | .coalesce a b, expected => do
-    let ⟨t, a, b⟩ ← sharedPair fe (a matches .null) (elabExpr Γ a ·) (elabExpr Γ b ·) expected
+    let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
     pure ⟨t, .coalesce a b⟩
   | .isNull a, _ => do
-    let ⟨_, a⟩ ← elabExpr Γ a none
+    let ⟨_, a⟩ ← match elabExpr Γ a none with
+      | .ok v => pure v
+      | .error e => if e == untypedNull then elabExpr Γ a (some D.boolTy) else throw e
     pure ⟨D.boolTy, .isNull a⟩
 
-/-- Elaborate the arguments of an operator or a function. A bare `NULL` argument
-stays `none` until overload resolution gives it a type. -/
+/-- Elaborate the arguments of an operator or a function. An untyped-`NULL`
+argument stays `none` until overload resolution gives it a type. -/
 def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (Σ t, Expr D Γ t)))
   | [] => pure []
-  | .null :: es => return none :: (← elabArgs Γ es)
-  | e :: es => return some (← elabExpr Γ e none) :: (← elabArgs Γ es)
+  | e :: es => do
+    let x ← match elabExpr Γ e none with
+      | .ok v => pure (some v)
+      | .error err => if err == untypedNull then pure none else throw err
+    return x :: (← elabArgs Γ es)
+
+/-- Fit the arguments of an operator or a function to its resolved parameter
+types, elaborating any untyped-`NULL` argument at its resolved type. -/
+def fitArgs (Γ : Ctx D) : List RawExpr → (ts : List D.Ty) →
+    List (Option (Σ t, Expr D Γ t)) → ElabM (Exprs D Γ ts)
+  | [], [], [] => pure .nil
+  | raw :: raws, t :: ts, none :: es => do
+    let e ← coerce fe t (← elabExpr Γ raw (some t))
+    return .cons e (← fitArgs Γ raws ts es)
+  | _ :: raws, t :: ts, some e :: es =>
+    return .cons (← coerce fe t e) (← fitArgs Γ raws ts es)
+  | _, ts, es => throw (.fail s!"expected {ts.length} expressions, got {es.length}")
 
 end
 

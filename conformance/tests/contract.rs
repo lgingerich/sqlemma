@@ -121,6 +121,7 @@ fn expression_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
     let truth = Value::Bool;
     let txt = |s: &str| Value::Text(s.into());
     vec![
+        (op(Operator::Pos, vec![c(0)]), Int, [num(1), num(2)]),
         (op(Operator::Neg, vec![c(0)]), Int, [num(-1), num(-2)]),
         (op(Operator::Add, vec![c(0), int(1)]), Int, [num(2), num(3)]),
         (op(Operator::Sub, vec![c(0), int(1)]), Int, [num(0), num(1)]),
@@ -281,6 +282,10 @@ fn refusals_name_what_is_refused() {
     );
     assert_eq!(
         runner.query(&one(op(Operator::Div, vec![int(1), int(0)]))),
+        Err(EngineError::RuntimeError)
+    );
+    assert_eq!(
+        runner.query(&one(op(Operator::Add, vec![int(i64::MAX), int(1)]))),
         Err(EngineError::RuntimeError)
     );
 }

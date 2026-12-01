@@ -11,7 +11,7 @@ abbrev sqlemmaOptions : Array LeanOption := #[
 package sqlemma where
   leanOptions := sqlemmaOptions
 
-/-- The compute layer (`SPEC.md` §11): syntax, the `Generic` dialect and the
+/-- The compute layer (`SPEC.md` §11): syntax, the `Postgres` dialect and the
 evaluator. It imports no Mathlib and no proof module; every compute module is
 listed here by name. The proof library `SqlemmaProofs` arrives with the semantics
 in M1 step 3. -/
@@ -19,15 +19,15 @@ in M1 step 3. -/
 lean_lib SqlemmaRuntime where
   roots := #[`Sqlemma.Core.Dialect, `Sqlemma.Core.Ctx, `Sqlemma.Core.Plan, `Sqlemma.Core.Subst,
     `Sqlemma.Core.Exec,
-    `Sqlemma.Dialects.Generic]
+    `Sqlemma.Dialects.Postgres]
   leanOptions := sqlemmaOptions
 
 /-- The Lean side of the conformance harness (`SPEC.md` §9.2): raw plans and their
-JSON decoding, the elaborator, the `Generic` front end and the request handler.
+JSON decoding, the elaborator, the `Postgres` front end and the request handler.
 Untrusted test tooling; it imports no Mathlib. -/
 @[default_target]
 lean_lib Runner where
-  roots := #[`Runner.RawPlan, `Runner.Elaborate, `Runner.Generic, `Runner.Handler]
+  roots := #[`Runner.RawPlan, `Runner.Elaborate, `Runner.Postgres, `Runner.Handler]
   leanOptions := sqlemmaOptions
 
 /-- `sqlemma-run`: the JSON-lines driver the Rust harness talks to. -/

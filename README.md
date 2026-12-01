@@ -12,16 +12,18 @@ The design (the plan language, the semantics, what is proved, and what is only t
 
 Early in the first milestone: a typed plan language, an evaluator, and a conformance harness. The semantics and the proofs of the rewrite laws come next in that milestone. A verified normalizer is a later one.
 
-The dialect is Generic: portable SQL, parsed with the `sqlparser` crate's `GenericDialect`. These counts are its 19-file smoke set, taken from the SQLite [sqllogictest](https://www.sqlite.org/sqllogictest/doc/trunk/about.wiki) corpus:
+The dialect is `Postgres`: PostgreSQL, parsed with the `sqlparser` crate's `PostgreSqlDialect`. These counts are from the PostgreSQL-applicable records of the SQLite [sqllogictest](https://www.sqlite.org/sqllogictest/doc/trunk/about.wiki) corpus:
 
-| result | queries | meaning |
-|---|---:|---|
-| pass | 21,646 | the evaluator matches the expected result |
-| unsupported | 48,268 | the query uses SQL this stage does not cover |
-| engine-specific | 47,809 | marked for one engine, so not compared |
-| fail | 0 | a wrong answer |
+| result | smoke (19 files) | full (622 files) | meaning |
+|---|---:|---:|---|
+| pass | 51,073 | 2,377,279 | the evaluator matches the expected result |
+| unsupported | 40,190 | 3,297,133 | the query uses SQL this stage does not cover |
+| resource limit | 0 | 736 | exceeds the evaluator's row guard |
+| excluded | 0 | 32 | documented exclusion in `conformance/exclusions.toml` |
+| other engine | 26,385 | 1,745,458 | skipped by `skipif postgresql` or `onlyif <other>` |
+| fail | 0 | 0 | a wrong answer |
 
-`cargo run --release -- check` prints the current counts.
+`cargo run --release -- check` runs the smoke set; `--full` runs all 622 files.
 
 ## Build
 

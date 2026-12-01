@@ -1,5 +1,5 @@
 import Runner.Handler
-import Runner.Generic
+import Runner.Postgres
 
 /-!
 # `sqlemma-run`
@@ -33,12 +33,12 @@ def main (args : List String) : IO UInt32 := do
     | .error msg => IO.eprintln msg; return 2
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
-  let mut st : State Sqlemma.Generic := []
+  let mut st : State Sqlemma.Postgres := []
   -- `getLine` returns the empty string only at end of input; a blank line is "\n".
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
-    let (st', out) := handleLine generic maxRows st line
+    let (st', out) := handleLine postgres maxRows st line
     st := st'
     stdout.putStrLn out
     stdout.flush

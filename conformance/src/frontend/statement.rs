@@ -9,7 +9,7 @@ use sqlparser::ast::{
     ObjectName, ObjectType, Statement, TableConstraint, TableFactor, TableObject, TableWithJoins,
     Truncate, Update,
 };
-use sqlparser::dialect::GenericDialect;
+use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 
 use super::query::root;
@@ -122,10 +122,10 @@ const RECURSION_LIMIT: usize = 1000;
 /// The stack size a thread parsing corpus SQL needs at [`RECURSION_LIMIT`].
 pub const PARSER_STACK: usize = 256 << 20;
 
-/// Parses the SQL statements of a record with the generic dialect. A `statement` record may hold
-/// several, separated by `;`, which the reference engines run in order (`sqlite3_exec`).
+/// Parses the SQL statements of a record with the PostgreSQL dialect. A `statement` record may
+/// hold several, separated by `;`, which the reference engine runs in order.
 pub fn parse_statements(sql: &str) -> std::result::Result<Vec<Statement>, Reject> {
-    let statements = Parser::new(&GenericDialect {})
+    let statements = Parser::new(&PostgreSqlDialect {})
         .with_recursion_limit(RECURSION_LIMIT)
         .try_with_sql(sql)
         .and_then(|mut parser| parser.parse_statements())
@@ -411,11 +411,8 @@ fn changed_by_dml(from: &[TableWithJoins]) -> Changes {
 }
 
 /// Column and table constraints are accepted and not checked. They are assumed only to make the
-/// reference engines reject statements, which the corpus marks `statement error` and the harness
-/// never applies. One exception is known: in SQLite a column declared `INTEGER PRIMARY KEY` is
-/// the row id and takes a fresh value when `NULL` is inserted into it, where the harness stores
-/// `NULL`. An engine-independent record cannot rely on that, since the other reference engines
-/// reject `NULL` in a primary key.
+/// reference engine reject statements, which the corpus marks `statement error` and the harness
+/// never applies.
 fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> {
     refuse(ct.query.is_some(), "create table as")?;
     let plain = CreateTableBuilder::new(ct.name.clone())

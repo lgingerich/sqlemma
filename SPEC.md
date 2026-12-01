@@ -84,7 +84,7 @@ Features arrive in stages. Each stage is complete — semantics, executable eval
 | 8 | **Grouping equality is a per-type key function**, separate from value identity and from `=` | Some dialects group values that remain distinguishable (`-0.0`, `numeric` scale, collations) |
 | 9 | **Dialect differences live in the dialect's types and functions, or in explicit IR variants** — the core semantics has no dialect flags | Laws are proved once per IR variant |
 | 10 | **Definitions that compute are kept apart from proofs**: syntax, rules, analyses and the evaluator import no Mathlib | The evaluator must run to be tested; keeping rules computable too leaves every option of §10 open |
-| 11 | **First dialect: generic SQL**, parsed by the Rust `sqlparser` crate's `GenericDialect`, with behaviour pinned by conformance suites | A real, engine-neutral target; PostgreSQL is the fallback (§5) |
+| 11 | **First dialect: PostgreSQL**, parsed by the Rust `sqlparser` crate's `PostgreSqlDialect`, checked against PostgreSQL-applicable conformance records | One concrete, real-world SQL specification backed by ISO SQL and PostgreSQL's own semantics (§5) |
 
 ---
 
@@ -247,14 +247,11 @@ structure Dialect where
 
 A flag may always be `false`; laws that need a property take it as a checked precondition.
 
-**The first instance, `Generic`,** models portable SQL as parsed by the `sqlparser` crate's `GenericDialect`: 64-bit integers, text and Booleans in M1; a real type and the aggregates `count`, `sum`, `avg`, `min`, `max` in M2. A parser dialect fixes syntax only, so behaviour comes from two sources, in this order:
+**The first instance, `Postgres`,** models PostgreSQL as parsed by the `sqlparser` crate's `PostgreSqlDialect`: 64-bit integers (`bigint`/`int8`), text (`C` collation) and Booleans in M1; a real type and the aggregates `count`, `sum`, `avg`, `min`, `max` in M2.
 
-1. **The engine-independent records of the conformance corpus** (§9). Where they pin a behaviour, that is the behaviour.
-2. **The SQL standard**, for whatever no record pins: integer overflow and division by zero are errors, integer division truncates, text compares by code point.
+**Precedence.** A dialect's semantics comes from **its engine specification and ISO/IEC 9075 (the SQL standard)** first — for `Postgres`, integer overflow (`SQLSTATE 22003`) and division or remainder by zero (`SQLSTATE 22012`) are errors, `/` truncates toward zero, `%` has the sign of the dividend, text compares by code point (`C` collation), and `NULL` sorts largest by default (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`). The conformance corpus (§9) validates this model and settles implementation-defined points where the specification leaves a choice. A dialect's semantics is never bent away from PostgreSQL / ISO SQL to absorb optimizer short-circuiting in a test suite (§6.3, §9.3).
 
-Every behaviour of the second kind is listed in `Dialects/Generic.lean` as unpinned. An engine-independent record that contradicts the standard is a decision for the project owner, not the implementer.
-
-**Fallback.** If at the end of M1 the generic reading proves too loose — too many in-scope records are engine-specific, or too many behaviours stay unpinned — the first dialect becomes PostgreSQL: parsed with `PostgreSqlDialect` and checked against the records that apply to PostgreSQL. The `Dialect` interface and the laws, which hold for every lawful dialect, are unaffected.
+Every rewrite law and the `Dialect` interface remain polymorphic over any `LawfulDialect D`.
 
 ### 5.1 Three equalities
 
@@ -457,7 +454,7 @@ The proofs say that rules preserve `eval`. Conformance testing is what says `eva
 | **`sqltest`** | Statements for each feature of the SQL standard, by feature ID; checks acceptance, not results | A coverage map of the front end by standard feature | M2 |
 | **TPC-H and TPC-DS** | Realistic analytical queries, with reference answers | Coverage; end-to-end decorrelation targets | M3 |
 | **SQLancer's oracles** | Metamorphic identities such as ternary logic partitioning | Proved here as laws | M1 on |
-| **PostgreSQL regression suite; DuckDB's test suite** | Engine-specific expected results | When that dialect is added | §10 |
+| **PostgreSQL regression suite; DuckDB's test suite** | Engine-specific expected results | Additional dialect validation | §10 |
 
 Suites are pinned by commit under `testdata/` as submodules and are never edited.
 
@@ -471,7 +468,7 @@ record ──► SQL text ──► AST ──► RawPlan ──► Query D out 
 | Step | Where | What |
 |---|---|---|
 | 1. Read records, sort modes, result hashing | Rust, the crate's own reader, following the corpus's `src/sqllogictest.c` | The suite's own format rules |
-| 2. Parse | Rust, `sqlparser` with `GenericDialect` | — |
+| 2. Parse | Rust, `sqlparser` with `PostgreSqlDialect` | — |
 | 3. Resolve names, expand `*`, desugar into the derived forms of §4.2 | Rust | Produces a positional, untyped `RawPlan`, or `unsupported(reason)` |
 | 4. Elaborate: infer types, resolve overloads, insert numeric promotions | Lean, `Runner/Elaborate.lean` | Produces the typed IR, or `unsupported(reason)` |
 | 5. Evaluate | Lean, `exec` | — |
@@ -479,13 +476,13 @@ record ──► SQL text ──► AST ──► RawPlan ──► Query D out 
 
 - The Lean side is one long-running executable, `sqlemma-run`, driven over standard input and output with one JSON message per line. It holds table contents, so `CREATE TABLE` and `INSERT` in a test file are interpreted by the runner.
 - `RawPlan` and `elaborate` are test tooling with no stability promise. They are not a public API.
-- Each run reports, for the first dialect, only **engine-independent records**: those with no `skipif` or `onlyif`, and not after a conditional `halt` (the engines it names stop reading the file there, so what follows holds for some engines only).
-- **Statements.** The runner interprets `CREATE TABLE` (column constraints are ignored), `INSERT` from `VALUES` or a query, and `DROP TABLE`; `CREATE INDEX` and `DROP INDEX` are accepted and do nothing. A record of several statements runs each in order. A `statement error` record is never applied, since the reference engines rejected it, and is `unsupported`: the harness cannot check why a statement fails. Every other statement is `unsupported`.
-- **Poisoning.** A statement that is not applied as the reference engines applied it (unsupported, failed, engine-specific or excluded) poisons the tables it may change, or every table when they cannot be determined. A later record of the file that reads or writes a poisoned table is `unsupported`, naming the statement.
-- **No implicit casts.** Elaboration inserts none in M1, since `Generic` has one numeric type and no cast functions: a bare `NULL` with no type from its context (ISO SQL types a `NULL` by its context), an operand of another type than its position requires (a Boolean where an integer is required, or the reverse), and a result column whose type does not match its record's type letter (`I`, `T`, `R`) are `unsupported`, never coerced.
+- Each run validates the records that **apply to PostgreSQL**, following `src/sqllogictest.c`: `skipif postgresql` and `onlyif <other>` records are skipped (and skipped statements do not poison tables, since PostgreSQL itself does not run them); an applicable `halt` ends the file.
+- **Statements.** The runner interprets `CREATE TABLE` (column constraints are ignored), `INSERT` from `VALUES` or a query, and `DROP TABLE`; `CREATE INDEX` and `DROP INDEX` are accepted and do nothing. A record of several statements runs each in order. A `statement error` record is never applied, since PostgreSQL rejected it, and is `unsupported`: the harness cannot check why a statement fails. Every other statement is `unsupported`.
+- **Poisoning.** An applicable statement that is not applied as PostgreSQL applied it (unsupported, resource-limited, failed, or excluded) poisons the tables it may change, or every table when they cannot be determined. A later record of the file that reads or writes a poisoned table is `unsupported`, naming the statement.
+- **No implicit casts.** Elaboration inserts none in M1, since `Postgres` has one numeric type and no cast functions: an operand of another type than its position requires (a Boolean where an integer is required, or the reverse), a result column whose type does not match its record's type letter (`I`, `T`, `R`), and a bare `NULL` whose type would escape with no context (`SELECT NULL`, `VALUES (NULL)`) are `unsupported`, never coerced. In strictly internal positions whose result cannot depend on the operand type (`IS [NOT] NULL`, `=`, `IS [NOT] DISTINCT FROM`, and strict dialect comparisons), the elaborator assigns a default type (`D.boolTy`) to untyped-`NULL` operands.
 - **Chained comparisons.** A comparison with an unparenthesized comparison as an operand (`a = b < c`) is `unsupported`: `sqlparser` nests it left to right, engines differ, and ISO SQL's <comparison predicate> admits no such operand.
 - **Operators and functions.** The front end sends SQL operators (`+`, `<`, `||`, `IN (list)`, ...) and SQL function calls as different wire nodes, resolved separately, so a function name written in SQL (`add(1, 2)`) never reaches an operator.
-- **Default `NULL` ordering.** Without `NULLS FIRST` or `NULLS LAST`, the front end sorts `NULL` as the smallest value (`nullsFirst = !desc`). The standard leaves this implementation-defined, and no engine-independent record pins it (`Dialects/Generic.lean`).
+- **Default `NULL` ordering.** Without `NULLS FIRST` or `NULLS LAST`, the front end sorts `NULL` as larger than any non-null value (`nullsFirst = desc`), matching PostgreSQL (`SELECT` / Sorting Rows).
 
 ### 9.3 Record status and the ratchet
 
@@ -495,12 +492,13 @@ Every record ends in exactly one status:
 |---|---|
 | `pass` | `exec` produced the expected result |
 | `unsupported(reason)` | The query uses a construct outside the current stage; `reason` names it |
+| `resource limit` | The runner's deterministic intermediate-row bound was exceeded; nothing was evaluated |
 | `excluded(reason)` | Listed by hand in `conformance/exclusions.toml`, with a justification |
-| `fail` | Anything else, including a crash or an elaboration error on a supported construct |
+| `fail` | Anything else, including a crash, a timeout, or an elaboration error on a supported construct |
 
-- **No `fail` is ever accepted.** A failing record is a wrong semantics, a wrong front end, or an engine-specific record that needs an exclusion.
-- **Resource guard.** `exec` materializes cross products, and the corpus joins up to dozens of tables. Before evaluating, the runner bounds the largest intermediate row count (a scan its table's size, a join the product, a union the sum, other operators their input) and answers `tooLarge` above a limit (2,000,000 rows; `sqlemma-run --max-rows`, which `check --max-rows` passes on). The harness also restarts a runner whose request outlives a timeout (20 s; `check --timeout`) and replays the file's state. A file's statements run once, in order, on one runner; its queries are spread over all runners (`check --jobs`), each of which replays the file's applied changes up to the query's record, so at most `--jobs` queries are evaluated at once. Both are reported as `fail`, with reason `resource limit` or `timeout`, counted apart from other fails. **Open decision for the project owner:** whether these become a status of their own, exclusions, or a reason to make `exec` cheaper. Until then the full corpus cannot pass.
-- **`conformance/baseline.toml`** records the `pass` count per test file. A change may raise it and may not lower it. `check --update-baseline` raises it from a run even when records fail, and refuses to lower any count; `check` exits nonzero on any `fail` and on any file below its baseline.
+- **No `fail` is ever accepted.** A failing record is a wrong semantics, a wrong front end, a suite quirk, or a record whose expected answer relies on optimizer short-circuiting of a runtime error that §6.3 evaluates strictly (a valid `RefinesRemoveErr` refinement, which belongs in `conformance/exclusions.toml` with a written reason rather than bending the dialect).
+- **Resource guard.** `exec` materializes cross products, and the corpus joins up to dozens of tables. Before evaluating, the runner bounds the largest intermediate row count (a scan its table's size, a join the product, a union the sum, other operators their input) and answers `tooLarge` above a limit (2,000,000 rows; `sqlemma-run --max-rows`, which `check --max-rows` passes on). Because the bound is deterministic and `exec` is a reference evaluator rather than a join-reordering optimizer, `tooLarge` is reported under its own `resource limit` status rather than as `fail`, with `baseline.toml` preventing regressions. The harness also restarts a runner whose request outlives a timeout (20 s; `check --timeout`) and replays the file's state; timeouts remain `fail` (counted apart from other fails). A file's statements run once, in order, on one runner; its queries are spread over all runners (`check --jobs`), each of which replays the file's applied changes up to the query's record, so at most `--jobs` queries are evaluated at once.
+- **`conformance/baseline.toml`** records the `pass` count per test file. `check` exits nonzero on any `fail` and on any file below its baseline, and `check --update-baseline` raises counts while refusing accidental drops; lowering a baseline is allowed only with owner approval when tightening a dialect or fixing an overly permissive front end.
 - **The `unsupported` histogram**, by reason, is printed on every run. It is the backlog (§2).
 - **The smoke set** (`conformance/smoke.txt`, a fixed list of files) runs on every change; the whole corpus runs before a milestone closes.
 
@@ -510,8 +508,7 @@ For every query the pipeline can represent, and every node where a rule fires, t
 
 ### 9.5 What the suites do not establish
 
-- **Errors.** The corpus rarely exercises runtime errors, so §6.3 rests on the SQL standard and hand-written `#guard` tests.
-- **Unpinned behaviours** of the dialect (§5).
+- **Errors.** The corpus rarely exercises runtime errors, so §6.3 rests on PostgreSQL's specification, the SQL standard and hand-written `#guard` tests.
 - **Implementation-defined choice.** A record fixes one acceptable answer; the harness can only check queries whose outcome is unique.
 
 ---
@@ -524,7 +521,7 @@ Nothing here is designed in detail, and none of it is started before M4 is compl
 - **Opaque operators and uninterpreted functions**, which let real engine plans pass through with unknown parts intact; volatile functions would live inside opaque operators.
 - **More SQL:** window functions, grouping sets, statement parameters, recursive CTEs.
 - **An error-adding relation** (`RefinesAddErr`: the rewrite may fail where the original did not, but never returns a wrong result). Error-removing and error-adding rewrites cannot be interleaved soundly, so it comes with a phase discipline.
-- **More dialects.** PostgreSQL first; it is also the first with a non-injective `gkey`.
+- **More dialects and non-injective `gkey` types:** additional dialects (e.g. SQLite, MySQL, DuckDB) and non-injective grouping keys (`numeric` scale, `-0.0`, non-deterministic collations in PostgreSQL).
 - **A verified result checker**, so that queries with several acceptable answers can be tested.
 
 ---
@@ -551,8 +548,8 @@ sqlemma/
 │   │   ├── Semantics.lean      -- Model, eval, relations, constraints      proof (trusted)
 │   │   └── ExecSound.lean      -- agreement, totality                      proof
 │   ├── Dialects/
-│   │   ├── Generic.lean        -- the first instance; lists unpinned behaviours  compute
-│   │   └── GenericLawful.lean                                              proof
+│   │   ├── Postgres.lean       -- the first instance (PostgreSQL)          compute
+│   │   └── PostgresLawful.lean                                             proof
 │   ├── Analyses/
 │   │   ├── Static.lean         -- the analyses of §7                       compute
 │   │   └── Sound.lean                                                      proof
@@ -564,7 +561,7 @@ sqlemma/
 ├── Runner/                     -- Lean side of the conformance harness (not trusted, no Mathlib)
 │   ├── RawPlan.lean            -- positional untyped plan, requests, JSON decoding
 │   ├── Elaborate.lean          -- RawPlan → typed IR, for any dialect's `FrontEnd`
-│   ├── Generic.lean            -- `Generic`'s front end: type names, literals, overloads, rendering
+│   ├── Postgres.lean           -- `Postgres`'s front end: type names, literals, overloads, rendering
 │   ├── Handler.lean            -- table state, requests to responses, resource guard
 │   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
 ├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison
@@ -605,9 +602,9 @@ sqlemma/
 
 Everything in the Core row of §2, in this order.
 
-1. **IR and evaluator.** `Dialect` (Core fields) and the `Generic` instance; `Ctx.lean`; `Plan.lean`; `Subst.lean` with `Ren`, `Sub`, `strengthen` and their laws; `Exec.lean` with `#guard` tests.
+1. **IR and evaluator.** `Dialect` (Core fields) and the `Postgres` instance; `Ctx.lean`; `Plan.lean`; `Subst.lean` with `Ren`, `Sub`, `strengthen` and their laws; `Exec.lean` with `#guard` tests.
 2. **Conformance harness.** `Runner/`, the `conformance/` crate, the `sqllogictest` corpus pinned; first `baseline.toml` and first `unsupported` histogram.
-3. **Semantics.** `Semantics.lean`, the three relations, congruence for every Core constructor; agreement and totality of `exec`; `LawfulDialect` for `Generic`.
+3. **Semantics.** `Semantics.lean`, the three relations, congruence for every Core constructor; agreement and totality of `exec`; `LawfulDialect` for `Postgres`.
 4. **Encoding checkpoint.** With filter split and merge, join commutation and join association proved, confirm:
    - no theorem statement contains a cast or heterogeneous equality;
    - every rule compiles as an ordinary pattern match, with no hand-written motives;
@@ -623,7 +620,7 @@ Everything in the Core row of §2, in this order.
    - **Union:** commutativity, associativity, empty identity.
    - **Distinct:** idempotence; over `values` of one row.
 
-**Exit.** No failing record in the whole corpus; baseline committed. **Dialect decision:** keep `Generic` or switch to PostgreSQL (§5), from the share of in-scope records that are engine-specific and the length of the unpinned list.
+**Exit.** No failing record in the whole corpus; baseline committed.
 
 ### M2 — Extended
 

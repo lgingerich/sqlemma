@@ -7,7 +7,7 @@
 //! [`Cursor`] that brings the engine to that point. [`run_file`] does both on one engine;
 //! `crate::schedule` spreads the queries of many files over several.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use sqlparser::ast::Statement;
 
@@ -19,8 +19,11 @@ use crate::frontend::{
 use crate::raw::{Change, RawQuery};
 use crate::runner::Engine;
 use crate::status::{FailKind, Status};
-use crate::suite::{QueryRecord, Record, RecordKind};
+use crate::suite::{Condition, QueryRecord, Record, RecordKind};
 use crate::util::variant_name;
+
+/// The `sqllogictest` engine name this harness validates (`SPEC.md` §5, §9.2).
+const ENGINE: &str = "postgresql";
 
 /// The hash threshold when a file sets none, as in SQLite's `sqllogictest.c`.
 const DEFAULT_HASH_THRESHOLD: u64 = 8;
@@ -42,11 +45,13 @@ pub struct FileResult {
     pub pass: u64,
     /// `unsupported` counts by reason.
     pub unsupported: BTreeMap<String, u64>,
+    /// Records stopped by the runner's deterministic intermediate-row guard.
+    pub resource_limit: u64,
     pub excluded: u64,
     /// The failed records, by line.
     pub fails: Vec<Failure>,
-    /// Records carrying `skipif`/`onlyif`, which are not reported for Generic.
-    pub engine_specific: u64,
+    /// Records skipped for [`ENGINE`] by `skipif`/`onlyif`.
+    pub other_engine: u64,
     /// Why the file could not be run, or not as written; such a file fails the run.
     pub error: Option<String>,
 }
@@ -65,6 +70,7 @@ impl FileResult {
         match status {
             Status::Pass => self.pass += 1,
             Status::Unsupported(reason) => *self.unsupported.entry(reason).or_default() += 1,
+            Status::ResourceLimit => self.resource_limit += 1,
             Status::Fail {
                 kind,
                 reason,
@@ -109,20 +115,27 @@ pub struct FilePass {
     pub jobs: Vec<QueryJob>,
 }
 
+/// Whether a record guarded by `conditions` runs on [`ENGINE`], following `sqllogictest.c`.
+fn applies_to_engine(conditions: &[Condition]) -> bool {
+    conditions.iter().all(|c| {
+        let matches = c.engine.eq_ignore_ascii_case(ENGINE);
+        if c.only { matches } else { !matches }
+    })
+}
+
 /// What to do with a record, decided from the record alone.
 enum Disposition {
     SetThreshold(u64),
-    /// An unconditional `halt`: the file ends here.
+    /// A `halt` that applies to [`ENGINE`]: the file ends here.
     Stop,
-    /// A conditional `halt`: the engines it names stop reading the file there, so every later
-    /// record holds for some engines only, as if it carried a condition itself.
-    Narrow,
-    /// A conditional `hash-threshold`, which holds for some engines only.
+    /// A directive (`hash-threshold` or `halt`) skipped for [`ENGINE`].
     Ignore,
-    /// An engine-specific (`excluded` false) or excluded record. A statement is not applied, so
-    /// it poisons what it may change.
-    NotReported {
-        excluded: bool,
+    /// A statement or query skipped for [`ENGINE`] by `skipif`/`onlyif`. Because [`ENGINE`]
+    /// itself skips it, a skipped statement does not poison any table.
+    OtherEngine,
+    /// An applicable record listed in `exclusions.toml`. An excluded statement is not applied,
+    /// so it poisons what it may change.
+    Excluded {
         statement: Option<String>,
     },
     Statement {
@@ -132,22 +145,19 @@ enum Disposition {
     Query(QueryRecord),
 }
 
-/// The disposition of `record`; `narrowed` is set after a conditional `halt`, and `excluded`
-/// when `exclusions.toml` lists the record.
-fn disposition(record: Record, narrowed: bool, excluded: bool) -> Disposition {
-    let conditional = !record.conditions.is_empty() || narrowed;
-    let not_reported = |statement| Disposition::NotReported {
-        excluded: !conditional,
-        statement,
-    };
+/// The disposition of `record`; `excluded` is set when `exclusions.toml` lists the record.
+fn disposition(record: Record, excluded: bool) -> Disposition {
+    let applies = applies_to_engine(&record.conditions);
     match record.kind {
-        RecordKind::HashThreshold(_) if conditional => Disposition::Ignore,
+        RecordKind::HashThreshold(_) | RecordKind::Halt if !applies => Disposition::Ignore,
         RecordKind::HashThreshold(threshold) => Disposition::SetThreshold(threshold),
-        RecordKind::Halt if conditional => Disposition::Narrow,
         RecordKind::Halt => Disposition::Stop,
-        RecordKind::Statement { sql, .. } if conditional || excluded => not_reported(Some(sql)),
+        RecordKind::Statement { .. } | RecordKind::Query(_) if !applies => Disposition::OtherEngine,
+        RecordKind::Statement { sql, .. } if excluded => Disposition::Excluded {
+            statement: Some(sql),
+        },
         RecordKind::Statement { sql, expect_ok } => Disposition::Statement { sql, expect_ok },
-        RecordKind::Query(_) if conditional || excluded => not_reported(None),
+        RecordKind::Query(_) if excluded => Disposition::Excluded { statement: None },
         RecordKind::Query(query) => Disposition::Query(query),
     }
 }
@@ -158,7 +168,6 @@ struct Session<'a, E> {
     file: usize,
     catalog: Catalog,
     threshold: u64,
-    narrowed: bool,
     pass: FilePass,
 }
 
@@ -170,45 +179,27 @@ pub fn run_statements<E: Engine>(
     file: usize,
     exclusions: &BTreeMap<u32, String>,
 ) -> FilePass {
-    let unmatched: Vec<String> = exclusions
-        .keys()
-        .filter(|line| !records.iter().any(|r| r.line == **line))
-        .map(u32::to_string)
-        .collect();
+    let mut matched_exclusions = HashSet::new();
     let mut session = Session {
         cursor,
         file,
         catalog: Catalog::default(),
         threshold: DEFAULT_HASH_THRESHOLD,
-        narrowed: false,
         pass: FilePass::default(),
     };
-    if !unmatched.is_empty() {
-        session.pass.result.error = Some(format!(
-            "exclusions match no record header: lines {}",
-            unmatched.join(", ")
-        ));
-    }
     for record in records {
         let line = record.line;
         let excluded = exclusions.contains_key(&line);
-        match disposition(record, session.narrowed, excluded) {
+        match disposition(record, excluded) {
             Disposition::SetThreshold(threshold) => session.threshold = threshold,
             Disposition::Stop => break,
-            Disposition::Narrow => session.narrowed = true,
             Disposition::Ignore => {}
-            Disposition::NotReported {
-                excluded,
-                statement,
-            } => {
-                let result = &mut session.pass.result;
-                if excluded {
-                    result.excluded += 1;
-                } else {
-                    result.engine_specific += 1;
-                }
+            Disposition::OtherEngine => session.pass.result.other_engine += 1,
+            Disposition::Excluded { statement } => {
+                matched_exclusions.insert(line);
+                session.pass.result.excluded += 1;
                 if let Some(sql) = statement {
-                    session.poison_unapplied(&sql);
+                    session.poison_excluded(&sql);
                 }
             }
             Disposition::Statement {
@@ -219,7 +210,7 @@ pub fn run_statements<E: Engine>(
                 let expected = ["statement ok".to_owned()];
                 session.pass.result.tally(line, &sql, &expected, status);
             }
-            // The reference engines rejected it, so their state is unchanged.
+            // The reference engine rejected it, so its state is unchanged.
             Disposition::Statement {
                 sql,
                 expect_ok: false,
@@ -231,24 +222,35 @@ pub fn run_statements<E: Engine>(
             Disposition::Query(record) => session.query(line, record),
         }
     }
+    let unmatched: Vec<String> = exclusions
+        .keys()
+        .filter(|line| !matched_exclusions.contains(line))
+        .map(u32::to_string)
+        .collect();
+    if !unmatched.is_empty() {
+        session.pass.result.error = Some(format!(
+            "exclusions match no applicable record: lines {}",
+            unmatched.join(", ")
+        ));
+    }
     session.pass
 }
 
 impl<E: Engine> Session<'_, E> {
-    /// Poisons the tables an engine-specific or excluded statement, which is not applied, may
-    /// change in the reference engines.
-    fn poison_unapplied(&mut self, sql: &str) {
+    /// Poisons the tables an excluded statement, which is not applied, may change in the
+    /// reference engine.
+    fn poison_excluded(&mut self, sql: &str) {
         match parse_statements(sql) {
             Ok(statements) => {
                 for statement in &statements {
                     let Plan { changes, .. } = plan_statement(&self.catalog, statement);
-                    let cause = format!("unsupported statement {}", variant_name(statement));
+                    let cause = format!("excluded statement {}", variant_name(statement));
                     self.catalog.poison(&changes, &cause);
                 }
             }
             Err(_) => self
                 .catalog
-                .poison(&Changes::Unknown, "unsupported statement (unparsed)"),
+                .poison(&Changes::Unknown, "excluded statement (unparsed)"),
         }
     }
 
@@ -260,7 +262,7 @@ impl<E: Engine> Session<'_, E> {
                 .map(|s| self.statement(s))
                 .fold(Status::Pass, Status::worse),
             Err(reject) => {
-                // The reference engines applied it, and what it changed is unknown.
+                // The reference engine applied it, and what it changed is unknown.
                 self.catalog
                     .poison(&Changes::Unknown, "failed statement (unparsed)");
                 Status::from(reject)
@@ -269,7 +271,7 @@ impl<E: Engine> Session<'_, E> {
     }
 
     /// Interprets one statement. A statement that is not applied poisons the tables it may
-    /// change, since the reference engines applied it.
+    /// change, since the reference engine applied it.
     fn statement(&mut self, statement: &Statement) -> Status {
         let Plan { action, changes } = plan_statement(&self.catalog, statement);
         match action {
@@ -302,6 +304,7 @@ impl<E: Engine> Session<'_, E> {
         let how = match status {
             Status::Pass => return,
             Status::Unsupported(_) => "unsupported",
+            Status::ResourceLimit => "resource-limited",
             Status::Fail { .. } => "failed",
         };
         let cause = format!("{how} statement {}", variant_name(statement));
@@ -483,19 +486,21 @@ mod tests {
     }
 
     #[test]
-    fn engine_specific_records_are_not_reported_and_their_statements_poison() {
+    fn postgresql_conditions_select_records_and_skipped_statements_do_not_poison() {
         let (result, _) = run(&format!(
             "{TABLES}onlyif mysql\nstatement ok\nINSERT INTO t1 VALUES (2)\n\n\
-             skipif sqlite\nquery I nosort\nSELECT a FROM t2\n----\n1\n\n\
-             query I nosort\nSELECT a FROM t1\n----\n1\n\n\
-             query I nosort\nSELECT a FROM t2\n----\n"
+             skipif postgresql\nstatement ok\nINSERT INTO t1 VALUES (3)\n\n\
+             skipif mysql\nquery I nosort\nSELECT a FROM t1\n----\n1\n\n\
+             onlyif postgresql\nquery I nosort\nSELECT a FROM t2\n----\n\n\
+             skipif sqlite\nquery I nosort\nSELECT a FROM t1\n----\n1\n\n\
+             onlyif sqlite\nquery I nosort\nSELECT a FROM t1\n----\n99\n"
         ));
-        assert_eq!(result.engine_specific, 2);
         assert_eq!(
-            reasons(&result),
-            vec![("table changed by unsupported statement Insert", 1)]
+            (result.pass, result.other_engine, fails(&result)),
+            (6, 3, vec![]),
+            "{result:?}"
         );
-        assert_eq!(result.pass, 4);
+        assert_eq!(reasons(&result), vec![]);
     }
 
     #[test]
@@ -508,7 +513,7 @@ mod tests {
         let (result, _) = run_with(&text, &excluded);
         assert_eq!(
             result.error.as_deref(),
-            Some("exclusions match no record header: lines 11")
+            Some("exclusions match no applicable record: lines 11")
         );
     }
 
@@ -523,20 +528,26 @@ mod tests {
     fn an_unconditional_halt_ends_the_file() {
         let (result, _) = run("query I nosort\nSELECT 1\n----\n1\n\nhalt\n\n\
              query I nosort\nSELECT 1\n----\n1\n");
-        assert_eq!((result.pass, result.engine_specific), (1, 0));
+        assert_eq!((result.pass, result.other_engine), (1, 0));
     }
 
     #[test]
-    fn records_after_a_conditional_halt_are_engine_specific() {
-        // `onlyif mssql` + `halt`: mssql stops here, so what follows holds for some engines only.
+    fn conditional_halt_is_evaluated_for_postgresql() {
+        // `onlyif mssql` + `halt` is skipped for PostgreSQL; `skipif sqlite` + `halt` fires.
         let (result, sent) = run(&format!(
             "{TABLES}onlyif mssql\nhalt\n\nquery I nosort\nSELECT a FROM t1\n----\n1\n\n\
              statement ok\nINSERT INTO t1 VALUES (2)\n\n\
-             skipif sqlite\nhalt\n\nquery I nosort\nSELECT 1\n----\n1\n"
+             skipif sqlite\nhalt\n\nquery I nosort\nSELECT a FROM t2\n----\n99\n"
         ));
-        assert_eq!((result.pass, result.engine_specific), (3, 3), "{result:?}");
-        let inserts = sent.iter().filter(|r| r.starts_with("insert")).count();
-        assert_eq!(inserts, 1, "the later insert is not applied");
+        assert_eq!(
+            (result.pass, result.other_engine, fails(&result)),
+            (5, 0, vec![]),
+            "{result:?}"
+        );
+        assert!(
+            !sent.iter().any(|r| r == "query t2"),
+            "the query after `skipif sqlite; halt` never runs: {sent:?}"
+        );
     }
 
     #[test]
@@ -585,6 +596,22 @@ mod tests {
         assert_eq!(
             reasons(&result),
             vec![("table changed by failed statement CreateTable", 1)]
+        );
+    }
+
+    #[test]
+    fn resource_limit_is_counted_apart_from_fails_and_poisons_statements() {
+        let (result, _) = run("statement ok\nCREATE TABLE huge(a INTEGER)\n\n\
+             query I nosort\nSELECT a FROM huge\n----\n\n\
+             statement ok\nINSERT INTO huge VALUES (1)\n\n\
+             query I nosort\nSELECT a FROM huge\n----\n1\n");
+        assert_eq!(
+            (result.pass, result.resource_limit, fails(&result)),
+            (1, 2, vec![])
+        );
+        assert_eq!(
+            reasons(&result),
+            vec![("table changed by resource-limited statement Insert", 1)]
         );
     }
 

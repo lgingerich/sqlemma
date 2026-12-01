@@ -1,6 +1,6 @@
 //! The front end: SQL text to the runner's requests.
 //!
-//! It parses with `sqlparser`'s `GenericDialect`, resolves names against the per-file
+//! It parses with `sqlparser`'s `PostgreSqlDialect`, resolves names against the per-file
 //! [`Catalog`], expands `*`, and desugars exactly the derived forms of `SPEC.md` §4.2. It never
 //! simplifies, reorders or optimizes. Anything outside the Core stage is [`Reject::Unsupported`]
 //! with a short, stable reason naming the construct; a supported construct that cannot be

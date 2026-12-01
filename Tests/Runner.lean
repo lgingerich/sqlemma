@@ -1,5 +1,5 @@
 import Runner.Handler
-import Runner.Generic
+import Runner.Postgres
 
 /-!
 # `#guard` tests of the runner
@@ -65,8 +65,8 @@ def reset : String := "{\"op\":\"reset\"}"
 
 /-- The response lines of a session that starts with no tables. -/
 def session (lines : List String) (maxRows : Nat := defaultMaxRows) : List String :=
-  (lines.foldl (init := (([] : State Generic), (#[] : Array String))) fun (st, outs) l =>
-    let (st', o) := handleLine generic maxRows st l
+  (lines.foldl (init := (([] : State Postgres), (#[] : Array String))) fun (st, outs) l =>
+    let (st', o) := handleLine postgres maxRows st l
     (st', outs.push o)).2.toList
 
 /-- The last response line of a session. -/
@@ -139,26 +139,33 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
 
 /-! ## Typing of `NULL` -/
 
--- No context: a bare `NULL` in a select list, both sides of `eq`, both branches of
--- `coalesce`, `IS NULL`, and every argument of an operator.
+-- Escaping type with no context: a bare `NULL` in a select list, `coalesce` of
+-- `NULL`s, a `VALUES` column of `NULL`s, or a `UNION` side stays `untyped NULL`.
 #guard answer (query (select [nul]) 1) = unsupported "untyped NULL"
-#guard answer (query (select [bin "eq" nul nul]) 1) = unsupported "untyped NULL"
 #guard answer (query (select [bin "coalesce" nul nul]) 1) = unsupported "untyped NULL"
-#guard answer (query (select [un "isNull" nul]) 1) = unsupported "untyped NULL"
-#guard answer (query (select [op "lt" [nul, nul]]) 1) = unsupported "untyped NULL"
 #guard answer (query (values 1 [[nul], [nul]]) 1) = unsupported "untyped NULL"
 #guard answer (query (setOp "union" true (select [int 1]) (select [nul])) 1)
   = unsupported "untyped NULL"
--- One `NULL` side takes the other side's type, in either position.
-#guard answer (query (select [bin "eq" (int 1) nul, bin "notDistinct" nul (txt "a")]) 2)
-  = r#"{"rows":{"rows":[[null,false]],"types":["bool","bool"]}}"#
+-- Type-independent positions: `IS NULL`, `=`, `IS NOT DISTINCT FROM` and strict
+-- comparisons assign a default type when their operands are untyped `NULL`s.
+#guard answer (query (select [un "isNull" nul, bin "eq" nul nul, bin "notDistinct" nul nul,
+    op "lt" [nul, nul], op "ne" [nul, nul]]) 5)
+  = r#"{"rows":{"rows":[[true,null,true,null,null]],"types":["bool","bool","bool","bool","bool"]}}"#
+#guard answer (query (select [un "isNull" (bin "coalesce" nul nul),
+    bin "eq" (ite (bool true) nul nul) nul, op "le" [bin "coalesce" nul nul, nul]]) 3)
+  = r#"{"rows":{"rows":[[true,null,null]],"types":["bool","bool","bool"]}}"#
+-- One `NULL` side (including a `NULL`-only `coalesce`/`ite`) takes the other side's type.
+#guard answer (query (select [bin "eq" (int 1) nul, bin "notDistinct" nul (txt "a"),
+    bin "eq" (bin "coalesce" nul nul) (int 1)]) 3)
+  = r#"{"rows":{"rows":[[null,false,null]],"types":["bool","bool","bool"]}}"#
 #guard answer (query (select [ite (bool false) nul (txt "x"), bin "coalesce" nul (int 2)]) 2)
   = r#"{"rows":{"rows":[["x",2]],"types":["text","int"]}}"#
 #guard answer (query (select [ite (bool true) (int 1) nul, ite (bool false) (int 1) nul]) 2)
   = r#"{"rows":{"rows":[[1,null]],"types":["int","int"]}}"#
--- Operator arguments: the signature types a `NULL`.
-#guard answer (query (select [op "add" [nul, int 1], op "lt" [nul, txt "a"], op "neg" [nul]]) 3)
-  = r#"{"rows":{"rows":[[null,null,null]],"types":["int","bool","int"]}}"#
+-- Operator arguments: the signature types a `NULL` or `NULL`-only expression.
+#guard answer (query (select [op "add" [nul, int 1], op "lt" [nul, txt "a"], op "neg" [nul],
+    op "pos" [nul], op "add" [bin "coalesce" nul nul, int 1]]) 5)
+  = r#"{"rows":{"rows":[[null,null,null,null,null]],"types":["int","bool","int","int","int"]}}"#
 -- Predicates: `NULL` is checked at `bool`.
 #guard answer (query (filter (values 1 [[int 1]]) nul) 1) = r#"{"rows":{"rows":[],"types":["int"]}}"#
 #guard answer (query (select [bin "and" nul (bool true), un "not" nul, bin "or" (bool false) nul]) 3)
@@ -176,18 +183,19 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
 /-! ## Operators, functions and casts -/
 
 #guard answer (query (select [op "lt" [txt "a", txt "b"], op "ge" [bool false, bool true],
-    op "ne" [int 1, int 1], op "concat" [txt "a", txt "b"], op "neg" [int 5],
-    op "mod" [int (-7), int 2]]) 6)
-  = r#"{"rows":{"rows":[[true,false,false,"ab",-5,-1]],"types":["bool","bool","bool","text","int","int"]}}"#
+    op "ne" [int 1, int 1], op "concat" [txt "a", txt "b"], op "pos" [int 5], op "neg" [int 5],
+    op "mod" [int (-7), int 2]]) 7)
+  = r#"{"rows":{"rows":[[true,false,false,"ab",5,-5,-1]],"types":["bool","bool","bool","text","int","int","int"]}}"#
 -- A SQL function call never reaches an operator, even under an operator's name:
--- `SELECT add(1, 2)` is a call of a function `Generic` lacks.
+-- `SELECT add(1, 2)` is a call of a function `Postgres` lacks.
 #guard answer (query (select [call "add" [int 1, int 2]]) 1) = unsupported "function add/2"
 #guard answer (query (select [call "abs" [int 1]]) 1) = unsupported "function abs/1"
--- `IN (list)` is an operator `Generic` lacks in M1; an operator name or arity the
+-- `IN (list)` is an operator `Postgres` lacks in M1; an operator name or arity the
 -- front end never sends is a protocol error.
 #guard answer (query (select [op "in" [int 1, int 2, int 3]]) 1) = unsupported "operator in/3"
 #guard answer (query (select [op "abs" [int 1]]) 1) = fail "unknown operator abs/1"
 #guard answer (query (select [op "add" [int 1]]) 1) = fail "unknown operator add/1"
+#guard answer (query (select [op "pos" [txt "a"]]) 1) = unsupported "implicit cast text to int"
 #guard answer (query (select [op "add" [txt "a", int 1]]) 1) = unsupported "implicit cast text to int"
 #guard answer (query (select [op "lt" [int 1, bool true]]) 1) = unsupported "implicit cast bool to int"
 #guard answer (query (select [bin "eq" (int 1) (txt "1")]) 1) = unsupported "implicit cast text to int"
@@ -241,8 +249,10 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
 #guard withT (query (project (scan "t") [col 1, col 0]) 1 [key 1 true false] (some 2) 1)
   = r#"{"rows":{"rows":[["a"],["a"]],"types":["text"]}}"#
 #guard withT (query (scan "t") 1 [key 0 false true]) = r#"{"rows":{"rows":[[null],[1],[1],[3]],"types":["int"]}}"#
--- A runtime error is `error`.
+-- Runtime errors (division/remainder by zero, 64-bit overflow) are `error`.
 #guard answer (query (select [op "div" [int 1, int 0]]) 1) = r#"{"error":null}"#
+#guard answer (query (select [op "mod" [int 1, int 0]]) 1) = r#"{"error":null}"#
+#guard answer (query (select [op "add" [int 9223372036854775807, int 1]]) 1) = r#"{"error":null}"#
 
 /-! ## State requests -/
 

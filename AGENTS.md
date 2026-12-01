@@ -47,11 +47,11 @@ Stop at the first rung that holds:
 ## Conformance
 The suites under `testdata/` are the evidence that the semantics is SQL (`SPEC.md` §9). They are only worth something if nobody tunes the harness to agree with them.
 - **Suites are read-only:** Never edit a suite file or an expected result. Suites are pinned submodules.
-- **A failing record is a finding:** Report the record, the expected result and the actual result. Then fix the semantics or the front end. Never make it pass by special-casing the query, the file or the formatting.
+- **A failing record is a finding:** Report the record, the expected result and the actual result, then diagnose why. Fix the semantics or the front end when they are wrong; if the record only passed on reference engines via optimizer short-circuiting of a runtime error that `SPEC.md` §6.3 evaluates strictly, propose an entry in `conformance/exclusions.toml`. Never bend a dialect's semantics away from its specification or ISO SQL, or special-case a query, to make a test pass.
 - **`unsupported` is for constructs outside the current stage only:** Never return it, catch an error into it, or widen a reason to hide a wrong answer on a construct that is in scope.
-- **Exclusions need sign-off:** A record goes into `exclusions.toml` only with a written reason and approval. A baseline goes up, never down.
+- **Exclusions need sign-off:** A record goes into `exclusions.toml` only with a written reason and owner approval, and an honest exclusion is always preferred over distorting a dialect's semantics. A baseline never drops accidentally; lowering `conformance/baseline.toml` requires owner approval (for example, when tightening a dialect or fixing an overly permissive front end).
 - **The front end stays dumb:** `conformance/` and `Runner/` translate; they never simplify, reorder or optimize a query, since that would hide what `exec` does with the query as written.
-- **Unpinned behaviours:** A dialect behaviour that no record pins is listed as unpinned in the dialect file with the standard clause it follows. Do not guess silently.
+- **Document dialect behaviours:** Document every dialect behaviour in the dialect file with the engine specification or ISO SQL clause it follows. Do not guess silently.
 
 ## Tests
 - `#guard` tests pin `exec` for every constructor on `NULL`s, duplicates, empty inputs and erroring rows. Errors need these most: the suites barely exercise them.

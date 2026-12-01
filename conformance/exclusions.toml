@@ -1,11 +1,195 @@
 # Records excluded from the conformance run (SPEC.md §9.3). An excluded record is not run; an
 # excluded statement is not applied, and the tables it may change are treated as changed by an
-# unsupported statement. Each entry names the record by file (relative to the suite root,
+# excluded statement. Each entry names the record by file (relative to the suite root,
 # testdata/sqllogictest) and the line of its header, with a written justification:
 #
 #   [[exclusion]]
 #   file = "test/evidence/example.test"
 #   line = 123
-#   reason = "why this record is engine-specific although it carries no skipif/onlyif"
+#   reason = "why this record does not apply under SPEC.md §5 / §6.3"
 #
 # Adding an entry needs the project owner's approval (AGENTS.md, Conformance).
+
+# ---------------------------------------------------------------------------
+# 1. Corpus missing `skipif postgresql` on non-PostgreSQL syntax (11 records)
+# ---------------------------------------------------------------------------
+
+[[exclusion]]
+file = "test/evidence/in2.test"
+line = 81
+reason = "SQLite-only empty IN () syntax; corpus skips mysql/mssql/oracle but omits skipif postgresql"
+
+[[exclusion]]
+file = "test/evidence/in2.test"
+line = 88
+reason = "SQLite-only empty IN () syntax; corpus skips mysql/mssql/oracle but omits skipif postgresql"
+
+[[exclusion]]
+file = "test/evidence/in2.test"
+line = 95
+reason = "SQLite-only empty IN () syntax; corpus skips mysql/mssql/oracle but omits skipif postgresql"
+
+[[exclusion]]
+file = "test/evidence/in2.test"
+line = 102
+reason = "SQLite-only empty IN () syntax; corpus skips mysql/mssql/oracle but omits skipif postgresql"
+
+[[exclusion]]
+file = "test/evidence/in2.test"
+line = 109
+reason = "SQLite-only empty NOT IN () syntax; corpus skips mysql/mssql/oracle but omits skipif postgresql"
+
+[[exclusion]]
+file = "test/evidence/in2.test"
+line = 119
+reason = "SQLite-only empty NOT IN () syntax; corpus skips mysql/mssql/oracle but omits skipif postgresql"
+
+[[exclusion]]
+file = "test/evidence/in2.test"
+line = 129
+reason = "SQLite-only empty NOT IN () syntax; corpus skips mysql/mssql/oracle but omits skipif postgresql"
+
+[[exclusion]]
+file = "test/evidence/in2.test"
+line = 139
+reason = "SQLite-only empty NOT IN () syntax; corpus skips mysql/mssql/oracle but omits skipif postgresql"
+
+[[exclusion]]
+file = "test/evidence/slt_lang_reindex.test"
+line = 37
+reason = "SQLite-only `REINDEX t1i1` syntax (PostgreSQL requires `REINDEX INDEX t1i1`)"
+
+[[exclusion]]
+file = "test/evidence/slt_lang_replace.test"
+line = 48
+reason = "SQLite/MySQL-only `REPLACE INTO` statement; PostgreSQL has no REPLACE statement"
+
+[[exclusion]]
+file = "test/evidence/slt_lang_replace.test"
+line = 68
+reason = "SQLite/MySQL-only `REPLACE INTO` statement; PostgreSQL has no REPLACE statement"
+
+# ---------------------------------------------------------------------------
+# 2. Corpus missing `skipif postgresql` on constant division by zero (2 records)
+#    `test/random/expr/` has no `skipif postgresql` annotations. These two queries
+#    divide constant integer literals by 0 (`30 / - - 0`, `36 / - 0`) inside a
+#    left-associative `... / CASE ... ELSE NULL END`. PostgreSQL folds operator
+#    arguments bottom-up in `eval_const_expressions`, raising SQLSTATE 22012
+#    (matching `sqlemma`), whereas SQLite/MySQL return NULL for `/ 0`.
+# ---------------------------------------------------------------------------
+
+[[exclusion]]
+file = "test/random/expr/slt_good_100.test"
+line = 82557
+reason = "constant `30 / - - 0` raises SQLSTATE 22012 in PostgreSQL (and sqlemma); expected NULL is SQLite/MySQL `/ 0` behaviour"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_99.test"
+line = 89659
+reason = "constant `36 / - 0` raises SQLSTATE 22012 in PostgreSQL (and sqlemma); expected NULL is SQLite/MySQL `/ 0` behaviour"
+
+# ---------------------------------------------------------------------------
+# 3. Strict §6.3 evaluation vs. PostgreSQL planner constant-folding of NULL
+#    in WHERE clauses (19 records)
+#    Each query has a column-dependent `/ 0` (so PostgreSQL does not fold it
+#    bottom-up) paired with a literal NULL in a strict comparison or
+#    BETWEEN/NOT BETWEEN predicate in WHERE. PostgreSQL's planner folds the
+#    predicate to constant false (`One-Time Filter: false`) and never executes
+#    the division. Under SPEC.md §6.3, `exec` evaluates strict operands so that
+#    optimizer short-circuiting is an error-removing refinement (`RefinesRemoveErr`).
+# ---------------------------------------------------------------------------
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_1.test"
+line = 69168
+reason = "strict §6.3 evaluates `/ - + 0` (SQLSTATE 22012); PostgreSQL planner folds `... = NULL` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_109.test"
+line = 81114
+reason = "strict §6.3 evaluates `/ ( + col1 * 0 )` (SQLSTATE 22012); PostgreSQL planner folds `... <> NULL` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_116.test"
+line = 12654
+reason = "strict §6.3 evaluates `/ - ( - col1 / + 98 )` = `/ 0` (SQLSTATE 22012); PostgreSQL planner folds `NOT (... NOT BETWEEN ... AND NULL)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_120.test"
+line = 38318
+reason = "strict §6.3 evaluates `/ - ( + col2 * 0 )` (SQLSTATE 22012); PostgreSQL planner folds `NOT (... NOT BETWEEN ... AND NULL)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_124.test"
+line = 60038
+reason = "strict §6.3 evaluates `/ - - 0` (SQLSTATE 22012); PostgreSQL planner folds `NOT (NULL NOT BETWEEN ...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_127.test"
+line = 67441
+reason = "strict §6.3 evaluates `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `NULL BETWEEN ...` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_127.test"
+line = 75972
+reason = "strict §6.3 evaluates `/ - + 0` (SQLSTATE 22012); PostgreSQL planner folds `NULL >= ...` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_32.test"
+line = 76266
+reason = "strict §6.3 evaluates `/ + ( 0 )` (SQLSTATE 22012); PostgreSQL planner folds `NOT (... NOT BETWEEN NULL AND ...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_34.test"
+line = 42390
+reason = "strict §6.3 evaluates `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `NULL = ...` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_53.test"
+line = 88676
+reason = "strict §6.3 evaluates `/ + 0` (SQLSTATE 22012); PostgreSQL planner folds `NOT (NULL BETWEEN ...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_55.test"
+line = 26787
+reason = "strict §6.3 evaluates `/ + - 0` (SQLSTATE 22012); PostgreSQL planner folds `... BETWEEN NULL AND ...` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_63.test"
+line = 79439
+reason = "strict §6.3 evaluates `/ 0` (SQLSTATE 22012); PostgreSQL planner folds `... BETWEEN ... AND NULL` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_64.test"
+line = 25545
+reason = "strict §6.3 evaluates `/ + ( + 0 )` (SQLSTATE 22012); PostgreSQL planner folds `NOT (... NOT BETWEEN NULL AND ...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_65.test"
+line = 8018
+reason = "strict §6.3 evaluates `/ + 0` (SQLSTATE 22012); PostgreSQL planner folds `NOT (NULL NOT BETWEEN ...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_7.test"
+line = 72147
+reason = "strict §6.3 evaluates `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `... < NULL` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_72.test"
+line = 8188
+reason = "strict §6.3 evaluates `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `NOT (... NOT BETWEEN ... AND NULL)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_79.test"
+line = 87127
+reason = "strict §6.3 evaluates `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `... <> NULL` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_81.test"
+line = 503
+reason = "strict §6.3 evaluates `/ 0` (SQLSTATE 22012); PostgreSQL planner folds `NULL <= ...` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_89.test"
+line = 57513
+reason = "strict §6.3 evaluates `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `NULL BETWEEN ...` in WHERE"

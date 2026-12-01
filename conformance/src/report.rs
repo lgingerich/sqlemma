@@ -11,15 +11,17 @@ use crate::status::FailKind;
 /// every file that could not be run as written, and every fail.
 pub fn render(results: &[(String, FileResult)]) -> String {
     let mut pass = 0;
+    let mut resource_limit = 0;
     let mut excluded = 0;
-    let mut engine_specific = 0;
+    let mut other_engine = 0;
     let mut histogram: BTreeMap<&str, u64> = BTreeMap::new();
     let mut fails = Vec::new();
     let mut errors = Vec::new();
     for (file, result) in results {
         pass += result.pass;
+        resource_limit += result.resource_limit;
         excluded += result.excluded;
-        engine_specific += result.engine_specific;
+        other_engine += result.other_engine;
         for (reason, count) in &result.unsupported {
             *histogram.entry(reason).or_default() += count;
         }
@@ -32,16 +34,16 @@ pub fn render(results: &[(String, FileResult)]) -> String {
     let _ = writeln!(out, "files                {}", results.len());
     let _ = writeln!(out, "pass                 {pass}");
     let _ = writeln!(out, "unsupported          {unsupported}");
+    let _ = writeln!(out, "resource limit       {resource_limit}");
     let _ = writeln!(out, "excluded             {excluded}");
     let _ = writeln!(
         out,
-        "fail                 {} (resource limit: {}, timeout: {}, other: {})",
+        "fail                 {} (timeout: {}, other: {})",
         fails.len(),
-        count(FailKind::ResourceLimit),
         count(FailKind::Timeout),
         count(FailKind::Other)
     );
-    let _ = writeln!(out, "engine-specific, not reported: {engine_specific}");
+    let _ = writeln!(out, "other engine, skipped: {other_engine}");
     let _ = writeln!(out, "file errors          {}", errors.len());
     let mut by_count: Vec<(&str, u64)> = histogram.into_iter().collect();
     by_count.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
@@ -75,6 +77,7 @@ mod tests {
     fn histogram_is_sorted_by_count_and_errors_are_listed() {
         let a = FileResult {
             pass: 1,
+            resource_limit: 2,
             unsupported: BTreeMap::from([("x".to_owned(), 1), ("y".to_owned(), 3)]),
             ..FileResult::default()
         };
@@ -87,6 +90,7 @@ mod tests {
         let y = text.find("3  y").unwrap();
         let x = text.find("2  x").unwrap();
         assert!(y < x, "{text}");
+        assert!(text.contains("resource limit       2\n"), "{text}");
         assert!(text.contains("file errors          1\n"), "{text}");
         assert!(
             text.contains("b: line 1: unknown record type 'z'\n"),

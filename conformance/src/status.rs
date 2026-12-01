@@ -7,8 +7,6 @@ use crate::runner::EngineError;
 /// Why a record failed, as far as the report counts fails apart.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FailKind {
-    /// The runner's bound on intermediate row counts (`SPEC.md` §9.3, resource guard).
-    ResourceLimit,
     /// A request outlived the timeout.
     Timeout,
     Other,
@@ -19,6 +17,9 @@ pub enum FailKind {
 pub enum Status {
     Pass,
     Unsupported(String),
+    /// The runner's deterministic bound on intermediate row counts (`SPEC.md` §9.3, resource
+    /// guard). Counted apart from `fail`, and guarded against regressions by `baseline.toml`.
+    ResourceLimit,
     /// `actual` is what the harness would have written as the expected lines, if anything.
     Fail {
         kind: FailKind,
@@ -37,12 +38,13 @@ impl Status {
         }
     }
 
-    /// The status of a record of several statements: the first fail, else the first
-    /// `unsupported`, else pass. A fail is never hidden behind an `unsupported`.
+    /// The status of a record of several statements: the first fail, else resource limit, else
+    /// the first `unsupported`, else pass. A fail is never hidden behind another status.
     #[must_use]
     pub fn worse(self, other: Status) -> Status {
         match (self, other) {
             (fail @ Status::Fail { .. }, _) | (_, fail @ Status::Fail { .. }) => fail,
+            (Status::ResourceLimit, _) | (_, Status::ResourceLimit) => Status::ResourceLimit,
             (unsupported @ Status::Unsupported(_), _)
             | (_, unsupported @ Status::Unsupported(_)) => unsupported,
             (Status::Pass, Status::Pass) => Status::Pass,
@@ -62,9 +64,9 @@ impl From<Reject> for Status {
 /// The kind of fail an engine error is.
 fn kind(error: &EngineError) -> FailKind {
     match error {
-        EngineError::TooLarge => FailKind::ResourceLimit,
         EngineError::Timeout => FailKind::Timeout,
-        EngineError::Unsupported(_)
+        EngineError::TooLarge
+        | EngineError::Unsupported(_)
         | EngineError::RuntimeError
         | EngineError::Fail(_)
         | EngineError::Crashed(_)
@@ -74,16 +76,18 @@ fn kind(error: &EngineError) -> FailKind {
 }
 
 impl From<CursorError> for Status {
-    /// A request the runner answered `unsupported` is unsupported. Anything else is a fail,
-    /// including a replayed change that the runner accepted once and does not now.
+    /// A request the runner answered `unsupported` or `tooLarge` takes that status. Anything
+    /// else is a fail, including a replayed change that the runner accepted once and does not
+    /// now.
     fn from(error: CursorError) -> Status {
-        if let CursorError::Request(EngineError::Unsupported(reason)) = error {
-            return Status::Unsupported(reason);
-        }
-        Status::Fail {
-            kind: kind(error.engine_error()),
-            reason: error.to_string(),
-            actual: Vec::new(),
+        match error {
+            CursorError::Request(EngineError::Unsupported(reason)) => Status::Unsupported(reason),
+            CursorError::Request(EngineError::TooLarge) => Status::ResourceLimit,
+            other @ (CursorError::Replay(_) | CursorError::Request(_)) => Status::Fail {
+                kind: kind(other.engine_error()),
+                reason: other.to_string(),
+                actual: Vec::new(),
+            },
         }
     }
 }
@@ -93,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_errors_keep_their_kind_and_a_failed_replay_is_never_unsupported() {
+    fn engine_errors_keep_their_kind_and_a_failed_replay_is_never_downgraded() {
         let status = |e: CursorError| Status::from(e);
         assert_eq!(
             status(CursorError::Request(EngineError::Unsupported("x".into()))),
@@ -101,9 +105,13 @@ mod tests {
         );
         assert_eq!(
             status(CursorError::Request(EngineError::TooLarge)),
+            Status::ResourceLimit
+        );
+        assert_eq!(
+            status(CursorError::Replay(EngineError::TooLarge)),
             Status::Fail {
-                kind: FailKind::ResourceLimit,
-                reason: "resource limit".into(),
+                kind: FailKind::Other,
+                reason: "replaying the file's statements: resource limit".into(),
                 actual: vec![]
             }
         );

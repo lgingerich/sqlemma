@@ -4,7 +4,7 @@ import Sqlemma.Core.Ctx
 import Sqlemma.Core.Plan
 import Sqlemma.Core.Subst
 import Sqlemma.Core.Exec
-import Sqlemma.Dialects.Generic
+import Sqlemma.Dialects.Postgres
 
 /-!
 # Axiom check

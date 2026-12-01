@@ -44,6 +44,7 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
             Ok(op.apply(expr(scope, left)?, expr(scope, right)?))
         }
         Expr::UnaryOp { op, expr: a } => match op {
+            UnaryOperator::Plus => Ok(RawExpr::op(Operator::Pos, vec![expr(scope, a)?])),
             UnaryOperator::Minus => Ok(RawExpr::op(Operator::Neg, vec![expr(scope, a)?])),
             UnaryOperator::Not => Ok(RawExpr::Not(sub(a)?)),
             UnaryOperator::AtDashAt
@@ -51,7 +52,6 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
             | UnaryOperator::BitwiseNot
             | UnaryOperator::DoubleAt
             | UnaryOperator::Hash
-            | UnaryOperator::Plus
             | UnaryOperator::PGAbs
             | UnaryOperator::PGCubeRoot
             | UnaryOperator::PGPostfixFactorial
@@ -250,7 +250,8 @@ impl Binary {
             Binary::And
             | Binary::Or
             | Binary::Op(
-                Operator::Neg
+                Operator::Pos
+                | Operator::Neg
                 | Operator::Add
                 | Operator::Sub
                 | Operator::Mul

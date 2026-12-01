@@ -43,6 +43,8 @@ pub enum Literal {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Operator {
+    /// Unary `+`.
+    Pos,
     /// Unary `-`.
     Neg,
     Add,

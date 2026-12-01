@@ -10,8 +10,8 @@ use crate::runner::{Engine, EngineError};
 ///
 /// An insert stores the first value of each `VALUES` row; a query of a scanned table answers its
 /// values as one integer column, and any other query one row holding `1`. A table named `real*`
-/// is unsupported, `bad` fails to be created, and a query of `slow` times out and loses every
-/// table, as a killed runner does.
+/// is unsupported, `bad` fails to be created, `huge` exceeds the resource guard on queries and
+/// inserts, and a query of `slow` times out and loses every table, as a killed runner does.
 #[derive(Default)]
 pub struct Fake {
     pub sent: Vec<String>,
@@ -54,6 +54,9 @@ impl Engine for Fake {
             }
             Change::Insert { table, query, .. } => {
                 self.sent.push(format!("insert {table}"));
+                if table == "huge" {
+                    return Err(EngineError::TooLarge);
+                }
                 let Some(rows) = self.tables.get_mut(table) else {
                     return Err(EngineError::Fail(format!("unknown table {table}")));
                 };
@@ -81,6 +84,9 @@ impl Engine for Fake {
         if table == "slow" {
             self.tables.clear();
             return Err(EngineError::Timeout);
+        }
+        if table == "huge" {
+            return Err(EngineError::TooLarge);
         }
         let Some(values) = self.tables.get(table) else {
             return Err(EngineError::Fail(format!("unknown table {table}")));

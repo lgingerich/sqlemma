@@ -14,24 +14,27 @@ package sqlemma where
 require mathlib from git
   "https://github.com/leanprover-community/mathlib4.git" @ "v4.36.0"
 
-/-- The compute layer (`SPEC.md` §11): syntax, the `Postgres` dialect and the
-evaluator. It imports no Mathlib and no proof module; every compute module is
-listed here by name. -/
+/-- The compute layer (`SPEC.md` §11): syntax, the `Postgres` dialect, static
+analyses, rewrite rules and the evaluator. It imports no Mathlib and no proof
+module; every compute module is listed here by name. -/
 @[default_target]
 lean_lib SqlemmaRuntime where
   roots := #[`Sqlemma.Core.Dialect, `Sqlemma.Core.Ctx, `Sqlemma.Core.Plan, `Sqlemma.Core.Subst,
     `Sqlemma.Core.Exec,
-    `Sqlemma.Dialects.Postgres]
+    `Sqlemma.Dialects.Postgres,
+    `Sqlemma.Analyses.Static,
+    `Sqlemma.Rewrite.Rule, `Sqlemma.Rewrite.Filter, `Sqlemma.Rewrite.Join]
   leanOptions := sqlemmaOptions
 
 /-- The proof layer (`SPEC.md` §11): dialect lawfulness, the trusted SQL
-semantics, evaluator agreement and totality, and rewrite-law proofs. May import
-targeted Mathlib modules. -/
+semantics, evaluator agreement and totality, analysis soundness and rewrite-law
+proofs. May import targeted Mathlib modules. -/
 @[default_target]
 lean_lib SqlemmaProofs where
   roots := #[`Sqlemma.Core.Lawful, `Sqlemma.Core.Semantics, `Sqlemma.Core.ExecSound,
     `Sqlemma.Dialects.PostgresLawful,
-    `Sqlemma.Laws.Congruence]
+    `Sqlemma.Analyses.Sound,
+    `Sqlemma.Laws.Congruence, `Sqlemma.Laws.Eval, `Sqlemma.Laws.Filter, `Sqlemma.Laws.Join]
   leanOptions := sqlemmaOptions
 
 /-- The Lean side of the conformance harness (`SPEC.md` §9.2): raw plans and their

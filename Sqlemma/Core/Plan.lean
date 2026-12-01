@@ -35,8 +35,10 @@ inductive JoinKind where
   | inner
   deriving DecidableEq, Repr
 
-/-- The output schema of a join of kind `k` with inputs of schemas `a` and `b`. -/
-def JoinKind.out (k : JoinKind) (D : Dialect) (a b : Schema D) : Schema D :=
+/-- The output schema of a join of kind `k` with inputs of schemas `a` and `b`.
+Defined as `abbrev` so nested joins reduce `JoinKind.out` at `implicit`
+transparency during rewriting and proof automation. -/
+abbrev JoinKind.out (k : JoinKind) (D : Dialect) (a b : Schema D) : Schema D :=
   match k with
   | .inner => a ++ b
 

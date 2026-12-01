@@ -20,6 +20,13 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
+/-- Turn a column selection of the current row frame into a list of variable
+expressions, for schema-restoring `project` nodes (`SPEC.md` §8.1). -/
+def Exprs.ofCols {Γ : Ctx D} {s : Schema D} :
+    {ts : Schema D} → Cols s ts → Exprs D (.row s :: Γ) ts
+  | [], .nil => .nil
+  | _ :: _, .cons c cs => .cons (.var (.here c)) (ofCols cs)
+
 /-! ## Renaming -/
 
 mutual

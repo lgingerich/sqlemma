@@ -50,6 +50,188 @@ inductive RelVar {D : Dialect} : Ctx D → Schema D → Type where
   | here {s : Schema D} {Γ : Ctx D} : RelVar (.rel s :: Γ) s
   | there {b : Binding D} {s : Schema D} {Γ : Ctx D} : RelVar Γ s → RelVar (b :: Γ) s
 
+namespace Col
+
+/-- Embed a column of `a` into `a ++ b`. -/
+def inl {a b : Schema D} {t : D.Ty} : Col a t → Col (a ++ b) t
+  | .here => .here
+  | .there c => .there (inl c)
+
+/-- Embed a column of `b` into `a ++ b`. -/
+def inr : {a b : Schema D} → {t : D.Ty} → Col b t → Col (a ++ b) t
+  | [], _, _, c => c
+  | _ :: _, _, _, c => .there (inr c)
+
+/-- Determine whether a column of `a ++ b` lies in `a` or in `b`. -/
+def split : {a b : Schema D} → {t : D.Ty} → Col (a ++ b) t → Sum (Col a t) (Col b t)
+  | [], _, _, c => .inr c
+  | _ :: _, _, _, .here => .inl .here
+  | _ :: _, _, _, .there c =>
+    match split c with
+    | .inl ca => .inl (.there ca)
+    | .inr cb => .inr cb
+
+/-- Swap the two halves of a concatenated schema: `a ++ b` to `b ++ a`. -/
+def swap {a b : Schema D} {t : D.Ty} (c : Col (a ++ b) t) : Col (b ++ a) t :=
+  match c.split with
+  | .inl ca => Col.inr ca
+  | .inr cb => Col.inl cb
+
+/-- Embed a column of `a ++ b` into `a ++ (b ++ c)`. -/
+def inlAssoc {a b c : Schema D} {t : D.Ty} (col : Col (a ++ b) t) : Col (a ++ (b ++ c)) t :=
+  match col.split with
+  | .inl ca => Col.inl ca
+  | .inr cb => Col.inr (Col.inl cb)
+
+/-- Embed a column of `b ++ c` into `(a ++ b) ++ c`. -/
+def inrAssoc {a b c : Schema D} {t : D.Ty} (col : Col (b ++ c) t) : Col ((a ++ b) ++ c) t :=
+  match col.split with
+  | .inl cb => Col.inl (Col.inr cb)
+  | .inr cc => Col.inr cc
+
+/-- Partial column map from `(a ++ b) ++ c` to `b ++ c`, dropping columns of `a`. -/
+def dropLeftAssoc {a b c : Schema D} {t : D.Ty} (col : Col ((a ++ b) ++ c) t) :
+    Option (Col (b ++ c) t) :=
+  match col.split with
+  | .inl cab =>
+    match cab.split with
+    | .inl _ => none
+    | .inr cb => some (Col.inl cb)
+  | .inr cc => some (Col.inr cc)
+
+/-- Partial column map from `a ++ (b ++ c)` to `a ++ b`, dropping columns of `c`. -/
+def dropRightAssoc {a b c : Schema D} {t : D.Ty} (col : Col (a ++ (b ++ c)) t) :
+    Option (Col (a ++ b) t) :=
+  match col.split with
+  | .inl ca => some (Col.inl ca)
+  | .inr cbc =>
+    match cbc.split with
+    | .inl cb => some (Col.inr cb)
+    | .inr _ => none
+
+/-- Splitting an `inl` column recovers the original column in the left half. -/
+theorem split_inl {a b : Schema D} {t : D.Ty} :
+    (c : Col a t) → (Col.inl (b := b) c).split = .inl c
+  | .here => rfl
+  | .there c => by simp only [Col.inl, Col.split, split_inl c]
+
+/-- Splitting an `inr` column recovers the original column in the right half. -/
+theorem split_inr : {a b : Schema D} → {t : D.Ty} →
+    (c : Col b t) → (Col.inr (a := a) c).split = .inr c
+  | [], _, _, _ => rfl
+  | _ :: _, _, _, c => by simp only [Col.inr, Col.split, split_inr c]
+
+/-- A column whose `split` lands in the left half is `Col.inl` of that column. -/
+theorem eq_inl_of_split : {a b : Schema D} → {t : D.Ty} →
+    (c : Col (a ++ b) t) → {ca : Col a t} → c.split = .inl ca → Col.inl ca = c
+  | [], _, _, _, _, h => by cases h
+  | _ :: _, _, _, .here, _, h => by cases h; rfl
+  | _ :: _, _, _, .there c, _, h => by
+    simp only [Col.split] at h
+    cases hs : c.split with
+    | inl ca' =>
+      rw [hs] at h
+      cases h
+      exact congrArg Col.there (eq_inl_of_split c hs)
+    | inr cb' =>
+      rw [hs] at h
+      cases h
+
+/-- A column whose `split` lands in the right half is `Col.inr` of that column. -/
+theorem eq_inr_of_split : {a b : Schema D} → {t : D.Ty} →
+    (c : Col (a ++ b) t) → {cb : Col b t} → c.split = .inr cb → Col.inr cb = c
+  | [], _, _, _, _, h => by cases h; rfl
+  | _ :: _, _, _, .here, _, h => by cases h
+  | _ :: _, _, _, .there c, _, h => by
+    simp only [Col.split] at h
+    cases hs : c.split with
+    | inl ca' =>
+      rw [hs] at h
+      cases h
+    | inr cb' =>
+      rw [hs] at h
+      cases h
+      exact congrArg Col.there (eq_inr_of_split c hs)
+
+/-- `Col.inrAssoc` is a right inverse of `Col.dropLeftAssoc`. -/
+theorem inrAssoc_of_dropLeftAssoc {a b c : Schema D} {t : D.Ty}
+    (col : Col ((a ++ b) ++ c) t) {col' : Col (b ++ c) t}
+    (h : col.dropLeftAssoc = some col') : col'.inrAssoc = col := by
+  simp only [dropLeftAssoc] at h
+  cases h1 : col.split with
+  | inl cab =>
+    simp only [h1] at h
+    cases h2 : cab.split with
+    | inl _ => simp only [h2] at h; cases h
+    | inr cb =>
+      simp only [h2] at h
+      cases h
+      simp only [inrAssoc, split_inl, eq_inr_of_split cab h2, eq_inl_of_split col h1]
+  | inr cc =>
+    simp only [h1] at h
+    cases h
+    simp only [inrAssoc, split_inr, eq_inr_of_split col h1]
+
+/-- `Col.inlAssoc` is a right inverse of `Col.dropRightAssoc`. -/
+theorem inlAssoc_of_dropRightAssoc {a b c : Schema D} {t : D.Ty}
+    (col : Col (a ++ (b ++ c)) t) {col' : Col (a ++ b) t}
+    (h : col.dropRightAssoc = some col') : col'.inlAssoc = col := by
+  simp only [dropRightAssoc] at h
+  cases h1 : col.split with
+  | inl ca =>
+    simp only [h1] at h
+    cases h
+    simp only [inlAssoc, split_inl, eq_inl_of_split col h1]
+  | inr cbc =>
+    simp only [h1] at h
+    cases h2 : cbc.split with
+    | inl cb =>
+      simp only [h2] at h
+      cases h
+      simp only [inlAssoc, split_inr, eq_inl_of_split cbc h2, eq_inr_of_split col h1]
+    | inr _ => simp only [h2] at h; cases h
+
+end Col
+
+namespace Cols
+
+/-- Apply a column map to every column in a selection. -/
+def map {s s' : Schema D} (f : {t : D.Ty} → Col s t → Col s' t) :
+    {ts : Schema D} → Cols s ts → Cols s' ts
+  | [], .nil => .nil
+  | _ :: _, .cons c cs => .cons (f c) (map f cs)
+
+/-- The identity column selection, selecting every column of `s` in order. -/
+def id : (s : Schema D) → Cols s s
+  | [] => .nil
+  | _ :: s => .cons .here ((id s).map .there)
+
+/-- Concatenate two column selections from the same source schema. -/
+def append {s a b : Schema D} : Cols s a → Cols s b → Cols s (a ++ b)
+  | .nil, cs₂ => cs₂
+  | .cons c cs₁, cs₂ => .cons c (append cs₁ cs₂)
+
+/-- Select `a ++ b` from `b ++ a`, restoring the original column order after
+commuting an inner join. -/
+def swap (a b : Schema D) : Cols (b ++ a) (a ++ b) :=
+  append ((id a).map Col.inr) ((id b).map Col.inl)
+
+/-- Select `(a ++ b) ++ c` from `a ++ (b ++ c)`, restoring the left-associated
+column layout after right-associating an inner join. -/
+def assocRight (a b c : Schema D) : Cols (a ++ (b ++ c)) ((a ++ b) ++ c) :=
+  append
+    (append ((id a).map Col.inl) ((id b).map fun col => Col.inr (Col.inl col)))
+    ((id c).map fun col => Col.inr (Col.inr col))
+
+/-- Select `a ++ (b ++ c)` from `(a ++ b) ++ c`, restoring the right-associated
+column layout after left-associating an inner join. -/
+def assocLeft (a b c : Schema D) : Cols ((a ++ b) ++ c) (a ++ (b ++ c)) :=
+  append
+    ((id a).map fun col => Col.inl (Col.inl col))
+    (append ((id b).map fun col => Col.inl (Col.inr col)) ((id c).map Col.inr))
+
+end Cols
+
 namespace Row
 
 /-- The value of a row at a column. -/
@@ -61,6 +243,133 @@ def get : {s : Schema D} → {t : D.Ty} → Row D s → Col s t → Option (D.Va
 def select {s : Schema D} : {ts : Schema D} → Row D s → Cols s ts → Row D ts
   | [], _, .nil => .nil
   | _ :: _, r, .cons c cs => .cons (r.get c) (select r cs)
+
+/-- Split a row of schema `a ++ b` into its `a` prefix and `b` suffix. -/
+def split : {a b : Schema D} → Row D (a ++ b) → Row D a × Row D b
+  | [], _, r => (.nil, r)
+  | _ :: _, _, .cons x xs =>
+    let p := split xs
+    (.cons x p.1, p.2)
+
+/-- Appending the two halves of `Row.split r` recovers `r`. -/
+theorem append_split : {a b : Schema D} → (r : Row D (a ++ b)) →
+    Row.append (split r).1 (split r).2 = r
+  | [], _, _ => rfl
+  | _ :: _, _, .cons x xs => by
+    simp only [split, Row.append, HList.append, append_split xs]
+
+/-- Splitting an appended row recovers the two original rows. -/
+theorem split_append : {a b : Schema D} → (x : Row D a) → (y : Row D b) →
+    split (Row.append x y) = (x, y)
+  | [], _, .nil, _ => rfl
+  | _ :: _, _, .cons x xs, y => by
+    simp only [Row.append, HList.append, split, split_append xs y]
+
+/-- Looking up an `inl` column in an appended row reads from the left row. -/
+theorem get_append_inl {a b : Schema D} {t : D.Ty} :
+    (x : Row D a) → (y : Row D b) → (c : Col a t) →
+    (Row.append x y).get (Col.inl c) = x.get c
+  | .cons _ _, _, .here => rfl
+  | .cons _ xs, y, .there c => get_append_inl xs y c
+
+/-- Looking up an `inr` column in an appended row reads from the right row. -/
+theorem get_append_inr : {a b : Schema D} → {t : D.Ty} →
+    (x : Row D a) → (y : Row D b) → (c : Col b t) →
+    (Row.append x y).get (Col.inr c) = y.get c
+  | [], _, _, .nil, _, _ => rfl
+  | _ :: _, _, _, .cons _ xs, y, c => get_append_inr xs y c
+
+/-- Looking up a swapped column in `y ++ x` agrees with looking up the original
+column in `x ++ y`. -/
+theorem get_append_swap {a b : Schema D} {t : D.Ty} (x : Row D a) (y : Row D b)
+    (c : Col (a ++ b) t) :
+    (Row.append y x).get (Col.swap c) = (Row.append x y).get c := by
+  simp only [Col.swap]
+  cases h : c.split with
+  | inl ca =>
+    rw [← Col.eq_inl_of_split c h, get_append_inr, get_append_inl]
+  | inr cb =>
+    rw [← Col.eq_inr_of_split c h, get_append_inl, get_append_inr]
+
+/-- Looking up `Col.inlAssoc c` in `x ++ (y ++ z)` reads `c` from `x ++ y`. -/
+theorem get_append_inlAssoc {a b c : Schema D} {t : D.Ty}
+    (x : Row D a) (y : Row D b) (z : Row D c) (col : Col (a ++ b) t) :
+    (Row.append x (Row.append y z)).get (Col.inlAssoc col) = (Row.append x y).get col := by
+  simp only [Col.inlAssoc]
+  cases h : col.split with
+  | inl ca =>
+    rw [← Col.eq_inl_of_split col h, get_append_inl, get_append_inl]
+  | inr cb =>
+    rw [← Col.eq_inr_of_split col h, get_append_inr, get_append_inl, get_append_inr]
+
+/-- Looking up `Col.inrAssoc c` in `(x ++ y) ++ z` reads `c` from `y ++ z`. -/
+theorem get_append_inrAssoc {a b c : Schema D} {t : D.Ty}
+    (x : Row D a) (y : Row D b) (z : Row D c) (col : Col (b ++ c) t) :
+    (Row.append (Row.append x y) z).get (Col.inrAssoc col) = (Row.append y z).get col := by
+  simp only [Col.inrAssoc]
+  cases h : col.split with
+  | inl cb =>
+    rw [← Col.eq_inl_of_split col h, get_append_inl, get_append_inr, get_append_inl]
+  | inr cc =>
+    rw [← Col.eq_inr_of_split col h, get_append_inr, get_append_inr]
+
+/-- Selecting mapped columns from `r'` equals selecting the original columns
+from `r` whenever `r'` agrees with `r` along the column map `f`. -/
+theorem select_map_eq {s s' : Schema D} (r : Row D s) (r' : Row D s')
+    (f : {t : D.Ty} → Col s t → Col s' t)
+    (h : ∀ {t : D.Ty} (c : Col s t), r'.get (f c) = r.get c) :
+    {ts : Schema D} → (cs : Cols s ts) → r'.select (cs.map f) = r.select cs
+  | [], .nil => rfl
+  | _ :: _, .cons c cs => by
+    simp only [Cols.map, select, h c, select_map_eq r r' f h cs]
+
+/-- Selecting the identity column list returns the row unchanged. -/
+theorem select_id : {s : Schema D} → (r : Row D s) → r.select (Cols.id s) = r
+  | [], .nil => rfl
+  | _ :: _, .cons x xs => by
+    simp only [Cols.id, select, get]
+    rw [select_map_eq xs (.cons x xs) .there (fun _ => rfl), select_id xs]
+
+/-- Selecting a concatenated column list produces the concatenation of the
+selected rows. -/
+theorem select_append {s a b : Schema D} (r : Row D s) :
+    (cs₁ : Cols s a) → (cs₂ : Cols s b) →
+    r.select (Cols.append cs₁ cs₂) = Row.append (r.select cs₁) (r.select cs₂)
+  | .nil, _ => rfl
+  | .cons c cs₁, cs₂ => by
+    simp only [Cols.append, select, Row.append, HList.append, select_append r cs₁ cs₂]
+
+/-- Applying `Cols.swap` to `y ++ x` recovers `x ++ y`. -/
+theorem select_swap {a b : Schema D} (x : Row D a) (y : Row D b) :
+    (Row.append y x).select (Cols.swap a b) = Row.append x y := by
+  simp only [Cols.swap, select_append]
+  rw [select_map_eq x (Row.append y x) Col.inr (fun c => get_append_inr y x c),
+    select_map_eq y (Row.append y x) Col.inl (fun c => get_append_inl y x c),
+    select_id, select_id]
+
+/-- Applying `Cols.assocRight` to `x ++ (y ++ z)` recovers `(x ++ y) ++ z`. -/
+theorem select_assocRight {a b c : Schema D} (x : Row D a) (y : Row D b) (z : Row D c) :
+    (Row.append x (Row.append y z)).select (Cols.assocRight a b c) =
+      Row.append (Row.append x y) z := by
+  simp only [Cols.assocRight, select_append]
+  rw [select_map_eq x _ Col.inl (fun col => get_append_inl x (Row.append y z) col),
+    select_map_eq y _ (fun col => Col.inr (Col.inl col))
+      (fun col => by rw [get_append_inr, get_append_inl]),
+    select_map_eq z _ (fun col => Col.inr (Col.inr col))
+      (fun col => by rw [get_append_inr, get_append_inr]),
+    select_id, select_id, select_id]
+
+/-- Applying `Cols.assocLeft` to `(x ++ y) ++ z` recovers `x ++ (y ++ z)`. -/
+theorem select_assocLeft {a b c : Schema D} (x : Row D a) (y : Row D b) (z : Row D c) :
+    (Row.append (Row.append x y) z).select (Cols.assocLeft a b c) =
+      Row.append x (Row.append y z) := by
+  simp only [Cols.assocLeft, select_append]
+  rw [select_map_eq x _ (fun col => Col.inl (Col.inl col))
+      (fun col => by rw [get_append_inl, get_append_inl]),
+    select_map_eq y _ (fun col => Col.inl (Col.inr col))
+      (fun col => by rw [get_append_inl, get_append_inr]),
+    select_map_eq z _ Col.inr (fun col => get_append_inr (Row.append x y) z col),
+    select_id, select_id, select_id]
 
 end Row
 
@@ -118,6 +427,15 @@ def lift {Γ Γ' : Ctx D} (ρ : Ren Γ Γ') (b : Binding D) : Ren (b :: Γ) (b :
   var v := ρ.liftVar v
   rel r := ρ.liftRel r
 
+/-- Map columns of the innermost row frame while leaving outer bindings unchanged. -/
+def mapHead {s s' : Schema D} {Γ : Ctx D} (f : {t : D.Ty} → Col s t → Col s' t) :
+    Ren (.row s :: Γ) (.row s' :: Γ) where
+  var
+    | .here c => .here (f c)
+    | .there v => .there v
+  rel
+    | .there r => .there r
+
 /-- Lifting the identity gives the identity. -/
 theorem lift_id (Γ : Ctx D) (b : Binding D) : (Ren.id Γ).lift b = Ren.id (b :: Γ) := by
   ext t v <;> cases v <;> rfl
@@ -160,6 +478,15 @@ def lift {Γ Γ' : Ctx D} (ρ : PRen Γ Γ') (b : Binding D) : PRen (b :: Γ) (b
     | .here => some .here
     | .there r => (ρ.rel r).map .there
 
+/-- Partially map columns of the innermost row frame while leaving outer bindings unchanged. -/
+def mapHead {s s' : Schema D} {Γ : Ctx D} (f : {t : D.Ty} → Col s t → Option (Col s' t)) :
+    PRen (.row s :: Γ) (.row s' :: Γ) where
+  var
+    | .here c => (f c).map .here
+    | .there v => some (.there v)
+  rel
+    | .there r => some (.there r)
+
 /-- `ρ` undoes the renaming `ι`: it maps every image of `ι` back to its source. -/
 structure LeftInv {Γ Γ' : Ctx D} (ρ : PRen Γ' Γ) (ι : Ren Γ Γ') : Prop where
   var : ∀ {t : D.Ty} (v : Var Γ t), ρ.var (ι.var v) = some v
@@ -184,6 +511,28 @@ theorem drop_rightInv (Γ : Ctx D) (b : Binding D) :
     cases r with
     | here => cases h
     | there r => cases h; rfl
+
+/-- `Ren.mapHead g` is a right inverse of `PRen.mapHead f` whenever `g` is a
+right inverse of `f` on columns. -/
+theorem mapHead_rightInv {s s' : Schema D} {Γ : Ctx D}
+    {f : {t : D.Ty} → Col s' t → Option (Col s t)}
+    {g : {t : D.Ty} → Col s t → Col s' t}
+    (hg : ∀ {t : D.Ty} (c : Col s' t) (c' : Col s t), f c = some c' → g c' = c) :
+    RightInv (PRen.mapHead (Γ := Γ) f) (Ren.mapHead (Γ := Γ) g) where
+  var v w hv := by
+    cases v with
+    | here c =>
+      simp only [PRen.mapHead, Option.map_eq_some_iff] at hv
+      obtain ⟨c', hc', rfl⟩ := hv
+      simp only [Ren.mapHead, hg c c' hc']
+    | there v =>
+      cases hv
+      rfl
+  rel r q hr := by
+    cases r with
+    | there r =>
+      cases hr
+      rfl
 
 theorem LeftInv.lift {Γ Γ' : Ctx D} {ρ : PRen Γ' Γ} {ι : Ren Γ Γ'} (h : LeftInv ρ ι)
     (b : Binding D) : LeftInv (ρ.lift b) (ι.lift b) where

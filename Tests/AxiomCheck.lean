@@ -9,7 +9,15 @@ import Sqlemma.Core.Semantics
 import Sqlemma.Core.ExecSound
 import Sqlemma.Dialects.Postgres
 import Sqlemma.Dialects.PostgresLawful
+import Sqlemma.Analyses.Static
+import Sqlemma.Analyses.Sound
+import Sqlemma.Rewrite.Rule
+import Sqlemma.Rewrite.Filter
+import Sqlemma.Rewrite.Join
 import Sqlemma.Laws.Congruence
+import Sqlemma.Laws.Eval
+import Sqlemma.Laws.Filter
+import Sqlemma.Laws.Join
 
 /-!
 # Axiom check

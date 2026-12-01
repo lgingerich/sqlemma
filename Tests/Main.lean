@@ -27,6 +27,7 @@ def proofFiles : List System.FilePath :=
   , "Sqlemma/Core/Semantics.lean"
   , "Sqlemma/Core/ExecSound.lean"
   , "Sqlemma/Dialects/PostgresLawful.lean"
+  , "Sqlemma/Analyses/Sound.lean"
   ]
 
 /-- Whether a file is in the proof layer (`SqlemmaProofs`). -/

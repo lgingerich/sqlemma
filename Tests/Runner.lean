@@ -329,14 +329,33 @@ def falsifyReq (plan : Json) (width : Nat) (maxRows : Nat) : String :=
 def tallyJson (name relation : String) (checked skipped : Nat) : String :=
   s!"\{\"checked\":{checked},\"name\":\"{name}\",\"relation\":\"{relation}\",\"skipped\":{skipped},\"violated\":0}"
 
-/-- The response to falsifying a query on which the registered probes fire with
-these (checked, skipped) counts, in registry order, and find no violation. -/
-def falsified (counts : List (Nat × Nat)) : String :=
-  let names := [("filterSplit", "refinesRemoveErr"), ("filterSplitEquiv", "equiv"),
+/-- Every registered probe with its relation, in registry order: the `probes`
+list of every `falsify` response (`Runner/Falsify.lean`). -/
+def registry : List (String × String) :=
+  [("filterSplit", "refinesRemoveErr"), ("filterSplitEquiv", "equiv"),
     ("filterMerge", "equiv"), ("joinComm", "equiv"), ("joinAssocRight", "refinesRemoveErr"),
     ("joinAssocRightEquiv", "equiv"), ("joinAssocLeft", "refinesRemoveErr"),
-    ("joinAssocLeftEquiv", "equiv")]
-  let tallies := (names.zip counts).map fun ((n, r), (c, s)) => tallyJson n r c s
+    ("joinAssocLeftEquiv", "equiv"),
+    ("andComm", "equiv"), ("orComm", "equiv"), ("andAssoc", "equiv"), ("orAssoc", "equiv"),
+    ("notAnd", "equiv"), ("notOr", "equiv"), ("notNot", "equiv"), ("andTrue", "equiv"),
+    ("orFalse", "equiv"), ("andFalse", "refinesRemoveErr"), ("andFalseEquiv", "equiv"),
+    ("orTrue", "refinesRemoveErr"), ("orTrueEquiv", "equiv"), ("iteLit", "equiv"),
+    ("coalesceNull", "equiv"), ("coalesceAssoc", "equiv"), ("coalesceNotNull", "equiv"),
+    ("isNullNotNull", "refinesRemoveErr"), ("isNullNotNullEquiv", "equiv"),
+    ("and_self", "equiv"), ("or_self", "equiv"), ("coalesce_self", "equiv"),
+    ("ite_self", "refinesRemoveErr"), ("ite_self_equiv", "equiv"),
+    ("and_true", "equiv"), ("or_false", "equiv"), ("and_false", "refinesRemoveErr"),
+    ("and_false_equiv", "equiv"), ("or_true", "refinesRemoveErr"), ("or_true_equiv", "equiv"),
+    ("not_or", "equiv"), ("ite_lit", "equiv"), ("coalesce_null", "equiv"),
+    ("coalesce_assoc", "equiv")]
+
+/-- The response to falsifying a query on which every registered probe, in
+registry order, finds no violation: the probes named in `counts` make the given
+(checked, skipped) comparisons, and every other probe makes none. -/
+def falsified (counts : List (String × Nat × Nat)) : String :=
+  let tallies := registry.map fun (n, r) =>
+    let (c, s) := (counts.lookup n).getD (0, 0)
+    tallyJson n r c s
   "{\"falsified\":{\"probes\":[" ++ ",".intercalate tallies ++ "],\"violations\":[]}}"
 
 /-- A filter on a conjunction over a self-join of `t`. -/
@@ -344,25 +363,32 @@ def splitJoin : Json :=
   filter (join "inner" (scan "t") (scan "t") (bool true))
     (bin "and" (bin "eq" (col 0) (int 1)) (un "isNull" (col 3)))
 
+/-- The probes that compare something on `splitJoin`, with how many comparisons:
+the filter splits, the join commutes, the conjunction commutes, and each law
+probe instantiates its law at both predicates (the filter's and the join's). -/
+def splitJoinCounts : List (String × Nat) :=
+  [("filterSplit", 1), ("filterSplitEquiv", 1), ("joinComm", 1), ("andComm", 1),
+    ("and_self", 2), ("or_self", 2), ("coalesce_self", 2), ("ite_self", 2), ("ite_self_equiv", 2),
+    ("and_true", 4), ("or_false", 4), ("and_false", 4), ("and_false_equiv", 4), ("or_true", 4),
+    ("or_true_equiv", 4), ("not_or", 2), ("ite_lit", 6), ("coalesce_null", 4),
+    ("coalesce_assoc", 2)]
+
 #guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7)
 -- Every registered probe is reported, in order, including those that never fired.
-#guard withT (falsifyReq splitJoin 1 100)
-  = falsified [(1, 0), (1, 0), (0, 0), (1, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+#guard withT (falsifyReq splitJoin 1 100) = falsified (splitJoinCounts.map fun (n, k) => (n, k, 0))
 -- The request's row limit skips comparisons over it (the self-join's bound is 16).
-#guard withT (falsifyReq splitJoin 1 15)
-  = falsified [(0, 1), (0, 1), (0, 0), (0, 1), (0, 0), (0, 0), (0, 0), (0, 0)]
+#guard withT (falsifyReq splitJoin 1 15) = falsified (splitJoinCounts.map fun (n, k) => (n, 0, k))
 -- The runner's query guard does not apply to falsification, and the state is unchanged.
 #guard last (setup ++ [query splitJoin 1]) (maxRows := 4) = r#"{"tooLarge":16}"#
 #guard last (setup ++ [falsifyReq splitJoin 1 100]) (maxRows := 4)
-  = falsified [(1, 0), (1, 0), (0, 0), (1, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+  = falsified (splitJoinCounts.map fun (n, k) => (n, k, 0))
 #guard (session (setup ++ [falsifyReq splitJoin 1 100, query (scan "t") 1])).getLastD ""
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 -- A query that does not elaborate answers as a `query` request does.
 #guard answer (falsifyReq (scan "nope") 0 100) = fail "unknown table nope"
 #guard withT (falsifyReq (project (scan "t") [call "abs" [int 1]]) 1 100)
   = unsupported "function abs/1"
-#guard answer (falsifyReq (select [op "div" [int 1, int 0]]) 1 100)
-  = falsified [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+#guard answer (falsifyReq (select [op "div" [int 1, int 0]]) 1 100) = falsified []
 #guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0}}"#
   = malformed "property not found: maxRows"
 

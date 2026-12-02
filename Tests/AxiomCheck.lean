@@ -14,11 +14,13 @@ import Sqlemma.Analyses.Sound
 import Sqlemma.Rewrite.Rule
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
+import Sqlemma.Rewrite.Boolean
 import Sqlemma.Laws.Congruence
 import Sqlemma.Laws.Eval
 import Sqlemma.Laws.Filter
 import Sqlemma.Laws.Join
 import Sqlemma.Laws.Rule
+import Sqlemma.Laws.Boolean
 
 /-!
 # Axiom check

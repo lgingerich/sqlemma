@@ -23,7 +23,8 @@ lean_lib SqlemmaRuntime where
     `Sqlemma.Core.Exec,
     `Sqlemma.Dialects.Postgres,
     `Sqlemma.Analyses.Static,
-    `Sqlemma.Rewrite.Rule, `Sqlemma.Rewrite.Filter, `Sqlemma.Rewrite.Join]
+    `Sqlemma.Rewrite.Rule, `Sqlemma.Rewrite.Filter, `Sqlemma.Rewrite.Join,
+    `Sqlemma.Rewrite.Boolean]
   leanOptions := sqlemmaOptions
 
 /-- The proof layer (`SPEC.md` §11): dialect lawfulness, the trusted SQL
@@ -35,7 +36,7 @@ lean_lib SqlemmaProofs where
     `Sqlemma.Dialects.PostgresLawful,
     `Sqlemma.Analyses.Sound,
     `Sqlemma.Laws.Congruence, `Sqlemma.Laws.Eval, `Sqlemma.Laws.Filter, `Sqlemma.Laws.Join,
-    `Sqlemma.Laws.Rule]
+    `Sqlemma.Laws.Rule, `Sqlemma.Laws.Boolean]
   leanOptions := sqlemmaOptions
 
 /-- The Lean side of the conformance harness (`SPEC.md` §9.2, §9.4): raw plans and

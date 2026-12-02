@@ -2,6 +2,7 @@ import Runner.Falsify
 import Runner.Handler
 import Runner.Postgres
 import Tests.Guards
+import Tests.Runner
 
 /-!
 # `#guard` tests of rule falsification
@@ -18,7 +19,9 @@ show that it reports:
 * bags compared as bags: order ignored, multiplicity respected;
 * a comparison over the row limit as skipped, never as a violation;
 * the general `pairs` form, on the ternary partition law;
-* the registered rules, firing on a plan where each applies.
+* `Probe.ofPredicateLaw`, catching a non-law instantiated at a filter's predicate
+  and at a join's condition;
+* the registered rules and law probes, firing on a plan where each applies.
 
 The wire form of a `falsify` request is pinned in `Tests/Runner.lean`.
 -/
@@ -215,16 +218,42 @@ def ternary : Probe P := { name := "ternary", relation := .equiv, pairs := terna
 #guard tallies (check [some 1, some 0] [ternary] (.filter scanA invIsOne))
   = [("ternary", 1, 0, 1)]
 
+/-! ## Expression laws at a node's predicate -/
+
+/-- The non-law `e AND NULL → NULL`, under a `NOT` so that a filter can tell the
+two apart: `NOT (FALSE AND NULL)` is `TRUE`, `NOT NULL` is `NULL`. -/
+def andNull : Probe P :=
+  .ofPredicateLaw "andNull" .equiv fun e => [(.not (.and e (.lit none)), .not (.lit none))]
+
+-- `a.0 = 1` is `FALSE` on the row 2: caught.
+#guard tallies (check [some 1, some 2] [andNull] (.filter scanA isOne)) = [("andNull", 1, 0, 1)]
+-- Near miss: where `e` is never `FALSE` the two sides agree.
+#guard tallies (check [some 1, none] [andNull] (.filter scanA isOne)) = [("andNull", 1, 0, 0)]
+-- A join condition is instantiated too; a node without a predicate is not.
+#guard tallies (check [some 1, some 2] [andNull] (.join .inner scanA scanA (.eq c0 (int 1))))
+  = [("andNull", 1, 0, 1)]
+#guard tallies (check [some 1, some 2] [andNull] (.distinct scanA)) = [("andNull", 0, 0, 0)]
+
 /-! ## The registry -/
 
 /-- `(a ⋈ a) ⋈ a` on `TRUE`, filtered on `a.0 = 1 ∧ a.0 = 1`. -/
 def registryPlan : Plan P [] (I1 ++ I1 ++ I1) :=
   .filter (.join .inner selfJoin scanA (bool true)) (.and (.eq c0 (int 1)) (.eq c0 (int 1)))
 
--- Every registered probe is listed, in order; each that fires here holds.
+/-- The probes that compare something on `registryPlan`, with how many
+comparisons. Each law probe instantiates its law at the filter's predicate and
+at both join conditions. -/
+def registryCounts : List (String × Nat) :=
+  [("filterSplit", 1), ("filterSplitEquiv", 1), ("joinComm", 2), ("joinAssocRight", 1),
+    ("joinAssocRightEquiv", 1), ("andComm", 1),
+    ("and_self", 3), ("or_self", 3), ("coalesce_self", 3), ("ite_self", 3), ("ite_self_equiv", 3),
+    ("and_true", 6), ("or_false", 6), ("and_false", 6), ("and_false_equiv", 6), ("or_true", 6),
+    ("or_true_equiv", 6), ("not_or", 3), ("ite_lit", 9), ("coalesce_null", 6),
+    ("coalesce_assoc", 3)]
+
+-- Every registered probe is listed, in registry order (`Tests/Runner.lean`); each that
+-- fires here holds, and every other makes no comparison.
 #guard tallies (check [some 1, none, some 2] probes registryPlan)
-  = [("filterSplit", 1, 0, 0), ("filterSplitEquiv", 1, 0, 0), ("filterMerge", 0, 0, 0),
-     ("joinComm", 2, 0, 0), ("joinAssocRight", 1, 0, 0), ("joinAssocRightEquiv", 1, 0, 0),
-     ("joinAssocLeft", 0, 0, 0), ("joinAssocLeftEquiv", 0, 0, 0)]
+  = Sqlemma.Tests.Runner.registry.map fun (n, _) => (n, (registryCounts.lookup n).getD 0, 0, 0)
 
 end Sqlemma.Tests.Falsify

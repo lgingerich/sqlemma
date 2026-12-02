@@ -179,6 +179,91 @@ theorem both_map_left (ox : Outcomes α) (oy : Outcomes β) (h : α → δ)
     Outcomes.both (ox.map h) oy g = Outcomes.both ox oy fun a b => g (h a) b := by
   rw [both_comm, both_map_right, both_comm]
 
+/-- Binding to a pure function is mapping it. -/
+theorem bind_pure_comp (ox : Outcomes α) (f : α → β) :
+    ox.bind (fun a => Outcomes.pure (f a)) = ox.map f := by
+  ext r
+  constructor
+  · rintro (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
+    · exact ⟨.error (), herr, rfl⟩
+    · exact ⟨.ok a, ha, hr⟩
+  · rintro ⟨x, hx, rfl⟩
+    cases x with
+    | error u => cases u; exact Or.inl ⟨rfl, hx⟩
+    | ok a => exact Or.inr ⟨a, hx, rfl⟩
+
+/-- Binding each successful outcome to itself leaves the outcome set unchanged. -/
+theorem bind_eq_self {ox : Outcomes α} {f : α → Outcomes α}
+    (h : ∀ a, .ok a ∈ ox → f a = Outcomes.pure a) : ox.bind f = ox := by
+  ext r
+  constructor
+  · rintro (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
+    · exact herr
+    · rw [h a ha, Outcomes.pure, Set.mem_singleton_iff] at hr
+      rw [hr]; exact ha
+  · intro hr
+    cases r with
+    | error u => cases u; exact Or.inl ⟨rfl, hr⟩
+    | ok a => exact Or.inr ⟨a, hr, by rw [h a hr]; rfl⟩
+
+/-- Binding a nonempty outcome set that cannot fail to a constant continuation
+gives the continuation. -/
+theorem bind_const {ox : Outcomes α} {oy : Outcomes β} (hox : ox.Nonempty)
+    (hne : .error () ∉ ox) : ox.bind (fun _ => oy) = oy := by
+  obtain ⟨r, hr⟩ := hox
+  ext r'
+  constructor
+  · rintro (⟨rfl, herr⟩ | ⟨_, _, hr'⟩)
+    · exact absurd herr hne
+    · exact hr'
+  · intro hr'
+    cases r with
+    | error u => cases u; exact absurd hr hne
+    | ok a => exact Or.inr ⟨a, hr, hr'⟩
+
+/-- `Outcomes.both` with a single successful right operand binds the left one. -/
+theorem both_pure_right (ox : Outcomes α) (b : β) (g : α → β → Outcomes γ) :
+    Outcomes.both ox (Outcomes.pure b) g = ox.bind fun a => g a b := by
+  ext r
+  constructor
+  · rintro ⟨rx, hrx, ry, hry, hm⟩
+    rw [Outcomes.pure, Set.mem_singleton_iff] at hry
+    subst hry
+    cases rx with
+    | error u => cases u; exact Or.inl ⟨hm, hrx⟩
+    | ok a => exact Or.inr ⟨a, hrx, hm⟩
+  · rintro (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
+    · exact ⟨.error (), herr, .ok b, rfl, rfl⟩
+    · exact ⟨.ok a, ha, .ok b, rfl, hr⟩
+
+/-- `Outcomes.both` with a single successful left operand binds the right one. -/
+theorem both_pure_left (a : α) (oy : Outcomes β) (g : α → β → Outcomes γ) :
+    Outcomes.both (Outcomes.pure a) oy g = oy.bind fun b => g a b := by
+  rw [both_comm, both_pure_right]
+
+/-- Combining an outcome set with itself by a function that returns one of its
+two arguments, and `x` on `x, x`, gives the set back. The two operands are not
+assumed to take the same outcome, so this holds for sets of any size. -/
+theorem both_self (ox : Outcomes α) (f : α → α → α)
+    (hsel : ∀ x y, f x y = x ∨ f x y = y) (hidem : ∀ x, f x x = x) :
+    Outcomes.both ox ox (fun x y => Outcomes.pure (f x y)) = ox := by
+  ext r
+  constructor
+  · rintro ⟨rx, hrx, ry, hry, hm⟩
+    cases rx with
+    | error u => cases u; cases ry <;> (cases hm; exact hrx)
+    | ok x =>
+      cases ry with
+      | error u => cases u; cases hm; exact hry
+      | ok y =>
+        change r = .ok (f x y) at hm
+        subst hm
+        rcases hsel x y with h | h <;> rw [h] <;> assumption
+  · intro hr
+    cases r with
+    | error u => cases u; exact ⟨.error (), hr, .error (), hr, rfl⟩
+    | ok x => exact ⟨.ok x, hr, .ok x, hr, show .ok x ∈ Outcomes.pure (f x x) by rw [hidem]; rfl⟩
+
 /-- Left-nested `Outcomes.both` simplifies to a 3-way product with `bind`. -/
 private theorem mem_both_left_iff {α β γ δ ε : Type}
     {ox : Outcomes α} {oy : Outcomes β} {oz : Outcomes γ}

@@ -1,13 +1,15 @@
 import Tests.Guards
 import Tests.Runner
 import Tests.Falsify
+import Tests.Boolean
 
 /-!
 # `lake test`
 
-Importing `Tests.Guards`, `Tests.Runner` and `Tests.Falsify` makes Lake build them first, which
-runs every `#guard`. This executable then scans the sources under `Sqlemma/` and
-`Runner/` for escape hatches (`SPEC.md` §13, `AGENTS.md`).
+Importing `Tests.Guards`, `Tests.Runner`, `Tests.Falsify` and `Tests.Boolean`
+makes Lake build them first, which runs every `#guard`. This executable then
+scans the sources under `Sqlemma/` and `Runner/` for escape hatches (`SPEC.md`
+§13, `AGENTS.md`).
 
 `Tests.AxiomCheck` is built separately by the `lakefile.lean` `test` script so
 this executable stays Mathlib-free (no Mathlib C compilation on clean builds).

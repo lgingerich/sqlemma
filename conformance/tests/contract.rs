@@ -344,34 +344,101 @@ fn the_resource_guard_answers_too_large() {
     assert_eq!(runner.query(&query(two, 1)), Err(EngineError::TooLarge));
 }
 
-/// The report of a falsification in which no probe found a violation and the registered
-/// probes have these (checked, skipped) counts, in registry order.
-fn falsified(counts: [(u64, u64); 8]) -> FalsifyReport {
-    let names = [
-        ("filterSplit", Relation::RefinesRemoveErr),
-        ("filterSplitEquiv", Relation::Equiv),
-        ("filterMerge", Relation::Equiv),
-        ("joinComm", Relation::Equiv),
-        ("joinAssocRight", Relation::RefinesRemoveErr),
-        ("joinAssocRightEquiv", Relation::Equiv),
-        ("joinAssocLeft", Relation::RefinesRemoveErr),
-        ("joinAssocLeftEquiv", Relation::Equiv),
-    ];
+/// Every registered probe with its relation, in the runner's registry order.
+const PROBES: [(&str, Relation); 42] = [
+    ("filterSplit", Relation::RefinesRemoveErr),
+    ("filterSplitEquiv", Relation::Equiv),
+    ("filterMerge", Relation::Equiv),
+    ("joinComm", Relation::Equiv),
+    ("joinAssocRight", Relation::RefinesRemoveErr),
+    ("joinAssocRightEquiv", Relation::Equiv),
+    ("joinAssocLeft", Relation::RefinesRemoveErr),
+    ("joinAssocLeftEquiv", Relation::Equiv),
+    ("andComm", Relation::Equiv),
+    ("orComm", Relation::Equiv),
+    ("andAssoc", Relation::Equiv),
+    ("orAssoc", Relation::Equiv),
+    ("notAnd", Relation::Equiv),
+    ("notOr", Relation::Equiv),
+    ("notNot", Relation::Equiv),
+    ("andTrue", Relation::Equiv),
+    ("orFalse", Relation::Equiv),
+    ("andFalse", Relation::RefinesRemoveErr),
+    ("andFalseEquiv", Relation::Equiv),
+    ("orTrue", Relation::RefinesRemoveErr),
+    ("orTrueEquiv", Relation::Equiv),
+    ("iteLit", Relation::Equiv),
+    ("coalesceNull", Relation::Equiv),
+    ("coalesceAssoc", Relation::Equiv),
+    ("coalesceNotNull", Relation::Equiv),
+    ("isNullNotNull", Relation::RefinesRemoveErr),
+    ("isNullNotNullEquiv", Relation::Equiv),
+    ("and_self", Relation::Equiv),
+    ("or_self", Relation::Equiv),
+    ("coalesce_self", Relation::Equiv),
+    ("ite_self", Relation::RefinesRemoveErr),
+    ("ite_self_equiv", Relation::Equiv),
+    ("and_true", Relation::Equiv),
+    ("or_false", Relation::Equiv),
+    ("and_false", Relation::RefinesRemoveErr),
+    ("and_false_equiv", Relation::Equiv),
+    ("or_true", Relation::RefinesRemoveErr),
+    ("or_true_equiv", Relation::Equiv),
+    ("not_or", Relation::Equiv),
+    ("ite_lit", Relation::Equiv),
+    ("coalesce_null", Relation::Equiv),
+    ("coalesce_assoc", Relation::Equiv),
+];
+
+/// The report of a falsification in which no probe found a violation: every registered probe
+/// is listed in registry order, those named in `counts` with the given (checked, skipped)
+/// counts and every other with none.
+fn falsified(counts: &[(&str, u64, u64)]) -> FalsifyReport {
+    for (name, _, _) in counts {
+        assert!(
+            PROBES.iter().any(|(probe, _)| probe == name),
+            "unknown probe {name}"
+        );
+    }
     FalsifyReport {
-        probes: names
+        probes: PROBES
             .into_iter()
-            .zip(counts)
-            .map(|((name, relation), (checked, skipped))| ProbeTally {
-                name: name.into(),
-                relation,
-                checked,
-                skipped,
-                violated: 0,
+            .map(|(name, relation)| {
+                let (checked, skipped) = counts
+                    .iter()
+                    .find(|(n, _, _)| *n == name)
+                    .map_or((0, 0), |&(_, c, s)| (c, s));
+                ProbeTally {
+                    name: name.into(),
+                    relation,
+                    checked,
+                    skipped,
+                    violated: 0,
+                }
             })
             .collect(),
         violations: vec![],
     }
 }
+
+/// The comparisons each law probe makes per predicate it instantiates (`Runner/Falsify.lean`).
+const LAW_PAIRS: [(&str, u64); 15] = [
+    ("and_self", 1),
+    ("or_self", 1),
+    ("coalesce_self", 1),
+    ("ite_self", 1),
+    ("ite_self_equiv", 1),
+    ("and_true", 2),
+    ("or_false", 2),
+    ("and_false", 2),
+    ("and_false_equiv", 2),
+    ("or_true", 2),
+    ("or_true_equiv", 2),
+    ("not_or", 1),
+    ("ite_lit", 3),
+    ("coalesce_null", 2),
+    ("coalesce_assoc", 1),
+];
 
 #[test]
 fn falsify_requests_report_every_probe() {
@@ -397,33 +464,30 @@ fn falsify_requests_report_every_probe() {
         ),
     };
     let query = query(plan, 1);
-    assert_eq!(
-        runner.falsify(&query, 100),
-        Ok(falsified([
-            (1, 0),
-            (1, 0),
-            (0, 0),
-            (2, 0),
-            (1, 0),
-            (1, 0),
-            (0, 0),
-            (0, 0)
-        ]))
-    );
-    // Over the row limit (the joins' bound is 8), comparisons are skipped, never violations.
-    assert_eq!(
-        runner.falsify(&query, 7),
-        Ok(falsified([
-            (0, 1),
-            (0, 1),
-            (0, 0),
-            (1, 1),
-            (0, 1),
-            (0, 1),
-            (0, 0),
-            (0, 0)
-        ]))
-    );
+    // Every predicate is error-free, so each law probe instantiates its law, `Equiv` forms
+    // included, at the filter's predicate and both join conditions; the conjunction commutes.
+    let mut counts = vec![
+        ("filterSplit", 1, 0),
+        ("filterSplitEquiv", 1, 0),
+        ("joinComm", 2, 0),
+        ("joinAssocRight", 1, 0),
+        ("joinAssocRightEquiv", 1, 0),
+        ("andComm", 1, 0),
+    ];
+    counts.extend(LAW_PAIRS.iter().map(|&(name, k)| (name, 3 * k, 0)));
+    assert_eq!(runner.falsify(&query, 100), Ok(falsified(&counts)));
+    // Over the row limit (the joins' bound is 8), comparisons are skipped, never violations:
+    // only the inner join (bound 4) is within it.
+    let mut counts = vec![
+        ("filterSplit", 0, 1),
+        ("filterSplitEquiv", 0, 1),
+        ("joinComm", 1, 1),
+        ("joinAssocRight", 0, 1),
+        ("joinAssocRightEquiv", 0, 1),
+        ("andComm", 0, 1),
+    ];
+    counts.extend(LAW_PAIRS.iter().map(|&(name, k)| (name, k, 2 * k)));
+    assert_eq!(runner.falsify(&query, 7), Ok(falsified(&counts)));
     // A query that does not elaborate is answered as a `query` request is.
     let unknown = RawQuery {
         plan: RawPlan::Scan("nope".into()),

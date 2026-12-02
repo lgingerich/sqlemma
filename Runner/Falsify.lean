@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Sqlemma.Core.Exec
+import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
 
@@ -83,8 +84,35 @@ def Probe.ofRule (name : String) (relation : Relation) (r : Rule D) : Probe D wh
 def Probe.ofExprRule (name : String) (relation : Relation) (r : ExprRule D) : Probe D :=
   Probe.ofRule name relation (Plan.rewriteExpr r)
 
+/-- The (original, rewritten) pairs of plans obtained at a `filter` or `join`
+node by replacing its predicate `e` with each pair of expressions `f e`; none at
+any other node. This instantiates an expression law from the corpus's own
+predicates, so the law is checked on the corpus's data. -/
+def predicatePairs
+    (f : {Γ : Ctx D} → Expr D Γ D.boolTy → List (Expr D Γ D.boolTy × Expr D Γ D.boolTy)) :
+    {s : Schema D} → Plan D [] s → List (Plan D [] s × Plan D [] s)
+  | _, .filter p e => (f e).map fun (x, y) => (.filter p x, .filter p y)
+  | _, .join k l r c => (f c).map fun (x, y) => (.join k l r x, .join k l r y)
+  | _, _ => []
+
+/-- The probe of an expression law instantiated at every `filter` and `join`
+predicate by `f` (`predicatePairs`). -/
+def Probe.ofPredicateLaw (name : String) (relation : Relation)
+    (f : {Γ : Ctx D} → Expr D Γ D.boolTy → List (Expr D Γ D.boolTy × Expr D Γ D.boolTy)) :
+    Probe D where
+  name := name
+  relation := relation
+  pairs := predicatePairs f
+
 /-- Every registered probe, each with the relation its soundness theorem proves
-(`Laws/`). A new rule or law is registered by adding one line here. -/
+(`Laws/`). A new rule or law is registered by adding one line here.
+
+The Boolean laws without a rule (idempotence, `SPEC.md` §8.1) are law probes on
+each corpus predicate `e`: `e AND e`, `e OR e`, `COALESCE(e, e)` and
+`CASE WHEN e THEN e ELSE e END` against `e`. So are the Boolean laws whose rule
+the smoke set never fires (units, zeros, `NOT (a OR b)`, `CASE` on a literal,
+`COALESCE` with `NULL` and its association), each with its left-hand side built
+from `e`, so that every Boolean law is checked on corpus data. -/
 def probes : List (Probe D) :=
   [ .ofRule "filterSplit" .refinesRemoveErr filterSplit
   , .ofRule "filterSplitEquiv" .equiv filterSplitEquiv
@@ -94,7 +122,51 @@ def probes : List (Probe D) :=
   , .ofRule "joinAssocRightEquiv" .equiv joinAssocRightEquiv
   , .ofRule "joinAssocLeft" .refinesRemoveErr joinAssocLeft
   , .ofRule "joinAssocLeftEquiv" .equiv joinAssocLeftEquiv
+  , .ofExprRule "andComm" .equiv andComm
+  , .ofExprRule "orComm" .equiv orComm
+  , .ofExprRule "andAssoc" .equiv andAssoc
+  , .ofExprRule "orAssoc" .equiv orAssoc
+  , .ofExprRule "notAnd" .equiv notAnd
+  , .ofExprRule "notOr" .equiv notOr
+  , .ofExprRule "notNot" .equiv notNot
+  , .ofExprRule "andTrue" .equiv andTrue
+  , .ofExprRule "orFalse" .equiv orFalse
+  , .ofExprRule "andFalse" .refinesRemoveErr andFalse
+  , .ofExprRule "andFalseEquiv" .equiv andFalseEquiv
+  , .ofExprRule "orTrue" .refinesRemoveErr orTrue
+  , .ofExprRule "orTrueEquiv" .equiv orTrueEquiv
+  , .ofExprRule "iteLit" .equiv iteLit
+  , .ofExprRule "coalesceNull" .equiv coalesceNull
+  , .ofExprRule "coalesceAssoc" .equiv coalesceAssoc
+  , .ofExprRule "coalesceNotNull" .equiv coalesceNotNull
+  , .ofExprRule "isNullNotNull" .refinesRemoveErr isNullNotNull
+  , .ofExprRule "isNullNotNullEquiv" .equiv isNullNotNullEquiv
+  , .ofPredicateLaw "and_self" .equiv fun e => [(.and e e, e)]
+  , .ofPredicateLaw "or_self" .equiv fun e => [(.or e e, e)]
+  , .ofPredicateLaw "coalesce_self" .equiv fun e => [(.coalesce e e, e)]
+  , .ofPredicateLaw "ite_self" .refinesRemoveErr fun e => [(.ite e e e, e)]
+  , .ofPredicateLaw "ite_self_equiv" .equiv fun e => if e.errorFree then [(.ite e e e, e)] else []
+  , .ofPredicateLaw "and_true" .equiv fun e => [(.and e (lit true), e), (.and (lit true) e, e)]
+  , .ofPredicateLaw "or_false" .equiv fun e => [(.or e (lit false), e), (.or (lit false) e, e)]
+  , .ofPredicateLaw "and_false" .refinesRemoveErr fun e =>
+      [(.and e (lit false), lit false), (.and (lit false) e, lit false)]
+  , .ofPredicateLaw "and_false_equiv" .equiv fun e =>
+      if e.errorFree then [(.and e (lit false), lit false), (.and (lit false) e, lit false)] else []
+  , .ofPredicateLaw "or_true" .refinesRemoveErr fun e =>
+      [(.or e (lit true), lit true), (.or (lit true) e, lit true)]
+  , .ofPredicateLaw "or_true_equiv" .equiv fun e =>
+      if e.errorFree then [(.or e (lit true), lit true), (.or (lit true) e, lit true)] else []
+  , .ofPredicateLaw "not_or" .equiv fun e =>
+      [(.not (.or e (.isNull e)), .and (.not e) (.not (.isNull e)))]
+  , .ofPredicateLaw "ite_lit" .equiv fun e =>
+      [(.ite (lit true) e (.not e), e), (.ite (lit false) (.not e) e, e), (.ite (.lit none) (.not e) e, e)]
+  , .ofPredicateLaw "coalesce_null" .equiv fun e => [(.coalesce (.lit none) e, e), (.coalesce e (.lit none), e)]
+  , .ofPredicateLaw "coalesce_assoc" .equiv fun e =>
+      [(.coalesce (.coalesce e (.not e)) (.isNull e), .coalesce e (.coalesce (.not e) (.isNull e)))]
   ]
+where
+  /-- The Boolean literal `b`. -/
+  lit {Γ : Ctx D} (b : Bool) : Expr D Γ D.boolTy := .lit (some (D.ofBool b))
 
 /-- Every node of a plan, in pre-order: the plan itself first, then the nodes of
 its children from left to right. A node's position in this list is its index in

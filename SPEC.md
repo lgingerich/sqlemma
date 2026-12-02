@@ -367,6 +367,10 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | Rewrite | Relation |
 |---|---|
 | `a AND b` ↔ `b AND a`; join commutation | `Equiv` |
+| Commutativity, associativity and idempotence of `AND`/`OR`; De Morgan; `NOT NOT a → a`; dropping a `TRUE` from `AND` or a `FALSE` from `OR`; `CASE` on a literal condition; `COALESCE` with `NULL`, with itself, reassociated, or with a non-`NULL` first operand | `Equiv` (proved, `Laws/Boolean.lean`) |
+| `a AND FALSE → FALSE`, `a OR TRUE → TRUE` (either side) | `Equiv` if `ErrorFree a`, else `RefinesRemoveErr` (proved) |
+| `CASE WHEN c THEN a ELSE a END → a` | `Equiv` if `ErrorFree c`, else `RefinesRemoveErr` (proved) |
+| `x IS NULL → FALSE` for `x` never `NULL` | `Equiv` if `ErrorFree x`, else `RefinesRemoveErr` (proved) |
 | Split `σ[a ∧ b](P)` into `σ[b](σ[a](P))` | `Equiv` if `ErrorFree b`, else `RefinesRemoveErr` |
 | Merge `σ[b](σ[a](P))` into `σ[a ∧ b](P)` | `Equiv` if `ErrorFree b`; otherwise not a law |
 | Move a filter into an inner join's condition | `Equiv` if the filter is `ErrorFree`; otherwise not a law |
@@ -432,6 +436,7 @@ abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Op
 - A rule that permutes or reassociates columns wraps its result in a `project` that restores the original schema. Join commutation is `join inner l r c ↦ project (join inner r l c′) swap`.
 - A column-mapped form of each relation (`EquivUpTo ρ`) is used inside proofs and is not part of any rule's interface.
 - **Expression rules.** `abbrev ExprRule (D : Dialect) := ∀ {Γ : Ctx D} {t : D.Ty}, Expr D Γ t → Option (Expr D Γ t)` (in `Rewrite/Rule.lean`). `Expr.rewriteFirst r` (with `Exprs.rewriteFirst` and `Rows.rewriteFirst`) rewrites at the first position, in pre-order (the node, then its operands left to right), where `r` fires. `Plan.rewriteExpr r : Rule D` lifts an expression rule to a plan rule: it applies `rewriteFirst r` to the node's own expressions (the predicate of `filter`, the list of `project`, the condition of `join`, the rows of `values`), never descending into child plans. Expression laws therefore become plan rules through the lift; `Laws/Rule.lean` proves once, by congruence and generically in the relation, that an expression rule sound at `g` gives a plan rule sound at `g` (`Expr.rewriteFirst_sound`, `Plan.rewriteExpr_sound`).
+- **Laws without a rule until the IR has decidable equality.** A law whose rule would have to compare two subexpressions for syntactic equality (`a AND a → a`, `a OR a → a`, `CASE WHEN c THEN a ELSE a END → a`, `COALESCE(a, a) → a`) is proved, but has no rule: decidable equality on `Expr` needs decidable equality on `D.Op`, a `Dialect` field that arrives when M4's `checkEquiv` needs it. Until then these laws are falsified over the corpus by law probes (§9.4).
 
 ### 8.2 Decorrelation (M3)
 
@@ -515,7 +520,7 @@ For every query the pipeline can represent, and every node where a rule fires, t
 
 **Implementation** (`Runner/Falsify.lean`, `conformance/src/falsify.rs`):
 
-- **Probes.** A probe has a name, a relation tag (`equiv`, `refines`, `refinesRemoveErr`; the tooling's own, not `Guarantee`), and, at a node `p`, plans to compare with `p` itself (`rewrites`) and general (original, rewritten) pairs (`pairs`). `Probe.ofRule` and `Probe.ofExprRule` (through `Plan.rewriteExpr`) fill `rewrites`; a law that is not a rule, such as the ternary partition, fills `pairs`. The registry `probes` lists every rule with the relation its soundness theorem proves; adding a rule or law is one line.
+- **Probes.** A probe has a name, a relation tag (`equiv`, `refines`, `refinesRemoveErr`; the tooling's own, not `Guarantee`), and, at a node `p`, plans to compare with `p` itself (`rewrites`) and general (original, rewritten) pairs (`pairs`). `Probe.ofRule` and `Probe.ofExprRule` (through `Plan.rewriteExpr`) fill `rewrites`; a law that is not a rule, such as the ternary partition, fills `pairs`. `Probe.ofPredicateLaw` instantiates an expression law at the predicate `e` of every `filter` and `join` (for instance `e AND e` against `e`), so a law without a rule (§8.1), or one whose rule the corpus never fires, is still checked on the corpus's data. The registry `probes` lists every rule with the relation its soundness theorem proves; adding a rule or law is one line.
 - **Local comparison.** Every node of the query's plan, the root included, is visited in pre-order. In M1 each node of a closed query lives in context `[]`, so it is evaluated on its own with `exec` and the empty valuation, and the comparison is made at the node, so a parent operator cannot mask a difference. A node is evaluated at most once, only if some probe compares something with it.
 - **Verdict.** For outcomes `a` (original) and `b` (rewritten): both errors hold; `a` an error and `b` a result holds only for `refinesRemoveErr`; `a` a result and `b` an error is a violation; two results must be equal as bags (rendered rows, sorted, `O(n log n)`).
 - **Ceiling.** `exec` resolves choice deterministically, so `refines` and `equiv` demand equal bags. That is exact when `gkey` is injective (`Postgres` in M1); with a non-injective `gkey` it can report a violation that is not one. The upgrade is the verified result checker of §10.
@@ -610,6 +615,7 @@ sqlemma/
     ├── Guards.lean             -- #guard tests of exec, of each analysis and of each rule
     ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler
     ├── Falsify.lean            -- #guard tests that the falsification checker finds false rules
+    ├── Boolean.lean            -- #guard tests of the Boolean laws and rules, and pinned non-laws
     ├── AxiomCheck.lean
     └── Main.lean               -- `lake test`: escape-hatch scan
 ```

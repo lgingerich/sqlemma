@@ -29,12 +29,31 @@ def Exprs.ofCols {Γ : Ctx D} {s : Schema D} :
 
 /-- Read a list of expressions as a column selection of the current row frame:
 `some cs` exactly when every expression is a column of the head frame, and then
-`Exprs.ofCols cs` is the list (`Exprs.ofCols_of_asCols`, `Laws/Project.lean`). -/
+`Exprs.ofCols cs` is the list (`Exprs.ofCols_of_asCols`). -/
 def Exprs.asCols {Γ : Ctx D} {s : Schema D} :
     {ts : Schema D} → Exprs D (.row s :: Γ) ts → Option (Cols s ts)
   | _, .nil => some .nil
   | _, .cons (.var (.here c)) es => (asCols es).map (.cons c)
   | _, .cons _ _ => none
+
+/-- `Exprs.asCols` reads back the column list `Exprs.ofCols` writes. -/
+theorem Exprs.ofCols_of_asCols {Γ : Ctx D} {s : Schema D} : {ts : Schema D} →
+    (es : Exprs D (.row s :: Γ) ts) → {cs : Cols s ts} → es.asCols = some cs →
+    Exprs.ofCols cs = es
+  | _, .nil, _, h => by
+    simp only [Exprs.asCols, Option.some.injEq] at h
+    subst h
+    rfl
+  | _, .cons e es, _, h => by
+    cases e with
+    | var v =>
+      cases v with
+      | here c =>
+        simp only [Exprs.asCols, Option.map_eq_some_iff] at h
+        obtain ⟨cs', hcs', rfl⟩ := h
+        simp only [Exprs.ofCols, Exprs.ofCols_of_asCols es hcs']
+      | there _ => cases h
+    | _ => cases h
 
 /-! ## Renaming -/
 
@@ -487,6 +506,14 @@ def Sub.ofExprs {Γ : Ctx D} {s s' : Schema D} (es : Exprs D (.row s :: Γ) s') 
     | .there v => .var (.there v)
   rel
     | .there r => .there r
+
+/-- Reading an outer column list through `Sub.ofExprs es` selects from `es`: the
+syntactic bridge from projection fusion to pruning. -/
+theorem Exprs.ofCols_subst_ofExprs {Γ : Ctx D} {s ts : Schema D}
+    (es : Exprs D (.row s :: Γ) ts) :
+    {us : Schema D} → (cs : Cols ts us) → (Exprs.ofCols cs).subst (Sub.ofExprs es) = es.select cs
+  | [], .nil => rfl
+  | _ :: _, .cons c cs => congrArg (Exprs.cons (es.get c)) (Exprs.ofCols_subst_ofExprs es cs)
 
 /-! ## Partial renaming and strengthening -/
 

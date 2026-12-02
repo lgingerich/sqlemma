@@ -13,6 +13,12 @@ An expression rule is the same for expressions: a type-preserving partial
 function. `Plan.rewriteExpr` lifts one to a plan rule that rewrites the first
 matching subexpression of a node's own expressions; its soundness follows from
 congruence (`Laws/Rule.lean`), so an expression law needs no plan-level proof.
+
+The literal recognisers `Expr.boolLit?`, `Expr.isNullLit` and `Expr.isRejectLit`
+live here, since rules of several operator families match on literals. A Boolean
+literal is recognised as `.lit (some v)` with `D.toBool v`, so a lawful
+dialect's `TRUE` and `FALSE` are found whatever value represents them; what each
+recogniser accepts is proved in `Laws/Rule.lean`.
 -/
 
 @[expose] public section
@@ -20,6 +26,25 @@ congruence (`Laws/Rule.lean`), so an expression law needs no plan-level proof.
 namespace Sqlemma
 
 variable {D : Dialect}
+
+/-! ## Recognising literals -/
+
+/-- The truth value of a non-`NULL` Boolean literal, `none` for any other
+expression (including the `NULL` literal). -/
+def Expr.boolLit? {Γ : Ctx D} : Expr D Γ D.boolTy → Option Bool
+  | .lit (some v) => some (D.toBool v)
+  | _ => none
+
+/-- Whether an expression is the `NULL` literal. -/
+def Expr.isNullLit {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Bool
+  | .lit none => true
+  | _ => false
+
+/-- Whether a predicate is a literal other than `TRUE`: `FALSE` or `NULL`. -/
+def Expr.isRejectLit {Γ : Ctx D} (e : Expr D Γ D.boolTy) : Bool :=
+  e.isNullLit || e.boolLit? = some false
+
+/-! ## Rule types -/
 
 /-- A schema-preserving rewrite rule on plans (`SPEC.md` §8.1). Returning `none`
 means the rule does not apply. -/

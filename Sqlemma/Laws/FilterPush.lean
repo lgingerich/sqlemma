@@ -287,9 +287,7 @@ theorem filterPushProjectEquiv_sound [LawfulDialect D] {C : List (Constraint D)}
 
 /-! ## Non-vacuity examples -/
 
-/-- `TRUE IS NULL`, which is `FALSE`: a predicate that cannot fail and respects
-keys, for the examples. -/
-private abbrev trueIsNull {Γ : Ctx D} : Expr D Γ D.boolTy := .isNull (.lit (some (D.ofBool true)))
+open Examples
 
 /-- Concrete example: `filter_distinct` on a base table with any predicate. -/
 example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :

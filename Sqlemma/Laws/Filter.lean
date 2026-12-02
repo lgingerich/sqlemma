@@ -322,15 +322,6 @@ theorem filter_join_right {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D
 
 /-! ## Ternary partition -/
 
-/-- Semantic determinism of a plan under constraints `C`: for every model `M ⊨ C`
-and valuation `ρ`, `eval M ρ p` has at most one outcome (hence exactly one, by
-`eval_nonempty`). It mirrors `Expr.Deterministic`; the `deterministic` analysis
-of `SPEC.md` §7 (M2) will target it. A Core plan can fail it only through
-`distinct` or `UNION` without `ALL` at a type whose `gkey` is not injective. -/
-def Plan.Deterministic (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
-    (p : Plan D Γ s) : Prop :=
-  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), (eval M ρ p).Subsingleton
-
 /-- The truth values of `NOT a` are those of `a`, negated. -/
 private theorem evalE_not_map_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) (a : Expr D Γ D.boolTy) :
@@ -614,16 +605,6 @@ theorem filterTrue_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
     · cases h
   | _ => simp only [filterTrue, reduceCtorEq] at h
 
-/-- A predicate recognised by `Expr.isRejectLit` is a literal that is not `TRUE`. -/
-theorem Expr.eq_lit_of_isRejectLit [LawfulDialect D] {Γ : Ctx D} {e : Expr D Γ D.boolTy}
-    (h : e.isRejectLit = true) : ∃ v, e = .lit v ∧ truthOf v ≠ some true := by
-  simp only [Expr.isRejectLit, Bool.or_eq_true, decide_eq_true_eq] at h
-  rcases h with h | h
-  · exact ⟨none, Expr.eq_lit_none_of_isNullLit h, nofun⟩
-  · refine ⟨some (D.ofBool false), Expr.eq_lit_of_boolLit? h, ?_⟩
-    rw [truthOf_ofBool]
-    exact nofun
-
 /-- Soundness of `filterFalse` at `RefinesRemoveErr`. -/
 theorem filterFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : filterFalse p = some q) :
@@ -820,9 +801,7 @@ example [LawfulDialect D] (t : Table D) (a : Expr D [.row t.schema] D.boolTy) :
       (.filter (.scan t) (.and a (.lit (some (D.ofBool true))))) :=
   filter_merge (.scan t) a (.lit (some (D.ofBool true))) (Expr.errorFree_sound rfl)
 
-/-- `TRUE IS NULL`, which is `FALSE`: a predicate that cannot fail, for the
-examples. -/
-private abbrev trueIsNull {Γ : Ctx D} : Expr D Γ D.boolTy := .isNull (.lit (some (D.ofBool true)))
+open Examples
 
 /-- Concrete example: `filter_comm_equiv` on a base table with `TRUE IS NULL`
 and a literal. -/

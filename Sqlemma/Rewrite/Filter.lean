@@ -2,7 +2,6 @@ module
 
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.Subst
-public import Sqlemma.Rewrite.Boolean
 public import Sqlemma.Rewrite.Rule
 
 /-!
@@ -72,10 +71,6 @@ at `Equiv` (`filterTrue_sound`). -/
 def filterTrue : Rule D
   | _, _, .filter p e => if e.boolLit? = some true then some p else none
   | _, _, _ => none
-
-/-- Whether a predicate is a literal other than `TRUE`: `FALSE` or `NULL`. -/
-def Expr.isRejectLit {Γ : Ctx D} (e : Expr D Γ D.boolTy) : Bool :=
-  e.isNullLit || e.boolLit? = some false
 
 /-- Replace a filter whose predicate is the literal `FALSE` or `NULL` by the empty
 `values`: `σ[FALSE](p) → ∅`. Sound at `RefinesRemoveErr` (`filterFalse_sound`):

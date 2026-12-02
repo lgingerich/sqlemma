@@ -596,23 +596,30 @@ sqlemma/
 ├── lean-toolchain
 ├── Sqlemma/
 │   ├── Core/
-│   │   ├── Dialect.lean        -- Dialect, Row, HList                      compute
+│   │   ├── Dialect.lean        -- Dialect, Row, HList, Kleene logic        compute
 │   │   ├── Ctx.lean            -- Binding, Col, Var, RelVar, Ren           compute
 │   │   ├── Plan.lean           -- mutual Expr/Exprs/Plan/Rows, Query       compute
 │   │   ├── Subst.lean          -- renaming, Sub, strengthen, their laws    compute
 │   │   ├── Exec.lean           -- evaluator                                compute
 │   │   ├── Lawful.lean         -- LawfulDialect                            proof
 │   │   ├── Semantics.lean      -- Model, eval, relations, constraints      proof (trusted)
+│   │   ├── Truth.lean          -- truth values in a lawful dialect         proof
+│   │   ├── Outcomes.lean       -- outcome-set algebra, Outcomes.Rel        proof
+│   │   ├── Bag.lean            -- evalBagMap/evalBagFilter algebra         proof
 │   │   └── ExecSound.lean      -- agreement, totality                      proof
 │   ├── Dialects/
 │   │   ├── Postgres.lean       -- the first instance (PostgreSQL)          compute
 │   │   └── PostgresLawful.lean -- lawfulness; examples needing a flag      proof
 │   ├── Analyses/
 │   │   ├── Static.lean         -- the analyses of §7                       compute
-│   │   └── Sound.lean                                                      proof
-│   ├── Rewrite/                -- one file per operator family; Rule.lean: Rule, ExprRule, the lift   compute
+│   │   ├── Property.lean       -- the semantic properties laws assume      proof
+│   │   ├── ErrorFreeSound.lean -- errorFree; determinism of Core exprs     proof
+│   │   ├── NullSound.lean      -- truth sets, notNull, nullRejects         proof
+│   │   └── KeysSound.lean      -- respectsKeys                             proof
+│   ├── Rewrite/                -- one file per operator family; Rule.lean: Rule, ExprRule, the lift,  compute
+│   │                           --   literal recognisers
 │   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
-│   │                           --   Outcomes.lean and Eval.lean: lemmas shared by the laws;
+│   │                           --   Eval.lean: lemmas shared by the laws;
 │   │                           --   Subst.lean: semantic substitution; FilterPush.lean: the filter
 │   │                           --   laws below `distinct` and `project` (split from Filter.lean by size);
 │   │                           --   Project.lean: identity, fusion, pruning, through `UNION ALL`;

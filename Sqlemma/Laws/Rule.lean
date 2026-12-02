@@ -1,5 +1,6 @@
 module
 
+public import Sqlemma.Core.Truth
 public import Sqlemma.Laws.Congruence
 public import Sqlemma.Rewrite.Rule
 
@@ -11,6 +12,11 @@ An expression rule that is sound at a guarantee `g` stays sound at `g` wherever
 `values`, and `Plan.rewriteExpr` turns it into a plan rule sound at `g`. Both
 follow from the congruence lemmas of `Laws/Congruence.lean`, so an expression law
 is proved once, about the expression, and reaches every plan.
+
+Also here: what the literal recognisers of `Rewrite/Rule.lean` accept
+(`Expr.eq_lit_of_boolLit?`, `Expr.eq_lit_none_of_isNullLit`,
+`Expr.eq_lit_of_isRejectLit`), which the soundness of every rule matching a
+literal starts from.
 -/
 
 @[expose] public section
@@ -18,6 +24,42 @@ is proved once, about the expression, and reaches every plan.
 namespace Sqlemma
 
 variable {D : Dialect}
+
+/-! ## Recognising literals -/
+
+/-- A Boolean literal recognised by `Expr.boolLit?` is `.lit (some (D.ofBool b))`. -/
+theorem Expr.eq_lit_of_boolLit? [LawfulDialect D] {Γ : Ctx D} {e : Expr D Γ D.boolTy} {b : Bool}
+    (h : e.boolLit? = some b) : e = .lit (some (D.ofBool b)) := by
+  cases e with
+  | lit c =>
+    cases c with
+    | none => cases h
+    | some v =>
+      simp only [Expr.boolLit?, Option.some.injEq] at h
+      rw [← h, LawfulDialect.ofBool_toBool]
+  | _ => cases h
+
+/-- An expression recognised by `Expr.isNullLit` is the `NULL` literal. -/
+theorem Expr.eq_lit_none_of_isNullLit {Γ : Ctx D} {t : D.Ty} {e : Expr D Γ t}
+    (h : e.isNullLit = true) : e = .lit none := by
+  cases e with
+  | lit c =>
+    cases c with
+    | none => rfl
+    | some _ => cases h
+  | _ => cases h
+
+/-- A predicate recognised by `Expr.isRejectLit` is a literal that is not `TRUE`. -/
+theorem Expr.eq_lit_of_isRejectLit [LawfulDialect D] {Γ : Ctx D} {e : Expr D Γ D.boolTy}
+    (h : e.isRejectLit = true) : ∃ v, e = .lit v ∧ truthOf v ≠ some true := by
+  simp only [Expr.isRejectLit, Bool.or_eq_true, decide_eq_true_eq] at h
+  rcases h with h | h
+  · exact ⟨none, Expr.eq_lit_none_of_isNullLit h, nofun⟩
+  · refine ⟨some (D.ofBool false), Expr.eq_lit_of_boolLit? h, ?_⟩
+    rw [truthOf_ofBool]
+    exact nofun
+
+/-! ## The lift -/
 
 /-- The result of `o.orElse f` came from `o` or from `f ()`. -/
 private theorem orElse_eq_some {α : Type} {o : Option α} {f : Unit → Option α} {x : α}

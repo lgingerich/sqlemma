@@ -35,53 +35,19 @@ private theorem product_map_eq_bind {α β γ : Type} (bl : Multiset α) (br : M
       bl.bind fun x => br.map fun y => f x y := by
   simp only [Multiset.product, Multiset.map_bind, Multiset.map_map, Function.comp_def]
 
-private theorem bind_map_comm {α β γ : Type} (bl : Multiset α) (br : Multiset β)
-    (f : α → β → γ) :
-    (br.bind fun y => bl.map fun x => f x y) =
-      (bl.bind fun x => br.map fun y => f x y) := by
-  induction bl using Multiset.induction_on with
-  | empty =>
-    simp only [Multiset.map_zero, Multiset.bind_zero, Multiset.zero_bind]
-  | cons a s ih =>
-    simp only [Multiset.map_cons, Multiset.cons_bind, ← ih]
-    clear ih
-    induction br using Multiset.induction_on with
-    | empty =>
-      simp only [Multiset.zero_bind, Multiset.map_zero, add_zero]
-    | cons b t ih' =>
-      simp only [Multiset.cons_bind, Multiset.map_cons, Multiset.cons_add, Multiset.add_cons,
-        ih', add_left_comm]
-
 private theorem product_swap_map {α β γ : Type} (bl : Multiset α) (br : Multiset β)
     (f : α → β → γ) :
     (br.product bl).map (fun yx => f yx.2 yx.1) =
       (bl.product br).map (fun xy => f xy.1 xy.2) := by
-  rw [product_map_eq_bind (f := fun y x => f x y), product_map_eq_bind, bind_map_comm]
-
-private theorem filter_bind_singleton {α : Type} (b : Multiset α) (P : α → Prop)
-    [DecidablePred P] :
-    b.filter P = b.bind fun x => if P x then {x} else 0 := by
-  induction b using Multiset.induction_on with
-  | empty =>
-    simp only [Multiset.filter_zero, Multiset.zero_bind]
-  | cons a s ih =>
-    by_cases ha : P a <;>
-      simp only [Multiset.filter_cons, Multiset.cons_bind, ih, ha, ↓reduceIte,
-        Multiset.singleton_add, zero_add]
-
-private theorem bind_map_eq {α β γ : Type} (b : Multiset α) (f : α → β) (g : β → Multiset γ) :
-    (b.map f).bind g = b.bind fun x => g (f x) := by
-  induction b using Multiset.induction_on with
-  | empty => simp only [Multiset.map_zero, Multiset.zero_bind]
-  | cons a s ih => simp only [Multiset.map_cons, Multiset.cons_bind, ih]
+  rw [product_map_eq_bind (f := fun y x => f x y), product_map_eq_bind, Multiset.bind_map_comm]
 
 private theorem filter_product_append {a b : Schema D}
     (bl : Bag D a) (br : Bag D b) (P : Row D (a ++ b) → Prop) [DecidablePred P] :
     ((bl.product br).map fun xy => Row.append xy.1 xy.2).filter P =
       bl.bind fun x => br.bind fun y => if P (Row.append x y) then {Row.append x y} else 0 := by
-  rw [product_map_eq_bind, filter_bind_singleton, Multiset.bind_assoc]
+  rw [product_map_eq_bind, Multiset.filter_eq_bind, Multiset.bind_assoc]
   congr 1; funext x
-  rw [bind_map_eq]
+  rw [Multiset.bind_map]
 
 /-- Pure bag identity for right-associating two filtered inner joins and
 restoring the `(a ++ b) ++ d` column layout with `Cols.assocRight`. -/
@@ -518,19 +484,6 @@ theorem join_assoc_left {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D
 
 /-! ## Condition simplification -/
 
-/-- Pairing two outcome sets that are nonempty and cannot fail by a constant
-combiner gives the constant: pair them as `Unit`s (`Outcomes.both_bind_bind`),
-each of which is then `Outcomes.pure ()` (`Outcomes.bind_const`). -/
-private theorem both_const {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β} (oz : Outcomes γ)
-    (hox : ox.Nonempty) (hoy : oy.Nonempty) (hx : .error () ∉ ox) (hy : .error () ∉ oy) :
-    Outcomes.both ox oy (fun _ _ => oz) = oz := by
-  have h := Outcomes.both_bind_bind (ox := ox) (f := fun _ => Outcomes.pure ())
-    (g := fun _ => Outcomes.pure ()) (fun (_ _ : Unit) => oz) hoy (fun _ => ⟨_, rfl⟩)
-    (fun _ => ⟨_, rfl⟩)
-  simp only [Outcomes.bind_const hox hx, Outcomes.bind_const hoy hy, Outcomes.both_pure_left,
-    Outcomes.bind_pure] at h
-  exact h.symm
-
 /-- An inner join on a literal that is not `TRUE` evaluates both inputs and keeps
 no pair. -/
 private theorem eval_join_lit (M : Model D) {Γ : Ctx D} {a b : Schema D} (ρ : Valuation D Γ)
@@ -548,7 +501,7 @@ theorem join_false_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
     Equiv C (.join .inner l r (.lit v)) (.values .nil) := by
   intro M hM ρ
   simp only [Outcomes.Rel, eval_join_lit M ρ l r v hv,
-    both_const _ (eval_nonempty M ρ l) (eval_nonempty M ρ r) (hl M hM ρ) (hr M hM ρ)]
+    Outcomes.both_const _ (eval_nonempty M ρ l) (eval_nonempty M ρ r) (hl M hM ρ) (hr M hM ρ)]
   rfl
 
 /-- Replacing an inner join on a literal that is not `TRUE` (`FALSE` or `NULL`) by
@@ -564,7 +517,7 @@ theorem join_false {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
   obtain ⟨rr, hrr⟩ := eval_nonempty M ρ r
   have hl : .error () ∉ eval M ρ l := fun herr => hne ⟨.error (), herr, rr, hrr, rfl⟩
   have hr : .error () ∉ eval M ρ r := fun herr => hne ⟨rl, hrl, .error (), herr, by cases rl <;> rfl⟩
-  rw [both_const _ ⟨rl, hrl⟩ ⟨rr, hrr⟩ hl hr]
+  rw [Outcomes.both_const _ ⟨rl, hrl⟩ ⟨rr, hrr⟩ hl hr]
   exact subset_refl _
 
 /-- Moving the second conjunct of an inner join's condition into a filter above

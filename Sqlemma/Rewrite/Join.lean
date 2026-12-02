@@ -2,7 +2,6 @@ module
 
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.Subst
-public import Sqlemma.Rewrite.Filter
 public import Sqlemma.Rewrite.Rule
 
 /-!

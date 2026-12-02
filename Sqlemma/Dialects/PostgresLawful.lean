@@ -2,7 +2,8 @@ module
 
 public import Sqlemma.Core.Lawful
 public import Sqlemma.Dialects.Postgres
-import Sqlemma.Analyses.Sound
+import Sqlemma.Analyses.ErrorFreeSound
+import Sqlemma.Analyses.KeysSound
 import Sqlemma.Laws.FilterPush
 
 /-!
@@ -11,8 +12,8 @@ import Sqlemma.Laws.FilterPush
 Proves `LawfulDialect Postgres` (`SPEC.md` §5, §12), and instantiates at `Postgres`
 the laws and analyses whose non-vacuity examples need a dialect flag to hold: the
 polymorphic modules that state them import no dialect. The imports of
-`Analyses/Sound.lean` and `Laws/FilterPush.lean` serve only those examples and are
-not re-exported.
+`Analyses/ErrorFreeSound.lean`, `Analyses/KeysSound.lean` and
+`Laws/FilterPush.lean` serve only those examples and are not re-exported.
 -/
 
 @[expose] public section

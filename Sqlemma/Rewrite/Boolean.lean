@@ -10,9 +10,8 @@ Computable expression rules for the Boolean connectives, `ite`, `coalesce` and
 `isNull` (`SPEC.md` §6.5, §8.1, §12 step 6). Each is an `ExprRule`, lifted to
 plans by `Plan.rewriteExpr`; the soundness proofs live in `Laws/Boolean.lean`.
 
-A Boolean literal is recognised as `.lit (some v)` with `D.toBool v`
-(`Expr.boolLit?`), so a lawful dialect's `TRUE` and `FALSE` are found whatever
-value represents them.
+Literals are recognised by `Expr.boolLit?` and `Expr.isNullLit`
+(`Rewrite/Rule.lean`).
 
 **No rule for idempotence.** `a AND a → a`, `a OR a → a`,
 `CASE WHEN c THEN a ELSE a END → a` and `COALESCE(a, a) → a` are proved as laws
@@ -29,17 +28,6 @@ same field; until then these laws are falsified over the corpus by law probes
 namespace Sqlemma
 
 variable {D : Dialect}
-
-/-- The truth value of a non-`NULL` Boolean literal, `none` for any other
-expression (including the `NULL` literal). -/
-def Expr.boolLit? {Γ : Ctx D} : Expr D Γ D.boolTy → Option Bool
-  | .lit (some v) => some (D.toBool v)
-  | _ => none
-
-/-- Whether an expression is the `NULL` literal. -/
-def Expr.isNullLit {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Bool
-  | .lit none => true
-  | _ => false
 
 /-! ## Commutativity and associativity -/
 

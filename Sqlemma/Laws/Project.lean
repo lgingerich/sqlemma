@@ -29,84 +29,6 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-! ## Columns and column lists -/
-
-/-- Two columns at the same position have the same type. -/
-theorem Col.ty_eq_of_sameAs : {s : Schema D} → {t u : D.Ty} → (c : Col s t) → (d : Col s u) →
-    c.sameAs d = true → t = u
-  | _, _, _, .here, .here, _ => rfl
-  | _, _, _, .there c, .there d, h => Col.ty_eq_of_sameAs c d h
-  | _, _, _, .here, .there _, h => by simp only [Col.sameAs, Bool.false_eq_true] at h
-  | _, _, _, .there _, .here, h => by simp only [Col.sameAs, Bool.false_eq_true] at h
-
-/-- Two columns of one type at the same position are equal. -/
-theorem Col.eq_of_sameAs : {s : Schema D} → {t : D.Ty} → (c d : Col s t) →
-    c.sameAs d = true → c = d
-  | _, _, .here, .here, _ => rfl
-  | _, _, .there c, .there d, h => congrArg Col.there (Col.eq_of_sameAs c d h)
-  | _, _, .here, .there _, h => by simp only [Col.sameAs, Bool.false_eq_true] at h
-  | _, _, .there _, .here, h => by simp only [Col.sameAs, Bool.false_eq_true] at h
-
-/-- Two selections of one type that pick the same positions are equal. -/
-theorem Cols.eq_of_sameAs {s : Schema D} : {ts : Schema D} → (cs ds : Cols s ts) →
-    cs.sameAs ds = true → cs = ds
-  | [], .nil, .nil, _ => rfl
-  | _ :: _, .cons c cs, .cons d ds, h => by
-    -- `Cols.sameAs` has no equation lemmas (its catch-all overlaps indexed patterns);
-    -- the step is definitional.
-    have h' : (c.sameAs d && cs.sameAs ds) = true := h
-    rw [Bool.and_eq_true] at h'
-    rw [Col.eq_of_sameAs c d h'.1, Cols.eq_of_sameAs cs ds h'.2]
-
-/-- `Exprs.asCols` reads back the column list `Exprs.ofCols` writes. -/
-theorem Exprs.ofCols_of_asCols {Γ : Ctx D} {s : Schema D} : {ts : Schema D} →
-    (es : Exprs D (.row s :: Γ) ts) → {cs : Cols s ts} → es.asCols = some cs →
-    Exprs.ofCols cs = es
-  | _, .nil, _, h => by
-    simp only [Exprs.asCols, Option.some.injEq] at h
-    subst h
-    rfl
-  | _, .cons e es, _, h => by
-    cases e with
-    | var v =>
-      cases v with
-      | here c =>
-        simp only [Exprs.asCols, Option.map_eq_some_iff] at h
-        obtain ⟨cs', hcs', rfl⟩ := h
-        simp only [Exprs.ofCols, Exprs.ofCols_of_asCols es hcs']
-      | there _ => cases h
-    | _ => cases h
-
-/-- Reading an outer column list through `Sub.ofExprs es` selects from `es`: the
-syntactic bridge from projection fusion to pruning. -/
-theorem Exprs.ofCols_subst_ofExprs {Γ : Ctx D} {s ts : Schema D}
-    (es : Exprs D (.row s :: Γ) ts) :
-    {us : Schema D} → (cs : Cols ts us) → (Exprs.ofCols cs).subst (Sub.ofExprs es) = es.select cs
-  | [], .nil => rfl
-  | _ :: _, .cons c cs => congrArg (Exprs.cons (es.get c)) (Exprs.ofCols_subst_ofExprs es cs)
-
-/-- `Exprs.errorFreeExcept` reads true only if every expression at a column `keep`
-rejects is statically error-free. -/
-private theorem Exprs.errorFree_get_of_errorFreeExcept {Γ : Ctx D} : {ts : Schema D} →
-    (es : Exprs D Γ ts) → {keep : {t : D.Ty} → Col ts t → Bool} →
-    es.errorFreeExcept keep = true → {t : D.Ty} → (c : Col ts t) → keep c = false →
-    (es.get c).errorFree = true
-  | _, .cons e _, _, h, _, .here, hc => by
-    simp only [Exprs.errorFreeExcept, Bool.and_eq_true, Bool.or_eq_true, hc, Bool.false_eq_true,
-      false_or] at h
-    exact h.1
-  | _, .cons _ es, _, h, _, .there c, hc => by
-    simp only [Exprs.errorFreeExcept, Bool.and_eq_true] at h
-    exact Exprs.errorFree_get_of_errorFreeExcept es h.2 c hc
-
-/-- Soundness of `Exprs.errorFreeExcept`: every expression at a column `keep`
-rejects cannot fail. -/
-theorem Exprs.errorFreeExcept_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {ts : Schema D} {es : Exprs D Γ ts} {keep : {t : D.Ty} → Col ts t → Bool}
-    (h : es.errorFreeExcept keep = true) {t : D.Ty} (c : Col ts t) (hc : keep c = false) :
-    Expr.ErrorFree C (es.get c) :=
-  Expr.errorFree_sound (Exprs.errorFree_get_of_errorFreeExcept es h c hc)
-
 /-! ## Errors of an expression list -/
 
 /-- An expression list fails only where one of its expressions fails. -/
@@ -427,9 +349,7 @@ theorem projectPushUnion_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schem
 
 /-! ## Non-vacuity examples -/
 
-/-- `TRUE IS NULL`, which is `FALSE`: an expression that cannot fail, for the
-examples. -/
-private abbrev trueIsNull {Γ : Ctx D} : Expr D Γ D.boolTy := .isNull (.lit (some (D.ofBool true)))
+open Examples
 
 /-- Concrete example: `project_id` on a base table. -/
 example (t : Table D) : Equiv (Γ := []) [] (.project (.scan t) (Exprs.ofCols (Cols.id t.schema)))

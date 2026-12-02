@@ -1,3 +1,4 @@
+import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.Join
 import Sqlemma.Rewrite.Distinct
 import Sqlemma.Rewrite.Union

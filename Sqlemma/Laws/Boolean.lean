@@ -33,132 +33,7 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-! ## Kleene logic -/
-
-/-- Kleene `AND` is commutative. -/
-theorem kleeneAnd_comm (p q : Option Bool) : kleeneAnd p q = kleeneAnd q p := by
-  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
-
-/-- Kleene `OR` is commutative. -/
-theorem kleeneOr_comm (p q : Option Bool) : kleeneOr p q = kleeneOr q p := by
-  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
-
-/-- Kleene `AND` is associative. -/
-theorem kleeneAnd_assoc (p q r : Option Bool) :
-    kleeneAnd (kleeneAnd p q) r = kleeneAnd p (kleeneAnd q r) := by
-  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> rcases r with _ | ⟨_ | _⟩ <;>
-    decide
-
-/-- Kleene `OR` is associative. -/
-theorem kleeneOr_assoc (p q r : Option Bool) :
-    kleeneOr (kleeneOr p q) r = kleeneOr p (kleeneOr q r) := by
-  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> rcases r with _ | ⟨_ | _⟩ <;>
-    decide
-
-/-- Kleene `AND` returns one of its operands. -/
-theorem kleeneAnd_eq_or_eq (p q : Option Bool) : kleeneAnd p q = p ∨ kleeneAnd p q = q := by
-  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
-
-/-- Kleene `OR` returns one of its operands. -/
-theorem kleeneOr_eq_or_eq (p q : Option Bool) : kleeneOr p q = p ∨ kleeneOr p q = q := by
-  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
-
-/-- Kleene `AND` is idempotent. -/
-theorem kleeneAnd_self (p : Option Bool) : kleeneAnd p p = p := by
-  rcases p with _ | ⟨_ | _⟩ <;> decide
-
-/-- Kleene `OR` is idempotent. -/
-theorem kleeneOr_self (p : Option Bool) : kleeneOr p p = p := by
-  rcases p with _ | ⟨_ | _⟩ <;> decide
-
-/-- `TRUE` is a unit of Kleene `AND`, on the right. -/
-theorem kleeneAnd_true (p : Option Bool) : kleeneAnd p (some true) = p := by
-  rcases p with _ | ⟨_ | _⟩ <;> decide
-
-/-- `FALSE` is a unit of Kleene `OR`, on the right. -/
-theorem kleeneOr_false (p : Option Bool) : kleeneOr p (some false) = p := by
-  rcases p with _ | ⟨_ | _⟩ <;> decide
-
-/-- `FALSE` is a zero of Kleene `AND`, on the right. -/
-theorem kleeneAnd_false (p : Option Bool) : kleeneAnd p (some false) = some false := by
-  rcases p with _ | ⟨_ | _⟩ <;> decide
-
-/-- `TRUE` is a zero of Kleene `OR`, on the right. -/
-theorem kleeneOr_true (p : Option Bool) : kleeneOr p (some true) = some true := by
-  rcases p with _ | ⟨_ | _⟩ <;> decide
-
-/-- De Morgan for Kleene `AND`. -/
-theorem not_kleeneAnd (p q : Option Bool) :
-    (kleeneAnd p q).map (!·) = kleeneOr (p.map (!·)) (q.map (!·)) := by
-  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
-
-/-- De Morgan for Kleene `OR`. -/
-theorem not_kleeneOr (p q : Option Bool) :
-    (kleeneOr p q).map (!·) = kleeneAnd (p.map (!·)) (q.map (!·)) := by
-  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
-
-/-- `ofTruth (truthOf x) = x` for any lawful dialect. -/
-theorem ofTruth_truthOf [LawfulDialect D] (x : Option (D.Val D.boolTy)) :
-    ofTruth (truthOf x) = x := by
-  cases x with
-  | none => rfl
-  | some v => simp only [truthOf, ofTruth, Option.map_some, LawfulDialect.ofBool_toBool]
-
-/-- The truth value of the literal `D.ofBool b` is `b`. -/
-theorem truthOf_ofBool [LawfulDialect D] (b : Bool) : truthOf (some (D.ofBool b)) = some b := by
-  simp only [truthOf, Option.map_some, LawfulDialect.toBool_ofBool]
-
-/-! ## Recognising literals -/
-
-/-- A Boolean literal recognised by `Expr.boolLit?` is `.lit (some (D.ofBool b))`. -/
-theorem Expr.eq_lit_of_boolLit? [LawfulDialect D] {Γ : Ctx D} {e : Expr D Γ D.boolTy} {b : Bool}
-    (h : e.boolLit? = some b) : e = .lit (some (D.ofBool b)) := by
-  cases e with
-  | lit c =>
-    cases c with
-    | none => cases h
-    | some v =>
-      simp only [Expr.boolLit?, Option.some.injEq] at h
-      rw [← h, LawfulDialect.ofBool_toBool]
-  | _ => cases h
-
-/-- An expression recognised by `Expr.isNullLit` is the `NULL` literal. -/
-theorem Expr.eq_lit_none_of_isNullLit {Γ : Ctx D} {t : D.Ty} {e : Expr D Γ t}
-    (h : e.isNullLit = true) : e = .lit none := by
-  cases e with
-  | lit c =>
-    cases c with
-    | none => rfl
-    | some _ => cases h
-  | _ => cases h
-
-/-! ## Non-`NULL` expressions -/
-
-/-- Expression `e` is never `NULL` under constraints `C`: for every model
-`M ⊨ C` and valuation `ρ`, no evaluation of `e` returns `NULL`. An evaluation
-may still fail. -/
-def Expr.NotNull (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty} (e : Expr D Γ t) : Prop :=
-  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .ok none ∉ evalE M ρ e
-
-/-- Soundness of `Expr.notNull` with no variable known to be non-`NULL`: an
-expression it accepts is `Expr.NotNull` under any constraints.
-
-This is the check the M1 rules use, so they never see a column as non-`NULL`.
-The upgrade path is a plan-level rule that feeds the input's `Plan.notNullCols`
-to `Expr.notNull` and uses `evalE_isNull_eq_false` per valuation. -/
-theorem Expr.NotNull.of_notNull [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {t : D.Ty} {e : Expr D Γ t} (h : e.notNull (fun _ => false) = true) : Expr.NotNull C e :=
-  fun M _ _ => Expr.notNull_sound M (fun _ hv => absurd hv Bool.false_ne_true) h
-
 /-! ## Per-valuation lemmas -/
-
-/-- If an error in `oa` makes `o₁` fail, and `o₁ = o₂` whenever `oa` cannot fail,
-then `o₂` is an error-removing refinement of `o₁`. -/
-private theorem rel_removeErr_of_eq {α β : Type} {o₁ o₂ : Outcomes α} {oa : Outcomes β}
-    (hmono : .error () ∈ oa → .error () ∈ o₁) (heq : .error () ∉ oa → o₁ = o₂) :
-    Outcomes.Rel .refinesRemoveErr o₁ o₂ := by
-  intro hne
-  rw [heq fun h => hne (hmono h)]
 
 /-- For one model and valuation: if `a` can neither be `NULL` nor fail, then
 `a IS NULL` evaluates exactly as the literal `FALSE`. The core of
@@ -215,22 +90,6 @@ private theorem evalE_ite_self (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) 
     evalE M ρ (.ite c a a) = evalE M ρ a := by
   simp only [evalE, ite_self]
   exact Outcomes.bind_const (evalE_nonempty M ρ c) h
-
-/-- An error of the left operand of a strict binary combination is an error of
-the combination. -/
-private theorem error_mem_both_left {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β}
-    {g : α → β → Outcomes γ} (hoy : oy.Nonempty) (h : .error () ∈ ox) :
-    .error () ∈ Outcomes.both ox oy g := by
-  obtain ⟨ry, hry⟩ := hoy
-  exact ⟨.error (), h, ry, hry, by cases ry <;> rfl⟩
-
-/-- An error of the right operand of a strict binary combination is an error of
-the combination. -/
-private theorem error_mem_both_right {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β}
-    {g : α → β → Outcomes γ} (hox : ox.Nonempty) (h : .error () ∈ oy) :
-    .error () ∈ Outcomes.both ox oy g := by
-  obtain ⟨rx, hrx⟩ := hox
-  exact ⟨rx, hrx, .error (), h, by cases rx <;> rfl⟩
 
 /-! ## Laws -/
 
@@ -356,7 +215,8 @@ theorem and_false_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 evaluated, so its error goes. -/
 theorem and_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} (a : Expr D Γ D.boolTy) :
     RefinesRemoveErr C (.and a (.lit (some (D.ofBool false)))) (.lit (some (D.ofBool false))) :=
-  fun M _ ρ => rel_removeErr_of_eq (error_mem_both_left ⟨_, rfl⟩) (evalE_and_false M ρ)
+  fun M _ ρ =>
+    Outcomes.Rel.removeErr_of_eq (Outcomes.error_mem_both_left ⟨_, rfl⟩) (evalE_and_false M ρ)
 
 /-- `FALSE AND a` and `FALSE` are equivalent when `a` cannot fail. -/
 theorem false_and_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -367,7 +227,8 @@ theorem false_and_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 /-- `FALSE AND a → FALSE` is an error-removing refinement. -/
 theorem false_and [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} (a : Expr D Γ D.boolTy) :
     RefinesRemoveErr C (.and (.lit (some (D.ofBool false))) a) (.lit (some (D.ofBool false))) :=
-  fun M _ ρ => rel_removeErr_of_eq (error_mem_both_right ⟨_, rfl⟩) (evalE_false_and M ρ)
+  fun M _ ρ =>
+    Outcomes.Rel.removeErr_of_eq (Outcomes.error_mem_both_right ⟨_, rfl⟩) (evalE_false_and M ρ)
 
 /-- `a OR TRUE` and `TRUE` are equivalent when `a` cannot fail. -/
 theorem or_true_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -378,7 +239,8 @@ theorem or_true_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 /-- `a OR TRUE → TRUE` is an error-removing refinement. -/
 theorem or_true [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} (a : Expr D Γ D.boolTy) :
     RefinesRemoveErr C (.or a (.lit (some (D.ofBool true)))) (.lit (some (D.ofBool true))) :=
-  fun M _ ρ => rel_removeErr_of_eq (error_mem_both_left ⟨_, rfl⟩) (evalE_or_true M ρ)
+  fun M _ ρ =>
+    Outcomes.Rel.removeErr_of_eq (Outcomes.error_mem_both_left ⟨_, rfl⟩) (evalE_or_true M ρ)
 
 /-- `TRUE OR a` and `TRUE` are equivalent when `a` cannot fail. -/
 theorem true_or_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -389,7 +251,8 @@ theorem true_or_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 /-- `TRUE OR a → TRUE` is an error-removing refinement. -/
 theorem true_or [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} (a : Expr D Γ D.boolTy) :
     RefinesRemoveErr C (.or (.lit (some (D.ofBool true))) a) (.lit (some (D.ofBool true))) :=
-  fun M _ ρ => rel_removeErr_of_eq (error_mem_both_right ⟨_, rfl⟩) (evalE_true_or M ρ)
+  fun M _ ρ =>
+    Outcomes.Rel.removeErr_of_eq (Outcomes.error_mem_both_right ⟨_, rfl⟩) (evalE_true_or M ρ)
 
 /-- `CASE WHEN v THEN a ELSE b END` on a literal condition `v` is equivalent to
 `a` if `v` is `TRUE`, and to `b` if it is `FALSE` or `NULL`. -/
@@ -411,7 +274,7 @@ no longer evaluated. -/
 theorem ite_self {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (c : Expr D Γ D.boolTy) (a : Expr D Γ t) :
     RefinesRemoveErr C (.ite c a a) a :=
-  fun M _ ρ => rel_removeErr_of_eq (fun h => Or.inl ⟨rfl, h⟩) (evalE_ite_self M ρ a)
+  fun M _ ρ => Outcomes.Rel.removeErr_of_eq (fun h => Or.inl ⟨rfl, h⟩) (evalE_ite_self M ρ a)
 
 /-- `COALESCE(NULL, b)` and `b` are equivalent. -/
 theorem coalesce_null_left {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty} (b : Expr D Γ t) :
@@ -485,7 +348,7 @@ theorem isNull_of_notNull_equiv {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty
 theorem isNull_of_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (a : Expr D Γ t) (ha : NotNull C a) :
     RefinesRemoveErr C (.isNull a) (.lit (some (D.ofBool false))) :=
-  fun M hM ρ => rel_removeErr_of_eq (fun h => Or.inl ⟨rfl, h⟩)
+  fun M hM ρ => Outcomes.Rel.removeErr_of_eq (fun h => Or.inl ⟨rfl, h⟩)
     (evalE_isNull_eq_false M ρ (ha M hM ρ))
 
 end Expr

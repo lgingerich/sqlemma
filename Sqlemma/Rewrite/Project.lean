@@ -11,8 +11,9 @@ Computable rewrite rules for `Plan.project` (`SPEC.md` §6.5, §8.1, §12): the
 identity projection, fusion of stacked projections, pruning of an inner
 projection to the columns an outer column list selects, and a projection pushed
 through `UNION ALL`. A rule that is `Equiv` only under a side condition comes in
-two forms, the conditional one checking the `errorFree` analysis
-(`SPEC.md` §6.5). Soundness proofs live in `Laws/Project.lean`.
+two forms, the conditional one checking the `errorFree` analysis, or for pruning
+`Exprs.errorFreeExcept` (`SPEC.md` §6.5). Soundness proofs live in
+`Laws/Project.lean`.
 -/
 
 @[expose] public section
@@ -20,16 +21,6 @@ two forms, the conditional one checking the `errorFree` analysis
 namespace Sqlemma
 
 variable {D : Dialect}
-
-/-- Whether every expression of `es` at a column that `keep` rejects is
-statically error-free: the condition for dropping those expressions without
-dropping an error. Like `Exprs.errorFree`, `true` is a guarantee
-(`Exprs.errorFreeExcept_sound`) and `false` means "not shown". -/
-def Exprs.errorFreeExcept {Γ : Ctx D} :
-    {ts : Schema D} → Exprs D Γ ts → ({t : D.Ty} → Col ts t → Bool) → Bool
-  | _, .nil, _ => true
-  | _, .cons e es, keep =>
-    (keep .here || e.errorFree) && es.errorFreeExcept fun c => keep (.there c)
 
 /-- Drop a projection that selects every column of its input in order:
 `π[c₀, …, cₙ](p) → p`. Sound at `Equiv` (`projectId_sound`).

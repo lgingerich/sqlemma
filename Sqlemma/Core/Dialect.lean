@@ -107,6 +107,84 @@ def kleeneOr : Option Bool → Option Bool → Option Bool
   | some false, some false => some false
   | _, _ => none
 
+/-! ## Kleene logic
+
+The algebra of `kleeneAnd` and `kleeneOr` on the three truth values. Each law is
+checked on every case, so it needs nothing beyond the definitions above. -/
+
+/-- Kleene `AND` is commutative. -/
+theorem kleeneAnd_comm (p q : Option Bool) : kleeneAnd p q = kleeneAnd q p := by
+  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
+
+/-- Kleene `OR` is commutative. -/
+theorem kleeneOr_comm (p q : Option Bool) : kleeneOr p q = kleeneOr q p := by
+  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
+
+/-- Kleene `AND` is associative. -/
+theorem kleeneAnd_assoc (p q r : Option Bool) :
+    kleeneAnd (kleeneAnd p q) r = kleeneAnd p (kleeneAnd q r) := by
+  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> rcases r with _ | ⟨_ | _⟩ <;>
+    decide
+
+/-- Kleene `OR` is associative. -/
+theorem kleeneOr_assoc (p q r : Option Bool) :
+    kleeneOr (kleeneOr p q) r = kleeneOr p (kleeneOr q r) := by
+  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> rcases r with _ | ⟨_ | _⟩ <;>
+    decide
+
+/-- Kleene `AND` returns one of its operands. -/
+theorem kleeneAnd_eq_or_eq (p q : Option Bool) : kleeneAnd p q = p ∨ kleeneAnd p q = q := by
+  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
+
+/-- Kleene `OR` returns one of its operands. -/
+theorem kleeneOr_eq_or_eq (p q : Option Bool) : kleeneOr p q = p ∨ kleeneOr p q = q := by
+  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
+
+/-- Kleene `AND` is idempotent. -/
+theorem kleeneAnd_self (p : Option Bool) : kleeneAnd p p = p := by
+  rcases p with _ | ⟨_ | _⟩ <;> decide
+
+/-- Kleene `OR` is idempotent. -/
+theorem kleeneOr_self (p : Option Bool) : kleeneOr p p = p := by
+  rcases p with _ | ⟨_ | _⟩ <;> decide
+
+/-- `TRUE` is a unit of Kleene `AND`, on the right. -/
+theorem kleeneAnd_true (p : Option Bool) : kleeneAnd p (some true) = p := by
+  rcases p with _ | ⟨_ | _⟩ <;> decide
+
+/-- `FALSE` is a unit of Kleene `OR`, on the right. -/
+theorem kleeneOr_false (p : Option Bool) : kleeneOr p (some false) = p := by
+  rcases p with _ | ⟨_ | _⟩ <;> decide
+
+/-- `FALSE` is a zero of Kleene `AND`, on the right. -/
+theorem kleeneAnd_false (p : Option Bool) : kleeneAnd p (some false) = some false := by
+  rcases p with _ | ⟨_ | _⟩ <;> decide
+
+/-- `TRUE` is a zero of Kleene `OR`, on the right. -/
+theorem kleeneOr_true (p : Option Bool) : kleeneOr p (some true) = some true := by
+  rcases p with _ | ⟨_ | _⟩ <;> decide
+
+/-- De Morgan for Kleene `AND`. -/
+theorem not_kleeneAnd (p q : Option Bool) :
+    (kleeneAnd p q).map (!·) = kleeneOr (p.map (!·)) (q.map (!·)) := by
+  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
+
+/-- De Morgan for Kleene `OR`. -/
+theorem not_kleeneOr (p q : Option Bool) :
+    (kleeneOr p q).map (!·) = kleeneAnd (p.map (!·)) (q.map (!·)) := by
+  rcases p with _ | ⟨_ | _⟩ <;> rcases q with _ | ⟨_ | _⟩ <;> decide
+
+/-- `kleeneAnd` yields `some true` if and only if both operands are `some true`. -/
+theorem kleeneAnd_eq_some_true_iff (a b : Option Bool) :
+    kleeneAnd a b = some true ↔ a = some true ∧ b = some true := by
+  cases a with
+  | none => cases b with
+    | none => decide
+    | some b => cases b <;> decide
+  | some a => cases a <;> cases b with
+    | none => decide
+    | some b => cases b <;> decide
+
 namespace Row
 
 variable {D : Dialect}

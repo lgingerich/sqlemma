@@ -6,12 +6,16 @@ public import Sqlemma.Core.Plan
 # Static analyses
 
 Computable analyses on expressions and plans (`SPEC.md` §7). Each analysis is a
-total, structurally recursive function importing no Mathlib; its soundness proof
-against `eval` lives in `Analyses/Sound.lean`.
+total, structurally recursive function importing no Mathlib. The semantic
+property each one establishes is defined in `Analyses/Property.lean`, and its
+soundness proof against `eval` lives in `Analyses/ErrorFreeSound.lean`,
+`Analyses/NullSound.lean` or `Analyses/KeysSound.lean`.
 
 The four Core (M1) analyses:
 
 * `Expr.errorFree`, `Exprs.errorFree`, `Plan.errorFree`: no evaluation fails.
+  `Exprs.errorFreeExcept` asks it only of the expressions at the columns a
+  projection drops.
 * `Plan.notNull p i`: column `i` of `p` is never `NULL`. `Plan.notNullCols`
   answers for every column in one pass.
 * `Expr.nullRejects e i`: `e` is not `TRUE` when column `i` is `NULL`.
@@ -64,6 +68,16 @@ def Exprs.errorFree {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
   | _, .cons e es => e.errorFree && es.errorFree
 
 end
+
+/-- Whether every expression of `es` at a column that `keep` rejects is
+statically error-free: the condition for dropping those expressions without
+dropping an error. Like `Exprs.errorFree`, `true` is a guarantee
+(`Exprs.errorFreeExcept_sound`) and `false` means "not shown". -/
+def Exprs.errorFreeExcept {Γ : Ctx D} :
+    {ts : Schema D} → Exprs D Γ ts → ({t : D.Ty} → Col ts t → Bool) → Bool
+  | _, .nil, _ => true
+  | _, .cons e es, keep =>
+    (keep .here || e.errorFree) && es.errorFreeExcept fun c => keep (.there c)
 
 mutual
 

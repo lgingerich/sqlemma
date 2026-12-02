@@ -1,0 +1,261 @@
+module
+
+public import Sqlemma.Analyses.Property
+public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.ExecSound
+public import Sqlemma.Core.Outcomes
+
+/-!
+# Soundness of `respectsKeys`
+
+The `respectsKeys` analysis of `Analyses/Static.lean` implies the semantic
+properties `Expr.RespectsKeys` and `Exprs.RespectsKeys` of
+`Analyses/Property.lean` (`Expr.respectsKeys_sound`, `Exprs.respectsKeys_sound`;
+`SPEC.md` §5.1, §7). The proof runs on key-equal valuations and carries
+`Outcomes.AgreeUpTo` through each combinator (the `agree_*` lemmas).
+-/
+
+@[expose] public section
+
+namespace Sqlemma
+
+variable {D : Dialect}
+
+/-! ## Key-equal rows and valuations -/
+
+/-- Rows with the same grouping keys hold values with the same grouping key at
+every column. -/
+theorem Row.get_map_gkey_eq : {s : Schema D} → {t : D.Ty} → {r r' : Row D s} →
+    Row.key r = Row.key r' → (c : Col s t) →
+    (r.get c).map (D.gkey t) = (r'.get c).map (D.gkey t)
+  | _ :: _, _, .cons _ _, .cons _ _, h, .here => by
+    simp only [Row.key, HList.cons.injEq] at h
+    exact h.1
+  | _ :: _, _, .cons _ _, .cons _ _, h, .there c => by
+    simp only [Row.key, HList.cons.injEq] at h
+    exact get_map_gkey_eq h.2 c
+
+/-- Key-equal valuations give every variable values with the same grouping key. -/
+theorem Valuation.KeyEq.lookup {Γ : Ctx D} {ρ ρ' : Valuation D Γ} (h : ρ.KeyEq ρ')
+    {t : D.Ty} (v : Var Γ t) :
+    (ρ.lookup v).map (D.gkey t) = (ρ'.lookup v).map (D.gkey t) := by
+  induction h with
+  | nil => cases v
+  | row hk _ ih =>
+    cases v with
+    | here c => exact Row.get_map_gkey_eq hk c
+    | there w => exact ih w
+  | rel _ _ ih =>
+    cases v with
+    | there w => exact ih w
+
+/-- At a type whose grouping key is injective, values with the same grouping key
+are the same value. -/
+private theorem eq_of_map_gkey_eq [LawfulDialect D] {t : D.Ty} (ht : D.keyIsId t = true)
+    {x y : Option (D.Val t)} (h : x.map (D.gkey t) = y.map (D.gkey t)) : x = y := by
+  cases x with
+  | none => cases y with
+    | none => rfl
+    | some _ => cases h
+  | some vx => cases y with
+    | none => cases h
+    | some vy =>
+      exact congrArg some (LawfulDialect.keyIsId_spec t ht vx vy (Option.some.inj h))
+
+/-- Over a schema whose grouping keys are all injective, rows with the same
+grouping keys are the same row. -/
+private theorem Row.eq_of_key_eq [LawfulDialect D] : {s : Schema D} →
+    s.all D.keyIsId = true → {x y : Row D s} → Row.key x = Row.key y → x = y
+  | [], _, .nil, .nil, _ => rfl
+  | _ :: _, hs, .cons _ _, .cons _ _, h => by
+    simp only [List.all_cons, Bool.and_eq_true] at hs
+    simp only [Row.key, HList.cons.injEq] at h
+    rw [eq_of_map_gkey_eq hs.1 h.1, Row.eq_of_key_eq hs.2 h.2]
+
+/-! ## Agreement up to a relation through the combinators -/
+
+private theorem agree_refl {α κ : Type} (key : α → κ) (o : Outcomes α) :
+    Outcomes.AgreeUpTo (fun a a' => key a = key a') o o :=
+  ⟨id, fun a ha => ⟨a, ha, rfl⟩⟩
+
+private theorem agree_pure {α : Type} {R : α → α → Prop} {a a' : α} (h : R a a') :
+    Outcomes.AgreeUpTo R (Outcomes.pure a) (Outcomes.pure a') :=
+  ⟨fun herr => absurd herr (Outcomes.error_not_mem_pure a), fun b hb =>
+    ⟨a', rfl, by cases Outcomes.ok_mem_pure.mp hb; exact h⟩⟩
+
+private theorem agree_bind {α β : Type} {R : α → α → Prop} {S : β → β → Prop}
+    {o o' : Outcomes α} {f f' : α → Outcomes β} (ho : Outcomes.AgreeUpTo R o o')
+    (hf : ∀ a a', R a a' → Outcomes.AgreeUpTo S (f a) (f' a')) :
+    Outcomes.AgreeUpTo S (o.bind f) (o'.bind f') := by
+  constructor
+  · rintro (⟨_, herr⟩ | ⟨a, ha, herr⟩)
+    · exact Or.inl ⟨rfl, ho.1 herr⟩
+    · obtain ⟨a', ha', hR⟩ := ho.2 a ha
+      exact Or.inr ⟨a', ha', (hf a a' hR).1 herr⟩
+  · intro b hb
+    obtain ⟨a, ha, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨a', ha', hR⟩ := ho.2 a ha
+    obtain ⟨b', hb', hS⟩ := (hf a a' hR).2 b hb
+    exact ⟨b', Outcomes.ok_mem_bind.mpr ⟨a', ha', hb'⟩, hS⟩
+
+/-- An outcome set that matches a nonempty one is nonempty, with an error for
+an error and a related value for a value. -/
+private theorem agree_exists {α : Type} {R : α → α → Prop} {o o' : Outcomes α}
+    (ho : Outcomes.AgreeUpTo R o o') {r : Except Unit α} (hr : r ∈ o) :
+    ∃ r' ∈ o', match r, r' with
+      | .ok a, .ok a' => R a a'
+      | .error _, .error _ => True
+      | _, _ => False := by
+  cases r with
+  | error u => cases u; exact ⟨.error (), ho.1 hr, trivial⟩
+  | ok a =>
+    obtain ⟨a', ha', hR⟩ := ho.2 a hr
+    exact ⟨.ok a', ha', hR⟩
+
+private theorem agree_both {α β γ : Type} {R₁ : α → α → Prop} {R₂ : β → β → Prop}
+    {S : γ → γ → Prop} {ox ox' : Outcomes α} {oy oy' : Outcomes β}
+    {g g' : α → β → Outcomes γ} (hx : Outcomes.AgreeUpTo R₁ ox ox')
+    (hy : Outcomes.AgreeUpTo R₂ oy oy')
+    (hg : ∀ a a' b b', R₁ a a' → R₂ b b' → Outcomes.AgreeUpTo S (g a b) (g' a' b')) :
+    Outcomes.AgreeUpTo S (Outcomes.both ox oy g) (Outcomes.both ox' oy' g') := by
+  constructor
+  · rintro ⟨rx, hrx, ry, hry, hm⟩
+    obtain ⟨rx', hrx', hRx⟩ := agree_exists hx hrx
+    obtain ⟨ry', hry', hRy⟩ := agree_exists hy hry
+    refine ⟨rx', hrx', ry', hry', ?_⟩
+    cases rx <;> cases rx' <;> cases ry <;> cases ry' <;>
+      first | exact absurd hRx id | exact absurd hRy id | rfl | exact (hg _ _ _ _ hRx hRy).1 hm
+  · intro c hc
+    obtain ⟨a, b, ha, hb, hc⟩ := Outcomes.ok_mem_both.mp hc
+    obtain ⟨a', ha', hRa⟩ := hx.2 a ha
+    obtain ⟨b', hb', hRb⟩ := hy.2 b hb
+    obtain ⟨c', hc', hS⟩ := (hg a a' b b' hRa hRb).2 c hc
+    exact ⟨c', Outcomes.ok_mem_both.mpr ⟨a', b', ha', hb', hc'⟩, hS⟩
+
+/-! ## Soundness of `respectsKeys` -/
+
+mutual
+
+/-- If `e.respectsKeys = true`, then on key-equal valuations `e` fails alike or
+returns values with the same grouping key. -/
+theorem evalE_respectsKeys [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ ρ' : Valuation D Γ}
+    (hρ : ρ.KeyEq ρ') : {t : D.Ty} → (e : Expr D Γ t) → e.respectsKeys = true →
+      Outcomes.AgreeUpTo (fun x y => x.map (D.gkey t) = y.map (D.gkey t))
+        (evalE M ρ e) (evalE M ρ' e)
+  | _, .var v, _ => agree_pure (hρ.lookup v)
+  | _, .lit _, _ => agree_pure rfl
+  | _, .call f es, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true] at h
+    refine agree_bind (evalEs_respectsKeys M hρ es h.2) fun xs xs' hk => ?_
+    rw [Row.eq_of_key_eq h.1 hk]
+    exact agree_refl _ _
+  | _, .and a b, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true] at h
+    refine agree_both (evalE_respectsKeys M hρ a h.1.2) (evalE_respectsKeys M hρ b h.2)
+      fun x x' y y' hx hy => ?_
+    rw [eq_of_map_gkey_eq h.1.1 hx, eq_of_map_gkey_eq h.1.1 hy]
+    exact agree_refl _ _
+  | _, .or a b, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true] at h
+    refine agree_both (evalE_respectsKeys M hρ a h.1.2) (evalE_respectsKeys M hρ b h.2)
+      fun x x' y y' hx hy => ?_
+    rw [eq_of_map_gkey_eq h.1.1 hx, eq_of_map_gkey_eq h.1.1 hy]
+    exact agree_refl _ _
+  | _, .not a, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true] at h
+    refine agree_bind (evalE_respectsKeys M hρ a h.2) fun x x' hx => ?_
+    rw [eq_of_map_gkey_eq h.1 hx]
+    exact agree_refl _ _
+  | _, .ite c a b, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true] at h
+    refine agree_bind (evalE_respectsKeys M hρ c h.1.1.2) fun x x' hx => ?_
+    rw [eq_of_map_gkey_eq h.1.1.1 hx]
+    by_cases hc : truthOf x' = some true
+    · simp only [hc, ↓reduceIte]
+      exact evalE_respectsKeys M hρ a h.1.2
+    · simp only [hc, ↓reduceIte]
+      exact evalE_respectsKeys M hρ b h.2
+  | _, .coalesce a b, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true] at h
+    refine agree_bind (evalE_respectsKeys M hρ a h.1) fun x x' hx => ?_
+    cases x with
+    | none => cases x' with
+      | none => exact evalE_respectsKeys M hρ b h.2
+      | some _ => cases hx
+    | some _ => cases x' with
+      | none => cases hx
+      | some _ => exact agree_pure hx
+  | _, .isNull a, h => by
+    refine agree_bind (evalE_respectsKeys M hρ a h) fun x x' hx => ?_
+    have hnone : x.isNone = x'.isNone := by
+      cases x <;> cases x' <;> first | rfl | cases hx
+    rw [hnone]
+    exact agree_refl _ _
+  | _, .eq (t := t) a b, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true, Bool.or_eq_true] at h
+    refine agree_both (evalE_respectsKeys M hρ a h.1.2) (evalE_respectsKeys M hρ b h.2)
+      fun x x' y y' hx hy => ?_
+    rcases h.1.1 with ht | ht
+    · -- Operands that differ in nullness contradict `hx` or `hy`; `NULL` operands give `NULL` on
+      -- both sides; and on four values `=` is a function of their keys.
+      cases x <;> cases x' <;> cases y <;> cases y' <;>
+        first
+          | exact agree_refl _ _
+          | (simp only [LawfulDialect.eqIsKeyEq_spec t ht, Option.some.inj hx, Option.some.inj hy]
+             exact agree_refl _ _)
+          | cases hx
+          | cases hy
+    · rw [eq_of_map_gkey_eq ht hx, eq_of_map_gkey_eq ht hy]
+      exact agree_refl _ _
+  | _, .notDistinct (t := t) a b, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true] at h
+    refine agree_both (evalE_respectsKeys M hρ a h.1) (evalE_respectsKeys M hρ b h.2)
+      fun x x' y y' hx hy => ?_
+    have hkey : Row.keyEqVal t x y = Row.keyEqVal t x' y' := by
+      rw [Bool.eq_iff_iff, Row.keyEqVal_iff_map_gkey, Row.keyEqVal_iff_map_gkey, hx, hy]
+    rw [hkey]
+    exact agree_refl _ _
+
+/-- If `es.respectsKeys = true`, then on key-equal valuations `es` fails alike
+or returns rows with the same grouping keys. -/
+theorem evalEs_respectsKeys [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ ρ' : Valuation D Γ}
+    (hρ : ρ.KeyEq ρ') : {ts : Schema D} → (es : Exprs D Γ ts) → es.respectsKeys = true →
+      Outcomes.AgreeUpTo (fun xs ys => Row.key xs = Row.key ys) (evalEs M ρ es) (evalEs M ρ' es)
+  | _, .nil, _ => agree_pure rfl
+  | _, .cons e es, h => by
+    simp only [Exprs.respectsKeys, Bool.and_eq_true] at h
+    refine agree_both (evalE_respectsKeys M hρ e h.1) (evalEs_respectsKeys M hρ es h.2)
+      fun x x' xs xs' hx hxs => agree_pure ?_
+    simp only [Row.key, hx, hxs]
+
+end
+
+/-- Soundness of `Expr.respectsKeys`: an expression that statically respects
+keys satisfies `Expr.RespectsKeys C e` under any constraints `C`
+(`SPEC.md` §7). -/
+theorem Expr.respectsKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} {e : Expr D Γ t} (h : e.respectsKeys = true) : Expr.RespectsKeys C e :=
+  fun M _ _ _ hρ => evalE_respectsKeys M hρ e h
+
+/-- Soundness of `Exprs.respectsKeys`: an expression list that statically
+respects keys satisfies `Exprs.RespectsKeys C es`. -/
+theorem Exprs.respectsKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {ts : Schema D} {es : Exprs D Γ ts} (h : es.respectsKeys = true) : Exprs.RespectsKeys C es :=
+  fun M _ _ _ hρ => evalEs_respectsKeys M hρ es h
+
+/-! ## Non-vacuity examples -/
+
+/-- Concrete example: `x IS NOT DISTINCT FROM NULL` respects key equality in
+every dialect, with no flag consulted. -/
+example [LawfulDialect D] (u : D.Ty) (s : Schema D) :
+    Expr.RespectsKeys (D := D) (Γ := [.row (u :: s)]) []
+      (.notDistinct (.var (.here .here)) (.lit none)) :=
+  Expr.respectsKeys_sound rfl
+
+/-- Concrete example: a list of a column and a literal respects key equality. -/
+example [LawfulDialect D] (u : D.Ty) (s : Schema D) :
+    Exprs.RespectsKeys (D := D) (Γ := [.row (u :: s)]) []
+      (.cons (.var (.here .here)) (.cons (.lit (none : Option (D.Val u))) .nil)) :=
+  Exprs.respectsKeys_sound rfl
+
+end Sqlemma

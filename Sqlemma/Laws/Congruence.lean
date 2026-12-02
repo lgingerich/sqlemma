@@ -1,5 +1,6 @@
 module
 
+public import Sqlemma.Core.Bag
 public import Sqlemma.Core.ExecSound
 
 /-!
@@ -7,8 +8,10 @@ public import Sqlemma.Core.ExecSound
 
 Proves that each of the three semantic relations of `SPEC.md` §6.5 — `Equiv`,
 `Refines` and `RefinesRemoveErr` — is reflexive, transitive, nested
-(`Equiv → Refines → RefinesRemoveErr`), and a congruence for every Core
-constructor of `Expr`, `Exprs`, `Plan`, `Rows` and `Query`.
+(`Equiv → Refines → RefinesRemoveErr`, by `of_equiv` and `to_removeErr`), and a
+congruence for every Core constructor of `Expr`, `Exprs`, `Plan`, `Rows` and
+`Query`. The same properties of the underlying `Outcomes.Rel` are in
+`Core/Outcomes.lean` and, through the bag combinators, `Core/Bag.lean`.
 
 All proofs are stated polymorphically over `g : Guarantee`, so a single theorem
 covers all three relations at once.
@@ -19,221 +22,6 @@ covers all three relations at once.
 namespace Sqlemma
 
 variable {D : Dialect}
-
-/-! ## Outcome-level relation properties -/
-
-namespace Outcomes
-
-namespace Rel
-
-variable {α β γ : Type}
-
-/-- `Outcomes.Rel g` is reflexive for every guarantee `g`. -/
-theorem refl (g : Guarantee) (o : Outcomes α) : Outcomes.Rel g o o := by
-  cases g with
-  | equiv => rfl
-  | refines => exact Set.Subset.refl o
-  | refinesRemoveErr => intro _; exact Set.Subset.refl o
-
-/-- `Outcomes.Rel g` is transitive for every guarantee `g`. -/
-theorem trans {g : Guarantee} {o₁ o₂ o₃ : Outcomes α}
-    (h₁ : Outcomes.Rel g o₁ o₂) (h₂ : Outcomes.Rel g o₂ o₃) : Outcomes.Rel g o₁ o₃ := by
-  cases g with
-  | equiv => exact Eq.trans h₂ h₁
-  | refines => exact Set.Subset.trans h₂ h₁
-  | refinesRemoveErr =>
-    intro hne
-    have h₁' := h₁ hne
-    have hne₂ : .error () ∉ o₂ := fun h => hne (h₁' h)
-    exact Set.Subset.trans (h₂ hne₂) h₁'
-
-/-- Equivalence of outcome sets is symmetric. -/
-theorem symm {o₁ o₂ : Outcomes α} (h : Outcomes.Rel .equiv o₁ o₂) :
-    Outcomes.Rel .equiv o₂ o₁ :=
-  Eq.symm h
-
-/-- `Equiv` implies `Refines`. -/
-theorem refines_of_equiv {o₁ o₂ : Outcomes α} (h : Outcomes.Rel .equiv o₁ o₂) :
-    Outcomes.Rel .refines o₁ o₂ := by
-  simp only [Outcomes.Rel] at h ⊢
-  rw [h]
-
-/-- `Refines` implies `RefinesRemoveErr`. -/
-theorem removeErr_of_refines {o₁ o₂ : Outcomes α} (h : Outcomes.Rel .refines o₁ o₂) :
-    Outcomes.Rel .refinesRemoveErr o₁ o₂ :=
-  fun _ => h
-
-/-- `Equiv` implies every guarantee `g`. -/
-theorem of_equiv (g : Guarantee) {o₁ o₂ : Outcomes α} (h : Outcomes.Rel .equiv o₁ o₂) :
-    Outcomes.Rel g o₁ o₂ := by
-  cases g with
-  | equiv => exact h
-  | refines => exact refines_of_equiv h
-  | refinesRemoveErr => exact removeErr_of_refines (refines_of_equiv h)
-
-/-- Every guarantee `g` implies `RefinesRemoveErr`. -/
-theorem to_removeErr {g : Guarantee} {o₁ o₂ : Outcomes α} (h : Outcomes.Rel g o₁ o₂) :
-    Outcomes.Rel .refinesRemoveErr o₁ o₂ := by
-  cases g with
-  | equiv => exact removeErr_of_refines (refines_of_equiv h)
-  | refines => exact removeErr_of_refines h
-  | refinesRemoveErr => exact h
-
-/-- `Outcomes.map` preserves `Outcomes.Rel g`. -/
-theorem map {g : Guarantee} (f : α → β) {o₁ o₂ : Outcomes α} (h : Outcomes.Rel g o₁ o₂) :
-    Outcomes.Rel g (o₁.map f) (o₂.map f) := by
-  cases g with
-  | equiv =>
-    simp only [Outcomes.Rel] at h ⊢
-    rw [h]
-  | refines =>
-    rintro r ⟨x, hx, rfl⟩
-    exact ⟨x, h hx, rfl⟩
-  | refinesRemoveErr =>
-    intro hne
-    have hne₁ : .error () ∉ o₁ := fun herr => hne ⟨.error (), herr, rfl⟩
-    have hsub := h hne₁
-    rintro r ⟨x, hx, rfl⟩
-    exact ⟨x, hsub hx, rfl⟩
-
-/-- `Outcomes.bind` preserves `Outcomes.Rel g` in both arguments. -/
-theorem bind {g : Guarantee} {o₁ o₂ : Outcomes α} {f₁ f₂ : α → Outcomes β}
-    (ho : Outcomes.Rel g o₁ o₂) (hf : ∀ a, Outcomes.Rel g (f₁ a) (f₂ a)) :
-    Outcomes.Rel g (o₁.bind f₁) (o₂.bind f₂) := by
-  cases g with
-  | equiv =>
-    simp only [Outcomes.Rel] at ho hf ⊢
-    ext r
-    simp only [Outcomes.bind, Set.mem_ofPred_eq, ho, hf]
-  | refines =>
-    rintro r (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
-    · exact Or.inl ⟨rfl, ho herr⟩
-    · exact Or.inr ⟨a, ho ha, hf a hr⟩
-  | refinesRemoveErr =>
-    intro hne
-    have hne₁ : .error () ∉ o₁ := fun herr => hne (Or.inl ⟨rfl, herr⟩)
-    have hosub := ho hne₁
-    rintro r (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
-    · exact Or.inl ⟨rfl, hosub herr⟩
-    · have ha₁ : .ok a ∈ o₁ := hosub ha
-      have hne_f : .error () ∉ f₁ a := fun herr => hne (Or.inr ⟨a, ha₁, herr⟩)
-      exact Or.inr ⟨a, ha₁, hf a hne_f hr⟩
-
-/-- `Outcomes.both` preserves `Outcomes.Rel g` when the original operands are nonempty. -/
-theorem both {g : Guarantee} {ox₁ ox₂ : Outcomes α} {oy₁ oy₂ : Outcomes β}
-    {f₁ f₂ : α → β → Outcomes γ}
-    (hox_ne : ox₁.Nonempty) (hoy_ne : oy₁.Nonempty)
-    (hox : Outcomes.Rel g ox₁ ox₂) (hoy : Outcomes.Rel g oy₁ oy₂)
-    (hf : ∀ a b, Outcomes.Rel g (f₁ a b) (f₂ a b)) :
-    Outcomes.Rel g (Outcomes.both ox₁ oy₁ f₁) (Outcomes.both ox₂ oy₂ f₂) := by
-  cases g with
-  | equiv =>
-    simp only [Outcomes.Rel] at hox hoy hf ⊢
-    ext r
-    simp only [Outcomes.both, Set.mem_ofPred_eq, hox, hoy]
-    constructor <;> rintro ⟨rx, hrx, ry, hry, hm⟩ <;> refine ⟨rx, hrx, ry, hry, ?_⟩
-    · cases rx <;> cases ry <;> simp only [hf] at hm ⊢ <;> exact hm
-    · cases rx <;> cases ry <;> simp only [hf] at hm ⊢ <;> exact hm
-  | refines =>
-    rintro r ⟨rx, hrx, ry, hry, hm⟩
-    refine ⟨rx, hox hrx, ry, hoy hry, ?_⟩
-    cases rx <;> cases ry
-    · exact hm
-    · exact hm
-    · exact hm
-    · exact hf _ _ hm
-  | refinesRemoveErr =>
-    intro hne
-    have hne_x : .error () ∉ ox₁ := by
-      intro herr
-      obtain ⟨ry, hry⟩ := hoy_ne
-      exact hne ⟨.error (), herr, ry, hry, rfl⟩
-    have hne_y : .error () ∉ oy₁ := by
-      intro herr
-      obtain ⟨rx, hrx⟩ := hox_ne
-      exact hne ⟨rx, hrx, .error (), herr, by cases rx <;> rfl⟩
-    have hxsub := hox hne_x
-    have hysub := hoy hne_y
-    rintro r ⟨rx, hrx, ry, hry, hm⟩
-    refine ⟨rx, hxsub hrx, ry, hysub hry, ?_⟩
-    cases rx with
-    | error u => cases u; exact hm
-    | ok a =>
-      cases ry with
-      | error u => cases u; exact hm
-      | ok b =>
-        have hne_f : .error () ∉ f₁ a b :=
-          fun herr => hne ⟨.ok a, hxsub hrx, .ok b, hysub hry, herr⟩
-        exact hf a b hne_f hm
-
-private theorem evalListMap_nonempty {f : α → Outcomes β} (hf : ∀ x, (f x).Nonempty) :
-    ∀ xs : List α, (evalListMap xs f).Nonempty
-  | [] => ⟨.ok [], rfl⟩
-  | x :: xs => by
-    obtain ⟨rx, hrx⟩ := hf x
-    obtain ⟨rxs, hrxs⟩ := evalListMap_nonempty hf xs
-    cases rx with
-    | error u => cases u; exact ⟨.error (), .error (), hrx, rxs, hrxs, rfl⟩
-    | ok a =>
-      cases rxs with
-      | error u => cases u; exact ⟨.error (), .ok a, hrx, .error (), hrxs, rfl⟩
-      | ok bs => exact ⟨.ok (a :: bs), .ok a, hrx, .ok bs, hrxs, rfl⟩
-
-/-- `evalListMap` preserves `Outcomes.Rel g` when the original mapper is total. -/
-theorem evalListMap {g : Guarantee} {f₁ f₂ : α → Outcomes β}
-    (hne : ∀ x, (f₁ x).Nonempty) (hf : ∀ x, Outcomes.Rel g (f₁ x) (f₂ x)) :
-    ∀ xs : List α, Outcomes.Rel g (Sqlemma.evalListMap xs f₁) (Sqlemma.evalListMap xs f₂)
-  | [] => refl g _
-  | x :: xs =>
-    both (hne x) (evalListMap_nonempty hne xs) (hf x) (evalListMap hne hf xs)
-      (fun _ _ => refl g _)
-
-/-- `evalBagMap` preserves `Outcomes.Rel g` when the original mapper is total. -/
-theorem evalBagMap {g : Guarantee} (b : Multiset α) {f₁ f₂ : α → Outcomes β}
-    (hne : ∀ x, (f₁ x).Nonempty) (hf : ∀ x, Outcomes.Rel g (f₁ x) (f₂ x)) :
-    Outcomes.Rel g (Sqlemma.evalBagMap b f₁) (Sqlemma.evalBagMap b f₂) := by
-  refine Quotient.inductionOn b fun xs => ?_
-  change Outcomes.Rel g (Sqlemma.evalBagMap (xs : Multiset α) f₁)
-    (Sqlemma.evalBagMap (xs : Multiset α) f₂)
-  rw [evalBagMap_ofList, evalBagMap_ofList]
-  exact map Multiset.ofList (evalListMap hne hf xs)
-
-private theorem evalListFilter_nonempty {p : α → Outcomes (Option Bool)}
-    (hp : ∀ x, (p x).Nonempty) :
-    ∀ xs : List α, (evalListFilter xs p).Nonempty
-  | [] => ⟨.ok [], rfl⟩
-  | x :: xs => by
-    obtain ⟨rx, hrx⟩ := hp x
-    obtain ⟨rxs, hrxs⟩ := evalListFilter_nonempty hp xs
-    cases rx with
-    | error u => cases u; exact ⟨.error (), .error (), hrx, rxs, hrxs, rfl⟩
-    | ok v =>
-      cases rxs with
-      | error u => cases u; exact ⟨.error (), .ok v, hrx, .error (), hrxs, rfl⟩
-      | ok bs => exact ⟨.ok (if v = some true then x :: bs else bs), .ok v, hrx, .ok bs, hrxs, rfl⟩
-
-/-- `evalListFilter` preserves `Outcomes.Rel g` when the original predicate is total. -/
-theorem evalListFilter {g : Guarantee} {p₁ p₂ : α → Outcomes (Option Bool)}
-    (hne : ∀ x, (p₁ x).Nonempty) (hp : ∀ x, Outcomes.Rel g (p₁ x) (p₂ x)) :
-    ∀ xs : List α, Outcomes.Rel g (Sqlemma.evalListFilter xs p₁) (Sqlemma.evalListFilter xs p₂)
-  | [] => refl g _
-  | x :: xs =>
-    both (hne x) (evalListFilter_nonempty hne xs) (hp x) (evalListFilter hne hp xs)
-      (fun _ _ => refl g _)
-
-/-- `evalBagFilter` preserves `Outcomes.Rel g` when the original predicate is total. -/
-theorem evalBagFilter {g : Guarantee} (b : Multiset α) {p₁ p₂ : α → Outcomes (Option Bool)}
-    (hne : ∀ x, (p₁ x).Nonempty) (hp : ∀ x, Outcomes.Rel g (p₁ x) (p₂ x)) :
-    Outcomes.Rel g (Sqlemma.evalBagFilter b p₁) (Sqlemma.evalBagFilter b p₂) := by
-  refine Quotient.inductionOn b fun xs => ?_
-  change Outcomes.Rel g (Sqlemma.evalBagFilter (xs : Multiset α) p₁)
-    (Sqlemma.evalBagFilter (xs : Multiset α) p₂)
-  rw [evalBagFilter_ofList, evalBagFilter_ofList]
-  exact map Multiset.ofList (evalListFilter hne hp xs)
-
-end Rel
-
-end Outcomes
 
 /-! ## Preorder and hierarchy for plan, expression and query relations -/
 
@@ -253,16 +41,6 @@ theorem trans {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : Schema
 theorem symm {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : Equiv C p q) : Equiv C q p :=
   fun M hM ρ => Outcomes.Rel.symm (h M hM ρ)
-
-/-- `Equiv` implies `Refines` on plans. -/
-theorem refines_of_equiv {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : Equiv C p q) : Refines C p q :=
-  fun M hM ρ => Outcomes.Rel.refines_of_equiv (h M hM ρ)
-
-/-- `Refines` implies `RefinesRemoveErr` on plans. -/
-theorem removeErr_of_refines {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : Refines C p q) : RefinesRemoveErr C p q :=
-  fun M hM ρ => Outcomes.Rel.removeErr_of_refines (h M hM ρ)
 
 /-- `Equiv` implies every guarantee `g` on plans. -/
 theorem of_equiv (g : Guarantee) {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
@@ -294,16 +72,6 @@ theorem symm {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e₁ e₂ : Expr D Γ t} (h : Expr.Equiv C e₁ e₂) : Expr.Equiv C e₂ e₁ :=
   fun M hM ρ => Outcomes.Rel.symm (h M hM ρ)
 
-/-- `Expr.Equiv` implies `Expr.Refines`. -/
-theorem refines_of_equiv {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
-    {e₁ e₂ : Expr D Γ t} (h : Expr.Equiv C e₁ e₂) : Expr.Refines C e₁ e₂ :=
-  fun M hM ρ => Outcomes.Rel.refines_of_equiv (h M hM ρ)
-
-/-- `Expr.Refines` implies `Expr.RefinesRemoveErr`. -/
-theorem removeErr_of_refines {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
-    {e₁ e₂ : Expr D Γ t} (h : Expr.Refines C e₁ e₂) : Expr.RefinesRemoveErr C e₁ e₂ :=
-  fun M hM ρ => Outcomes.Rel.removeErr_of_refines (h M hM ρ)
-
 /-- `Expr.Equiv` implies every guarantee `g`. -/
 theorem of_equiv (g : Guarantee) {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e₁ e₂ : Expr D Γ t} (h : Expr.Equiv C e₁ e₂) : Expr.Rel g C e₁ e₂ :=
@@ -333,16 +101,6 @@ theorem trans {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {ts : Schem
 theorem symm {C : List (Constraint D)} {Γ : Ctx D} {ts : Schema D}
     {es₁ es₂ : Exprs D Γ ts} (h : Exprs.Equiv C es₁ es₂) : Exprs.Equiv C es₂ es₁ :=
   fun M hM ρ => Outcomes.Rel.symm (h M hM ρ)
-
-/-- `Exprs.Equiv` implies `Exprs.Refines`. -/
-theorem refines_of_equiv {C : List (Constraint D)} {Γ : Ctx D} {ts : Schema D}
-    {es₁ es₂ : Exprs D Γ ts} (h : Exprs.Equiv C es₁ es₂) : Exprs.Refines C es₁ es₂ :=
-  fun M hM ρ => Outcomes.Rel.refines_of_equiv (h M hM ρ)
-
-/-- `Exprs.Refines` implies `Exprs.RefinesRemoveErr`. -/
-theorem removeErr_of_refines {C : List (Constraint D)} {Γ : Ctx D} {ts : Schema D}
-    {es₁ es₂ : Exprs D Γ ts} (h : Exprs.Refines C es₁ es₂) : Exprs.RefinesRemoveErr C es₁ es₂ :=
-  fun M hM ρ => Outcomes.Rel.removeErr_of_refines (h M hM ρ)
 
 /-- `Exprs.Equiv` implies every guarantee `g`. -/
 theorem of_equiv (g : Guarantee) {C : List (Constraint D)} {Γ : Ctx D} {ts : Schema D}
@@ -374,16 +132,6 @@ theorem symm {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {rs₁ rs₂ : Rows D Γ s} (h : Rows.Equiv C rs₁ rs₂) : Rows.Equiv C rs₂ rs₁ :=
   fun M hM ρ => Outcomes.Rel.symm (h M hM ρ)
 
-/-- `Rows.Equiv` implies `Rows.Refines`. -/
-theorem refines_of_equiv {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {rs₁ rs₂ : Rows D Γ s} (h : Rows.Equiv C rs₁ rs₂) : Rows.Refines C rs₁ rs₂ :=
-  fun M hM ρ => Outcomes.Rel.refines_of_equiv (h M hM ρ)
-
-/-- `Rows.Refines` implies `Rows.RefinesRemoveErr`. -/
-theorem removeErr_of_refines {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {rs₁ rs₂ : Rows D Γ s} (h : Rows.Refines C rs₁ rs₂) : Rows.RefinesRemoveErr C rs₁ rs₂ :=
-  fun M hM ρ => Outcomes.Rel.removeErr_of_refines (h M hM ρ)
-
 /-- `Rows.Equiv` implies every guarantee `g`. -/
 theorem of_equiv (g : Guarantee) {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {rs₁ rs₂ : Rows D Γ s} (h : Rows.Equiv C rs₁ rs₂) : Rows.Rel g C rs₁ rs₂ :=
@@ -413,16 +161,6 @@ theorem trans {g : Guarantee} {C : List (Constraint D)} {out : Schema D}
 theorem symm {C : List (Constraint D)} {out : Schema D}
     {q₁ q₂ : Query D out} (h : Query.Equiv C q₁ q₂) : Query.Equiv C q₂ q₁ :=
   fun M hM => Outcomes.Rel.symm (h M hM)
-
-/-- `Query.Equiv` implies `Query.Refines`. -/
-theorem refines_of_equiv {C : List (Constraint D)} {out : Schema D}
-    {q₁ q₂ : Query D out} (h : Query.Equiv C q₁ q₂) : Query.Refines C q₁ q₂ :=
-  fun M hM => Outcomes.Rel.refines_of_equiv (h M hM)
-
-/-- `Query.Refines` implies `Query.RefinesRemoveErr`. -/
-theorem removeErr_of_refines {C : List (Constraint D)} {out : Schema D}
-    {q₁ q₂ : Query D out} (h : Query.Refines C q₁ q₂) : Query.RefinesRemoveErr C q₁ q₂ :=
-  fun M hM => Outcomes.Rel.removeErr_of_refines (h M hM)
 
 /-- `Query.Equiv` implies every guarantee `g`. -/
 theorem of_equiv (g : Guarantee) {C : List (Constraint D)} {out : Schema D}

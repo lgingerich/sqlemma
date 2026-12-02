@@ -79,6 +79,22 @@ def sameAs : {s : Schema D} → {t u : D.Ty} → Col s t → Col s u → Bool
   | _, _, _, .there c, .there d => sameAs c d
   | _, _, _, _, _ => false
 
+/-- Two columns at the same position have the same type. -/
+theorem ty_eq_of_sameAs : {s : Schema D} → {t u : D.Ty} → (c : Col s t) → (d : Col s u) →
+    c.sameAs d = true → t = u
+  | _, _, _, .here, .here, _ => rfl
+  | _, _, _, .there c, .there d, h => Col.ty_eq_of_sameAs c d h
+  | _, _, _, .here, .there _, h => by simp only [Col.sameAs, Bool.false_eq_true] at h
+  | _, _, _, .there _, .here, h => by simp only [Col.sameAs, Bool.false_eq_true] at h
+
+/-- Two columns of one type at the same position are equal. -/
+theorem eq_of_sameAs : {s : Schema D} → {t : D.Ty} → (c d : Col s t) →
+    c.sameAs d = true → c = d
+  | _, _, .here, .here, _ => rfl
+  | _, _, .there c, .there d, h => congrArg Col.there (Col.eq_of_sameAs c d h)
+  | _, _, .here, .there _, h => by simp only [Col.sameAs, Bool.false_eq_true] at h
+  | _, _, .there _, .here, h => by simp only [Col.sameAs, Bool.false_eq_true] at h
+
 /-- Swap the two halves of a concatenated schema: `a ++ b` to `b ++ a`. -/
 def swap {a b : Schema D} {t : D.Ty} (c : Col (a ++ b) t) : Col (b ++ a) t :=
   match c.split with
@@ -278,6 +294,17 @@ def sameAs {s : Schema D} : {ts us : Schema D} → Cols s ts → Cols s us → B
   | [], [], .nil, .nil => true
   | _ :: _, _ :: _, .cons c cs, .cons d ds => c.sameAs d && sameAs cs ds
   | _, _, _, _ => false
+
+/-- Two selections of one type that pick the same positions are equal. -/
+theorem eq_of_sameAs {s : Schema D} : {ts : Schema D} → (cs ds : Cols s ts) →
+    cs.sameAs ds = true → cs = ds
+  | [], .nil, .nil, _ => rfl
+  | _ :: _, .cons c cs, .cons d ds, h => by
+    -- `Cols.sameAs` has no equation lemmas (its catch-all overlaps indexed patterns);
+    -- the step is definitional.
+    have h' : (c.sameAs d && cs.sameAs ds) = true := h
+    rw [Bool.and_eq_true] at h'
+    rw [Col.eq_of_sameAs c d h'.1, Cols.eq_of_sameAs cs ds h'.2]
 
 end Cols
 

@@ -345,7 +345,7 @@ fn the_resource_guard_answers_too_large() {
 }
 
 /// Every registered probe with its relation, in the runner's registry order.
-const PROBES: [(&str, Relation); 84] = [
+const PROBES: [(&str, Relation); 102] = [
     ("filterSplit", Relation::RefinesRemoveErr),
     ("filterSplitEquiv", Relation::Equiv),
     ("filterMerge", Relation::Equiv),
@@ -369,6 +369,15 @@ const PROBES: [(&str, Relation); 84] = [
     ("joinAssocRightEquiv", Relation::Equiv),
     ("joinAssocLeft", Relation::RefinesRemoveErr),
     ("joinAssocLeftEquiv", Relation::Equiv),
+    ("joinFalse", Relation::RefinesRemoveErr),
+    ("joinFalseEquiv", Relation::Equiv),
+    ("joinCondSplit", Relation::RefinesRemoveErr),
+    ("joinCondSplitEquiv", Relation::Equiv),
+    ("unionComm", Relation::Equiv),
+    ("unionAssoc", Relation::Equiv),
+    ("unionEmpty", Relation::Equiv),
+    ("distinctIdem", Relation::Equiv),
+    ("distinctValues", Relation::Equiv),
     ("projectId", Relation::Equiv),
     ("projectFuse", Relation::RefinesRemoveErr),
     ("projectFuseEquiv", Relation::Equiv),
@@ -430,6 +439,15 @@ const PROBES: [(&str, Relation); 84] = [
     ("project_fuse_equiv", Relation::Equiv),
     ("project_prune_equiv", Relation::Equiv),
     ("project_union", Relation::Equiv),
+    ("join_false", Relation::RefinesRemoveErr),
+    ("join_false_equiv", Relation::Equiv),
+    ("join_cond_split", Relation::RefinesRemoveErr),
+    ("join_cond_split_equiv", Relation::Equiv),
+    ("union_comm", Relation::Equiv),
+    ("union_assoc", Relation::Equiv),
+    ("union_empty", Relation::Equiv),
+    ("distinct_idem", Relation::Equiv),
+    ("distinct_values", Relation::Equiv),
 ];
 
 /// The report of a falsification in which no probe found a violation: every registered probe
@@ -482,6 +500,95 @@ const LAW_PAIRS: [(&str, u64); 15] = [
     ("coalesce_assoc", 1),
 ];
 
+/// The (checked, skipped) counts of the probes other than `LAW_PAIRS` on the plan of
+/// `falsify_requests_report_every_probe`, with no row limit to speak of.
+///
+/// Every predicate is error-free, so each law probe instantiates its law, `Equiv` forms
+/// included, at the filter's predicate and both join conditions; the conjunction commutes.
+/// The filter law probes: `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) at each of the six nodes,
+/// commutation (two conjunct orders, two with `IS NOT NULL`), the union, the pushdown below
+/// `distinct` (the predicate respects keys) and the partition at the filter, and the join
+/// probes at both joins, two predicates per input. The identity projection applies at each
+/// of the six nodes. At each join, the condition probes replace the condition by `FALSE`
+/// and by `NULL`, and conjoin it with itself and with its `IS NULL`, in both orders. The
+/// `UNION ALL` probes build `p ∪ ∅`, `∅ ∪ p`, `p ∪ p` and `(p ∪ ∅) ∪ p` at each node, and one
+/// more union and one more left-nested union at the filter; the empty identity fires on two.
+/// `distinct` idempotence applies at each node.
+const WITHIN_LIMIT: [(&str, u64, u64); 33] = [
+    ("filterSplit", 1, 0),
+    ("filterSplitEquiv", 1, 0),
+    ("filterIntoJoin", 1, 0),
+    ("filterPushJoinLeft", 1, 0),
+    ("filterPushJoinLeftEquiv", 1, 0),
+    ("joinComm", 2, 0),
+    ("joinAssocRight", 1, 0),
+    ("joinAssocRightEquiv", 1, 0),
+    ("andComm", 1, 0),
+    ("filter_comm", 4, 0),
+    ("filter_comm_equiv", 4, 0),
+    ("filter_true", 6, 0),
+    ("filter_false", 12, 0),
+    ("filter_false_equiv", 12, 0),
+    ("filter_union", 2, 0),
+    ("filter_join", 8, 0),
+    ("filter_join_left", 4, 0),
+    ("filter_join_left_equiv", 4, 0),
+    ("filter_join_right", 4, 0),
+    ("filter_join_right_equiv", 4, 0),
+    ("filter_distinct", 1, 0),
+    ("filter_distinct_equiv", 1, 0),
+    ("filter_partition", 1, 0),
+    ("filter_partition_refines", 1, 0),
+    ("project_id", 6, 0),
+    ("join_false", 4, 0),
+    ("join_false_equiv", 4, 0),
+    ("join_cond_split", 8, 0),
+    ("join_cond_split_equiv", 8, 0),
+    ("union_comm", 19, 0),
+    ("union_assoc", 7, 0),
+    ("union_empty", 12, 0),
+    ("distinct_idem", 6, 0),
+];
+
+/// The counts of `WITHIN_LIMIT` under a row limit of 7. The joins' bound is 8, so
+/// comparisons are skipped, never violations: only the inner join (bound 4) and the scans
+/// (bound 2) are within it, and of the unions built at the inner join only those with `∅`.
+const OVER_LIMIT: [(&str, u64, u64); 33] = [
+    ("filterSplit", 0, 1),
+    ("filterSplitEquiv", 0, 1),
+    ("filterIntoJoin", 0, 1),
+    ("filterPushJoinLeft", 0, 1),
+    ("filterPushJoinLeftEquiv", 0, 1),
+    ("joinComm", 1, 1),
+    ("joinAssocRight", 0, 1),
+    ("joinAssocRightEquiv", 0, 1),
+    ("andComm", 0, 1),
+    ("filter_comm", 0, 4),
+    ("filter_comm_equiv", 0, 4),
+    ("filter_true", 4, 2),
+    ("filter_false", 8, 4),
+    ("filter_false_equiv", 8, 4),
+    ("filter_union", 0, 2),
+    ("filter_join", 4, 4),
+    ("filter_join_left", 2, 2),
+    ("filter_join_left_equiv", 2, 2),
+    ("filter_join_right", 2, 2),
+    ("filter_join_right_equiv", 2, 2),
+    ("filter_distinct", 0, 1),
+    ("filter_distinct_equiv", 0, 1),
+    ("filter_partition", 0, 1),
+    ("filter_partition_refines", 0, 1),
+    ("project_id", 4, 2),
+    ("join_false", 2, 2),
+    ("join_false_equiv", 2, 2),
+    ("join_cond_split", 4, 4),
+    ("join_cond_split_equiv", 4, 4),
+    ("union_comm", 11, 8),
+    ("union_assoc", 3, 4),
+    ("union_empty", 8, 4),
+    ("distinct_idem", 4, 2),
+];
+
 #[test]
 fn falsify_requests_report_every_probe() {
     let mut runner = runner_with_t();
@@ -507,71 +614,10 @@ fn falsify_requests_report_every_probe() {
         ),
     };
     let query = query(plan, 1);
-    // Every predicate is error-free, so each law probe instantiates its law, `Equiv` forms
-    // included, at the filter's predicate and both join conditions; the conjunction commutes.
-    // The filter law probes: `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) at each of the six
-    // nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the union, the
-    // pushdown below `distinct` (the predicate respects keys) and the partition at the
-    // filter, and the join probes at both joins, two predicates per input. The identity
-    // projection applies at each of the six nodes.
-    let mut counts = vec![
-        ("filterSplit", 1, 0),
-        ("filterSplitEquiv", 1, 0),
-        ("filterIntoJoin", 1, 0),
-        ("filterPushJoinLeft", 1, 0),
-        ("filterPushJoinLeftEquiv", 1, 0),
-        ("joinComm", 2, 0),
-        ("joinAssocRight", 1, 0),
-        ("joinAssocRightEquiv", 1, 0),
-        ("andComm", 1, 0),
-        ("filter_comm", 4, 0),
-        ("filter_comm_equiv", 4, 0),
-        ("filter_true", 6, 0),
-        ("filter_false", 12, 0),
-        ("filter_false_equiv", 12, 0),
-        ("filter_union", 2, 0),
-        ("filter_join", 8, 0),
-        ("filter_join_left", 4, 0),
-        ("filter_join_left_equiv", 4, 0),
-        ("filter_join_right", 4, 0),
-        ("filter_join_right_equiv", 4, 0),
-        ("filter_distinct", 1, 0),
-        ("filter_distinct_equiv", 1, 0),
-        ("filter_partition", 1, 0),
-        ("filter_partition_refines", 1, 0),
-        ("project_id", 6, 0),
-    ];
+    let mut counts = WITHIN_LIMIT.to_vec();
     counts.extend(LAW_PAIRS.iter().map(|&(name, k)| (name, 3 * k, 0)));
     assert_eq!(runner.falsify(&query, 100), Ok(falsified(&counts)));
-    // Over the row limit (the joins' bound is 8), comparisons are skipped, never violations:
-    // only the inner join (bound 4) and the scans (bound 2) are within it.
-    let mut counts = vec![
-        ("filterSplit", 0, 1),
-        ("filterSplitEquiv", 0, 1),
-        ("filterIntoJoin", 0, 1),
-        ("filterPushJoinLeft", 0, 1),
-        ("filterPushJoinLeftEquiv", 0, 1),
-        ("joinComm", 1, 1),
-        ("joinAssocRight", 0, 1),
-        ("joinAssocRightEquiv", 0, 1),
-        ("andComm", 0, 1),
-        ("filter_comm", 0, 4),
-        ("filter_comm_equiv", 0, 4),
-        ("filter_true", 4, 2),
-        ("filter_false", 8, 4),
-        ("filter_false_equiv", 8, 4),
-        ("filter_union", 0, 2),
-        ("filter_join", 4, 4),
-        ("filter_join_left", 2, 2),
-        ("filter_join_left_equiv", 2, 2),
-        ("filter_join_right", 2, 2),
-        ("filter_join_right_equiv", 2, 2),
-        ("filter_distinct", 0, 1),
-        ("filter_distinct_equiv", 0, 1),
-        ("filter_partition", 0, 1),
-        ("filter_partition_refines", 0, 1),
-        ("project_id", 4, 2),
-    ];
+    let mut counts = OVER_LIMIT.to_vec();
     counts.extend(LAW_PAIRS.iter().map(|&(name, k)| (name, k, 2 * k)));
     assert_eq!(runner.falsify(&query, 7), Ok(falsified(&counts)));
     // A query that does not elaborate is answered as a `query` request is.

@@ -2,15 +2,23 @@ module
 
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.Subst
+public import Sqlemma.Rewrite.Filter
 public import Sqlemma.Rewrite.Rule
 
 /-!
 # Join rewrite rules
 
 Computable rewrite rules for `Plan.join` (`SPEC.md` §6.5, §8.1, §12): inner join
-commutation and inner join association in both directions. Rules that permute or
-reassociate columns restore the original schema with an outer `project`
-(`SPEC.md` §4.3, §8.1), so no schema casts are needed.
+commutation, inner join association in both directions, and condition
+simplification. Rules that permute or reassociate columns restore the original
+schema with an outer `project` (`SPEC.md` §4.3, §8.1), so no schema casts are
+needed.
+
+Condition simplification is the Boolean rules of `Rewrite/Boolean.lean` applied
+to the condition through `Plan.rewriteExpr`, together with the two rules here: a
+condition that is a literal other than `TRUE` empties the join (`joinFalse`), and
+a conjunct leaves the condition as a filter above the join (`joinCondSplit`), from
+where the filter rules push it below one side.
 
 Soundness proofs live in `Laws/Join.lean`.
 -/
@@ -95,6 +103,38 @@ def joinAssocLeftEquiv : Rule D
           (Exprs.ofCols (Cols.assocLeft a b d)))
       else none
     | none => none
+  | _, _, _ => none
+
+/-! ## Condition simplification -/
+
+/-- Replace an inner join whose condition is a literal other than `TRUE` (`FALSE`
+or `NULL`) by the empty `values`: `l ⋈[FALSE] r → ∅`. Sound at
+`RefinesRemoveErr` (`joinFalse_sound`): neither input is evaluated any more, so
+an error in either is removed. -/
+def joinFalse : Rule D
+  | _, _, .join .inner _ _ c => if c.isRejectLit then some (.values .nil) else none
+  | _, _, _ => none
+
+/-- `joinFalse` when both inputs are statically error-free. Sound at `Equiv`
+(`joinFalseEquiv_sound`). -/
+def joinFalseEquiv : Rule D
+  | _, _, .join .inner l r c =>
+    if c.isRejectLit && l.errorFree && r.errorFree then some (.values .nil) else none
+  | _, _, _ => none
+
+/-- Move the second conjunct of an inner join's condition into a filter above the
+join: `l ⋈[c ∧ e] r → σ[e](l ⋈[c] r)`. Unconditionally sound at
+`RefinesRemoveErr` (`joinCondSplit_sound`): `e` is no longer evaluated on the
+pairs `c` rejects. -/
+def joinCondSplit : Rule D
+  | _, _, .join .inner l r (.and c e) => some (.filter (.join .inner l r c) e)
+  | _, _, _ => none
+
+/-- `joinCondSplit` when the conjunct `e` is statically error-free. Sound at `Equiv`
+(`joinCondSplitEquiv_sound`); it is `filterIntoJoin` reversed. -/
+def joinCondSplitEquiv : Rule D
+  | _, _, .join .inner l r (.and c e) =>
+    if e.errorFree then some (.filter (.join .inner l r c) e) else none
   | _, _, _ => none
 
 end Sqlemma

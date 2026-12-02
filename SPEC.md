@@ -387,6 +387,9 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | Drop an identity projection `π[c₀, …, cₙ](P)` | `Equiv` (proved) |
 | Push a projection through `UNION ALL` into both inputs | `Equiv` (proved) |
 | Replace `σ[false](P)` or `σ[NULL](P)` by an empty `values` | `Equiv` if `P` is `ErrorFree`, else `RefinesRemoveErr` (proved) |
+| Replace `l ⋈[false] r` or `l ⋈[NULL] r` by an empty `values` | `Equiv` if `l` and `r` are `ErrorFree`, else `RefinesRemoveErr` (proved) |
+| Split a conjunct off an inner join's condition: `l ⋈[c ∧ e] r` into `σ[e](l ⋈[c] r)` | `Equiv` if `ErrorFree e`, else `RefinesRemoveErr` (proved) |
+| `UNION ALL` commutativity, associativity, and dropping an empty `values` input on either side; `δ(δ(P))` into `δ(P)`, for any dialect; `δ` over a `values` of zero rows or one row | `Equiv` (proved) |
 | Remove `distinct` over a unique key | `Equiv` |
 | Outer join to inner join under a null-rejecting filter | `Equiv` |
 | Subquery expression to `depJoin` (outside lazy positions) | `Equiv` |
@@ -446,6 +449,7 @@ abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Op
 - A rule that permutes or reassociates columns wraps its result in a `project` that restores the original schema. Join commutation is `join inner l r c ↦ project (join inner r l c′) swap`.
 - A column-mapped form of each relation (`EquivUpTo ρ`) is used inside proofs and is not part of any rule's interface.
 - **Expression rules.** `abbrev ExprRule (D : Dialect) := ∀ {Γ : Ctx D} {t : D.Ty}, Expr D Γ t → Option (Expr D Γ t)` (in `Rewrite/Rule.lean`). `Expr.rewriteFirst r` (with `Exprs.rewriteFirst` and `Rows.rewriteFirst`) rewrites at the first position, in pre-order (the node, then its operands left to right), where `r` fires. `Plan.rewriteExpr r : Rule D` lifts an expression rule to a plan rule: it applies `rewriteFirst r` to the node's own expressions (the predicate of `filter`, the list of `project`, the condition of `join`, the rows of `values`), never descending into child plans. Expression laws therefore become plan rules through the lift; `Laws/Rule.lean` proves once, by congruence and generically in the relation, that an expression rule sound at `g` gives a plan rule sound at `g` (`Expr.rewriteFirst_sound`, `Plan.rewriteExpr_sound`).
+- **Join condition simplification** is the Boolean rules applied to the condition through `Plan.rewriteExpr`, plus two join rules: `joinFalse` empties a join whose condition is a literal other than `TRUE`, and `joinCondSplit` moves a conjunct of the condition into a filter above the join, from where the filter rules push it below one side.
 - **Laws without a rule until the IR has decidable equality.** A law whose rule would have to compare two subexpressions for syntactic equality (`a AND a → a`, `a OR a → a`, `CASE WHEN c THEN a ELSE a END → a`, `COALESCE(a, a) → a`) is proved, but has no rule: decidable equality on `Expr` needs decidable equality on `D.Op`, a `Dialect` field that arrives when M4's `checkEquiv` needs it. Until then these laws are falsified over the corpus by law probes (§9.4).
 - **The ternary partition has no rule.** `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P) → P` is proved (`filter_partition`), but neither direction is a rule: splitting `P` needs a predicate `e` that the plan does not supply, and merging must recognise three copies of one plan, which needs decidable equality on plans (M4). It is falsified over the corpus by a law probe at every `filter` (§9.4).
 
@@ -591,7 +595,8 @@ sqlemma/
 │   │                           --   Outcomes.lean and Eval.lean: lemmas shared by the laws;
 │   │                           --   Subst.lean: semantic substitution; FilterPush.lean: the filter
 │   │                           --   laws below `distinct` and `project` (split from Filter.lean by size);
-│   │                           --   Project.lean: identity, fusion, pruning, through `UNION ALL`
+│   │                           --   Project.lean: identity, fusion, pruning, through `UNION ALL`;
+│   │                           --   Union.lean: `UNION ALL`; Distinct.lean: idempotence, over `values`
 │   ├── Catalog.lean            -- M4                                       compute
 │   ├── Normalize.lean          -- M4                                       compute
 │   └── NormalizeSound.lean     -- M4                                       proof
@@ -634,6 +639,7 @@ sqlemma/
     ├── Filter.lean             -- #guard tests of the filter laws and rules, and pinned non-laws
     ├── FilterPush.lean         -- the same for the filter pushdown below `distinct` and `project`
     ├── Project.lean            -- the same for the projection laws and rules
+    ├── JoinUnionDistinct.lean  -- the same for the join condition, `UNION ALL` and `distinct` laws
     ├── AxiomCheck.lean
     └── Main.lean               -- `lake test`: escape-hatch scan
 ```

@@ -4,6 +4,8 @@ import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
 import Sqlemma.Rewrite.Project
+import Sqlemma.Rewrite.Union
+import Sqlemma.Rewrite.Distinct
 
 /-!
 # Rule falsification
@@ -229,6 +231,54 @@ def stackedProjects : {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u
   | _, .project p es => (outerLists _).map fun ⟨_, es₂⟩ => ⟨_, .project (.project p es) es₂⟩
   | _, _ => []
 
+/-- At an inner join `l ⋈[c] r`, the same join on `FALSE` and on `NULL`: the
+left-hand sides of `join_false`, from the corpus's own joins and data. -/
+def rejectingJoins : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, .join .inner l r _ =>
+    [.join .inner l r (.lit (some (D.ofBool false))), .join .inner l r (.lit none)]
+  | _, _ => []
+
+/-- At an inner join `l ⋈[c] r`, the same join on conditions with an extra
+conjunct, in both orders: `c` itself, `c IS NULL`, and each input's own predicate
+when it is a filter, read on the join's columns. These are the left-hand sides of
+the condition split, from the corpus's own joins and data; with `c IS NULL` the
+split-off conjunct is evaluated on pairs the other rejects. -/
+def conjoinedJoins : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, .join .inner (a := a) (b := b) l r c =>
+    let own : List (Expr D [.row (a ++ b)] D.boolTy) :=
+      (match l with
+        | .filter _ e => [e.rename (Ren.mapHead (Col.inl (b := b)))]
+        | _ => []) ++
+      (match r with
+        | .filter _ e => [e.rename (Ren.mapHead (Col.inr (a := a)))]
+        | _ => [])
+    ([c, .isNull c] ++ own).flatMap fun e =>
+      [.join .inner l r (.and c e), .join .inner l r (.and e c)]
+  | _, _ => []
+
+/-- At any node `p`, `UNION ALL`s built from it: `p ∪ ∅`, `∅ ∪ p`, `p ∪ p`, and,
+at `filter q e`, `p ∪ q`, so that the two inputs differ. The left-hand sides of
+the `UNION ALL` commutation and empty identity, from the corpus's own nodes and
+data. -/
+def unionsOf : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, p =>
+    let own : List (Plan D [] _) := match p with
+      | .filter q _ => [.setOp .union true p q]
+      | _ => []
+    [.setOp .union true p (.values .nil), .setOp .union true (.values .nil) p,
+      .setOp .union true p p] ++ own
+
+/-- At any node `p`, a left-nested `UNION ALL` of three inputs: `(p ∪ ∅) ∪ p`, and,
+at `filter q e`, `(p ∪ q) ∪ p`, and at `l ∪ r`, `(l ∪ r) ∪ l`. The left-hand sides
+of `UNION ALL` reassociation, from the corpus's own nodes and data. -/
+def leftNestedUnions : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, p =>
+    let own : List (Plan D [] _) := match p with
+      | .filter q _ => [.setOp .union true (.setOp .union true p q) p]
+      | .setOp .union true l _ => [.setOp .union true p l]
+      | _ => []
+    .setOp .union true (.setOp .union true p (.values .nil)) p :: own
+
 /-- Every registered probe, each with the relation its soundness theorem proves
 (`Laws/`). A new rule or law is registered by adding one line here.
 
@@ -247,7 +297,14 @@ is a law probe at every `filter p e`.
 The projection rules are run the same way: the identity projection over every
 node, the outer lists of `outerLists` over every `project` node for fusion and
 pruning (`Probe.ofRuleAtAny`, since an outer list changes the schema), and every
-`project p es` rebuilt over `p ∪ p` for the push through `UNION ALL`. -/
+`project p es` rebuilt over `p ∪ p` for the push through `UNION ALL`.
+
+The join condition rules are run on every inner join rebuilt with its condition
+replaced by `FALSE` and by `NULL` (`rejectingJoins`), and conjoined with another
+predicate (`conjoinedJoins`). The `UNION ALL` rules are run on unions built at
+every node (`unionsOf`, `leftNestedUnions`), `distinct` idempotence on `δ(δ(p))`
+at every node `p`, and `distinct` over `values` on `δ` of every `values` node,
+on which the rule fires when it has at most one row. -/
 def probes : List (Probe D) :=
   [ .ofRule "filterSplit" .refinesRemoveErr filterSplit
   , .ofRule "filterSplitEquiv" .equiv filterSplitEquiv
@@ -272,6 +329,15 @@ def probes : List (Probe D) :=
   , .ofRule "joinAssocRightEquiv" .equiv joinAssocRightEquiv
   , .ofRule "joinAssocLeft" .refinesRemoveErr joinAssocLeft
   , .ofRule "joinAssocLeftEquiv" .equiv joinAssocLeftEquiv
+  , .ofRule "joinFalse" .refinesRemoveErr joinFalse
+  , .ofRule "joinFalseEquiv" .equiv joinFalseEquiv
+  , .ofRule "joinCondSplit" .refinesRemoveErr joinCondSplit
+  , .ofRule "joinCondSplitEquiv" .equiv joinCondSplitEquiv
+  , .ofRule "unionComm" .equiv unionComm
+  , .ofRule "unionAssoc" .equiv unionAssoc
+  , .ofRule "unionEmpty" .equiv unionEmpty
+  , .ofRule "distinctIdem" .equiv distinctIdem
+  , .ofRule "distinctValues" .equiv distinctValues
   , .ofRule "projectId" .equiv projectId
   , .ofRule "projectFuse" .refinesRemoveErr projectFuse
   , .ofRule "projectFuseEquiv" .equiv projectFuseEquiv
@@ -343,6 +409,17 @@ def probes : List (Probe D) :=
   , .ofRuleAtAny "project_prune_equiv" .equiv projectPruneEquiv stackedProjects
   , .ofRuleAt "project_union" .equiv projectPushUnion fun
       | .project p es => [.project (.setOp .union true p p) es]
+      | _ => []
+  , .ofRuleAt "join_false" .refinesRemoveErr joinFalse rejectingJoins
+  , .ofRuleAt "join_false_equiv" .equiv joinFalseEquiv rejectingJoins
+  , .ofRuleAt "join_cond_split" .refinesRemoveErr joinCondSplit conjoinedJoins
+  , .ofRuleAt "join_cond_split_equiv" .equiv joinCondSplitEquiv conjoinedJoins
+  , .ofRuleAt "union_comm" .equiv unionComm unionsOf
+  , .ofRuleAt "union_assoc" .equiv unionAssoc leftNestedUnions
+  , .ofRuleAt "union_empty" .equiv unionEmpty unionsOf
+  , .ofRuleAt "distinct_idem" .equiv distinctIdem fun p => [.distinct (.distinct p)]
+  , .ofRuleAt "distinct_values" .equiv distinctValues fun
+      | .values rs => [.distinct (.values rs)]
       | _ => []
   ]
 where

@@ -26,6 +26,10 @@ import Sqlemma.Laws.Subst
 import Sqlemma.Laws.FilterPush
 import Sqlemma.Rewrite.Project
 import Sqlemma.Laws.Project
+import Sqlemma.Rewrite.Union
+import Sqlemma.Laws.Union
+import Sqlemma.Rewrite.Distinct
+import Sqlemma.Laws.Distinct
 
 /-!
 # Axiom check

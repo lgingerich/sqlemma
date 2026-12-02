@@ -36,7 +36,7 @@ variable {D : Dialect}
 
 /-- The mapped three-valued outcome of `Expr.and a b` is the `Outcomes.both` of
 the mapped operands combined with `kleeneAnd`. -/
-private theorem evalE_and_map_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+theorem evalE_and_map_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) (a b : Expr D Γ D.boolTy) :
     (evalE M ρ (.and a b)).map truthOf =
       Outcomes.both ((evalE M ρ a).map truthOf) ((evalE M ρ b).map truthOf) fun v₁ v₂ =>
@@ -68,48 +68,35 @@ theorem filter_split_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
       | error u => cases u; exact hb M hM (.row r ρ) hx
       | ok _ => cases hxe)]
 
+/-- Filtering a bag by a Kleene conjunction, and filtering it by the two conjuncts
+in turn, are related by `RefinesRemoveErr`: the second filter evaluates `p₂` only
+on the elements `p₁` keeps, and where the first form cannot fail, `p₂` cannot
+fail on any element, so `evalBagFilter_and` applies. -/
+theorem evalBagFilter_and_removeErr {α : Type} (b : Multiset α)
+    {p₁ p₂ : α → Outcomes (Option Bool)}
+    (hp₁ : ∀ x, (p₁ x).Nonempty) (hp₂ : ∀ x, (p₂ x).Nonempty) :
+    Outcomes.Rel .refinesRemoveErr
+      (evalBagFilter b fun x => Outcomes.both (p₁ x) (p₂ x) fun v₁ v₂ =>
+        Outcomes.pure (kleeneAnd v₁ v₂))
+      ((evalBagFilter b p₁).bind fun b' => evalBagFilter b' p₂) := by
+  intro hne
+  have hne₂ : ∀ x ∈ b, .error () ∉ p₂ x := fun x hx herr => hne <|
+    error_mem_evalBagFilter_of_mem
+      (fun y => Outcomes.both_nonempty (hp₁ y) (hp₂ y) fun _ _ => ⟨_, rfl⟩) hx
+      (let ⟨r₁, hr₁⟩ := hp₁ x; ⟨r₁, hr₁, .error (), herr, by cases r₁ <;> rfl⟩)
+  rw [evalBagFilter_and b hp₁ hp₂ hne₂]
+
 /-- Splitting `σ[a ∧ b](p)` into `σ[b](σ[a](p))` is unconditionally an
 error-removing refinement (`RefinesRemoveErr`): rows rejected by `a` no longer
 evaluate `b` (`SPEC.md` §6.5). -/
 theorem filter_split [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (a b : Expr D (.row s :: Γ) D.boolTy) :
     RefinesRemoveErr C (.filter p (.and a b)) (.filter (.filter p a) b) := by
-  intro M _ ρ hne r hr
-  simp only [eval, Outcomes.bind_assoc] at hne hr ⊢
-  rcases hr with ⟨rfl, herr⟩ | ⟨bag, hbag, hres⟩
-  · exact Or.inl ⟨rfl, herr⟩
-  · refine Or.inr ⟨bag, hbag, ?_⟩
-    have hne_bag : .error () ∉ evalBagFilter bag fun row =>
-        (evalE M (.row row ρ) (.and a b)).map truthOf :=
-      fun herr => hne (Or.inr ⟨bag, hbag, herr⟩)
-    have hfn : (fun row => (evalE M (.row row ρ) (.and a b)).map truthOf) =
-        (fun row => Outcomes.both ((evalE M (.row row ρ) a).map truthOf)
-          ((evalE M (.row row ρ) b).map truthOf) fun v₁ v₂ => Outcomes.pure (kleeneAnd v₁ v₂)) := by
-      funext row
-      exact evalE_and_map_truthOf M (.row row ρ) a b
-    dsimp only at hres ⊢
-    rw [hfn] at hne_bag ⊢
-    have hne_b : ∀ row ∈ bag, .error () ∉ (evalE M (.row row ρ) b).map truthOf := by
-      intro row hrow herr_b
-      apply hne_bag
-      refine error_mem_evalBagFilter_of_mem
-        (fun x => by
-          obtain ⟨rx, hrx⟩ := evalE_map_truthOf_nonempty M (.row x ρ) a
-          obtain ⟨ry, hry⟩ := evalE_map_truthOf_nonempty M (.row x ρ) b
-          cases rx with
-          | error u => cases u; exact ⟨.error (), .error (), hrx, ry, hry, rfl⟩
-          | ok va =>
-            cases ry with
-            | error u => cases u; exact ⟨.error (), .ok va, hrx, .error (), hry, rfl⟩
-            | ok vb => exact ⟨.ok (kleeneAnd va vb), .ok va, hrx, .ok vb, hry, rfl⟩)
-        hrow ?_
-      obtain ⟨ra, hra⟩ := evalE_map_truthOf_nonempty M (.row row ρ) a
-      exact ⟨ra, hra, .error (), herr_b, by cases ra <;> rfl⟩
-    rw [evalBagFilter_and bag
-      (fun row => evalE_map_truthOf_nonempty M (.row row ρ) a)
-      (fun row => evalE_map_truthOf_nonempty M (.row row ρ) b)
-      hne_b]
-    exact hres
+  intro M _ ρ
+  simp only [eval, Outcomes.bind_assoc, evalE_and_map_truthOf]
+  exact Outcomes.Rel.bind (Outcomes.Rel.refl _ _) fun bag =>
+    evalBagFilter_and_removeErr bag (fun r => evalE_map_truthOf_nonempty M (.row r ρ) a)
+      (fun r => evalE_map_truthOf_nonempty M (.row r ρ) b)
 
 /-- Merging stacked filters `σ[b](σ[a](p))` into `σ[a ∧ b](p)` is an equivalence
 (`Equiv`) when the outer predicate `b` is semantically error-free (`SPEC.md` §6.5). -/

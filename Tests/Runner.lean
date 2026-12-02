@@ -342,7 +342,11 @@ def registry : List (String × String) :=
     ("filterPushProject", "refinesRemoveErr"), ("filterPushProjectEquiv", "equiv"),
     ("joinComm", "equiv"), ("joinAssocRight", "refinesRemoveErr"),
     ("joinAssocRightEquiv", "equiv"), ("joinAssocLeft", "refinesRemoveErr"),
-    ("joinAssocLeftEquiv", "equiv"),
+    ("joinAssocLeftEquiv", "equiv"), ("joinFalse", "refinesRemoveErr"),
+    ("joinFalseEquiv", "equiv"), ("joinCondSplit", "refinesRemoveErr"),
+    ("joinCondSplitEquiv", "equiv"),
+    ("unionComm", "equiv"), ("unionAssoc", "equiv"), ("unionEmpty", "equiv"),
+    ("distinctIdem", "equiv"), ("distinctValues", "equiv"),
     ("projectId", "equiv"), ("projectFuse", "refinesRemoveErr"), ("projectFuseEquiv", "equiv"),
     ("projectPruneEquiv", "equiv"), ("projectPushUnion", "equiv"),
     ("andComm", "equiv"), ("orComm", "equiv"), ("andAssoc", "equiv"), ("orAssoc", "equiv"),
@@ -366,7 +370,11 @@ def registry : List (String × String) :=
     ("filter_project", "refinesRemoveErr"), ("filter_project_equiv", "equiv"),
     ("filter_partition", "refinesRemoveErr"), ("filter_partition_refines", "refines"),
     ("project_id", "equiv"), ("project_fuse", "refinesRemoveErr"), ("project_fuse_equiv", "equiv"),
-    ("project_prune_equiv", "equiv"), ("project_union", "equiv")]
+    ("project_prune_equiv", "equiv"), ("project_union", "equiv"),
+    ("join_false", "refinesRemoveErr"), ("join_false_equiv", "equiv"),
+    ("join_cond_split", "refinesRemoveErr"), ("join_cond_split_equiv", "equiv"),
+    ("union_comm", "equiv"), ("union_assoc", "equiv"), ("union_empty", "equiv"),
+    ("distinct_idem", "equiv"), ("distinct_values", "equiv")]
 
 /-- The response to falsifying a query on which every registered probe, in
 registry order, finds no violation: the probes named in `counts` make the given
@@ -389,7 +397,13 @@ predicates (the filter's and the join's). Of the filter law probes, `σ[TRUE]`
 and `σ[FALSE]` (or `σ[NULL]`) apply at each of the four nodes, commutation,
 the union, the pushdown below `distinct` (the filter's predicate respects keys)
 and the partition at the filter, and the join probes at the join, on the first
-column of each input. The identity projection applies at each of the four nodes. -/
+column of each input. The identity projection applies at each of the four nodes.
+At the join, the condition probes replace `TRUE` by `FALSE` and by `NULL`, and
+conjoin it with itself and with `TRUE IS NULL`, in both orders. The `UNION ALL`
+probes build three unions at each node (`p ∪ ∅`, `∅ ∪ p`, `p ∪ p`), of which the
+empty identity fires on two, and one more at the filter (with its input), and a
+left-nested union at each node and one more at the filter. `distinct` idempotence
+applies at each node. -/
 def splitJoinCounts : List (String × Nat) :=
   [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1), ("joinComm", 1),
     ("andComm", 1),
@@ -401,19 +415,26 @@ def splitJoinCounts : List (String × Nat) :=
     ("filter_false_equiv", 8), ("filter_union", 2), ("filter_join", 4), ("filter_join_left", 2),
     ("filter_join_left_equiv", 2), ("filter_join_right", 2), ("filter_join_right_equiv", 2),
     ("filter_distinct", 1), ("filter_distinct_equiv", 1),
-    ("filter_partition", 1), ("filter_partition_refines", 1), ("project_id", 4)]
+    ("filter_partition", 1), ("filter_partition_refines", 1), ("project_id", 4),
+    ("join_false", 2), ("join_false_equiv", 2), ("join_cond_split", 4),
+    ("join_cond_split_equiv", 4), ("union_comm", 13), ("union_assoc", 5), ("union_empty", 8),
+    ("distinct_idem", 4)]
 
-/-- The probes that apply at every node, whose comparisons at the two scans of
-`splitJoin` (bound 4) stay within a row limit of 15. -/
-def everyNode : List String := ["filter_true", "filter_false", "filter_false_equiv", "project_id"]
+/-- The probes that apply at every node, with the comparisons they make at the two
+scans of `splitJoin` (bound 4, and 8 for a union of a scan with itself), which stay
+within a row limit of 15. -/
+def atScans : List (String × Nat) :=
+  [("filter_true", 2), ("filter_false", 4), ("filter_false_equiv", 4), ("project_id", 2),
+    ("union_comm", 6), ("union_assoc", 2), ("union_empty", 4), ("distinct_idem", 2)]
 
 #guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7)
 -- Every registered probe is reported, in order, including those that never fired.
 #guard withT (falsifyReq splitJoin 1 100) = falsified (splitJoinCounts.map fun (n, k) => (n, k, 0))
 -- The request's row limit skips comparisons over it (the self-join's bound is 16); only
--- the probes at every node compare something at the scans, half of their comparisons.
+-- the probes at every node compare something, at the scans.
 #guard withT (falsifyReq splitJoin 1 15) = falsified (splitJoinCounts.map fun (n, k) =>
-  if everyNode.contains n then (n, k / 2, k / 2) else (n, 0, k))
+  let c := (atScans.lookup n).getD 0
+  (n, c, k - c))
 -- The runner's query guard does not apply to falsification, and the state is unchanged.
 #guard last (setup ++ [query splitJoin 1]) (maxRows := 4) = r#"{"tooLarge":16}"#
 #guard last (setup ++ [falsifyReq splitJoin 1 100]) (maxRows := 4)
@@ -431,10 +452,14 @@ def everyNode : List String := ["filter_true", "filter_false", "filter_false_equ
 -- projection applies at both nodes; fusion at the projection with its five outer lists
 -- (`outerLists`), but not its `Equiv` form; pruning's `Equiv` form with the three column
 -- lists that keep `1 / 0`, not the one that drops it; and the push through `UNION ALL`.
+-- The `UNION ALL` probes apply at both nodes, three unions and one left-nested union each;
+-- `distinct` idempotence at both nodes, and `distinct` over `values` at the one-row `values`.
 #guard answer (falsifyReq (select [op "div" [int 1, int 0]]) 1 100) =
   falsified [("filter_true", 2, 0), ("filter_false", 4, 0), ("filter_false_equiv", 2, 0),
     ("filter_project", 4, 0), ("project_id", 2, 0), ("project_fuse", 5, 0),
-    ("project_prune_equiv", 3, 0), ("project_union", 1, 0)]
+    ("project_prune_equiv", 3, 0), ("project_union", 1, 0), ("union_comm", 6, 0),
+    ("union_assoc", 2, 0), ("union_empty", 4, 0), ("distinct_idem", 2, 0),
+    ("distinct_values", 1, 0)]
 #guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0}}"#
   = malformed "property not found: maxRows"
 

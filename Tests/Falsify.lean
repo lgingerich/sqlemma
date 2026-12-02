@@ -258,7 +258,12 @@ Of the filter law probes, `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) apply at ea
 of the six nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the
 union, the pushdown below `distinct` (the predicate respects keys) and the
 partition at the filter, and the join probes at both joins, on the first column
-of each input. The identity projection applies at each of the six nodes. -/
+of each input. The identity projection applies at each of the six nodes. At each
+join, the condition probes replace `TRUE` by `FALSE` and by `NULL`, and conjoin it
+with itself and with `TRUE IS NULL`, in both orders. The `UNION ALL` probes build
+three unions and a left-nested one at each node, and one more of each at the
+filter; the empty identity fires on two of the three. `distinct` idempotence
+applies at each node. -/
 def registryCounts : List (String × Nat) :=
   [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1),
     ("filterPushJoinLeft", 1), ("filterPushJoinLeftEquiv", 1),
@@ -271,7 +276,10 @@ def registryCounts : List (String × Nat) :=
     ("filter_false_equiv", 12), ("filter_union", 2), ("filter_join", 8), ("filter_join_left", 4),
     ("filter_join_left_equiv", 4), ("filter_join_right", 4), ("filter_join_right_equiv", 4),
     ("filter_distinct", 1), ("filter_distinct_equiv", 1),
-    ("filter_partition", 1), ("filter_partition_refines", 1), ("project_id", 6)]
+    ("filter_partition", 1), ("filter_partition_refines", 1), ("project_id", 6),
+    ("join_false", 4), ("join_false_equiv", 4), ("join_cond_split", 8),
+    ("join_cond_split_equiv", 8), ("union_comm", 19), ("union_assoc", 7), ("union_empty", 12),
+    ("distinct_idem", 6)]
 
 -- Every registered probe is listed, in registry order (`Tests/Runner.lean`); each that
 -- fires here holds, and every other makes no comparison.

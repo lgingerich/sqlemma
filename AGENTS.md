@@ -7,7 +7,7 @@ Lean checks proofs, not statements. A green build says nothing about whether a t
 ## Workflow & Behavior
 - **Scope:** Work only on the current milestone's constructs (`SPEC.md` §2, §12). Stay in scope; note unrelated follow-ups instead of making them.
 - **`SPEC.md` is the plan:** If the work shows the spec is wrong or unworkable, stop and propose the spec edit; never diverge silently. A decision that changes lands in `SPEC.md` in the same change.
-- **Ask before:** changing the meaning of anything already in a trusted file (`Core/Semantics.lean`, the statements in `Core/Lawful.lean`); changing an existing theorem's statement; changing a constructor's shape or an index type; adding a dependency (Lean or Rust); bumping a toolchain, Mathlib or a pinned suite; touching `conformance/exclusions.toml` or lowering `conformance/baseline.toml`; weakening CI, lints or options; destructive actions.
+- **Ask before:** changing the meaning of anything already in a trusted file or trusted helper (`Core/Semantics.lean`, the statements in `Core/Lawful.lean`, `Guarantee` in `Core/Guarantee.lean`, `truthOf`/`ofTruth`/`kleeneAnd`/`kleeneOr`/`kleeneNot`/`Row.key` in `Core/Dialect.lean`, `SortKey.cmpVal`/`cmpRows`/`sliceRows` in `Core/Plan.lean`); changing an existing theorem's statement; changing a constructor's shape or an index type; adding a dependency (Lean or Rust); bumping a toolchain, Mathlib or a pinned suite; touching `conformance/exclusions.toml` or lowering `conformance/baseline.toml`; weakening CI, lints or options; destructive actions.
 - **Ask when unclear;** admit uncertainty instead of guessing. No filler openers. Start with the answer or action.
 - **Report:** End with what changed and how it was verified. Quote verbatim every definition added to a trusted file and every theorem statement added or changed, so a human can review the statements without reading the proofs.
 
@@ -70,7 +70,7 @@ The Lake package, the test driver and the conformance harness exist under these 
 ```bash
 lake exe cache get      # after a clone or a dependency bump
 lake build --wfail      # warnings are errors
-lake test               # #guard tests, axiom check, escape-hatch scan
+lake test               # #guard tests, axiom check, registry soundness, escape-hatch scan, leanchecker
 
 cd conformance
 cargo fmt --check

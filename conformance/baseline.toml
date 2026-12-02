@@ -1,428 +1,5327 @@
-# Pass count per test file of the conformance corpus, keyed by path relative to the suite root
-# (testdata/sqllogictest). `cargo run --release -- check` fails if a file passes fewer records.
-# `--update-baseline` raises counts and never lowers one. See SPEC.md §9.3.
+# Per-file conformance baseline, keyed by path relative to the suite root (testdata/sqllogictest).
+# `cargo run --release -- check` fails if a file passes fewer records, hits more resource limits,
+# or grows any `unsupported` reason count. `--update-baseline` updates counts and never regresses
+# (pass `--allow-reason-shift` when a change reclassifies unsupported records between reasons
+# without increasing the file's total unsupported count). See SPEC.md §9.3.
 
-[pass]
-"test/evidence/in1.test" = 27
-"test/evidence/in2.test" = 4
-"test/evidence/slt_lang_aggfunc.test" = 5
-"test/evidence/slt_lang_createtrigger.test" = 5
-"test/evidence/slt_lang_createview.test" = 6
-"test/evidence/slt_lang_dropindex.test" = 6
-"test/evidence/slt_lang_droptable.test" = 9
-"test/evidence/slt_lang_droptrigger.test" = 5
-"test/evidence/slt_lang_dropview.test" = 6
-"test/evidence/slt_lang_reindex.test" = 5
-"test/evidence/slt_lang_replace.test" = 6
-"test/evidence/slt_lang_update.test" = 5
-"test/index/view/10/slt_good_1.test" = 1065
-"test/index/view/10/slt_good_2.test" = 1095
-"test/index/view/10/slt_good_3.test" = 1005
-"test/index/view/10/slt_good_4.test" = 1125
-"test/index/view/10/slt_good_5.test" = 1080
-"test/index/view/10/slt_good_6.test" = 915
-"test/index/view/10/slt_good_7.test" = 1035
-"test/index/view/100/slt_good_0.test" = 1140
-"test/index/view/100/slt_good_1.test" = 1050
-"test/index/view/100/slt_good_2.test" = 1080
-"test/index/view/100/slt_good_3.test" = 930
-"test/index/view/100/slt_good_4.test" = 1020
-"test/index/view/100/slt_good_5.test" = 1080
-"test/index/view/1000/slt_good_0.test" = 870
-"test/index/view/10000/slt_good_0.test" = 90
-"test/random/aggregates/slt_good_0.test" = 5813
-"test/random/aggregates/slt_good_1.test" = 5609
-"test/random/aggregates/slt_good_10.test" = 5713
-"test/random/aggregates/slt_good_100.test" = 5739
-"test/random/aggregates/slt_good_101.test" = 5797
-"test/random/aggregates/slt_good_102.test" = 5793
-"test/random/aggregates/slt_good_103.test" = 5784
-"test/random/aggregates/slt_good_104.test" = 5781
-"test/random/aggregates/slt_good_105.test" = 5749
-"test/random/aggregates/slt_good_106.test" = 5710
-"test/random/aggregates/slt_good_107.test" = 5693
-"test/random/aggregates/slt_good_108.test" = 5846
-"test/random/aggregates/slt_good_109.test" = 5759
-"test/random/aggregates/slt_good_11.test" = 5793
-"test/random/aggregates/slt_good_110.test" = 5819
-"test/random/aggregates/slt_good_111.test" = 5784
-"test/random/aggregates/slt_good_112.test" = 5747
-"test/random/aggregates/slt_good_113.test" = 5740
-"test/random/aggregates/slt_good_114.test" = 5711
-"test/random/aggregates/slt_good_115.test" = 5763
-"test/random/aggregates/slt_good_116.test" = 5744
-"test/random/aggregates/slt_good_117.test" = 5643
-"test/random/aggregates/slt_good_118.test" = 5715
-"test/random/aggregates/slt_good_119.test" = 5808
-"test/random/aggregates/slt_good_12.test" = 5719
-"test/random/aggregates/slt_good_120.test" = 5744
-"test/random/aggregates/slt_good_121.test" = 5755
-"test/random/aggregates/slt_good_122.test" = 5736
-"test/random/aggregates/slt_good_123.test" = 5631
-"test/random/aggregates/slt_good_124.test" = 5799
-"test/random/aggregates/slt_good_125.test" = 5703
-"test/random/aggregates/slt_good_126.test" = 5778
-"test/random/aggregates/slt_good_127.test" = 5750
-"test/random/aggregates/slt_good_128.test" = 5755
-"test/random/aggregates/slt_good_129.test" = 447
-"test/random/aggregates/slt_good_13.test" = 5666
-"test/random/aggregates/slt_good_14.test" = 5787
-"test/random/aggregates/slt_good_15.test" = 5866
-"test/random/aggregates/slt_good_16.test" = 5777
-"test/random/aggregates/slt_good_17.test" = 5761
-"test/random/aggregates/slt_good_18.test" = 5815
-"test/random/aggregates/slt_good_19.test" = 5855
-"test/random/aggregates/slt_good_2.test" = 5654
-"test/random/aggregates/slt_good_20.test" = 5758
-"test/random/aggregates/slt_good_21.test" = 5764
-"test/random/aggregates/slt_good_22.test" = 5755
-"test/random/aggregates/slt_good_23.test" = 5729
-"test/random/aggregates/slt_good_24.test" = 5650
-"test/random/aggregates/slt_good_25.test" = 5611
-"test/random/aggregates/slt_good_26.test" = 5757
-"test/random/aggregates/slt_good_27.test" = 5813
-"test/random/aggregates/slt_good_28.test" = 5715
-"test/random/aggregates/slt_good_29.test" = 5739
-"test/random/aggregates/slt_good_3.test" = 5777
-"test/random/aggregates/slt_good_30.test" = 5637
-"test/random/aggregates/slt_good_31.test" = 5670
-"test/random/aggregates/slt_good_32.test" = 5724
-"test/random/aggregates/slt_good_33.test" = 5723
-"test/random/aggregates/slt_good_34.test" = 5737
-"test/random/aggregates/slt_good_35.test" = 5675
-"test/random/aggregates/slt_good_36.test" = 5814
-"test/random/aggregates/slt_good_37.test" = 5707
-"test/random/aggregates/slt_good_38.test" = 5710
-"test/random/aggregates/slt_good_39.test" = 5839
-"test/random/aggregates/slt_good_4.test" = 5815
-"test/random/aggregates/slt_good_40.test" = 5719
-"test/random/aggregates/slt_good_41.test" = 5816
-"test/random/aggregates/slt_good_42.test" = 5708
-"test/random/aggregates/slt_good_43.test" = 5845
-"test/random/aggregates/slt_good_44.test" = 5860
-"test/random/aggregates/slt_good_45.test" = 5741
-"test/random/aggregates/slt_good_46.test" = 5730
-"test/random/aggregates/slt_good_47.test" = 5794
-"test/random/aggregates/slt_good_48.test" = 5736
-"test/random/aggregates/slt_good_49.test" = 5824
-"test/random/aggregates/slt_good_5.test" = 5800
-"test/random/aggregates/slt_good_50.test" = 5802
-"test/random/aggregates/slt_good_51.test" = 5750
-"test/random/aggregates/slt_good_52.test" = 5764
-"test/random/aggregates/slt_good_53.test" = 5843
-"test/random/aggregates/slt_good_54.test" = 5870
-"test/random/aggregates/slt_good_55.test" = 5836
-"test/random/aggregates/slt_good_56.test" = 5762
-"test/random/aggregates/slt_good_57.test" = 5738
-"test/random/aggregates/slt_good_58.test" = 5779
-"test/random/aggregates/slt_good_59.test" = 5777
-"test/random/aggregates/slt_good_6.test" = 5763
-"test/random/aggregates/slt_good_60.test" = 5734
-"test/random/aggregates/slt_good_61.test" = 5765
-"test/random/aggregates/slt_good_62.test" = 5799
-"test/random/aggregates/slt_good_63.test" = 5707
-"test/random/aggregates/slt_good_64.test" = 5774
-"test/random/aggregates/slt_good_65.test" = 5748
-"test/random/aggregates/slt_good_66.test" = 5732
-"test/random/aggregates/slt_good_67.test" = 5696
-"test/random/aggregates/slt_good_68.test" = 5664
-"test/random/aggregates/slt_good_69.test" = 5744
-"test/random/aggregates/slt_good_7.test" = 5793
-"test/random/aggregates/slt_good_70.test" = 5690
-"test/random/aggregates/slt_good_71.test" = 5698
-"test/random/aggregates/slt_good_72.test" = 5755
-"test/random/aggregates/slt_good_73.test" = 5715
-"test/random/aggregates/slt_good_74.test" = 5688
-"test/random/aggregates/slt_good_75.test" = 5618
-"test/random/aggregates/slt_good_76.test" = 5707
-"test/random/aggregates/slt_good_77.test" = 5664
-"test/random/aggregates/slt_good_78.test" = 5723
-"test/random/aggregates/slt_good_79.test" = 5706
-"test/random/aggregates/slt_good_8.test" = 5795
-"test/random/aggregates/slt_good_80.test" = 5776
-"test/random/aggregates/slt_good_81.test" = 5741
-"test/random/aggregates/slt_good_82.test" = 5709
-"test/random/aggregates/slt_good_83.test" = 5775
-"test/random/aggregates/slt_good_84.test" = 5864
-"test/random/aggregates/slt_good_85.test" = 5773
-"test/random/aggregates/slt_good_86.test" = 5778
-"test/random/aggregates/slt_good_87.test" = 5732
-"test/random/aggregates/slt_good_88.test" = 5795
-"test/random/aggregates/slt_good_89.test" = 5764
-"test/random/aggregates/slt_good_9.test" = 5818
-"test/random/aggregates/slt_good_90.test" = 5796
-"test/random/aggregates/slt_good_91.test" = 5790
-"test/random/aggregates/slt_good_92.test" = 5763
-"test/random/aggregates/slt_good_93.test" = 5781
-"test/random/aggregates/slt_good_94.test" = 5834
-"test/random/aggregates/slt_good_95.test" = 5840
-"test/random/aggregates/slt_good_96.test" = 5700
-"test/random/aggregates/slt_good_97.test" = 5722
-"test/random/aggregates/slt_good_98.test" = 5778
-"test/random/aggregates/slt_good_99.test" = 5851
-"test/random/expr/slt_good_0.test" = 5148
-"test/random/expr/slt_good_1.test" = 6310
-"test/random/expr/slt_good_10.test" = 4785
-"test/random/expr/slt_good_100.test" = 4743
-"test/random/expr/slt_good_101.test" = 4779
-"test/random/expr/slt_good_102.test" = 4701
-"test/random/expr/slt_good_103.test" = 4697
-"test/random/expr/slt_good_104.test" = 4880
-"test/random/expr/slt_good_105.test" = 4827
-"test/random/expr/slt_good_106.test" = 4770
-"test/random/expr/slt_good_107.test" = 4812
-"test/random/expr/slt_good_108.test" = 4871
-"test/random/expr/slt_good_109.test" = 5076
-"test/random/expr/slt_good_11.test" = 4770
-"test/random/expr/slt_good_110.test" = 4875
-"test/random/expr/slt_good_111.test" = 4816
-"test/random/expr/slt_good_112.test" = 4790
-"test/random/expr/slt_good_113.test" = 4781
-"test/random/expr/slt_good_114.test" = 4870
-"test/random/expr/slt_good_115.test" = 4799
-"test/random/expr/slt_good_116.test" = 4757
-"test/random/expr/slt_good_117.test" = 4813
-"test/random/expr/slt_good_118.test" = 4747
-"test/random/expr/slt_good_119.test" = 4279
-"test/random/expr/slt_good_12.test" = 4809
-"test/random/expr/slt_good_13.test" = 5570
-"test/random/expr/slt_good_14.test" = 4793
-"test/random/expr/slt_good_15.test" = 4745
-"test/random/expr/slt_good_16.test" = 4762
-"test/random/expr/slt_good_17.test" = 4723
-"test/random/expr/slt_good_18.test" = 4763
-"test/random/expr/slt_good_19.test" = 4803
-"test/random/expr/slt_good_2.test" = 6103
-"test/random/expr/slt_good_20.test" = 4785
-"test/random/expr/slt_good_21.test" = 4834
-"test/random/expr/slt_good_22.test" = 4878
-"test/random/expr/slt_good_23.test" = 4925
-"test/random/expr/slt_good_24.test" = 5294
-"test/random/expr/slt_good_25.test" = 5195
-"test/random/expr/slt_good_26.test" = 5113
-"test/random/expr/slt_good_27.test" = 5092
-"test/random/expr/slt_good_28.test" = 5062
-"test/random/expr/slt_good_29.test" = 6035
-"test/random/expr/slt_good_3.test" = 4733
-"test/random/expr/slt_good_30.test" = 5570
-"test/random/expr/slt_good_31.test" = 5295
-"test/random/expr/slt_good_32.test" = 5187
-"test/random/expr/slt_good_33.test" = 5196
-"test/random/expr/slt_good_34.test" = 5030
-"test/random/expr/slt_good_35.test" = 4984
-"test/random/expr/slt_good_36.test" = 4917
-"test/random/expr/slt_good_37.test" = 4936
-"test/random/expr/slt_good_38.test" = 4920
-"test/random/expr/slt_good_39.test" = 4812
-"test/random/expr/slt_good_4.test" = 4734
-"test/random/expr/slt_good_40.test" = 4806
-"test/random/expr/slt_good_41.test" = 4857
-"test/random/expr/slt_good_42.test" = 4859
-"test/random/expr/slt_good_43.test" = 4725
-"test/random/expr/slt_good_44.test" = 4922
-"test/random/expr/slt_good_45.test" = 4900
-"test/random/expr/slt_good_46.test" = 5001
-"test/random/expr/slt_good_47.test" = 4855
-"test/random/expr/slt_good_48.test" = 4916
-"test/random/expr/slt_good_49.test" = 4900
-"test/random/expr/slt_good_5.test" = 4725
-"test/random/expr/slt_good_50.test" = 4859
-"test/random/expr/slt_good_51.test" = 4813
-"test/random/expr/slt_good_52.test" = 4860
-"test/random/expr/slt_good_53.test" = 4849
-"test/random/expr/slt_good_54.test" = 4615
-"test/random/expr/slt_good_55.test" = 4941
-"test/random/expr/slt_good_56.test" = 4797
-"test/random/expr/slt_good_57.test" = 4903
-"test/random/expr/slt_good_58.test" = 4876
-"test/random/expr/slt_good_59.test" = 4859
-"test/random/expr/slt_good_6.test" = 4781
-"test/random/expr/slt_good_60.test" = 4895
-"test/random/expr/slt_good_61.test" = 4821
-"test/random/expr/slt_good_62.test" = 4821
-"test/random/expr/slt_good_63.test" = 4790
-"test/random/expr/slt_good_64.test" = 4790
-"test/random/expr/slt_good_65.test" = 4466
-"test/random/expr/slt_good_66.test" = 4710
-"test/random/expr/slt_good_67.test" = 4811
-"test/random/expr/slt_good_68.test" = 4806
-"test/random/expr/slt_good_69.test" = 4885
-"test/random/expr/slt_good_7.test" = 4803
-"test/random/expr/slt_good_70.test" = 4876
-"test/random/expr/slt_good_71.test" = 4839
-"test/random/expr/slt_good_72.test" = 4845
-"test/random/expr/slt_good_73.test" = 4837
-"test/random/expr/slt_good_74.test" = 4836
-"test/random/expr/slt_good_75.test" = 4746
-"test/random/expr/slt_good_76.test" = 4348
-"test/random/expr/slt_good_77.test" = 4749
-"test/random/expr/slt_good_78.test" = 4892
-"test/random/expr/slt_good_79.test" = 4853
-"test/random/expr/slt_good_8.test" = 4762
-"test/random/expr/slt_good_80.test" = 4803
-"test/random/expr/slt_good_81.test" = 4888
-"test/random/expr/slt_good_82.test" = 4840
-"test/random/expr/slt_good_83.test" = 4792
-"test/random/expr/slt_good_84.test" = 4808
-"test/random/expr/slt_good_85.test" = 4831
-"test/random/expr/slt_good_86.test" = 4746
-"test/random/expr/slt_good_87.test" = 4314
-"test/random/expr/slt_good_88.test" = 4725
-"test/random/expr/slt_good_89.test" = 4866
-"test/random/expr/slt_good_9.test" = 4843
-"test/random/expr/slt_good_90.test" = 4892
-"test/random/expr/slt_good_91.test" = 4773
-"test/random/expr/slt_good_92.test" = 4773
-"test/random/expr/slt_good_93.test" = 4822
-"test/random/expr/slt_good_94.test" = 4867
-"test/random/expr/slt_good_95.test" = 4804
-"test/random/expr/slt_good_96.test" = 4734
-"test/random/expr/slt_good_97.test" = 4705
-"test/random/expr/slt_good_98.test" = 4343
-"test/random/expr/slt_good_99.test" = 4672
-"test/random/groupby/slt_good_0.test" = 12
-"test/random/groupby/slt_good_1.test" = 13
-"test/random/groupby/slt_good_10.test" = 12
-"test/random/groupby/slt_good_11.test" = 12
-"test/random/groupby/slt_good_12.test" = 12
-"test/random/groupby/slt_good_13.test" = 12
-"test/random/groupby/slt_good_2.test" = 12
-"test/random/groupby/slt_good_3.test" = 12
-"test/random/groupby/slt_good_4.test" = 12
-"test/random/groupby/slt_good_5.test" = 12
-"test/random/groupby/slt_good_6.test" = 12
-"test/random/groupby/slt_good_7.test" = 12
-"test/random/groupby/slt_good_8.test" = 12
-"test/random/groupby/slt_good_9.test" = 12
-"test/random/select/slt_good_0.test" = 8759
-"test/random/select/slt_good_1.test" = 8593
-"test/random/select/slt_good_10.test" = 8393
-"test/random/select/slt_good_100.test" = 8221
-"test/random/select/slt_good_101.test" = 8224
-"test/random/select/slt_good_102.test" = 8199
-"test/random/select/slt_good_103.test" = 8220
-"test/random/select/slt_good_104.test" = 8229
-"test/random/select/slt_good_105.test" = 8215
-"test/random/select/slt_good_106.test" = 8266
-"test/random/select/slt_good_107.test" = 8211
-"test/random/select/slt_good_108.test" = 8183
-"test/random/select/slt_good_109.test" = 8271
-"test/random/select/slt_good_11.test" = 8397
-"test/random/select/slt_good_110.test" = 8296
-"test/random/select/slt_good_111.test" = 8236
-"test/random/select/slt_good_112.test" = 8223
-"test/random/select/slt_good_113.test" = 8238
-"test/random/select/slt_good_114.test" = 8174
-"test/random/select/slt_good_115.test" = 8174
-"test/random/select/slt_good_116.test" = 8273
-"test/random/select/slt_good_117.test" = 8175
-"test/random/select/slt_good_118.test" = 8192
-"test/random/select/slt_good_119.test" = 8209
-"test/random/select/slt_good_12.test" = 8429
-"test/random/select/slt_good_120.test" = 8228
-"test/random/select/slt_good_121.test" = 8237
-"test/random/select/slt_good_122.test" = 8158
-"test/random/select/slt_good_123.test" = 8213
-"test/random/select/slt_good_124.test" = 2295
-"test/random/select/slt_good_125.test" = 12
-"test/random/select/slt_good_126.test" = 12
-"test/random/select/slt_good_13.test" = 8415
-"test/random/select/slt_good_14.test" = 8448
-"test/random/select/slt_good_15.test" = 8409
-"test/random/select/slt_good_16.test" = 8411
-"test/random/select/slt_good_17.test" = 8384
-"test/random/select/slt_good_18.test" = 8381
-"test/random/select/slt_good_19.test" = 8388
-"test/random/select/slt_good_2.test" = 8543
-"test/random/select/slt_good_20.test" = 8373
-"test/random/select/slt_good_21.test" = 8388
-"test/random/select/slt_good_22.test" = 8368
-"test/random/select/slt_good_23.test" = 8429
-"test/random/select/slt_good_24.test" = 8321
-"test/random/select/slt_good_25.test" = 8429
-"test/random/select/slt_good_26.test" = 8311
-"test/random/select/slt_good_27.test" = 8362
-"test/random/select/slt_good_28.test" = 8313
-"test/random/select/slt_good_29.test" = 8369
-"test/random/select/slt_good_3.test" = 8573
-"test/random/select/slt_good_30.test" = 8321
-"test/random/select/slt_good_31.test" = 8298
-"test/random/select/slt_good_32.test" = 8321
-"test/random/select/slt_good_33.test" = 8320
-"test/random/select/slt_good_34.test" = 8255
-"test/random/select/slt_good_35.test" = 8321
-"test/random/select/slt_good_36.test" = 8266
-"test/random/select/slt_good_37.test" = 8360
-"test/random/select/slt_good_38.test" = 8304
-"test/random/select/slt_good_39.test" = 8333
-"test/random/select/slt_good_4.test" = 8487
-"test/random/select/slt_good_40.test" = 8353
-"test/random/select/slt_good_41.test" = 8216
-"test/random/select/slt_good_42.test" = 8268
-"test/random/select/slt_good_43.test" = 8263
-"test/random/select/slt_good_44.test" = 8272
-"test/random/select/slt_good_45.test" = 8315
-"test/random/select/slt_good_46.test" = 8301
-"test/random/select/slt_good_47.test" = 8327
-"test/random/select/slt_good_48.test" = 8298
-"test/random/select/slt_good_49.test" = 8267
-"test/random/select/slt_good_5.test" = 8483
-"test/random/select/slt_good_50.test" = 8310
-"test/random/select/slt_good_51.test" = 8227
-"test/random/select/slt_good_52.test" = 8270
-"test/random/select/slt_good_53.test" = 8249
-"test/random/select/slt_good_54.test" = 8282
-"test/random/select/slt_good_55.test" = 8284
-"test/random/select/slt_good_56.test" = 8316
-"test/random/select/slt_good_57.test" = 8222
-"test/random/select/slt_good_58.test" = 8229
-"test/random/select/slt_good_59.test" = 8255
-"test/random/select/slt_good_6.test" = 8445
-"test/random/select/slt_good_60.test" = 8207
-"test/random/select/slt_good_61.test" = 8248
-"test/random/select/slt_good_62.test" = 8250
-"test/random/select/slt_good_63.test" = 8267
-"test/random/select/slt_good_64.test" = 8272
-"test/random/select/slt_good_65.test" = 8273
-"test/random/select/slt_good_66.test" = 8275
-"test/random/select/slt_good_67.test" = 8293
-"test/random/select/slt_good_68.test" = 8250
-"test/random/select/slt_good_69.test" = 8234
-"test/random/select/slt_good_7.test" = 8515
-"test/random/select/slt_good_70.test" = 8283
-"test/random/select/slt_good_71.test" = 8270
-"test/random/select/slt_good_72.test" = 8238
-"test/random/select/slt_good_73.test" = 8302
-"test/random/select/slt_good_74.test" = 8282
-"test/random/select/slt_good_75.test" = 8213
-"test/random/select/slt_good_76.test" = 8204
-"test/random/select/slt_good_77.test" = 8196
-"test/random/select/slt_good_78.test" = 8238
-"test/random/select/slt_good_79.test" = 8247
-"test/random/select/slt_good_8.test" = 8441
-"test/random/select/slt_good_80.test" = 8277
-"test/random/select/slt_good_81.test" = 8307
-"test/random/select/slt_good_82.test" = 8215
-"test/random/select/slt_good_83.test" = 8264
-"test/random/select/slt_good_84.test" = 8186
-"test/random/select/slt_good_85.test" = 8243
-"test/random/select/slt_good_86.test" = 8211
-"test/random/select/slt_good_87.test" = 8295
-"test/random/select/slt_good_88.test" = 8202
-"test/random/select/slt_good_89.test" = 8255
-"test/random/select/slt_good_9.test" = 8423
-"test/random/select/slt_good_90.test" = 8228
-"test/random/select/slt_good_91.test" = 8258
-"test/random/select/slt_good_92.test" = 8267
-"test/random/select/slt_good_93.test" = 8185
-"test/random/select/slt_good_94.test" = 8267
-"test/random/select/slt_good_95.test" = 8299
-"test/random/select/slt_good_96.test" = 8203
-"test/random/select/slt_good_97.test" = 8239
-"test/random/select/slt_good_98.test" = 8216
-"test/random/select/slt_good_99.test" = 8195
-"test/select1.test" = 345
-"test/select2.test" = 344
-"test/select3.test" = 1039
-"test/select4.test" = 1282
-"test/select5.test" = 740
+[files."test/evidence/in1.test"]
+pass = 27
+
+[files."test/evidence/in1.test".unsupported]
+"in subquery" = 76
+"operator in/2" = 2
+"operator in/4" = 13
+"operator in/5" = 12
+"operator in/9" = 2
+
+[files."test/evidence/in2.test"]
+pass = 4
+
+[files."test/evidence/in2.test".unsupported]
+"in subquery" = 1
+"operator in/2" = 12
+"operator in/3" = 12
+"statement expected to fail" = 4
+"type real" = 12
+
+[files."test/evidence/slt_lang_aggfunc.test"]
+pass = 5
+
+[files."test/evidence/slt_lang_createtrigger.test"]
+pass = 5
+
+[files."test/evidence/slt_lang_createtrigger.test".unsupported]
+"statement CreateTrigger" = 10
+"statement DropTrigger" = 10
+"statement expected to fail" = 1
+
+[files."test/evidence/slt_lang_createview.test"]
+pass = 6
+
+[files."test/evidence/slt_lang_createview.test".unsupported]
+"statement CreateView" = 1
+"statement expected to fail" = 6
+view = 2
+
+[files."test/evidence/slt_lang_dropindex.test"]
+pass = 6
+
+[files."test/evidence/slt_lang_dropindex.test".unsupported]
+"statement expected to fail" = 2
+
+[files."test/evidence/slt_lang_droptable.test"]
+pass = 9
+
+[files."test/evidence/slt_lang_droptable.test".unsupported]
+"statement expected to fail" = 3
+
+[files."test/evidence/slt_lang_droptrigger.test"]
+pass = 5
+
+[files."test/evidence/slt_lang_droptrigger.test".unsupported]
+"statement CreateTrigger" = 2
+"statement DropTrigger" = 1
+"statement expected to fail" = 3
+"table changed by unsupported statement CreateTrigger" = 1
+
+[files."test/evidence/slt_lang_dropview.test"]
+pass = 6
+
+[files."test/evidence/slt_lang_dropview.test".unsupported]
+"statement CreateView" = 2
+"statement expected to fail" = 2
+view = 3
+
+[files."test/evidence/slt_lang_reindex.test"]
+pass = 5
+
+[files."test/evidence/slt_lang_reindex.test".unsupported]
+"statement expected to fail" = 1
+
+[files."test/evidence/slt_lang_replace.test"]
+pass = 6
+
+[files."test/evidence/slt_lang_replace.test".unsupported]
+"insert or replace" = 2
+"table changed by excluded statement (unparsed)" = 3
+"table changed by unsupported statement Insert" = 1
+
+[files."test/evidence/slt_lang_update.test"]
+pass = 5
+
+[files."test/evidence/slt_lang_update.test".unsupported]
+"statement Update" = 11
+"statement expected to fail" = 2
+"table changed by unsupported statement Update" = 9
+
+[files."test/index/between/1/slt_good_0.test"]
+pass = 0
+
+[files."test/index/between/1/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10017
+"type real" = 5
+
+[files."test/index/between/10/slt_good_0.test"]
+pass = 0
+
+[files."test/index/between/10/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10028
+"type real" = 5
+
+[files."test/index/between/10/slt_good_1.test"]
+pass = 0
+
+[files."test/index/between/10/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10024
+"type real" = 5
+
+[files."test/index/between/10/slt_good_2.test"]
+pass = 0
+
+[files."test/index/between/10/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/between/10/slt_good_3.test"]
+pass = 0
+
+[files."test/index/between/10/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/between/10/slt_good_4.test"]
+pass = 0
+
+[files."test/index/between/10/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/between/10/slt_good_5.test"]
+pass = 0
+
+[files."test/index/between/10/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10026
+"type real" = 5
+
+[files."test/index/between/100/slt_good_0.test"]
+pass = 0
+
+[files."test/index/between/100/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10118
+"type real" = 5
+
+[files."test/index/between/100/slt_good_1.test"]
+pass = 0
+
+[files."test/index/between/100/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10120
+"type real" = 5
+
+[files."test/index/between/100/slt_good_2.test"]
+pass = 0
+
+[files."test/index/between/100/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10116
+"type real" = 5
+
+[files."test/index/between/100/slt_good_3.test"]
+pass = 0
+
+[files."test/index/between/100/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10116
+"type real" = 5
+
+[files."test/index/between/100/slt_good_4.test"]
+pass = 0
+
+[files."test/index/between/100/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10120
+"type real" = 5
+
+[files."test/index/between/1000/slt_good_0.test"]
+pass = 0
+
+[files."test/index/between/1000/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 3787
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_0.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10029
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_1.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10025
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_10.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_10.test".unsupported]
+"table changed by unsupported statement CreateTable" = 4256
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_11.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_11.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_12.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_12.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10026
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_13.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_13.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_14.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_14.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_15.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_15.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10025
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_16.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_16.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_17.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_17.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10026
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_18.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_18.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10029
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_19.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_19.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10026
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_2.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10032
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_20.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_20.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_21.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_21.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10025
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_22.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_22.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10028
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_23.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_23.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10028
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_24.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_24.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10028
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_25.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_25.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10025
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_26.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_26.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10026
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_27.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_27.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10028
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_28.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_28.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10028
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_29.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_29.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_3.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_30.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_30.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_31.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_31.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10028
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_32.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_32.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_33.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_33.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10029
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_34.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_34.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_4.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10025
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_5.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_6.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_6.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10031
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_7.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_7.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10029
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_8.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_8.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10027
+"type real" = 5
+
+[files."test/index/commute/10/slt_good_9.test"]
+pass = 0
+
+[files."test/index/commute/10/slt_good_9.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10029
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_0.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10117
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_1.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10115
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_10.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_10.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10119
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_11.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_11.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10118
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_12.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_12.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10118
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_2.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10118
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_3.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10116
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_4.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10119
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_5.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10116
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_6.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_6.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10117
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_7.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_7.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10118
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_8.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_8.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10117
+"type real" = 5
+
+[files."test/index/commute/100/slt_good_9.test"]
+pass = 0
+
+[files."test/index/commute/100/slt_good_9.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10118
+"type real" = 5
+
+[files."test/index/commute/1000/slt_good_0.test"]
+pass = 0
+
+[files."test/index/commute/1000/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 4736
+"type real" = 5
+
+[files."test/index/commute/1000/slt_good_1.test"]
+pass = 0
+
+[files."test/index/commute/1000/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10578
+"type real" = 5
+
+[files."test/index/commute/1000/slt_good_2.test"]
+pass = 0
+
+[files."test/index/commute/1000/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 11016
+"type real" = 5
+
+[files."test/index/commute/1000/slt_good_3.test"]
+pass = 0
+
+[files."test/index/commute/1000/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 11020
+"type real" = 5
+
+[files."test/index/delete/1/slt_good_0.test"]
+pass = 0
+
+[files."test/index/delete/1/slt_good_0.test".unsupported]
+"statement Delete" = 1785
+"table changed by unsupported statement CreateTable" = 9117
+"type real" = 5
+
+[files."test/index/delete/10/slt_good_0.test"]
+pass = 0
+
+[files."test/index/delete/10/slt_good_0.test".unsupported]
+"statement Delete" = 2127
+"table changed by unsupported statement CreateTable" = 8598
+"type real" = 5
+
+[files."test/index/delete/10/slt_good_1.test"]
+pass = 0
+
+[files."test/index/delete/10/slt_good_1.test".unsupported]
+"statement Delete" = 2071
+"table changed by unsupported statement CreateTable" = 8698
+"type real" = 5
+
+[files."test/index/delete/10/slt_good_2.test"]
+pass = 0
+
+[files."test/index/delete/10/slt_good_2.test".unsupported]
+"statement Delete" = 1832
+"table changed by unsupported statement CreateTable" = 7553
+"type real" = 5
+
+[files."test/index/delete/10/slt_good_3.test"]
+pass = 0
+
+[files."test/index/delete/10/slt_good_3.test".unsupported]
+"statement Delete" = 1930
+"table changed by unsupported statement CreateTable" = 8130
+"type real" = 5
+
+[files."test/index/delete/10/slt_good_4.test"]
+pass = 0
+
+[files."test/index/delete/10/slt_good_4.test".unsupported]
+"statement Delete" = 1945
+"table changed by unsupported statement CreateTable" = 8649
+"type real" = 5
+
+[files."test/index/delete/10/slt_good_5.test"]
+pass = 0
+
+[files."test/index/delete/10/slt_good_5.test".unsupported]
+"statement Delete" = 2085
+"table changed by unsupported statement CreateTable" = 8263
+"type real" = 5
+
+[files."test/index/delete/100/slt_good_0.test"]
+pass = 0
+
+[files."test/index/delete/100/slt_good_0.test".unsupported]
+"statement Delete" = 1535
+"table changed by unsupported statement CreateTable" = 9605
+"type real" = 5
+
+[files."test/index/delete/100/slt_good_1.test"]
+pass = 0
+
+[files."test/index/delete/100/slt_good_1.test".unsupported]
+"statement Delete" = 1280
+"table changed by unsupported statement CreateTable" = 9610
+"type real" = 5
+
+[files."test/index/delete/100/slt_good_2.test"]
+pass = 0
+
+[files."test/index/delete/100/slt_good_2.test".unsupported]
+"statement Delete" = 1455
+"table changed by unsupported statement CreateTable" = 9573
+"type real" = 5
+
+[files."test/index/delete/100/slt_good_3.test"]
+pass = 0
+
+[files."test/index/delete/100/slt_good_3.test".unsupported]
+"statement Delete" = 1342
+"table changed by unsupported statement CreateTable" = 9595
+"type real" = 5
+
+[files."test/index/delete/1000/slt_good_0.test"]
+pass = 0
+
+[files."test/index/delete/1000/slt_good_0.test".unsupported]
+"statement Delete" = 210
+"table changed by unsupported statement CreateTable" = 11709
+"type real" = 5
+
+[files."test/index/delete/1000/slt_good_1.test"]
+pass = 0
+
+[files."test/index/delete/1000/slt_good_1.test".unsupported]
+"statement Delete" = 180
+"table changed by unsupported statement CreateTable" = 11653
+"type real" = 5
+
+[files."test/index/delete/10000/slt_good_0.test"]
+pass = 0
+
+[files."test/index/delete/10000/slt_good_0.test".unsupported]
+"statement Delete" = 100
+"table changed by unsupported statement CreateTable" = 20242
+"type real" = 5
+
+[files."test/index/in/10/slt_good_0.test"]
+pass = 0
+
+[files."test/index/in/10/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10030
+"type real" = 5
+
+[files."test/index/in/10/slt_good_1.test"]
+pass = 0
+
+[files."test/index/in/10/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10031
+"type real" = 5
+
+[files."test/index/in/10/slt_good_2.test"]
+pass = 0
+
+[files."test/index/in/10/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10030
+"type real" = 5
+
+[files."test/index/in/10/slt_good_3.test"]
+pass = 0
+
+[files."test/index/in/10/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10032
+"type real" = 5
+
+[files."test/index/in/10/slt_good_4.test"]
+pass = 0
+
+[files."test/index/in/10/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10033
+"type real" = 5
+
+[files."test/index/in/10/slt_good_5.test"]
+pass = 0
+
+[files."test/index/in/10/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10033
+"type real" = 5
+
+[files."test/index/in/100/slt_good_0.test"]
+pass = 0
+
+[files."test/index/in/100/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10123
+"type real" = 5
+
+[files."test/index/in/100/slt_good_1.test"]
+pass = 0
+
+[files."test/index/in/100/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10122
+"type real" = 5
+
+[files."test/index/in/100/slt_good_2.test"]
+pass = 0
+
+[files."test/index/in/100/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10123
+"type real" = 5
+
+[files."test/index/in/100/slt_good_3.test"]
+pass = 0
+
+[files."test/index/in/100/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10121
+"type real" = 5
+
+[files."test/index/in/100/slt_good_4.test"]
+pass = 0
+
+[files."test/index/in/100/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10122
+"type real" = 5
+
+[files."test/index/in/1000/slt_good_0.test"]
+pass = 0
+
+[files."test/index/in/1000/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 11023
+"type real" = 5
+
+[files."test/index/in/1000/slt_good_1.test"]
+pass = 0
+
+[files."test/index/in/1000/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 11019
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_0.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_1.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10049
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_10.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_10.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_11.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_11.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_12.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_12.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_13.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_13.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_14.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_14.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_15.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_15.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_16.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_16.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10045
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_17.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_17.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10049
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_18.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_18.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_19.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_19.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_2.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_20.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_20.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_21.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_21.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_22.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_22.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_23.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_23.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_24.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_24.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_25.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_25.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_3.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_4.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_5.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_6.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_6.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10043
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_7.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_7.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_8.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_8.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby/10/slt_good_9.test"]
+pass = 0
+
+[files."test/index/orderby/10/slt_good_9.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10045
+"type real" = 5
+
+[files."test/index/orderby/100/slt_good_0.test"]
+pass = 0
+
+[files."test/index/orderby/100/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10136
+"type real" = 5
+
+[files."test/index/orderby/100/slt_good_1.test"]
+pass = 0
+
+[files."test/index/orderby/100/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10135
+"type real" = 5
+
+[files."test/index/orderby/100/slt_good_2.test"]
+pass = 0
+
+[files."test/index/orderby/100/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10137
+"type real" = 5
+
+[files."test/index/orderby/100/slt_good_3.test"]
+pass = 0
+
+[files."test/index/orderby/100/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10135
+"type real" = 5
+
+[files."test/index/orderby/1000/slt_good_0.test"]
+pass = 0
+
+[files."test/index/orderby/1000/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 11038
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_0.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_1.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_10.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_10.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_11.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_11.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_12.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_12.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_13.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_13.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_14.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_14.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_15.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_15.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10049
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_16.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_16.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_17.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_17.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10045
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_18.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_18.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10045
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_19.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_19.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_2.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_20.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_20.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_21.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_21.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_22.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_22.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10049
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_23.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_23.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_24.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_24.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10049
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_25.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_25.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_26.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_26.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_27.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_27.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_28.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_28.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_29.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_29.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10045
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_3.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10046
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_30.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_30.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_31.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_31.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_32.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_32.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_33.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_33.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10045
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_34.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_34.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_35.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_35.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10044
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_36.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_36.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_37.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_37.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_38.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_38.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_39.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_39.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_4.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_5.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_6.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_6.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10048
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_7.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_7.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10047
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_8.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_8.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10049
+"type real" = 5
+
+[files."test/index/orderby_nosort/10/slt_good_9.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/10/slt_good_9.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10050
+"type real" = 5
+
+[files."test/index/orderby_nosort/100/slt_good_0.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/100/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10144
+"type real" = 5
+
+[files."test/index/orderby_nosort/100/slt_good_1.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/100/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10136
+"type real" = 5
+
+[files."test/index/orderby_nosort/100/slt_good_2.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/100/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10137
+"type real" = 5
+
+[files."test/index/orderby_nosort/100/slt_good_3.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/100/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10138
+"type real" = 5
+
+[files."test/index/orderby_nosort/100/slt_good_4.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/100/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10136
+"type real" = 5
+
+[files."test/index/orderby_nosort/100/slt_good_5.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/100/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10137
+"type real" = 5
+
+[files."test/index/orderby_nosort/100/slt_good_6.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/100/slt_good_6.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10139
+"type real" = 5
+
+[files."test/index/orderby_nosort/1000/slt_good_0.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/1000/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 11035
+"type real" = 5
+
+[files."test/index/orderby_nosort/1000/slt_good_1.test"]
+pass = 0
+
+[files."test/index/orderby_nosort/1000/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 11038
+"type real" = 5
+
+[files."test/index/random/10/slt_good_0.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9507
+"type real" = 5
+
+[files."test/index/random/10/slt_good_1.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9519
+"type real" = 5
+
+[files."test/index/random/10/slt_good_10.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_10.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9549
+"type real" = 5
+
+[files."test/index/random/10/slt_good_11.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_11.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9476
+"type real" = 5
+
+[files."test/index/random/10/slt_good_12.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_12.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9438
+"type real" = 5
+
+[files."test/index/random/10/slt_good_13.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_13.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9487
+"type real" = 5
+
+[files."test/index/random/10/slt_good_14.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_14.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9456
+"type real" = 5
+
+[files."test/index/random/10/slt_good_2.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9564
+"type real" = 5
+
+[files."test/index/random/10/slt_good_3.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9639
+"type real" = 5
+
+[files."test/index/random/10/slt_good_4.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9468
+"type real" = 5
+
+[files."test/index/random/10/slt_good_5.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9649
+"type real" = 5
+
+[files."test/index/random/10/slt_good_6.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_6.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9574
+"type real" = 5
+
+[files."test/index/random/10/slt_good_7.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_7.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9536
+"type real" = 5
+
+[files."test/index/random/10/slt_good_8.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_8.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9517
+"type real" = 5
+
+[files."test/index/random/10/slt_good_9.test"]
+pass = 0
+
+[files."test/index/random/10/slt_good_9.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9526
+"type real" = 5
+
+[files."test/index/random/100/slt_good_0.test"]
+pass = 0
+
+[files."test/index/random/100/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9658
+"type real" = 5
+
+[files."test/index/random/100/slt_good_1.test"]
+pass = 0
+
+[files."test/index/random/100/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 9608
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_0.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_0.test".unsupported]
+"table changed by unsupported statement CreateTable" = 2027
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_1.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_1.test".unsupported]
+"table changed by unsupported statement CreateTable" = 1046
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_2.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_2.test".unsupported]
+"table changed by unsupported statement CreateTable" = 1022
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_3.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_3.test".unsupported]
+"table changed by unsupported statement CreateTable" = 1028
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_4.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_4.test".unsupported]
+"table changed by unsupported statement CreateTable" = 1027
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_5.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_5.test".unsupported]
+"table changed by unsupported statement CreateTable" = 4173
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_6.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_6.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10516
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_7.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_7.test".unsupported]
+"table changed by unsupported statement CreateTable" = 10562
+"type real" = 5
+
+[files."test/index/random/1000/slt_good_8.test"]
+pass = 0
+
+[files."test/index/random/1000/slt_good_8.test".unsupported]
+"table changed by unsupported statement CreateTable" = 4681
+"type real" = 5
+
+[files."test/index/view/10/slt_good_1.test"]
+pass = 1065
+
+[files."test/index/view/10/slt_good_1.test".unsupported]
+"statement CreateView" = 1065
+"table changed by unsupported statement CreateTable" = 1805
+"type real" = 5
+"union distinct" = 710
+view = 2485
+
+[files."test/index/view/10/slt_good_2.test"]
+pass = 1095
+
+[files."test/index/view/10/slt_good_2.test".unsupported]
+"statement CreateView" = 1095
+"table changed by unsupported statement CreateTable" = 1853
+"type real" = 5
+"union distinct" = 730
+view = 2555
+
+[files."test/index/view/10/slt_good_3.test"]
+pass = 1005
+
+[files."test/index/view/10/slt_good_3.test".unsupported]
+"statement CreateView" = 1005
+"table changed by unsupported statement CreateTable" = 1704
+"type real" = 5
+"union distinct" = 670
+view = 2345
+
+[files."test/index/view/10/slt_good_4.test"]
+pass = 1125
+
+[files."test/index/view/10/slt_good_4.test".unsupported]
+"statement CreateView" = 1125
+"table changed by unsupported statement CreateTable" = 1906
+"type real" = 5
+"union distinct" = 750
+view = 2625
+
+[files."test/index/view/10/slt_good_5.test"]
+pass = 1080
+
+[files."test/index/view/10/slt_good_5.test".unsupported]
+"statement CreateView" = 1080
+"table changed by unsupported statement CreateTable" = 1832
+"type real" = 5
+"union distinct" = 720
+view = 2520
+
+[files."test/index/view/10/slt_good_6.test"]
+pass = 915
+
+[files."test/index/view/10/slt_good_6.test".unsupported]
+"statement CreateView" = 915
+"table changed by unsupported statement CreateTable" = 1555
+"type real" = 5
+"union distinct" = 610
+view = 2135
+
+[files."test/index/view/10/slt_good_7.test"]
+pass = 1035
+
+[files."test/index/view/10/slt_good_7.test".unsupported]
+"statement CreateView" = 1035
+"table changed by unsupported statement CreateTable" = 1756
+"type real" = 5
+"union distinct" = 690
+view = 2415
+
+[files."test/index/view/100/slt_good_0.test"]
+pass = 1140
+
+[files."test/index/view/100/slt_good_0.test".unsupported]
+"statement CreateView" = 1140
+"table changed by unsupported statement CreateTable" = 2021
+"type real" = 5
+"union distinct" = 760
+view = 2660
+
+[files."test/index/view/100/slt_good_1.test"]
+pass = 1050
+
+[files."test/index/view/100/slt_good_1.test".unsupported]
+"statement CreateView" = 1050
+"table changed by unsupported statement CreateTable" = 1867
+"type real" = 5
+"union distinct" = 700
+view = 2450
+
+[files."test/index/view/100/slt_good_2.test"]
+pass = 1080
+
+[files."test/index/view/100/slt_good_2.test".unsupported]
+"statement CreateView" = 1080
+"table changed by unsupported statement CreateTable" = 1918
+"type real" = 5
+"union distinct" = 720
+view = 2520
+
+[files."test/index/view/100/slt_good_3.test"]
+pass = 930
+
+[files."test/index/view/100/slt_good_3.test".unsupported]
+"statement CreateView" = 930
+"table changed by unsupported statement CreateTable" = 1667
+"type real" = 5
+"union distinct" = 620
+view = 2170
+
+[files."test/index/view/100/slt_good_4.test"]
+pass = 1020
+
+[files."test/index/view/100/slt_good_4.test".unsupported]
+"statement CreateView" = 1020
+"table changed by unsupported statement CreateTable" = 1818
+"type real" = 5
+"union distinct" = 680
+view = 2380
+
+[files."test/index/view/100/slt_good_5.test"]
+pass = 1080
+
+[files."test/index/view/100/slt_good_5.test".unsupported]
+"statement CreateView" = 1080
+"table changed by unsupported statement CreateTable" = 1917
+"type real" = 5
+"union distinct" = 720
+view = 2520
+
+[files."test/index/view/1000/slt_good_0.test"]
+pass = 870
+
+[files."test/index/view/1000/slt_good_0.test".unsupported]
+"statement CreateView" = 870
+"table changed by unsupported statement CreateTable" = 2468
+"type real" = 5
+"union distinct" = 580
+view = 2030
+
+[files."test/index/view/10000/slt_good_0.test"]
+pass = 90
+
+[files."test/index/view/10000/slt_good_0.test".unsupported]
+"statement CreateView" = 90
+"table changed by unsupported statement CreateTable" = 10167
+"type real" = 5
+"union distinct" = 60
+view = 210
+
+[files."test/random/aggregates/slt_good_0.test"]
+pass = 5813
+
+[files."test/random/aggregates/slt_good_0.test".unsupported]
+aggregate = 2039
+"expression Cast" = 1045
+"operator in/2" = 162
+"operator in/3" = 38
+"operator in/4" = 17
+"operator in/5" = 13
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_1.test"]
+pass = 5609
+
+[files."test/random/aggregates/slt_good_1.test".unsupported]
+aggregate = 2366
+"expression Cast" = 972
+"join left" = 1
+"operator in/2" = 124
+"operator in/3" = 49
+"operator in/4" = 11
+"operator in/5" = 6
+"operator in/6" = 1
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_10.test"]
+pass = 5713
+
+[files."test/random/aggregates/slt_good_10.test".unsupported]
+aggregate = 2000
+"expression Cast" = 1129
+"join left" = 4
+"operator in/2" = 156
+"operator in/3" = 36
+"operator in/4" = 22
+"operator in/5" = 8
+"operator in/6" = 5
+"operator in/7" = 3
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_100.test"]
+pass = 5739
+
+[files."test/random/aggregates/slt_good_100.test".unsupported]
+aggregate = 2006
+"expression Cast" = 1076
+"join left" = 2
+"operator in/2" = 187
+"operator in/3" = 46
+"operator in/4" = 22
+"operator in/5" = 2
+"operator in/6" = 2
+"operator in/9" = 1
+
+[files."test/random/aggregates/slt_good_101.test"]
+pass = 5797
+
+[files."test/random/aggregates/slt_good_101.test".unsupported]
+aggregate = 1960
+"expression Cast" = 1146
+"join left" = 1
+"operator in/2" = 154
+"operator in/3" = 49
+"operator in/4" = 25
+"operator in/5" = 6
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_102.test"]
+pass = 5793
+
+[files."test/random/aggregates/slt_good_102.test".unsupported]
+aggregate = 2055
+"expression Cast" = 972
+"operator in/2" = 168
+"operator in/3" = 38
+"operator in/4" = 21
+"operator in/5" = 8
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_103.test"]
+pass = 5784
+
+[files."test/random/aggregates/slt_good_103.test".unsupported]
+aggregate = 2030
+"expression Cast" = 1023
+"join left" = 3
+"operator in/2" = 174
+"operator in/3" = 42
+"operator in/4" = 24
+"operator in/5" = 10
+"operator in/6" = 1
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_104.test"]
+pass = 5781
+
+[files."test/random/aggregates/slt_good_104.test".unsupported]
+aggregate = 2013
+"expression Cast" = 1050
+"join left" = 3
+"operator in/2" = 158
+"operator in/3" = 52
+"operator in/4" = 26
+"operator in/5" = 12
+"operator in/6" = 1
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_105.test"]
+pass = 5749
+
+[files."test/random/aggregates/slt_good_105.test".unsupported]
+aggregate = 2044
+"expression Cast" = 1053
+"join left" = 1
+"operator in/2" = 179
+"operator in/3" = 49
+"operator in/4" = 19
+"operator in/5" = 8
+"operator in/9" = 1
+
+[files."test/random/aggregates/slt_good_106.test"]
+pass = 5710
+
+[files."test/random/aggregates/slt_good_106.test".unsupported]
+aggregate = 2056
+"expression Cast" = 1045
+"join left" = 5
+"operator in/2" = 181
+"operator in/3" = 48
+"operator in/4" = 18
+"operator in/5" = 9
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_107.test"]
+pass = 5693
+
+[files."test/random/aggregates/slt_good_107.test".unsupported]
+aggregate = 2199
+"expression Cast" = 1043
+"operator in/2" = 139
+"operator in/3" = 35
+"operator in/4" = 17
+"operator in/5" = 5
+"operator in/6" = 2
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_108.test"]
+pass = 5846
+
+[files."test/random/aggregates/slt_good_108.test".unsupported]
+aggregate = 2033
+"expression Cast" = 1037
+"join left" = 2
+"operator in/2" = 156
+"operator in/3" = 49
+"operator in/4" = 26
+"operator in/5" = 6
+"operator in/6" = 3
+"operator in/7" = 3
+
+[files."test/random/aggregates/slt_good_109.test"]
+pass = 5759
+
+[files."test/random/aggregates/slt_good_109.test".unsupported]
+aggregate = 2075
+"expression Cast" = 1011
+"operator in/2" = 153
+"operator in/3" = 45
+"operator in/4" = 16
+"operator in/5" = 10
+"operator in/6" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_11.test"]
+pass = 5793
+
+[files."test/random/aggregates/slt_good_11.test".unsupported]
+aggregate = 2029
+"expression Cast" = 1039
+"join left" = 2
+"operator in/2" = 177
+"operator in/3" = 44
+"operator in/4" = 16
+"operator in/5" = 8
+"operator in/6" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_110.test"]
+pass = 5819
+
+[files."test/random/aggregates/slt_good_110.test".unsupported]
+aggregate = 2009
+"expression Cast" = 1062
+"join left" = 2
+"operator in/2" = 176
+"operator in/3" = 51
+"operator in/4" = 15
+"operator in/5" = 6
+"operator in/6" = 5
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_111.test"]
+pass = 5784
+
+[files."test/random/aggregates/slt_good_111.test".unsupported]
+aggregate = 2011
+"expression Cast" = 1010
+"join left" = 2
+"operator in/2" = 168
+"operator in/3" = 38
+"operator in/4" = 16
+"operator in/5" = 6
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_112.test"]
+pass = 5747
+
+[files."test/random/aggregates/slt_good_112.test".unsupported]
+aggregate = 2084
+"expression Cast" = 1035
+"join left" = 1
+"operator in/2" = 161
+"operator in/3" = 55
+"operator in/4" = 16
+"operator in/5" = 12
+"operator in/6" = 4
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_113.test"]
+pass = 5740
+
+[files."test/random/aggregates/slt_good_113.test".unsupported]
+aggregate = 2075
+"expression Cast" = 1036
+"join left" = 1
+"operator in/2" = 161
+"operator in/3" = 43
+"operator in/4" = 25
+"operator in/5" = 5
+
+[files."test/random/aggregates/slt_good_114.test"]
+pass = 5711
+
+[files."test/random/aggregates/slt_good_114.test".unsupported]
+aggregate = 2039
+"expression Cast" = 1087
+"operator in/2" = 168
+"operator in/3" = 39
+"operator in/4" = 30
+"operator in/5" = 6
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_115.test"]
+pass = 5763
+
+[files."test/random/aggregates/slt_good_115.test".unsupported]
+aggregate = 2079
+"expression Cast" = 1045
+"operator in/2" = 158
+"operator in/3" = 44
+"operator in/4" = 25
+"operator in/5" = 6
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_116.test"]
+pass = 5744
+
+[files."test/random/aggregates/slt_good_116.test".unsupported]
+aggregate = 2059
+"expression Cast" = 1048
+"join left" = 2
+"operator in/2" = 182
+"operator in/3" = 54
+"operator in/4" = 22
+"operator in/5" = 3
+"operator in/6" = 2
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_117.test"]
+pass = 5643
+
+[files."test/random/aggregates/slt_good_117.test".unsupported]
+aggregate = 2128
+"expression Cast" = 1064
+"join left" = 1
+"operator in/2" = 168
+"operator in/3" = 45
+"operator in/4" = 17
+"operator in/5" = 8
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_118.test"]
+pass = 5715
+
+[files."test/random/aggregates/slt_good_118.test".unsupported]
+aggregate = 2217
+"expression Cast" = 968
+"join left" = 1
+"operator in/2" = 157
+"operator in/3" = 40
+"operator in/4" = 15
+"operator in/5" = 2
+"operator in/6" = 4
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_119.test"]
+pass = 5808
+
+[files."test/random/aggregates/slt_good_119.test".unsupported]
+aggregate = 2026
+"expression Cast" = 1010
+"operator in/2" = 160
+"operator in/3" = 36
+"operator in/4" = 25
+"operator in/5" = 9
+"operator in/6" = 6
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_12.test"]
+pass = 5719
+
+[files."test/random/aggregates/slt_good_12.test".unsupported]
+aggregate = 2015
+"expression Cast" = 1034
+"operator in/2" = 181
+"operator in/3" = 43
+"operator in/4" = 16
+"operator in/5" = 9
+"operator in/6" = 4
+
+[files."test/random/aggregates/slt_good_120.test"]
+pass = 5744
+
+[files."test/random/aggregates/slt_good_120.test".unsupported]
+aggregate = 2020
+"expression Cast" = 1065
+"join left" = 3
+"operator in/2" = 159
+"operator in/3" = 48
+"operator in/4" = 20
+"operator in/5" = 7
+"operator in/6" = 3
+"operator in/7" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_121.test"]
+pass = 5755
+
+[files."test/random/aggregates/slt_good_121.test".unsupported]
+aggregate = 1981
+"expression Cast" = 1052
+"operator in/2" = 182
+"operator in/3" = 47
+"operator in/4" = 20
+"operator in/5" = 11
+"operator in/6" = 3
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_122.test"]
+pass = 5736
+
+[files."test/random/aggregates/slt_good_122.test".unsupported]
+aggregate = 2070
+"expression Cast" = 1062
+"join left" = 2
+"operator in/2" = 172
+"operator in/3" = 47
+"operator in/4" = 18
+"operator in/5" = 5
+"operator in/6" = 2
+"operator in/7" = 3
+
+[files."test/random/aggregates/slt_good_123.test"]
+pass = 5631
+
+[files."test/random/aggregates/slt_good_123.test".unsupported]
+aggregate = 2087
+"expression Cast" = 1116
+"join left" = 1
+"operator in/2" = 158
+"operator in/3" = 47
+"operator in/4" = 20
+"operator in/5" = 13
+"operator in/6" = 6
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_124.test"]
+pass = 5799
+
+[files."test/random/aggregates/slt_good_124.test".unsupported]
+aggregate = 2033
+"expression Cast" = 1027
+"join left" = 3
+"operator in/2" = 182
+"operator in/3" = 42
+"operator in/4" = 18
+"operator in/5" = 9
+"operator in/6" = 1
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_125.test"]
+pass = 5703
+
+[files."test/random/aggregates/slt_good_125.test".unsupported]
+aggregate = 2019
+"expression Cast" = 1116
+"join left" = 2
+"operator in/2" = 190
+"operator in/3" = 52
+"operator in/4" = 11
+"operator in/5" = 5
+"operator in/6" = 2
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_126.test"]
+pass = 5778
+
+[files."test/random/aggregates/slt_good_126.test".unsupported]
+aggregate = 1963
+"expression Cast" = 1097
+"join left" = 3
+"operator in/2" = 174
+"operator in/3" = 48
+"operator in/4" = 20
+"operator in/5" = 6
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_127.test"]
+pass = 5750
+
+[files."test/random/aggregates/slt_good_127.test".unsupported]
+aggregate = 2072
+"expression Cast" = 1069
+"join left" = 2
+"operator in/10" = 1
+"operator in/2" = 166
+"operator in/3" = 41
+"operator in/4" = 23
+"operator in/5" = 9
+"operator in/6" = 2
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_128.test"]
+pass = 5755
+
+[files."test/random/aggregates/slt_good_128.test".unsupported]
+aggregate = 1946
+"expression Cast" = 1115
+"operator in/2" = 173
+"operator in/3" = 39
+"operator in/4" = 23
+"operator in/5" = 5
+"operator in/6" = 3
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_129.test"]
+pass = 447
+
+[files."test/random/aggregates/slt_good_129.test".unsupported]
+aggregate = 172
+"expression Cast" = 96
+"operator in/2" = 11
+"operator in/3" = 4
+"operator in/5" = 1
+
+[files."test/random/aggregates/slt_good_13.test"]
+pass = 5666
+
+[files."test/random/aggregates/slt_good_13.test".unsupported]
+aggregate = 2229
+"expression Cast" = 1012
+"join left" = 1
+"operator in/2" = 153
+"operator in/3" = 34
+"operator in/4" = 13
+"operator in/5" = 12
+"operator in/6" = 7
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_14.test"]
+pass = 5787
+
+[files."test/random/aggregates/slt_good_14.test".unsupported]
+aggregate = 1937
+"expression Cast" = 1088
+"join left" = 2
+"operator in/2" = 170
+"operator in/3" = 51
+"operator in/4" = 22
+"operator in/5" = 8
+"operator in/6" = 6
+"operator in/7" = 3
+"operator in/9" = 1
+
+[files."test/random/aggregates/slt_good_15.test"]
+pass = 5866
+
+[files."test/random/aggregates/slt_good_15.test".unsupported]
+aggregate = 1954
+"expression Cast" = 1036
+"join left" = 3
+"operator in/2" = 172
+"operator in/3" = 36
+"operator in/4" = 13
+"operator in/5" = 11
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_16.test"]
+pass = 5777
+
+[files."test/random/aggregates/slt_good_16.test".unsupported]
+aggregate = 2000
+"expression Cast" = 1057
+"join left" = 2
+"operator in/2" = 161
+"operator in/3" = 51
+"operator in/4" = 18
+"operator in/5" = 10
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_17.test"]
+pass = 5761
+
+[files."test/random/aggregates/slt_good_17.test".unsupported]
+aggregate = 1987
+"expression Cast" = 1070
+"join left" = 2
+"operator in/2" = 163
+"operator in/3" = 42
+"operator in/4" = 17
+"operator in/5" = 2
+"operator in/6" = 6
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_18.test"]
+pass = 5815
+
+[files."test/random/aggregates/slt_good_18.test".unsupported]
+aggregate = 2021
+"expression Cast" = 1096
+"operator in/2" = 171
+"operator in/3" = 51
+"operator in/4" = 18
+"operator in/5" = 8
+"operator in/6" = 1
+
+[files."test/random/aggregates/slt_good_19.test"]
+pass = 5855
+
+[files."test/random/aggregates/slt_good_19.test".unsupported]
+aggregate = 2001
+"expression Cast" = 1043
+"join left" = 2
+"operator in/2" = 173
+"operator in/3" = 38
+"operator in/4" = 16
+"operator in/5" = 9
+"operator in/6" = 4
+"operator in/7" = 5
+
+[files."test/random/aggregates/slt_good_2.test"]
+pass = 5654
+
+[files."test/random/aggregates/slt_good_2.test".unsupported]
+aggregate = 2234
+"expression Cast" = 986
+"join left" = 1
+"operator in/2" = 174
+"operator in/3" = 27
+"operator in/4" = 16
+"operator in/5" = 10
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_20.test"]
+pass = 5758
+
+[files."test/random/aggregates/slt_good_20.test".unsupported]
+aggregate = 2011
+"expression Cast" = 1040
+"join left" = 1
+"operator in/2" = 160
+"operator in/3" = 51
+"operator in/4" = 22
+"operator in/5" = 3
+"operator in/6" = 4
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_21.test"]
+pass = 5764
+
+[files."test/random/aggregates/slt_good_21.test".unsupported]
+aggregate = 2064
+"expression Cast" = 1038
+"join left" = 2
+"operator in/2" = 180
+"operator in/3" = 45
+"operator in/4" = 18
+"operator in/5" = 7
+"operator in/6" = 1
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_22.test"]
+pass = 5755
+
+[files."test/random/aggregates/slt_good_22.test".unsupported]
+aggregate = 2004
+"expression Cast" = 1090
+"join left" = 2
+"operator in/2" = 165
+"operator in/3" = 50
+"operator in/4" = 22
+"operator in/5" = 9
+"operator in/6" = 4
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_23.test"]
+pass = 5729
+
+[files."test/random/aggregates/slt_good_23.test".unsupported]
+aggregate = 2040
+"expression Cast" = 1058
+"join left" = 2
+"operator in/2" = 175
+"operator in/3" = 53
+"operator in/4" = 15
+"operator in/5" = 5
+"operator in/6" = 3
+"operator in/7" = 4
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_24.test"]
+pass = 5650
+
+[files."test/random/aggregates/slt_good_24.test".unsupported]
+aggregate = 2197
+"expression Cast" = 1022
+"join left" = 2
+"operator in/2" = 169
+"operator in/3" = 38
+"operator in/4" = 16
+"operator in/5" = 9
+"operator in/6" = 6
+
+[files."test/random/aggregates/slt_good_25.test"]
+pass = 5611
+
+[files."test/random/aggregates/slt_good_25.test".unsupported]
+aggregate = 2115
+"expression Cast" = 1115
+"operator in/2" = 156
+"operator in/3" = 38
+"operator in/4" = 22
+"operator in/5" = 8
+"operator in/6" = 3
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_26.test"]
+pass = 5757
+
+[files."test/random/aggregates/slt_good_26.test".unsupported]
+aggregate = 2041
+"expression Cast" = 1044
+"join left" = 2
+"operator in/2" = 183
+"operator in/3" = 41
+"operator in/4" = 20
+"operator in/5" = 4
+"operator in/6" = 5
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_27.test"]
+pass = 5813
+
+[files."test/random/aggregates/slt_good_27.test".unsupported]
+aggregate = 2058
+"expression Cast" = 984
+"operator in/2" = 192
+"operator in/3" = 46
+"operator in/4" = 26
+"operator in/5" = 6
+"operator in/6" = 6
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_28.test"]
+pass = 5715
+
+[files."test/random/aggregates/slt_good_28.test".unsupported]
+aggregate = 2117
+"expression Cast" = 1006
+"join left" = 3
+"operator in/2" = 164
+"operator in/3" = 48
+"operator in/4" = 24
+"operator in/5" = 6
+"operator in/6" = 3
+"operator in/8" = 2
+
+[files."test/random/aggregates/slt_good_29.test"]
+pass = 5739
+
+[files."test/random/aggregates/slt_good_29.test".unsupported]
+aggregate = 2104
+"expression Cast" = 1095
+"join left" = 4
+"operator in/2" = 164
+"operator in/3" = 34
+"operator in/4" = 8
+"operator in/5" = 6
+"operator in/6" = 1
+
+[files."test/random/aggregates/slt_good_3.test"]
+pass = 5777
+
+[files."test/random/aggregates/slt_good_3.test".unsupported]
+aggregate = 2001
+"expression Cast" = 1052
+"join left" = 1
+"operator in/2" = 180
+"operator in/3" = 50
+"operator in/4" = 18
+"operator in/5" = 10
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_30.test"]
+pass = 5637
+
+[files."test/random/aggregates/slt_good_30.test".unsupported]
+aggregate = 2168
+"expression Cast" = 1064
+"join left" = 2
+"operator in/2" = 159
+"operator in/3" = 50
+"operator in/4" = 15
+"operator in/5" = 5
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_31.test"]
+pass = 5670
+
+[files."test/random/aggregates/slt_good_31.test".unsupported]
+aggregate = 2085
+"expression Cast" = 1069
+"join left" = 1
+"operator in/2" = 167
+"operator in/3" = 45
+"operator in/4" = 17
+"operator in/5" = 6
+"operator in/6" = 1
+
+[files."test/random/aggregates/slt_good_32.test"]
+pass = 5724
+
+[files."test/random/aggregates/slt_good_32.test".unsupported]
+aggregate = 2090
+"expression Cast" = 1033
+"join left" = 1
+"operator in/2" = 174
+"operator in/3" = 48
+"operator in/4" = 17
+"operator in/5" = 12
+"operator in/6" = 1
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_33.test"]
+pass = 5723
+
+[files."test/random/aggregates/slt_good_33.test".unsupported]
+aggregate = 2051
+"expression Cast" = 1091
+"join left" = 2
+"operator in/2" = 197
+"operator in/3" = 43
+"operator in/4" = 16
+"operator in/5" = 8
+"operator in/6" = 3
+"operator in/7" = 1
+"operator in/8" = 3
+
+[files."test/random/aggregates/slt_good_34.test"]
+pass = 5737
+
+[files."test/random/aggregates/slt_good_34.test".unsupported]
+aggregate = 2126
+"expression Cast" = 993
+"operator in/2" = 171
+"operator in/3" = 39
+"operator in/4" = 16
+"operator in/5" = 11
+"operator in/6" = 6
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_35.test"]
+pass = 5675
+
+[files."test/random/aggregates/slt_good_35.test".unsupported]
+aggregate = 2211
+"expression Cast" = 1023
+"operator in/2" = 162
+"operator in/3" = 38
+"operator in/4" = 15
+"operator in/5" = 5
+"operator in/6" = 2
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_36.test"]
+pass = 5814
+
+[files."test/random/aggregates/slt_good_36.test".unsupported]
+aggregate = 2110
+"expression Cast" = 991
+"join left" = 3
+"operator in/2" = 159
+"operator in/3" = 39
+"operator in/4" = 12
+"operator in/5" = 5
+"operator in/6" = 4
+
+[files."test/random/aggregates/slt_good_37.test"]
+pass = 5707
+
+[files."test/random/aggregates/slt_good_37.test".unsupported]
+aggregate = 2098
+"expression Cast" = 1063
+"join left" = 2
+"operator in/2" = 158
+"operator in/3" = 37
+"operator in/4" = 20
+"operator in/5" = 11
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_38.test"]
+pass = 5710
+
+[files."test/random/aggregates/slt_good_38.test".unsupported]
+aggregate = 2170
+"expression Cast" = 1022
+"operator in/2" = 155
+"operator in/3" = 36
+"operator in/4" = 18
+"operator in/5" = 11
+"operator in/6" = 3
+"operator in/7" = 3
+
+[files."test/random/aggregates/slt_good_39.test"]
+pass = 5839
+
+[files."test/random/aggregates/slt_good_39.test".unsupported]
+aggregate = 2067
+"expression Cast" = 997
+"join left" = 2
+"operator in/2" = 152
+"operator in/3" = 36
+"operator in/4" = 15
+"operator in/5" = 9
+"operator in/7" = 3
+
+[files."test/random/aggregates/slt_good_4.test"]
+pass = 5815
+
+[files."test/random/aggregates/slt_good_4.test".unsupported]
+aggregate = 1950
+"expression Cast" = 1090
+"operator in/2" = 160
+"operator in/3" = 43
+"operator in/4" = 22
+"operator in/5" = 6
+"operator in/6" = 2
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_40.test"]
+pass = 5719
+
+[files."test/random/aggregates/slt_good_40.test".unsupported]
+aggregate = 2151
+"expression Cast" = 1019
+"join left" = 4
+"operator in/2" = 172
+"operator in/3" = 41
+"operator in/4" = 22
+"operator in/5" = 8
+"operator in/6" = 5
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_41.test"]
+pass = 5816
+
+[files."test/random/aggregates/slt_good_41.test".unsupported]
+aggregate = 2162
+"expression Cast" = 884
+"join left" = 2
+"operator in/2" = 145
+"operator in/3" = 41
+"operator in/4" = 31
+"operator in/5" = 2
+"operator in/6" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_42.test"]
+pass = 5708
+
+[files."test/random/aggregates/slt_good_42.test".unsupported]
+aggregate = 2145
+"expression Cast" = 966
+"join left" = 1
+"operator in/2" = 164
+"operator in/3" = 42
+"operator in/4" = 8
+"operator in/5" = 10
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_43.test"]
+pass = 5845
+
+[files."test/random/aggregates/slt_good_43.test".unsupported]
+aggregate = 2051
+"expression Cast" = 988
+"join left" = 1
+"operator in/2" = 164
+"operator in/3" = 40
+"operator in/4" = 20
+"operator in/5" = 7
+"operator in/6" = 3
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_44.test"]
+pass = 5860
+
+[files."test/random/aggregates/slt_good_44.test".unsupported]
+aggregate = 2024
+"expression Cast" = 1044
+"join left" = 1
+"operator in/2" = 163
+"operator in/3" = 36
+"operator in/4" = 11
+"operator in/5" = 8
+"operator in/6" = 1
+"operator in/7" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_45.test"]
+pass = 5741
+
+[files."test/random/aggregates/slt_good_45.test".unsupported]
+aggregate = 2091
+"expression Cast" = 1069
+"join left" = 1
+"operator in/2" = 153
+"operator in/3" = 52
+"operator in/4" = 19
+"operator in/5" = 6
+"operator in/6" = 4
+
+[files."test/random/aggregates/slt_good_46.test"]
+pass = 5730
+
+[files."test/random/aggregates/slt_good_46.test".unsupported]
+aggregate = 2125
+"expression Cast" = 988
+"join left" = 1
+"operator in/2" = 179
+"operator in/3" = 45
+"operator in/4" = 22
+"operator in/5" = 9
+"operator in/6" = 3
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_47.test"]
+pass = 5794
+
+[files."test/random/aggregates/slt_good_47.test".unsupported]
+aggregate = 2076
+"expression Cast" = 1043
+"join left" = 1
+"operator in/2" = 140
+"operator in/3" = 39
+"operator in/4" = 14
+"operator in/5" = 5
+"operator in/6" = 1
+"operator in/7" = 2
+"operator in/9" = 1
+
+[files."test/random/aggregates/slt_good_48.test"]
+pass = 5736
+
+[files."test/random/aggregates/slt_good_48.test".unsupported]
+aggregate = 2100
+"expression Cast" = 998
+"join left" = 2
+"operator in/2" = 176
+"operator in/3" = 32
+"operator in/4" = 18
+"operator in/5" = 9
+"operator in/6" = 4
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_49.test"]
+pass = 5824
+
+[files."test/random/aggregates/slt_good_49.test".unsupported]
+aggregate = 2043
+"expression Cast" = 1001
+"join left" = 1
+"operator in/2" = 151
+"operator in/3" = 45
+"operator in/4" = 19
+"operator in/5" = 8
+"operator in/6" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_5.test"]
+pass = 5800
+
+[files."test/random/aggregates/slt_good_5.test".unsupported]
+aggregate = 2008
+"expression Cast" = 1076
+"join left" = 2
+"operator in/2" = 158
+"operator in/3" = 35
+"operator in/4" = 20
+"operator in/5" = 7
+"operator in/6" = 2
+"operator in/7" = 3
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_50.test"]
+pass = 5802
+
+[files."test/random/aggregates/slt_good_50.test".unsupported]
+aggregate = 2038
+"expression Cast" = 1023
+"join left" = 2
+"operator in/2" = 172
+"operator in/3" = 32
+"operator in/4" = 20
+"operator in/5" = 6
+"operator in/6" = 2
+
+[files."test/random/aggregates/slt_good_51.test"]
+pass = 5750
+
+[files."test/random/aggregates/slt_good_51.test".unsupported]
+aggregate = 2055
+"expression Cast" = 1043
+"operator in/2" = 167
+"operator in/3" = 38
+"operator in/4" = 21
+"operator in/5" = 9
+"operator in/6" = 1
+"operator in/7" = 3
+
+[files."test/random/aggregates/slt_good_52.test"]
+pass = 5764
+
+[files."test/random/aggregates/slt_good_52.test".unsupported]
+aggregate = 2200
+"expression Cast" = 920
+"join left" = 1
+"operator in/2" = 152
+"operator in/3" = 36
+"operator in/4" = 22
+"operator in/5" = 2
+"operator in/6" = 2
+
+[files."test/random/aggregates/slt_good_53.test"]
+pass = 5843
+
+[files."test/random/aggregates/slt_good_53.test".unsupported]
+aggregate = 2041
+"expression Cast" = 1002
+"join left" = 2
+"operator in/2" = 160
+"operator in/3" = 41
+"operator in/4" = 17
+"operator in/5" = 4
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_54.test"]
+pass = 5870
+
+[files."test/random/aggregates/slt_good_54.test".unsupported]
+aggregate = 2016
+"expression Cast" = 988
+"join left" = 3
+"operator in/2" = 175
+"operator in/3" = 30
+"operator in/4" = 18
+"operator in/5" = 13
+"operator in/6" = 5
+"operator in/7" = 2
+"operator in/8" = 2
+
+[files."test/random/aggregates/slt_good_55.test"]
+pass = 5836
+
+[files."test/random/aggregates/slt_good_55.test".unsupported]
+aggregate = 2015
+"expression Cast" = 999
+"join left" = 2
+"operator in/2" = 158
+"operator in/3" = 39
+"operator in/4" = 20
+"operator in/5" = 3
+"operator in/6" = 4
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_56.test"]
+pass = 5762
+
+[files."test/random/aggregates/slt_good_56.test".unsupported]
+aggregate = 2128
+"expression Cast" = 950
+"operator in/2" = 152
+"operator in/3" = 49
+"operator in/4" = 23
+"operator in/5" = 12
+"operator in/6" = 7
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_57.test"]
+pass = 5738
+
+[files."test/random/aggregates/slt_good_57.test".unsupported]
+aggregate = 2106
+"expression Cast" = 1030
+"join left" = 2
+"operator in/2" = 165
+"operator in/3" = 40
+"operator in/4" = 10
+"operator in/5" = 6
+"operator in/6" = 2
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_58.test"]
+pass = 5779
+
+[files."test/random/aggregates/slt_good_58.test".unsupported]
+aggregate = 2065
+"expression Cast" = 977
+"join left" = 2
+"operator in/2" = 142
+"operator in/3" = 45
+"operator in/4" = 16
+"operator in/5" = 4
+"operator in/6" = 6
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_59.test"]
+pass = 5777
+
+[files."test/random/aggregates/slt_good_59.test".unsupported]
+aggregate = 2121
+"expression Cast" = 953
+"operator in/2" = 141
+"operator in/3" = 27
+"operator in/4" = 20
+"operator in/5" = 5
+"operator in/6" = 1
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_6.test"]
+pass = 5763
+
+[files."test/random/aggregates/slt_good_6.test".unsupported]
+aggregate = 2022
+"expression Cast" = 1042
+"join left" = 3
+"operator in/2" = 182
+"operator in/3" = 50
+"operator in/4" = 28
+"operator in/5" = 8
+"operator in/6" = 4
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_60.test"]
+pass = 5734
+
+[files."test/random/aggregates/slt_good_60.test".unsupported]
+aggregate = 2070
+"expression Cast" = 1061
+"join left" = 5
+"operator in/2" = 169
+"operator in/3" = 45
+"operator in/4" = 18
+"operator in/5" = 7
+"operator in/6" = 2
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_61.test"]
+pass = 5765
+
+[files."test/random/aggregates/slt_good_61.test".unsupported]
+aggregate = 2019
+"expression Cast" = 1068
+"join left" = 3
+"operator in/2" = 155
+"operator in/3" = 44
+"operator in/4" = 21
+"operator in/5" = 11
+"operator in/7" = 3
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_62.test"]
+pass = 5799
+
+[files."test/random/aggregates/slt_good_62.test".unsupported]
+aggregate = 2050
+"expression Cast" = 1008
+"join left" = 1
+"operator in/2" = 172
+"operator in/3" = 48
+"operator in/4" = 25
+"operator in/5" = 6
+"operator in/6" = 6
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_63.test"]
+pass = 5707
+
+[files."test/random/aggregates/slt_good_63.test".unsupported]
+aggregate = 2231
+"expression Cast" = 958
+"join left" = 1
+"operator in/2" = 127
+"operator in/3" = 45
+"operator in/4" = 19
+"operator in/5" = 8
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_64.test"]
+pass = 5774
+
+[files."test/random/aggregates/slt_good_64.test".unsupported]
+aggregate = 2055
+"expression Cast" = 993
+"join left" = 1
+"operator in/2" = 177
+"operator in/3" = 40
+"operator in/4" = 22
+"operator in/5" = 9
+
+[files."test/random/aggregates/slt_good_65.test"]
+pass = 5748
+
+[files."test/random/aggregates/slt_good_65.test".unsupported]
+aggregate = 2099
+"expression Cast" = 1043
+"join left" = 2
+"operator in/2" = 143
+"operator in/3" = 38
+"operator in/4" = 22
+"operator in/5" = 7
+"operator in/6" = 4
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_66.test"]
+pass = 5732
+
+[files."test/random/aggregates/slt_good_66.test".unsupported]
+aggregate = 2088
+"expression Cast" = 998
+"join left" = 3
+"operator in/2" = 179
+"operator in/3" = 50
+"operator in/4" = 24
+"operator in/5" = 13
+"operator in/6" = 1
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_67.test"]
+pass = 5696
+
+[files."test/random/aggregates/slt_good_67.test".unsupported]
+aggregate = 2074
+"expression Cast" = 1064
+"operator in/2" = 170
+"operator in/3" = 47
+"operator in/4" = 16
+"operator in/5" = 10
+"operator in/6" = 4
+
+[files."test/random/aggregates/slt_good_68.test"]
+pass = 5664
+
+[files."test/random/aggregates/slt_good_68.test".unsupported]
+aggregate = 2140
+"expression Cast" = 1014
+"join left" = 2
+"operator in/2" = 163
+"operator in/3" = 51
+"operator in/4" = 27
+"operator in/5" = 7
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_69.test"]
+pass = 5744
+
+[files."test/random/aggregates/slt_good_69.test".unsupported]
+aggregate = 2089
+"expression Cast" = 1037
+"operator in/2" = 165
+"operator in/3" = 44
+"operator in/4" = 19
+"operator in/5" = 5
+"operator in/6" = 4
+"operator in/7" = 2
+
+[files."test/random/aggregates/slt_good_7.test"]
+pass = 5793
+
+[files."test/random/aggregates/slt_good_7.test".unsupported]
+aggregate = 1932
+"expression Cast" = 1101
+"join left" = 3
+"operator in/2" = 196
+"operator in/3" = 43
+"operator in/4" = 14
+"operator in/5" = 4
+"operator in/6" = 6
+
+[files."test/random/aggregates/slt_good_70.test"]
+pass = 5690
+
+[files."test/random/aggregates/slt_good_70.test".unsupported]
+aggregate = 2074
+"expression Cast" = 1065
+"operator in/2" = 167
+"operator in/3" = 56
+"operator in/4" = 21
+"operator in/5" = 8
+"operator in/6" = 2
+
+[files."test/random/aggregates/slt_good_71.test"]
+pass = 5698
+
+[files."test/random/aggregates/slt_good_71.test".unsupported]
+aggregate = 2103
+"expression Cast" = 1059
+"join left" = 2
+"operator in/2" = 160
+"operator in/3" = 46
+"operator in/4" = 20
+"operator in/5" = 6
+"operator in/6" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_72.test"]
+pass = 5755
+
+[files."test/random/aggregates/slt_good_72.test".unsupported]
+aggregate = 2133
+"expression Cast" = 1020
+"operator in/2" = 145
+"operator in/3" = 39
+"operator in/4" = 23
+"operator in/5" = 10
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_73.test"]
+pass = 5715
+
+[files."test/random/aggregates/slt_good_73.test".unsupported]
+aggregate = 2164
+"expression Cast" = 1026
+"join left" = 2
+"operator in/2" = 134
+"operator in/3" = 40
+"operator in/4" = 24
+"operator in/5" = 3
+"operator in/6" = 4
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_74.test"]
+pass = 5688
+
+[files."test/random/aggregates/slt_good_74.test".unsupported]
+aggregate = 2230
+"expression Cast" = 924
+"operator in/2" = 159
+"operator in/3" = 49
+"operator in/4" = 20
+"operator in/5" = 5
+"operator in/6" = 2
+
+[files."test/random/aggregates/slt_good_75.test"]
+pass = 5618
+
+[files."test/random/aggregates/slt_good_75.test".unsupported]
+aggregate = 2192
+"expression Cast" = 1078
+"operator in/2" = 139
+"operator in/3" = 53
+"operator in/4" = 17
+"operator in/5" = 5
+"operator in/6" = 5
+
+[files."test/random/aggregates/slt_good_76.test"]
+pass = 5707
+
+[files."test/random/aggregates/slt_good_76.test".unsupported]
+aggregate = 2106
+"expression Cast" = 1004
+"join left" = 1
+"operator in/2" = 187
+"operator in/3" = 39
+"operator in/4" = 18
+"operator in/5" = 6
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_77.test"]
+pass = 5664
+
+[files."test/random/aggregates/slt_good_77.test".unsupported]
+aggregate = 2041
+"expression Cast" = 1075
+"join left" = 3
+"operator in/2" = 164
+"operator in/3" = 45
+"operator in/4" = 22
+"operator in/5" = 9
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_78.test"]
+pass = 5723
+
+[files."test/random/aggregates/slt_good_78.test".unsupported]
+aggregate = 2041
+"expression Cast" = 1064
+"join left" = 1
+"operator in/2" = 189
+"operator in/3" = 43
+"operator in/4" = 20
+"operator in/5" = 11
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_79.test"]
+pass = 5706
+
+[files."test/random/aggregates/slt_good_79.test".unsupported]
+aggregate = 2087
+"expression Cast" = 1044
+"join left" = 3
+"operator in/2" = 167
+"operator in/3" = 42
+"operator in/4" = 13
+"operator in/5" = 6
+"operator in/6" = 1
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_8.test"]
+pass = 5795
+
+[files."test/random/aggregates/slt_good_8.test".unsupported]
+aggregate = 1961
+"expression Cast" = 1073
+"join left" = 1
+"operator in/2" = 181
+"operator in/3" = 52
+"operator in/4" = 15
+"operator in/5" = 7
+"operator in/6" = 6
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_80.test"]
+pass = 5776
+
+[files."test/random/aggregates/slt_good_80.test".unsupported]
+aggregate = 2089
+"expression Cast" = 1029
+"join left" = 2
+"operator in/2" = 160
+"operator in/3" = 28
+"operator in/4" = 16
+"operator in/5" = 14
+"operator in/6" = 2
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_81.test"]
+pass = 5741
+
+[files."test/random/aggregates/slt_good_81.test".unsupported]
+aggregate = 2071
+"expression Cast" = 1030
+"join left" = 2
+"operator in/2" = 150
+"operator in/3" = 51
+"operator in/4" = 24
+"operator in/5" = 7
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_82.test"]
+pass = 5709
+
+[files."test/random/aggregates/slt_good_82.test".unsupported]
+aggregate = 2022
+"expression Cast" = 1070
+"operator in/2" = 173
+"operator in/3" = 33
+"operator in/4" = 18
+"operator in/5" = 7
+"operator in/6" = 3
+"operator in/7" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_83.test"]
+pass = 5775
+
+[files."test/random/aggregates/slt_good_83.test".unsupported]
+aggregate = 2004
+"expression Cast" = 1098
+"join left" = 1
+"operator in/2" = 160
+"operator in/3" = 38
+"operator in/4" = 25
+"operator in/5" = 9
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_84.test"]
+pass = 5864
+
+[files."test/random/aggregates/slt_good_84.test".unsupported]
+aggregate = 1938
+"expression Cast" = 1100
+"join left" = 3
+"operator in/2" = 157
+"operator in/3" = 49
+"operator in/4" = 15
+"operator in/5" = 8
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_85.test"]
+pass = 5773
+
+[files."test/random/aggregates/slt_good_85.test".unsupported]
+aggregate = 2198
+"expression Cast" = 957
+"operator in/2" = 152
+"operator in/3" = 36
+"operator in/4" = 12
+"operator in/5" = 10
+"operator in/6" = 4
+"operator in/7" = 1
+"operator in/9" = 1
+
+[files."test/random/aggregates/slt_good_86.test"]
+pass = 5778
+
+[files."test/random/aggregates/slt_good_86.test".unsupported]
+aggregate = 2037
+"expression Cast" = 1015
+"join left" = 2
+"operator in/12" = 1
+"operator in/2" = 170
+"operator in/3" = 39
+"operator in/4" = 23
+"operator in/5" = 10
+"operator in/6" = 2
+"operator in/9" = 1
+
+[files."test/random/aggregates/slt_good_87.test"]
+pass = 5732
+
+[files."test/random/aggregates/slt_good_87.test".unsupported]
+aggregate = 2056
+"expression Cast" = 1078
+"join left" = 2
+"operator in/2" = 170
+"operator in/3" = 51
+"operator in/4" = 15
+"operator in/5" = 4
+
+[files."test/random/aggregates/slt_good_88.test"]
+pass = 5795
+
+[files."test/random/aggregates/slt_good_88.test".unsupported]
+aggregate = 2019
+"expression Cast" = 1058
+"join left" = 1
+"operator in/2" = 172
+"operator in/3" = 38
+"operator in/4" = 23
+"operator in/5" = 7
+"operator in/6" = 2
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_89.test"]
+pass = 5764
+
+[files."test/random/aggregates/slt_good_89.test".unsupported]
+aggregate = 2092
+"expression Cast" = 1080
+"join left" = 1
+"operator in/2" = 160
+"operator in/3" = 38
+"operator in/4" = 8
+"operator in/5" = 8
+"operator in/6" = 5
+"operator in/7" = 4
+
+[files."test/random/aggregates/slt_good_9.test"]
+pass = 5818
+
+[files."test/random/aggregates/slt_good_9.test".unsupported]
+aggregate = 1978
+"expression Cast" = 1032
+"join left" = 2
+"operator in/2" = 185
+"operator in/3" = 56
+"operator in/4" = 15
+"operator in/5" = 9
+"operator in/6" = 3
+"operator in/7" = 2
+"operator in/8" = 2
+
+[files."test/random/aggregates/slt_good_90.test"]
+pass = 5796
+
+[files."test/random/aggregates/slt_good_90.test".unsupported]
+aggregate = 1995
+"expression Cast" = 1070
+"join left" = 2
+"operator in/2" = 152
+"operator in/3" = 44
+"operator in/4" = 24
+"operator in/5" = 10
+"operator in/6" = 2
+"operator in/7" = 2
+"operator in/9" = 1
+
+[files."test/random/aggregates/slt_good_91.test"]
+pass = 5790
+
+[files."test/random/aggregates/slt_good_91.test".unsupported]
+aggregate = 2003
+"expression Cast" = 1050
+"operator in/2" = 174
+"operator in/3" = 36
+"operator in/4" = 21
+"operator in/5" = 6
+"operator in/6" = 3
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_92.test"]
+pass = 5763
+
+[files."test/random/aggregates/slt_good_92.test".unsupported]
+aggregate = 1988
+"expression Cast" = 1073
+"join left" = 2
+"operator in/2" = 179
+"operator in/3" = 36
+"operator in/4" = 11
+"operator in/5" = 4
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_93.test"]
+pass = 5781
+
+[files."test/random/aggregates/slt_good_93.test".unsupported]
+aggregate = 2013
+"expression Cast" = 1016
+"operator in/2" = 155
+"operator in/3" = 42
+"operator in/4" = 19
+"operator in/5" = 11
+"operator in/6" = 5
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_94.test"]
+pass = 5834
+
+[files."test/random/aggregates/slt_good_94.test".unsupported]
+aggregate = 2028
+"expression Cast" = 1044
+"operator in/2" = 178
+"operator in/3" = 25
+"operator in/4" = 20
+"operator in/5" = 6
+"operator in/6" = 3
+
+[files."test/random/aggregates/slt_good_95.test"]
+pass = 5840
+
+[files."test/random/aggregates/slt_good_95.test".unsupported]
+aggregate = 1996
+"expression Cast" = 1056
+"join left" = 1
+"operator in/2" = 167
+"operator in/3" = 45
+"operator in/4" = 21
+"operator in/5" = 5
+"operator in/6" = 6
+"operator in/7" = 1
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_96.test"]
+pass = 5700
+
+[files."test/random/aggregates/slt_good_96.test".unsupported]
+aggregate = 2175
+"expression Cast" = 1000
+"join left" = 1
+"operator in/2" = 144
+"operator in/3" = 39
+"operator in/4" = 21
+"operator in/5" = 10
+"operator in/6" = 2
+
+[files."test/random/aggregates/slt_good_97.test"]
+pass = 5722
+
+[files."test/random/aggregates/slt_good_97.test".unsupported]
+aggregate = 2033
+"expression Cast" = 1096
+"join left" = 1
+"operator in/2" = 172
+"operator in/3" = 45
+"operator in/4" = 16
+"operator in/5" = 6
+"operator in/6" = 3
+"operator in/7" = 3
+
+[files."test/random/aggregates/slt_good_98.test"]
+pass = 5778
+
+[files."test/random/aggregates/slt_good_98.test".unsupported]
+aggregate = 1994
+"expression Cast" = 1022
+"join left" = 2
+"operator in/2" = 207
+"operator in/3" = 48
+"operator in/4" = 13
+"operator in/5" = 10
+"operator in/6" = 3
+"operator in/7" = 1
+
+[files."test/random/aggregates/slt_good_99.test"]
+pass = 5851
+
+[files."test/random/aggregates/slt_good_99.test".unsupported]
+aggregate = 1991
+"expression Cast" = 994
+"join left" = 1
+"operator in/2" = 163
+"operator in/3" = 47
+"operator in/4" = 16
+"operator in/5" = 7
+"operator in/6" = 2
+"operator in/9" = 1
+
+[files."test/random/expr/slt_good_0.test"]
+pass = 5148
+
+[files."test/random/expr/slt_good_0.test".unsupported]
+aggregate = 3797
+"expression Cast" = 1067
+
+[files."test/random/expr/slt_good_1.test"]
+pass = 6310
+
+[files."test/random/expr/slt_good_1.test".unsupported]
+aggregate = 2740
+"expression Cast" = 962
+
+[files."test/random/expr/slt_good_10.test"]
+pass = 4785
+
+[files."test/random/expr/slt_good_10.test".unsupported]
+aggregate = 4121
+"expression Cast" = 1105
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_100.test"]
+pass = 4743
+
+[files."test/random/expr/slt_good_100.test".unsupported]
+aggregate = 4102
+"expression Cast" = 1164
+"operator in/2" = 2
+
+[files."test/random/expr/slt_good_101.test"]
+pass = 4779
+
+[files."test/random/expr/slt_good_101.test".unsupported]
+aggregate = 4127
+"expression Cast" = 1106
+
+[files."test/random/expr/slt_good_102.test"]
+pass = 4701
+
+[files."test/random/expr/slt_good_102.test".unsupported]
+aggregate = 4158
+"expression Cast" = 1152
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_103.test"]
+pass = 4697
+
+[files."test/random/expr/slt_good_103.test".unsupported]
+aggregate = 4172
+"expression Cast" = 1140
+"operator in/2" = 2
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_104.test"]
+pass = 4880
+
+[files."test/random/expr/slt_good_104.test".unsupported]
+aggregate = 3997
+"expression Cast" = 1135
+
+[files."test/random/expr/slt_good_105.test"]
+pass = 4827
+
+[files."test/random/expr/slt_good_105.test".unsupported]
+aggregate = 4168
+"expression Cast" = 1017
+
+[files."test/random/expr/slt_good_106.test"]
+pass = 4770
+
+[files."test/random/expr/slt_good_106.test".unsupported]
+aggregate = 4101
+"expression Cast" = 1141
+
+[files."test/random/expr/slt_good_107.test"]
+pass = 4812
+
+[files."test/random/expr/slt_good_107.test".unsupported]
+aggregate = 4079
+"expression Cast" = 1121
+
+[files."test/random/expr/slt_good_108.test"]
+pass = 4871
+
+[files."test/random/expr/slt_good_108.test".unsupported]
+aggregate = 4043
+"expression Cast" = 1098
+
+[files."test/random/expr/slt_good_109.test"]
+pass = 5076
+
+[files."test/random/expr/slt_good_109.test".unsupported]
+aggregate = 3888
+"expression Cast" = 1048
+
+[files."test/random/expr/slt_good_11.test"]
+pass = 4770
+
+[files."test/random/expr/slt_good_11.test".unsupported]
+aggregate = 4045
+"expression Cast" = 1197
+
+[files."test/random/expr/slt_good_110.test"]
+pass = 4875
+
+[files."test/random/expr/slt_good_110.test".unsupported]
+aggregate = 4051
+"expression Cast" = 1086
+
+[files."test/random/expr/slt_good_111.test"]
+pass = 4816
+
+[files."test/random/expr/slt_good_111.test".unsupported]
+aggregate = 4055
+"expression Cast" = 1140
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_112.test"]
+pass = 4790
+
+[files."test/random/expr/slt_good_112.test".unsupported]
+aggregate = 4117
+"expression Cast" = 1104
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_113.test"]
+pass = 4781
+
+[files."test/random/expr/slt_good_113.test".unsupported]
+aggregate = 4129
+"expression Cast" = 1101
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_114.test"]
+pass = 4870
+
+[files."test/random/expr/slt_good_114.test".unsupported]
+aggregate = 4006
+"expression Cast" = 1135
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_115.test"]
+pass = 4799
+
+[files."test/random/expr/slt_good_115.test".unsupported]
+aggregate = 4033
+"expression Cast" = 1180
+
+[files."test/random/expr/slt_good_116.test"]
+pass = 4757
+
+[files."test/random/expr/slt_good_116.test".unsupported]
+aggregate = 4080
+"expression Cast" = 1175
+
+[files."test/random/expr/slt_good_117.test"]
+pass = 4813
+
+[files."test/random/expr/slt_good_117.test".unsupported]
+aggregate = 4074
+"expression Cast" = 1124
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_118.test"]
+pass = 4747
+
+[files."test/random/expr/slt_good_118.test".unsupported]
+aggregate = 4111
+"expression Cast" = 1154
+
+[files."test/random/expr/slt_good_119.test"]
+pass = 4279
+
+[files."test/random/expr/slt_good_119.test".unsupported]
+aggregate = 3658
+"expression Cast" = 1001
+
+[files."test/random/expr/slt_good_12.test"]
+pass = 4809
+
+[files."test/random/expr/slt_good_12.test".unsupported]
+aggregate = 4096
+"expression Cast" = 1106
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_13.test"]
+pass = 5570
+
+[files."test/random/expr/slt_good_13.test".unsupported]
+aggregate = 3513
+"expression Cast" = 928
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_14.test"]
+pass = 4793
+
+[files."test/random/expr/slt_good_14.test".unsupported]
+aggregate = 4078
+"expression Cast" = 1139
+"operator in/2" = 2
+
+[files."test/random/expr/slt_good_15.test"]
+pass = 4745
+
+[files."test/random/expr/slt_good_15.test".unsupported]
+aggregate = 4096
+"expression Cast" = 1171
+
+[files."test/random/expr/slt_good_16.test"]
+pass = 4762
+
+[files."test/random/expr/slt_good_16.test".unsupported]
+aggregate = 4094
+"expression Cast" = 1156
+
+[files."test/random/expr/slt_good_17.test"]
+pass = 4723
+
+[files."test/random/expr/slt_good_17.test".unsupported]
+aggregate = 4171
+"expression Cast" = 1118
+
+[files."test/random/expr/slt_good_18.test"]
+pass = 4763
+
+[files."test/random/expr/slt_good_18.test".unsupported]
+aggregate = 4120
+"expression Cast" = 1128
+"operator in/3" = 1
+
+[files."test/random/expr/slt_good_19.test"]
+pass = 4803
+
+[files."test/random/expr/slt_good_19.test".unsupported]
+aggregate = 4083
+"expression Cast" = 1126
+
+[files."test/random/expr/slt_good_2.test"]
+pass = 6103
+
+[files."test/random/expr/slt_good_2.test".unsupported]
+aggregate = 3018
+"expression Cast" = 891
+
+[files."test/random/expr/slt_good_20.test"]
+pass = 4785
+
+[files."test/random/expr/slt_good_20.test".unsupported]
+aggregate = 4092
+"expression Cast" = 1135
+
+[files."test/random/expr/slt_good_21.test"]
+pass = 4834
+
+[files."test/random/expr/slt_good_21.test".unsupported]
+aggregate = 4030
+"expression Cast" = 1147
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_22.test"]
+pass = 4878
+
+[files."test/random/expr/slt_good_22.test".unsupported]
+aggregate = 4025
+"expression Cast" = 1108
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_23.test"]
+pass = 4925
+
+[files."test/random/expr/slt_good_23.test".unsupported]
+aggregate = 3972
+"expression Cast" = 1114
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_24.test"]
+pass = 5294
+
+[files."test/random/expr/slt_good_24.test".unsupported]
+aggregate = 3632
+"expression Cast" = 1085
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_25.test"]
+pass = 5195
+
+[files."test/random/expr/slt_good_25.test".unsupported]
+aggregate = 3760
+"expression Cast" = 1057
+
+[files."test/random/expr/slt_good_26.test"]
+pass = 5113
+
+[files."test/random/expr/slt_good_26.test".unsupported]
+aggregate = 3803
+"expression Cast" = 1095
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_27.test"]
+pass = 5092
+
+[files."test/random/expr/slt_good_27.test".unsupported]
+aggregate = 3865
+"expression Cast" = 1055
+
+[files."test/random/expr/slt_good_28.test"]
+pass = 5062
+
+[files."test/random/expr/slt_good_28.test".unsupported]
+aggregate = 3901
+"expression Cast" = 1047
+"operator in/2" = 1
+"operator in/3" = 1
+
+[files."test/random/expr/slt_good_29.test"]
+pass = 6035
+
+[files."test/random/expr/slt_good_29.test".unsupported]
+aggregate = 3132
+"expression Cast" = 844
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_3.test"]
+pass = 4733
+
+[files."test/random/expr/slt_good_3.test".unsupported]
+aggregate = 4232
+"expression Cast" = 1047
+
+[files."test/random/expr/slt_good_30.test"]
+pass = 5570
+
+[files."test/random/expr/slt_good_30.test".unsupported]
+aggregate = 3429
+"expression Cast" = 1012
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_31.test"]
+pass = 5295
+
+[files."test/random/expr/slt_good_31.test".unsupported]
+aggregate = 3665
+"expression Cast" = 1052
+
+[files."test/random/expr/slt_good_32.test"]
+pass = 5187
+
+[files."test/random/expr/slt_good_32.test".unsupported]
+aggregate = 3723
+"expression Cast" = 1102
+
+[files."test/random/expr/slt_good_33.test"]
+pass = 5196
+
+[files."test/random/expr/slt_good_33.test".unsupported]
+aggregate = 3763
+"expression Cast" = 1052
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_34.test"]
+pass = 5030
+
+[files."test/random/expr/slt_good_34.test".unsupported]
+aggregate = 3900
+"expression Cast" = 1082
+
+[files."test/random/expr/slt_good_35.test"]
+pass = 4984
+
+[files."test/random/expr/slt_good_35.test".unsupported]
+aggregate = 3915
+"expression Cast" = 1113
+
+[files."test/random/expr/slt_good_36.test"]
+pass = 4917
+
+[files."test/random/expr/slt_good_36.test".unsupported]
+aggregate = 4002
+"expression Cast" = 1093
+
+[files."test/random/expr/slt_good_37.test"]
+pass = 4936
+
+[files."test/random/expr/slt_good_37.test".unsupported]
+aggregate = 3977
+"expression Cast" = 1098
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_38.test"]
+pass = 4920
+
+[files."test/random/expr/slt_good_38.test".unsupported]
+aggregate = 3998
+"expression Cast" = 1094
+
+[files."test/random/expr/slt_good_39.test"]
+pass = 4812
+
+[files."test/random/expr/slt_good_39.test".unsupported]
+aggregate = 4092
+"expression Cast" = 1106
+"operator in/2" = 1
+"operator in/3" = 1
+
+[files."test/random/expr/slt_good_4.test"]
+pass = 4734
+
+[files."test/random/expr/slt_good_4.test".unsupported]
+aggregate = 4148
+"expression Cast" = 1130
+
+[files."test/random/expr/slt_good_40.test"]
+pass = 4806
+
+[files."test/random/expr/slt_good_40.test".unsupported]
+aggregate = 4099
+"expression Cast" = 1106
+"operator in/3" = 1
+
+[files."test/random/expr/slt_good_41.test"]
+pass = 4857
+
+[files."test/random/expr/slt_good_41.test".unsupported]
+aggregate = 4097
+"expression Cast" = 1058
+
+[files."test/random/expr/slt_good_42.test"]
+pass = 4859
+
+[files."test/random/expr/slt_good_42.test".unsupported]
+aggregate = 4075
+"expression Cast" = 1077
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_43.test"]
+pass = 4725
+
+[files."test/random/expr/slt_good_43.test".unsupported]
+aggregate = 4172
+"expression Cast" = 1115
+
+[files."test/random/expr/slt_good_44.test"]
+pass = 4922
+
+[files."test/random/expr/slt_good_44.test".unsupported]
+aggregate = 3986
+"expression Cast" = 1104
+
+[files."test/random/expr/slt_good_45.test"]
+pass = 4900
+
+[files."test/random/expr/slt_good_45.test".unsupported]
+aggregate = 3967
+"expression Cast" = 1144
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_46.test"]
+pass = 5001
+
+[files."test/random/expr/slt_good_46.test".unsupported]
+aggregate = 3932
+"expression Cast" = 1078
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_47.test"]
+pass = 4855
+
+[files."test/random/expr/slt_good_47.test".unsupported]
+aggregate = 3994
+"expression Cast" = 1163
+
+[files."test/random/expr/slt_good_48.test"]
+pass = 4916
+
+[files."test/random/expr/slt_good_48.test".unsupported]
+aggregate = 3968
+"expression Cast" = 1127
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_49.test"]
+pass = 4900
+
+[files."test/random/expr/slt_good_49.test".unsupported]
+aggregate = 4052
+"expression Cast" = 1059
+"operator in/3" = 1
+
+[files."test/random/expr/slt_good_5.test"]
+pass = 4725
+
+[files."test/random/expr/slt_good_5.test".unsupported]
+aggregate = 4166
+"expression Cast" = 1120
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_50.test"]
+pass = 4859
+
+[files."test/random/expr/slt_good_50.test".unsupported]
+aggregate = 4052
+"expression Cast" = 1101
+
+[files."test/random/expr/slt_good_51.test"]
+pass = 4813
+
+[files."test/random/expr/slt_good_51.test".unsupported]
+aggregate = 4115
+"expression Cast" = 1084
+
+[files."test/random/expr/slt_good_52.test"]
+pass = 4860
+
+[files."test/random/expr/slt_good_52.test".unsupported]
+aggregate = 4000
+"expression Cast" = 1152
+
+[files."test/random/expr/slt_good_53.test"]
+pass = 4849
+
+[files."test/random/expr/slt_good_53.test".unsupported]
+aggregate = 4060
+"expression Cast" = 1103
+
+[files."test/random/expr/slt_good_54.test"]
+pass = 4615
+
+[files."test/random/expr/slt_good_54.test".unsupported]
+aggregate = 4212
+"expression Cast" = 1185
+
+[files."test/random/expr/slt_good_55.test"]
+pass = 4941
+
+[files."test/random/expr/slt_good_55.test".unsupported]
+aggregate = 3973
+"expression Cast" = 1098
+
+[files."test/random/expr/slt_good_56.test"]
+pass = 4797
+
+[files."test/random/expr/slt_good_56.test".unsupported]
+aggregate = 4100
+"expression Cast" = 1115
+
+[files."test/random/expr/slt_good_57.test"]
+pass = 4903
+
+[files."test/random/expr/slt_good_57.test".unsupported]
+aggregate = 4058
+"expression Cast" = 1051
+
+[files."test/random/expr/slt_good_58.test"]
+pass = 4876
+
+[files."test/random/expr/slt_good_58.test".unsupported]
+aggregate = 4078
+"expression Cast" = 1058
+
+[files."test/random/expr/slt_good_59.test"]
+pass = 4859
+
+[files."test/random/expr/slt_good_59.test".unsupported]
+aggregate = 4009
+"expression Cast" = 1144
+
+[files."test/random/expr/slt_good_6.test"]
+pass = 4781
+
+[files."test/random/expr/slt_good_6.test".unsupported]
+aggregate = 4069
+"expression Cast" = 1162
+
+[files."test/random/expr/slt_good_60.test"]
+pass = 4895
+
+[files."test/random/expr/slt_good_60.test".unsupported]
+aggregate = 4037
+"expression Cast" = 1080
+
+[files."test/random/expr/slt_good_61.test"]
+pass = 4821
+
+[files."test/random/expr/slt_good_61.test".unsupported]
+aggregate = 4081
+"expression Cast" = 1109
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_62.test"]
+pass = 4821
+
+[files."test/random/expr/slt_good_62.test".unsupported]
+aggregate = 4081
+"expression Cast" = 1110
+
+[files."test/random/expr/slt_good_63.test"]
+pass = 4790
+
+[files."test/random/expr/slt_good_63.test".unsupported]
+aggregate = 4126
+"expression Cast" = 1095
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_64.test"]
+pass = 4790
+
+[files."test/random/expr/slt_good_64.test".unsupported]
+aggregate = 4106
+"expression Cast" = 1116
+
+[files."test/random/expr/slt_good_65.test"]
+pass = 4466
+
+[files."test/random/expr/slt_good_65.test".unsupported]
+aggregate = 4267
+"expression Cast" = 1279
+
+[files."test/random/expr/slt_good_66.test"]
+pass = 4710
+
+[files."test/random/expr/slt_good_66.test".unsupported]
+aggregate = 4120
+"expression Cast" = 1181
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_67.test"]
+pass = 4811
+
+[files."test/random/expr/slt_good_67.test".unsupported]
+aggregate = 4083
+"expression Cast" = 1117
+"operator in/3" = 1
+
+[files."test/random/expr/slt_good_68.test"]
+pass = 4806
+
+[files."test/random/expr/slt_good_68.test".unsupported]
+aggregate = 4084
+"expression Cast" = 1122
+
+[files."test/random/expr/slt_good_69.test"]
+pass = 4885
+
+[files."test/random/expr/slt_good_69.test".unsupported]
+aggregate = 4086
+"expression Cast" = 1041
+
+[files."test/random/expr/slt_good_7.test"]
+pass = 4803
+
+[files."test/random/expr/slt_good_7.test".unsupported]
+aggregate = 4066
+"expression Cast" = 1142
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_70.test"]
+pass = 4876
+
+[files."test/random/expr/slt_good_70.test".unsupported]
+aggregate = 4078
+"expression Cast" = 1058
+
+[files."test/random/expr/slt_good_71.test"]
+pass = 4839
+
+[files."test/random/expr/slt_good_71.test".unsupported]
+aggregate = 4064
+"expression Cast" = 1109
+
+[files."test/random/expr/slt_good_72.test"]
+pass = 4845
+
+[files."test/random/expr/slt_good_72.test".unsupported]
+aggregate = 4049
+"expression Cast" = 1117
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_73.test"]
+pass = 4837
+
+[files."test/random/expr/slt_good_73.test".unsupported]
+aggregate = 4081
+"expression Cast" = 1093
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_74.test"]
+pass = 4836
+
+[files."test/random/expr/slt_good_74.test".unsupported]
+aggregate = 4098
+"expression Cast" = 1077
+"operator in/3" = 1
+
+[files."test/random/expr/slt_good_75.test"]
+pass = 4746
+
+[files."test/random/expr/slt_good_75.test".unsupported]
+aggregate = 4089
+"expression Cast" = 1177
+
+[files."test/random/expr/slt_good_76.test"]
+pass = 4348
+
+[files."test/random/expr/slt_good_76.test".unsupported]
+aggregate = 4448
+"expression Cast" = 1216
+
+[files."test/random/expr/slt_good_77.test"]
+pass = 4749
+
+[files."test/random/expr/slt_good_77.test".unsupported]
+aggregate = 4104
+"expression Cast" = 1158
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_78.test"]
+pass = 4892
+
+[files."test/random/expr/slt_good_78.test".unsupported]
+aggregate = 4052
+"expression Cast" = 1066
+"operator in/2" = 2
+
+[files."test/random/expr/slt_good_79.test"]
+pass = 4853
+
+[files."test/random/expr/slt_good_79.test".unsupported]
+aggregate = 4057
+"expression Cast" = 1100
+"operator in/2" = 2
+
+[files."test/random/expr/slt_good_8.test"]
+pass = 4762
+
+[files."test/random/expr/slt_good_8.test".unsupported]
+aggregate = 4083
+"expression Cast" = 1165
+"operator in/2" = 2
+
+[files."test/random/expr/slt_good_80.test"]
+pass = 4803
+
+[files."test/random/expr/slt_good_80.test".unsupported]
+aggregate = 4089
+"expression Cast" = 1120
+
+[files."test/random/expr/slt_good_81.test"]
+pass = 4888
+
+[files."test/random/expr/slt_good_81.test".unsupported]
+aggregate = 3985
+"expression Cast" = 1138
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_82.test"]
+pass = 4840
+
+[files."test/random/expr/slt_good_82.test".unsupported]
+aggregate = 4082
+"expression Cast" = 1090
+
+[files."test/random/expr/slt_good_83.test"]
+pass = 4792
+
+[files."test/random/expr/slt_good_83.test".unsupported]
+aggregate = 4103
+"expression Cast" = 1117
+
+[files."test/random/expr/slt_good_84.test"]
+pass = 4808
+
+[files."test/random/expr/slt_good_84.test".unsupported]
+aggregate = 4072
+"expression Cast" = 1130
+"operator in/2" = 1
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_85.test"]
+pass = 4831
+
+[files."test/random/expr/slt_good_85.test".unsupported]
+aggregate = 4077
+"expression Cast" = 1102
+"operator in/3" = 1
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_86.test"]
+pass = 4746
+
+[files."test/random/expr/slt_good_86.test".unsupported]
+aggregate = 4199
+"expression Cast" = 1067
+
+[files."test/random/expr/slt_good_87.test"]
+pass = 4314
+
+[files."test/random/expr/slt_good_87.test".unsupported]
+aggregate = 4454
+"expression Cast" = 1244
+
+[files."test/random/expr/slt_good_88.test"]
+pass = 4725
+
+[files."test/random/expr/slt_good_88.test".unsupported]
+aggregate = 4142
+"expression Cast" = 1145
+
+[files."test/random/expr/slt_good_89.test"]
+pass = 4866
+
+[files."test/random/expr/slt_good_89.test".unsupported]
+aggregate = 4038
+"expression Cast" = 1106
+"operator in/2" = 1
+"operator in/3" = 1
+
+[files."test/random/expr/slt_good_9.test"]
+pass = 4843
+
+[files."test/random/expr/slt_good_9.test".unsupported]
+aggregate = 4026
+"expression Cast" = 1143
+
+[files."test/random/expr/slt_good_90.test"]
+pass = 4892
+
+[files."test/random/expr/slt_good_90.test".unsupported]
+aggregate = 3993
+"expression Cast" = 1126
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_91.test"]
+pass = 4773
+
+[files."test/random/expr/slt_good_91.test".unsupported]
+aggregate = 4105
+"expression Cast" = 1132
+"operator in/2" = 2
+
+[files."test/random/expr/slt_good_92.test"]
+pass = 4773
+
+[files."test/random/expr/slt_good_92.test".unsupported]
+aggregate = 4039
+"expression Cast" = 1200
+
+[files."test/random/expr/slt_good_93.test"]
+pass = 4822
+
+[files."test/random/expr/slt_good_93.test".unsupported]
+aggregate = 4089
+"expression Cast" = 1100
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_94.test"]
+pass = 4867
+
+[files."test/random/expr/slt_good_94.test".unsupported]
+aggregate = 4045
+"expression Cast" = 1100
+
+[files."test/random/expr/slt_good_95.test"]
+pass = 4804
+
+[files."test/random/expr/slt_good_95.test".unsupported]
+aggregate = 3998
+"expression Cast" = 1209
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_96.test"]
+pass = 4734
+
+[files."test/random/expr/slt_good_96.test".unsupported]
+aggregate = 4136
+"expression Cast" = 1142
+
+[files."test/random/expr/slt_good_97.test"]
+pass = 4705
+
+[files."test/random/expr/slt_good_97.test".unsupported]
+aggregate = 4209
+"expression Cast" = 1098
+
+[files."test/random/expr/slt_good_98.test"]
+pass = 4343
+
+[files."test/random/expr/slt_good_98.test".unsupported]
+aggregate = 4406
+"expression Cast" = 1263
+
+[files."test/random/expr/slt_good_99.test"]
+pass = 4672
+
+[files."test/random/expr/slt_good_99.test".unsupported]
+aggregate = 4221
+"expression Cast" = 1117
+"operator in/2" = 1
+
+[files."test/random/groupby/slt_good_0.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_0.test".unsupported]
+"group by" = 9038
+
+[files."test/random/groupby/slt_good_1.test"]
+pass = 13
+
+[files."test/random/groupby/slt_good_1.test".unsupported]
+"group by" = 8962
+
+[files."test/random/groupby/slt_good_10.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_10.test".unsupported]
+"group by" = 8820
+
+[files."test/random/groupby/slt_good_11.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_11.test".unsupported]
+"group by" = 8866
+
+[files."test/random/groupby/slt_good_12.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_12.test".unsupported]
+"group by" = 8972
+
+[files."test/random/groupby/slt_good_13.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_13.test".unsupported]
+"group by" = 2878
+
+[files."test/random/groupby/slt_good_2.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_2.test".unsupported]
+"group by" = 8899
+
+[files."test/random/groupby/slt_good_3.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_3.test".unsupported]
+"group by" = 8912
+
+[files."test/random/groupby/slt_good_4.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_4.test".unsupported]
+"group by" = 8887
+
+[files."test/random/groupby/slt_good_5.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_5.test".unsupported]
+"group by" = 8883
+
+[files."test/random/groupby/slt_good_6.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_6.test".unsupported]
+"group by" = 9040
+
+[files."test/random/groupby/slt_good_7.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_7.test".unsupported]
+"group by" = 8922
+
+[files."test/random/groupby/slt_good_8.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_8.test".unsupported]
+"group by" = 8908
+
+[files."test/random/groupby/slt_good_9.test"]
+pass = 12
+
+[files."test/random/groupby/slt_good_9.test".unsupported]
+"group by" = 8769
+
+[files."test/random/select/slt_good_0.test"]
+pass = 8759
+
+[files."test/random/select/slt_good_0.test".unsupported]
+"expression Cast" = 392
+"operator in/2" = 24
+
+[files."test/random/select/slt_good_1.test"]
+pass = 8593
+
+[files."test/random/select/slt_good_1.test".unsupported]
+"expression Cast" = 490
+"operator in/2" = 47
+
+[files."test/random/select/slt_good_10.test"]
+pass = 8393
+
+[files."test/random/select/slt_good_10.test".unsupported]
+"expression Cast" = 604
+"operator in/2" = 58
+
+[files."test/random/select/slt_good_100.test"]
+pass = 8221
+
+[files."test/random/select/slt_good_100.test".unsupported]
+"expression Cast" = 732
+"operator in/2" = 75
+
+[files."test/random/select/slt_good_101.test"]
+pass = 8224
+
+[files."test/random/select/slt_good_101.test".unsupported]
+"expression Cast" = 681
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_102.test"]
+pass = 8199
+
+[files."test/random/select/slt_good_102.test".unsupported]
+"expression Cast" = 768
+"operator in/2" = 97
+
+[files."test/random/select/slt_good_103.test"]
+pass = 8220
+
+[files."test/random/select/slt_good_103.test".unsupported]
+"expression Cast" = 687
+"operator in/2" = 67
+
+[files."test/random/select/slt_good_104.test"]
+pass = 8229
+
+[files."test/random/select/slt_good_104.test".unsupported]
+"expression Cast" = 721
+"operator in/2" = 74
+
+[files."test/random/select/slt_good_105.test"]
+pass = 8215
+
+[files."test/random/select/slt_good_105.test".unsupported]
+"expression Cast" = 685
+"operator in/2" = 77
+
+[files."test/random/select/slt_good_106.test"]
+pass = 8266
+
+[files."test/random/select/slt_good_106.test".unsupported]
+"expression Cast" = 687
+"operator in/2" = 61
+
+[files."test/random/select/slt_good_107.test"]
+pass = 8211
+
+[files."test/random/select/slt_good_107.test".unsupported]
+"expression Cast" = 727
+"operator in/2" = 78
+
+[files."test/random/select/slt_good_108.test"]
+pass = 8183
+
+[files."test/random/select/slt_good_108.test".unsupported]
+"expression Cast" = 725
+"operator in/2" = 93
+
+[files."test/random/select/slt_good_109.test"]
+pass = 8271
+
+[files."test/random/select/slt_good_109.test".unsupported]
+"expression Cast" = 683
+"operator in/2" = 71
+
+[files."test/random/select/slt_good_11.test"]
+pass = 8397
+
+[files."test/random/select/slt_good_11.test".unsupported]
+"expression Cast" = 614
+"operator in/2" = 60
+
+[files."test/random/select/slt_good_110.test"]
+pass = 8296
+
+[files."test/random/select/slt_good_110.test".unsupported]
+"expression Cast" = 672
+"operator in/2" = 68
+
+[files."test/random/select/slt_good_111.test"]
+pass = 8236
+
+[files."test/random/select/slt_good_111.test".unsupported]
+"expression Cast" = 703
+"operator in/2" = 71
+
+[files."test/random/select/slt_good_112.test"]
+pass = 8223
+
+[files."test/random/select/slt_good_112.test".unsupported]
+"expression Cast" = 714
+"operator in/2" = 66
+
+[files."test/random/select/slt_good_113.test"]
+pass = 8238
+
+[files."test/random/select/slt_good_113.test".unsupported]
+"expression Cast" = 709
+"operator in/2" = 71
+
+[files."test/random/select/slt_good_114.test"]
+pass = 8174
+
+[files."test/random/select/slt_good_114.test".unsupported]
+"expression Cast" = 736
+"operator in/2" = 79
+
+[files."test/random/select/slt_good_115.test"]
+pass = 8174
+
+[files."test/random/select/slt_good_115.test".unsupported]
+"expression Cast" = 726
+"operator in/2" = 84
+
+[files."test/random/select/slt_good_116.test"]
+pass = 8273
+
+[files."test/random/select/slt_good_116.test".unsupported]
+"expression Cast" = 698
+"operator in/2" = 58
+
+[files."test/random/select/slt_good_117.test"]
+pass = 8175
+
+[files."test/random/select/slt_good_117.test".unsupported]
+"expression Cast" = 710
+"operator in/2" = 89
+
+[files."test/random/select/slt_good_118.test"]
+pass = 8192
+
+[files."test/random/select/slt_good_118.test".unsupported]
+"expression Cast" = 701
+"operator in/2" = 88
+
+[files."test/random/select/slt_good_119.test"]
+pass = 8209
+
+[files."test/random/select/slt_good_119.test".unsupported]
+"expression Cast" = 699
+"operator in/2" = 74
+
+[files."test/random/select/slt_good_12.test"]
+pass = 8429
+
+[files."test/random/select/slt_good_12.test".unsupported]
+"expression Cast" = 574
+"operator in/2" = 69
+
+[files."test/random/select/slt_good_120.test"]
+pass = 8228
+
+[files."test/random/select/slt_good_120.test".unsupported]
+"expression Cast" = 691
+"operator in/2" = 83
+
+[files."test/random/select/slt_good_121.test"]
+pass = 8237
+
+[files."test/random/select/slt_good_121.test".unsupported]
+"expression Cast" = 714
+"operator in/2" = 65
+
+[files."test/random/select/slt_good_122.test"]
+pass = 8158
+
+[files."test/random/select/slt_good_122.test".unsupported]
+"expression Cast" = 727
+"operator in/2" = 68
+
+[files."test/random/select/slt_good_123.test"]
+pass = 8213
+
+[files."test/random/select/slt_good_123.test".unsupported]
+"expression Cast" = 731
+"operator in/2" = 82
+
+[files."test/random/select/slt_good_124.test"]
+pass = 2295
+
+[files."test/random/select/slt_good_124.test".unsupported]
+"expression Cast" = 224
+"operator in/2" = 34
+
+[files."test/random/select/slt_good_125.test"]
+pass = 12
+
+[files."test/random/select/slt_good_126.test"]
+pass = 12
+
+[files."test/random/select/slt_good_13.test"]
+pass = 8415
+
+[files."test/random/select/slt_good_13.test".unsupported]
+"expression Cast" = 580
+"operator in/2" = 74
+
+[files."test/random/select/slt_good_14.test"]
+pass = 8448
+
+[files."test/random/select/slt_good_14.test".unsupported]
+"expression Cast" = 600
+"operator in/2" = 66
+
+[files."test/random/select/slt_good_15.test"]
+pass = 8409
+
+[files."test/random/select/slt_good_15.test".unsupported]
+"expression Cast" = 584
+"operator in/2" = 62
+
+[files."test/random/select/slt_good_16.test"]
+pass = 8411
+
+[files."test/random/select/slt_good_16.test".unsupported]
+"expression Cast" = 598
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_17.test"]
+pass = 8384
+
+[files."test/random/select/slt_good_17.test".unsupported]
+"expression Cast" = 621
+"operator in/2" = 54
+
+[files."test/random/select/slt_good_18.test"]
+pass = 8381
+
+[files."test/random/select/slt_good_18.test".unsupported]
+"expression Cast" = 653
+"operator in/2" = 71
+
+[files."test/random/select/slt_good_19.test"]
+pass = 8388
+
+[files."test/random/select/slt_good_19.test".unsupported]
+"expression Cast" = 605
+"operator in/2" = 65
+
+[files."test/random/select/slt_good_2.test"]
+pass = 8543
+
+[files."test/random/select/slt_good_2.test".unsupported]
+"expression Cast" = 486
+"operator in/2" = 55
+
+[files."test/random/select/slt_good_20.test"]
+pass = 8373
+
+[files."test/random/select/slt_good_20.test".unsupported]
+"expression Cast" = 590
+"operator in/2" = 80
+
+[files."test/random/select/slt_good_21.test"]
+pass = 8388
+
+[files."test/random/select/slt_good_21.test".unsupported]
+"expression Cast" = 617
+"operator in/2" = 63
+
+[files."test/random/select/slt_good_22.test"]
+pass = 8368
+
+[files."test/random/select/slt_good_22.test".unsupported]
+"expression Cast" = 626
+"operator in/2" = 57
+
+[files."test/random/select/slt_good_23.test"]
+pass = 8429
+
+[files."test/random/select/slt_good_23.test".unsupported]
+"expression Cast" = 596
+"operator in/2" = 59
+
+[files."test/random/select/slt_good_24.test"]
+pass = 8321
+
+[files."test/random/select/slt_good_24.test".unsupported]
+"expression Cast" = 624
+"operator in/2" = 59
+
+[files."test/random/select/slt_good_25.test"]
+pass = 8429
+
+[files."test/random/select/slt_good_25.test".unsupported]
+"expression Cast" = 593
+"operator in/2" = 74
+
+[files."test/random/select/slt_good_26.test"]
+pass = 8311
+
+[files."test/random/select/slt_good_26.test".unsupported]
+"expression Cast" = 675
+"operator in/2" = 64
+
+[files."test/random/select/slt_good_27.test"]
+pass = 8362
+
+[files."test/random/select/slt_good_27.test".unsupported]
+"expression Cast" = 598
+"operator in/2" = 66
+
+[files."test/random/select/slt_good_28.test"]
+pass = 8313
+
+[files."test/random/select/slt_good_28.test".unsupported]
+"expression Cast" = 659
+"operator in/2" = 81
+
+[files."test/random/select/slt_good_29.test"]
+pass = 8369
+
+[files."test/random/select/slt_good_29.test".unsupported]
+"expression Cast" = 648
+"operator in/2" = 78
+
+[files."test/random/select/slt_good_3.test"]
+pass = 8573
+
+[files."test/random/select/slt_good_3.test".unsupported]
+"expression Cast" = 525
+"operator in/2" = 47
+
+[files."test/random/select/slt_good_30.test"]
+pass = 8321
+
+[files."test/random/select/slt_good_30.test".unsupported]
+"expression Cast" = 640
+"operator in/2" = 53
+
+[files."test/random/select/slt_good_31.test"]
+pass = 8298
+
+[files."test/random/select/slt_good_31.test".unsupported]
+"expression Cast" = 619
+"operator in/2" = 71
+
+[files."test/random/select/slt_good_32.test"]
+pass = 8321
+
+[files."test/random/select/slt_good_32.test".unsupported]
+"expression Cast" = 657
+"operator in/2" = 64
+
+[files."test/random/select/slt_good_33.test"]
+pass = 8320
+
+[files."test/random/select/slt_good_33.test".unsupported]
+"expression Cast" = 634
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_34.test"]
+pass = 8255
+
+[files."test/random/select/slt_good_34.test".unsupported]
+"expression Cast" = 679
+"operator in/2" = 77
+
+[files."test/random/select/slt_good_35.test"]
+pass = 8321
+
+[files."test/random/select/slt_good_35.test".unsupported]
+"expression Cast" = 624
+"operator in/2" = 78
+
+[files."test/random/select/slt_good_36.test"]
+pass = 8266
+
+[files."test/random/select/slt_good_36.test".unsupported]
+"expression Cast" = 647
+"operator in/2" = 83
+
+[files."test/random/select/slt_good_37.test"]
+pass = 8360
+
+[files."test/random/select/slt_good_37.test".unsupported]
+"expression Cast" = 625
+"operator in/2" = 63
+
+[files."test/random/select/slt_good_38.test"]
+pass = 8304
+
+[files."test/random/select/slt_good_38.test".unsupported]
+"expression Cast" = 646
+"operator in/2" = 85
+
+[files."test/random/select/slt_good_39.test"]
+pass = 8333
+
+[files."test/random/select/slt_good_39.test".unsupported]
+"expression Cast" = 637
+"operator in/2" = 71
+
+[files."test/random/select/slt_good_4.test"]
+pass = 8487
+
+[files."test/random/select/slt_good_4.test".unsupported]
+"expression Cast" = 537
+"operator in/2" = 62
+
+[files."test/random/select/slt_good_40.test"]
+pass = 8353
+
+[files."test/random/select/slt_good_40.test".unsupported]
+"expression Cast" = 603
+"operator in/2" = 57
+
+[files."test/random/select/slt_good_41.test"]
+pass = 8216
+
+[files."test/random/select/slt_good_41.test".unsupported]
+"expression Cast" = 672
+"operator in/2" = 91
+
+[files."test/random/select/slt_good_42.test"]
+pass = 8268
+
+[files."test/random/select/slt_good_42.test".unsupported]
+"expression Cast" = 681
+"operator in/2" = 79
+
+[files."test/random/select/slt_good_43.test"]
+pass = 8263
+
+[files."test/random/select/slt_good_43.test".unsupported]
+"expression Cast" = 653
+"operator in/2" = 69
+
+[files."test/random/select/slt_good_44.test"]
+pass = 8272
+
+[files."test/random/select/slt_good_44.test".unsupported]
+"expression Cast" = 669
+"operator in/2" = 65
+
+[files."test/random/select/slt_good_45.test"]
+pass = 8315
+
+[files."test/random/select/slt_good_45.test".unsupported]
+"expression Cast" = 611
+"operator in/2" = 69
+
+[files."test/random/select/slt_good_46.test"]
+pass = 8301
+
+[files."test/random/select/slt_good_46.test".unsupported]
+"expression Cast" = 671
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_47.test"]
+pass = 8327
+
+[files."test/random/select/slt_good_47.test".unsupported]
+"expression Cast" = 650
+"operator in/2" = 63
+
+[files."test/random/select/slt_good_48.test"]
+pass = 8298
+
+[files."test/random/select/slt_good_48.test".unsupported]
+"expression Cast" = 683
+"operator in/2" = 69
+
+[files."test/random/select/slt_good_49.test"]
+pass = 8267
+
+[files."test/random/select/slt_good_49.test".unsupported]
+"expression Cast" = 652
+"operator in/2" = 75
+
+[files."test/random/select/slt_good_5.test"]
+pass = 8483
+
+[files."test/random/select/slt_good_5.test".unsupported]
+"expression Cast" = 557
+"operator in/2" = 49
+
+[files."test/random/select/slt_good_50.test"]
+pass = 8310
+
+[files."test/random/select/slt_good_50.test".unsupported]
+"expression Cast" = 665
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_51.test"]
+pass = 8227
+
+[files."test/random/select/slt_good_51.test".unsupported]
+"expression Cast" = 674
+"operator in/2" = 82
+
+[files."test/random/select/slt_good_52.test"]
+pass = 8270
+
+[files."test/random/select/slt_good_52.test".unsupported]
+"expression Cast" = 713
+"operator in/2" = 81
+
+[files."test/random/select/slt_good_53.test"]
+pass = 8249
+
+[files."test/random/select/slt_good_53.test".unsupported]
+"expression Cast" = 689
+"operator in/2" = 74
+
+[files."test/random/select/slt_good_54.test"]
+pass = 8282
+
+[files."test/random/select/slt_good_54.test".unsupported]
+"expression Cast" = 705
+"operator in/2" = 66
+
+[files."test/random/select/slt_good_55.test"]
+pass = 8284
+
+[files."test/random/select/slt_good_55.test".unsupported]
+"expression Cast" = 644
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_56.test"]
+pass = 8316
+
+[files."test/random/select/slt_good_56.test".unsupported]
+"expression Cast" = 687
+"operator in/2" = 84
+
+[files."test/random/select/slt_good_57.test"]
+pass = 8222
+
+[files."test/random/select/slt_good_57.test".unsupported]
+"expression Cast" = 700
+"operator in/2" = 88
+
+[files."test/random/select/slt_good_58.test"]
+pass = 8229
+
+[files."test/random/select/slt_good_58.test".unsupported]
+"expression Cast" = 705
+"operator in/2" = 74
+
+[files."test/random/select/slt_good_59.test"]
+pass = 8255
+
+[files."test/random/select/slt_good_59.test".unsupported]
+"expression Cast" = 708
+"operator in/2" = 59
+
+[files."test/random/select/slt_good_6.test"]
+pass = 8445
+
+[files."test/random/select/slt_good_6.test".unsupported]
+"expression Cast" = 565
+"operator in/2" = 48
+
+[files."test/random/select/slt_good_60.test"]
+pass = 8207
+
+[files."test/random/select/slt_good_60.test".unsupported]
+"expression Cast" = 722
+"operator in/2" = 66
+
+[files."test/random/select/slt_good_61.test"]
+pass = 8248
+
+[files."test/random/select/slt_good_61.test".unsupported]
+"expression Cast" = 684
+"operator in/2" = 89
+
+[files."test/random/select/slt_good_62.test"]
+pass = 8250
+
+[files."test/random/select/slt_good_62.test".unsupported]
+"expression Cast" = 682
+"operator in/2" = 82
+
+[files."test/random/select/slt_good_63.test"]
+pass = 8267
+
+[files."test/random/select/slt_good_63.test".unsupported]
+"expression Cast" = 660
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_64.test"]
+pass = 8272
+
+[files."test/random/select/slt_good_64.test".unsupported]
+"expression Cast" = 672
+"operator in/2" = 78
+
+[files."test/random/select/slt_good_65.test"]
+pass = 8273
+
+[files."test/random/select/slt_good_65.test".unsupported]
+"expression Cast" = 670
+"operator in/2" = 63
+
+[files."test/random/select/slt_good_66.test"]
+pass = 8275
+
+[files."test/random/select/slt_good_66.test".unsupported]
+"expression Cast" = 667
+"operator in/2" = 83
+
+[files."test/random/select/slt_good_67.test"]
+pass = 8293
+
+[files."test/random/select/slt_good_67.test".unsupported]
+"expression Cast" = 654
+"operator in/2" = 79
+
+[files."test/random/select/slt_good_68.test"]
+pass = 8250
+
+[files."test/random/select/slt_good_68.test".unsupported]
+"expression Cast" = 699
+"operator in/2" = 72
+
+[files."test/random/select/slt_good_69.test"]
+pass = 8234
+
+[files."test/random/select/slt_good_69.test".unsupported]
+"expression Cast" = 673
+"operator in/2" = 67
+
+[files."test/random/select/slt_good_7.test"]
+pass = 8515
+
+[files."test/random/select/slt_good_7.test".unsupported]
+"expression Cast" = 546
+"operator in/2" = 56
+
+[files."test/random/select/slt_good_70.test"]
+pass = 8283
+
+[files."test/random/select/slt_good_70.test".unsupported]
+"expression Cast" = 681
+"operator in/2" = 66
+
+[files."test/random/select/slt_good_71.test"]
+pass = 8270
+
+[files."test/random/select/slt_good_71.test".unsupported]
+"expression Cast" = 662
+"operator in/2" = 72
+
+[files."test/random/select/slt_good_72.test"]
+pass = 8238
+
+[files."test/random/select/slt_good_72.test".unsupported]
+"expression Cast" = 681
+"operator in/2" = 74
+
+[files."test/random/select/slt_good_73.test"]
+pass = 8302
+
+[files."test/random/select/slt_good_73.test".unsupported]
+"expression Cast" = 663
+"operator in/2" = 50
+
+[files."test/random/select/slt_good_74.test"]
+pass = 8282
+
+[files."test/random/select/slt_good_74.test".unsupported]
+"expression Cast" = 657
+"operator in/2" = 71
+
+[files."test/random/select/slt_good_75.test"]
+pass = 8213
+
+[files."test/random/select/slt_good_75.test".unsupported]
+"expression Cast" = 651
+"operator in/2" = 84
+
+[files."test/random/select/slt_good_76.test"]
+pass = 8204
+
+[files."test/random/select/slt_good_76.test".unsupported]
+"expression Cast" = 693
+"operator in/2" = 77
+
+[files."test/random/select/slt_good_77.test"]
+pass = 8196
+
+[files."test/random/select/slt_good_77.test".unsupported]
+"expression Cast" = 719
+"operator in/2" = 81
+
+[files."test/random/select/slt_good_78.test"]
+pass = 8238
+
+[files."test/random/select/slt_good_78.test".unsupported]
+"expression Cast" = 697
+"operator in/2" = 86
+
+[files."test/random/select/slt_good_79.test"]
+pass = 8247
+
+[files."test/random/select/slt_good_79.test".unsupported]
+"expression Cast" = 666
+"operator in/2" = 76
+
+[files."test/random/select/slt_good_8.test"]
+pass = 8441
+
+[files."test/random/select/slt_good_8.test".unsupported]
+"expression Cast" = 569
+"operator in/2" = 71
+
+[files."test/random/select/slt_good_80.test"]
+pass = 8277
+
+[files."test/random/select/slt_good_80.test".unsupported]
+"expression Cast" = 674
+"operator in/2" = 66
+
+[files."test/random/select/slt_good_81.test"]
+pass = 8307
+
+[files."test/random/select/slt_good_81.test".unsupported]
+"expression Cast" = 687
+"operator in/2" = 80
+
+[files."test/random/select/slt_good_82.test"]
+pass = 8215
+
+[files."test/random/select/slt_good_82.test".unsupported]
+"expression Cast" = 751
+"operator in/2" = 57
+
+[files."test/random/select/slt_good_83.test"]
+pass = 8264
+
+[files."test/random/select/slt_good_83.test".unsupported]
+"expression Cast" = 678
+"operator in/2" = 79
+
+[files."test/random/select/slt_good_84.test"]
+pass = 8186
+
+[files."test/random/select/slt_good_84.test".unsupported]
+"expression Cast" = 705
+"operator in/2" = 72
+
+[files."test/random/select/slt_good_85.test"]
+pass = 8243
+
+[files."test/random/select/slt_good_85.test".unsupported]
+"expression Cast" = 721
+"operator in/2" = 74
+
+[files."test/random/select/slt_good_86.test"]
+pass = 8211
+
+[files."test/random/select/slt_good_86.test".unsupported]
+"expression Cast" = 701
+"operator in/2" = 80
+
+[files."test/random/select/slt_good_87.test"]
+pass = 8295
+
+[files."test/random/select/slt_good_87.test".unsupported]
+"expression Cast" = 669
+"operator in/2" = 66
+
+[files."test/random/select/slt_good_88.test"]
+pass = 8202
+
+[files."test/random/select/slt_good_88.test".unsupported]
+"expression Cast" = 699
+"operator in/2" = 89
+
+[files."test/random/select/slt_good_89.test"]
+pass = 8255
+
+[files."test/random/select/slt_good_89.test".unsupported]
+"expression Cast" = 683
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_9.test"]
+pass = 8423
+
+[files."test/random/select/slt_good_9.test".unsupported]
+"expression Cast" = 577
+"operator in/2" = 57
+
+[files."test/random/select/slt_good_90.test"]
+pass = 8228
+
+[files."test/random/select/slt_good_90.test".unsupported]
+"expression Cast" = 668
+"operator in/2" = 73
+
+[files."test/random/select/slt_good_91.test"]
+pass = 8258
+
+[files."test/random/select/slt_good_91.test".unsupported]
+"expression Cast" = 663
+"operator in/2" = 72
+
+[files."test/random/select/slt_good_92.test"]
+pass = 8267
+
+[files."test/random/select/slt_good_92.test".unsupported]
+"expression Cast" = 681
+"operator in/2" = 64
+
+[files."test/random/select/slt_good_93.test"]
+pass = 8185
+
+[files."test/random/select/slt_good_93.test".unsupported]
+"expression Cast" = 708
+"operator in/2" = 81
+
+[files."test/random/select/slt_good_94.test"]
+pass = 8267
+
+[files."test/random/select/slt_good_94.test".unsupported]
+"expression Cast" = 683
+"operator in/2" = 70
+
+[files."test/random/select/slt_good_95.test"]
+pass = 8299
+
+[files."test/random/select/slt_good_95.test".unsupported]
+"expression Cast" = 647
+"operator in/2" = 70
+
+[files."test/random/select/slt_good_96.test"]
+pass = 8203
+
+[files."test/random/select/slt_good_96.test".unsupported]
+"expression Cast" = 656
+"operator in/2" = 97
+
+[files."test/random/select/slt_good_97.test"]
+pass = 8239
+
+[files."test/random/select/slt_good_97.test".unsupported]
+"expression Cast" = 681
+"operator in/2" = 85
+
+[files."test/random/select/slt_good_98.test"]
+pass = 8216
+
+[files."test/random/select/slt_good_98.test".unsupported]
+"expression Cast" = 729
+"operator in/2" = 82
+
+[files."test/random/select/slt_good_99.test"]
+pass = 8195
+
+[files."test/random/select/slt_good_99.test".unsupported]
+"expression Cast" = 698
+"operator in/2" = 84
+
+[files."test/select1.test"]
+pass = 345
+
+[files."test/select1.test".unsupported]
+exists = 117
+"function abs/1" = 161
+"scalar subquery" = 408
+
+[files."test/select2.test"]
+pass = 344
+
+[files."test/select2.test".unsupported]
+exists = 100
+"function abs/1" = 156
+"scalar subquery" = 431
+
+[files."test/select3.test"]
+pass = 1039
+
+[files."test/select3.test".unsupported]
+exists = 492
+"function abs/1" = 520
+"scalar subquery" = 1300
+
+[files."test/select4.test"]
+pass = 1282
+resource_limit = 40
+
+[files."test/select4.test".unsupported]
+"except distinct" = 562
+"intersect distinct" = 48
+"operator in/10" = 4
+"operator in/11" = 3
+"operator in/12" = 3
+"operator in/14" = 1
+"operator in/15" = 4
+"operator in/4" = 207
+"operator in/5" = 232
+"operator in/6" = 282
+"operator in/7" = 281
+"operator in/8" = 298
+"operator in/9" = 264
+"union distinct" = 346
+
+[files."test/select5.test"]
+pass = 740
+resource_limit = 696

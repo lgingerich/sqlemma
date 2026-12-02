@@ -488,6 +488,66 @@ fn a_negated_integer_in_order_by_is_an_ordinal() {
     );
 }
 
+/// PostgreSQL rejects every non-integer constant in `ORDER BY` (`'x'`, `NULL`, `TRUE`, `1.5`,
+/// `-1.5`), while expressions built with operators (`+1.5`, `1 + 1`, `NOT TRUE`) stay sort keys.
+#[test]
+fn non_integer_constants_in_order_by_fail() {
+    for sql in [
+        "SELECT a FROM t1 ORDER BY 'x'",
+        "SELECT a FROM t1 ORDER BY ('x')",
+        "SELECT a FROM t1 ORDER BY NULL",
+        "SELECT a FROM t1 ORDER BY (NULL)",
+        "SELECT a FROM t1 ORDER BY TRUE",
+        "SELECT a FROM t1 ORDER BY FALSE",
+        "SELECT a FROM t1 ORDER BY 1.5",
+        "SELECT a FROM t1 ORDER BY -1.5",
+        "SELECT a FROM t1 ORDER BY -(1.5)",
+        "SELECT a FROM t1 ORDER BY - -1.5",
+        "SELECT a FROM t1 UNION ALL SELECT d FROM t2 ORDER BY 'x'",
+    ] {
+        assert_eq!(fails(sql), "non-integer constant in order by", "{sql}");
+    }
+    for sql in [
+        "SELECT a FROM t1 ORDER BY +1.5",
+        "SELECT a FROM t1 ORDER BY 1 + 1",
+        "SELECT a FROM t1 ORDER BY NOT TRUE",
+    ] {
+        assert!(query(sql).is_ok(), "{sql}");
+    }
+}
+
+/// PostgreSQL raises an error for negative `LIMIT` and `OFFSET` counts; non-constant
+/// expressions remain `unsupported`.
+#[test]
+fn negative_limit_and_offset_fail() {
+    for (sql, msg) in [
+        ("SELECT a FROM t1 LIMIT -1", "limit must not be negative"),
+        ("SELECT a FROM t1 LIMIT (-1)", "limit must not be negative"),
+        ("SELECT a FROM t1 OFFSET -1", "offset must not be negative"),
+        (
+            "SELECT a FROM t1 OFFSET (-1)",
+            "offset must not be negative",
+        ),
+    ] {
+        assert_eq!(fails(sql), msg, "{sql}");
+    }
+    assert_eq!(query("SELECT a FROM t1 LIMIT - -2").unwrap().fetch, Some(2));
+    assert_eq!(
+        query("SELECT a FROM t1 FETCH FIRST 2 ROWS ONLY")
+            .unwrap()
+            .fetch,
+        Some(2)
+    );
+    assert_eq!(
+        unsupported_reason("SELECT a FROM t1 LIMIT NULL"),
+        "limit expression"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT a FROM t1 OFFSET a"),
+        "offset expression"
+    );
+}
+
 #[test]
 fn a_table_name_or_alias_given_twice_in_from_fails() {
     for (sql, name) in [

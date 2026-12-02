@@ -14,14 +14,14 @@ Query optimizers are built from dozens of plan-rewriting rules. Rules that hold 
 
 1. **A typed IR in which ill-scoped and ill-typed plans cannot be written.** Plans are indexed by their context and output schema.
 2. **A formal SQL semantics** covering bags, three-valued logic, runtime errors and implementation-defined choice, validated against SQL conformance suites (§9).
-3. **Rewrite rules as ordinary functions on plans, each with a machine-checked soundness proof** against that semantics.
+3. **Rewrite rules as ordinary functions on plans, each returning its certified guarantee with a machine-checked soundness proof** against that semantics.
 4. Later, built from those rules: **a verified normalizer and an equivalence checker**.
 
 The project grows by SQL feature, core first (§2). How the result is exposed to engines is deliberately undecided (§10).
 
 ### 1.1 What is proved
 
-For every rule: *the output plan is related to the input plan by one of the three relations of §6.5, for every model (database and statement environment) satisfying the stated integrity constraints.*
+For every rule: *the output plan is related to the input plan by the guarantee the rule emits — one of the three relations of §6.5 — for every model (database and statement environment) satisfying the stated integrity constraints.*
 
 ### 1.2 Trusted base
 
@@ -29,8 +29,8 @@ The proofs are relative to the following, which are trusted and not proved:
 
 | Trusted component | How it is checked instead |
 |---|---|
-| Lean kernel | — |
-| The semantics (`Core/Semantics.lean`) and the relation definitions | Conformance suites (§9); concrete examples pinned as tests |
+| Lean kernel | Replayed per module by `leanchecker` in `lake test` (§13) |
+| The semantics (`Core/Semantics.lean`), `Core/Lawful.lean`, `Guarantee` (`Core/Guarantee.lean`), and the compute helpers `eval`/`evalQ` directly call (`truthOf`, `ofTruth`, `kleeneAnd`, `kleeneOr`, `kleeneNot`, `Row.key` in `Core/Dialect.lean`; `SortKey.cmpVal`, `cmpRows`, `sliceRows` in `Core/Plan.lean`) | Conformance suites (§9); concrete examples pinned as tests |
 | The dialect instance's model of each built-in function | Conformance suites |
 | The statement of each theorem | Human review; every law carries a prose docstring to compare against |
 
@@ -77,7 +77,7 @@ Features arrive in stages. Each stage is complete — semantics, executable eval
 | 1 | **Intrinsically typed IR**: `Plan D Γ s`, indexed by dialect, context and output schema | Scope and type errors are unrepresentable |
 | 2 | **Schemas are type-only** (`List Ty`); columns are positional | Nullability changes under valid rewrites; names carry no meaning |
 | 3 | **One context of tagged bindings**: each entry is a row frame or a relation variable | One renaming and substitution infrastructure covers correlation and shared subplans |
-| 4 | **Every rule preserves the output schema**: `Plan D Γ s → Option (Plan D Γ s)` | Congruence stays simple; a rule can be applied at any node without touching its ancestors |
+| 4 | **Every rule preserves the output schema and emits its guarantee**: `Plan D Γ s → Option (Plan D Γ s × Guarantee)` | Congruence stays simple; a rule can be applied at any node without touching its ancestors, and one rule certifies the strongest guarantee that holds on the input |
 | 5 | **Scalar functions are deterministic functions of their arguments and a statement environment** | Expression semantics is a function |
 | 6 | **Errors are a single indistinguishable outcome**; `AND`/`OR` are error-strict and symmetric; only `ite` and `coalesce` are lazy | Every engine's evaluation order is then a refinement of the specification, except plan-time constant folding (§6.3) |
 | 7 | **Three nested relations**: `Equiv` ⊂ `Refines` ⊂ `RefinesRemoveErr` | Each is transitive and congruent, so rules compose freely |
@@ -247,9 +247,9 @@ structure Dialect where
 
 A flag may always be `false`; laws that need a property take it as a checked precondition.
 
-**The first instance, `Postgres`,** models PostgreSQL as parsed by the `sqlparser` crate's `PostgreSqlDialect`: 64-bit integers (`bigint`/`int8`), text (`C` collation) and Booleans in M1; a real type and the aggregates `count`, `sum`, `avg`, `min`, `max` in M2.
+**The first instance, `Postgres`,** models PostgreSQL as parsed by the `sqlparser` crate's `PostgreSqlDialect`: 64-bit integers (`bigint`/`int8`), text (`C` collation) and Booleans in M1; 32-bit `int4`, a real type and the aggregates `count`, `sum`, `avg`, `min`, `max` in M2.
 
-**`INTEGER` is evaluated as `int8` (deliberate simplification).** In M1 the front end gives `INTEGER` and `INT` columns, and integer literals in the int4 range, the 64-bit type (§9.2). PostgreSQL types them `int4` and raises `SQLSTATE 22003` (`integer out of range`) outside ±2³¹ (PostgreSQL manual §8.1.1, §4.1.2.6). While every int4 intermediate value stays in that range the two compute the same values; where PostgreSQL's int4 arithmetic overflows, `exec` returns the 64-bit result instead of the error. After `CREATE TABLE t1(a INTEGER); INSERT INTO t1 VALUES (50000)`, PostgreSQL fails on `SELECT a * a / a FROM t1` and on `SELECT 2147483647 + 1 - 1`; `exec` returns `50000` and `2147483647`. *Ceiling:* the harness can pass a record that PostgreSQL rejects (§9.5). *Upgrade path:* an `int4` type in M2, which PostgreSQL's aggregates need anyway (`sum(int4)` is `bigint`, `avg(int4)` is `numeric`), with `INTEGER`, `INT` and `INT4` mapped to it; until then the name `INT4`, which names the 32-bit type outright, is `unsupported`. `INT8` is another name of `BIGINT` (PostgreSQL manual §8.1.1), so it gets the 64-bit type faithfully.
+**`INTEGER` is evaluated as `int8` (deliberate M1 simplification).** In M1 the front end gives `INTEGER` and `INT` columns, and integer literals in the int4 range, the 64-bit type (§9.2). PostgreSQL types them `int4` and raises `SQLSTATE 22003` (`integer out of range`) outside ±2³¹ (PostgreSQL manual §8.1.1, §4.1.2.6). While every int4 intermediate value stays in that range the two compute the same values; where PostgreSQL's int4 arithmetic overflows, `exec` returns the 64-bit result instead of the error. After `CREATE TABLE t1(a INTEGER); INSERT INTO t1 VALUES (50000)`, PostgreSQL fails on `SELECT a * a / a FROM t1` and on `SELECT 2147483647 + 1 - 1`; `exec` returns `50000` and `2147483647`. *Ceiling:* the harness can pass a record that PostgreSQL rejects (§9.5). *Upgrade path (M2):* add a 32-bit `int4` type to `Postgres`, mapping `INTEGER`, `INT` and `INT4` to `int4` and keeping `BIGINT`/`INT8` on `int8` — which M2's aggregates need anyway (`sum(int4)` returns `bigint`, `avg(int4)` returns `numeric`); until then `INT4`, which names the 32-bit type outright, is `unsupported`. `INT8` is another name of `BIGINT` (PostgreSQL manual §8.1.1), so it gets the 64-bit type faithfully.
 
 **Precedence.** A dialect's semantics comes from **its engine specification and ISO/IEC 9075 (the SQL standard)** first — for `Postgres`, integer overflow (`SQLSTATE 22003`) and division or remainder by zero (`SQLSTATE 22012`) are errors, `/` truncates toward zero, `%` has the sign of the dividend, text compares by code point (`C` collation), and `NULL` sorts largest by default (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`). The conformance corpus (§9) validates this model and settles implementation-defined points where the specification leaves a choice. A dialect's semantics is never bent away from PostgreSQL / ISO SQL to absorb optimizer short-circuiting in a test suite (§6.3, §9.3).
 
@@ -373,7 +373,7 @@ All three are stated for plans of the same context and schema, under constraints
 
 Each relation implies the next, each is reflexive and transitive, and each is a congruence for every constructor (`Laws/Congruence.lean`). A chain of rules therefore satisfies the weakest relation used in it.
 
-**Every law is stated at the strongest relation that holds.** A law that is `Equiv` only under a side condition is stated twice: once with the condition at `Equiv`, once without it at the weaker relation.
+**Every law is stated at the strongest relation that holds.** A law that is `Equiv` only under a side condition is stated twice: once with the condition at `Equiv`, once without it at the weaker relation. Every law that relies on expression determinism states `Expr.Deterministic` or `Exprs.Deterministic` explicitly (discharged in M1 by `Expr.deterministic_core` / `Exprs.deterministic_core`, and ready for M3's non-deterministic `scalar .anyRow`).
 
 **Expected classification of common rewrites.** These are predictions to be confirmed or corrected by proof. `ErrorFree` is the analysis of §7.
 
@@ -390,13 +390,13 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | Drop `σ[true](P)` | `Equiv` (proved) |
 | Push a filter through `UNION ALL` into both inputs | `Equiv` (proved) |
 | Push a filter below `distinct` | `Refines`; `Equiv` if the filter respects keys and `keyIsId boolTy` (proved) |
-| Push a filter below a `project` (the predicate reads each projected column as its expression) | `RefinesRemoveErr`; `Equiv` if the projected expressions are `ErrorFree` (proved) |
+| Push a filter below a `project` (the predicate reads each projected column as its expression) | `RefinesRemoveErr` given `Exprs.Deterministic`; `Equiv` if also `Exprs.ErrorFree` (proved) |
 | Move a filter into an inner join's condition | `Equiv` if the filter is `ErrorFree`; otherwise not a law (proved) |
-| Push a filter below one side of an inner join | Needs the filter `ErrorFree`; then `Equiv` if the join condition is too, else `RefinesRemoveErr` (proved) |
-| Ternary partition: `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P)` into `P` | `RefinesRemoveErr`; `Refines` if `ErrorFree e`; `Equiv` if also `P` is deterministic, since the left side evaluates `P` three times (proved) |
-| Join association | Needs the condition that moves inward `ErrorFree`; then as above |
-| Prune an unused projected expression: `π[cs](π[es](P))` into `π[es.select cs](P)` for a column list `cs` | `Equiv` if every expression `cs` drops is `ErrorFree`, else `RefinesRemoveErr` (proved) |
-| Fuse `π[es₂](π[es₁](P))` into `π[es₂[es₁]](P)` (each inner column read as its expression) | `Equiv` if `ErrorFree es₁`, else `RefinesRemoveErr`: the fused form skips inner expressions the outer list does not read, or reads only lazily; relies on Core expressions being deterministic (proved) |
+| Push a filter below one side of an inner join | Needs the filter `ErrorFree` (and deterministic); then `Equiv` if the join condition is too, else `RefinesRemoveErr` (proved) |
+| Ternary partition: `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P)` into `P` | `RefinesRemoveErr`; `Refines` if `ErrorFree e`; `Equiv` if also `Expr.Deterministic e` and `Plan.Deterministic P`, since the left side evaluates `P` and `e` three times (proved) |
+| Join association | Needs the condition that moves inward `ErrorFree` (and conditions deterministic); then as above |
+| Prune an unused projected expression: `π[cs](π[es](P))` into `π[es.select cs](P)` for a column list `cs` | `Equiv` if `Exprs.Deterministic es` and every expression `cs` drops is `ErrorFree`, else `RefinesRemoveErr` given `Exprs.Deterministic es` (proved) |
+| Fuse `π[es₂](π[es₁](P))` into `π[es₂[es₁]](P)` (each inner column read as its expression) | `Equiv` if `Exprs.Deterministic es₁` and `ErrorFree es₁`, else `RefinesRemoveErr` given `Exprs.Deterministic es₁`: the fused form skips inner expressions the outer list does not read, or reads only lazily (proved) |
 | Drop an identity projection `π[c₀, …, cₙ](P)` | `Equiv` (proved) |
 | Push a projection through `UNION ALL` into both inputs | `Equiv` (proved) |
 | Replace `σ[false](P)` or `σ[NULL](P)` by an empty `values` | `Equiv` if `P` is `ErrorFree`, else `RefinesRemoveErr` (proved) |
@@ -433,16 +433,16 @@ Each analysis is a computable function with a soundness theorem against `eval`. 
 | `notNull p i` | Column `i` is never `NULL` | M1 |
 | `nullRejects e i` | `e` is not `TRUE` when column `i` is `NULL` | M1 |
 | `respectsKeys e` | `e` gives key-equal results on key-equal inputs | M1 |
-| `deterministic p` | The outcome set is a singleton | M2 |
+| `deterministic p` | The outcome set is a singleton | M1 (extended in M2) |
 | `uniqueKeys p ks` | No two rows of `p` agree on `ks` by key equality | M2 |
 | `funcDeps p lhs rhs` | Rows agreeing on `lhs` agree on `rhs` | M2 |
 | `atMostOneRow p` | `p` returns zero or one row | M2 |
 
 `errorFree` is the analysis the laws lean on most: it turns the conditional rows of §6.5 into `Equiv`.
 
-- **Property and analysis.** Each analysis comes with a semantic property over `eval` (`Plan.ErrorFree`, `Plan.NotNull`, `Expr.NullRejects`, `Expr.RespectsKeys`) and a theorem that the analysis implies it. Laws take the property as a hypothesis; rules check the analysis.
+- **Property and analysis.** Each analysis comes with a semantic property over `eval` (`Plan.ErrorFree`, `Plan.NotNull`, `Expr.NullRejects`, `Expr.RespectsKeys`, `Plan.Deterministic`) and a theorem that the analysis implies it. Laws take the property as a hypothesis; rules check the analysis.
 - **Conservative.** `true` is a guarantee and `false` means "not shown". Each analysis documents what it gives up and how that could be recovered.
-- **Only dialect flags.** The analyses know a dialect through `opStrict`, `opErrorFree`, `eqIsKeyEq` and `keyIsId` alone. So in M1 a function is never known to be non-`NULL` on non-`NULL` arguments, a function respects keys only where its argument types have injective keys, and `AND`, `OR`, `NOT` and `CASE` respect keys only where `keyIsId boolTy` holds. Flags that would lift these are added to `Dialect` when a law needs them.
+- **Only dialect flags.** The analyses know a dialect through `opStrict`, `opErrorFree`, `eqIsKeyEq` and `keyIsId` alone. So in M1 a function is never known to be non-`NULL` on non-`NULL` arguments, a function respects keys only where its argument types have injective keys, `AND`, `OR`, `NOT` and `CASE` respect keys only where `keyIsId boolTy` holds, and `Plan.deterministic` holds on `distinct` and `UNION` (non-`ALL`) when every output column type has `keyIsId`. Flags that would lift these are added to `Dialect` when a law needs them.
 - **`respectsKeys` gives key-equal results, not equal ones.** A law that needs equal truth values on key-equal rows (a filter pushed below `distinct`) also takes `keyIsId boolTy`.
 - **`notNull` without constraints.** A `scan` has no non-`NULL` column until M2 brings `NOT NULL` constraints.
 - **`notNull` and `nullRejects` share one abstract interpretation** of an expression's possible truth values (`NULL`, `TRUE`, `FALSE`) from what is known about its variables.
@@ -454,18 +454,18 @@ Each analysis is a computable function with a soundness theorem against `eval`. 
 ### 8.1 Rules
 
 ```lean
-abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Option (Plan D Γ s)
+abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Option (Plan D Γ s × Guarantee)
 ```
 
-- Rule functions live in `Rewrite/` and import no Mathlib.
-- For each rule `r`, `Laws/` proves `r p = some q → Rel C p q`.
-- A rule that permutes or reassociates columns wraps its result in a `project` that restores the original schema. Join commutation is `join inner l r c ↦ project (join inner r l c′) swap`.
+- Rule functions live in `Rewrite/` and import no Mathlib. `Guarantee` lives in the compute layer (`Core/Guarantee.lean`), so rules return the strongest relation they certify on the input rather than duplicating every conditional rule into an `Equiv` and a weaker pair.
+- For each rule `r`, `Laws/` proves `r p = some (q, g) → Rel g C p q`.
+- A rule that permutes or reassociates columns wraps its result in a `project` that restores the original schema. Join commutation is `join inner l r c ↦ (project (join inner r l c′) swap, .equiv)`.
 - A column-mapped form of each relation (`EquivUpTo ρ`) is used inside proofs and is not part of any rule's interface.
 - **No rule moves a constant subexpression that is not `ErrorFree` out of a lazy position** (a `CASE` branch, a `COALESCE` argument after the first). There `eval` evaluates it only on rows that reach it; moved out, it is evaluated on every row and can fail where the original cannot, which no relation of §6.5 allows. That PostgreSQL may already fail on the original at plan time (§6.3) does not license the move: soundness is against `eval`. This matters for M3, whose decorrelation moves subqueries out of expressions (§8.2) and must leave those in lazy positions in place.
-- **Expression rules.** `abbrev ExprRule (D : Dialect) := ∀ {Γ : Ctx D} {t : D.Ty}, Expr D Γ t → Option (Expr D Γ t)` (in `Rewrite/Rule.lean`). `Expr.rewriteFirst r` (with `Exprs.rewriteFirst` and `Rows.rewriteFirst`) rewrites at the first position, in pre-order (the node, then its operands left to right), where `r` fires. `Plan.rewriteExpr r : Rule D` lifts an expression rule to a plan rule: it applies `rewriteFirst r` to the node's own expressions (the predicate of `filter`, the list of `project`, the condition of `join`, the rows of `values`), never descending into child plans. Expression laws therefore become plan rules through the lift; `Laws/Rule.lean` proves once, by congruence and generically in the relation, that an expression rule sound at `g` gives a plan rule sound at `g` (`Expr.rewriteFirst_sound`, `Plan.rewriteExpr_sound`).
+- **Expression rules.** `abbrev ExprRule (D : Dialect) := ∀ {Γ : Ctx D} {t : D.Ty}, Expr D Γ t → Option (Expr D Γ t × Guarantee)` (in `Rewrite/Rule.lean`). `Expr.rewriteFirst r` (with `Exprs.rewriteFirst` and `Rows.rewriteFirst`) rewrites at the first position, in pre-order (the node, then its operands left to right), where `r` fires, propagating the rule's `Guarantee`. `Plan.rewriteExpr r : Rule D` lifts an expression rule to a plan rule: it applies `rewriteFirst r` to the node's own expressions (the predicate of `filter`, the list of `project`, the condition of `join`, the rows of `values`), never descending into child plans. Expression laws therefore become plan rules through the lift; `Laws/Rule.lean` proves once, by congruence, that an expression rule satisfying `r e = some (e', g) → RelE g C e e'` gives a plan rule satisfying `Plan.rewriteExpr r p = some (q, g) → Rel g C p q` (`Expr.rewriteFirst_sound`, `Plan.rewriteExpr_sound`).
 - **Join condition simplification** is the Boolean rules applied to the condition through `Plan.rewriteExpr`, plus two join rules: `joinFalse` empties a join whose condition is a literal other than `TRUE`, and `joinCondSplit` moves a conjunct of the condition into a filter above the join, from where the filter rules push it below one side.
 - **Laws without a rule until the IR has decidable equality.** A law whose rule would have to compare two subexpressions for syntactic equality (`a AND a → a`, `a OR a → a`, `CASE WHEN c THEN a ELSE a END → a`, `COALESCE(a, a) → a`) is proved, but has no rule: decidable equality on `Expr` needs decidable equality on `D.Op`, a `Dialect` field that arrives when M4's `checkEquiv` needs it. Until then these laws are falsified over the corpus by law probes (§9.4).
-- **The ternary partition has no rule.** `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P) → P` is proved (`filter_partition`), but neither direction is a rule: splitting `P` needs a predicate `e` that the plan does not supply, and merging must recognise three copies of one plan, which needs decidable equality on plans (M4). It is falsified over the corpus by a law probe at every `filter` (§9.4).
+- **The ternary partition has no rule.** `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P) → P` is proved (`filter_partition`, `filter_partition_refines`, `filter_partition_equiv`), but neither direction is a rule: splitting `P` needs a predicate `e` that the plan does not supply, and merging must recognise three copies of one plan, which needs decidable equality on plans (M4). All three forms are falsified over the corpus by law probes at every `filter` (§9.4).
 
 ### 8.2 Decorrelation (M3)
 
@@ -476,8 +476,8 @@ abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Op
 
 ### 8.3 Catalog, normalizer and equivalence checker (M4)
 
-- A catalog entry is a name, a `Rule` and a relation tag. `applyAt : Path → Rule D → Plan D Γ s → Applied q | NoMatch | BadPath` applies a rule at one node; soundness follows from congruence. One theorem, `catalog_sound`, states that every entry satisfies its tag.
-- `normalize (level : Guarantee) (fuel : Nat)` applies catalog rules at or above the chosen relation, in phases: simplify; decorrelate; split and push filters; merge and prune projections; simplify. It returns the plan and a trace of rules applied.
+- A catalog entry is a name and a `Rule` (which itself emits its certified `Guarantee`). `applyAt : Path → Rule D → Plan D Γ s → Applied q g | NoMatch | BadPath` applies a rule at one node; soundness follows from congruence. One theorem, `catalog_sound`, states that every entry satisfies the `Guarantee` it emits.
+- `normalize (level : Guarantee) (fuel : Nat)` applies catalog rules whose emitted guarantee is at or above `level`, in phases: simplify; decorrelate; split and push filters; merge and prune projections; simplify. It returns the plan and a trace of rules applied.
 - **Theorem (`normalize_sound`):** the output is related to the input by the chosen relation.
 - `checkEquiv p q` normalizes both and compares; it answers `Equal` or `Unknown`, never `Different`.
 
@@ -525,7 +525,7 @@ record ──► SQL text ──► AST ──► RawPlan ──► Query D out 
 - **Character types.** `TEXT` and `VARCHAR` are `text`; `VARCHAR(n)` is `text` too, with `n` kept by the front end. PostgreSQL rejects a value longer than `n` characters, except that it truncates one whose excess characters are all spaces (manual §8.3); neither is modelled, so an `INSERT` of a string literal longer than `n` into the column is `unsupported`. *Ceiling:* a computed value (an expression, `INSERT … SELECT`) is not length-checked, and one longer than `n` is stored whole where PostgreSQL rejects or truncates it. *Upgrade path:* a length-limited text type in the dialect, with PostgreSQL's assignment cast.
 - **No implicit casts.** Elaboration inserts none in M1, since `Postgres` has one numeric type and no cast functions: an operand of another type than its position requires (a Boolean where an integer is required, or the reverse), a result column whose type does not match its record's type letter (`I`, `T`, `R`), and a bare `NULL` whose type would escape with no context (`SELECT NULL`, `VALUES (NULL)`) are `unsupported`, never coerced. The one exception is an integer column under `T`, which is compared as its decimal text: the reference drivers read a `T` column as the engine's text of the value (`slt_sqlite.c`, `slt_odbc3.c`), and PostgreSQL's text of an integer is its decimal digits, so that is the line the record holds and nothing is cast. In strictly internal positions whose result cannot depend on the operand type (`IS [NOT] NULL`, `=`, `IS [NOT] DISTINCT FROM`, and strict dialect comparisons), the elaborator assigns a default type (`D.boolTy`) to untyped-`NULL` operands. Arithmetic (unary `+` and `-`, `+`, `-`, `*`, `/`, `%`) whose every operand is an untyped `NULL` gets no type and is `unsupported` wherever it appears: its type would escape, and PostgreSQL rejects it (`SELECT NULL + NULL`, `SELECT - NULL`: "operator is not unique").
 - **Chained comparisons.** A comparison with an unparenthesized comparison as an operand (`a = b < c`) is `unsupported`: `sqlparser` nests it left to right, engines differ, and ISO SQL's <comparison predicate> admits no such operand.
-- **Invalid queries.** A query PostgreSQL rejects when it analyses it is a `fail` in the front end, as a record whose SQL is wrong: an unknown or ambiguous name, two `FROM` items of one name (a table's name or its alias: "table name … specified more than once"), and an `ORDER BY` ordinal out of range. An ordinal is an integer constant as PostgreSQL's grammar reads one, which folds minus signs into the constant, so `ORDER BY -1` is the ordinal −1, never a constant sort key.
+- **Invalid queries.** A query PostgreSQL rejects when it analyses or executes its window clause is a `fail` in the front end, as a record whose SQL is wrong: an unknown or ambiguous name, two `FROM` items of one name (a table's name or its alias: "table name … specified more than once"), an `ORDER BY` ordinal out of range (including negated integer constants such as `ORDER BY -1`, which PostgreSQL folds into the constant), any non-integer constant in `ORDER BY` (`'x'`, `NULL`, `TRUE`, `1.5`, `-1.5`, matching PostgreSQL's `"non-integer constant in ORDER BY"`), and negative integer constants in `LIMIT`, `OFFSET` or `FETCH` (`"limit must not be negative"` / `"offset must not be negative"`).
 - **Operators and functions.** The front end sends SQL operators (`+`, `<`, `||`, `IN (list)`, ...) and SQL function calls as different wire nodes, resolved separately, so a function name written in SQL (`add(1, 2)`) never reaches an operator.
 - **Default `NULL` ordering.** Without `NULLS FIRST` or `NULLS LAST`, the front end sorts `NULL` as larger than any non-null value (`nullsFirst = desc`), matching PostgreSQL (`SELECT` / Sorting Rows).
 
@@ -544,23 +544,23 @@ Every record ends in exactly one status:
 - **No `fail` is ever accepted.** A failing record is a wrong semantics, a wrong front end, a suite quirk, or a record whose expected answer relies on optimizer short-circuiting of a runtime error that §6.3 evaluates strictly (a valid `RefinesRemoveErr` refinement, which belongs in `conformance/exclusions.toml` with a written reason rather than bending the dialect).
 - **Plan-time folding.** A record that expects an error which comes only from PostgreSQL's plan-time constant folding (§6.3) is a `fail` too, since `exec` returns rows; it likewise needs an exclusion with a written reason, never a change to `eval`. No section of `exclusions.toml` covers this case: its section 2 excludes constant divisions by zero that PostgreSQL and `exec` both raise, and its section 3 the reverse of this case, where the planner folds a predicate to `FALSE` and skips a division that `exec` evaluates. The `sqllogictest` corpus cannot yet produce such a record, since a `query` record always expects rows and a `statement error` record is `unsupported` (§9.2); a query that PostgreSQL rejects only at plan time can instead pass.
 - **Resource guard.** `exec` materializes cross products, and the corpus joins up to dozens of tables. Before evaluating, the runner bounds the largest intermediate row count (a scan its table's size, `values` its row count, a join the product, a union the sum, other operators their input), on the elaborated plan (`Runner/Bound.lean`, the one bound the runner has, which falsification uses too), and answers `tooLarge` above a limit (2,000,000 rows; `sqlemma-run --max-rows`, which `check --max-rows` passes on). Because the bound is deterministic and `exec` is a reference evaluator rather than a join-reordering optimizer, `tooLarge` is reported under its own `resource limit` status rather than as `fail`, with `baseline.toml` preventing regressions. The harness also restarts a runner whose request outlives a timeout (20 s; `check --timeout`) and replays the file's state; timeouts remain `fail` (counted apart from other fails). A file's statements run once, in order, on one runner; its queries are spread over all runners (`check --jobs`), each of which replays the file's applied changes up to the query's record, so at most `--jobs` queries are evaluated at once.
-- **`conformance/baseline.toml`** records the `pass` count per test file. `check` exits nonzero on any `fail` and on any file below its baseline, and `check --update-baseline` raises counts while refusing accidental drops; lowering a baseline is allowed only with owner approval when tightening a dialect or fixing an overly permissive front end.
+- **`conformance/baseline.toml`** records, per test file, a floor on `pass` and ceilings on `resource_limit` and each `unsupported` reason count. `check` exits nonzero on any `fail`, any file below its `pass` floor, any file above its `resource_limit` ceiling, or any file whose count for any `unsupported` reason exceeds its ceiling (catching a record that drops from `pass` to `unsupported` even when another record in the same file starts passing). `check --update-baseline` updates counts while refusing any regression; `--allow-reason-shift` (valid only with `--update-baseline`) permits counts to move between `unsupported` reasons within a file without growing the file's total `unsupported` count when a change intentionally reclassifies unsupported records. Lowering `pass` or raising `resource_limit` / total `unsupported` is allowed only with owner approval when tightening a dialect or fixing an overly permissive front end.
 - **The `unsupported` histogram**, by reason, is printed on every run. It is the backlog (§2). Every excluded record is printed with the reason `exclusions.toml` gives.
 - **The smoke set** (`conformance/smoke.txt`, a fixed list of files) runs on every change; the whole corpus runs before a milestone closes.
 
 ### 9.4 Rule falsification
 
-For every query the pipeline can represent, and every node where a rule fires, the harness evaluates the plan before and after and checks the rule's relation: equal results, or an error in the original where the relation allows it. This runs for candidate rules before any proof is attempted, and stays on afterwards as a check that `exec`, the rules and the proofs still agree.
+For every query the pipeline can represent, and every node where a rule fires, the harness evaluates the plan before and after and checks the rule's emitted `Guarantee`: equal results, or an error in the original where the guarantee allows it. This runs for candidate rules before any proof is attempted, and stays on afterwards as a check that `exec`, the rules and the proofs still agree.
 
 **Implementation** (`Runner/Falsify/`, `conformance/src/falsify.rs`): the checker (`Check.lean`), the inputs built from corpus nodes (`Inputs.lean`) and the registry (`Registry.lean`).
 
-- **Probes.** A probe has a name, a relation tag (`equiv`, `refines`, `refinesRemoveErr`; the tooling's own, not `Guarantee`), and, at a node `p`, plans to compare with `p` itself (`rewrites`) and general (original, rewritten) pairs (`pairs`), which may have another schema than `p`. `Probe.ofRule` runs a plan rule at every node and fills `rewrites`; `Probe.ofRuleOn` runs it on left-hand sides built from each node (`σ[TRUE](p)`, stacked filters, a filter over `UNION ALL` or over an inner join filtered on one input's columns, the outer projections over a `project` node: identity, a dropped, a kept and a duplicated column, and a lazy non-column list) and fills `pairs`, so a rule whose left-hand side the corpus rarely contains is still run, preconditions included, on the corpus's data. `Probe.ofLaw` fills `pairs` with the instances of a law that has no rule (§8.1); `Probe.ofPredicateLaw` instantiates an expression law at the predicate `e` of every `filter` and `join` (for instance `e AND e` against `e`), and the ternary partition is instantiated at every `filter p e`.
-- **Registry.** Each rule of `Rewrite/` is one `RuleEntry`: its identifier, the relation its soundness theorem proves, stated once, the rule (an expression rule lifted by `Plan.rewriteExpr`), and the builders of its left-hand sides, if it has any (for an expression rule, built from every `filter` and `join` predicate). An entry stands for the probe of the rule at every node, named by the rule's identifier, and, with builders, the probe of the rule on the built inputs, named by the identifier and `@lhs`. Each law with no rule is a probe named by its theorem. Adding a rule is one entry; `Tests/Falsify.lean` pins every probe's name and relation in one list, and requires every probe to fire on one of its witness plans, so a new rule also adds its names there and, if no witness fires it, a witness.
+- **Probes.** A probe has a name and, at a node `p`, plans paired with their `Guarantee` (`Core/Guarantee.lean`) to compare with `p` itself (`rewrites`) and general `(original, rewritten, Guarantee)` triples (`pairs`), which may have another schema than `p`. `Probe.ofRule` runs a unified plan rule at every node and fills `rewrites`; `Probe.ofRuleOn` runs it on left-hand sides built from each node (`σ[TRUE](p)`, stacked filters, a filter over `UNION ALL` or over an inner join filtered on one input's columns, the outer projections over a `project` node: identity, a dropped, a kept and a duplicated column, and a lazy non-column list) and fills `pairs`, so a rule whose left-hand side the corpus rarely contains is still run, preconditions included, on the corpus's data. `Probe.ofLaw` fills `pairs` with the instances of a law that has no rule (§8.1); `Probe.ofPredicateLaw` instantiates an expression law at the predicate `e` of every `filter` and `join` (for instance `e AND e` against `e`), and the ternary partition (`filter_partition`, `filter_partition_refines`, `filter_partition_equiv`) is instantiated at every `filter p e` (checking `Expr.errorFree` and `Plan.deterministic` where required).
+- **Registry.** Each unified rule of `Rewrite/` is one `RuleEntry`: its identifier, the rule (an expression rule lifted by `Plan.rewriteExpr`), and the builders of its left-hand sides, if it has any (for an expression rule, built from every `filter` and `join` predicate). An entry stands for the probe of the rule at every node, named by the rule's identifier, and, with builders, the probe of the rule on the built inputs, named by the identifier and `@lhs`. Each law with no rule is a probe named by its theorem. `Tests/RegistrySound.lean` proves `registry_probes_sound`: every pair or rewrite emitted by any probe in `Runner.Falsify.Registry.probes` satisfies its tagged `Guarantee` against `eval`, tying the registry mechanically to the `_sound` theorems in `Laws/`. `Tests/Falsify.lean` pins every probe's name in one list and requires every probe to fire on one of its witness plans (including both `equiv` and weaker guarantees for conditional rules).
 - **Local comparison.** Every node of the query's plan, the root included, is visited in pre-order. In M1 each node of a closed query lives in context `[]`, so it is evaluated on its own with `exec` and the empty valuation, and the comparison is made at the node, so a parent operator cannot mask a difference. A node is evaluated at most once, only if some probe compares something with it.
 - **Verdict.** For outcomes `a` (original) and `b` (rewritten): both errors hold; `a` an error and `b` a result holds only for `refinesRemoveErr`; `a` a result and `b` an error is a violation; two results must be equal as bags (rendered rows, sorted, `O(n log n)`).
 - **Ceiling.** `exec` resolves choice deterministically, so `refines` and `equiv` demand equal bags. That is exact when `gkey` is injective (`Postgres` in M1); with a non-injective `gkey` it can report a violation that is not one. The upgrade is the verified result checker of §10.
 - **Resource skip.** A comparison is skipped, and counted as skipped, never as a violation, when the largest intermediate row bound of either side (the rule of §9.3, on the typed plan) exceeds the falsification row limit (`falsify --falsify-rows`, default 100,000), which is separate from the query guard.
-- **Command.** `conformance falsify` (`--full` for the whole corpus) runs the same file selection, statement pass, replay, workers and timeout as `check`, and sends every query `check` would evaluate as a `falsify` request instead. It prints a table of every probe (relation, comparisons checked and skipped, violations) and each violation with its file, record line, SQL, node index and both outcomes. It exits nonzero on any violation, any fail other than a timeout, and any file error; it never touches `baseline.toml`.
+- **Command.** `conformance falsify` (`--full` for the whole corpus) runs the same file selection, statement pass, replay, workers and timeout as `check`, and sends every query `check` would evaluate as a `falsify` request instead. It prints a table of every `(probe, relation)` pair (comparisons checked and skipped, violations) and each violation with its file, record line, SQL, node index and both outcomes. It exits nonzero on any violation, any fail other than a timeout, and any file error; it never touches `baseline.toml`.
 - **Zero counts.** A probe with zero checked comparisons was not falsified by the corpus; its evidence is the hand-written `#guard` tests (`Tests/Falsify.lean`, where every probe fires on some witness plan and none is violated, and `Tests/` for each rule's law).
 
 ### 9.5 What the suites do not establish
@@ -594,7 +594,8 @@ sqlemma/
 ├── SPEC.md
 ├── lakefile.lean               -- libraries `Sqlemma` (locates every module under `Sqlemma/`), `SqlemmaRuntime`
 │                               --   (compute) and `SqlemmaProofs` (proof), built from the umbrellas, `Runner`
-│                               --   and `Tests`; executables `sqlemma-run` and `sqlemma-test` (`lake test`)
+│                               --   and `Tests`; executables `sqlemma-run` and `sqlemma-test` (`lake test`,
+│                               --   which also runs parallel per-module `leanchecker` replay)
 ├── SqlemmaRuntime.lean         -- umbrella: imports every compute module, and nothing else
 ├── SqlemmaProofs.lean          -- umbrella: imports every proof module, and nothing else
 ├── lean-toolchain
@@ -603,13 +604,16 @@ sqlemma/
 │   │   ├── Dialect.lean        -- Dialect, Row, HList, Kleene logic        compute
 │   │   ├── Ctx.lean            -- Binding, Col, Var, RelVar, Ren           compute
 │   │   ├── Plan.lean           -- mutual Expr/Exprs/Plan/Rows, Query       compute
+│   │   ├── Guarantee.lean      -- Guarantee (`equiv`, `refines`, `refinesRemoveErr`) compute
 │   │   ├── Subst.lean          -- renaming, Sub, strengthen, their laws    compute
 │   │   ├── Exec.lean           -- evaluator                                compute
-│   │   ├── Lawful.lean         -- LawfulDialect                            proof
+│   │   ├── Lawful.lean         -- LawfulDialect                            proof (trusted)
 │   │   ├── Semantics.lean      -- Model, eval, relations, constraints      proof (trusted)
 │   │   ├── Truth.lean          -- truth values in a lawful dialect         proof
-│   │   ├── Outcomes.lean       -- outcome-set algebra, Outcomes.Rel        proof
-│   │   ├── Bag.lean            -- evalBagMap/evalBagFilter algebra         proof
+│   │   ├── Outcomes.lean       -- outcome-set combinators and identities   proof
+│   │   ├── OutcomesRel.lean    -- Outcomes.Rel preorder and congruence     proof
+│   │   ├── Bag.lean            -- evalBagMap and distinctOutcomes algebra  proof
+│   │   ├── BagFilter.lean      -- evalBagFilter algebra                    proof
 │   │   └── ExecSound.lean      -- agreement, totality                      proof
 │   ├── Dialects/
 │   │   ├── Postgres.lean       -- the first instance (PostgreSQL)          compute
@@ -619,7 +623,7 @@ sqlemma/
 │   │   ├── Property.lean       -- the semantic properties laws assume      proof
 │   │   ├── ErrorFreeSound.lean -- errorFree; determinism of Core exprs     proof
 │   │   ├── NullSound.lean      -- truth sets, notNull, nullRejects         proof
-│   │   └── KeysSound.lean      -- respectsKeys                             proof
+│   │   └── KeysSound.lean      -- respectsKeys, Plan.deterministic         proof
 │   ├── Rewrite/                -- one file per operator family; Rule.lean: Rule, ExprRule, the lift,  compute
 │   │                           --   literal recognisers
 │   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
@@ -644,7 +648,7 @@ sqlemma/
 │   ├── Falsify/                -- rule falsification (§9.4)
 │   │   ├── Check.lean          --   probes, outcomes, the local checker, reports
 │   │   ├── Inputs.lean         --   left-hand sides built from corpus nodes
-│   │   └── Registry.lean       --   one entry per rule, the laws with no rule
+│   │   └── Registry.lean       --   one entry per unified rule, the laws with no rule
 │   ├── Protocol.lean           -- requests, responses, their JSON, the protocol version
 │   ├── Handler.lean            -- table state and the step from a request to a response
 │   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
@@ -667,7 +671,7 @@ sqlemma/
 │   ├── src/result.rs           -- each file's statuses, fails and exclusions
 │   ├── src/compare.rs          -- result rendering, sort modes, hashing, as `sqllogictest.c`
 │   ├── src/report.rs           -- the summary every mode's report shares
-│   ├── src/baseline.rs         -- `baseline.toml` and the ratchet
+│   ├── src/baseline.rs         -- `baseline.toml` and the per-file floor/ceiling ratchet
 │   ├── src/exclusions.rs       -- `exclusions.toml`
 │   ├── src/util.rs             -- variant and wire names, TOML file reading
 │   ├── tests/contract.rs       -- every wire shape against the built `sqlemma-run`
@@ -682,6 +686,7 @@ sqlemma/
     ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler
     ├── Falsify.lean            -- #guard tests that the falsification checker finds false rules;
     │                           --   the registry pinned, and every probe fired on a witness
+    ├── RegistrySound.lean      -- machine-checked proof that every registry probe satisfies its Guarantee
     ├── Boolean.lean            -- #guard tests of the Boolean laws and rules, and pinned non-laws
     ├── Support.lean            -- inputs, predicates and comparisons the law tests below share
     ├── Filter.lean             -- #guard tests of the filter laws and rules, and pinned non-laws
@@ -689,7 +694,7 @@ sqlemma/
     ├── Project.lean            -- the same for the projection laws and rules
     ├── JoinUnionDistinct.lean  -- the same for the join, `UNION ALL` and `distinct` laws and rules
     ├── AxiomCheck.lean         -- the axiom check, over both umbrellas
-    └── Main.lean               -- `lake test`: layering and escape-hatch scan
+    └── Main.lean               -- `sqlemma-test`: layering and escape-hatch scan
 ```
 
 ---
@@ -700,7 +705,7 @@ sqlemma/
 
 Everything in the Core row of §2, in this order.
 
-1. **IR and evaluator.** `Dialect` (Core fields) and the `Postgres` instance; `Ctx.lean`; `Plan.lean`; `Subst.lean` with `Ren`, `Sub`, `strengthen` and their laws; `Exec.lean` with `#guard` tests.
+1. **IR and evaluator.** `Dialect` (Core fields) and the `Postgres` instance; `Ctx.lean`; `Plan.lean`; `Guarantee.lean`; `Subst.lean` with `Ren`, `Sub`, `strengthen` and their laws; `Exec.lean` with `#guard` tests.
 2. **Conformance harness.** `Runner/`, the `conformance/` crate, the `sqllogictest` corpus pinned; first `baseline.toml` and first `unsupported` histogram.
 3. **Semantics.** `Semantics.lean`, the three relations, congruence for every Core constructor; agreement and totality of `exec`; `LawfulDialect` for `Postgres`.
 4. **Encoding checkpoint.** With filter split and merge, join commutation and join association proved, confirm:
@@ -709,7 +714,7 @@ Everything in the Core row of §2, in this order.
    - the renaming and substitution lemmas extend to a new constructor by adding one case each.
 
    If any fails, stop and raise it before writing more laws.
-5. **Analyses.** `errorFree`, `notNull`, `nullRejects`, `respectsKeys`, with soundness.
+5. **Analyses.** `errorFree`, `notNull`, `nullRejects`, `respectsKeys`, `deterministic`, with soundness.
 6. **Laws**, each falsified over the corpus first (§9.4):
    - **Boolean:** commutativity, associativity and idempotence of `and`/`or`; De Morgan; double negation; units and zeros; `ite` and `coalesce` simplification; `isNull` of a non-null expression.
    - **Filter:** split, merge, commute, `filter true`, `filter false`; through `project`, `UNION ALL` and `distinct`; into a join condition; below either side of a join; ternary partition (`P` is the union of its rows where `p` is true, false, and `NULL`).
@@ -724,9 +729,9 @@ Everything in the Core row of §2, in this order.
 
 Everything in the Extended row of §2.
 
-- Outer joins, the remaining set operations, `aggregate`, `limit`; the remaining `Dialect` fields and the real type.
+- Outer joins, the remaining set operations, `aggregate`, `limit`; the remaining `Dialect` fields, the 32-bit `int4` type (mapping `INTEGER`, `INT` and `INT4` to `int4`, needed by `sum(int4) : bigint`) and the real type.
 - `sqltest` wired in as a front-end coverage report.
-- Constraints and `M ⊨ C`; `deterministic`, `uniqueKeys`, `funcDeps`, `atMostOneRow`.
+- Constraints and `M ⊨ C`; extending `deterministic` to M2 operators, plus `uniqueKeys`, `funcDeps`, `atMostOneRow`.
 - Laws: outer to inner join under a null-rejecting filter; join elimination over a foreign key; `distinct` and aggregate elimination over a unique key; filter through `aggregate` on grouping keys; set-operation algebra; `limit` through `project` and `UNION ALL`.
 
 ### M3 — Subqueries and decorrelation
@@ -748,9 +753,9 @@ Everything in the Subqueries row of §2, and §8.2.
 ## 13. CI guardrails
 
 1. **Axioms.** Every theorem depends only on `propext`, `Quot.sound` and `Classical.choice`. `Tests/AxiomCheck.lean` imports both umbrellas (item 4), so it checks every module; this rejects `sorry`, `native_decide` and `decide +native`.
-2. **No escape hatches.** No `sorry`, `admit`, `axiom`, `native_decide`, `decide +native`, `@[implemented_by]`, `@[extern]`, `unsafe`, `partial` or `opaque` anywhere under `Sqlemma/`. No metaprograms or options either, since the axiom check cannot see a theorem the kernel never checked (`set_option debug.skipKernelTC true in run_cmd … addDecl …` proves `False` with no axiom): `lake test` rejects `set_option`, `run_cmd`, `run_elab`, `run_meta`, `run_tac`, `by_elab`, `elab`, `elab_rules`, the elaborator attributes `command_elab`, `term_elab` and `tactic`, `macro`, `macro_rules`, names starting `addDecl`, `addAndCompile`, `skipKernelTC`, `native`, `debug`, and every `#` command (`#eval` runs code, `#exit` hides the rest of a file). It scans `Runner/` by the same rules, word by word in the code, after blanking comments and the text of string and character literals. One loop it cannot see: `Runner/Main.lean` reads requests with core's `repeat`, which core defines with `partial`; it is the runner's only unbounded loop, and each step of it is the total `handleLine`. *Ceiling:* a list of words is not a kernel check, and another way to run code at elaboration could slip past it. *Upgrade path:* replay every `Sqlemma` declaration through the kernel with the toolchain's `leanchecker`, which rejects an unchecked declaration however it was added. It must run one module per process: given several larger modules at once it crashes (SIGSEGV) on Lean 4.36, and one module at a time costs about two minutes for the whole tree.
+2. **No escape hatches and kernel replay.** No `sorry`, `admit`, `axiom`, `native_decide`, `decide +native`, `@[implemented_by]`, `@[extern]`, `unsafe`, `partial` or `opaque` anywhere under `Sqlemma/`. No metaprograms or options either, since the axiom check cannot see a theorem the kernel never checked (`set_option debug.skipKernelTC true in run_cmd … addDecl …` proves `False` with no axiom): `sqlemma-test` rejects `set_option`, `run_cmd`, `run_elab`, `run_meta`, `run_tac`, `by_elab`, `elab`, `elab_rules`, the elaborator attributes `command_elab`, `term_elab` and `tactic`, `macro`, `macro_rules`, names starting `addDecl`, `addAndCompile`, `skipKernelTC`, `native`, `debug`, and every `#` command (`#eval` runs code, `#exit` hides the rest of a file). It scans `Runner/` by the same rules, word by word in the code, after blanking comments and the text of string and character literals. One loop it cannot see: `Runner/Main.lean` reads requests with core's `repeat`, which core defines with `partial`; it is the runner's only unbounded loop, and each step of it is the total `handleLine`. Beyond the source scan, `lake test` replays every module imported by `SqlemmaRuntime.lean` and `SqlemmaProofs.lean`, plus `Tests.RegistrySound`, through the toolchain's external kernel checker (`leanchecker`), rejecting any unchecked declaration however it was added. It runs one module per process in parallel (passing several larger modules at once crashes `leanchecker` with SIGSEGV on Lean 4.36).
 3. **Warnings are errors.** `lake build --wfail`.
 4. **Layers.** `SqlemmaRuntime.lean` and `SqlemmaProofs.lean` are the only lists of the compute and the proof modules: `lakefile.lean` builds the two layers from them and the axiom check imports them. `lake test` checks that every `.lean` file under `Sqlemma/` is imported by exactly one, that every module they import exists, and that they hold nothing but imports. It reads the imports of every compute and `Runner/` module, which may name only core (`Init`, `Std`, `Lean`) and compute modules, and for `Runner/` also `Runner` modules and `SqlemmaRuntime`: so no compute module reaches Mathlib or a proof module, even through another import, and `SqlemmaRuntime` builds on its own. Compute and `Runner/` code also has no `noncomputable`, no `Classical` and no panicking `!` accessor (`get!`, `head!`, `xs[i]!`).
 5. **Semantics validation.** A constructor is added to `Semantics.lean` only together with `#guard` tests for it and with the conformance records that exercise it passing.
-6. **Conformance ratchet.** No record fails; no file's `pass` count is below `baseline.toml`; `exclusions.toml` changes only with review.
-7. **Law coverage.** Every rule in `Rewrite/` has a soundness theorem in `Laws/`; from M4, `catalog_sound` covers the catalog.
+6. **Conformance ratchet.** No record fails; no file drops below its `pass` floor or exceeds its `resource_limit` or per-reason `unsupported` ceilings in `baseline.toml`; `exclusions.toml` changes only with review.
+7. **Law coverage.** Every rule in `Rewrite/` has a soundness theorem in `Laws/`, and `Tests/RegistrySound.lean` (`registry_probes_sound`) proves that every probe in `Runner/Falsify/Registry.lean` satisfies its emitted `Guarantee` against `eval`; from M4, `catalog_sound` covers the normalizer catalog.

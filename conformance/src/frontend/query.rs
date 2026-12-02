@@ -7,7 +7,7 @@ use sqlparser::ast::{
     TableAliasColumnDef, TableFactor, TableWithJoins, Values, WildcardAdditionalOptions,
 };
 
-use super::expr::{expr, integer_constant, unsigned_integer};
+use super::expr::{expr, integer_constant, is_non_integer_constant};
 use super::scope::{Expanded, Scope};
 use super::{Catalog, Name, Result, fail, ident_name, object_name, refuse, unsupported};
 use crate::raw::{JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
@@ -264,8 +264,9 @@ impl SelectParts {
 /// The output column an `ORDER BY` expression names, by ordinal or by output name, among output
 /// columns called `names`; `None` if it does neither. An ordinal is any integer constant, as
 /// PostgreSQL reads one: under parentheses and minus signs too, so `ORDER BY -1` is the ordinal
-/// -1 and out of range, never a constant sort key. Several columns of the name are ambiguous
-/// unless `same` says each is the first one.
+/// -1 and out of range, never a constant sort key. Any other constant (`'x'`, `NULL`, `TRUE`,
+/// `1.5`, `-1.5`) fails, as in PostgreSQL (`"non-integer constant in ORDER BY"`). Several columns
+/// of the name are ambiguous unless `same` says each is the first one.
 fn output_column(
     names: &[Option<Name>],
     same: impl Fn(usize, usize) -> bool,
@@ -273,6 +274,9 @@ fn output_column(
 ) -> Result<Option<usize>> {
     if let Some(k) = integer_constant(e) {
         return ordinal(k, names.len()).map(Some);
+    }
+    if is_non_integer_constant(e) {
+        return fail("non-integer constant in order by");
     }
     let Expr::Identifier(ident) = e else {
         return Ok(None);
@@ -338,6 +342,19 @@ fn sort_key(col: usize, options: &OrderByOptions) -> Result<SortKey> {
     })
 }
 
+/// A non-negative integer constant for `LIMIT`, `OFFSET` or `FETCH`. Negative integer constants
+/// fail as PostgreSQL does (`"LIMIT must not be negative"` / `"OFFSET must not be negative"`),
+/// while non-constant expressions remain `unsupported`.
+fn window_count(e: &Expr, kind: &str, non_negative_kind: &str) -> Result<u64> {
+    let Some(k) = integer_constant(e) else {
+        return unsupported(format!("{kind} expression"));
+    };
+    if k < 0 {
+        return fail(format!("{non_negative_kind} must not be negative"));
+    }
+    u64::try_from(k).map_or_else(|_| unsupported(format!("{kind} expression")), Ok)
+}
+
 /// The root's row window: `(fetch, offset)`.
 fn window(limit: Option<&LimitClause>, fetch: Option<&Fetch>) -> Result<(Option<u64>, u64)> {
     let (mut count, offset) = match limit {
@@ -350,15 +367,11 @@ fn window(limit: Option<&LimitClause>, fetch: Option<&Fetch>) -> Result<(Option<
             refuse(!limit_by.is_empty(), "limit by")?;
             let count = match limit {
                 None => None,
-                Some(e) => {
-                    Some(unsigned_integer(e).map_or_else(|| unsupported("limit expression"), Ok)?)
-                }
+                Some(e) => Some(window_count(e, "limit", "limit")?),
             };
             let offset = match offset {
                 None => 0,
-                Some(Offset { value, rows: _ }) => {
-                    unsigned_integer(value).map_or_else(|| unsupported("offset expression"), Ok)?
-                }
+                Some(Offset { value, rows: _ }) => window_count(value, "offset", "offset")?,
             };
             (count, offset)
         }
@@ -377,7 +390,7 @@ fn window(limit: Option<&LimitClause>, fetch: Option<&Fetch>) -> Result<(Option<
         }
         count = Some(match quantity {
             None => 1,
-            Some(e) => unsigned_integer(e).map_or_else(|| unsupported("fetch expression"), Ok)?,
+            Some(e) => window_count(e, "fetch", "limit")?,
         });
     }
     Ok((count, offset))

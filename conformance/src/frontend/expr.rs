@@ -217,7 +217,7 @@ fn number(text: &str) -> Result<RawExpr> {
 }
 
 /// The literal value of `e` if it is an unsigned integer literal, possibly in parentheses.
-pub(crate) fn unsigned_integer(e: &Expr) -> Option<u64> {
+fn unsigned_integer(e: &Expr) -> Option<u64> {
     if let Expr::Nested(inner) = e {
         unsigned_integer(inner)
     } else if let Expr::Value(v) = e
@@ -245,6 +245,44 @@ pub(crate) fn integer_constant(e: &Expr) -> Option<i128> {
         integer_constant(inner).map(|n| -n)
     } else {
         unsigned_integer(e).map(i128::from)
+    }
+}
+
+/// Whether `e` is a numeric literal under any number of parentheses and unary minus signs.
+/// PostgreSQL folds unary minus into any numeric constant (`doNegate` in `gram.y`), whereas
+/// unary plus stays an operator.
+fn is_numeric_constant(e: &Expr) -> bool {
+    if let Expr::Nested(inner) = e {
+        is_numeric_constant(inner)
+    } else if let Expr::UnaryOp {
+        op: UnaryOperator::Minus,
+        expr: inner,
+    } = e
+    {
+        is_numeric_constant(inner)
+    } else {
+        matches!(e, Expr::Value(v) if matches!(&v.value, Value::Number(_, false)))
+    }
+}
+
+/// Whether `e` is a non-integer constant as PostgreSQL reads one in `ORDER BY`: `NULL`, a boolean
+/// or string literal, or a non-integer numeric constant (including negated floats), possibly
+/// parenthesized. PostgreSQL rejects every such constant (`"non-integer constant in ORDER BY"`),
+/// whereas unary plus (`+1`) and operator expressions (`1 + 1`, `NOT TRUE`) stay sort keys.
+pub(crate) fn is_non_integer_constant(e: &Expr) -> bool {
+    if integer_constant(e).is_some() {
+        false
+    } else if is_numeric_constant(e) {
+        true
+    } else if let Expr::Nested(inner) = e {
+        is_non_integer_constant(inner)
+    } else if let Expr::Value(v) = e {
+        matches!(
+            &v.value,
+            Value::Null | Value::Boolean(_) | Value::SingleQuotedString(_)
+        )
+    } else {
+        false
     }
 }
 

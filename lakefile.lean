@@ -59,10 +59,70 @@ lean_lib Tests where
 lean_exe «sqlemma-test» where
   root := `Tests.Main
 
+/-- Module names imported by an umbrella file (`SqlemmaRuntime.lean` or
+`SqlemmaProofs.lean`), which `sqlemma-test` has already checked holds nothing
+else. -/
+private def umbrellaModules (path : System.FilePath) : IO (Array String) := do
+  let text ← IO.FS.readFile path
+  let mut mods : Array String := #[]
+  for raw in text.splitOn "\n" do
+    let s := raw.trimAscii.toString
+    let rest? :=
+      if let some r := s.dropPrefix? "public import " then some r.toString
+      else if let some r := s.dropPrefix? "import " then some r.toString
+      else none
+    if let some rest := rest? then
+      let rest := rest.trimAsciiStart.toString
+      let rest := match rest.dropPrefix? "all " with
+        | some r => r.toString.trimAsciiStart.toString
+        | none => rest
+      match rest.splitOn " " with
+      | m :: _ => if !m.isEmpty then mods := mods.push m
+      | [] => pure ()
+  return mods
+
+/-- Replay `mods` through Lean's external kernel checker, one module per process
+(passing several large modules at once crashes `leanchecker` on Lean 4.36), with
+bounded parallelism. -/
+private def runLeanchecker (leanchecker : String) (env : Array (String × Option String))
+    (mods : Array String) (workers : Nat := 6) : IO UInt32 := do
+  if mods.isEmpty then
+    IO.eprintln "leanchecker: no modules found"
+    return 1
+  let nWorkers := min (max workers 1) mods.size
+  let mut tasks : Array (Task (Except IO.Error (Array (String × UInt32 × String)))) := #[]
+  for w in [:nWorkers] do
+    let task ← IO.asTask (prio := .dedicated) do
+      let mut failed : Array (String × UInt32 × String) := #[]
+      let mut i := w
+      while h : i < mods.size do
+        let m := mods[i]
+        let out ← IO.Process.output {
+          cmd := leanchecker
+          args := #[m]
+          env := env
+        }
+        if out.exitCode != 0 then
+          failed := failed.push (m, out.exitCode, out.stderr ++ out.stdout)
+        i := i + nWorkers
+      return failed
+    tasks := tasks.push task
+  let mut allFailed : Array (String × UInt32 × String) := #[]
+  for task in tasks do
+    let res ← IO.ofExcept (← IO.wait task)
+    allFailed := allFailed ++ res
+  if allFailed.isEmpty then
+    IO.println s!"leanchecker: {mods.size} modules replayed cleanly"
+    return 0
+  for (m, code, msg) in allFailed do
+    IO.eprintln s!"leanchecker failed on {m} (exit {code}):\n{msg}"
+  return 1
+
 /-- `lake test`: builds `Tests.AxiomCheck` (elaborating the axiom check without
 linking Mathlib C objects), `Tests.RegistrySound` (proving every falsification
-probe satisfies its guarantee) and `sqlemma-test` (running every `#guard`), then
-runs the layering and escape-hatch scan from the package root. -/
+probe satisfies its guarantee) and `sqlemma-test` (running every `#guard`), runs
+the layering and escape-hatch scan from the package root, and replays every
+`Sqlemma` module and `Tests.RegistrySound` through `leanchecker`. -/
 @[test_driver]
 script test do
   let lake := (← getLakeInstall).lake.toString
@@ -72,4 +132,14 @@ script test do
   }).wait
   if s1 != 0 then return s1
   let pkg ← getRootPackage
-  (← IO.Process.spawn { cmd := (pkg.binDir / "sqlemma-test").toString, cwd := pkg.dir }).wait
+  let s2 ← (← IO.Process.spawn {
+    cmd := (pkg.binDir / "sqlemma-test").toString
+    cwd := pkg.dir
+  }).wait
+  if s2 != 0 then return s2
+  let runtimeMods ← umbrellaModules (pkg.dir / "SqlemmaRuntime.lean")
+  let proofMods ← umbrellaModules (pkg.dir / "SqlemmaProofs.lean")
+  let mods := runtimeMods ++ proofMods ++ #["Tests.RegistrySound"]
+  let leanchecker := ((← getLeanInstall).binDir / "leanchecker").toString
+  let env ← getAugmentedEnv
+  runLeanchecker leanchecker env mods

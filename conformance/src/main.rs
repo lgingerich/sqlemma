@@ -70,9 +70,13 @@ enum Command {
     Check {
         #[command(flatten)]
         run: RunArgs,
-        /// Raise `baseline.toml` to this run's pass counts; refuses to lower any.
+        /// Update `baseline.toml` to this run's counts; refuses any regression.
         #[arg(long)]
         update_baseline: bool,
+        /// Allow `unsupported` counts to shift between reasons within a file without growing the
+        /// file's total `unsupported` count (for intentional reclassifications).
+        #[arg(long, requires = "update_baseline")]
+        allow_reason_shift: bool,
     },
     /// Falsify every registered rule and law probe over the queries of test files: the smoke
     /// set by default. Never reads or writes `baseline.toml`.
@@ -91,7 +95,8 @@ fn main() -> Result<ExitCode> {
         Command::Check {
             run,
             update_baseline,
-        } => run_check(&run, update_baseline),
+            allow_reason_shift,
+        } => run_check(&run, update_baseline, allow_reason_shift),
         Command::Falsify { run, falsify_rows } => {
             let started = Instant::now();
             let runs = run_mode(
@@ -110,18 +115,20 @@ fn main() -> Result<ExitCode> {
 }
 
 /// `check`: the run, its report, and the baseline ratchet.
-fn run_check(run: &RunArgs, update_baseline: bool) -> Result<ExitCode> {
+fn run_check(run: &RunArgs, update_baseline: bool, allow_reason_shift: bool) -> Result<ExitCode> {
     let started = Instant::now();
     let runs = run_mode(run, &Check, started)?;
     let baseline_path = Path::new(CRATE_DIR).join("baseline.toml");
     let baseline = Baseline::load(&baseline_path)?;
-    let regressions = baseline.regressions(&runs, run.full);
+    let regressions = baseline.regressions_with(&runs, run.full, allow_reason_shift);
     print!("{}", check::render(&runs, &regressions));
     print_wall_time(started);
-    // A fail does not stop the update: pass counts are a floor whatever else fails, and the run
+    // A fail does not stop the update: the baseline is a ratchet whatever else fails, and the run
     // still exits nonzero below.
     if update_baseline {
-        baseline.raised(&runs, run.full)?.save(&baseline_path)?;
+        baseline
+            .raised(&runs, run.full, allow_reason_shift)?
+            .save(&baseline_path)?;
         println!("baseline updated");
     }
     Ok(exit_code(check::passed(&runs, &regressions)))

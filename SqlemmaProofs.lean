@@ -14,6 +14,7 @@ public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.ErrorFreeSound
 public import Sqlemma.Analyses.NullSound
 public import Sqlemma.Analyses.KeysSound
+public import Sqlemma.Analyses.UniqueSound
 public import Sqlemma.Laws.Congruence
 public import Sqlemma.Laws.Eval
 public import Sqlemma.Laws.Filter

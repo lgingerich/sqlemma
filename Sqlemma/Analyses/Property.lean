@@ -141,4 +141,32 @@ def Exprs.RespectsKeys (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
   ∀ (M : Model D), M ⊨ C → ∀ (ρ ρ' : Valuation D Γ), ρ.KeyEq ρ' →
     Outcomes.AgreeUpTo (fun xs ys => Row.key xs = Row.key ys) (evalEs M ρ es) (evalEs M ρ' es)
 
+
+/-! ## Cardinality, unique keys and functional dependencies -/
+
+/-- Plan `p` returns at most one row under constraints `C`: every bag `p` can
+return has cardinality at most `1` (`SPEC.md` §7). -/
+def Plan.AtMostOneRow (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ) (b : Bag D s), .ok b ∈ eval M ρ p →
+    b.card ≤ 1
+
+/-- Column selection `cols` is a unique key of plan `p` under constraints `C`: no
+two rows of any bag `p` can return agree on `cols` by grouping-key equality
+(`SPEC.md` §7). -/
+def Plan.UniqueKeys (C : List (Constraint D)) {Γ : Ctx D} {s ks : Schema D}
+    (p : Plan D Γ s) (cols : Cols s ks) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ) (b : Bag D s), .ok b ∈ eval M ρ p →
+    (b.map fun r => Row.key (r.select cols)).Nodup
+
+/-- Functional dependency `lhs → rhs` on plan `p` under constraints `C`: any two
+rows in a bag `p` can return that agree on `lhs` by grouping-key equality also
+agree on `rhs` by grouping-key equality (`SPEC.md` §7). -/
+def Plan.FuncDep (C : List (Constraint D)) {Γ : Ctx D} {s ls rs : Schema D}
+    (p : Plan D Γ s) (lhs : Cols s ls) (rhs : Cols s rs) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ) (b : Bag D s), .ok b ∈ eval M ρ p →
+    ∀ r₁ ∈ b, ∀ r₂ ∈ b,
+      Row.key (r₁.select lhs) = Row.key (r₂.select lhs) →
+      Row.key (r₁.select rhs) = Row.key (r₂.select rhs)
+
 end Sqlemma

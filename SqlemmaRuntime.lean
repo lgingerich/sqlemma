@@ -3,11 +3,13 @@ module
 public import Sqlemma.Core.Dialect
 public import Sqlemma.Core.Ctx
 public import Sqlemma.Core.Plan
+public import Sqlemma.Core.Constraint
 public import Sqlemma.Core.Guarantee
 public import Sqlemma.Core.Subst
 public import Sqlemma.Core.Exec
 public import Sqlemma.Dialects.Postgres
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Analyses.Unique
 public import Sqlemma.Rewrite.Rule
 public import Sqlemma.Rewrite.Filter
 public import Sqlemma.Rewrite.Join

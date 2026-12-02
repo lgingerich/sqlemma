@@ -447,11 +447,11 @@ Each analysis is a computable function with a soundness theorem against `eval`. 
 
 `errorFree` is the analysis the laws lean on most: it turns the conditional rows of §6.5 into `Equiv`.
 
-- **Property and analysis.** Each analysis comes with a semantic property over `eval` (`Plan.ErrorFree`, `Plan.NotNull`, `Expr.NullRejects`, `Expr.RespectsKeys`, `Plan.Deterministic`) and a theorem that the analysis implies it. Laws take the property as a hypothesis; rules check the analysis.
+- **Property and analysis.** Each analysis comes with a semantic property over `eval` (`Plan.ErrorFree`, `Plan.NotNull`, `Expr.NullRejects`, `Expr.RespectsKeys`, `Plan.Deterministic`, `Plan.AtMostOneRow`, `Plan.UniqueKeys`, `Plan.FuncDep`) and a theorem that the analysis implies it. Laws take the property as a hypothesis; rules check the analysis.
 - **Conservative.** `true` is a guarantee and `false` means "not shown". Each analysis documents what it gives up and how that could be recovered.
 - **Only dialect flags.** The analyses know a dialect through `opStrict`, `opErrorFree`, `eqIsKeyEq` and `keyIsId` alone. So in M1 a function is never known to be non-`NULL` on non-`NULL` arguments, a function respects keys only where its argument types have injective keys, `AND`, `OR`, `NOT` and `CASE` respect keys only where `keyIsId boolTy` holds, and `Plan.deterministic` holds on `distinct` and `UNION` (non-`ALL`) when every output column type has `keyIsId`. Flags that would lift these are added to `Dialect` when a law needs them.
 - **`respectsKeys` gives key-equal results, not equal ones.** A law that needs equal truth values on key-equal rows (a filter pushed below `distinct`) also takes `keyIsId boolTy`.
-- **`notNull` without constraints.** A `scan` has no non-`NULL` column until M2 brings `NOT NULL` constraints.
+- **Constraints (`Core/Constraint.lean`, `Core/Semantics.lean`).** The `Constraint D` data type (`notNull`, `unique` with explicit `nullsNotDistinct`, `primaryKey`, `foreignKey`) lives in the compute layer so static analyses (`notNullWith`, `atMostOneRow`, `uniqueKeys`, `funcDeps`) and rules can inspect `C : List (Constraint D)` without importing Mathlib; its semantic meaning `Constraint.Holds` (`M ⊨ C`, including PostgreSQL `NULLS [NOT] DISTINCT` and `MATCH SIMPLE` foreign keys) lives in `Core/Semantics.lean`. `Plan.notNullWith C` reads `notNull` and `primaryKey` constraints on `scan` (`Plan.notNull := Plan.notNullWith []`). `uniqueKeys C` requires either `primaryKey`, `unique` with `nullsNotDistinct = true`, or `unique` whose columns are all guaranteed `NOT NULL` by `C`.
 - **`notNull` and `nullRejects` share one abstract interpretation** of an expression's possible truth values (`NULL`, `TRUE`, `FALSE`) from what is known about its variables.
 
 ---
@@ -499,7 +499,7 @@ The proofs say that rules preserve `eval`. Conformance testing is what says `eva
 | Suite | What it contains | Role here | From |
 |---|---|---|---|
 | **SQLite `sqllogictest` corpus** | Millions of queries with expected results, written to compare engines against each other; records that hold for only some engines are marked `skipif` / `onlyif` | Primary: validates the semantics, measures coverage, falsifies candidate laws | M1 |
-| **`sqltest`** | Statements for each feature of the SQL standard, by feature ID; checks acceptance, not results | A coverage map of the front end by standard feature | M2 |
+| **`sqltest`** | Statements for each feature of the SQL:2016 standard (`testdata/sqltest`, `elliotchance/sqltest`), by feature ID; checks acceptance, not results | A coverage map of the front end by standard feature (`conformance sqltest`, never touches `baseline.toml`) | M2 |
 | **TPC-H and TPC-DS** | Realistic analytical queries, with reference answers | Coverage; end-to-end decorrelation targets | M3 |
 | **SQLancer's oracles** | Metamorphic identities such as ternary logic partitioning | Proved here as laws | M1 on |
 | **PostgreSQL regression suite; DuckDB's test suite** | Engine-specific expected results | Additional dialect validation | §10 |
@@ -612,6 +612,7 @@ sqlemma/
 │   │   ├── Dialect.lean        -- Dialect, Row, HList, Kleene logic        compute
 │   │   ├── Ctx.lean            -- Binding, Col, Var, RelVar, Ren           compute
 │   │   ├── Plan.lean           -- mutual Expr/Exprs/Plan/Rows, Query       compute
+│   │   ├── Constraint.lean     -- Constraint (`notNull`, `unique`, `primaryKey`, `foreignKey`) compute
 │   │   ├── Guarantee.lean      -- Guarantee (`equiv`, `refines`, `refinesRemoveErr`) compute
 │   │   ├── Subst.lean          -- renaming, Sub, strengthen, their laws    compute
 │   │   ├── Exec.lean           -- evaluator                                compute
@@ -628,11 +629,13 @@ sqlemma/
 │   │   ├── Postgres.lean       -- the first instance (PostgreSQL)          compute
 │   │   └── PostgresLawful.lean -- lawfulness; examples needing a flag      proof
 │   ├── Analyses/
-│   │   ├── Static.lean         -- the analyses of §7                       compute
+│   │   ├── Static.lean         -- errorFree, notNull/notNullWith, nullRejects, respectsKeys, deterministic compute
+│   │   ├── Unique.lean         -- atMostOneRow, uniqueKeys, funcDeps       compute
 │   │   ├── Property.lean       -- the semantic properties laws assume      proof
 │   │   ├── ErrorFreeSound.lean -- errorFree; determinism of Core exprs     proof
-│   │   ├── NullSound.lean      -- truth sets, notNull, nullRejects         proof
-│   │   └── KeysSound.lean      -- respectsKeys, Plan.deterministic         proof
+│   │   ├── NullSound.lean      -- truth sets, notNull/notNullWith, nullRejects proof
+│   │   ├── KeysSound.lean      -- respectsKeys, Plan.deterministic         proof
+│   │   └── UniqueSound.lean    -- soundness of atMostOneRow, uniqueKeys, funcDeps proof
 │   ├── Rewrite/                -- one file per operator family; Rule.lean: Rule, ExprRule, the lift,  compute
 │   │                           --   literal recognisers
 │   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
@@ -662,7 +665,7 @@ sqlemma/
 │   ├── Handler.lean            -- table state and the step from a request to a response
 │   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
 ├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison
-│   ├── src/main.rs             -- `check` and `falsify`: command line, runner start, baseline file
+│   ├── src/main.rs             -- `check`, `falsify` and `sqltest`: CLI, runner start, baseline file
 │   ├── src/selection.rs        -- which files a run reads: named, the smoke set, the corpus
 │   ├── src/suite.rs            -- the crate's own reader of SQLite `sqllogictest` files,
 │   │                           --   following the corpus's `src/sqllogictest.c`
@@ -675,6 +678,7 @@ sqlemma/
 │   ├── src/mode.rs             -- `QueryMode`: a run's request per query job, and its tally
 │   ├── src/check.rs            -- `check` (§9.3): the query mode, its report and verdict
 │   ├── src/falsify.rs          -- `falsify` (§9.4): the query mode, its tallies, report and verdict
+│   ├── src/sqltest.rs          -- `sqltest` (§9.1): SQL:2016 standard-feature coverage report
 │   ├── src/schedule.rs         -- spreads files and query jobs over workers
 │   ├── src/status.rs           -- record statuses and fail kinds
 │   ├── src/result.rs           -- each file's statuses, fails and exclusions
@@ -689,7 +693,8 @@ sqlemma/
 │   ├── exclusions.toml
 │   └── smoke.txt
 ├── testdata/                   -- pinned suites (submodules)
-│   └── sqllogictest/           -- the SQLite corpus
+│   ├── sqllogictest/           -- the SQLite corpus
+│   └── sqltest/                -- SQL:2016 standard-feature suite (`elliotchance/sqltest`)
 └── Tests/
     ├── Guards.lean             -- #guard tests of exec and of each analysis; helpers every test shares
     ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler

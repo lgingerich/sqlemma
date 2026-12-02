@@ -1,5 +1,6 @@
 module
 
+public import Sqlemma.Core.Constraint
 public import Sqlemma.Core.Plan
 
 /-!
@@ -293,44 +294,45 @@ Deliberately conservative:
 * `project` and `values` use `Expr.notNull`, with its ceiling. The variables of
   outer frames are taken to be possibly `NULL`; the upgrade, needed from M3 for
   correlated subplans, is to pass in what is known about them. -/
-def Plan.notNullCols {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → ColSet s
-  | _, .scan t => .ofFn t.schema fun _ => false
+def Plan.notNullColsWith (C : List (Constraint D)) {Γ : Ctx D} :
+    {s : Schema D} → Plan D Γ s → ColSet s
+  | _, .scan t => .ofFn t.schema (Constraint.tableColNotNull C t)
   | _, .values rs => rs.notNullCols
   | s, .filter p e =>
-    let n := p.notNullCols
+    let n := p.notNullColsWith C
     .ofFn s fun i => n.contains i || e.nullRejects i
   | _, .project (s' := s') p es =>
-    let n := p.notNullCols
+    let n := p.notNullColsWith C
     .ofFn s' fun i => (es.get i).notNull n.vars
-  | _, .distinct p => p.notNullCols
+  | _, .distinct p => p.notNullColsWith C
   | _, .join .inner (a := a) (b := b) l r c =>
-    let nl := l.notNullCols
-    let nr := r.notNullCols
+    let nl := l.notNullColsWith C
+    let nr := r.notNullColsWith C
     .ofFn (a ++ b) fun i =>
       (match i.split with
         | .inl ca => nl.contains ca
         | .inr cb => nr.contains cb) || c.nullRejects i
   | _, .join .left (a := a) (b := b) l _ _ =>
-    let nl := l.notNullCols
+    let nl := l.notNullColsWith C
     .ofFn (a ++ b) fun i =>
       match i.split with
-      | .inl ca => nl.contains ca
-      | .inr _ => false
+        | .inl ca => nl.contains ca
+        | .inr _ => false
   | _, .join .full (a := a) (b := b) _ _ _ =>
     .ofFn (a ++ b) fun _ => false
   | s, .setOp .union _ l r =>
-    let nl := l.notNullCols
-    let nr := r.notNullCols
+    let nl := l.notNullColsWith C
+    let nr := r.notNullColsWith C
     .ofFn s fun i => nl.contains i && nr.contains i
   | s, .setOp .intersect _ l r =>
-    let nl := l.notNullCols
-    let nr := r.notNullCols
+    let nl := l.notNullColsWith C
+    let nr := r.notNullColsWith C
     .ofFn s fun i => nl.contains i || nr.contains i
-  | _, .setOp .except _ l _ => l.notNullCols
-  | _, .limit p _ _ _ => p.notNullCols
+  | _, .setOp .except _ l _ => l.notNullColsWith C
+  | _, .limit p _ _ _ => p.notNullColsWith C
   | _, .aggregate (as := as) _ .scalar _ => .ofFn as fun _ => false
   | _, .aggregate (ks := ks) (as := as) p (.keys cols) _ =>
-    let n := p.notNullCols
+    let n := p.notNullColsWith C
     .ofFn (ks ++ as) fun i =>
       match i.split with
       | .inl ck => n.contains (Cols.get cols ck)
@@ -346,11 +348,20 @@ def Rows.notNullCols {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → ColSet s
 
 end
 
-/-- Whether column `i` of a plan is guaranteed never to be `NULL` (`SPEC.md` §7).
-Conservative as `Plan.notNullCols` is; a caller asking about several columns of
-one plan should take that set once instead. -/
+/-- The columns of a plan guaranteed never to be `NULL` without using constraints. -/
+def Plan.notNullCols {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) : ColSet s :=
+  p.notNullColsWith []
+
+/-- Whether column `i` of a plan is guaranteed never to be `NULL` under constraints `C`
+(`SPEC.md` §7). -/
+def Plan.notNullWith (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D} {t : D.Ty}
+    (p : Plan D Γ s) (i : Col s t) : Bool :=
+  (p.notNullColsWith C).contains i
+
+/-- Whether column `i` of a plan is guaranteed never to be `NULL` without using constraints
+(`SPEC.md` §7). -/
 def Plan.notNull {Γ : Ctx D} {s : Schema D} {t : D.Ty} (p : Plan D Γ s) (i : Col s t) : Bool :=
-  p.notNullCols.contains i
+  p.notNullWith [] i
 
 /-! ## Respecting key equality -/
 

@@ -1,6 +1,8 @@
 //! `conformance check`: runs test files of the corpus through `sqlemma-run` and holds the
 //! results against `baseline.toml`. `conformance falsify`: runs the same files and sends every
 //! query `check` would evaluate as a `falsify` request instead (`SPEC.md` §9.4).
+//! `conformance sqltest`: runs the pinned SQL:2016 `sqltest` suite and prints a per-feature
+//! front-end coverage report (`SPEC.md` §9.1).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -18,6 +20,7 @@ use conformance::result::FileRun;
 use conformance::runner::{Runner, default_program};
 use conformance::schedule::{Options, run_files};
 use conformance::selection::{corpus_files, normalize, smoke_files};
+use conformance::sqltest;
 use conformance::suite::read_file;
 
 /// The crate's directory, where the baseline, exclusions and smoke list live.
@@ -25,6 +28,9 @@ const CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");
 
 /// The suite root: test file paths are relative to it.
 const SUITE_ROOT: &str = "../testdata/sqllogictest";
+
+/// The SQL:2016 `sqltest` suite root, relative to `CRATE_DIR`.
+const SQLTEST_ROOT: &str = "../testdata/sqltest";
 
 /// Query records per unit of work. A unit costs at most one replay of its file's statements,
 /// which for the corpus's largest files is about a thousand inserts, so units are kept large
@@ -88,6 +94,19 @@ enum Command {
         #[arg(long, default_value_t = DEFAULT_FALSIFY_ROWS)]
         falsify_rows: u64,
     },
+    /// Run the pinned SQL:2016 `sqltest` suite and print a per-feature coverage report.
+    /// Never reads or writes `baseline.toml`.
+    Sqltest {
+        /// The runner executable.
+        #[arg(long, default_value_os_t = default_program())]
+        runner: PathBuf,
+        /// Seconds a request may take before the runner is restarted.
+        #[arg(long, default_value_t = 20)]
+        timeout: u64,
+        /// The runner's bound on intermediate row counts (`sqlemma-run --max-rows`).
+        #[arg(long)]
+        max_rows: Option<u64>,
+    },
 }
 
 fn main() -> Result<ExitCode> {
@@ -111,7 +130,35 @@ fn main() -> Result<ExitCode> {
             print_wall_time(started);
             Ok(exit_code(falsify::passed(&runs)))
         }
+        Command::Sqltest {
+            runner,
+            timeout,
+            max_rows,
+        } => run_sqltest(&runner, timeout, max_rows),
     }
+}
+
+/// `sqltest`: loads the pinned SQL:2016 standard suite and prints a per-feature coverage report.
+fn run_sqltest(runner_path: &Path, timeout: u64, max_rows: Option<u64>) -> Result<ExitCode> {
+    let started = Instant::now();
+    if !runner_path.is_file() {
+        bail!(
+            "no runner at {}: build it with `lake build sqlemma-run`",
+            runner_path.display()
+        );
+    }
+    let suite_root = Path::new(CRATE_DIR).join(SQLTEST_ROOT);
+    let (descriptions, cases) = sqltest::load_suite(&suite_root)?;
+    let mut engine = Runner::new(
+        runner_path.to_path_buf(),
+        Duration::from_secs(timeout),
+        max_rows,
+    );
+    engine.start()?;
+    let report = sqltest::run_suite(descriptions, &cases, &mut engine);
+    print!("{}", sqltest::render(&report));
+    print_wall_time(started);
+    Ok(ExitCode::SUCCESS)
 }
 
 /// `check`: the run, its report, and the baseline ratchet.

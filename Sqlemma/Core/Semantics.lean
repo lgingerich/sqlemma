@@ -4,6 +4,7 @@ public import Mathlib.Data.Multiset.Basic
 public import Mathlib.Data.Multiset.Bind
 public import Mathlib.Data.Set.Basic
 public import Sqlemma.Core.Guarantee
+public import Sqlemma.Core.Constraint
 public import Sqlemma.Core.Plan
 
 /-!
@@ -339,14 +340,33 @@ def evalQ (M : Model D) {out : Schema D} (q : Query D out) : Outcomes (List (Row
 
 /-! ## Integrity constraints -/
 
-/-- An integrity constraint on a database (`SPEC.md` §6.1). Core (M1) has no
-constraint constructors; `notNull`, `unique`, `primaryKey` and `foreignKey`
-arrive with M2 without changing any relation signature. -/
-inductive Constraint (D : Dialect) : Type where
-
-/-- Whether model `M` satisfies a single integrity constraint. -/
-def Constraint.Holds (_M : Model D) (c : Constraint D) : Prop :=
-  nomatch c
+/-- Whether model `M` satisfies a single integrity constraint (`SPEC.md` §4.2, §6.1):
+* `notNull t col`: column `col` of table `t` is never `NULL`.
+* `unique t cols nullsNotDistinct`: if `nullsNotDistinct`, no two rows of `t` share
+  the same projected grouping keys on `cols`; otherwise (`NULLS DISTINCT`), no two
+  rows whose `cols` are all non-`NULL` share those projected keys.
+* `primaryKey t cols`: every column in `cols` is non-`NULL` on every row of `t`,
+  and no two rows of `t` share the same projected grouping keys on `cols`.
+* `foreignKey child parent childCols parentCols`: every row of `child` whose
+  `childCols` are all non-`NULL` (`MATCH SIMPLE`) has a row in `parent` with the
+  same projected grouping keys on `parentCols`. -/
+def Constraint.Holds (M : Model D) : Constraint D → Prop
+  | .notNull t col =>
+    ∀ r ∈ (M.db.rows t : Bag D t.schema), r.get col ≠ none
+  | .unique t cols nullsNotDistinct =>
+    if nullsNotDistinct then
+      (((M.db.rows t : Bag D t.schema).map fun r => Row.key (r.select cols))).Nodup
+    else
+      ((((M.db.rows t : Bag D t.schema).filter fun r => Row.allNotNull (r.select cols)).map
+        fun r => Row.key (r.select cols))).Nodup
+  | .primaryKey t cols =>
+    (∀ r ∈ (M.db.rows t : Bag D t.schema), Row.allNotNull (r.select cols) = true) ∧
+    (((M.db.rows t : Bag D t.schema).map fun r => Row.key (r.select cols))).Nodup
+  | .foreignKey child parent childCols parentCols =>
+    ∀ r ∈ (M.db.rows child : Bag D child.schema),
+      Row.allNotNull (r.select childCols) = true →
+      ∃ p ∈ (M.db.rows parent : Bag D parent.schema),
+        Row.key (r.select childCols) = Row.key (p.select parentCols)
 
 /-- Whether model `M` satisfies every constraint in `C` (`SPEC.md` §6.1). -/
 def Satisfies (M : Model D) (C : List (Constraint D)) : Prop :=

@@ -18,6 +18,7 @@ pub mod result;
 pub mod runner;
 pub mod schedule;
 pub mod selection;
+pub mod sqltest;
 pub mod status;
 pub mod suite;
 #[cfg(test)]

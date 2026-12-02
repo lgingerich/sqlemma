@@ -1,3 +1,6 @@
 [submodule "testdata/sqllogictest"]
 	path = testdata/sqllogictest
 	url = https://github.com/gregrahn/sqllogictest
+[submodule "testdata/sqltest"]
+	path = testdata/sqltest
+	url = https://github.com/elliotchance/sqltest.git

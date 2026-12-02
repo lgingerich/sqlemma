@@ -25,6 +25,13 @@ structure Table (D : Dialect) where
   name : String
   schema : Schema D
 
+instance : DecidableEq (Table D) := fun a b =>
+  if h₁ : a.name = b.name then
+    if h₂ : a.schema = b.schema then
+      isTrue (by cases a; cases b; simp only at h₁ h₂; subst h₁; subst h₂; rfl)
+    else isFalse fun h => h₂ (by cases h; rfl)
+  else isFalse fun h => h₁ (by cases h; rfl)
+
 /-- A database for evaluation: a list of rows for each table, read as a bag. -/
 structure DB (D : Dialect) where
   rows : (t : Table D) → List (Row D t.schema)

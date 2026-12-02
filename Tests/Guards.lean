@@ -1,4 +1,5 @@
 import Sqlemma.Analyses.Static
+import Sqlemma.Analyses.Unique
 import Sqlemma.Core.Exec
 import Sqlemma.Dialects.Postgres
 
@@ -742,5 +743,89 @@ def bigRealPlan : Plan P [] [.real] :=
 #guard (Expr.eq ciInt ciOne).errorFree = true
 #guard (Expr.eq (ciLit "a") (ciLit "b")).notNull (fun _ => false) = false
 #guard (Expr.eq ciOne ciOne).notNull (fun _ => false) = true
+
+/-! ### M2.4: `Constraint`, `notNullWith`, `atMostOneRow`, `uniqueKeys`, `funcDeps` -/
+
+def cNotNull0 : List (Constraint P) := [.notNull tT .here]
+def cPk0 : List (Constraint P) := [.primaryKey tT (.cons .here .nil)]
+def cUnique0NullsDist : List (Constraint P) := [.unique tT (.cons .here .nil) false]
+def cUnique0NullsNotDist : List (Constraint P) := [.unique tT (.cons .here .nil) true]
+def cUnique0AndNotNull : List (Constraint P) :=
+  [.unique tT (.cons .here .nil) false, .notNull tT .here]
+def cEmptyKey : List (Constraint P) := [.unique tT .nil false]
+
+def cols0 : Cols IT [.int] := .cons .here .nil
+def cols1 : Cols IT [.text] := .cons (.there .here) .nil
+def cols01 : Cols IT IT := Cols.id IT
+
+-- `notNullWith`: picks up `notNull` and `primaryKey` constraints on base tables
+#guard colFlags (scanT.notNullColsWith []) = [false, false]
+#guard colFlags (scanT.notNullColsWith cNotNull0) = [true, false]
+#guard colFlags (scanT.notNullColsWith cPk0) = [true, false]
+#guard colFlags (scanT.notNullColsWith cUnique0NullsDist) = [false, false]
+#guard scanT.notNullWith cPk0 col0 = true
+#guard scanT.notNullWith cPk0 col1 = false
+#guard colFlags ((Plan.join .left scanT scanT (.eq key0 key2)).notNullColsWith cPk0) =
+  [true, false, false, false]
+#guard colFlags ((Plan.setOp .intersect true scanT (.scan tE)).notNullColsWith cPk0) =
+  [true, false]
+
+-- `atMostOneRow`
+#guard scanT.atMostOneRow [] = false
+#guard scanT.atMostOneRow cPk0 = false
+#guard scanT.atMostOneRow cEmptyKey = true
+#guard (Plan.values (.nil : Rows P [] IT)).atMostOneRow [] = true
+#guard (Plan.values (.cons (.cons (int 1) .nil) .nil) : Plan P [] [.int]).atMostOneRow [] = true
+#guard (Plan.values (.cons (.cons (int 1) .nil) (.cons (.cons (int 2) .nil) .nil)) : Plan P [] [.int]).atMostOneRow [] = false
+#guard (Plan.limit scanT [] (some 1) 0).atMostOneRow [] = true
+#guard (Plan.limit scanT [] (some 0) 0).atMostOneRow [] = true
+#guard (Plan.limit scanT [] (some 2) 0).atMostOneRow [] = false
+#guard (Plan.aggregate scanT .scalar (.cons aggCountStar .nil)).atMostOneRow [] = true
+#guard (Plan.aggregate scanT (.keys cols0) (.cons aggCountStar .nil)).atMostOneRow [] = false
+#guard (Plan.aggregate (Plan.limit scanT [] (some 1) 0) (.keys cols0) (.cons aggCountStar .nil)).atMostOneRow [] = true
+#guard (Plan.setOp .intersect true scanT (Plan.limit scanT [] (some 1) 0)).atMostOneRow [] = true
+#guard (Plan.setOp .except true (Plan.limit scanT [] (some 1) 0) scanT).atMostOneRow [] = true
+#guard (Plan.setOp .union true (.values .nil) (Plan.limit scanT [] (some 1) 0)).atMostOneRow [] = true
+#guard (Plan.join .left (Plan.limit scanT [] (some 1) 0) (Plan.limit scanT [] (some 1) 0) (bool true)).atMostOneRow [] = true
+#guard (Plan.join .full (Plan.limit scanT [] (some 1) 0) (Plan.limit scanT [] (some 1) 0) (bool true)).atMostOneRow [] = false
+
+-- `uniqueKeys`: primary key, NULLS NOT DISTINCT, NULLS DISTINCT + NOT NULL, superkeys, operators
+#guard scanT.uniqueKeys [] cols0 = false
+#guard scanT.uniqueKeys cPk0 cols0 = true
+#guard scanT.uniqueKeys cPk0 cols01 = true
+#guard scanT.uniqueKeys cPk0 cols1 = false
+-- NULLS DISTINCT without NOT NULL is NOT a unique key (two NULLs may coexist in the table!)
+#guard scanT.uniqueKeys cUnique0NullsDist cols0 = false
+-- NULLS NOT DISTINCT IS a unique key even without NOT NULL
+#guard scanT.uniqueKeys cUnique0NullsNotDist cols0 = true
+-- NULLS DISTINCT + NOT NULL IS a unique key
+#guard scanT.uniqueKeys cUnique0AndNotNull cols0 = true
+-- Operators preserving/creating uniqueness
+#guard (Plan.distinct scanT).uniqueKeys [] cols01 = true
+#guard (Plan.distinct scanT).uniqueKeys [] cols0 = false
+#guard (Plan.distinct scanT).uniqueKeys cPk0 cols0 = true
+#guard (Plan.setOp .union false scanT scanT).uniqueKeys [] cols01 = true
+#guard (Plan.setOp .union true scanT scanT).uniqueKeys cPk0 cols0 = false
+#guard (Plan.setOp .intersect true scanT scanT).uniqueKeys cPk0 cols0 = true
+#guard (Plan.setOp .except false scanT scanT).uniqueKeys [] cols01 = true
+#guard (Plan.aggregate scanT (.keys cols0) (.cons aggCountStar .nil)).uniqueKeys [] (.cons .here .nil) = true
+#guard (Plan.aggregate scanT (.keys cols0) (.cons aggCountStar .nil)).uniqueKeys [] (.cons (.there .here) .nil) = false
+#guard (Plan.project scanT (.cons c1 (.cons c0 .nil))).uniqueKeys cPk0 (.cons (.there .here) .nil) = true
+#guard (Plan.project scanT (.cons c1 (.cons c0 .nil))).uniqueKeys cPk0 (.cons .here .nil) = false
+#guard (Plan.join .left scanT scanT (.eq key0 key2)).uniqueKeys cPk0
+  (.cons .here (.cons (.there (.there .here)) .nil)) = true
+#guard (Plan.join .left scanT scanT (.eq key0 key2)).uniqueKeys cPk0 (.cons .here .nil) = false
+
+-- `funcDeps`: reflexivity, key implication, constant projection, inner/left join propagation
+#guard scanT.funcDeps [] cols0 cols0 = true
+#guard scanT.funcDeps [] cols0 cols1 = false
+#guard scanT.funcDeps cPk0 cols0 cols1 = true
+#guard (Plan.project scanT (.cons c0 (.cons (txt "const") .nil))).funcDeps [] (.cons .here .nil) (.cons (.there .here) .nil) = true
+#guard (Plan.join .inner scanT scanT (.eq key0 key2)).funcDeps cPk0
+  (.cons .here .nil) (.cons (.there .here) .nil) = true
+#guard (Plan.join .left scanT scanT (.eq key0 key2)).funcDeps cPk0
+  (.cons .here .nil) (.cons (.there .here) .nil) = true
+#guard (Plan.join .left scanT scanT (.eq key0 key2)).funcDeps cPk0
+  (.cons (.there (.there .here)) .nil) (.cons (.there (.there (.there .here))) .nil) = false
 
 end Sqlemma.Tests

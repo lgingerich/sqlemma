@@ -1,16 +1,19 @@
+import Runner.Bound
 import Runner.Elaborate
-import Runner.Falsify
+import Runner.Falsify.Check
+import Runner.Protocol
 import Sqlemma.Core.Exec
 
 /-!
 # The request handler
 
-The pure part of `sqlemma-run`: a table state and a function from a state and a
-request line to the next state and the response line. The wire format is defined
-twice, here and in `Runner/RawPlan.lean` for Lean and in `conformance/src/raw.rs`
-for Rust. `Tests/Runner.lean` pins the Lean half, and `conformance/tests/contract.rs`
-sends every request shape Rust can serialize to the built `sqlemma-run`. The IO loop
-in `Runner/Main.lean` only reads lines, calls `handleLine` and writes the result.
+The pure part of `sqlemma-run`: a table state, and a step function from a state
+and a request to the next state and the response. The messages are
+`Runner/Protocol.lean`'s; `handleLine` decodes a request line, steps and encodes
+the response line, and the IO loop in `Runner/Main.lean` only reads lines, calls
+it and writes the result. The probes a `falsify` request runs are a parameter, so
+the handler does not depend on the registry: `Runner/Main.lean` passes
+`Runner/Falsify/Registry.lean`'s, and a test may pass its own.
 
 A request that fails, is unsupported, is too large or hits a runtime error leaves
 the state unchanged: only a successful `reset`, `createTable`, `dropTable` or
@@ -51,53 +54,8 @@ def State.db (st : State D) : DB D where
     | some tb => if h : tb.schema = t.schema then h ▸ tb.revRows.reverse else []
     | none => []
 
-/-- A response to a request. -/
-inductive Response where
-  /-- A state request succeeded. -/
-  | ok
-  /-- A query's result: the canonical type names of its columns and its rows. -/
-  | rows (types : List String) (rows : List (List Json))
-  | unsupported (reason : String)
-  /-- `exec` returned the SQL runtime error. -/
-  | error
-  /-- The bound on intermediate row counts exceeded the limit; nothing was evaluated. -/
-  | tooLarge (bound : Nat)
-  | fail (message : String)
-  /-- What falsifying a query found (`Runner/Falsify.lean`). -/
-  | falsified (report : Report)
-
-/-- The JSON form of a response: an object with one key, distinct for each kind of
-response, so the client never infers one from the request it sent. -/
-def Response.toJson : Response → Json
-  | .ok => Json.mkObj [("ok", .null)]
-  | .rows types vals =>
-    Json.mkObj [("rows", Json.mkObj [("types", .arr (types.map Json.str).toArray),
-      ("rows", .arr (vals.map fun r => Json.arr r.toArray).toArray)])]
-  | .unsupported reason => Json.mkObj [("unsupported", .str reason)]
-  | .error => Json.mkObj [("error", .null)]
-  | .tooLarge bound => Json.mkObj [("tooLarge", .num bound)]
-  | .fail message => Json.mkObj [("fail", .str message)]
-  | .falsified report => Json.mkObj [("falsified", report.toJson)]
-
 /-- The default limit on intermediate row counts (`SPEC.md` §9.3, resource guard). -/
 def defaultMaxRows : Nat := 2000000
-
-/-- An upper bound on the row count of a plan's output, and the largest such bound
-over the plan's nodes. A scan has its table's size, `values` its row count, a join
-the product of its inputs, a union the sum; `filter`, `project` and `distinct`
-have their input's bound. -/
-def RawPlan.bound (size : String → Nat) : RawPlan → Nat × Nat
-  | .scan t => (size t, size t)
-  | .values _ rows => (rows.length, rows.length)
-  | .filter p _ | .project p _ | .distinct p => p.bound size
-  | .join _ l r _ =>
-    let (a, ma) := l.bound size
-    let (b, mb) := r.bound size
-    (a * b, max (a * b) (max ma mb))
-  | .setOp _ _ l r =>
-    let (a, ma) := l.bound size
-    let (b, mb) := r.bound size
-    (a + b, max (a + b) (max ma mb))
 
 variable (fe : FrontEnd D)
 
@@ -129,6 +87,7 @@ def fillRow {out : Schema D} (r : Row D out) :
 /-- An elaboration error as a response. -/
 def ElabError.toResponse : ElabError → Response
   | .unsupported reason => .unsupported reason
+  | .untypedNull => .unsupported "untyped NULL"
   | .fail message => .fail message
 
 /-- Lift an elaboration result into a request's outcome. -/
@@ -141,19 +100,21 @@ def elaborate (st : State D) (expected : List (Option D.Ty)) (q : RawQuery) :
   liftElab (elabQuery fe (fun name => (st.find? name).map (·.schema)) expected q)
 
 /-- Evaluate an elaborated query, unless the bound on the intermediate row counts
-of its raw plan exceeds `maxRows`: its rows, `tooLarge`, or `error` for the SQL
-runtime error. -/
-def run (maxRows : Nat) (st : State D) (raw : RawPlan) {out : Schema D} (q : Query D out) :
+of its plan (`Plan.rowBound`) exceeds `maxRows`: its rows, `tooLarge`, or `error`
+for the SQL runtime error. -/
+def run (maxRows : Nat) (st : State D) {out : Schema D} (q : Query D out) :
     Except Response (List (Row D out)) := do
-  let (_, bound) := raw.bound st.size
+  let (_, bound) := Plan.rowBound st.size q.plan
   if bound > maxRows then throw (.tooLarge bound)
   match execQ fe.env st.db q with
   | .ok rows => pure rows
   | .error () => throw .error
 
 /-- One request: the next state and the response, or a response that leaves the
-state unchanged. -/
-def step (maxRows : Nat) (st : State D) : Request → Except Response (State D × Response)
+state unchanged. A `falsify` request runs `probes`. -/
+def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
+    Request → Except Response (State D × Response)
+  | .hello => pure (st, .hello protocolVersion)
   | .reset => pure ([], .ok)
   | .createTable name columns => do
     if (st.find? name).isSome then throw (.fail s!"table {name} already exists")
@@ -170,12 +131,12 @@ def step (maxRows : Nat) (st : State D) : Request → Except Response (State D �
     unless out.length = columns.length do
       throw (.fail s!"the query has {out.length} columns, the insert lists {columns.length}")
     let srcs ← liftElab (insertSources fe (out := out) columns tb.schema 0)
-    let rows ← run fe maxRows st q.plan query
+    let rows ← run fe maxRows st query
     let tb' := { tb with revRows := rows.foldl (fun acc r => fillRow r srcs :: acc) tb.revRows }
     pure (st.map fun t => if t.name = table then tb' else t, .ok)
   | .query q => do
     let ⟨out, query⟩ ← elaborate fe st [] q
-    let rows ← run fe maxRows st q.plan query
+    let rows ← run fe maxRows st query
     pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)))
   | .falsify q falsifyMaxRows => do
     -- Elaborated exactly as `.query` is, so a query that does not elaborate gets the same
@@ -186,16 +147,18 @@ def step (maxRows : Nat) (st : State D) : Request → Except Response (State D �
 
 /-- Handle one request: the next state and the response. A request that does not
 succeed leaves the state unchanged. -/
-def handle (maxRows : Nat) (st : State D) (req : Request) : State D × Response :=
-  match step fe maxRows st req with
+def handle (probes : List (Probe D)) (maxRows : Nat) (st : State D) (req : Request) :
+    State D × Response :=
+  match step fe probes maxRows st req with
   | .ok next => next
   | .error resp => (st, resp)
 
 /-- Handle one request line and render the response line. A line that does not
 decode is `fail`. -/
-def handleLine (maxRows : Nat) (st : State D) (line : String) : State D × String :=
+def handleLine (probes : List (Probe D)) (maxRows : Nat) (st : State D) (line : String) :
+    State D × String :=
   let (st', resp) := match parseRequest line with
-    | .ok req => handle fe maxRows st req
+    | .ok req => handle fe probes maxRows st req
     | .error msg => (st, .fail s!"malformed request: {msg}")
   (st', resp.toJson.compress)
 

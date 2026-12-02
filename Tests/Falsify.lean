@@ -1,14 +1,14 @@
-import Runner.Falsify
+import Runner.Falsify.Registry
 import Runner.Handler
 import Runner.Postgres
+import Runner.Protocol
 import Tests.Guards
-import Tests.Runner
 
 /-!
 # `#guard` tests of rule falsification
 
-The falsification checker (`Runner/Falsify.lean`) is only evidence if it can
-find a false rule. These tests run it with hand-made probes on tiny tables and
+The falsification checker (`Runner/Falsify/Check.lean`) is only evidence if it
+can find a false rule. These tests run it with hand-made probes on tiny tables and
 show that it reports:
 
 * a bogus rule tagged `equiv` that drops rows, and not on a near-miss table where
@@ -20,8 +20,12 @@ show that it reports:
 * a comparison over the row limit as skipped, never as a violation;
 * the general `pairs` form, on the ternary partition law;
 * `Probe.ofPredicateLaw`, catching a non-law instantiated at a filter's predicate
-  and at a join's condition;
-* the registered rules and law probes, firing on a plan where each applies.
+  and at a join's condition.
+
+The registry (`Runner/Falsify/Registry.lean`) is tested by properties, not by
+counts: its names and relations are pinned once, every probe fires on some
+witness plan, and no witness violates any probe. Exact counts remain only where a
+test pins one input builder and the precondition the rule checks on its inputs.
 
 The wire form of a `falsify` request is pinned in `Tests/Runner.lean`.
 -/
@@ -30,7 +34,7 @@ namespace Sqlemma.Tests.Falsify
 
 open Lean (Json)
 open Sqlemma.Runner
-open Sqlemma.Tests (P vi int bool call2 c0)
+open Sqlemma.Tests (P vi int bool call2 c0 c1)
 
 /-! ## Helpers -/
 
@@ -58,11 +62,9 @@ def check (vals : List (Option Int)) (probes : List (Probe P)) {s : Schema P}
 def tallies (r : Report) : List (String × Nat × Nat × Nat) :=
   r.tallies.toList.map fun t => (t.name, t.checked, t.skipped, t.violated)
 
-/-- The listed violations as compact JSON. -/
+/-- The listed violations as compact JSON, as a `falsify` response writes them. -/
 def violations (r : Report) : List String :=
-  r.violations.toList.map fun v =>
-    (Json.mkObj [("probe", .str v.probe), ("relation", .str v.relation.name), ("node", .num v.node),
-      ("original", v.original), ("rewritten", v.rewritten)]).compress
+  r.violations.toList.map fun v => v.toJson.compress
 
 /-- The scan of `a`. -/
 def scanA : Plan P [] I1 := .scan tA
@@ -210,8 +212,7 @@ def ternaryPairs : {s : Schema P} → Plan P [] s → List (Plan P [] s × Plan 
       (.filter p (.isNull e)))]
   | _, _ => []
 
-def ternary : Probe P :=
-  { name := "ternary", relation := .equiv, pairs := fun p => (ternaryPairs p).map (⟨_, ·⟩) }
+def ternary : Probe P := .ofLaw "ternary" .equiv fun p => (ternaryPairs p).map (⟨_, ·⟩)
 
 #guard tallies (check [some 1, none, some 2, some 1] [ternary] (.filter scanA isOne))
   = [("ternary", 1, 0, 0)]
@@ -222,10 +223,10 @@ def ternary : Probe P :=
 -- union is the original, so its error is removed, which `refinesRemoveErr` allows; the
 -- `refines` form is instantiated only at an error-free predicate.
 #guard tallies (check [some 1, some 0]
-    (probes.filter fun pr => pr.name.startsWith "filter_partition") (.filter scanA invIsOne))
+    (laws.filter fun pr => pr.name.startsWith "filter_partition") (.filter scanA invIsOne))
   = [("filter_partition", 1, 0, 0), ("filter_partition_refines", 0, 0, 0)]
 #guard tallies (check [some 1, none, some 2, some 1]
-    (probes.filter fun pr => pr.name.startsWith "filter_partition") (.filter scanA isOne))
+    (laws.filter fun pr => pr.name.startsWith "filter_partition") (.filter scanA isOne))
   = [("filter_partition", 1, 0, 0), ("filter_partition_refines", 1, 0, 0)]
 
 /-! ## Expression laws at a node's predicate -/
@@ -246,44 +247,197 @@ def andNull : Probe P :=
 
 /-! ## The registry -/
 
-/-- `(a ⋈ a) ⋈ a` on `TRUE`, filtered on `a.0 = 1 ∧ a.0 = 1`. -/
-def registryPlan : Plan P [] (I1 ++ I1 ++ I1) :=
-  .filter (.join .inner selfJoin scanA (bool true)) (.and (.eq c0 (int 1)) (.eq c0 (int 1)))
+/-- The registry at the test dialect. -/
+def registry : List (Probe P) := probes
 
-/-- The probes that compare something on `registryPlan`, with how many
-comparisons. Each Boolean law probe instantiates its law at the filter's
-predicate and at both join conditions. The filter's predicate reads the left
-input only, so it moves into the outer join's condition or below its left side.
-Of the filter law probes, `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) apply at each
-of the six nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the
-union, the pushdown below `distinct` (the predicate respects keys) and the
-partition at the filter, and the join probes at both joins, on the first column
-of each input. The identity projection applies at each of the six nodes. At each
-join, the condition probes replace `TRUE` by `FALSE` and by `NULL`, and conjoin it
-with itself and with `TRUE IS NULL`, in both orders. The `UNION ALL` probes build
-three unions and a left-nested one at each node, and one more of each at the
-filter; the empty identity fires on two of the three. `distinct` idempotence
-applies at each node. -/
-def registryCounts : List (String × Nat) :=
-  [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1),
-    ("filterPushJoinLeft", 1), ("filterPushJoinLeftEquiv", 1),
-    ("joinComm", 2), ("joinAssocRight", 1), ("joinAssocRightEquiv", 1), ("andComm", 1),
-    ("and_self", 3), ("or_self", 3), ("coalesce_self", 3), ("ite_self", 3), ("ite_self_equiv", 3),
-    ("and_true", 6), ("or_false", 6), ("and_false", 6), ("and_false_equiv", 6), ("or_true", 6),
-    ("or_true_equiv", 6), ("not_or", 3), ("ite_lit", 9), ("coalesce_null", 6),
-    ("coalesce_assoc", 3),
-    ("filter_comm", 4), ("filter_comm_equiv", 4), ("filter_true", 6), ("filter_false", 12),
-    ("filter_false_equiv", 12), ("filter_union", 2), ("filter_join", 8), ("filter_join_left", 4),
-    ("filter_join_left_equiv", 4), ("filter_join_right", 4), ("filter_join_right_equiv", 4),
-    ("filter_distinct", 1), ("filter_distinct_equiv", 1),
-    ("filter_partition", 1), ("filter_partition_refines", 1), ("project_id", 6),
-    ("join_false", 4), ("join_false_equiv", 4), ("join_cond_split", 8),
-    ("join_cond_split_equiv", 8), ("union_comm", 19), ("union_assoc", 7), ("union_empty", 12),
-    ("distinct_idem", 6)]
+/-- Every registered probe with its relation, in registry order, pinned by hand: a
+probe dropped from the registry, or a relation changed by accident, fails here. A
+new rule adds its probe names here, one line; a new law with no rule adds its
+own. -/
+def registered : List (String × Relation) :=
+  [ ("filterSplit", .refinesRemoveErr)
+  , ("filterSplitEquiv", .equiv)
+  , ("filterMerge", .equiv)
+  , ("filterComm", .refinesRemoveErr), ("filterComm@lhs", .refinesRemoveErr)
+  , ("filterCommEquiv", .equiv), ("filterCommEquiv@lhs", .equiv)
+  , ("filterTrue", .equiv), ("filterTrue@lhs", .equiv)
+  , ("filterFalse", .refinesRemoveErr), ("filterFalse@lhs", .refinesRemoveErr)
+  , ("filterFalseEquiv", .equiv), ("filterFalseEquiv@lhs", .equiv)
+  , ("filterPushUnion", .equiv), ("filterPushUnion@lhs", .equiv)
+  , ("filterIntoJoin", .equiv), ("filterIntoJoin@lhs", .equiv)
+  , ("filterPushJoinLeft", .refinesRemoveErr), ("filterPushJoinLeft@lhs", .refinesRemoveErr)
+  , ("filterPushJoinLeftEquiv", .equiv), ("filterPushJoinLeftEquiv@lhs", .equiv)
+  , ("filterPushJoinRight", .refinesRemoveErr), ("filterPushJoinRight@lhs", .refinesRemoveErr)
+  , ("filterPushJoinRightEquiv", .equiv), ("filterPushJoinRightEquiv@lhs", .equiv)
+  , ("filterPushDistinct", .refines), ("filterPushDistinct@lhs", .refines)
+  , ("filterPushDistinctEquiv", .equiv), ("filterPushDistinctEquiv@lhs", .equiv)
+  , ("filterPushProject", .refinesRemoveErr), ("filterPushProject@lhs", .refinesRemoveErr)
+  , ("filterPushProjectEquiv", .equiv), ("filterPushProjectEquiv@lhs", .equiv)
+  , ("joinComm", .equiv)
+  , ("joinAssocRight", .refinesRemoveErr)
+  , ("joinAssocRightEquiv", .equiv)
+  , ("joinAssocLeft", .refinesRemoveErr)
+  , ("joinAssocLeftEquiv", .equiv)
+  , ("joinFalse", .refinesRemoveErr), ("joinFalse@lhs", .refinesRemoveErr)
+  , ("joinFalseEquiv", .equiv), ("joinFalseEquiv@lhs", .equiv)
+  , ("joinCondSplit", .refinesRemoveErr), ("joinCondSplit@lhs", .refinesRemoveErr)
+  , ("joinCondSplitEquiv", .equiv), ("joinCondSplitEquiv@lhs", .equiv)
+  , ("unionComm", .equiv), ("unionComm@lhs", .equiv)
+  , ("unionAssoc", .equiv), ("unionAssoc@lhs", .equiv)
+  , ("unionEmpty", .equiv), ("unionEmpty@lhs", .equiv)
+  , ("distinctIdem", .equiv), ("distinctIdem@lhs", .equiv)
+  , ("distinctValues", .equiv), ("distinctValues@lhs", .equiv)
+  , ("projectId", .equiv), ("projectId@lhs", .equiv)
+  , ("projectFuse", .refinesRemoveErr), ("projectFuse@lhs", .refinesRemoveErr)
+  , ("projectFuseEquiv", .equiv), ("projectFuseEquiv@lhs", .equiv)
+  , ("projectPruneEquiv", .equiv), ("projectPruneEquiv@lhs", .equiv)
+  , ("projectPushUnion", .equiv), ("projectPushUnion@lhs", .equiv)
+  , ("andComm", .equiv)
+  , ("orComm", .equiv)
+  , ("andAssoc", .equiv)
+  , ("orAssoc", .equiv)
+  , ("notAnd", .equiv)
+  , ("notOr", .equiv), ("notOr@lhs", .equiv)
+  , ("notNot", .equiv)
+  , ("andTrue", .equiv), ("andTrue@lhs", .equiv)
+  , ("orFalse", .equiv), ("orFalse@lhs", .equiv)
+  , ("andFalse", .refinesRemoveErr), ("andFalse@lhs", .refinesRemoveErr)
+  , ("andFalseEquiv", .equiv), ("andFalseEquiv@lhs", .equiv)
+  , ("orTrue", .refinesRemoveErr), ("orTrue@lhs", .refinesRemoveErr)
+  , ("orTrueEquiv", .equiv), ("orTrueEquiv@lhs", .equiv)
+  , ("iteLit", .equiv), ("iteLit@lhs", .equiv)
+  , ("coalesceNull", .equiv), ("coalesceNull@lhs", .equiv)
+  , ("coalesceAssoc", .equiv), ("coalesceAssoc@lhs", .equiv)
+  , ("coalesceNotNull", .equiv)
+  , ("isNullNotNull", .refinesRemoveErr)
+  , ("isNullNotNullEquiv", .equiv)
+  , ("and_self", .equiv)
+  , ("or_self", .equiv)
+  , ("coalesce_self", .equiv)
+  , ("ite_self", .refinesRemoveErr)
+  , ("ite_self_equiv", .equiv)
+  , ("filter_partition", .refinesRemoveErr)
+  , ("filter_partition_refines", .refines) ]
 
--- Every registered probe is listed, in registry order (`Tests/Runner.lean`); each that
--- fires here holds, and every other makes no comparison.
-#guard tallies (check [some 1, none, some 2] probes registryPlan)
-  = Sqlemma.Tests.Runner.registry.map fun (n, _) => (n, (registryCounts.lookup n).getD 0, 0, 0)
+#guard registry.map (fun pr => (pr.name, pr.relation)) = registered
+-- Names are unique: a report's tallies are merged by name.
+#guard (registered.map (·.1)).eraseDups.length = registered.length
+
+/-! ### Every probe fires on some witness, and holds on every one -/
+
+/-- `a.0 IS NOT NULL`, which cannot fail. -/
+def notNull0 : Expr P [.row I1] .bool := .not (.isNull c0)
+
+/-- `VALUES (1)`. -/
+def oneRow : Plan P [] I1 := .values (.cons (.cons (int 1) .nil) .nil)
+
+/-- A left-hand side of every Boolean rule over `a`'s row, one per column, so that
+each Boolean rule fires at a `project` of them: nested conjunctions and
+disjunctions (association, commutation), `NOT` over each connective and over
+`NOT`, each connective with each literal (units, zeros), `CASE` on `TRUE`,
+`COALESCE` with a leading `NULL`, nested, and with a non-`NULL` first argument,
+and `IS NULL` of a literal. -/
+def booleanForms : Σ ts, Exprs P [.row I1] ts :=
+  ⟨_, .cons (.and (.and isOne notNull0) isOne) <| .cons (.or (.or isOne notNull0) isOne) <|
+    .cons (.not (.and isOne notNull0)) <| .cons (.not (.or isOne notNull0)) <|
+    .cons (.not (.not isOne)) <| .cons (.and isOne (bool true)) <| .cons (.or isOne (bool false)) <|
+    .cons (.and isOne (bool false)) <| .cons (.or isOne (bool true)) <|
+    .cons (.ite (bool true) isOne notNull0) <| .cons (.coalesce (.lit none) isOne) <|
+    .cons (.coalesce (.coalesce isOne notNull0) (bool true)) <| .cons (.coalesce (bool true) isOne) <|
+    .cons (.isNull (int 1)) .nil⟩
+
+/-- Plans on which, together, every registered probe compares something: the rules
+fire at their own nodes, and the input builders and law probes at the filters,
+joins, projections and `values` among them. -/
+def witnesses : List (Σ s, Plan P [] s) :=
+  [ -- Stacked filters: merge and commutation.
+    ⟨_, .filter (.filter scanA isOne) notNull0⟩
+    -- Conjunctive predicates, one with a conjunct that can fail: the splits.
+  , ⟨_, .filter scanA (.and isOne notNull0)⟩
+  , ⟨_, .filter scanA (.and isOne invIsOne)⟩
+    -- Literal predicates.
+  , ⟨_, .filter scanA (bool true)⟩
+  , ⟨_, .filter scanA (bool false)⟩
+    -- A filter over `UNION ALL`, over `distinct`, and over an error-free projection.
+  , ⟨_, .filter (.setOp .union true scanA scanA) isOne⟩
+  , ⟨_, .filter (.distinct scanA) isOne⟩
+  , ⟨_, .filter (.project scanA (.cons c0 .nil)) isOne⟩
+    -- A filter over a join, reading only its left input, and only its right.
+  , ⟨_, .filter selfJoin (.isNull c0)⟩
+  , ⟨_, .filter selfJoin (.isNull c1)⟩
+    -- Joins nested on the left and on the right: association.
+  , ⟨_, .join .inner selfJoin scanA (bool true)⟩
+  , ⟨_, .join .inner scanA selfJoin (bool true)⟩
+    -- Join conditions: a literal, and a conjunction.
+  , ⟨_, .join .inner scanA scanA (bool false)⟩
+  , ⟨_, .join .inner scanA scanA (.and (bool true) (.isNull c0))⟩
+    -- `UNION ALL` nested on the left, with an empty input.
+  , ⟨_, .setOp .union true (.setOp .union true scanA scanA) (.values .nil)⟩
+    -- `distinct` over `distinct`, and over a one-row `values`.
+  , ⟨_, .distinct (.distinct scanA)⟩
+  , ⟨_, .distinct oneRow⟩
+    -- Stacked projections, and a projection over `UNION ALL`.
+  , ⟨_, .project (.project scanA (.cons c0 (.cons c0 .nil))) (.cons c0 .nil)⟩
+  , ⟨_, .project (.setOp .union true scanA scanA) (.cons c0 .nil)⟩
+    -- Every Boolean rule's left-hand side.
+  , ⟨_, .project scanA booleanForms.2⟩ ]
+
+/-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
+`1 / a.0` fails. -/
+def witnessRows : List (Option Int) := [some 1, none, some 2, some 0, some 1]
+
+/-- Each registered probe's name, and its comparisons checked and violated, summed
+over the witnesses. -/
+def witnessTallies : List (String × Nat × Nat) :=
+  witnesses.foldl (init := registry.map fun pr => (pr.name, 0, 0)) fun acc ⟨_, w⟩ =>
+    List.zipWith (fun (n, c, v) (t : Tally) => (n, c + t.checked, v + t.violated)) acc
+      (check witnessRows registry w).tallies.toList
+
+-- Every registered probe compares something on some witness, and no comparison on any
+-- witness violates its probe's relation: the names listed are those that fail.
+#guard witnessTallies.filterMap (fun (n, c, v) => if c = 0 ∨ v ≠ 0 then some n else none) = []
+
+/-! ### Input builders, and the preconditions their rules check on them -/
+
+/-- The registered probes with the given names, in registry order. -/
+def named (names : List String) : List (Probe P) := registry.filter (names.contains ·.name)
+
+/-- `SELECT 1 / 0`: a projection whose one expression always fails. -/
+def failingProject : Plan P [] [.int] :=
+  .project (.values (.cons .nil .nil)) (.cons (call2 .div (int 1) (int 0)) .nil)
+
+/-- The probes run on the inputs built at a `project`. -/
+def projectBuilt : List (Probe P) :=
+  named ["filterPushProject@lhs", "filterPushProjectEquiv@lhs", "projectFuse@lhs",
+    "projectFuseEquiv@lhs", "projectPruneEquiv@lhs"]
+
+-- At a projection that can fail, the pushdown below it is run under its four predicates
+-- (`projectedPredicates`) and fusion under the five outer lists (`outerLists`), but their
+-- `Equiv` forms never fire; pruning fires under the three column lists that keep the
+-- failing column, not under the one that drops it nor the non-column list.
+#guard tallies (check [] projectBuilt failingProject)
+  = [("filterPushProject@lhs", 4, 0, 0), ("filterPushProjectEquiv@lhs", 0, 0, 0),
+     ("projectFuse@lhs", 5, 0, 0), ("projectFuseEquiv@lhs", 0, 0, 0),
+     ("projectPruneEquiv@lhs", 3, 0, 0)]
+-- At an error-free projection, every one of them fires on every input.
+#guard tallies (check [some 1, none] projectBuilt (.project scanA (.cons c0 .nil)))
+  = [("filterPushProject@lhs", 4, 0, 0), ("filterPushProjectEquiv@lhs", 4, 0, 0),
+     ("projectFuse@lhs", 5, 0, 0), ("projectFuseEquiv@lhs", 5, 0, 0),
+     ("projectPruneEquiv@lhs", 4, 0, 0)]
+
+/-- The Boolean zero rules, run on `e AND FALSE`, `FALSE AND e`, `e OR TRUE` and
+`TRUE OR e` built from a predicate `e`. -/
+def zerosBuilt : List (Probe P) :=
+  named ["andFalse@lhs", "andFalseEquiv@lhs", "orTrue@lhs", "orTrueEquiv@lhs"]
+
+-- The rule, not a restatement of its law, runs on the built inputs, so its precondition
+-- is the one checked: at a predicate that can fail, the zero rules fire on both orders,
+-- their `Equiv` forms on neither; at one that cannot, all of them fire.
+#guard tallies (check [some 1, some 0] zerosBuilt (.filter scanA invIsOne))
+  = [("andFalse@lhs", 2, 0, 0), ("andFalseEquiv@lhs", 0, 0, 0), ("orTrue@lhs", 2, 0, 0),
+     ("orTrueEquiv@lhs", 0, 0, 0)]
+#guard tallies (check [some 1, some 0] zerosBuilt (.filter scanA isOne))
+  = [("andFalse@lhs", 2, 0, 0), ("andFalseEquiv@lhs", 2, 0, 0), ("orTrue@lhs", 2, 0, 0),
+     ("orTrueEquiv@lhs", 2, 0, 0)]
 
 end Sqlemma.Tests.Falsify

@@ -18,7 +18,10 @@ Where an expression's type does not escape and cannot affect the result (`IS NUL
 `=`, `IS NOT DISTINCT FROM`), an untyped-`NULL` operand is given `D.boolTy`, since
 its only non-erroring value is `none` and none of those operators inspects the type
 on `none`. Everywhere a type escapes (`SELECT NULL`, `VALUES (NULL)`), an untyped
-`NULL` stays `unsupported "untyped NULL"`.
+`NULL` stays `unsupported "untyped NULL"`. "Untyped" is the error `untypedNull`,
+which a position that can supply a type recovers from with `typed?`; a dialect's
+overload resolution raises it too, for an operator it cannot resolve without a
+typed argument (`Postgres`'s arithmetic).
 
 The dialect-specific parts (type names, literals, overload resolution, value
 rendering) are a `FrontEnd` record, so this module works for every dialect.
@@ -33,11 +36,25 @@ the current stage or the dialect, with a short reason naming the construct;
 `fail` is everything else, including an ill-typed plan on a supported construct. -/
 inductive ElabError where
   | unsupported (reason : String)
+  /-- A bare `NULL`, or an expression built only from them, whose type nothing in
+  its context determines. In ISO SQL a <null specification> is contextually typed,
+  so a bare one is not valid there. It is answered `unsupported "untyped NULL"`,
+  unless a position that can supply a type itself recovers from it (`typed?`). -/
+  | untypedNull
   | fail (message : String)
-  deriving BEq
 
 /-- The elaboration monad. -/
 abbrev ElabM := Except ElabError
+
+/-- `x`'s result, or `none` if `x` fails with `untypedNull`. A position that can
+type an untyped `NULL` operand itself (the other operand of a pair, a comparison,
+`IS NULL`, an operator's signature) first elaborates the operand with no expected
+type, and supplies a type when this is `none`. -/
+def typed? {α : Type} (x : ElabM α) : ElabM (Option α) :=
+  match x with
+  | .ok a => pure (some a)
+  | .error .untypedNull => pure none
+  | .error e => throw e
 
 /-- An overload resolver: the dialect operation named by a string for arguments of
 the given types, where `none` is an untyped-`NULL` argument, whose type the
@@ -63,10 +80,6 @@ structure FrontEnd (D : Dialect) where
   resolveFn : Resolver D
   render : (t : D.Ty) → D.Val t → Json
   env : D.Env
-
-/-- The reason for a bare `NULL` with no type from its context. In ISO SQL a
-<null specification> is contextually typed, so a bare one is not valid there. -/
-def untypedNull : ElabError := .unsupported "untyped NULL"
 
 variable {D : Dialect} (fe : FrontEnd D)
 
@@ -118,17 +131,15 @@ def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D �
     let a ← elabA (some t)
     let b ← elabB (some a.1)
     return ⟨a.1, a.2, ← coerce fe a.1 b⟩
-  | none =>
-    match elabA none with
-    | .ok ⟨t, a⟩ => do
+  | none => do
+    match ← typed? (elabA none) with
+    | some ⟨t, a⟩ =>
       let b ← elabB (some t)
       return ⟨t, a, ← coerce fe t b⟩
-    | .error e =>
-      if e == untypedNull then do
-        let ⟨t, b⟩ ← elabB none
-        let a ← coerce fe t (← elabA (some t))
-        pure ⟨t, a, b⟩
-      else throw e
+    | none =>
+      let ⟨t, b⟩ ← elabB none
+      let a ← coerce fe t (← elabA (some t))
+      pure ⟨t, a, b⟩
 
 /-- The expression a connective builds. -/
 def Connective.build {Γ : Ctx D} : Connective → Expr D Γ D.boolTy → Expr D Γ D.boolTy →
@@ -155,7 +166,7 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t
     let t ← fe.ty ty
     return ⟨t, .lit (some (← fe.lit t v))⟩
   | .null, some t => pure ⟨t, .lit none⟩
-  | .null, none => throw untypedNull
+  | .null, none => throw .untypedNull
   | .op name args, _ => do
     let es ← elabArgs Γ args
     let ⟨ts, ret, op⟩ ← fe.resolveOp name (es.map typeOf?)
@@ -169,11 +180,9 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t
     let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
     pure ⟨D.boolTy, c.build a b⟩
   | .cmp c a b, _ => do
-    let ⟨_, a, b⟩ ← match sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) none with
-      | .ok v => pure v
-      | .error e =>
-        if e == untypedNull then sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) (some D.boolTy)
-        else throw e
+    let ⟨_, a, b⟩ ← match ← typed? (sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) none) with
+      | some v => pure v
+      | none => sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) (some D.boolTy)
     pure ⟨D.boolTy, c.build a b⟩
   | .not a, _ => do
     pure ⟨D.boolTy, .not (← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy)))⟩
@@ -185,9 +194,9 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t
     let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
     pure ⟨t, .coalesce a b⟩
   | .isNull a, _ => do
-    let ⟨_, a⟩ ← match elabExpr Γ a none with
-      | .ok v => pure v
-      | .error e => if e == untypedNull then elabExpr Γ a (some D.boolTy) else throw e
+    let ⟨_, a⟩ ← match ← typed? (elabExpr Γ a none) with
+      | some v => pure v
+      | none => elabExpr Γ a (some D.boolTy)
     pure ⟨D.boolTy, .isNull a⟩
 
 /-- Elaborate the arguments of an operator or a function. An untyped-`NULL`
@@ -195,9 +204,7 @@ argument stays `none` until overload resolution gives it a type. -/
 def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (Σ t, Expr D Γ t)))
   | [] => pure []
   | e :: es => do
-    let x ← match elabExpr Γ e none with
-      | .ok v => pure (some v)
-      | .error err => if err == untypedNull then pure none else throw err
+    let x ← typed? (elabExpr Γ e none)
     return x :: (← elabArgs Γ es)
 
 /-- Fit the arguments of an operator or a function to its resolved parameter
@@ -237,7 +244,7 @@ def valuesSchema {Γ : Ctx D} (expected : List (Option D.Ty))
   (List.range arity).mapM fun i =>
     match expected[i]?.join.or (rows.findSome? fun r => typeOf? r[i]?.join) with
     | some t => pure t
-    | none => throw untypedNull
+    | none => throw .untypedNull
 
 /-- Two schemas of the same length are equal, or the first column where they differ
 needs an implicit cast. -/

@@ -1,13 +1,14 @@
 //! The runner client against a stub runner, for what the real runner cannot be made to do on
-//! demand: hang, crash and break the protocol. The stub is a shell script that logs its
-//! arguments and each request, and answers with canned lines: it sleeps on a query of table
-//! `slow`, exits on one of `crash`, and answers rows to a change of table `rows`.
+//! demand: hang, crash, break the protocol and speak another version of it. The stub is a shell
+//! script that logs its arguments and each request, and answers with canned lines: the version
+//! request with a given line, a query of table `slow` by sleeping, one of `crash` by exiting, and
+//! a change of table `rows` with rows.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use conformance::raw::{Change, RawPlan, RawQuery, ResultSet, TypeName, Value};
+use conformance::raw::{Change, PROTOCOL_VERSION, RawPlan, RawQuery, ResultSet, TypeName, Value};
 use conformance::runner::{Engine, EngineError, Runner};
 
 /// A fresh directory holding the stub, removed when dropped.
@@ -16,7 +17,16 @@ struct Stub {
 }
 
 impl Stub {
+    /// A stub that speaks this crate's protocol version.
     fn new(name: &str) -> Stub {
+        Stub::answering_hello(
+            name,
+            &format!(r#"{{"hello":{{"protocol":{PROTOCOL_VERSION}}}}}"#),
+        )
+    }
+
+    /// A stub that answers the version request with `hello`.
+    fn answering_hello(name: &str, hello: &str) -> Stub {
         let dir =
             std::env::temp_dir().join(format!("sqlemma-conformance-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -30,6 +40,7 @@ printf 'args %s\n' "$*" >> '{log}'
 while IFS= read -r line; do
   printf '%s\n' "$line" >> '{log}'
   case "$line" in
+    '{{"op":"hello"}}') echo '{hello}' ;;
     *'"op":"query"'*)
       case "$line" in
         *'"scan":"slow"'*) sleep 30 ;;
@@ -160,6 +171,38 @@ fn max_rows_is_passed_to_the_runner() {
     assert_eq!(
         stub.log_lines().first().map(String::as_str),
         Some("args --max-rows 123")
+    );
+}
+
+#[test]
+fn a_runner_of_another_protocol_version_is_refused_when_it_starts() {
+    let stub = Stub::answering_hello("version", r#"{"hello":{"protocol":0}}"#);
+    let mut runner = stub.runner(Duration::from_secs(5), None);
+    let error = runner.apply(&create("t1")).unwrap_err();
+    assert!(
+        matches!(&error, EngineError::Spawn(m) if m.contains(&format!(
+            "speaks protocol 0, this harness protocol {PROTOCOL_VERSION}"
+        ))),
+        "{error}"
+    );
+    let lines = stub.log_lines();
+    assert!(
+        !lines.iter().any(|l| l.contains("createTable")),
+        "only the version request is sent: {lines:?}"
+    );
+}
+
+#[test]
+fn a_runner_that_predates_the_version_request_is_refused_when_it_starts() {
+    let stub = Stub::answering_hello(
+        "predates",
+        r#"{"fail":"malformed request: unknown op `hello`"}"#,
+    );
+    let mut runner = stub.runner(Duration::from_secs(5), None);
+    let error = runner.query(&scan("t1")).unwrap_err();
+    assert!(
+        matches!(&error, EngineError::Spawn(m) if m.contains("does not report a protocol version")),
+        "{error}"
     );
 }
 

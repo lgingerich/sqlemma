@@ -51,21 +51,33 @@ result is `NULL` regardless of type. -/
 def shared (a b : Option Ty) : Ty :=
   (a.or b).getD .bool
 
+/-- An arithmetic operator, resolved only when some argument has a type. With
+every argument an untyped `NULL`, PostgreSQL's operator type resolution (Type
+Conversion, Operators) cannot choose among the numeric operators and rejects the
+query (`SELECT NULL + NULL` and `SELECT - NULL` fail with "operator is not
+unique", `SQLSTATE 42725`); and a type picked here would escape into the result,
+which `SPEC.md` §9.2 allows only where it cannot. So the expression stays untyped:
+`unsupported "untyped NULL"`, since no context PostgreSQL accepts types it. -/
+def arith (args : List (Option Ty)) (op : (args : List Ty) × (ret : Ty) × Op args ret) :
+    ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
+  if args.all Option.isNone then throw .untypedNull else pure op
+
 /-- Operator resolution by canonical name and number of arguments. Arithmetic is
-on integers, `concat` on text, and comparisons at the type of their first typed
-operand (or `.bool` when both are untyped `NULL`s). `in` (`IN (list)`) is a
-canonical operator `Postgres` lacks in M1. Any other name or arity is not one the
-front end sends, so it is a protocol error. -/
+on integers, with at least one typed argument (`arith`), `concat` on text, and
+comparisons at the type of their first typed operand (or `.bool` when both are
+untyped `NULL`s). `in` (`IN (list)`) is a canonical operator `Postgres` lacks in
+M1. Any other name or arity is not one the front end sends, so it is a protocol
+error. -/
 def resolveOp (name : String) (args : List (Option Ty)) :
     ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
   match name, args with
-  | "pos", [_] => pure ⟨_, _, .pos⟩
-  | "neg", [_] => pure ⟨_, _, .neg⟩
-  | "add", [_, _] => pure ⟨_, _, .add⟩
-  | "sub", [_, _] => pure ⟨_, _, .sub⟩
-  | "mul", [_, _] => pure ⟨_, _, .mul⟩
-  | "div", [_, _] => pure ⟨_, _, .div⟩
-  | "mod", [_, _] => pure ⟨_, _, .mod⟩
+  | "pos", [_] => arith args ⟨_, _, .pos⟩
+  | "neg", [_] => arith args ⟨_, _, .neg⟩
+  | "add", [_, _] => arith args ⟨_, _, .add⟩
+  | "sub", [_, _] => arith args ⟨_, _, .sub⟩
+  | "mul", [_, _] => arith args ⟨_, _, .mul⟩
+  | "div", [_, _] => arith args ⟨_, _, .div⟩
+  | "mod", [_, _] => arith args ⟨_, _, .mod⟩
   | "concat", [_, _] => pure ⟨_, _, .concat⟩
   | "lt", [a, b] => pure ⟨_, _, .lt (shared a b)⟩
   | "le", [a, b] => pure ⟨_, _, .le (shared a b)⟩

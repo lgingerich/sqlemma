@@ -1,10 +1,11 @@
 //! The [`Engine`] interface and its implementation by a `sqlemma-run` process: one JSON line per
 //! request and per response, and a timeout per request. A runner that times out, crashes or
 //! answers outside the protocol is killed, and the next request starts a fresh one with no
-//! tables; bringing it back to a file's state is [`crate::cursor::Cursor`]'s job.
+//! tables; bringing it back to a file's state is [`crate::cursor::Cursor`]'s job. A runner that
+//! does not speak this crate's [`PROTOCOL_VERSION`] is refused when it starts.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
@@ -13,7 +14,7 @@ use std::time::Duration;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::raw::{Change, FalsifyReport, RawQuery, Request, Response, ResultSet};
+use crate::raw::{Change, FalsifyReport, PROTOCOL_VERSION, RawQuery, Request, Response, ResultSet};
 
 /// Something that holds tables and answers queries: the runner process, or a stand-in in tests.
 pub trait Engine {
@@ -68,6 +69,7 @@ impl EngineError {
     /// The error for a response that is not a success.
     fn refused(response: Response) -> EngineError {
         match response {
+            Response::Hello { .. } => EngineError::Malformed("unexpected hello".into()),
             Response::Ok(()) => EngineError::Malformed("unexpected ok".into()),
             Response::Rows(_) => EngineError::Malformed("unexpected rows".into()),
             Response::Unsupported(reason) => EngineError::Unsupported(reason),
@@ -87,7 +89,12 @@ struct Process {
 }
 
 impl Process {
-    fn spawn(program: &PathBuf, args: &[String]) -> Result<Process, EngineError> {
+    /// Starts the runner and checks that it speaks [`PROTOCOL_VERSION`].
+    fn spawn(
+        program: &PathBuf,
+        args: &[String],
+        timeout: Duration,
+    ) -> Result<Process, EngineError> {
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::piped())
@@ -109,11 +116,45 @@ impl Process {
                 }
             }
         });
-        Ok(Process {
+        let mut process = Process {
             child,
             stdin,
             lines,
-        })
+        };
+        // On a refusal the process is dropped, which kills it.
+        process.check_protocol(program, timeout)?;
+        Ok(process)
+    }
+
+    /// Asks the runner for its protocol version, and refuses a runner whose version is not this
+    /// crate's, or which predates the request: a stale binary is then one clear error, not a run
+    /// of malformed answers.
+    fn check_protocol(&mut self, program: &Path, timeout: Duration) -> Result<(), EngineError> {
+        let line = serde_json::to_string(&Request::Hello)
+            .map_err(|e| EngineError::Malformed(e.to_string()))?;
+        let answer = self.exchange(&line, timeout)?;
+        let rebuild = "rebuild it with `lake build sqlemma-run`";
+        match serde_json::from_str::<Response>(&answer) {
+            Ok(Response::Hello { protocol }) if protocol == PROTOCOL_VERSION => Ok(()),
+            Ok(Response::Hello { protocol }) => Err(EngineError::Spawn(format!(
+                "{} speaks protocol {protocol}, this harness protocol {PROTOCOL_VERSION}: {rebuild}",
+                program.display()
+            ))),
+            Ok(
+                Response::Ok(())
+                | Response::Rows(_)
+                | Response::Unsupported(_)
+                | Response::Error(())
+                | Response::TooLarge(_)
+                | Response::Fail(_)
+                | Response::Falsified(_),
+            )
+            | Err(_) => Err(EngineError::Spawn(format!(
+                "{} does not report a protocol version (it answered {answer}), so it predates \
+                 protocol {PROTOCOL_VERSION}: {rebuild}",
+                program.display()
+            ))),
+        }
     }
 
     /// Sends one line and waits for one line back.
@@ -171,7 +212,7 @@ impl Runner {
             serde_json::to_string(request).map_err(|e| EngineError::Malformed(e.to_string()))?;
         let mut process = match self.process.take() {
             Some(process) => process,
-            None => Process::spawn(&self.program, &self.args)?,
+            None => Process::spawn(&self.program, &self.args, self.timeout)?,
         };
         let answer = process.exchange(&line, self.timeout)?;
         let response = serde_json::from_str::<Response>(&answer)
@@ -184,7 +225,8 @@ impl Runner {
     fn send_ok(&mut self, request: &impl Serialize) -> Result<(), EngineError> {
         match self.send(request)? {
             Response::Ok(()) => Ok(()),
-            other @ (Response::Rows(_)
+            other @ (Response::Hello { .. }
+            | Response::Rows(_)
             | Response::Unsupported(_)
             | Response::Error(())
             | Response::TooLarge(_)
@@ -220,7 +262,8 @@ impl Engine for Runner {
     fn query(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError> {
         match self.send(&Request::Query { query })? {
             Response::Rows(rows) => Ok(rows),
-            other @ (Response::Ok(())
+            other @ (Response::Hello { .. }
+            | Response::Ok(())
             | Response::Unsupported(_)
             | Response::Error(())
             | Response::TooLarge(_)
@@ -232,7 +275,8 @@ impl Engine for Runner {
     fn falsify(&mut self, query: &RawQuery, max_rows: u64) -> Result<FalsifyReport, EngineError> {
         match self.send(&Request::Falsify { query, max_rows })? {
             Response::Falsified(report) => Ok(report),
-            other @ (Response::Ok(())
+            other @ (Response::Hello { .. }
+            | Response::Ok(())
             | Response::Rows(_)
             | Response::Unsupported(_)
             | Response::Error(())

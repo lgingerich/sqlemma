@@ -36,11 +36,13 @@ proofs, as listed by `SqlemmaProofs.lean`. May import targeted Mathlib modules. 
 lean_lib SqlemmaProofs
 
 /-- The Lean side of the conformance harness (`SPEC.md` §9.2, §9.4): raw plans and
-their JSON decoding, the elaborator, the `Postgres` front end, rule falsification
-and the request handler. Untrusted test tooling; it imports no Mathlib. -/
+their JSON decoding, the elaborator, the `Postgres` front end, the resource bound,
+rule falsification (checker, input builders, registry), the wire protocol and the
+request handler. Untrusted test tooling; it imports no Mathlib. -/
 @[default_target]
 lean_lib Runner where
-  roots := #[`Runner.RawPlan, `Runner.Elaborate, `Runner.Postgres, `Runner.Falsify,
+  roots := #[`Runner.RawPlan, `Runner.Elaborate, `Runner.Postgres, `Runner.Bound,
+    `Runner.Falsify.Check, `Runner.Falsify.Inputs, `Runner.Falsify.Registry, `Runner.Protocol,
     `Runner.Handler]
 
 /-- `sqlemma-run`: the JSON-lines driver the Rust harness talks to. -/

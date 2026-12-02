@@ -20,7 +20,7 @@ have no rule here: a rule would have to decide whether two expressions are
 syntactically equal, which needs decidable equality on `Expr`, hence on `D.Op`,
 a `Dialect` field that does not exist yet. M4's equivalence checker needs the
 same field; until then these laws are falsified over the corpus by law probes
-(`Runner/Falsify.lean`, `SPEC.md` §9.4).
+(`Runner/Falsify/Registry.lean`, `SPEC.md` §9.4).
 -/
 
 @[expose] public section

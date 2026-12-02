@@ -1,3 +1,4 @@
+import Runner.Falsify.Registry
 import Runner.Handler
 import Runner.Postgres
 
@@ -7,8 +8,9 @@ import Runner.Postgres
 The Lean side of the conformance harness (`SPEC.md` §9.2): reads one
 JSON request per line on standard input and writes one JSON response per line on
 standard output, flushing after each, until end of input. All the work is in the
-pure `handleLine`; this loop only does IO. Nothing else is written to standard
-output; a bad command line is reported on standard error.
+pure `handleLine`, which `falsify` requests answer with the registry's probes
+(`Runner/Falsify/Registry.lean`); this loop only does IO. Nothing else is written
+to standard output; a bad command line is reported on standard error.
 
 Usage: `sqlemma-run [--max-rows N]`, where `N` is the limit of the resource guard
 (`SPEC.md` §9.3, default `Runner.defaultMaxRows`).
@@ -38,7 +40,7 @@ def main (args : List String) : IO UInt32 := do
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
-    let (st', out) := handleLine postgres maxRows st line
+    let (st', out) := handleLine postgres probes maxRows st line
     st := st'
     stdout.putStrLn out
     stdout.flush

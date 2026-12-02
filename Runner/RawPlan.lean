@@ -2,19 +2,21 @@ import Lean.Data.Json
 import Sqlemma.Core.Plan
 
 /-!
-# Raw plans and requests
+# Raw plans
 
-The positional, untyped plans the Rust front end sends to `sqlemma-run`, and the
-requests that carry them (`SPEC.md` §9.2). Names are already resolved to
+The positional, untyped plans the Rust front end sends to `sqlemma-run`
+(`SPEC.md` §9.2), and their JSON decoders. Names are already resolved to
 positions and the derived forms of `SPEC.md` §4.2 are already desugared; nothing
-here is typed. `Runner/Elaborate.lean` turns a `RawQuery` into the typed IR.
+here is typed. `Runner/Elaborate.lean` turns a `RawQuery` into the typed IR. The
+requests that carry these plans are `Runner/Protocol.lean`'s; nothing here knows
+of tables or of the test suites' statements.
 
 Decoding is strict about shape: a plan or expression node is an object with
-exactly one key, and every field the wire format names is required. Any decoding
-error becomes a `fail` response, since it means the two sides disagree on the
-protocol. Join kinds and set operations decode straight into Core's `JoinKind`
-and `SetOp`: the front end sends only those, so any other name is a decoding
-error.
+exactly one key, every field the wire format names is required, and a field it
+does not name is rejected. Any decoding error becomes a `fail` response, since it
+means the two sides disagree on the protocol. Join kinds and set operations
+decode straight into Core's `JoinKind` and `SetOp`: the front end sends only
+those, so any other name is a decoding error.
 
 Decoding recurses with explicit fuel. The caller passes the length of the input
 line, which bounds the nesting depth because every nested node opens a bracket,
@@ -90,22 +92,6 @@ structure RawQuery where
   offset : Nat
   width : Nat
 
-/-- A request to `sqlemma-run`. -/
-inductive Request where
-  /-- Drop every table. -/
-  | reset
-  /-- Create an empty table with the given canonical column type names. -/
-  | createTable (name : String) (columns : List String)
-  | dropTable (name : String)
-  /-- Append the rows of `query` to `table`; column `i` of the query goes to
-  position `columns[i]` of the table, and unlisted positions get `NULL`. -/
-  | insert (table : String) (columns : List Nat) (query : RawQuery)
-  | query (query : RawQuery)
-  /-- Falsify every registered probe at every node of `query`'s plan
-  (`Runner/Falsify.lean`), skipping comparisons whose either side's intermediate
-  row bound exceeds `maxRows`. -/
-  | falsify (query : RawQuery) (maxRows : Nat)
-
 namespace Decode
 
 /-- Decoding is in `Except String`: the message describes the malformed input. -/
@@ -116,6 +102,14 @@ def single (j : Json) : M (String × Json) := do
   match (← j.getObj?).toList with
   | [kv] => pure kv
   | _ => throw "expected an object with exactly one key"
+
+/-- Check that the object `j`, described by `what` in the error, has no field
+outside `keys`, the fields the wire format defines for it. A field this side would
+otherwise ignore means the two sides disagree on the protocol. -/
+def onlyFields (what : String) (j : Json) (keys : List String) : M Unit := do
+  match (← j.getObj?).toList.find? fun (k, _) => !keys.contains k with
+  | some (k, _) => throw s!"unknown field `{k}` in {what}"
+  | none => pure ()
 
 /-- A required field of an object. -/
 def field (j : Json) (k : String) : M Json := j.getObjVal? k
@@ -152,11 +146,19 @@ def expr : Nat → Json → M RawExpr
     let (k, v) ← single j
     let sub := expr fuel
     match k with
-    | "col" => return .col (← natField v "depth") (← natField v "index")
-    | "lit" => return .lit (← strField v "ty") (← field v "value")
+    | "col" =>
+      onlyFields "`col`" v ["depth", "index"]
+      return .col (← natField v "depth") (← natField v "index")
+    | "lit" =>
+      onlyFields "`lit`" v ["ty", "value"]
+      return .lit (← strField v "ty") (← field v "value")
     | "null" => if v.isNull then pure .null else throw "`null` expects the value null"
-    | "op" => return .op (← strField v "name") (← (← elems (← field v "args")).mapM sub)
-    | "call" => return .call (← strField v "fn") (← (← elems (← field v "args")).mapM sub)
+    | "op" =>
+      onlyFields "`op`" v ["name", "args"]
+      return .op (← strField v "name") (← (← elems (← field v "args")).mapM sub)
+    | "call" =>
+      onlyFields "`call`" v ["fn", "args"]
+      return .call (← strField v "fn") (← (← elems (← field v "args")).mapM sub)
     | "not" => return .not (← sub v)
     | "isNull" => return .isNull (← sub v)
     | _ =>
@@ -180,51 +182,41 @@ def plan : Nat → Json → M RawPlan
     match k with
     | "scan" => return .scan (← v.getStr?)
     | "values" =>
+      onlyFields "`values`" v ["arity", "rows"]
       let rows ← (← elems (← field v "rows")).mapM fun r => do (← elems r).mapM e
       return .values (← natField v "arity") rows
-    | "filter" => return .filter (← sub (← field v "input")) (← e (← field v "pred"))
+    | "filter" =>
+      onlyFields "`filter`" v ["input", "pred"]
+      return .filter (← sub (← field v "input")) (← e (← field v "pred"))
     | "project" =>
+      onlyFields "`project`" v ["input", "exprs"]
       return .project (← sub (← field v "input")) (← (← elems (← field v "exprs")).mapM e)
     | "distinct" => return .distinct (← sub v)
     | "join" =>
+      onlyFields "`join`" v ["kind", "left", "right", "on"]
       return .join (← joinKind (← strField v "kind")) (← sub (← field v "left"))
         (← sub (← field v "right")) (← e (← field v "on"))
     | "setOp" =>
+      onlyFields "`setOp`" v ["op", "all", "left", "right"]
       return .setOp (← setOp (← strField v "op")) (← boolField v "all") (← sub (← field v "left"))
         (← sub (← field v "right"))
     | _ => throw s!"unknown plan `{k}`"
 
 /-- Decode a sort key. -/
-def sortKey (j : Json) : M RawSortKey :=
+def sortKey (j : Json) : M RawSortKey := do
+  onlyFields "a sort key" j ["col", "desc", "nullsFirst"]
   return { col := ← natField j "col", desc := ← boolField j "desc",
            nullsFirst := ← boolField j "nullsFirst" }
 
-/-- Decode a query. -/
+/-- Decode a query; `fuel` bounds the nesting depth of its plan. -/
 def query (fuel : Nat) (j : Json) : M RawQuery := do
+  onlyFields "a query" j ["plan", "order", "fetch", "offset", "width"]
   let fetch ← match ← field j "fetch" with
     | .null => pure none
     | n => some <$> n.getNat?
   return { plan := ← plan fuel (← field j "plan"), order := ← (← elems (← field j "order")).mapM sortKey,
            fetch, offset := ← natField j "offset", width := ← natField j "width" }
 
-/-- Decode a request. -/
-def request (fuel : Nat) (j : Json) : M Request := do
-  match ← strField j "op" with
-  | "reset" => pure .reset
-  | "createTable" =>
-    return .createTable (← strField j "name") (← (← elems (← field j "columns")).mapM (·.getStr?))
-  | "dropTable" => return .dropTable (← strField j "name")
-  | "insert" =>
-    return .insert (← strField j "table") (← nats (← field j "columns")) (← query fuel (← field j "query"))
-  | "query" => return .query (← query fuel (← field j "query"))
-  | "falsify" => return .falsify (← query fuel (← field j "query")) (← natField j "maxRows")
-  | op => throw s!"unknown op `{op}`"
-
 end Decode
-
-/-- Parse one request line. The fuel is the line's length, which bounds the
-nesting depth of any JSON value written on it. -/
-def parseRequest (line : String) : Except String Request := do
-  Decode.request line.length (← Json.parse line)
 
 end Sqlemma.Runner

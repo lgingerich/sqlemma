@@ -6,9 +6,14 @@ The Lean side of the conformance test pipeline (`SPEC.md` §9.2), compiled into 
 
 ## Files
 
-- `RawPlan.lean` — untyped, positional plan/expression types (`RawExpr`, `RawPlan`, `Request`) and strict JSON decoders matching `conformance/src/raw.rs`.
+- `RawPlan.lean` — untyped, positional plan/expression types (`RawExpr`, `RawPlan`, `RawQuery`) and their strict JSON decoders (an undefined field is an error), matching `conformance/src/raw.rs`. It knows nothing of requests or tables, so a plan decoder can be reused without the test suites' statements.
 - `Elaborate.lean` — converts an untyped `RawQuery` into a fully typed `Sqlemma.Query`: infers types, resolves operators, checks column indices, and reports out-of-scope constructs (like implicit casts or untyped `NULL`s) as `unsupported`.
 - `Postgres.lean` — the `Postgres` dialect's `FrontEnd` glue: wire type names, JSON literal decoding/rendering, and operator overload resolution.
-- `Falsify.lean` — rule falsification (`SPEC.md` §9.4): probes, the registry `probes` (rules; law probes instantiated at each `filter` and `join` predicate by `Probe.ofPredicateLaw`; rules run on left-hand sides built from each node by `Probe.ofRuleAt`; and the ternary partition at each `filter`), and the checker that compares each probe's rewrites with every node of a query's plan under `exec`, answering a `falsify` request.
-- `Handler.lean` — pure request handler managing in-memory tables (`CREATE TABLE`, `INSERT`, `DROP TABLE`, `reset`), enforcing the deterministic intermediate-row limit (`--max-rows`, default 2,000,000), and invoking `execQ`.
-- `Main.lean` — CLI entry point for `sqlemma-run`; reads one JSON request per line, runs `handleLine`, and writes one JSON response per line.
+- `Bound.lean` — the one resource bound (`SPEC.md` §9.3): the largest intermediate row count of a typed plan, used by the query guard and by falsification's comparison skip.
+- `Falsify/` — rule falsification (`SPEC.md` §9.4):
+  - `Check.lean` — probes (`Probe.ofRule` at every node, `Probe.ofRuleOn` on built inputs, `Probe.ofLaw` and `Probe.ofPredicateLaw` for laws with no rule), outcomes and bag comparison, and the checker `falsify`, which compares each probe's rewrites with every node of a query's plan under `exec` and returns a report.
+  - `Inputs.lean` — the left-hand sides built from each corpus node (stacked filters, filters over joins, unions and projections, outer projections, conjoined join conditions, ...) and from each `filter` and `join` predicate.
+  - `Registry.lean` — one `RuleEntry` per rule (identifier, relation, rule, input builders), from which its probes are derived, and the laws with no rule; `probes` is the list `sqlemma-run` runs.
+- `Protocol.lean` — the wire protocol: `Request` and `Response`, request decoding (`parseRequest`), every response's JSON, and the protocol version (`protocolVersion`, answered to `{"op":"hello"}`).
+- `Handler.lean` — the runner's state and its step: in-memory tables (`CREATE TABLE`, `INSERT`, `DROP TABLE`, `reset`), queries under the intermediate-row limit (`--max-rows`, default 2,000,000) via `execQ`, `falsify` requests dispatched to the checker with the probe list it is given, and `handleLine`, which decodes a line, steps and encodes the response.
+- `Main.lean` — CLI entry point for `sqlemma-run`; reads one JSON request per line, runs `handleLine` with the registry's probes, and writes one JSON response per line.

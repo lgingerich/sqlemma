@@ -1,5 +1,6 @@
 import Runner.Handler
 import Runner.Postgres
+import Sqlemma.Rewrite.Join
 
 /-!
 # `#guard` tests of the runner
@@ -8,9 +9,13 @@ Decoding, elaboration (`NULL` typing in each position, overloads, every
 `unsupported` reason, `fail` on ill-typed plans), the request handler and the JSON
 rendering of results. Most tests drive `handleLine` with request lines built by
 the helpers below and compare the exact response lines, so they also pin the wire
-format, which `conformance/src/raw.rs` must match. A `fail` is always compared
-with its exact message, so a malformed test request cannot pass as some other
-`fail`.
+format (`Runner/Protocol.lean`), which `conformance/src/raw.rs` must match. A
+`fail` is always compared with its exact message, so a malformed test request
+cannot pass as some other `fail`.
+
+`falsify` requests run two probes of these tests' own (`wireProbes`), enough to
+pin the shape of the response; the checker and the registry are tested in
+`Tests/Falsify.lean`.
 -/
 
 namespace Sqlemma.Tests.Runner
@@ -63,10 +68,21 @@ def insert (table : String) (cols : List Nat) (plan : Json) (width : Nat) : Stri
           "query": $(rawQuery plan width)}).compress
 def reset : String := "{\"op\":\"reset\"}"
 
+/-- Drop any filter: false as an `equiv` rule, so a `falsify` response shows a
+violation. -/
+def dropFilter : Rule Postgres
+  | _, _, .filter p _ => some p
+  | _, _, _ => none
+
+/-- The probes `falsify` requests run in these tests: a proved rule and a false
+one. -/
+def wireProbes : List (Probe Postgres) :=
+  [.ofRule "joinComm" .equiv joinComm, .ofRule "dropFilter" .equiv dropFilter]
+
 /-- The response lines of a session that starts with no tables. -/
 def session (lines : List String) (maxRows : Nat := defaultMaxRows) : List String :=
   (lines.foldl (init := (([] : State Postgres), (#[] : Array String))) fun (st, outs) l =>
-    let (st', o) := handleLine postgres maxRows st l
+    let (st', o) := handleLine postgres wireProbes maxRows st l
     (st', outs.push o)).2.toList
 
 /-- The last response line of a session. -/
@@ -116,9 +132,28 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
   = malformed "unknown expression `eq` with 1 operands"
 #guard answer r#"{"op":"query","query":{"plan":{"scan":"t"},"order":[],"offset":0,"width":0}}"#
   = malformed "property not found: fetch"
-#guard answer r#"{"op":"query","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"output":[]}}"#
+#guard answer r#"{"op":"query","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0}}"#
   = malformed "property not found: width"
 #guard answer (query (select [un "null" (1 : Nat)]) 1) = malformed "`null` expects the value null"
+-- A field the wire format does not define is rejected, not ignored: in a plan node, an
+-- expression node, a sort key, a query and a request.
+#guard answer (query (Json.mkObj [("setOp", json% {"op": "union", "all": true, "distinct": true,
+    "left": $(scan "t"), "right": $(scan "t")})]) 0)
+  = malformed "unknown field `distinct` in `setOp`"
+#guard answer (query (json% {"values": {"arity": 0, "rows": [], "types": []}}) 0)
+  = malformed "unknown field `types` in `values`"
+#guard answer (query (select [json% {"col": {"depth": 0, "index": 0, "table": "t"}}]) 1)
+  = malformed "unknown field `table` in `col`"
+#guard answer (query (select [json% {"lit": {"ty": "int", "value": 1, "collate": "C"}}]) 1)
+  = malformed "unknown field `collate` in `lit`"
+#guard answer (query (scan "t") 0 [json% {"col": 0, "desc": false, "nullsFirst": true,
+    "collate": "C"}])
+  = malformed "unknown field `collate` in a sort key"
+#guard answer r#"{"op":"query","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0,"limitBy":7}}"#
+  = malformed "unknown field `limitBy` in a query"
+#guard answer r#"{"op":"reset","tables":["t"]}"# = malformed "unknown field `tables` in request `reset`"
+#guard answer (Json.mkObj [("op", "query"), ("query", rawQuery (scan "t") 0), ("maxRows", (7 : Nat))]).compress
+  = malformed "unknown field `maxRows` in request `query`"
 #guard answer (query (join "left" (scan "t") (scan "t") (bool true)) 0)
   = malformed "unknown join kind `left`"
 #guard answer (query (setOp "intersect" true (scan "t") (scan "t")) 0)
@@ -126,6 +161,17 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
 #guard answer r#"{"op":"vacuum"}"# = malformed "unknown op `vacuum`"
 #guard answer "{\"op\":\"reset\"" = malformed "offset 13: unexpected end of input"
 #guard answer "not json" = malformed "offset 0: expected: null"
+
+/-! ## The protocol version
+
+The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
+changes with any message shape, on both sides. -/
+
+#guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":1}}"#
+-- It changes nothing.
+#guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
+  = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 
 /-! ## Rendering of results -/
 
@@ -163,9 +209,26 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
 #guard answer (query (select [ite (bool true) (int 1) nul, ite (bool false) (int 1) nul]) 2)
   = r#"{"rows":{"rows":[[1,null]],"types":["int","int"]}}"#
 -- Operator arguments: the signature types a `NULL` or `NULL`-only expression.
-#guard answer (query (select [op "add" [nul, int 1], op "lt" [nul, txt "a"], op "neg" [nul],
-    op "pos" [nul], op "add" [bin "coalesce" nul nul, int 1]]) 5)
-  = r#"{"rows":{"rows":[[null,null,null,null,null]],"types":["int","bool","int","int","int"]}}"#
+#guard answer (query (select [op "add" [nul, int 1], op "lt" [nul, txt "a"],
+    op "add" [bin "coalesce" nul nul, int 1], op "neg" [op "add" [int 1, nul]]]) 4)
+  = r#"{"rows":{"rows":[[null,null,null,null]],"types":["int","bool","int","int"]}}"#
+-- Arithmetic whose every argument is an untyped `NULL` has no type: PostgreSQL rejects
+-- `SELECT - NULL` and `SELECT NULL + NULL` ("operator is not unique"), so it is
+-- `unsupported`, also under an operator, a comparison, `IS NULL`, and an insert into a
+-- typed column, none of which PostgreSQL lets type it either.
+#guard answer (query (select [op "neg" [nul]]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [op "pos" [nul]]) 1) = unsupported "untyped NULL"
+#guard (["add", "sub", "mul", "div", "mod"].map fun o => answer (query (select [op o [nul, nul]]) 1))
+  = List.replicate 5 (unsupported "untyped NULL")
+#guard answer (query (select [op "neg" [op "add" [nul, nul]]]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [op "add" [int 1, op "neg" [nul]]]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [bin "eq" (op "neg" [nul]) (int 1)]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [un "isNull" (op "add" [nul, nul])]) 1) = unsupported "untyped NULL"
+#guard session [create "u" ["int"], insert "u" [0] (select [op "neg" [nul]]) 1]
+  = [ok, unsupported "untyped NULL"]
+-- Concatenation and the comparisons keep their default on untyped `NULL`s.
+#guard answer (query (select [op "concat" [nul, nul], op "lt" [nul, nul]]) 2)
+  = r#"{"rows":{"rows":[[null,null]],"types":["text","bool"]}}"#
 -- Predicates: `NULL` is checked at `bool`.
 #guard answer (query (filter (values 1 [[int 1]]) nul) 1) = r#"{"rows":{"rows":[],"types":["int"]}}"#
 #guard answer (query (select [bin "and" nul (bool true), un "not" nul, bin "or" (bool false) nul]) 3)
@@ -309,6 +372,9 @@ def selfJoin : String :=
 -- filter keeps no row.
 #guard last (setup ++ [selfJoin]) (maxRows := 15) = r#"{"tooLarge":16}"#
 #guard last (setup ++ [selfJoin]) (maxRows := 16) = r#"{"rows":{"rows":[],"types":["int"]}}"#
+-- `values` counts its rows; `project` and `distinct` keep their input's bound.
+#guard last [query (distinct (project (values 1 [[int 1], [int 2]]) [col 0])) 1] (maxRows := 1)
+  = r#"{"tooLarge":2}"#
 -- Unions add; a too-large insert changes nothing.
 #guard (session (setup ++ [insert "t" [0, 1] (setOp "union" true (scan "t") (scan "t")) 2,
     query (scan "t") 1]) (maxRows := 7)).drop 2
@@ -319,147 +385,44 @@ def selfJoin : String :=
 
 /-! ## Falsification requests
 
-The checker itself is tested in `Tests/Falsify.lean`; these pin the request and
-the response on the wire, which `conformance/src/raw.rs` must match. -/
+The checker and the registry are tested in `Tests/Falsify.lean`; these pin the
+request and the response on the wire, which `conformance/src/raw.rs` must match,
+with the two probes of `wireProbes`. -/
 
 def falsifyReq (plan : Json) (width : Nat) (maxRows : Nat) : String :=
   (json% {"op": "falsify", "query": $(rawQuery plan width), "maxRows": $(maxRows)}).compress
 
-/-- The `probes` entry of a registered probe with the given counts. -/
-def tallyJson (name relation : String) (checked skipped : Nat) : String :=
-  s!"\{\"checked\":{checked},\"name\":\"{name}\",\"relation\":\"{relation}\",\"skipped\":{skipped},\"violated\":0}"
-
-/-- Every registered probe with its relation, in registry order: the `probes`
-list of every `falsify` response (`Runner/Falsify.lean`). -/
-def registry : List (String × String) :=
-  [("filterSplit", "refinesRemoveErr"), ("filterSplitEquiv", "equiv"),
-    ("filterMerge", "equiv"), ("filterComm", "refinesRemoveErr"), ("filterCommEquiv", "equiv"),
-    ("filterTrue", "equiv"), ("filterFalse", "refinesRemoveErr"), ("filterFalseEquiv", "equiv"),
-    ("filterPushUnion", "equiv"), ("filterIntoJoin", "equiv"),
-    ("filterPushJoinLeft", "refinesRemoveErr"), ("filterPushJoinLeftEquiv", "equiv"),
-    ("filterPushJoinRight", "refinesRemoveErr"), ("filterPushJoinRightEquiv", "equiv"),
-    ("filterPushDistinct", "refines"), ("filterPushDistinctEquiv", "equiv"),
-    ("filterPushProject", "refinesRemoveErr"), ("filterPushProjectEquiv", "equiv"),
-    ("joinComm", "equiv"), ("joinAssocRight", "refinesRemoveErr"),
-    ("joinAssocRightEquiv", "equiv"), ("joinAssocLeft", "refinesRemoveErr"),
-    ("joinAssocLeftEquiv", "equiv"), ("joinFalse", "refinesRemoveErr"),
-    ("joinFalseEquiv", "equiv"), ("joinCondSplit", "refinesRemoveErr"),
-    ("joinCondSplitEquiv", "equiv"),
-    ("unionComm", "equiv"), ("unionAssoc", "equiv"), ("unionEmpty", "equiv"),
-    ("distinctIdem", "equiv"), ("distinctValues", "equiv"),
-    ("projectId", "equiv"), ("projectFuse", "refinesRemoveErr"), ("projectFuseEquiv", "equiv"),
-    ("projectPruneEquiv", "equiv"), ("projectPushUnion", "equiv"),
-    ("andComm", "equiv"), ("orComm", "equiv"), ("andAssoc", "equiv"), ("orAssoc", "equiv"),
-    ("notAnd", "equiv"), ("notOr", "equiv"), ("notNot", "equiv"), ("andTrue", "equiv"),
-    ("orFalse", "equiv"), ("andFalse", "refinesRemoveErr"), ("andFalseEquiv", "equiv"),
-    ("orTrue", "refinesRemoveErr"), ("orTrueEquiv", "equiv"), ("iteLit", "equiv"),
-    ("coalesceNull", "equiv"), ("coalesceAssoc", "equiv"), ("coalesceNotNull", "equiv"),
-    ("isNullNotNull", "refinesRemoveErr"), ("isNullNotNullEquiv", "equiv"),
-    ("and_self", "equiv"), ("or_self", "equiv"), ("coalesce_self", "equiv"),
-    ("ite_self", "refinesRemoveErr"), ("ite_self_equiv", "equiv"),
-    ("and_true", "equiv"), ("or_false", "equiv"), ("and_false", "refinesRemoveErr"),
-    ("and_false_equiv", "equiv"), ("or_true", "refinesRemoveErr"), ("or_true_equiv", "equiv"),
-    ("not_or", "equiv"), ("ite_lit", "equiv"), ("coalesce_null", "equiv"),
-    ("coalesce_assoc", "equiv"),
-    ("filter_comm", "refinesRemoveErr"), ("filter_comm_equiv", "equiv"), ("filter_true", "equiv"),
-    ("filter_false", "refinesRemoveErr"), ("filter_false_equiv", "equiv"),
-    ("filter_union", "equiv"), ("filter_join", "equiv"),
-    ("filter_join_left", "refinesRemoveErr"), ("filter_join_left_equiv", "equiv"),
-    ("filter_join_right", "refinesRemoveErr"), ("filter_join_right_equiv", "equiv"),
-    ("filter_distinct", "refines"), ("filter_distinct_equiv", "equiv"),
-    ("filter_project", "refinesRemoveErr"), ("filter_project_equiv", "equiv"),
-    ("filter_partition", "refinesRemoveErr"), ("filter_partition_refines", "refines"),
-    ("project_id", "equiv"), ("project_fuse", "refinesRemoveErr"), ("project_fuse_equiv", "equiv"),
-    ("project_prune_equiv", "equiv"), ("project_union", "equiv"),
-    ("join_false", "refinesRemoveErr"), ("join_false_equiv", "equiv"),
-    ("join_cond_split", "refinesRemoveErr"), ("join_cond_split_equiv", "equiv"),
-    ("union_comm", "equiv"), ("union_assoc", "equiv"), ("union_empty", "equiv"),
-    ("distinct_idem", "equiv"), ("distinct_values", "equiv")]
-
-/-- The response to falsifying a query on which every registered probe, in
-registry order, finds no violation: the probes named in `counts` make the given
-(checked, skipped) comparisons, and every other probe makes none. -/
-def falsified (counts : List (String × Nat × Nat)) : String :=
-  let tallies := registry.map fun (n, r) =>
-    let (c, s) := (counts.lookup n).getD (0, 0)
-    tallyJson n r c s
-  "{\"falsified\":{\"probes\":[" ++ ",".intercalate tallies ++ "],\"violations\":[]}}"
-
-/-- A filter on a conjunction over a self-join of `t`. -/
+/-- A filter on a conjunction over a self-join of `t` (bound 16). -/
 def splitJoin : Json :=
   filter (join "inner" (scan "t") (scan "t") (bool true))
     (bin "and" (bin "eq" (col 0) (int 1)) (un "isNull" (col 3)))
 
-/-- The probes that compare something on `splitJoin`, with how many comparisons:
-the filter splits, the error-free filter moves into the join, the join commutes,
-the conjunction commutes, and each law probe instantiates its law at both
-predicates (the filter's and the join's). Of the filter law probes, `σ[TRUE]`
-and `σ[FALSE]` (or `σ[NULL]`) apply at each of the four nodes, commutation,
-the union, the pushdown below `distinct` (the filter's predicate respects keys)
-and the partition at the filter, and the join probes at the join, on the first
-column of each input. The identity projection applies at each of the four nodes.
-At the join, the condition probes replace `TRUE` by `FALSE` and by `NULL`, and
-conjoin it with itself and with `TRUE IS NULL`, in both orders. The `UNION ALL`
-probes build three unions at each node (`p ∪ ∅`, `∅ ∪ p`, `p ∪ p`), of which the
-empty identity fires on two, and one more at the filter (with its input), and a
-left-nested union at each node and one more at the filter. `distinct` idempotence
-applies at each node. -/
-def splitJoinCounts : List (String × Nat) :=
-  [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1), ("joinComm", 1),
-    ("andComm", 1),
-    ("and_self", 2), ("or_self", 2), ("coalesce_self", 2), ("ite_self", 2), ("ite_self_equiv", 2),
-    ("and_true", 4), ("or_false", 4), ("and_false", 4), ("and_false_equiv", 4), ("or_true", 4),
-    ("or_true_equiv", 4), ("not_or", 2), ("ite_lit", 6), ("coalesce_null", 4),
-    ("coalesce_assoc", 2),
-    ("filter_comm", 4), ("filter_comm_equiv", 4), ("filter_true", 4), ("filter_false", 8),
-    ("filter_false_equiv", 8), ("filter_union", 2), ("filter_join", 4), ("filter_join_left", 2),
-    ("filter_join_left_equiv", 2), ("filter_join_right", 2), ("filter_join_right_equiv", 2),
-    ("filter_distinct", 1), ("filter_distinct_equiv", 1),
-    ("filter_partition", 1), ("filter_partition_refines", 1), ("project_id", 4),
-    ("join_false", 2), ("join_false_equiv", 2), ("join_cond_split", 4),
-    ("join_cond_split_equiv", 4), ("union_comm", 13), ("union_assoc", 5), ("union_empty", 8),
-    ("distinct_idem", 4)]
-
-/-- The probes that apply at every node, with the comparisons they make at the two
-scans of `splitJoin` (bound 4, and 8 for a union of a scan with itself), which stay
-within a row limit of 15. -/
-def atScans : List (String × Nat) :=
-  [("filter_true", 2), ("filter_false", 4), ("filter_false_equiv", 4), ("project_id", 2),
-    ("union_comm", 6), ("union_assoc", 2), ("union_empty", 4), ("distinct_idem", 2)]
-
 #guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7)
--- Every registered probe is reported, in order, including those that never fired.
-#guard withT (falsifyReq splitJoin 1 100) = falsified (splitJoinCounts.map fun (n, k) => (n, k, 0))
--- The request's row limit skips comparisons over it (the self-join's bound is 16); only
--- the probes at every node compare something, at the scans.
-#guard withT (falsifyReq splitJoin 1 15) = falsified (splitJoinCounts.map fun (n, k) =>
-  let c := (atScans.lookup n).getD 0
-  (n, c, k - c))
+-- A tally for every probe, in order, including one that never fired; and a violation, with
+-- each side's row count and the rows it has that the other lacks: dropping the filter on
+-- `c₀ = 1` adds the rows `(3, NULL)` and `(NULL, 'b')`.
+#guard withT (falsifyReq (filter (scan "t") (bin "eq" (col 0) (int 1))) 2 100)
+  = r#"{"falsified":{"probes":[{"checked":0,"name":"joinComm","relation":"equiv","skipped":0,"violated":0},{"checked":1,"name":"dropFilter","relation":"equiv","skipped":0,"violated":1}],"violations":[{"node":0,"original":{"rows":{"count":2,"sample":[]}},"probe":"dropFilter","relation":"equiv","rewritten":{"rows":{"count":4,"sample":[[3,null],[null,"b"]]}}}]}}"#
+-- An error is a side of its own, and the other side shows its first rows: the filter on
+-- `1 / c₀ = 1` fails on the row 0, which dropping it keeps.
+#guard answer (falsifyReq (filter (values 1 [[int 0]]) (bin "eq" (op "div" [int 1, col 0]) (int 1))) 1 100)
+  = r#"{"falsified":{"probes":[{"checked":0,"name":"joinComm","relation":"equiv","skipped":0,"violated":0},{"checked":1,"name":"dropFilter","relation":"equiv","skipped":0,"violated":1}],"violations":[{"node":0,"original":{"error":null},"probe":"dropFilter","relation":"equiv","rewritten":{"rows":{"count":1,"sample":[[0]]}}}]}}"#
+-- The request's row limit skips a comparison either side of which is over it, counted as
+-- skipped and never as a violation: the self-join's bound is 16.
+#guard withT (falsifyReq splitJoin 1 15)
+  = r#"{"falsified":{"probes":[{"checked":0,"name":"joinComm","relation":"equiv","skipped":1,"violated":0},{"checked":0,"name":"dropFilter","relation":"equiv","skipped":1,"violated":0}],"violations":[]}}"#
 -- The runner's query guard does not apply to falsification, and the state is unchanged.
-#guard last (setup ++ [query splitJoin 1]) (maxRows := 4) = r#"{"tooLarge":16}"#
-#guard last (setup ++ [falsifyReq splitJoin 1 100]) (maxRows := 4)
-  = falsified (splitJoinCounts.map fun (n, k) => (n, k, 0))
+#guard last (setup ++ [query (join "inner" (scan "t") (scan "t") (bool true)) 2]) (maxRows := 4)
+  = r#"{"tooLarge":16}"#
+#guard last (setup ++ [falsifyReq (join "inner" (scan "t") (scan "t") (bool true)) 2 100])
+    (maxRows := 4)
+  = r#"{"falsified":{"probes":[{"checked":1,"name":"joinComm","relation":"equiv","skipped":0,"violated":0},{"checked":0,"name":"dropFilter","relation":"equiv","skipped":0,"violated":0}],"violations":[]}}"#
 #guard (session (setup ++ [falsifyReq splitJoin 1 100, query (scan "t") 1])).getLastD ""
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 -- A query that does not elaborate answers as a `query` request does.
 #guard answer (falsifyReq (scan "nope") 0 100) = fail "unknown table nope"
 #guard withT (falsifyReq (project (scan "t") [call "abs" [int 1]]) 1 100)
   = unsupported "function abs/1"
--- A query that fails is falsified too: `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) apply at
--- the projection and at the `values` under it, the `Equiv` form of `σ[FALSE]` at the
--- error-free `values` only; the pushdown below `project` at the projection, with its
--- four predicates, but not its `Equiv` form, since `1 / 0` can fail. The identity
--- projection applies at both nodes; fusion at the projection with its five outer lists
--- (`outerLists`), but not its `Equiv` form; pruning's `Equiv` form with the three column
--- lists that keep `1 / 0`, not the one that drops it; and the push through `UNION ALL`.
--- The `UNION ALL` probes apply at both nodes, three unions and one left-nested union each;
--- `distinct` idempotence at both nodes, and `distinct` over `values` at the one-row `values`.
-#guard answer (falsifyReq (select [op "div" [int 1, int 0]]) 1 100) =
-  falsified [("filter_true", 2, 0), ("filter_false", 4, 0), ("filter_false_equiv", 2, 0),
-    ("filter_project", 4, 0), ("project_id", 2, 0), ("project_fuse", 5, 0),
-    ("project_prune_equiv", 3, 0), ("project_union", 1, 0), ("union_comm", 6, 0),
-    ("union_assoc", 2, 0), ("union_empty", 4, 0), ("distinct_idem", 2, 0),
-    ("distinct_values", 1, 0)]
 #guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0}}"#
   = malformed "property not found: maxRows"
 

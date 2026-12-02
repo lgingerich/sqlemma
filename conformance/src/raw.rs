@@ -1,11 +1,18 @@
 //! The wire protocol between this crate and `sqlemma-run`: one JSON object per line in each
-//! direction. The Lean side (`Runner/RawPlan.lean`, `Runner/Handler.lean`) decodes and writes
-//! exactly these shapes; `tests/contract.rs` sends every shape below to the built runner and
-//! checks its answers, and `Tests/Runner.lean` pins the Lean half.
+//! direction. The Lean side decodes and writes exactly these shapes: `Runner/Protocol.lean` the
+//! requests and responses, `Runner/RawPlan.lean` the plans they carry. `tests/contract.rs` sends
+//! every shape below to the built runner and checks its answers, and `Tests/Runner.lean` pins the
+//! Lean half. Both sides name the protocol by [`PROTOCOL_VERSION`], which the client checks when
+//! it starts a runner.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+
+/// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
+/// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
+/// on both sides.
+pub const PROTOCOL_VERSION: u64 = 1;
 
 /// A canonical type name, the only type vocabulary the front end knows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +214,8 @@ impl Change {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum Request<'a> {
+    /// Ask for the protocol version.
+    Hello,
     /// Drop every table.
     Reset,
     Query {
@@ -301,6 +310,10 @@ pub struct FalsifyReport {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Response {
+    /// The runner's protocol version, the answer to [`Request::Hello`].
+    Hello {
+        protocol: u64,
+    },
     /// A reset or a change succeeded.
     Ok(()),
     /// A query's result.

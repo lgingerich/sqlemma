@@ -1,10 +1,11 @@
+import Sqlemma.Analyses.Static
 import Sqlemma.Core.Exec
 import Sqlemma.Dialects.Postgres
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
 
 /-!
-# `#guard` tests of `exec` and rewrite rules
+# `#guard` tests of `exec`, static analyses and rewrite rules
 
 Each constructor is pinned on `NULL`s, duplicates, empty inputs and erroring rows
 (`SPEC.md` §6.6). The conformance suites barely exercise errors, so the error
@@ -12,6 +13,9 @@ cases here are the main evidence for the reading of `SPEC.md` §6.3.
 
 Each rewrite rule is tested for firing, near misses, bag agreement under `exec`
 across `NULL`s, duplicates and empty tables, and error-removal counterexamples.
+
+Each static analysis is tested on a case it accepts and on a near miss, and
+what it accepts is checked against `exec`.
 
 Results are rendered as strings, `NULL` as `"NULL"`; an error is `none`.
 -/
@@ -438,5 +442,246 @@ def rightNestedErrOuter : Plan P [] (T1 ++ (T2 ++ T3)) :=
 #guard run rightNestedErrInner = none
 #guard (joinAssocLeft rightNestedErrInner).bind runBag =
   some [["1", "1", "1"], ["1", "1", "3"]]
+
+/-! ## Static analyses (M1 Step 5)
+
+Each analysis answers `true` on a matching case and `false` on a near miss. Where
+it answers `true`, the claim is also checked against `exec`; where it answers
+`false` although the property holds, the test says so, since that is the
+analysis's documented ceiling rather than a bug. -/
+
+def col0 : Col IT .int := .here
+def col1 : Col IT .text := .there .here
+
+/-- Rows whose column 0 is `NULL`, with and without a `NULL` in column 1. -/
+def nullCol0Rows : List (Row P IT) := [r2 none (vt "a"), r2 none none]
+
+/-! ### `Plan.errorFree` -/
+
+#guard (Plan.filter scanT (.eq c0 (int 1))).errorFree = true
+#guard (Plan.project scanT (.cons (call2 .concat c1 (txt "!")) .nil)).errorFree = true
+#guard (Plan.distinct (selfJoin (.eq key0 key2))).errorFree = true
+#guard (Plan.setOp .union false scanT (.values (.cons (.cons (int 1) (.cons (null .text) .nil)) .nil))).errorFree
+  = true
+#guard (Plan.values (.nil : Rows P [] IT)).errorFree = true
+-- An error-free plan does not fail, here on `NULL`s and duplicates.
+#guard (run (.distinct (selfJoin (.eq key0 key2)))).isSome
+-- Near misses: one expression that can fail, in any operator.
+#guard (Plan.filter scanT (.eq (call2 .div (int 1) (call2 .sub c0 (int 2))) (int 1))).errorFree = false
+#guard run (.filter scanT (.eq (call2 .div (int 1) (call2 .sub c0 (int 2))) (int 1))) = none
+#guard (Plan.project scanT (.cons (call2 .add c0 (int 1)) .nil)).errorFree = false
+#guard (selfJoin boomB).errorFree = false
+#guard (.distinct (.values (.cons (.cons boom .nil) .nil)) : Plan P [] [.int]).errorFree = false
+#guard (Plan.setOp .union true scanT (.filter scanT boomB)).errorFree = false
+-- Ceiling: a failing predicate over an empty input cannot fail, but the analysis
+-- looks at expressions only, not at the rows that reach them.
+#guard (.filter (.scan tE) boomB : Plan P [] IT).errorFree = false
+#guard run (.filter (.scan tE) boomB) = some []
+
+/-! ### `Expr.nullRejects` -/
+
+/-- Whether `e` is in fact not `TRUE` on the rows whose column 0 is `NULL`. -/
+def notTrueOnNullCol0 (e : Expr P [.row IT] .bool) : Bool :=
+  nullCol0Rows.all fun r =>
+    match execE () db (.row r .nil) e with
+    | .ok (some true) => false
+    | _ => true
+
+-- Comparisons and strict functions are `NULL` on a `NULL` operand.
+#guard (Expr.eq (c0 : Expr P [.row IT] .int) (int 1)).nullRejects col0 = true
+#guard (call2 (.lt .int) (c0 : Expr P [.row IT] .int) (int 5)).nullRejects col0 = true
+#guard (Expr.not (.isNull (c0 : Expr P [.row IT] .int))).nullRejects col0 = true
+-- `AND` rejects if one side does; `OR` needs both.
+#guard (Expr.and (.isNull c1) (.eq (c0 : Expr P [.row IT] .int) (int 1))).nullRejects col0 = true
+#guard (Expr.or (.eq (c0 : Expr P [.row IT] .int) (int 1)) (call2 (.lt .int) c0 (int 5))).nullRejects col0
+  = true
+#guard (Expr.ite (.isNull (c0 : Expr P [.row IT] .int)) (null .bool) (bool true)).nullRejects col0 = true
+-- A row that fails is not `TRUE` either: `1 / x = 1` fails at `x = 0` and rejects a `NULL` `x`.
+#guard (Expr.eq (call2 .div (int 1) (c0 : Expr P [.row IT] .int)) (int 1)).nullRejects col0 = true
+#guard notTrueOnNullCol0 (.eq c0 (int 1))
+#guard notTrueOnNullCol0 (.not (.isNull c0))
+#guard notTrueOnNullCol0 (.and (.isNull c1) (.eq c0 (int 1)))
+#guard notTrueOnNullCol0 (.or (.eq c0 (int 1)) (call2 (.lt .int) c0 (int 5)))
+#guard notTrueOnNullCol0 (.ite (.isNull c0) (null .bool) (bool true))
+#guard notTrueOnNullCol0 (.eq (call2 .div (int 1) c0) (int 1))
+-- A predicate that is `NULL` on every row rejects every column; one that is `TRUE` rejects none.
+#guard (null .bool : Expr P [.row IT] .bool).nullRejects col0 = true
+#guard (bool true : Expr P [.row IT] .bool).nullRejects col0 = false
+-- Near misses: the predicate is `TRUE` on a row whose column 0 is `NULL`.
+#guard (Expr.eq (c0 : Expr P [.row IT] .int) (int 1)).nullRejects col1 = false
+#guard (Expr.isNull (c0 : Expr P [.row IT] .int)).nullRejects col0 = false
+#guard notTrueOnNullCol0 (.isNull c0) = false
+#guard (Expr.or (.eq (c0 : Expr P [.row IT] .int) (int 1)) (.isNull c1)).nullRejects col0 = false
+#guard notTrueOnNullCol0 (.or (.eq c0 (int 1)) (.isNull c1)) = false
+#guard (Expr.coalesce (.eq (c0 : Expr P [.row IT] .int) (int 1)) (bool true)).nullRejects col0 = false
+#guard notTrueOnNullCol0 (.coalesce (.eq c0 (int 1)) (bool true)) = false
+#guard (Expr.notDistinct (c0 : Expr P [.row IT] .int) (null .int)).nullRejects col0 = false
+#guard notTrueOnNullCol0 (.notDistinct c0 (null .int)) = false
+-- Ceilings: these are never `TRUE` on such a row, but a literal is read as non-`NULL` only, and
+-- an expression that always fails is not known to.
+#guard (Expr.ite (.isNull (c0 : Expr P [.row IT] .int)) (bool false) (bool true)).nullRejects col0 = false
+#guard notTrueOnNullCol0 (.ite (.isNull c0) (bool false) (bool true))
+#guard (boomB (Γ := [.row IT])).nullRejects col0 = false
+#guard notTrueOnNullCol0 boomB
+
+/-! ### `Plan.notNull` -/
+
+def colFlags : {s : Schema P} → ColSet s → List Bool
+  | [], .nil => []
+  | _ :: _, .cons b bs => b :: colFlags bs
+
+/-- The answer of `Plan.notNull` for each column, in order. -/
+def notNulls {s : Schema P} (p : Plan P [] s) : List Bool := colFlags p.notNullCols
+
+/-- Whether `exec` returns no `NULL` in any column that `Plan.notNull` answers `true` for. -/
+def notNullsHold {s : Schema P} (p : Plan P [] s) : Bool :=
+  match run p with
+  | none => true
+  | some rows => rows.all fun row => (row.zip (notNulls p)).all fun (v, flag) => !flag || v != "NULL"
+
+/-- `t` without the rows whose column 0 is `NULL`. -/
+def scanT0 : Plan P [] IT := .filter scanT (.not (.isNull c0))
+
+-- `scan`: Core has no `NOT NULL` constraints, and `t` has `NULL`s in both columns.
+#guard notNulls scanT = [false, false]
+-- `filter`: the columns its predicate rejects `NULL`s of.
+#guard notNulls scanT0 = [true, false]
+#guard run scanT0 = some [["1", "a"], ["2", "NULL"], ["1", "a"]]
+#guard scanT0.notNull col0 = true
+#guard scanT0.notNull col1 = false
+#guard notNulls (.filter scanT (.and (.eq c0 (int 1)) (.not (.isNull c1)))) = [true, true]
+#guard notNulls (.filter scanT0 (.not (.isNull c1))) = [true, true]
+#guard notNulls (.filter scanT (.isNull c0)) = [false, false]
+#guard notNulls (.filter scanT (.or (.eq c0 (int 1)) (.isNull c1))) = [false, false]
+-- `project`: literals, `IS NULL`, `COALESCE` with a non-`NULL` default, and non-`NULL` input columns.
+#guard notNulls (.project scanT
+    (.cons (int 7) (.cons c0 (.cons (.coalesce c0 (int 0)) (.cons (.isNull c1) .nil))))) =
+  [true, false, true, true]
+#guard notNulls (.project scanT0 (.cons c1 (.cons c0 (.cons (.eq c0 (int 1)) .nil)))) =
+  [false, true, true]
+#guard run (.project scanT0 (.cons c1 (.cons c0 (.cons (.eq c0 (int 1)) .nil)))) =
+  some [["a", "1", "true"], ["NULL", "2", "false"], ["a", "1", "true"]]
+-- Ceiling: `x + 1` is not `NULL` when `x` is not, but a function is only known to be strict.
+#guard notNulls (.project scanT0 (.cons (call2 .add c0 (int 1)) .nil)) = [false]
+-- `values`: a column is non-`NULL` if it is in every row, so in all of no rows.
+#guard notNulls (.values (.cons (.cons (int 1) (.cons (txt "a") .nil))
+    (.cons (.cons (int 2) (.cons (null .text) .nil)) .nil))) = [true, false]
+#guard notNulls (.values (.nil : Rows P [] IT)) = [true, true]
+#guard notNulls (.values (.cons (.cons boom .nil) .nil)) = [false]
+-- `distinct` keeps its input's columns.
+#guard notNulls (.distinct scanT0) = [true, false]
+-- `join`: each side's columns, and the columns the condition rejects `NULL`s of.
+#guard notNulls (selfJoin (.eq key0 key2)) = [true, false, true, false]
+#guard notNulls (selfJoin (bool true)) = [false, false, false, false]
+#guard notNulls (.join .inner scanT0 scanT (bool true)) = [true, false, false, false]
+#guard notNulls (.join .inner scanT scanT0 (bool true)) = [false, false, true, false]
+#guard notNulls (.join .inner (.scan tE) scanT0 boomB) = [false, false, true, false]
+-- `union`: non-`NULL` on both sides, in either form.
+#guard notNulls (.setOp .union true scanT0 (.filter scanT (.eq c0 (int 1)))) = [true, false]
+#guard notNulls (.setOp .union false scanT0 scanT0) = [true, false]
+#guard notNulls (.setOp .union true scanT0 scanT) = [false, false]
+#guard notNulls (.setOp .union true scanT0 (.scan tE)) = [false, false]
+-- Every `true` above holds of what `exec` returns.
+#guard notNullsHold scanT0
+#guard notNullsHold (.filter scanT (.and (.eq c0 (int 1)) (.not (.isNull c1))))
+#guard notNullsHold (.project scanT
+  (.cons (int 7) (.cons c0 (.cons (.coalesce c0 (int 0)) (.cons (.isNull c1) .nil)))))
+#guard notNullsHold (.project scanT0 (.cons c1 (.cons c0 (.cons (.eq c0 (int 1)) .nil))))
+#guard notNullsHold (.distinct scanT0)
+#guard notNullsHold (selfJoin (.eq key0 key2))
+#guard notNullsHold (.join .inner scanT scanT0 (bool true))
+#guard notNullsHold (.setOp .union true scanT0 (.filter scanT (.eq c0 (int 1))))
+-- The check is not vacuous: it fails for a column that does hold a `NULL`.
+#guard (run scanT).map (·.all fun row => (row.zip [true, false]).all fun (v, flag) => !flag || v != "NULL")
+  = some false
+
+/-! ### `Expr.respectsKeys`
+
+`Postgres` keys are the values themselves, so every Core `Postgres` expression
+respects them. The near misses need keys that are not injective. -/
+
+#guard (Expr.and (.eq (c0 : Expr P [.row IT] .int) (int 1)) (call2 (.lt .text) c1 (txt "b"))).respectsKeys
+  = true
+
+/-- `Postgres` with text grouped without regard to case, while `=` and `<` stay
+exact: at text, grouping keys are not injective and `=` is not key equality. -/
+def CI : Dialect := { Postgres with
+  gkey := fun (t : Postgres.Ty) (v : Postgres.Val t) =>
+    (match t, v with
+      | .text, v => String.toLower v
+      | .int, v => v
+      | .bool, v => v : Postgres.Val t)
+  eqIsKeyEq := fun (t : Postgres.Ty) => t != .text
+  keyIsId := fun (t : Postgres.Ty) => t != .text }
+
+abbrev ITci : Schema CI := [Postgres.Ty.int, Postgres.Ty.text]
+
+/-- An expression of `CI` over one `(int, text)` row. -/
+abbrev ECI (t : Postgres.Ty) := Expr CI [.row ITci] t
+
+def ciInt : ECI .int := .var (.here .here)
+def ciText : ECI .text := .var (.here (.there .here))
+def ciLit (s : String) : ECI .text := .lit (some s)
+def ciOne : ECI .int := .lit (vi 1)
+def ciLt {t : Postgres.Ty} (x y : ECI t) : ECI .bool := .call (Postgres.Op.lt t) (.cons x (.cons y .nil))
+def ciConcat (x y : ECI .text) : ECI .text := .call Postgres.Op.concat (.cons x (.cons y .nil))
+
+/-- Two rows of `CI` that are key-equal and differ in case. -/
+def ciLower : Row CI ITci := .cons (vi 1) (.cons (vt "a") .nil)
+def ciUpper : Row CI ITci := .cons (vi 1) (.cons (vt "A") .nil)
+#guard Row.keyEq ciLower ciUpper
+#guard ciLower != ciUpper
+
+/-- Whether `e` in fact gives key-equal results on the two key-equal rows. -/
+def keyEqualOnCase {t : Postgres.Ty} (e : ECI t) : Bool :=
+  match execE () ⟨fun _ => []⟩ (.row ciLower .nil) e, execE () ⟨fun _ => []⟩ (.row ciUpper .nil) e with
+  | .ok x, .ok y => Row.keyEqVal (D := CI) t x y
+  | .error _, .error _ => true
+  | _, _ => false
+
+-- A column, `IS NULL`, `IS NOT DISTINCT FROM` and `COALESCE` respect any keys.
+#guard ciText.respectsKeys = true
+#guard (Expr.isNull ciText).respectsKeys = true
+#guard (Expr.notDistinct ciText (ciLit "a")).respectsKeys = true
+#guard (Expr.coalesce ciText (ciLit "b")).respectsKeys = true
+-- `=` where it is key equality, and functions of arguments with injective keys.
+#guard (Expr.and (.eq ciInt ciOne) (ciLt ciInt ciOne)).respectsKeys = true
+#guard keyEqualOnCase ciText
+#guard keyEqualOnCase (.isNull ciText)
+#guard keyEqualOnCase (.notDistinct ciText (ciLit "a"))
+#guard keyEqualOnCase (.coalesce ciText (ciLit "b"))
+#guard keyEqualOnCase (.and (.eq ciInt ciOne) (ciLt ciInt ciOne))
+-- A `NULL` operand and a failing function respect keys too: both rows give `FALSE`, both fail.
+#guard (Expr.notDistinct ciText (.lit none)).respectsKeys = true
+#guard keyEqualOnCase (.notDistinct ciText (.lit none))
+def ciDivZero : ECI .int := .call Postgres.Op.div (.cons ciInt (.cons (.lit (vi 0)) .nil))
+#guard ciDivZero.respectsKeys = true
+#guard keyEqualOnCase ciDivZero
+#guard execE () ⟨fun _ => []⟩ (.row ciLower .nil) ciDivZero matches .error _
+-- Near misses: exact `=` and `<` tell `'a'` from `'A'`, which have one key.
+#guard (Expr.eq ciText (ciLit "a")).respectsKeys = false
+#guard keyEqualOnCase (.eq ciText (ciLit "a")) = false
+#guard (ciLt ciText (ciLit "B")).respectsKeys = false
+#guard keyEqualOnCase (ciLt ciText (ciLit "B")) = false
+#guard (Expr.ite (.eq ciText (ciLit "a")) ciOne ciInt).respectsKeys = false
+-- Ceiling: `||` keeps key equality here, but a function is only trusted on injective keys.
+#guard (ciConcat ciText (ciLit "!")).respectsKeys = false
+#guard keyEqualOnCase (ciConcat ciText (ciLit "!"))
+-- `AND`, `OR`, `NOT` and `CASE` need Boolean keys to be injective: with no key declared
+-- injective, only `=` at a key-equality type and the constructors above remain.
+def noId : Dialect := { Postgres with keyIsId := fun _ => false }
+def noIdTrue : Expr noId [] Postgres.Ty.bool := .lit (vb true)
+#guard (Expr.eq noIdTrue noIdTrue).respectsKeys = true
+#guard (Expr.notDistinct noIdTrue noIdTrue).respectsKeys = true
+#guard (Expr.not noIdTrue).respectsKeys = false
+#guard (Expr.and noIdTrue noIdTrue).respectsKeys = false
+#guard (Expr.ite noIdTrue noIdTrue noIdTrue).respectsKeys = false
+
+-- The other analyses read the same flags: at a type where `=` is not key equality it may fail
+-- or be `NULL` as far as the dialect promises.
+#guard (Expr.eq ciText (ciLit "a")).errorFree = false
+#guard (Expr.eq ciInt ciOne).errorFree = true
+#guard (Expr.eq (ciLit "a") (ciLit "b")).notNull (fun _ => false) = false
+#guard (Expr.eq ciOne ciOne).notNull (fun _ => false) = true
 
 end Sqlemma.Tests

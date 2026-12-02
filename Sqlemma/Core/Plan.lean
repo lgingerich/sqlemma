@@ -132,6 +132,11 @@ inductive Rows (D : Dialect) : Ctx D → Schema D → Type where
 
 end
 
+/-- The expression at a column of an expression list. -/
+def Exprs.get {Γ : Ctx D} : {ts : Schema D} → {t : D.Ty} → Exprs D Γ ts → Col ts t → Expr D Γ t
+  | _, _, .cons e _, .here => e
+  | _, _, .cons _ es, .there c => es.get c
+
 /-- A query: a closed plan, an ordering, a window, and the columns returned.
 `full` is the schema the ordering sees; `output` selects the result columns after
 sorting, so a query can order by a column it does not return. -/

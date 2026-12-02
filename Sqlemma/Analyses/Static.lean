@@ -9,9 +9,22 @@ Computable analyses on expressions and plans (`SPEC.md` §7). Each analysis is a
 total, structurally recursive function importing no Mathlib; its soundness proof
 against `eval` lives in `Analyses/Sound.lean`.
 
-Currently provides expression error-freedom (`Expr.errorFree`, `Exprs.errorFree`)
-needed by the M1 Step 4 rules; `Plan.errorFree`, `notNull`, `nullRejects` and
-`respectsKeys` arrive in Step 5.
+The four Core (M1) analyses:
+
+* `Expr.errorFree`, `Exprs.errorFree`, `Plan.errorFree`: no evaluation fails.
+* `Plan.notNull p i`: column `i` of `p` is never `NULL`. `Plan.notNullCols`
+  answers for every column in one pass.
+* `Expr.nullRejects e i`: `e` is not `TRUE` when column `i` is `NULL`.
+* `Expr.respectsKeys`, `Exprs.respectsKeys`: key-equal inputs give key-equal
+  results.
+
+`notNull` and `nullRejects` share one abstract interpretation, `Expr.truthSet`,
+which computes the truth values an expression may take from what is known about
+its variables.
+
+Every analysis is sound and conservative: `true` is a guarantee, `false` means
+"not shown". Each docstring names what its analysis gives up and how that could
+be recovered.
 -/
 
 @[expose] public section
@@ -19,6 +32,8 @@ needed by the M1 Step 4 rules; `Plan.errorFree`, `notNull`, `nullRejects` and
 namespace Sqlemma
 
 variable {D : Dialect}
+
+/-! ## Error-freedom -/
 
 mutual
 
@@ -47,6 +62,285 @@ def Expr.errorFree {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
 def Exprs.errorFree {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
   | _, .nil => true
   | _, .cons e es => e.errorFree && es.errorFree
+
+end
+
+mutual
+
+/-- Whether a plan is guaranteed never to raise a runtime error (`SPEC.md` §7):
+every expression in it is error-free.
+
+Deliberately conservative: an expression must be error-free on every row of its
+type, not only on the rows its input can produce. So `π[1 / x](σ[x <> 0](p))`
+and a failing filter over an empty input are both answered `false`, although
+neither can fail. The ceiling is plans whose expressions are each
+`Expr.errorFree`. The upgrade path is to give `Expr.errorFree` facts about the
+current row (the columns `Plan.notNullCols` finds, value ranges implied by
+enclosing filters). -/
+def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
+  | _, .scan _ => true
+  | _, .values rs => rs.errorFree
+  | _, .filter p e => p.errorFree && e.errorFree
+  | _, .project p es => p.errorFree && es.errorFree
+  | _, .distinct p => p.errorFree
+  | _, .join .inner l r c => l.errorFree && r.errorFree && c.errorFree
+  | _, .setOp .union _ l r => l.errorFree && r.errorFree
+
+/-- Whether every row of a `values` plan is guaranteed never to raise a runtime error. -/
+def Rows.errorFree {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
+  | _, .nil => true
+  | _, .cons es rs => es.errorFree && rs.errorFree
+
+end
+
+/-! ## Truth sets -/
+
+/-- What an analysis knows about a possibly-`NULL` value: whether it may be
+`NULL`, `TRUE` or `FALSE`. A flag is `false` only when the value cannot take
+that truth value, so the set of all three flags says nothing.
+
+A non-`NULL` value of a type other than Boolean has no truth value, and the
+analysis cannot tell which type an expression has. Such a value is therefore
+read as possibly `TRUE` and possibly `FALSE`: for it, `mayTrue` and `mayFalse`
+both mean "may be non-`NULL`". -/
+structure TruthSet where
+  mayNull : Bool
+  mayTrue : Bool
+  mayFalse : Bool
+
+/-- Nothing is known. -/
+def TruthSet.any : TruthSet := ⟨true, true, true⟩
+
+/-- The value is `NULL`. -/
+def TruthSet.null : TruthSet := ⟨true, false, false⟩
+
+/-- The value is not `NULL`. -/
+def TruthSet.notNull : TruthSet := ⟨false, true, true⟩
+
+/-- Whether the value may be non-`NULL`. -/
+def TruthSet.mayNotNull (a : TruthSet) : Bool := a.mayTrue || a.mayFalse
+
+/-- The truth values of `NOT a`. -/
+def TruthSet.not (a : TruthSet) : TruthSet := ⟨a.mayNull, a.mayFalse, a.mayTrue⟩
+
+/-- The truth values of Kleene `a AND b`: `TRUE` needs both `TRUE`, `FALSE` needs
+one `FALSE`, and `NULL` needs one `NULL` beside a `NULL` or a `TRUE`. -/
+def TruthSet.and (a b : TruthSet) : TruthSet :=
+  ⟨(a.mayNull && (b.mayNull || b.mayTrue)) || (a.mayTrue && b.mayNull),
+    a.mayTrue && b.mayTrue,
+    a.mayFalse || b.mayFalse⟩
+
+/-- The truth values of Kleene `a OR b`, dual to `TruthSet.and`. -/
+def TruthSet.or (a b : TruthSet) : TruthSet :=
+  ⟨(a.mayNull && (b.mayNull || b.mayFalse)) || (a.mayFalse && b.mayNull),
+    a.mayTrue || b.mayTrue,
+    a.mayFalse && b.mayFalse⟩
+
+/-- The truth values of `CASE WHEN c THEN a ELSE b END`: those of `a` if `c` may
+be `TRUE`, and those of `b` if `c` may be `FALSE` or `NULL`. -/
+def TruthSet.ite (c a b : TruthSet) : TruthSet :=
+  let otherwise := c.mayNull || c.mayFalse
+  ⟨(c.mayTrue && a.mayNull) || (otherwise && b.mayNull),
+    (c.mayTrue && a.mayTrue) || (otherwise && b.mayTrue),
+    (c.mayTrue && a.mayFalse) || (otherwise && b.mayFalse)⟩
+
+/-- The truth values of `COALESCE(a, b)`: the non-`NULL` ones of `a`, and those
+of `b` if `a` may be `NULL`. -/
+def TruthSet.coalesce (a b : TruthSet) : TruthSet :=
+  ⟨a.mayNull && b.mayNull,
+    a.mayTrue || (a.mayNull && b.mayTrue),
+    a.mayFalse || (a.mayNull && b.mayFalse)⟩
+
+/-- The truth values of `a IS NULL`, which is never `NULL` itself. -/
+def TruthSet.isNull (a : TruthSet) : TruthSet := ⟨false, a.mayNull, a.mayNotNull⟩
+
+/-- The truth values of `a = b`: `NULL` if either side may be, or if `=` on
+non-`NULL` values may be (`total = false`); `TRUE` or `FALSE` if both sides may
+be non-`NULL`. -/
+def TruthSet.eq (total : Bool) (a b : TruthSet) : TruthSet :=
+  let decided := a.mayNotNull && b.mayNotNull
+  ⟨a.mayNull || b.mayNull || !total, decided, decided⟩
+
+mutual
+
+/-- The truth values an expression may take when it does not fail, given what
+is `known` about each variable (`TruthSet`). `Expr.notNull` and
+`Expr.nullRejects` both read their answer off this set.
+
+Deliberately conservative, with a nonempty set even for an expression that
+always fails:
+* `call` knows only strictness: a function with `D.opStrict` applied to an
+  argument that must be `NULL` is `NULL`, and anything else is unknown. So
+  `x < y` is not seen to be non-`NULL` when `x` and `y` are. The upgrade is a
+  `Dialect` flag saying a function is `NULL` only on a `NULL` argument, with its
+  `LawfulDialect` obligation.
+* `lit` reads a non-`NULL` literal as non-`NULL`, never as `TRUE` or `FALSE`,
+  so `x = 1 OR FALSE` may be `TRUE` as far as the analysis knows. The upgrade is
+  to compare the literal's type with `D.boolTy`.
+* `eq` on non-`NULL` operands may be `NULL` unless `D.eqIsKeyEq` holds at their
+  type, the only promise the dialect makes about `evalEq`.
+* `notDistinct` is non-`NULL`; its truth value is not tracked.
+* Subexpressions are analysed independently, so `x IS NULL AND x IS NOT NULL`
+  may be `TRUE`. The ceiling is what follows from each variable's own truth
+  set. -/
+def Expr.truthSet {Γ : Ctx D} (known : {t : D.Ty} → Var Γ t → TruthSet) :
+    {t : D.Ty} → Expr D Γ t → TruthSet
+  | _, .var v => known v
+  | _, .lit c => if c.isSome then .notNull else .null
+  | _, .call f es => if D.opStrict f && es.anyNull known then .null else .any
+  | _, .and a b => (a.truthSet known).and (b.truthSet known)
+  | _, .or a b => (a.truthSet known).or (b.truthSet known)
+  | _, .not a => (a.truthSet known).not
+  | _, .ite c a b => .ite (c.truthSet known) (a.truthSet known) (b.truthSet known)
+  | _, .coalesce a b => (a.truthSet known).coalesce (b.truthSet known)
+  | _, .isNull a => (a.truthSet known).isNull
+  | _, .eq (t := t) a b => .eq (D.eqIsKeyEq t) (a.truthSet known) (b.truthSet known)
+  | _, .notDistinct _ _ => .notNull
+
+/-- Whether some expression of a list must be `NULL` whenever the list
+evaluates, given what is `known` about each variable. -/
+def Exprs.anyNull {Γ : Ctx D} (known : {t : D.Ty} → Var Γ t → TruthSet) :
+    {ts : Schema D} → Exprs D Γ ts → Bool
+  | _, .nil => false
+  | _, .cons e es => !(e.truthSet known).mayNotNull || es.anyNull known
+
+end
+
+/-- Whether an expression is never `NULL`, given the variables `nonNull` says
+are not `NULL`. Conservative exactly as `Expr.truthSet` is. -/
+def Expr.notNull {Γ : Ctx D} (nonNull : {t : D.Ty} → Var Γ t → Bool) {t : D.Ty}
+    (e : Expr D Γ t) : Bool :=
+  !(e.truthSet fun v => if nonNull v then .notNull else .any).mayNull
+
+/-- What is known about each variable when column `i` of the current row is
+`NULL` and nothing else is assumed. -/
+def TruthSet.whenNull {Γ : Ctx D} {s : Schema D} {t : D.Ty} (i : Col s t) :
+    {u : D.Ty} → Var (.row s :: Γ) u → TruthSet
+  | _, .here c => if c.sameAs i then .null else .any
+  | _, .there _ => .any
+
+/-- Whether a predicate over the current row is not `TRUE` whenever column `i`
+of that row is `NULL` (`SPEC.md` §7), so that a filter or a join condition
+rejects every such row.
+
+Conservative as `Expr.truthSet` is. It also assumes nothing about the other
+columns or the outer frames, so `x = y OR y IS NULL` is not seen to reject a
+`NULL` `x` even over an input whose `y` is never `NULL`. The upgrade is to pass
+in the input's `Plan.notNullCols`. -/
+def Expr.nullRejects {Γ : Ctx D} {s : Schema D} {t : D.Ty}
+    (e : Expr D (.row s :: Γ) D.boolTy) (i : Col s t) : Bool :=
+  !(e.truthSet (TruthSet.whenNull i)).mayTrue
+
+/-! ## Non-`NULL` columns -/
+
+/-- A set of columns of a schema: one flag per column. -/
+abbrev ColSet {D : Dialect} (s : Schema D) := HList (fun _ : D.Ty => Bool) s
+
+/-- Whether a column is in the set. -/
+def ColSet.contains : {s : Schema D} → {t : D.Ty} → ColSet s → Col s t → Bool
+  | _ :: _, _, .cons b _, .here => b
+  | _ :: _, _, .cons _ bs, .there c => contains bs c
+
+/-- The set of the columns satisfying `f`, with `f` evaluated once per column. -/
+def ColSet.ofFn : (s : Schema D) → ({t : D.Ty} → Col s t → Bool) → ColSet s
+  | [], _ => .nil
+  | _ :: s, f => .cons (f .here) (ofFn s fun c => f (.there c))
+
+/-- The variables of the current row at the columns of `n`. No variable of an
+outer frame is included. -/
+def ColSet.vars {Γ : Ctx D} {s : Schema D} (n : ColSet s) :
+    {t : D.Ty} → Var (.row s :: Γ) t → Bool
+  | _, .here c => n.contains c
+  | _, .there _ => false
+
+mutual
+
+/-- The columns of a plan that are guaranteed never to be `NULL`, for all
+columns in one pass over the plan.
+
+Deliberately conservative:
+* `scan` finds no column: Core has no integrity constraints. From M2, when the
+  constraints move to a compute module, the upgrade is to take them as an
+  argument and return the columns declared `NOT NULL`.
+* `filter` and `join` keep a column their condition `Expr.nullRejects`, with
+  that analysis's ceiling.
+* `project` and `values` use `Expr.notNull`, with its ceiling. The variables of
+  outer frames are taken to be possibly `NULL`; the upgrade, needed from M3 for
+  correlated subplans, is to pass in what is known about them. -/
+def Plan.notNullCols {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → ColSet s
+  | _, .scan t => .ofFn t.schema fun _ => false
+  | _, .values rs => rs.notNullCols
+  | s, .filter p e =>
+    let n := p.notNullCols
+    .ofFn s fun i => n.contains i || e.nullRejects i
+  | _, .project (s' := s') p es =>
+    let n := p.notNullCols
+    .ofFn s' fun i => (es.get i).notNull n.vars
+  | _, .distinct p => p.notNullCols
+  | _, .join .inner (a := a) (b := b) l r c =>
+    let nl := l.notNullCols
+    let nr := r.notNullCols
+    .ofFn (a ++ b) fun i =>
+      (match i.split with
+        | .inl ca => nl.contains ca
+        | .inr cb => nr.contains cb) || c.nullRejects i
+  | s, .setOp .union _ l r =>
+    let nl := l.notNullCols
+    let nr := r.notNullCols
+    .ofFn s fun i => nl.contains i && nr.contains i
+
+/-- The columns that are non-`NULL` in every row of a `values` plan: all of them
+when there is no row. -/
+def Rows.notNullCols {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → ColSet s
+  | s, .nil => .ofFn s fun _ => true
+  | s, .cons es rs =>
+    let n := rs.notNullCols
+    .ofFn s fun i => (es.get i).notNull (fun _ => false) && n.contains i
+
+end
+
+/-- Whether column `i` of a plan is guaranteed never to be `NULL` (`SPEC.md` §7).
+Conservative as `Plan.notNullCols` is; a caller asking about several columns of
+one plan should take that set once instead. -/
+def Plan.notNull {Γ : Ctx D} {s : Schema D} {t : D.Ty} (p : Plan D Γ s) (i : Col s t) : Bool :=
+  p.notNullCols.contains i
+
+/-! ## Respecting key equality -/
+
+mutual
+
+/-- Whether an expression gives key-equal results on key-equal inputs
+(`SPEC.md` §5.1, §7): the same failure, or values with the same grouping key.
+
+A variable, a literal, `isNull`, `notDistinct` and `coalesce` respect keys in
+every dialect. Elsewhere the analysis is deliberately conservative, because it
+reasons from two dialect flags only:
+* `call` requires `D.keyIsId` at every argument type, so that key-equal
+  arguments are the same arguments. A comparison under a case-insensitive
+  collation respects keys but is answered `false`. The upgrade is a `Dialect`
+  flag saying a function respects keys, with its `LawfulDialect` obligation.
+* `and`, `or`, `not` and the condition of `ite` require `D.keyIsId D.boolTy`,
+  so that key-equal conditions have the same truth value. `LawfulDialect` does
+  not promise that `TRUE` and `FALSE` have different keys; if it did, these
+  checks could go.
+* `eq` requires `D.eqIsKeyEq` or `D.keyIsId` at the operand type. -/
+def Expr.respectsKeys {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
+  | _, .var _ => true
+  | _, .lit _ => true
+  | _, .call (ts := ts) _ es => ts.all D.keyIsId && es.respectsKeys
+  | _, .and a b => D.keyIsId D.boolTy && a.respectsKeys && b.respectsKeys
+  | _, .or a b => D.keyIsId D.boolTy && a.respectsKeys && b.respectsKeys
+  | _, .not a => D.keyIsId D.boolTy && a.respectsKeys
+  | _, .ite c a b => D.keyIsId D.boolTy && c.respectsKeys && a.respectsKeys && b.respectsKeys
+  | _, .coalesce a b => a.respectsKeys && b.respectsKeys
+  | _, .isNull a => a.respectsKeys
+  | _, .eq (t := t) a b => (D.eqIsKeyEq t || D.keyIsId t) && a.respectsKeys && b.respectsKeys
+  | _, .notDistinct a b => a.respectsKeys && b.respectsKeys
+
+/-- Whether every expression in a list gives key-equal results on key-equal inputs. -/
+def Exprs.respectsKeys {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
+  | _, .nil => true
+  | _, .cons e es => e.respectsKeys && es.respectsKeys
 
 end
 

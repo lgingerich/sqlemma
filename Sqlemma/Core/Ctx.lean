@@ -71,6 +71,14 @@ def split : {a b : Schema D} → {t : D.Ty} → Col (a ++ b) t → Sum (Col a t)
     | .inl ca => .inl (.there ca)
     | .inr cb => .inr cb
 
+/-- Whether two columns of a schema are the same position. Their types then
+agree, which is why the comparison is stated across types: it needs no equality
+between them. -/
+def sameAs : {s : Schema D} → {t u : D.Ty} → Col s t → Col s u → Bool
+  | _, _, _, .here, .here => true
+  | _, _, _, .there c, .there d => sameAs c d
+  | _, _, _, _, _ => false
+
 /-- Swap the two halves of a concatenated schema: `a ++ b` to `b ++ a`. -/
 def swap {a b : Schema D} {t : D.Ty} (c : Col (a ++ b) t) : Col (b ++ a) t :=
   match c.split with
@@ -238,6 +246,14 @@ namespace Row
 def get : {s : Schema D} → {t : D.Ty} → Row D s → Col s t → Option (D.Val t)
   | _ :: _, _, .cons x _, .here => x
   | _ :: _, _, .cons _ xs, .there c => get xs c
+
+/-- A row that is `NULL` at a column is `NULL` at every column `Col.sameAs` it. -/
+theorem get_eq_none_of_sameAs : {s : Schema D} → {t u : D.Ty} → (r : Row D s) →
+    (c : Col s t) → (i : Col s u) → c.sameAs i = true → r.get i = none → r.get c = none
+  | _, _, _, .cons _ _, .here, .here, _, h => h
+  | _, _, _, .cons _ xs, .there c, .there i, hs, h => get_eq_none_of_sameAs xs c i hs h
+  | _, _, _, .cons _ _, .here, .there _, hs, _ => by cases hs
+  | _, _, _, .cons _ _, .there _, .here, hs, _ => by cases hs
 
 /-- The values of a row at a list of columns. -/
 def select {s : Schema D} : {ts : Schema D} → Row D s → Cols s ts → Row D ts

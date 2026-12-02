@@ -633,30 +633,6 @@ private theorem evalListFilter_congr {α : Type} {q₁ q₂ : α → Outcomes (O
     rw [hq y List.mem_cons_self,
       evalListFilter_congr ys (fun z hz => hq z (List.mem_cons_of_mem y hz))]
 
-private theorem evalListFilter_subset {α : Type} {p : α → Outcomes (Option Bool)} :
-    ∀ (ys : List α) {zs : List α}, .ok zs ∈ evalListFilter ys p → ∀ z ∈ zs, z ∈ ys
-  | [], _, hr, _, hz => by
-    simp only [evalListFilter, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr
-    rw [hr] at hz; cases hz
-  | y :: ys, zs, hr, z, hz => by
-    rcases hr with ⟨r₁, _, r₂, hr₂, hm⟩
-    cases r₁ with
-    | error _ => cases hm
-    | ok v =>
-      cases r₂ with
-      | error _ => cases hm
-      | ok ws =>
-        simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hm
-        by_cases hv : v = some true
-        · simp only [hv, ↓reduceIte] at hm
-          rw [hm] at hz
-          rcases List.mem_cons.mp hz with rfl | hz'
-          · exact List.mem_cons_self
-          · exact List.mem_cons_of_mem y (evalListFilter_subset ys hr₂ z hz')
-        · simp only [hv, ↓reduceIte] at hm
-          rw [hm] at hz
-          exact List.mem_cons_of_mem y (evalListFilter_subset ys hr₂ z hz)
-
 private theorem evalListFilter_and_cons_mp {α : Type} {p₁ p₂ : α → Outcomes (Option Bool)}
     (hp₁ : ∀ x, (p₁ x).Nonempty) (hne₂ : ∀ x, .error () ∉ p₂ x)
     (x : α) (xs : List α) {r : Except Unit (List α)}
@@ -825,7 +801,7 @@ theorem evalBagFilter_and {α : Type} (b : Multiset α)
     rw [evalBagFilter_ofList]
     have h2 : evalListFilter ys p₂' = evalListFilter ys p₂ :=
       evalListFilter_congr ys fun z hz => by
-        have hzx : z ∈ xs := evalListFilter_subset xs hys z hz
+        have hzx : z ∈ xs := (mem_of_ok_mem_evalListFilter xs hys z hz).1
         simp only [p₂', hzx, ↓reduceIte]
     rw [← h2]; exact hr
   · exact Or.inl ⟨rfl, herr⟩
@@ -834,7 +810,7 @@ theorem evalBagFilter_and {α : Type} (b : Multiset α)
     rw [evalBagFilter_ofList] at hr
     have h2 : evalListFilter ys p₂' = evalListFilter ys p₂ :=
       evalListFilter_congr ys fun z hz => by
-        have hzx : z ∈ xs := evalListFilter_subset xs hys z hz
+        have hzx : z ∈ xs := (mem_of_ok_mem_evalListFilter xs hys z hz).1
         simp only [p₂', hzx, ↓reduceIte]
     rw [h2]; exact hr
 

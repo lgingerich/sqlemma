@@ -17,13 +17,6 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-- `truthOf (ofTruth v) = v` for any lawful dialect. -/
-private theorem truthOf_ofTruth [LawfulDialect D] (v : Option Bool) :
-    truthOf (D := D) (ofTruth v) = v := by
-  cases v with
-  | none => rfl
-  | some b => simp only [truthOf, ofTruth, Option.map_some, LawfulDialect.toBool_ofBool]
-
 /-- The mapped three-valued outcome of `Expr.and a b` is the `Outcomes.both` of
 the mapped operands combined with `kleeneAnd`. -/
 private theorem evalE_and_map_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D}

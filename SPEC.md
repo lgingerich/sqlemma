@@ -411,6 +411,12 @@ Each analysis is a computable function with a soundness theorem against `eval`. 
 
 `errorFree` is the analysis the laws lean on most: it turns the conditional rows of §6.5 into `Equiv`.
 
+- **Property and analysis.** Each analysis comes with a semantic property over `eval` (`Plan.ErrorFree`, `Plan.NotNull`, `Expr.NullRejects`, `Expr.RespectsKeys`) and a theorem that the analysis implies it. Laws take the property as a hypothesis; rules check the analysis.
+- **Conservative.** `true` is a guarantee and `false` means "not shown". Each analysis documents what it gives up and how that could be recovered.
+- **Only dialect flags.** The analyses know a dialect through `opStrict`, `opErrorFree`, `eqIsKeyEq` and `keyIsId` alone. So in M1 a function is never known to be non-`NULL` on non-`NULL` arguments, a function respects keys only where its argument types have injective keys, and `AND`, `OR`, `NOT` and `CASE` respect keys only where `keyIsId boolTy` holds. Flags that would lift these are added to `Dialect` when a law needs them.
+- **`notNull` without constraints.** A `scan` has no non-`NULL` column until M2 brings `NOT NULL` constraints.
+- **`notNull` and `nullRejects` share one abstract interpretation** of an expression's possible truth values (`NULL`, `TRUE`, `FALSE`) from what is known about its variables.
+
 ---
 
 ## 8. Rules, decorrelation and the normalizer
@@ -588,7 +594,7 @@ sqlemma/
 ├── testdata/                   -- pinned suites (submodules)
 │   └── sqllogictest/           -- the SQLite corpus
 └── Tests/
-    ├── Guards.lean             -- #guard tests of exec and of each rule
+    ├── Guards.lean             -- #guard tests of exec, of each analysis and of each rule
     ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler
     ├── AxiomCheck.lean
     └── Main.lean               -- `lake test`: escape-hatch scan

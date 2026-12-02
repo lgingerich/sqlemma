@@ -71,13 +71,13 @@ def reset : String := "{\"op\":\"reset\"}"
 /-- Drop any filter: false as an `equiv` rule, so a `falsify` response shows a
 violation. -/
 def dropFilter : Rule Postgres
-  | _, _, .filter p _ => some p
+  | _, _, .filter p _ => some (p, .equiv)
   | _, _, _ => none
 
 /-- The probes `falsify` requests run in these tests: a proved rule and a false
 one. -/
 def wireProbes : List (Probe Postgres) :=
-  [.ofRule "joinComm" .equiv joinComm, .ofRule "dropFilter" .equiv dropFilter]
+  [.ofRule "joinComm" [.equiv] joinComm, .ofRule "dropFilter" [.equiv] dropFilter]
 
 /-- The response lines of a session that starts with no tables. -/
 def session (lines : List String) (maxRows : Nat := defaultMaxRows) : List String :=
@@ -168,7 +168,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":1}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":2}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#

@@ -162,19 +162,19 @@ theorem distinct_values_single {C : List (Constraint D)} {Γ : Ctx D} {s : Schem
 
 /-! ## Rule soundness -/
 
-/-- Soundness of `distinctIdem` at `Equiv`. -/
+/-- Soundness of `distinctIdem`. -/
 theorem distinctIdem_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : distinctIdem p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : distinctIdem p = some (q, g)) :
+    Rel g C p q := by
   unfold distinctIdem at h
   split at h
   · cases h; exact distinct_idem _
   · cases h
 
-/-- Soundness of `distinctValues` at `Equiv`. -/
+/-- Soundness of `distinctValues`. -/
 theorem distinctValues_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : distinctValues p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : distinctValues p = some (q, g)) :
+    Rel g C p q := by
   unfold distinctValues at h
   split at h
   · cases h; exact distinct_values_nil

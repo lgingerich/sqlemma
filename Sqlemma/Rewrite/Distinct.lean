@@ -19,19 +19,19 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-- Drop a `distinct` directly over another: `δ(δ(p)) → δ(p)`. Sound at `Equiv`
+/-- Drop a `distinct` directly over another: `δ(δ(p)) → δ(p)`. Certifies `.equiv`
 (`distinctIdem_sound`) for every dialect, also one whose grouping keys are not
 injective. -/
 def distinctIdem : Rule D
-  | _, _, .distinct (.distinct p) => some (.distinct p)
+  | _, _, .distinct (.distinct p) => some (.distinct p, .equiv)
   | _, _, _ => none
 
 /-- Drop a `distinct` over a `values` of zero rows or one row: `δ(∅) → ∅` and
-`δ(VALUES (es)) → VALUES (es)`. Sound at `Equiv` (`distinctValues_sound`). A
+`δ(VALUES (es)) → VALUES (es)`. Certifies `.equiv` (`distinctValues_sound`). A
 `values` of two rows is not matched: its rows may share a key. -/
 def distinctValues : Rule D
-  | _, _, .distinct (.values .nil) => some (.values .nil)
-  | _, _, .distinct (.values (.cons es .nil)) => some (.values (.cons es .nil))
+  | _, _, .distinct (.values .nil) => some (.values .nil, .equiv)
+  | _, _, .distinct (.values (.cons es .nil)) => some (.values (.cons es .nil), .equiv)
   | _, _, _ => none
 
 end Sqlemma

@@ -535,118 +535,89 @@ theorem filter_push_join_right {C : List (Constraint D)} {Γ : Ctx D} {a b : Sch
 
 /-! ## Rule soundness -/
 
-/-- Soundness of `filterPushDistinct` at `Refines`. -/
-theorem filterPushDistinct_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : filterPushDistinct p = some q) :
-    Refines C p q := by
+/-- Soundness of `filterPushDistinct`. -/
+theorem filterPushDistinct_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterPushDistinct p = some (q, g)) :
+    Rel g C p q := by
   unfold filterPushDistinct at h
   split at h
-  · cases h; exact filter_push_distinct _ _
+  · rename_i p₀ e
+    cases h
+    by_cases hkb : (e.respectsKeys && D.keyIsId D.boolTy) = true
+    · simp only [hkb]
+      simp only [Bool.and_eq_true] at hkb
+      exact filter_push_distinct_equiv p₀ e (Expr.respectsKeys_sound hkb.1) hkb.2
+    · simp only [hkb]
+      exact filter_push_distinct p₀ e
   · cases h
 
-/-- Soundness of `filterPushDistinctEquiv` at `Equiv`. -/
-theorem filterPushDistinctEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterPushDistinctEquiv p = some q) :
-    Equiv C p q := by
-  unfold filterPushDistinctEquiv at h
-  split at h
-  · obtain ⟨hkb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    simp only [Bool.and_eq_true] at hkb
-    exact filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound hkb.1) hkb.2
-  · cases h
-
-/-- Soundness of `filterPushProject` at `RefinesRemoveErr`. -/
-theorem filterPushProject_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : filterPushProject p = some q) :
-    RefinesRemoveErr C p q := by
+/-- Soundness of `filterPushProject`. -/
+theorem filterPushProject_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterPushProject p = some (q, g)) :
+    Rel g C p q := by
   unfold filterPushProject at h
   split at h
-  · cases h; exact filter_push_project _ _ _ (Exprs.deterministic_core C _)
+  · rename_i p₀ es e
+    cases h
+    by_cases hes : es.errorFree = true
+    · simp only [hes]
+      exact filter_push_project_equiv p₀ es e (Exprs.errorFree_sound hes)
+        (Exprs.deterministic_core C _)
+    · simp only [hes]
+      exact filter_push_project p₀ es e (Exprs.deterministic_core C _)
   · cases h
 
-/-- Soundness of `filterPushProjectEquiv` at `Equiv`. -/
-theorem filterPushProjectEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterPushProjectEquiv p = some q) :
-    Equiv C p q := by
-  unfold filterPushProjectEquiv at h
-  split at h
-  · obtain ⟨hes, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact filter_push_project_equiv _ _ _ (Exprs.errorFree_sound hes) (Exprs.deterministic_core C _)
-  · cases h
-
-/-- Soundness of `filterIntoJoin` at `Equiv`. -/
+/-- Soundness of `filterIntoJoin`. -/
 theorem filterIntoJoin_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterIntoJoin p = some q) :
-    Equiv C p q := by
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterIntoJoin p = some (q, g)) :
+    Rel g C p q := by
   unfold filterIntoJoin at h
   split at h
   · obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
     exact filter_into_join _ _ _ _ (Expr.errorFree_sound he)
   · cases h
 
-/-- Soundness of `filterPushJoinLeft` at `RefinesRemoveErr`. The rule reads the
-predicate on the left columns with `renameOpt`, which the renaming back to the
-join's columns inverts (`Expr.rename_renameOpt`). -/
+/-- Soundness of `filterPushJoinLeft`. The rule reads the predicate on the left
+columns with `renameOpt`, which the renaming back to the join's columns inverts
+(`Expr.rename_renameOpt`). -/
 theorem filterPushJoinLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterPushJoinLeft p = some q) :
-    RefinesRemoveErr C p q := by
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterPushJoinLeft p = some (q, g)) :
+    Rel g C p q := by
   unfold filterPushJoinLeft at h
   split at h
-  · split at h
-    · rename_i hren
+  · rename_i a b l r c e
+    split at h
+    · rename_i e' hren
       obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
       rw [← Expr.rename_renameOpt
-        (PRen.mapHead_rightInv fun col _ hc => Col.inl_of_dropRight col hc) _ hren]
-      exact filter_push_join_left _ _ _ _ (Expr.errorFree_sound he)
+        (PRen.mapHead_rightInv fun col _ hc => Col.inl_of_dropRight col hc) e hren]
+      by_cases hc : c.errorFree = true
+      · simp only [hc]
+        exact filter_push_join_left_equiv l r c e' (Expr.errorFree_sound he)
+          (Expr.deterministic_core C _) (Expr.errorFree_sound hc)
+      · simp only [hc]
+        exact filter_push_join_left l r c e' (Expr.errorFree_sound he)
     · cases h
   · cases h
 
-/-- Soundness of `filterPushJoinLeftEquiv` at `Equiv`. -/
-theorem filterPushJoinLeftEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterPushJoinLeftEquiv p = some q) :
-    Equiv C p q := by
-  unfold filterPushJoinLeftEquiv at h
-  split at h
-  · split at h
-    · rename_i hren
-      obtain ⟨hec, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-      simp only [Bool.and_eq_true] at hec
-      rw [← Expr.rename_renameOpt
-        (PRen.mapHead_rightInv fun col _ hc => Col.inl_of_dropRight col hc) _ hren]
-      exact filter_push_join_left_equiv _ _ _ _ (Expr.errorFree_sound hec.1)
-        (Expr.deterministic_core C _) (Expr.errorFree_sound hec.2)
-    · cases h
-  · cases h
-
-/-- Soundness of `filterPushJoinRight` at `RefinesRemoveErr`. -/
+/-- Soundness of `filterPushJoinRight`. -/
 theorem filterPushJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterPushJoinRight p = some q) :
-    RefinesRemoveErr C p q := by
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterPushJoinRight p = some (q, g)) :
+    Rel g C p q := by
   unfold filterPushJoinRight at h
   split at h
-  · split at h
-    · rename_i hren
+  · rename_i a b l r c e
+    split at h
+    · rename_i e' hren
       obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
       rw [← Expr.rename_renameOpt
-        (PRen.mapHead_rightInv fun col _ hc => Col.inr_of_dropLeft col hc) _ hren]
-      exact filter_push_join_right _ _ _ _ (Expr.errorFree_sound he)
-    · cases h
-  · cases h
-
-/-- Soundness of `filterPushJoinRightEquiv` at `Equiv`. -/
-theorem filterPushJoinRightEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterPushJoinRightEquiv p = some q) :
-    Equiv C p q := by
-  unfold filterPushJoinRightEquiv at h
-  split at h
-  · split at h
-    · rename_i hren
-      obtain ⟨hec, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-      simp only [Bool.and_eq_true] at hec
-      rw [← Expr.rename_renameOpt
-        (PRen.mapHead_rightInv fun col _ hc => Col.inr_of_dropLeft col hc) _ hren]
-      exact filter_push_join_right_equiv _ _ _ _ (Expr.errorFree_sound hec.1)
-        (Expr.deterministic_core C _) (Expr.errorFree_sound hec.2)
+        (PRen.mapHead_rightInv fun col _ hc => Col.inr_of_dropLeft col hc) e hren]
+      by_cases hc : c.errorFree = true
+      · simp only [hc]
+        exact filter_push_join_right_equiv l r c e' (Expr.errorFree_sound he)
+          (Expr.deterministic_core C _) (Expr.errorFree_sound hc)
+      · simp only [hc]
+        exact filter_push_join_right l r c e' (Expr.errorFree_sound he)
     · cases h
   · cases h
 
@@ -669,3 +640,58 @@ example (t : Table D) {s' : Schema D} (es : Exprs D [.row t.schema] s')
     RefinesRemoveErr [] (.filter (.project (.scan t) es) e)
       (.project (.filter (.scan t) (e.subst (Sub.ofExprs es))) es) :=
   filter_push_project (.scan t) es e (Exprs.deterministic_core [] _)
+
+/-- Concrete example: `filter_push_project_equiv` over a projection of `TRUE IS NULL`,
+which cannot fail. -/
+example [LawfulDialect D] (t : Table D) (e : Expr D [.row [D.boolTy]] D.boolTy) :
+    Equiv [] (.filter (.project (.scan t) (.cons trueIsNull .nil)) e)
+      (.project (.filter (.scan t) (e.subst (Sub.ofExprs (.cons trueIsNull .nil))))
+        (.cons trueIsNull .nil)) :=
+  filter_push_project_equiv (.scan t) (.cons trueIsNull .nil) e
+    (Exprs.errorFree_sound rfl) (Exprs.deterministic_core [] _)
+
+/-- Concrete example: `filter_into_join` on two base tables with `TRUE IS NULL`. -/
+example [LawfulDialect D] (t₁ t₂ : Table D)
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    Equiv []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) c) trueIsNull)
+      (.join .inner (.scan t₁) (.scan t₂) (.and c trueIsNull)) :=
+  filter_into_join (.scan t₁) (.scan t₂) c trueIsNull (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_push_join_left_equiv` with literal predicates. -/
+example [LawfulDialect D] (t₁ t₂ : Table D) :
+    Equiv (Γ := []) []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true))))
+        (trueIsNull.rename (Ren.mapHead Col.inl)))
+      (.join .inner (.filter (.scan t₁) trueIsNull) (.scan t₂) (.lit (some (D.ofBool true)))) :=
+  filter_push_join_left_equiv (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true))) trueIsNull
+    (Expr.errorFree_sound rfl) (Expr.deterministic_core [] _) (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_push_join_left` applies with an arbitrary join condition. -/
+example [LawfulDialect D] (t₁ t₂ : Table D)
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    RefinesRemoveErr []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) c)
+        (trueIsNull.rename (Ren.mapHead Col.inl)))
+      (.join .inner (.filter (.scan t₁) trueIsNull) (.scan t₂) c) :=
+  filter_push_join_left (.scan t₁) (.scan t₂) c trueIsNull (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_push_join_right_equiv` with literal predicates. -/
+example [LawfulDialect D] (t₁ t₂ : Table D) :
+    Equiv (Γ := []) []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true))))
+        (trueIsNull.rename (Ren.mapHead Col.inr)))
+      (.join .inner (.scan t₁) (.filter (.scan t₂) trueIsNull) (.lit (some (D.ofBool true)))) :=
+  filter_push_join_right_equiv (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true))) trueIsNull
+    (Expr.errorFree_sound rfl) (Expr.deterministic_core [] _) (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_push_join_right` applies with an arbitrary join condition. -/
+example [LawfulDialect D] (t₁ t₂ : Table D)
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    RefinesRemoveErr []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) c)
+        (trueIsNull.rename (Ren.mapHead Col.inr)))
+      (.join .inner (.scan t₁) (.filter (.scan t₂) trueIsNull) c) :=
+  filter_push_join_right (.scan t₁) (.scan t₂) c trueIsNull (Expr.errorFree_sound rfl)
+
+end Sqlemma

@@ -8,9 +8,10 @@ For each law of `Laws/Project.lean`, both sides are evaluated with `exec` on the
 inputs of `Tests/Support.lean` (`NULL`s, duplicate rows, an empty input and a row
 on which an expression fails), with inner projections that can and cannot fail
 and outer lists that keep, drop, reorder, duplicate or lazily read the inner
-columns. Each rule is shown to fire on a match, agreeing with `exec`, and to
-return `none` on a near miss; so are the helpers `Exprs.select`, `Exprs.asCols`,
-`Cols.contains`, `Cols.sameAs` and `Exprs.errorFreeExcept`.
+columns. Each rule is shown to fire on a match, agreeing with `exec` and
+returning the strongest certified `Guarantee`, and to return `none` on a near
+miss; so are the helpers `Exprs.select`, `Exprs.asCols`, `Cols.contains`,
+`Cols.sameAs` and `Exprs.errorFreeExcept`.
 
 The non-laws are pinned as counterexamples: fusion and pruning at `Equiv` when
 an inner expression the outer list does not read fails. A further case shows that
@@ -115,10 +116,10 @@ def allSame {s : Schema P} (cases : List (Plan P [] s × Plan P [] s)) : Bool :=
 #guard inputs.all fun p =>
   same (.project (.project p riskyEs) (cols idCols)) (.project p riskyEs)
 
-#guard fires projectId (.project nums (Exprs.ofCols (Cols.id I1))) = some (runBag nums)
-#guard fires projectId (.project boomP (Exprs.ofCols (Cols.id I1))) = some none
+#guard fires projectId (.project nums (Exprs.ofCols (Cols.id I1))) = some (runBag nums, .equiv)
+#guard fires projectId (.project boomP (Exprs.ofCols (Cols.id I1))) = some (none, .equiv)
 #guard fires projectId (.project (.project numsZ safeEs) (cols idCols)) =
-  some (runBag (.project numsZ safeEs))
+  some (runBag (.project numsZ safeEs), .equiv)
 -- Near misses: a permuted column list, a column list repeating a column, a list of the
 -- right length with one non-column expression, a strict prefix, a non-`project` node.
 #guard fires projectId (.project (.project nums safeEs) (cols swapCols)) = none
@@ -168,16 +169,15 @@ def allSame {s : Schema P} (cases : List (Plan P [] s × Plan P [] s)) : Bool :=
 #guard run (fused numsZ riskyEs (cols secondOnly)).2 = none
 
 #guard fires projectFuse (.project (.project numsZ riskyEs) (cols firstOnly)) =
-  some (some [["0"], ["1"], ["1"], ["2"], ["NULL"]])
+  some (some [["0"], ["1"], ["1"], ["2"], ["NULL"]], .refinesRemoveErr)
 #guard fires projectFuse (.project (.project nums safeEs) sumEs) =
-  some (runBag (.project (.project nums safeEs) sumEs))
-#guard fires projectFuseEquiv (.project (.project nums safeEs) lazyEs) =
-  some (runBag (.project (.project nums safeEs) lazyEs))
-#guard fires projectFuseEquiv (.project (.project numsZ riskyEs) (cols firstOnly)) = none
+  some (runBag (.project (.project nums safeEs) sumEs), .equiv)
+#guard fires projectFuse (.project (.project nums safeEs) lazyEs) =
+  some (runBag (.project (.project nums safeEs) lazyEs), .equiv)
 -- Near misses: a single projection, a projection over a filter, a filter over a projection.
 #guard fires projectFuse (.project nums safeEs) = none
 #guard fires projectFuse (.project (.filter (.project nums safeEs) (bool true)) sumEs) = none
-#guard fires projectFuseEquiv (.filter (.project nums safeEs) (bool true)) = none
+#guard fires projectFuse (.filter (.project nums safeEs) (bool true)) = none
 
 /-! ## Pruning: `π[cs](π[es](p)) → π[es.select cs](p)` -/
 
@@ -197,21 +197,23 @@ def allSame {s : Schema P} (cases : List (Plan P [] s × Plan P [] s)) : Bool :=
 #guard runBag (pruned numsZ riskyEs firstOnly).2 = some [["0"], ["1"], ["1"], ["2"], ["NULL"]]
 -- The condition is finer than fusion's: `c₀, 1 / c₀` is not error-free, yet keeping only
 -- `1 / c₀` drops nothing that fails. Both sides fail on the zero and agree elsewhere, so
--- pruning is `Equiv` here, while the fusion rule's `Equiv` form does not fire.
+-- pruning certifies `.equiv` here, while fusion certifies only `.refinesRemoveErr`.
 #guard run (pruned numsZ riskyEs secondOnly).1 = none
 #guard run (pruned numsZ riskyEs secondOnly).2 = none
 #guard runBag (pruned nums riskyEs secondOnly).2 = some [["0"], ["1"], ["1"], ["NULL"]]
 
-#guard fires projectPruneEquiv (.project (.project numsZ riskyEs) (cols secondOnly)) = some none
-#guard fires projectPruneEquiv (.project (.project nums riskyEs) (cols secondOnly)) =
-  some (some [["0"], ["1"], ["1"], ["NULL"]])
-#guard fires projectFuseEquiv (.project (.project numsZ riskyEs) (cols secondOnly)) = none
-#guard fires projectPruneEquiv (.project (.project nums safeEs) (cols dupFirst)) =
-  some (runBag (.project (.project nums safeEs) (cols dupFirst)))
--- Near misses: a failing dropped expression, a non-column outer list, a single projection.
-#guard fires projectPruneEquiv (.project (.project numsZ riskyEs) (cols firstOnly)) = none
-#guard fires projectPruneEquiv (.project (.project nums safeEs) lazyEs) = none
-#guard fires projectPruneEquiv (.project nums safeEs) = none
+#guard fires projectPrune (.project (.project numsZ riskyEs) (cols secondOnly)) = some (none, .equiv)
+#guard fires projectPrune (.project (.project nums riskyEs) (cols secondOnly)) =
+  some (some [["0"], ["1"], ["1"], ["NULL"]], .equiv)
+#guard fires projectFuse (.project (.project numsZ riskyEs) (cols secondOnly)) =
+  some (none, .refinesRemoveErr)
+#guard fires projectPrune (.project (.project nums safeEs) (cols dupFirst)) =
+  some (runBag (.project (.project nums safeEs) (cols dupFirst)), .equiv)
+#guard fires projectPrune (.project (.project numsZ riskyEs) (cols firstOnly)) =
+  some (some [["0"], ["1"], ["1"], ["2"], ["NULL"]], .refinesRemoveErr)
+-- Near misses: a non-column outer list, a single projection.
+#guard fires projectPrune (.project (.project nums safeEs) lazyEs) = none
+#guard fires projectPrune (.project nums safeEs) = none
 
 /-! ## Through `UNION ALL`: `π[es](l ∪ r) → π[es](l) ∪ π[es](r)` -/
 
@@ -232,8 +234,8 @@ def unioned (l r : Plan P [] I1) (es : Exprs P [.row I1] I2) : Plan P [] I2 × P
 #guard run (unioned none0 boomP safeEs).2 = none
 
 #guard fires projectPushUnion (.project (.setOp .union true nums numsZ) safeEs) =
-  some (runBag (.project (.setOp .union true nums numsZ) safeEs))
-#guard fires projectPushUnion (.project (.setOp .union true nums numsZ) riskyEs) = some none
+  some (runBag (.project (.setOp .union true nums numsZ) safeEs), .equiv)
+#guard fires projectPushUnion (.project (.setOp .union true nums numsZ) riskyEs) = some (none, .equiv)
 -- Near misses: `UNION` without `ALL`, a union of projections, a projection of a filter.
 #guard fires projectPushUnion (.project (.setOp .union false nums numsZ) safeEs) = none
 #guard fires projectPushUnion (.setOp .union true (.project nums safeEs) (.project nums safeEs)) = none

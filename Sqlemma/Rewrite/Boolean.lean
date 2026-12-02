@@ -7,7 +7,8 @@ public import Sqlemma.Rewrite.Rule
 # Boolean, `CASE` and `COALESCE` rewrite rules
 
 Computable expression rules for the Boolean connectives, `ite`, `coalesce` and
-`isNull` (`SPEC.md` §6.5, §8.1, §12 step 6). Each is an `ExprRule`, lifted to
+`isNull` (`SPEC.md` §6.5, §8.1, §12 step 6). Each is an `ExprRule` returning the
+rewritten expression with the strongest `Guarantee` it can certify, lifted to
 plans by `Plan.rewriteExpr`; the soundness proofs live in `Laws/Boolean.lean`.
 
 Literals are recognised by `Expr.boolLit?` and `Expr.isNullLit`
@@ -31,150 +32,131 @@ variable {D : Dialect}
 
 /-! ## Commutativity and associativity -/
 
-/-- `a AND b → b AND a`. Sound at `Equiv` (`andComm_sound`). -/
+/-- `a AND b → b AND a`. Certifies `.equiv` (`andComm_sound`). -/
 def andComm : ExprRule D
-  | _, _, .and a b => some (.and b a)
+  | _, _, .and a b => some (.and b a, .equiv)
   | _, _, _ => none
 
-/-- `a OR b → b OR a`. Sound at `Equiv` (`orComm_sound`). -/
+/-- `a OR b → b OR a`. Certifies `.equiv` (`orComm_sound`). -/
 def orComm : ExprRule D
-  | _, _, .or a b => some (.or b a)
+  | _, _, .or a b => some (.or b a, .equiv)
   | _, _, _ => none
 
-/-- `(a AND b) AND c → a AND (b AND c)`. Sound at `Equiv` (`andAssoc_sound`). -/
+/-- `(a AND b) AND c → a AND (b AND c)`. Certifies `.equiv` (`andAssoc_sound`). -/
 def andAssoc : ExprRule D
-  | _, _, .and (.and a b) c => some (.and a (.and b c))
+  | _, _, .and (.and a b) c => some (.and a (.and b c), .equiv)
   | _, _, _ => none
 
-/-- `(a OR b) OR c → a OR (b OR c)`. Sound at `Equiv` (`orAssoc_sound`). -/
+/-- `(a OR b) OR c → a OR (b OR c)`. Certifies `.equiv` (`orAssoc_sound`). -/
 def orAssoc : ExprRule D
-  | _, _, .or (.or a b) c => some (.or a (.or b c))
+  | _, _, .or (.or a b) c => some (.or a (.or b c), .equiv)
   | _, _, _ => none
 
 /-! ## Negation -/
 
-/-- De Morgan, pushing `NOT` inward: `NOT (a AND b) → NOT a OR NOT b`. Sound at
-`Equiv` (`notAnd_sound`). -/
+/-- De Morgan, pushing `NOT` inward: `NOT (a AND b) → NOT a OR NOT b`.
+Certifies `.equiv` (`notAnd_sound`). -/
 def notAnd : ExprRule D
-  | _, _, .not (.and a b) => some (.or (.not a) (.not b))
+  | _, _, .not (.and a b) => some (.or (.not a) (.not b), .equiv)
   | _, _, _ => none
 
-/-- De Morgan, pushing `NOT` inward: `NOT (a OR b) → NOT a AND NOT b`. Sound at
-`Equiv` (`notOr_sound`). -/
+/-- De Morgan, pushing `NOT` inward: `NOT (a OR b) → NOT a AND NOT b`.
+Certifies `.equiv` (`notOr_sound`). -/
 def notOr : ExprRule D
-  | _, _, .not (.or a b) => some (.and (.not a) (.not b))
+  | _, _, .not (.or a b) => some (.and (.not a) (.not b), .equiv)
   | _, _, _ => none
 
-/-- `NOT NOT a → a`. Sound at `Equiv` (`notNot_sound`). -/
+/-- `NOT NOT a → a`. Certifies `.equiv` (`notNot_sound`). -/
 def notNot : ExprRule D
-  | _, _, .not (.not a) => some a
+  | _, _, .not (.not a) => some (a, .equiv)
   | _, _, _ => none
 
 /-! ## Units and zeros -/
 
-/-- Drop a `TRUE` operand of `AND`, on either side. Sound at `Equiv`
+/-- Drop a `TRUE` operand of `AND`, on either side. Certifies `.equiv`
 (`andTrue_sound`). -/
 def andTrue : ExprRule D
   | _, _, .and a b =>
-    if b.boolLit? = some true then some a
-    else if a.boolLit? = some true then some b
+    if b.boolLit? = some true then some (a, .equiv)
+    else if a.boolLit? = some true then some (b, .equiv)
     else none
   | _, _, _ => none
 
-/-- Drop a `FALSE` operand of `OR`, on either side. Sound at `Equiv`
+/-- Drop a `FALSE` operand of `OR`, on either side. Certifies `.equiv`
 (`orFalse_sound`). -/
 def orFalse : ExprRule D
   | _, _, .or a b =>
-    if b.boolLit? = some false then some a
-    else if a.boolLit? = some false then some b
+    if b.boolLit? = some false then some (a, .equiv)
+    else if a.boolLit? = some false then some (b, .equiv)
     else none
   | _, _, _ => none
 
-/-- `a AND FALSE → FALSE`, on either side. Sound at `RefinesRemoveErr`
-(`andFalse_sound`): the dropped operand `a` may fail. -/
+/-- `a AND FALSE → FALSE`, on either side. Certifies `.equiv` when the dropped
+operand is statically error-free, and `.refinesRemoveErr` otherwise
+(`andFalse_sound`). -/
 def andFalse : ExprRule D
   | _, _, .and a b =>
-    if b.boolLit? = some false then some b
-    else if a.boolLit? = some false then some a
+    if b.boolLit? = some false then
+      some (b, if a.errorFree then .equiv else .refinesRemoveErr)
+    else if a.boolLit? = some false then
+      some (a, if b.errorFree then .equiv else .refinesRemoveErr)
     else none
   | _, _, _ => none
 
-/-- `a AND FALSE → FALSE`, on either side, when the dropped operand is statically
-error-free. Sound at `Equiv` (`andFalseEquiv_sound`). -/
-def andFalseEquiv : ExprRule D
-  | _, _, .and a b =>
-    if b.boolLit? = some false ∧ a.errorFree then some b
-    else if a.boolLit? = some false ∧ b.errorFree then some a
-    else none
-  | _, _, _ => none
-
-/-- `a OR TRUE → TRUE`, on either side. Sound at `RefinesRemoveErr`
-(`orTrue_sound`): the dropped operand `a` may fail. -/
+/-- `a OR TRUE → TRUE`, on either side. Certifies `.equiv` when the dropped
+operand is statically error-free, and `.refinesRemoveErr` otherwise
+(`orTrue_sound`). -/
 def orTrue : ExprRule D
   | _, _, .or a b =>
-    if b.boolLit? = some true then some b
-    else if a.boolLit? = some true then some a
-    else none
-  | _, _, _ => none
-
-/-- `a OR TRUE → TRUE`, on either side, when the dropped operand is statically
-error-free. Sound at `Equiv` (`orTrueEquiv_sound`). -/
-def orTrueEquiv : ExprRule D
-  | _, _, .or a b =>
-    if b.boolLit? = some true ∧ a.errorFree then some b
-    else if a.boolLit? = some true ∧ b.errorFree then some a
+    if b.boolLit? = some true then
+      some (b, if a.errorFree then .equiv else .refinesRemoveErr)
+    else if a.boolLit? = some true then
+      some (a, if b.errorFree then .equiv else .refinesRemoveErr)
     else none
   | _, _, _ => none
 
 /-! ## `CASE`, `COALESCE` and `IS NULL` -/
 
 /-- `CASE WHEN v THEN a ELSE b END → a` if the literal `v` is `TRUE`, and `→ b` if
-it is `FALSE` or `NULL`. Sound at `Equiv` (`iteLit_sound`). -/
+it is `FALSE` or `NULL`. Certifies `.equiv` (`iteLit_sound`). -/
 def iteLit : ExprRule D
-  | _, _, .ite (.lit v) a b => some (if truthOf v = some true then a else b)
+  | _, _, .ite (.lit v) a b => some (if truthOf v = some true then a else b, .equiv)
   | _, _, _ => none
 
-/-- `COALESCE(NULL, b) → b` and `COALESCE(a, NULL) → a`. Sound at `Equiv`
+/-- `COALESCE(NULL, b) → b` and `COALESCE(a, NULL) → a`. Certifies `.equiv`
 (`coalesceNull_sound`). -/
 def coalesceNull : ExprRule D
   | _, _, .coalesce a b =>
-    if a.isNullLit then some b
-    else if b.isNullLit then some a
+    if a.isNullLit then some (b, .equiv)
+    else if b.isNullLit then some (a, .equiv)
     else none
   | _, _, _ => none
 
-/-- `COALESCE(COALESCE(a, b), c) → COALESCE(a, COALESCE(b, c))`. Sound at
-`Equiv` (`coalesceAssoc_sound`). -/
+/-- `COALESCE(COALESCE(a, b), c) → COALESCE(a, COALESCE(b, c))`. Certifies
+`.equiv` (`coalesceAssoc_sound`). -/
 def coalesceAssoc : ExprRule D
-  | _, _, .coalesce (.coalesce a b) c => some (.coalesce a (.coalesce b c))
+  | _, _, .coalesce (.coalesce a b) c => some (.coalesce a (.coalesce b c), .equiv)
   | _, _, _ => none
 
-/-- `COALESCE(a, b) → a` when `a` is statically never `NULL`. Sound at `Equiv`
+/-- `COALESCE(a, b) → a` when `a` is statically never `NULL`. Certifies `.equiv`
 (`coalesceNotNull_sound`), with no error condition: `b` is then never evaluated.
 
 The ceiling is `Expr.notNull` with no variable known to be non-`NULL`, so a
 column is never seen to be non-`NULL` here. The upgrade path is a plan-level
 rule that passes the input's `Plan.notNullCols` for the current row. -/
 def coalesceNotNull : ExprRule D
-  | _, _, .coalesce a _ => if a.notNull (fun _ => false) then some a else none
+  | _, _, .coalesce a _ => if a.notNull (fun _ => false) then some (a, .equiv) else none
   | _, _, _ => none
 
-/-- `a IS NULL → FALSE` when `a` is statically never `NULL`. Sound at
-`RefinesRemoveErr` (`isNullNotNull_sound`): `a` may fail.
+/-- `a IS NULL → FALSE` when `a` is statically never `NULL`. Certifies `.equiv`
+when `a` is statically error-free, and `.refinesRemoveErr` otherwise
+(`isNullNotNull_sound`).
 
 Ceiling and upgrade path as `coalesceNotNull`. -/
 def isNullNotNull : ExprRule D
   | _, _, .isNull a =>
-    if a.notNull (fun _ => false) then some (.lit (some (D.ofBool false))) else none
-  | _, _, _ => none
-
-/-- `a IS NULL → FALSE` when `a` is statically never `NULL` and error-free. Sound
-at `Equiv` (`isNullNotNullEquiv_sound`).
-
-Ceiling and upgrade path as `coalesceNotNull`. -/
-def isNullNotNullEquiv : ExprRule D
-  | _, _, .isNull a =>
-    if a.notNull (fun _ => false) ∧ a.errorFree then some (.lit (some (D.ofBool false)))
+    if a.notNull (fun _ => false) then
+      some (.lit (some (D.ofBool false)), if a.errorFree then .equiv else .refinesRemoveErr)
     else none
   | _, _, _ => none
 

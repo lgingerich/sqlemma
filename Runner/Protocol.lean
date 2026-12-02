@@ -25,7 +25,7 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 1
+def protocolVersion : Nat := 2
 
 /-- A request to `sqlemma-run`. -/
 inductive Request where
@@ -98,8 +98,8 @@ def parseRequest (line : String) : Except String Request := do
 
 /-! ## Encoding -/
 
-/-- The wire name of a relation. -/
-def Relation.toJson : Relation → Json
+/-- The wire name of a guarantee. -/
+def guaranteeToJson : Guarantee → Json
   | .equiv => "equiv"
   | .refines => "refines"
   | .refinesRemoveErr => "refinesRemoveErr"
@@ -110,15 +110,15 @@ def Shown.toJson : Shown → Json
   | .rows count sample => Json.mkObj [("rows", Json.mkObj [("count", .num count),
       ("sample", .arr (sample.map fun r => Json.arr r.toArray).toArray)])]
 
-/-- A probe's tally. -/
+/-- A `(probe, guarantee)` tally. -/
 def Tally.toJson (t : Tally) : Json :=
-  Json.mkObj [("name", .str t.name), ("relation", t.relation.toJson), ("checked", .num t.checked),
-    ("skipped", .num t.skipped), ("violated", .num t.violated)]
+  Json.mkObj [("name", .str t.name), ("relation", guaranteeToJson t.relation),
+    ("checked", .num t.checked), ("skipped", .num t.skipped), ("violated", .num t.violated)]
 
 /-- A violation. -/
 def Violation.toJson (v : Violation) : Json :=
-  Json.mkObj [("probe", .str v.probe), ("relation", v.relation.toJson), ("node", .num v.node),
-    ("original", v.original.toJson), ("rewritten", v.rewritten.toJson)]
+  Json.mkObj [("probe", .str v.probe), ("relation", guaranteeToJson v.relation),
+    ("node", .num v.node), ("original", v.original.toJson), ("rewritten", v.rewritten.toJson)]
 
 /-- A report: `{"probes": [...], "violations": [...]}`. -/
 def Report.toJson (r : Report) : Json :=

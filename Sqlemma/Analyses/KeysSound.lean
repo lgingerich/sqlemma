@@ -1,18 +1,21 @@
 module
 
+public import Sqlemma.Analyses.ErrorFreeSound
 public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.ExecSound
 public import Sqlemma.Core.Outcomes
 
 /-!
-# Soundness of `respectsKeys`
+# Soundness of `respectsKeys` and `deterministic`
 
-The `respectsKeys` analysis of `Analyses/Static.lean` implies the semantic
-properties `Expr.RespectsKeys` and `Exprs.RespectsKeys` of
-`Analyses/Property.lean` (`Expr.respectsKeys_sound`, `Exprs.respectsKeys_sound`;
-`SPEC.md` §5.1, §7). The proof runs on key-equal valuations and carries
-`Outcomes.AgreeUpTo` through each combinator (the `agree_*` lemmas).
+* `Expr.respectsKeys_sound`, `Exprs.respectsKeys_sound`: the `respectsKeys`
+  analysis of `Analyses/Static.lean` implies `Expr.RespectsKeys` and
+  `Exprs.RespectsKeys` (`Analyses/Property.lean`, `SPEC.md` §5.1, §7).
+* `Plan.deterministic_sound`: the `Plan.deterministic` analysis of
+  `Analyses/Static.lean` implies `Plan.Deterministic` (`Analyses/Property.lean`,
+  `SPEC.md` §7).
 -/
 
 @[expose] public section
@@ -243,6 +246,108 @@ theorem Exprs.respectsKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
     {ts : Schema D} {es : Exprs D Γ ts} (h : es.respectsKeys = true) : Exprs.RespectsKeys C es :=
   fun M _ _ _ hρ => evalEs_respectsKeys M hρ es h
 
+/-! ## Soundness of `Plan.deterministic` -/
+
+/-- When every column type has injective grouping keys, `distinctOutcomes b`
+has at most one outcome: any two representatives have the same set of keys,
+hence the same bag of rows. -/
+private theorem distinctOutcomes_subsingleton [LawfulDialect D] {s : Schema D}
+    (hs : s.all D.keyIsId = true) (b : Bag D s) : (distinctOutcomes b).Subsingleton := by
+  rintro _ ⟨out₁, h₁, rfl⟩ _ ⟨out₂, h₂, rfl⟩
+  congr 1
+  have hkeys : out₁.map Row.key = out₂.map Row.key := by
+    refine Multiset.ext.mpr fun k => ?_
+    have hmem : k ∈ out₁.map Row.key ↔ k ∈ out₂.map Row.key := by
+      constructor <;> intro hk
+      · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+        exact h₂.2.2 r (h₁.1 r hr)
+      · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+        exact h₁.2.2 r (h₂.1 r hr)
+    by_cases hk : k ∈ out₁.map Row.key
+    · rw [Multiset.count_eq_one_of_mem h₁.2.1 hk,
+        Multiset.count_eq_one_of_mem h₂.2.1 (hmem.mp hk)]
+    · rw [Multiset.count_eq_zero.mpr hk, Multiset.count_eq_zero.mpr (mt hmem.mpr hk)]
+  exact Multiset.map_injective (fun _ _ h => Row.eq_of_key_eq hs h) hkeys
+
+private theorem subsingleton_map {α β : Type} {f : α → β} {o : Outcomes α}
+    (ho : o.Subsingleton) : (o.map f).Subsingleton := by
+  rintro _ ⟨x, hx, rfl⟩ _ ⟨y, hy, rfl⟩
+  rw [ho hx hy]
+
+private theorem evalRows_subsingleton (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {s : Schema D} → (rs : Rows D Γ s) → (evalRows M ρ rs).Subsingleton
+  | _, .nil => Set.subsingleton_singleton
+  | _, .cons es rs =>
+    Outcomes.subsingleton_both (evalEs_subsingleton M ρ es) (evalRows_subsingleton M ρ rs)
+      fun _ _ => Set.subsingleton_singleton
+
+private theorem evalListFilter_subsingleton {α : Type} {p : α → Outcomes (Option Bool)}
+    (hsub : ∀ x, (p x).Subsingleton) : ∀ xs : List α, (evalListFilter xs p).Subsingleton
+  | [] => Set.subsingleton_singleton
+  | x :: xs =>
+    Outcomes.subsingleton_both (hsub x) (evalListFilter_subsingleton hsub xs)
+      fun _ _ => Set.subsingleton_singleton
+
+private theorem evalBagFilter_subsingleton {α : Type} (b : Multiset α)
+    {p : α → Outcomes (Option Bool)} (hsub : ∀ x, (p x).Subsingleton) :
+    (evalBagFilter b p).Subsingleton := by
+  rw [← Multiset.coe_toList b, evalBagFilter_ofList]
+  exact subsingleton_map (evalListFilter_subsingleton hsub b.toList)
+
+private theorem evalListMap_subsingleton {α β : Type} {f : α → Outcomes β}
+    (hsub : ∀ x, (f x).Subsingleton) : ∀ xs : List α, (evalListMap xs f).Subsingleton
+  | [] => Set.subsingleton_singleton
+  | x :: xs =>
+    Outcomes.subsingleton_both (hsub x) (evalListMap_subsingleton hsub xs)
+      fun _ _ => Set.subsingleton_singleton
+
+private theorem evalBagMap_subsingleton {α β : Type} (b : Multiset α)
+    {f : α → Outcomes β} (hsub : ∀ x, (f x).Subsingleton) :
+    (evalBagMap b f).Subsingleton := by
+  rw [← Multiset.coe_toList b, evalBagMap_ofList]
+  exact subsingleton_map (evalListMap_subsingleton hsub b.toList)
+
+/-- If `p.deterministic = true`, then `eval M ρ p` has at most one outcome. -/
+theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) : {s : Schema D} → (p : Plan D Γ s) → p.deterministic = true →
+      (eval M ρ p).Subsingleton
+  | _, .scan _, _ => Set.subsingleton_singleton
+  | _, .values rs, _ => evalRows_subsingleton M ρ rs
+  | _, .filter p e, h =>
+    Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h) fun b =>
+      evalBagFilter_subsingleton b fun r => subsingleton_map (evalE_subsingleton M (.row r ρ) e)
+  | _, .project p es, h =>
+    Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h) fun b =>
+      evalBagMap_subsingleton b fun r => evalEs_subsingleton M (.row r ρ) es
+  | _, .distinct p, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.2)
+      (distinctOutcomes_subsingleton h.1)
+  | _, .join .inner l r c, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_both
+      (eval_subsingleton_of_deterministic M ρ l h.1)
+      (eval_subsingleton_of_deterministic M ρ r h.2)
+      fun _ _ => evalBagFilter_subsingleton _ fun xy =>
+        subsingleton_map (evalE_subsingleton M (.row xy ρ) c)
+  | _, .setOp .union all l r, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true, Bool.or_eq_true] at h
+    refine Outcomes.subsingleton_both
+      (eval_subsingleton_of_deterministic M ρ l h.1.2)
+      (eval_subsingleton_of_deterministic M ρ r h.2)
+      fun bl br => ?_
+    cases all with
+    | true => exact Set.subsingleton_singleton
+    | false =>
+      have hs := h.1.1.resolve_left (by decide)
+      exact distinctOutcomes_subsingleton hs (bl + br)
+
+/-- Soundness of `Plan.deterministic`: a statically deterministic plan satisfies
+`Plan.Deterministic C p` under any constraints `C` (`SPEC.md` §7). -/
+theorem Plan.deterministic_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p : Plan D Γ s} (h : p.deterministic = true) : Plan.Deterministic C p :=
+  fun M _ ρ => eval_subsingleton_of_deterministic M ρ p h
+
 /-! ## Non-vacuity examples -/
 
 /-- Concrete example: `x IS NOT DISTINCT FROM NULL` respects key equality in
@@ -257,5 +362,10 @@ example [LawfulDialect D] (u : D.Ty) (s : Schema D) :
     Exprs.RespectsKeys (D := D) (Γ := [.row (u :: s)]) []
       (.cons (.var (.here .here)) (.cons (.lit (none : Option (D.Val u))) .nil)) :=
   Exprs.respectsKeys_sound rfl
+
+/-- Concrete example: a filtered base table is deterministic in every dialect. -/
+example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
+    Plan.Deterministic [] (.filter (.scan t) e) :=
+  Plan.deterministic_sound rfl
 
 end Sqlemma

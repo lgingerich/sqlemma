@@ -9,7 +9,7 @@
 
 use std::time::Duration;
 
-use conformance::protocol::{Change, FalsifyReport, ResultSet, Value};
+use conformance::protocol::{Change, FalsifyReport, Relation, ResultSet, Value};
 use conformance::raw::{
     JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey, TypeName,
 };
@@ -382,9 +382,13 @@ fn the_resource_guard_answers_too_large() {
     assert_eq!(runner.query(&query(two, 1)), Err(EngineError::TooLarge));
 }
 
-/// The probe names of a report, in its order.
-fn probe_names(report: &FalsifyReport) -> Vec<&str> {
-    report.probes.iter().map(|t| t.name.as_str()).collect()
+/// The `(probe, relation)` keys of a report, in its order.
+fn probe_keys(report: &FalsifyReport) -> Vec<(&str, Relation)> {
+    report
+        .probes
+        .iter()
+        .map(|t| (t.name.as_str(), t.relation))
+        .collect()
 }
 
 /// The registry is the runner's (`Runner/Falsify/Registry.lean`, pinned by `Tests/Falsify.lean`),
@@ -416,14 +420,14 @@ fn falsify_requests_report_every_probe() {
     let query = query(plan, 1);
     // Every intermediate result is within 100 rows (the joins have 8), so nothing is skipped.
     let report = runner.falsify(&query, 100).unwrap();
-    let names = probe_names(&report);
-    let mut unique = names.clone();
+    let keys = probe_keys(&report);
+    let mut unique = keys.clone();
     unique.sort_unstable();
     unique.dedup();
     assert_eq!(
         unique.len(),
-        names.len(),
-        "probe names are unique: {names:?}"
+        keys.len(),
+        "(probe, relation) keys are unique: {keys:?}"
     );
     assert!(report.probes.iter().any(|t| t.checked > 0), "{report:?}");
     assert!(report.probes.iter().all(|t| t.skipped == 0), "{report:?}");
@@ -432,7 +436,7 @@ fn falsify_requests_report_every_probe() {
     // Under a limit of 7, the comparisons at the joins are skipped, never violations; every
     // probe is still reported, in the same order.
     let limited = runner.falsify(&query, 7).unwrap();
-    assert_eq!(probe_names(&limited), names);
+    assert_eq!(probe_keys(&limited), keys);
     assert!(limited.probes.iter().any(|t| t.skipped > 0), "{limited:?}");
     assert!(
         limited.probes.iter().all(|t| t.violated == 0),

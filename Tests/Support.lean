@@ -61,9 +61,11 @@ def differOnError {s : Schema P} (cases : List (Plan P [] s × Plan P [] s)) : B
   (cases.all fun (p, q) => (run p).isNone || same p q) &&
     cases.any fun (p, q) => (run p).isNone && (run q).isSome
 
-/-- What a rule makes of a plan, evaluated as a bag; `none` if it does not fire. -/
-def fires {s : Schema P} (r : Rule P) (p : Plan P [] s) : Option (Option (List (List String))) :=
-  (r p).map runBag
+/-- What a rule makes of a plan, evaluated as a bag, paired with its certified
+guarantee; `none` if it does not fire. -/
+def fires {s : Schema P} (r : Rule P) (p : Plan P [] s) :
+    Option (Option (List (List String)) × Guarantee) :=
+  (r p).map fun (q, g) => (runBag q, g)
 
 /-- Every ordered pair of elements of `xs`. -/
 def pairsOf {α : Type} (xs : List α) : List (α × α) := xs.flatMap fun x => xs.map (x, ·)

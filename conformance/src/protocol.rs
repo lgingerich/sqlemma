@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 1;
+pub const PROTOCOL_VERSION: u64 = 2;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -79,7 +79,7 @@ pub struct ResultSet {
 }
 
 /// The relation a probe claims between the original and the rewritten plan (`SPEC.md` §6.5).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Relation {
     Equiv,
@@ -94,8 +94,8 @@ impl fmt::Display for Relation {
     }
 }
 
-/// What one probe did over one query: comparisons made, comparisons skipped by the row limit,
-/// and comparisons that violated the probe's relation (a subset of those made).
+/// What one `(probe, relation)` pair did over one query: comparisons made, comparisons skipped
+/// by the row limit, and comparisons that violated the guarantee (a subset of those made).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ProbeTally {
     pub name: String,
@@ -125,8 +125,8 @@ pub struct Violation {
     pub rewritten: Outcome,
 }
 
-/// What falsifying one query found: a tally for every registered probe, in registry order,
-/// and the first few violations (every violation is counted in the tallies).
+/// What falsifying one query found: a tally for every registered `(probe, relation)` pair, in
+/// registry order, and the first few violations (every violation is counted in the tallies).
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct FalsifyReport {
     pub probes: Vec<ProbeTally>,

@@ -8,8 +8,7 @@ public import Sqlemma.Rewrite.Join
 
 Proves inner join association in both directions (`join_assoc_right_equiv`,
 `join_assoc_right`, `join_assoc_left_equiv`, `join_assoc_left`) and the soundness
-of `joinAssocRight`, `joinAssocRightEquiv`, `joinAssocLeft` and
-`joinAssocLeftEquiv` (`SPEC.md` §6.5, §8.1, §12).
+of `joinAssocRight` and `joinAssocLeft` (`SPEC.md` §6.5, §8.1, §12).
 
 Both directions rest on one bag identity: where neither condition fails on the
 pairs it is evaluated on, the left-nested join is the right-nested one with its
@@ -339,10 +338,10 @@ These match a join nested in a join, whose schema index is a compound term
 (`SPEC.md` §4.3), so `split` cannot case the rule's `match` and the proofs case
 the plan by hand. -/
 
-/-- Soundness of `joinAssocRight` at `RefinesRemoveErr`. -/
+/-- Soundness of `joinAssocRight`. -/
 theorem joinAssocRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : joinAssocRight p = some q) :
-    RefinesRemoveErr C p q := by
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : joinAssocRight p = some (q, g)) :
+    Rel g C p q := by
   cases p with
   | join k l r c₂ =>
     cases k with
@@ -359,42 +358,21 @@ theorem joinAssocRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
             obtain ⟨herr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
             rw [← Expr.rename_renameOpt
               (PRen.mapHead_rightInv fun col _ hc => Col.inrAssoc_of_dropLeftAssoc col hc) c₂ hren]
-            exact join_assoc_right p₀ q₀ r c₁ c₂' (Expr.errorFree_sound herr)
-              (Expr.deterministic_core C c₁) (Expr.deterministic_core C c₂')
+            by_cases hc₁ : c₁.errorFree = true
+            · simp only [hc₁]
+              exact join_assoc_right_equiv p₀ q₀ r c₁ c₂' (Expr.errorFree_sound hc₁)
+                (Expr.errorFree_sound herr) (Expr.deterministic_core C c₁)
+                (Expr.deterministic_core C c₂')
+            · simp only [hc₁]
+              exact join_assoc_right p₀ q₀ r c₁ c₂' (Expr.errorFree_sound herr)
+                (Expr.deterministic_core C c₁) (Expr.deterministic_core C c₂')
       | _ => simp only [joinAssocRight, reduceCtorEq] at h
   | _ => simp only [joinAssocRight, reduceCtorEq] at h
 
-/-- Soundness of `joinAssocRightEquiv` at `Equiv`. -/
-theorem joinAssocRightEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : joinAssocRightEquiv p = some q) :
-    Equiv C p q := by
-  cases p with
-  | join k l r c₂ =>
-    cases k with
-    | inner =>
-      cases l with
-      | join k₁ p₀ q₀ c₁ =>
-        cases k₁ with
-        | inner =>
-          simp only [joinAssocRightEquiv] at h
-          cases hren : c₂.renameOpt (PRen.mapHead Col.dropLeftAssoc) with
-          | none => simp only [hren, reduceCtorEq] at h
-          | some c₂' =>
-            simp only [hren] at h
-            obtain ⟨herr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-            simp only [Bool.and_eq_true] at herr
-            rw [← Expr.rename_renameOpt
-              (PRen.mapHead_rightInv fun col _ hc => Col.inrAssoc_of_dropLeftAssoc col hc) c₂ hren]
-            exact join_assoc_right_equiv p₀ q₀ r c₁ c₂' (Expr.errorFree_sound herr.1)
-              (Expr.errorFree_sound herr.2) (Expr.deterministic_core C c₁)
-              (Expr.deterministic_core C c₂')
-      | _ => simp only [joinAssocRightEquiv, reduceCtorEq] at h
-  | _ => simp only [joinAssocRightEquiv, reduceCtorEq] at h
-
-/-- Soundness of `joinAssocLeft` at `RefinesRemoveErr`. -/
+/-- Soundness of `joinAssocLeft`. -/
 theorem joinAssocLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : joinAssocLeft p = some q) :
-    RefinesRemoveErr C p q := by
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : joinAssocLeft p = some (q, g)) :
+    Rel g C p q := by
   cases p with
   | join k l r c₁ =>
     cases k with
@@ -411,37 +389,16 @@ theorem joinAssocLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
             obtain ⟨herr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
             rw [← Expr.rename_renameOpt
               (PRen.mapHead_rightInv fun col _ hc => Col.inlAssoc_of_dropRightAssoc col hc) c₁ hren]
-            exact join_assoc_left l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr)
-              (Expr.deterministic_core C c₁') (Expr.deterministic_core C c₂)
+            by_cases hc₂ : c₂.errorFree = true
+            · simp only [hc₂]
+              exact join_assoc_left_equiv l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr)
+                (Expr.errorFree_sound hc₂) (Expr.deterministic_core C c₁')
+                (Expr.deterministic_core C c₂)
+            · simp only [hc₂]
+              exact join_assoc_left l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr)
+                (Expr.deterministic_core C c₁') (Expr.deterministic_core C c₂)
       | _ => simp only [joinAssocLeft, reduceCtorEq] at h
   | _ => simp only [joinAssocLeft, reduceCtorEq] at h
-
-/-- Soundness of `joinAssocLeftEquiv` at `Equiv`. -/
-theorem joinAssocLeftEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : joinAssocLeftEquiv p = some q) :
-    Equiv C p q := by
-  cases p with
-  | join k l r c₁ =>
-    cases k with
-    | inner =>
-      cases r with
-      | join k₂ q₀ r₀ c₂ =>
-        cases k₂ with
-        | inner =>
-          simp only [joinAssocLeftEquiv] at h
-          cases hren : c₁.renameOpt (PRen.mapHead Col.dropRightAssoc) with
-          | none => simp only [hren, reduceCtorEq] at h
-          | some c₁' =>
-            simp only [hren] at h
-            obtain ⟨herr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-            simp only [Bool.and_eq_true] at herr
-            rw [← Expr.rename_renameOpt
-              (PRen.mapHead_rightInv fun col _ hc => Col.inlAssoc_of_dropRightAssoc col hc) c₁ hren]
-            exact join_assoc_left_equiv l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr.1)
-              (Expr.errorFree_sound herr.2) (Expr.deterministic_core C c₁')
-              (Expr.deterministic_core C c₂)
-      | _ => simp only [joinAssocLeftEquiv, reduceCtorEq] at h
-  | _ => simp only [joinAssocLeftEquiv, reduceCtorEq] at h
 
 /-! ## Non-vacuity examples -/
 

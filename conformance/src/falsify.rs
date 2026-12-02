@@ -36,16 +36,19 @@ pub struct Found {
 pub struct Falsified {
     /// Query records the runner falsified.
     pub queries: u64,
-    /// Per probe, in the runner's registry order.
+    /// Per `(probe, relation)` pair, in the runner's registry order.
     pub probes: Vec<ProbeTally>,
     /// The violations the runner listed, by record line. The runner lists a few per query and
     /// counts every one in `probes`.
     pub violations: Vec<Found>,
 }
 
-/// Adds `tally` into the tally of the same probe in `into`, or appends it.
+/// Adds `tally` into the tally of the same `(probe, relation)` pair in `into`, or appends it.
 fn merge_tally(into: &mut Vec<ProbeTally>, tally: &ProbeTally) {
-    match into.iter_mut().find(|t| t.name == tally.name) {
+    match into
+        .iter_mut()
+        .find(|t| t.name == tally.name && t.relation == tally.relation)
+    {
         Some(t) => {
             t.checked += tally.checked;
             t.skipped += tally.skipped;
@@ -237,6 +240,7 @@ pub fn render(runs: &[FileRun<Falsified>]) -> String {
 mod tests {
     use super::*;
     use crate::exclusions::Exclusions;
+    use crate::protocol::Relation;
     use crate::schedule::{Options, run_files};
     use crate::suite::parse;
     use crate::testing::Fake;
@@ -267,6 +271,25 @@ mod tests {
     const TABLES: &str = "statement ok\nCREATE TABLE t(a INTEGER)\n\n\
                           statement ok\nCREATE TABLE wrong(a INTEGER)\n\n\
                           statement ok\nCREATE TABLE slow(a INTEGER)\n\n";
+
+    #[test]
+    fn merge_tally_keeps_distinct_relations_for_the_same_probe_separate() {
+        let mut tallies = Vec::new();
+        let mk = |relation, checked| ProbeTally {
+            name: "filterSplit".into(),
+            relation,
+            checked,
+            skipped: 0,
+            violated: 0,
+        };
+        merge_tally(&mut tallies, &mk(Relation::Equiv, 2));
+        merge_tally(&mut tallies, &mk(Relation::RefinesRemoveErr, 3));
+        merge_tally(&mut tallies, &mk(Relation::Equiv, 5));
+        assert_eq!(
+            tallies,
+            [mk(Relation::Equiv, 7), mk(Relation::RefinesRemoveErr, 3)]
+        );
+    }
 
     #[test]
     fn every_query_check_would_run_is_falsified_and_counted() {

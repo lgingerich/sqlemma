@@ -10,8 +10,9 @@ inputs of `Tests/Support.lean`: `NULL`s, duplicate rows, an empty input and a ro
 on which a predicate fails, over predicates that can and cannot fail. A law that
 is `Equiv` only under a side condition is shown to differ only where the original
 fails, and to remove an error on some case. Each of these rules of
-`Rewrite/Filter.lean` is shown to fire on a match, agreeing with `exec`, and to
-return `none` on a near miss.
+`Rewrite/Filter.lean` is shown to fire on a match, agreeing with `exec` and
+returning the strongest certified `Guarantee`, and to return `none` on a near
+miss.
 
 The non-laws that explain the side conditions are pinned as counterexamples.
 -/
@@ -29,27 +30,25 @@ def filterAndErrB : Plan P [] IT :=
   .filter scanT (.and (.eq c0 (int 1))
     (.eq (call2 .div (int 1) (call2 .sub (int 2) c0)) (int 1)))
 
-#guard (filterSplit filterAndSafe).isSome = true
-#guard (filterSplitEquiv filterAndSafe).isSome = true
+#guard fires filterSplit filterAndSafe = some (runBag filterAndSafe, .equiv)
 #guard (filterSplit (.filter scanT (.eq c0 (int 1)))).isNone = true
 #guard (filterSplit scanT).isNone = true
 
--- When `b` can error: `filterSplit` fires (`RefinesRemoveErr`), `filterSplitEquiv` does not (`Equiv`).
-#guard (filterSplit filterAndErrB).isSome = true
-#guard (filterSplitEquiv filterAndErrB).isNone = true
+-- When `b` can error: `filterSplit` certifies `.refinesRemoveErr`, not `.equiv`.
+#guard fires filterSplit filterAndErrB = some (some [["1", "a"], ["1", "a"]], .refinesRemoveErr)
 
 -- Counterexample: `filterSplit` removes an error on row `(2, NULL)` when `a` rejects it!
 #guard run filterAndErrB = none
-#guard (filterSplit filterAndErrB).bind run = some [["1", "a"], ["1", "a"]]
+#guard (filterSplit filterAndErrB).bind (fun (q, _) => run q) = some [["1", "a"], ["1", "a"]]
 
--- Bag agreement on `filterSplitEquiv` and round-trip `filterMerge`
-#guard (filterSplitEquiv filterAndSafe).bind runBag = runBag filterAndSafe
-#guard ((filterSplitEquiv filterAndSafe).bind filterMerge).bind runBag = runBag filterAndSafe
-#guard (filterSplitEquiv (.filter (.scan tE) (.and (.eq c0 (int 1)) (.isNull c1)))).bind runBag =
-  some []
+-- Bag agreement on `filterSplit` (`.equiv`) and round-trip `filterMerge`
+#guard ((filterSplit filterAndSafe).bind fun (q, _) => fires filterMerge q) =
+  some (runBag filterAndSafe, .equiv)
+#guard fires filterSplit (.filter (.scan tE) (.and (.eq c0 (int 1)) (.isNull c1))) =
+  some (some [], .equiv)
 
 -- `filterMerge` refuses when outer predicate can error, or when input is not stacked filters
-#guard ((filterSplit filterAndErrB).bind filterMerge).isNone = true
+#guard ((filterSplit filterAndErrB).bind fun (q, _) => filterMerge q).isNone = true
 #guard (filterMerge filterAndSafe).isNone = true
 #guard (filterMerge scanT).isNone = true
 
@@ -70,21 +69,21 @@ def filterAndErrB : Plan P [] IT :=
 #guard runBag (.filter (.filter numsZ nonZero) inv) = some [["1"], ["1"]]
 #guard run (.filter (.filter numsZ inv) nonZero) = none
 
--- `filterComm` checks the predicate that moves inward; `filterCommEquiv` both.
-#guard fires filterComm (.filter (.filter numsZ inv) gtOne) = some (some [])
+-- `filterComm` checks the predicate that moves inward; `.equiv` when both are error-free,
+-- `.refinesRemoveErr` when only the inner predicate can fail.
+#guard fires filterComm (.filter (.filter numsZ inv) gtOne) = some (some [], .refinesRemoveErr)
 #guard fires filterComm (.filter (.filter numsZ nonZero) inv) = none
 #guard fires filterComm (.filter numsZ inv) = none
-#guard fires filterCommEquiv (.filter (.filter nums isOne) gtOne) =
-  some (runBag (.filter (.filter nums isOne) gtOne))
-#guard fires filterCommEquiv (.filter (.filter numsZ inv) gtOne) = none
-#guard fires filterCommEquiv (.filter (.filter numsZ gtOne) inv) = none
+#guard fires filterComm (.filter (.filter nums isOne) gtOne) =
+  some (runBag (.filter (.filter nums isOne) gtOne), .equiv)
+#guard fires filterComm (.filter (.filter numsZ gtOne) inv) = none
 
 /-! ## Literal predicates -/
 
 -- `σ[TRUE](p) = p`, errors included.
 #guard inputs.all fun p => same (.filter p (bool true)) p
-#guard fires filterTrue (.filter nums (bool true)) = some (runBag nums)
-#guard fires filterTrue (.filter boomP (bool true)) = some none
+#guard fires filterTrue (.filter nums (bool true)) = some (runBag nums, .equiv)
+#guard fires filterTrue (.filter boomP (bool true)) = some (none, .equiv)
 #guard fires filterTrue (.filter nums (bool false)) = none
 #guard fires filterTrue (.filter nums (null .bool)) = none
 #guard fires filterTrue (.filter nums (.not (bool false))) = none
@@ -99,14 +98,12 @@ def filterAndErrB : Plan P [] IT :=
 #guard differOnError (inputs.flatMap fun p =>
   [((.filter p (bool false) : Plan P [] I1), none0), (.filter p (null .bool), none0)])
 
-#guard fires filterFalse (.filter boomP (bool false)) = some (some [])
-#guard fires filterFalse (.filter nums (null .bool)) = some (some [])
+#guard fires filterFalse (.filter boomP (bool false)) = some (some [], .refinesRemoveErr)
+#guard fires filterFalse (.filter nums (bool false)) = some (some [], .equiv)
+#guard fires filterFalse (.filter nums (null .bool)) = some (some [], .equiv)
+#guard fires filterFalse (.filter numsZ (null .bool)) = some (some [], .equiv)
 #guard fires filterFalse (.filter nums (bool true)) = none
 #guard fires filterFalse (.filter nums isOne) = none
-#guard fires filterFalseEquiv (.filter nums (bool false)) = some (some [])
-#guard fires filterFalseEquiv (.filter numsZ (null .bool)) = some (some [])
-#guard fires filterFalseEquiv (.filter boomP (bool false)) = none
-#guard fires filterFalseEquiv (.filter nums (bool true)) = none
 
 /-! ## Through `UNION ALL` -/
 
@@ -116,7 +113,7 @@ def filterAndErrB : Plan P [] IT :=
 #guard run (.filter (.setOp .union true nums numsZ) inv) = none
 
 #guard fires filterPushUnion (.filter (.setOp .union true nums nums) isOne) =
-  some (some [["1"], ["1"], ["1"], ["1"]])
+  some (some [["1"], ["1"], ["1"], ["1"]], .equiv)
 #guard fires filterPushUnion (.filter (.setOp .union false nums nums) isOne) = none
 #guard fires filterPushUnion (.filter nums isOne) = none
 #guard fires filterPushUnion (.setOp .union true nums nums) = none
@@ -133,7 +130,7 @@ def filterAndErrB : Plan P [] IT :=
 #guard run (.join .inner numsZ nums (.and eqLR (onLeft inv))) = none
 
 #guard fires filterIntoJoin (.filter (.join .inner nums nums eqLR) (onRight gtOne)) =
-  some (some [["2", "2"]])
+  some (some [["2", "2"]], .equiv)
 #guard fires filterIntoJoin (.filter (.join .inner numsZ nums eqLR) (onLeft inv)) = none
 #guard fires filterIntoJoin (.join .inner nums nums eqLR) = none
 
@@ -165,28 +162,22 @@ def filterAndErrB : Plan P [] IT :=
     ["1", "NULL"], ["1", "NULL"]]
 
 #guard fires filterPushJoinLeft (.filter (.join .inner numsZ nums (onLeft inv)) (onLeft nonZero)) =
-  some (runBag (.join .inner (.filter numsZ nonZero) nums (onLeft inv)))
-#guard fires filterPushJoinLeftEquiv
-  (.filter (.join .inner numsZ nums (onLeft inv)) (onLeft nonZero)) = none
-#guard fires filterPushJoinLeftEquiv (.filter (.join .inner nums nums eqLR) (onLeft isOne)) =
-  some (runBag (.filter (.join .inner nums nums eqLR) (onLeft isOne)))
+  some (runBag (.join .inner (.filter numsZ nonZero) nums (onLeft inv)), .refinesRemoveErr)
+#guard fires filterPushJoinLeft (.filter (.join .inner nums nums eqLR) (onLeft isOne)) =
+  some (runBag (.filter (.join .inner nums nums eqLR) (onLeft isOne)), .equiv)
 -- Near misses: a predicate on the right or on both sides, or one that can fail.
 #guard fires filterPushJoinLeft (.filter (.join .inner nums nums eqLR) (onRight isOne)) = none
 #guard fires filterPushJoinLeft (.filter (.join .inner nums nums eqLR) (call2 (.lt .int) jl jr)) = none
 #guard fires filterPushJoinLeft (.filter (.join .inner numsZ none0 eqLR) (onLeft inv)) = none
 #guard fires filterPushJoinRight (.filter (.join .inner nums nums eqLR) (onRight gtOne)) =
-  some (some [["2", "2"]])
+  some (some [["2", "2"]], .equiv)
 #guard fires filterPushJoinRight (.filter (.join .inner nums numsZ (onRight inv)) (onRight nonZero))
-  = some (runBag (.join .inner nums (.filter numsZ nonZero) (onRight inv)))
-#guard fires filterPushJoinRightEquiv
-  (.filter (.join .inner nums numsZ (onRight inv)) (onRight nonZero)) = none
-#guard fires filterPushJoinRightEquiv (.filter (.join .inner nums nums eqLR) (onRight gtOne)) =
-  some (some [["2", "2"]])
+  = some (runBag (.join .inner nums (.filter numsZ nonZero) (onRight inv)), .refinesRemoveErr)
 #guard fires filterPushJoinRight (.filter (.join .inner nums nums eqLR) (onLeft isOne)) = none
 #guard fires filterPushJoinRight (.filter (.join .inner none0 numsZ eqLR) (onRight inv)) = none
 -- A predicate on no column pushes either way.
-#guard (filterPushJoinLeft (.filter (.join .inner nums nums eqLR) (bool true))).isSome
-#guard (filterPushJoinRight (.filter (.join .inner nums nums eqLR) (bool true))).isSome
+#guard ((filterPushJoinLeft (.filter (.join .inner nums nums eqLR) (bool true))).map (·.2)) = some .equiv
+#guard ((filterPushJoinRight (.filter (.join .inner nums nums eqLR) (bool true))).map (·.2)) = some .equiv
 
 /-! ## Ternary partition: `(σ[e](p) ∪ σ[¬e](p)) ∪ σ[e IS NULL](p) → p` -/
 

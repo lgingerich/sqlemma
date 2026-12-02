@@ -188,60 +188,48 @@ theorem filter_push_union {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
 
 /-! ## Rule soundness -/
 
-/-- Soundness of `filterSplit` at `RefinesRemoveErr`. -/
+/-- Soundness of `filterSplit`. -/
 theorem filterSplit_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : filterSplit p = some q) :
-    RefinesRemoveErr C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : filterSplit p = some (q, g)) :
+    Rel g C p q := by
   unfold filterSplit at h
   split at h
-  · cases h; exact filter_split _ _ _
+  · rename_i p₀ a b
+    cases h
+    by_cases hb : b.errorFree = true
+    · simp only [hb]; exact filter_split_equiv p₀ a b (Expr.errorFree_sound hb)
+    · simp only [hb]; exact filter_split p₀ a b
   · cases h
 
-/-- Soundness of `filterSplitEquiv` at `Equiv`. -/
-theorem filterSplitEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterSplitEquiv p = some q) :
-    Equiv C p q := by
-  unfold filterSplitEquiv at h
-  split at h
-  · obtain ⟨hb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact filter_split_equiv _ _ _ (Expr.errorFree_sound hb)
-  · cases h
-
-/-- Soundness of `filterMerge` at `Equiv`. -/
+/-- Soundness of `filterMerge`. -/
 theorem filterMerge_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : filterMerge p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : filterMerge p = some (q, g)) :
+    Rel g C p q := by
   unfold filterMerge at h
   split at h
   · obtain ⟨hb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
     exact filter_merge _ _ _ (Expr.errorFree_sound hb)
   · cases h
 
-/-- Soundness of `filterComm` at `RefinesRemoveErr`. -/
+/-- Soundness of `filterComm`. -/
 theorem filterComm_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : filterComm p = some q) :
-    RefinesRemoveErr C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : filterComm p = some (q, g)) :
+    Rel g C p q := by
   unfold filterComm at h
   split at h
-  · obtain ⟨hb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact filter_comm _ _ _ (Expr.errorFree_sound hb)
+  · rename_i p₀ a b
+    obtain ⟨hb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    by_cases ha : a.errorFree = true
+    · simp only [ha]
+      exact filter_comm_equiv p₀ a b (Expr.errorFree_sound ha) (Expr.errorFree_sound hb)
+    · simp only [ha]
+      exact filter_comm p₀ a b (Expr.errorFree_sound hb)
   · cases h
 
-/-- Soundness of `filterCommEquiv` at `Equiv`. -/
-theorem filterCommEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterCommEquiv p = some q) :
-    Equiv C p q := by
-  unfold filterCommEquiv at h
-  split at h
-  · obtain ⟨hab, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    simp only [Bool.and_eq_true] at hab
-    exact filter_comm_equiv _ _ _ (Expr.errorFree_sound hab.2) (Expr.errorFree_sound hab.1)
-  · cases h
-
-/-- Soundness of `filterTrue` at `Equiv`. -/
+/-- Soundness of `filterTrue`. -/
 theorem filterTrue_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : filterTrue p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : filterTrue p = some (q, g)) :
+    Rel g C p q := by
   unfold filterTrue at h
   split at h
   · obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
@@ -249,33 +237,24 @@ theorem filterTrue_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
     exact filter_true _
   · cases h
 
-/-- Soundness of `filterFalse` at `RefinesRemoveErr`. -/
+/-- Soundness of `filterFalse`. -/
 theorem filterFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : filterFalse p = some q) :
-    RefinesRemoveErr C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : filterFalse p = some (q, g)) :
+    Rel g C p q := by
   unfold filterFalse at h
   split at h
-  · obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+  · rename_i p₀ e
+    obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
     obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit he
-    exact filter_false _ v hv
+    by_cases hp : p₀.errorFree = true
+    · simp only [hp]; exact filter_false_equiv p₀ v hv (Plan.errorFree_sound hp)
+    · simp only [hp]; exact filter_false p₀ v hv
   · cases h
 
-/-- Soundness of `filterFalseEquiv` at `Equiv`. -/
-theorem filterFalseEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : filterFalseEquiv p = some q) :
-    Equiv C p q := by
-  unfold filterFalseEquiv at h
-  split at h
-  · obtain ⟨hep, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    simp only [Bool.and_eq_true] at hep
-    obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit hep.1
-    exact filter_false_equiv _ v hv (Plan.errorFree_sound hep.2)
-  · cases h
-
-/-- Soundness of `filterPushUnion` at `Equiv`. -/
+/-- Soundness of `filterPushUnion`. -/
 theorem filterPushUnion_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : filterPushUnion p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : filterPushUnion p = some (q, g)) :
+    Rel g C p q := by
   unfold filterPushUnion at h
   split at h
   · cases h; exact filter_push_union _ _ _

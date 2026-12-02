@@ -8,8 +8,9 @@ For each law of `Laws/FilterPush.lean` that pushes a filter below `distinct` or
 `project`, both sides are evaluated with `exec` on the inputs of
 `Tests/Support.lean` (`NULL`s, duplicate rows, an empty input and a row on which
 a predicate fails), over predicates that can and cannot fail. Each rule is shown
-to fire on a match, agreeing with `exec`, and to return `none` on a near miss.
-The pushdowns into and below an inner join are tested in `Tests/Filter.lean`.
+to fire on a match, agreeing with `exec` and returning the strongest certified
+`Guarantee`, and to return `none` on a near miss. The pushdowns into and below
+an inner join are tested in `Tests/Filter.lean`.
 
 The non-laws are pinned as counterexamples: below `distinct`, a predicate that
 does not respect keys, on the `CI` dialect of `Tests/Guards.lean`, whose text
@@ -31,14 +32,12 @@ open Sqlemma.Tests Sqlemma.Tests.Support
 #guard run (.distinct (.filter numsZ inv)) = none
 #guard runBag (.filter (.distinct nums) gtOne) = some [["2"]]
 
-#guard fires filterPushDistinct (.filter (.distinct nums) isOne) = some (some [["1"]])
-#guard fires filterPushDistinct (.filter (.distinct numsZ) inv) = some none
-#guard fires filterPushDistinctEquiv (.filter (.distinct nums) isOne) = some (some [["1"]])
-#guard fires filterPushDistinctEquiv (.filter (.distinct numsZ) inv) = some none
+#guard fires filterPushDistinct (.filter (.distinct nums) isOne) = some (some [["1"]], .equiv)
+#guard fires filterPushDistinct (.filter (.distinct numsZ) inv) = some (none, .equiv)
 -- Near misses: the filter is below `distinct` already, or there is no `distinct`.
 #guard fires filterPushDistinct (.distinct (.filter nums isOne)) = none
 #guard fires filterPushDistinct (.filter nums isOne) = none
-#guard fires filterPushDistinctEquiv (.filter (.filter nums isOne) isOne) = none
+#guard fires filterPushDistinct (.filter (.filter nums isOne) isOne) = none
 
 /-! ### Non-injective keys -/
 
@@ -78,26 +77,24 @@ def ndA : Expr CI [.row T1] Postgres.Ty.bool := .notDistinct ciCol (.lit (some "
 -- representative of the key class, which `eval` also allows.
 #guard ciRun (.filter (.distinct Aa) ltA) = some [["A"]]
 #guard ltA.respectsKeys = false
-#guard (filterPushDistinct (.filter (.distinct aA) ltA)).isSome
-#guard (filterPushDistinctEquiv (.filter (.distinct aA) ltA)).isNone
+#guard ((filterPushDistinct (.filter (.distinct aA) ltA)).map (·.2)) = some .refines
 -- A key-respecting predicate has one truth value per key class: the sides agree, and the
--- `Equiv` rule fires (`CI`'s Boolean keys are injective).
+-- rule certifies `.equiv` (`CI`'s Boolean keys are injective).
 #guard ndA.respectsKeys = true
 #guard CI.keyIsId Postgres.Ty.bool = true
 #guard ciRun (.filter (.distinct aA) ndA) = some [["a"]]
 #guard ciRun (.distinct (.filter aA ndA)) = some [["a"]]
-#guard (filterPushDistinctEquiv (.filter (.distinct aA) ndA)).isSome
+#guard ((filterPushDistinct (.filter (.distinct aA) ndA)).map (·.2)) = some .equiv
 /-- `TRUE IS NOT DISTINCT FROM TRUE` over a Boolean row of `noId`, whose keys are
 never declared injective: it respects keys. -/
 def noIdNd : Expr noId [.row [Postgres.Ty.bool]] Postgres.Ty.bool :=
   let t : Expr noId [.row [Postgres.Ty.bool]] Postgres.Ty.bool := .lit (vb true)
   .notDistinct t t
 
--- Without injective Boolean keys the `Equiv` rule does not fire, even on a predicate that
--- respects keys.
+-- Without injective Boolean keys the rule certifies `.refines`, not `.equiv`, even on a
+-- predicate that respects keys.
 #guard noIdNd.respectsKeys = true
-#guard (filterPushDistinctEquiv (.filter (.distinct (.values .nil)) noIdNd)).isNone
-#guard (filterPushDistinct (.filter (.distinct (.values .nil)) noIdNd)).isSome
+#guard ((filterPushDistinct (.filter (.distinct (.values .nil)) noIdNd)).map (·.2)) = some .refines
 
 /-! ## Below `project`: `σ[e](π[es](p)) → π[es](σ[e[es]](p))` -/
 
@@ -131,15 +128,13 @@ def pushed (p : Plan P [] I1) (es : Exprs P [.row I1] I2) (e : Expr P [.row I2] 
 #guard run (pushed numsZ riskyEs (.isNull c1)).2 = none
 
 #guard fires filterPushProject (.filter (.project numsZ riskyEs) (call2 (.ne .int) c0 (int 0))) =
-  some (some [["1", "1"], ["1", "1"], ["2", "0"]])
-#guard fires filterPushProjectEquiv (.filter (.project nums safeEs) (.isNull c0)) =
-  some (some [["NULL", "0"]])
-#guard fires filterPushProjectEquiv (.filter (.project numsZ riskyEs) (call2 (.ne .int) c0 (int 0)))
-  = none
+  some (some [["1", "1"], ["1", "1"], ["2", "0"]], .refinesRemoveErr)
+#guard fires filterPushProject (.filter (.project nums safeEs) (.isNull c0)) =
+  some (some [["NULL", "0"]], .equiv)
 -- Near misses: a `project` with no filter above it, a filter below the `project`.
 #guard fires filterPushProject (.project nums safeEs) = none
 #guard fires filterPushProject (.project (.filter nums isOne) safeEs) = none
-#guard fires filterPushProjectEquiv (.filter nums isOne) = none
+#guard fires filterPushProject (.filter nums isOne) = none
 
 /-! ### `Sub.ofExprs` -/
 

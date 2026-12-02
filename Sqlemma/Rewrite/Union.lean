@@ -20,23 +20,23 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-- Commute a `UNION ALL`: `l ∪ r → r ∪ l`. Sound at `Equiv` (`unionComm_sound`). -/
+/-- Commute a `UNION ALL`: `l ∪ r → r ∪ l`. Certifies `.equiv` (`unionComm_sound`). -/
 def unionComm : Rule D
-  | _, _, .setOp .union true l r => some (.setOp .union true r l)
+  | _, _, .setOp .union true l r => some (.setOp .union true r l, .equiv)
   | _, _, _ => none
 
-/-- Right-associate a `UNION ALL`: `(a ∪ b) ∪ c → a ∪ (b ∪ c)`. Sound at `Equiv`
-(`unionAssoc_sound`). -/
+/-- Right-associate a `UNION ALL`: `(a ∪ b) ∪ c → a ∪ (b ∪ c)`. Certifies
+`.equiv` (`unionAssoc_sound`). -/
 def unionAssoc : Rule D
   | _, _, .setOp .union true (.setOp .union true a b) c =>
-    some (.setOp .union true a (.setOp .union true b c))
+    some (.setOp .union true a (.setOp .union true b c), .equiv)
   | _, _, _ => none
 
 /-- Drop an empty `values` input of a `UNION ALL`, on either side:
-`p ∪ ∅ → p` and `∅ ∪ p → p`. Sound at `Equiv` (`unionEmpty_sound`). -/
+`p ∪ ∅ → p` and `∅ ∪ p → p`. Certifies `.equiv` (`unionEmpty_sound`). -/
 def unionEmpty : Rule D
-  | _, _, .setOp .union true p (.values .nil) => some p
-  | _, _, .setOp .union true (.values .nil) p => some p
+  | _, _, .setOp .union true p (.values .nil) => some (p, .equiv)
+  | _, _, .setOp .union true (.values .nil) p => some (p, .equiv)
   | _, _, _ => none
 
 end Sqlemma

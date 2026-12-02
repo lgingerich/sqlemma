@@ -11,7 +11,7 @@ property each one establishes is defined in `Analyses/Property.lean`, and its
 soundness proof against `eval` lives in `Analyses/ErrorFreeSound.lean`,
 `Analyses/NullSound.lean` or `Analyses/KeysSound.lean`.
 
-The four Core (M1) analyses:
+The Core (M1) analyses:
 
 * `Expr.errorFree`, `Exprs.errorFree`, `Plan.errorFree`: no evaluation fails.
   `Exprs.errorFreeExcept` asks it only of the expressions at the columns a
@@ -21,6 +21,7 @@ The four Core (M1) analyses:
 * `Expr.nullRejects e i`: `e` is not `TRUE` when column `i` is `NULL`.
 * `Expr.respectsKeys`, `Exprs.respectsKeys`: key-equal inputs give key-equal
   results.
+* `Plan.deterministic`: every evaluation has at most one outcome.
 
 `notNull` and `nullRejects` share one abstract interpretation, `Expr.truthSet`,
 which computes the truth values an expression may take from what is known about
@@ -357,5 +358,20 @@ def Exprs.respectsKeys {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
   | _, .cons e es => e.respectsKeys && es.respectsKeys
 
 end
+
+/-! ## Determinism -/
+
+/-- Whether a plan is guaranteed to have at most one outcome (`SPEC.md` §7).
+In Core every expression is deterministic, so a plan can have several outcomes
+only at `distinct` or `UNION` without `ALL` over a schema that contains a type
+whose grouping key is not injective (`D.keyIsId t = false`). -/
+def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
+  | _, .scan _ => true
+  | _, .values _ => true
+  | _, .filter p _ => p.deterministic
+  | _, .project p _ => p.deterministic
+  | s, .distinct p => s.all D.keyIsId && p.deterministic
+  | _, .join .inner l r _ => l.deterministic && r.deterministic
+  | s, .setOp .union all l r => (all || s.all D.keyIsId) && l.deterministic && r.deterministic
 
 end Sqlemma

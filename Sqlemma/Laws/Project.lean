@@ -253,10 +253,10 @@ theorem project_push_union {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema
 
 /-! ## Rule soundness -/
 
-/-- Soundness of `projectId` at `Equiv`. -/
+/-- Soundness of `projectId`. -/
 theorem projectId_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : projectId p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : projectId p = some (q, g)) :
+    Rel g C p q := by
   unfold projectId at h
   split at h
   · split at h
@@ -271,44 +271,46 @@ theorem projectId_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     · cases h
   · cases h
 
-/-- Soundness of `projectFuse` at `RefinesRemoveErr`. -/
-theorem projectFuse_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : projectFuse p = some q) :
-    RefinesRemoveErr C p q := by
+/-- Soundness of `projectFuse`. -/
+theorem projectFuse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    {p q : Plan D Γ s} {g : Guarantee} (h : projectFuse p = some (q, g)) :
+    Rel g C p q := by
   unfold projectFuse at h
   split at h
-  · cases h; exact project_fuse _ _ _ (Exprs.deterministic_core C _)
-  · cases h
-
-/-- Soundness of `projectFuseEquiv` at `Equiv`. -/
-theorem projectFuseEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : projectFuseEquiv p = some q) :
-    Equiv C p q := by
-  unfold projectFuseEquiv at h
-  split at h
-  · obtain ⟨hes, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact project_fuse_equiv _ _ _ (Exprs.errorFree_sound hes) (Exprs.deterministic_core C _)
-  · cases h
-
-/-- Soundness of `projectPruneEquiv` at `Equiv`. -/
-theorem projectPruneEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : projectPruneEquiv p = some q) :
-    Equiv C p q := by
-  unfold projectPruneEquiv at h
-  split at h
-  · split at h
-    · rename_i cs hcs
-      obtain ⟨hef, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-      rw [← Exprs.ofCols_of_asCols _ hcs]
-      exact project_prune_equiv _ _ cs (fun c hc => Exprs.errorFreeExcept_sound hef c hc)
+  · rename_i p₀ es₁ es₂
+    cases h
+    by_cases hes : es₁.errorFree = true
+    · simp only [hes]
+      exact project_fuse_equiv p₀ es₁ es₂ (Exprs.errorFree_sound hes)
         (Exprs.deterministic_core C _)
+    · simp only [hes]
+      exact project_fuse p₀ es₁ es₂ (Exprs.deterministic_core C _)
+  · cases h
+
+/-- Soundness of `projectPrune`. -/
+theorem projectPrune_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : projectPrune p = some (q, g)) :
+    Rel g C p q := by
+  unfold projectPrune at h
+  split at h
+  · rename_i p₀ es es₂
+    split at h
+    · rename_i cs hcs
+      cases h
+      rw [← Exprs.ofCols_of_asCols _ hcs]
+      by_cases hef : (es.errorFreeExcept fun c => cs.contains c) = true
+      · simp only [hef]
+        exact project_prune_equiv p₀ es cs (fun c hc => Exprs.errorFreeExcept_sound hef c hc)
+          (Exprs.deterministic_core C _)
+      · simp only [hef]
+        exact project_prune p₀ es cs (Exprs.deterministic_core C _)
     · cases h
   · cases h
 
-/-- Soundness of `projectPushUnion` at `Equiv`. -/
+/-- Soundness of `projectPushUnion`. -/
 theorem projectPushUnion_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : projectPushUnion p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : projectPushUnion p = some (q, g)) :
+    Rel g C p q := by
   unfold projectPushUnion at h
   split at h
   · cases h; exact project_push_union _ _ _

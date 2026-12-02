@@ -10,8 +10,9 @@ import Tests.Support
 
 Join commutation and association are tested on the base table of
 `Tests/Guards.lean` and small `values` inputs: each rule fires on a match and
-agrees with `exec` on bags, `NULL`s and duplicates included, returns `none` on a
-near miss, and the error-removing association is shown to remove an error.
+agrees with `exec` on bags, `NULL`s and duplicates included, returns the
+strongest certified `Guarantee`, returns `none` on a near miss, and the
+error-removing association is shown to remove an error.
 
 For each law of condition simplification (`Laws/Join.lean`), `Laws/Union.lean`
 and `Laws/Distinct.lean`, both sides are evaluated with `exec` on the inputs of
@@ -35,19 +36,18 @@ def joinNonEmpty : Plan P [] (IT ++ IT) := selfJoin (.eq key0 key2)
 def joinWithErr : Plan P [] (IT ++ IT) :=
   selfJoin (.eq (call2 .div (int 1) (call2 .sub (int 2) key0)) (int 1))
 
-#guard (joinComm joinNonEmpty).isSome = true
+#guard fires joinComm joinNonEmpty = some (runBag joinNonEmpty, .equiv)
 #guard (joinComm scanT).isNone = true
-#guard (joinComm joinNonEmpty).bind runBag = runBag joinNonEmpty
-#guard (joinComm (selfJoin (.notDistinct key0 key2))).bind runBag =
-  runBag (selfJoin (.notDistinct key0 key2))
-#guard (joinComm (.join .inner (.scan tE) (.scan tT) (bool true))).bind runBag = some []
+#guard fires joinComm (selfJoin (.notDistinct key0 key2)) =
+  some (runBag (selfJoin (.notDistinct key0 key2)), .equiv)
+#guard fires joinComm (.join .inner (.scan tE) (.scan tT) (bool true)) = some (some [], .equiv)
 -- `joinComm` preserves errors unconditionally (`Equiv`)
 #guard run joinWithErr = none
-#guard (joinComm joinWithErr).bind run = none
+#guard fires joinComm joinWithErr = some (none, .equiv)
 
 /-! ## Join association
 
-`joinAssocRight`, `joinAssocRightEquiv`, `joinAssocLeft`, `joinAssocLeftEquiv`. -/
+`joinAssocRight`, `joinAssocLeft`. -/
 
 abbrev T1 : Schema P := [.int]
 abbrev T2 : Schema P := [.int]
@@ -93,25 +93,18 @@ def leftNestedErrOuter : Plan P [] ((T1 ++ T2) ++ T3) :=
     p3
     (.eq (call2 .div (int 1) (call2 .sub (int 2) colL1)) (int 1))
 
-#guard (joinAssocRight leftNestedSafe).isSome = true
-#guard (joinAssocRightEquiv leftNestedSafe).isSome = true
-#guard (joinAssocRight leftNestedSafe).bind runBag = runBag leftNestedSafe
-#guard (joinAssocRightEquiv leftNestedSafe).bind runBag = runBag leftNestedSafe
-#guard (joinAssocRight (.join .inner (.join .inner pEmpty1 p2 (.eq c0 c1)) p3 (.eq colL1 colL2))).bind runBag =
-  some []
+#guard fires joinAssocRight leftNestedSafe = some (runBag leftNestedSafe, .equiv)
+#guard fires joinAssocRight (.join .inner (.join .inner pEmpty1 p2 (.eq c0 c1)) p3 (.eq colL1 colL2)) =
+  some (some [], .equiv)
 -- Near misses
 #guard (joinAssocRight leftNestedCoupled).isNone = true
-#guard (joinAssocRightEquiv leftNestedCoupled).isNone = true
 #guard (joinAssocRight leftNestedErrOuter).isNone = true
-#guard (joinAssocRightEquiv leftNestedErrOuter).isNone = true
 #guard (joinAssocRight scanT).isNone = true
--- Erroring inner condition: `joinAssocRight` fires (`RefinesRemoveErr`), `joinAssocRightEquiv` refuses (`Equiv`)
-#guard (joinAssocRight leftNestedErrInner).isSome = true
-#guard (joinAssocRightEquiv leftNestedErrInner).isNone = true
+-- Erroring inner condition: `joinAssocRight` certifies `.refinesRemoveErr`, not `.equiv`.
 -- Counterexample: `leftNestedErrInner` errors (on `c1 = 2`), while right-associated plan filters `c1 = 2` out first!
 #guard run leftNestedErrInner = none
-#guard (joinAssocRight leftNestedErrInner).bind runBag =
-  some [["1", "1", "1"], ["1", "1", "1"], ["2", "1", "1"], ["NULL", "1", "1"]]
+#guard fires joinAssocRight leftNestedErrInner =
+  some (some [["1", "1", "1"], ["1", "1", "1"], ["2", "1", "1"], ["NULL", "1", "1"]], .refinesRemoveErr)
 
 -- Safe right-nested join: `p1 ⋈[c0 = c1] (p2 ⋈[c1 = c2] p3)`
 def rightNestedSafe : Plan P [] (T1 ++ (T2 ++ T3)) :=
@@ -133,25 +126,18 @@ def rightNestedErrOuter : Plan P [] (T1 ++ (T2 ++ T3)) :=
   .join .inner p1 (.join .inner p2 p3 (.eq c0 (int 1)))
     (.eq (call2 .div (int 1) (call2 .sub (int 2) colR0)) (int 1))
 
-#guard (joinAssocLeft rightNestedSafe).isSome = true
-#guard (joinAssocLeftEquiv rightNestedSafe).isSome = true
-#guard (joinAssocLeft rightNestedSafe).bind runBag = runBag rightNestedSafe
-#guard (joinAssocLeftEquiv rightNestedSafe).bind runBag = runBag rightNestedSafe
-#guard (joinAssocLeft (.join .inner pEmpty1 (.join .inner p2 p3 (.eq c0 c1)) (.eq colR0 colR1))).bind runBag =
-  some []
+#guard fires joinAssocLeft rightNestedSafe = some (runBag rightNestedSafe, .equiv)
+#guard fires joinAssocLeft (.join .inner pEmpty1 (.join .inner p2 p3 (.eq c0 c1)) (.eq colR0 colR1)) =
+  some (some [], .equiv)
 -- Near misses
 #guard (joinAssocLeft rightNestedCoupled).isNone = true
-#guard (joinAssocLeftEquiv rightNestedCoupled).isNone = true
 #guard (joinAssocLeft rightNestedErrOuter).isNone = true
-#guard (joinAssocLeftEquiv rightNestedErrOuter).isNone = true
 #guard (joinAssocLeft scanT).isNone = true
--- Erroring inner condition: `joinAssocLeft` fires (`RefinesRemoveErr`), `joinAssocLeftEquiv` refuses (`Equiv`)
-#guard (joinAssocLeft rightNestedErrInner).isSome = true
-#guard (joinAssocLeftEquiv rightNestedErrInner).isNone = true
+-- Erroring inner condition: `joinAssocLeft` certifies `.refinesRemoveErr`, not `.equiv`.
 -- Counterexample: `rightNestedErrInner` errors (on `p2` row `2`), while left-associated plan filters `c0 = c1` (`1 = 2` false) first!
 #guard run rightNestedErrInner = none
-#guard (joinAssocLeft rightNestedErrInner).bind runBag =
-  some [["1", "1", "1"], ["1", "1", "3"]]
+#guard fires joinAssocLeft rightNestedErrInner =
+  some (some [["1", "1", "1"], ["1", "1", "3"]], .refinesRemoveErr)
 
 /-! ## Join condition: a literal other than `TRUE`: `l ⋈[FALSE] r → ∅` -/
 
@@ -170,17 +156,15 @@ def rejectLits : List (Expr P [.row (I1 ++ I1)] .bool) := [bool false, null .boo
 #guard run (.join .inner none0 boomP (null .bool)) = none
 #guard runBag (.values .nil : Plan P [] (I1 ++ I1)) = some []
 
-#guard fires joinFalse (.join .inner boomP nums (bool false)) = some (some [])
-#guard fires joinFalse (.join .inner nums nums (null .bool)) = some (some [])
-#guard fires joinFalseEquiv (.join .inner nums numsZ (bool false)) = some (some [])
-#guard fires joinFalseEquiv (.join .inner none0 nums (null .bool)) = some (some [])
--- Near misses: a `TRUE` or non-literal condition, an input that may fail, not a join.
+#guard fires joinFalse (.join .inner boomP nums (bool false)) = some (some [], .refinesRemoveErr)
+#guard fires joinFalse (.join .inner nums boomP (null .bool)) = some (some [], .refinesRemoveErr)
+#guard fires joinFalse (.join .inner nums nums (null .bool)) = some (some [], .equiv)
+#guard fires joinFalse (.join .inner nums numsZ (bool false)) = some (some [], .equiv)
+#guard fires joinFalse (.join .inner none0 nums (null .bool)) = some (some [], .equiv)
+-- Near misses: a `TRUE` or non-literal condition, not a join.
 #guard fires joinFalse (.join .inner nums nums (bool true)) = none
 #guard fires joinFalse (.join .inner nums nums eqLR) = none
 #guard fires joinFalse (.join .inner nums nums (.not (bool true))) = none
-#guard fires joinFalseEquiv (.join .inner boomP nums (bool false)) = none
-#guard fires joinFalseEquiv (.join .inner nums boomP (null .bool)) = none
-#guard fires joinFalseEquiv (.join .inner nums nums (bool true)) = none
 #guard fires joinFalse (.filter nums (bool false)) = none
 
 /-! ## Join condition: split a conjunct off: `l ⋈[c ∧ e] r → σ[e](l ⋈[c] r)` -/
@@ -199,15 +183,11 @@ def rejectLits : List (Expr P [.row (I1 ++ I1)] .bool) := [bool false, null .boo
   some [["1", "1"], ["1", "1"], ["1", "1"], ["1", "1"]]
 
 #guard fires joinCondSplit (.join .inner numsZ nums (.and eqLR (onLeft inv))) =
-  some (runBag (.filter (.join .inner numsZ nums eqLR) (onLeft inv)))
+  some (runBag (.filter (.join .inner numsZ nums eqLR) (onLeft inv)), .refinesRemoveErr)
 #guard fires joinCondSplit (.join .inner nums nums (.and eqLR (onRight gtOne))) =
-  some (some [["2", "2"]])
-#guard fires joinCondSplitEquiv (.join .inner nums nums (.and eqLR (onRight gtOne))) =
-  some (some [["2", "2"]])
-#guard fires joinCondSplitEquiv (.join .inner numsZ nums (.and (onLeft inv) eqLR)) = some none
--- Near misses: the conjunct that would move can fail, the condition is not a
--- conjunction, the conjunction is a filter's.
-#guard fires joinCondSplitEquiv (.join .inner numsZ nums (.and eqLR (onLeft inv))) = none
+  some (some [["2", "2"]], .equiv)
+#guard fires joinCondSplit (.join .inner numsZ nums (.and (onLeft inv) eqLR)) = some (none, .equiv)
+-- Near misses: the condition is not a conjunction, or the conjunction is a filter's.
 #guard fires joinCondSplit (.join .inner nums nums eqLR) = none
 #guard fires joinCondSplit (.join .inner nums nums (.or eqLR (bool true))) = none
 #guard fires joinCondSplit (.filter nums (.and isOne gtOne)) = none
@@ -218,9 +198,9 @@ A Boolean rule simplifies a join condition through `Plan.rewriteExpr`, with the
 rule's own relation (`Plan.rewriteExpr_sound`); `andTrue` is `Equiv`. -/
 
 #guard fires (Plan.rewriteExpr andTrue) (.join .inner nums numsZ (.and eqLR (bool true))) =
-  some (runBag (.join .inner nums numsZ eqLR))
+  some (runBag (.join .inner nums numsZ eqLR), .equiv)
 #guard fires (Plan.rewriteExpr andTrue) (.join .inner numsZ nums (.and (bool true) (onLeft inv))) =
-  some none
+  some (none, .equiv)
 -- Near misses: no `TRUE` conjunct in the condition, and a `TRUE` conjunct in an input's filter,
 -- which the lift does not descend into.
 #guard fires (Plan.rewriteExpr andTrue) (.join .inner nums nums (.and eqLR (bool false))) = none
@@ -246,11 +226,11 @@ def uDistinct (l r : Plan P [] I1) : Plan P [] I1 := .setOp .union false l r
 -- The empty identity is `Equiv` on either side, errors included.
 #guard inputs.all fun p => same (uAll p none0) p && same (uAll none0 p) p
 
-#guard fires unionComm (uAll nums numsZ) = some (runBag (uAll numsZ nums))
-#guard fires unionComm (uAll boomP nums) = some none
-#guard fires unionAssoc (uAll (uAll nums numsZ) none0) = some (runBag (uAll nums numsZ))
-#guard fires unionEmpty (uAll nums none0) = some (runBag nums)
-#guard fires unionEmpty (uAll none0 boomP) = some none
+#guard fires unionComm (uAll nums numsZ) = some (runBag (uAll numsZ nums), .equiv)
+#guard fires unionComm (uAll boomP nums) = some (none, .equiv)
+#guard fires unionAssoc (uAll (uAll nums numsZ) none0) = some (runBag (uAll nums numsZ), .equiv)
+#guard fires unionEmpty (uAll nums none0) = some (runBag nums, .equiv)
+#guard fires unionEmpty (uAll none0 boomP) = some (none, .equiv)
 -- Near misses: `UNION` without `ALL` never fires (`SPEC.md` §2); association wants a left-nested
 -- union; the empty identity wants an empty `values` input, not one that is empty at runtime.
 #guard fires unionComm (uDistinct nums numsZ) = none
@@ -294,11 +274,11 @@ def oneRows : List (Plan P [] I1) := [vals [some 1], vals [none], boomP]
 #guard runBag (.distinct (vals [some 1, some 1])) = some [["1"]]
 #guard runBag (vals [some 1, some 1]) = some [["1"], ["1"]]
 
-#guard fires distinctIdem (.distinct (.distinct nums)) = some (some [["1"], ["2"], ["NULL"]])
-#guard fires distinctIdem (.distinct (.distinct boomP)) = some none
-#guard fires distinctValues (.distinct none0) = some (some [])
-#guard fires distinctValues (.distinct (vals [some 1])) = some (some [["1"]])
-#guard fires distinctValues (.distinct boomP) = some none
+#guard fires distinctIdem (.distinct (.distinct nums)) = some (some [["1"], ["2"], ["NULL"]], .equiv)
+#guard fires distinctIdem (.distinct (.distinct boomP)) = some (none, .equiv)
+#guard fires distinctValues (.distinct none0) = some (some [], .equiv)
+#guard fires distinctValues (.distinct (vals [some 1])) = some (some [["1"]], .equiv)
+#guard fires distinctValues (.distinct boomP) = some (none, .equiv)
 -- Near misses: one `distinct`, or another node between the two; two rows; no `distinct`.
 #guard fires distinctIdem (.distinct nums) = none
 #guard fires distinctIdem (.distinct (.filter (.distinct nums) isOne)) = none

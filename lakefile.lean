@@ -50,8 +50,8 @@ lean_lib Runner where
 lean_exe «sqlemma-run» where
   root := `Runner.Main
 
-/-- `#guard` tests of `exec` and the runner, and the axiom check; they run while
-this library builds. -/
+/-- `#guard` tests of `exec` and the runner, the axiom check and the registry
+soundness proof; they run while this library builds. -/
 lean_lib Tests where
   globs := #[.submodules `Tests]
 
@@ -60,14 +60,15 @@ lean_exe «sqlemma-test» where
   root := `Tests.Main
 
 /-- `lake test`: builds `Tests.AxiomCheck` (elaborating the axiom check without
-linking Mathlib C objects) and `sqlemma-test` (running every `#guard`), then runs
-the layering and escape-hatch scan from the package root. -/
+linking Mathlib C objects), `Tests.RegistrySound` (proving every falsification
+probe satisfies its guarantee) and `sqlemma-test` (running every `#guard`), then
+runs the layering and escape-hatch scan from the package root. -/
 @[test_driver]
 script test do
   let lake := (← getLakeInstall).lake.toString
   let s1 ← (← IO.Process.spawn {
     cmd := lake
-    args := #["build", "Tests.AxiomCheck", "sqlemma-test", "--wfail"]
+    args := #["build", "Tests.AxiomCheck", "Tests.RegistrySound", "sqlemma-test", "--wfail"]
   }).wait
   if s1 != 0 then return s1
   let pkg ← getRootPackage

@@ -8,11 +8,10 @@ public import Sqlemma.Rewrite.Join
 
 Proves inner join commutation (`join_comm`) and condition simplification
 (`join_false_equiv`, `join_false`, `join_cond_split_equiv`, `join_cond_split`),
-together with the soundness of `joinComm`, `joinFalse`, `joinFalseEquiv`,
-`joinCondSplit` and `joinCondSplitEquiv` (`SPEC.md` §6.5, §8.1, §12). Boolean
-simplification inside a condition needs no law of its own: it is any Boolean rule
-through `Plan.rewriteExpr` (an example closes this file). Inner join association
-is in `Laws/JoinAssoc.lean`.
+together with the soundness of `joinComm`, `joinFalse` and `joinCondSplit`
+(`SPEC.md` §6.5, §8.1, §12). Boolean simplification inside a condition needs no
+law of its own: it is any Boolean rule through `Plan.rewriteExpr` (an example
+closes this file). Inner join association is in `Laws/JoinAssoc.lean`.
 
 No theorem statement contains a schema cast or `HEq`; column layout is restored
 by `Plan.project` with `Exprs.ofCols`.
@@ -139,72 +138,51 @@ theorem join_cond_split [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 
 /-! ## Rule soundness -/
 
-/-- Soundness of `joinComm` at `Equiv`. -/
+/-- Soundness of `joinComm`. -/
 theorem joinComm_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : joinComm p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : joinComm p = some (q, g)) :
+    Rel g C p q := by
   unfold joinComm at h
   split at h
   · cases h; exact join_comm _ _ _
   · cases h
 
-/-- Soundness of `joinFalse` at `RefinesRemoveErr`. -/
+/-- Soundness of `joinFalse`. -/
 theorem joinFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : joinFalse p = some q) :
-    RefinesRemoveErr C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : joinFalse p = some (q, g)) :
+    Rel g C p q := by
   unfold joinFalse at h
   split at h
-  · obtain ⟨hc, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+  · rename_i l r c
+    obtain ⟨hc, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
     obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit hc
-    exact join_false _ _ v hv
+    by_cases hlr : (l.errorFree && r.errorFree) = true
+    · simp only [hlr]
+      simp only [Bool.and_eq_true] at hlr
+      exact join_false_equiv l r v hv (Plan.errorFree_sound hlr.1) (Plan.errorFree_sound hlr.2)
+    · simp only [hlr]
+      exact join_false l r v hv
   · cases h
 
-/-- Soundness of `joinFalseEquiv` at `Equiv`. -/
-theorem joinFalseEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : joinFalseEquiv p = some q) :
-    Equiv C p q := by
-  unfold joinFalseEquiv at h
-  split at h
-  · obtain ⟨hc, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    simp only [Bool.and_eq_true] at hc
-    obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit hc.1.1
-    exact join_false_equiv _ _ v hv (Plan.errorFree_sound hc.1.2) (Plan.errorFree_sound hc.2)
-  · cases h
-
-/-- Soundness of `joinCondSplit` at `RefinesRemoveErr`. The rule matches a
-conjunction inside a join, whose schema index is a compound term (`SPEC.md` §4.3),
-so `split` cannot case its `match` and the proof cases the plan by hand. -/
+/-- Soundness of `joinCondSplit`. The rule matches a conjunction inside a join,
+whose schema index is a compound term (`SPEC.md` §4.3), so `split` cannot case
+its `match` and the proof cases the plan by hand. -/
 theorem joinCondSplit_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : joinCondSplit p = some q) :
-    RefinesRemoveErr C p q := by
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : joinCondSplit p = some (q, g)) :
+    Rel g C p q := by
   cases p with
   | join k l r c =>
     cases k with
     | inner =>
       cases c with
       | and c e =>
-        simp only [joinCondSplit, Option.some.injEq] at h
-        subst h
-        exact join_cond_split l r c e
+        simp only [joinCondSplit, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        by_cases he : e.errorFree = true
+        · simp only [he]; exact join_cond_split_equiv l r c e (Expr.errorFree_sound he)
+        · simp only [he]; exact join_cond_split l r c e
       | _ => simp only [joinCondSplit, reduceCtorEq] at h
   | _ => simp only [joinCondSplit, reduceCtorEq] at h
-
-/-- Soundness of `joinCondSplitEquiv` at `Equiv`, cased by hand as
-`joinCondSplit_sound` is. -/
-theorem joinCondSplitEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} (h : joinCondSplitEquiv p = some q) :
-    Equiv C p q := by
-  cases p with
-  | join k l r c =>
-    cases k with
-    | inner =>
-      cases c with
-      | and c e =>
-        simp only [joinCondSplitEquiv] at h
-        obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-        exact join_cond_split_equiv l r c e (Expr.errorFree_sound he)
-      | _ => simp only [joinCondSplitEquiv, reduceCtorEq] at h
-  | _ => simp only [joinCondSplitEquiv, reduceCtorEq] at h
 
 /-! ## Non-vacuity examples -/
 
@@ -252,7 +230,7 @@ example [LawfulDialect D] (t₁ t₂ : Table D)
     (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
     Equiv [] (.join .inner (.scan t₁) (.scan t₂) (.and c (.lit (some (D.ofBool true)))))
       (.join .inner (.scan t₁) (.scan t₂) c) :=
-  Plan.rewriteExpr_sound (r := andTrue) (fun _ _ h => andTrue_sound h)
+  Plan.rewriteExpr_sound (r := andTrue) (fun _ _ _ h => andTrue_sound h)
     (by simp only [Plan.rewriteExpr, Expr.rewriteFirst, andTrue, Expr.boolLit?,
       LawfulDialect.toBool_ofBool, ↓reduceIte, Option.orElse, Option.map])
 

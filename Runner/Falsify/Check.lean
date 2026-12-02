@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Runner.Bound
 import Sqlemma.Core.Exec
+import Sqlemma.Core.Guarantee
 import Sqlemma.Rewrite.Rule
 
 /-!
@@ -8,14 +9,16 @@ import Sqlemma.Rewrite.Rule
 
 The checker of `SPEC.md` §9.4: for a query's plan, at every node, compare what a
 probe makes of the node with the node itself, by evaluating both with `exec`, and
-check the relation the probe claims. It runs on every query of the conformance
+check the guarantee the probe claims. It runs on every query of the conformance
 corpus (`conformance falsify`) with the registry of
 `Runner/Falsify/Registry.lean`, and on the hand-written cases of
 `Tests/Falsify.lean`, so a false candidate rule is found before anyone tries to
 prove it, and a rule already proved keeps being checked against `exec`.
 
-This is untrusted test tooling, like the rest of `Runner/`. Its relation tag is
-its own: the proof layer's `Guarantee` stays in `Core/Semantics.lean`.
+This is untrusted test tooling, like the rest of `Runner/`. It uses the library's
+own `Guarantee` (`Sqlemma/Core/Guarantee.lean`), and `Tests/RegistrySound.lean`
+proves that every probe in `Runner/Falsify/Registry.lean` satisfies the guarantee
+it returns.
 
 **Local comparison.** Each comparison is made at the node where the probe fires,
 not through the query root, so a parent operator (a filter that rejects the rows
@@ -44,31 +47,27 @@ open Lean (Json)
 
 variable {D : Dialect}
 
-/-- The relation a probe claims between the original and the rewritten plan: the
-three relations of `SPEC.md` §6.5, as the tooling's own tag. -/
-inductive Relation where
-  | equiv
-  | refines
-  | refinesRemoveErr
-  deriving DecidableEq, Repr
-
 /-- A candidate rule or law to falsify.
 
-At each node `p` of a query's plan, `rewrites p` are plans to compare with `p`
-itself, and `pairs p` are (original, rewritten) pairs of other plans to compare.
-A rule at the corpus's own nodes fills `rewrites` (`Probe.ofRule`), so the node is
-evaluated once however many rules fire there. Everything else fills `pairs`: a
-rule run on left-hand sides built from the node (`Probe.ofRuleOn`), and a law
-with no rule (`Probe.ofLaw`), such as the ternary partition, which at
-`filter p e` compares the `UNION ALL` of `p`'s rows where `e` is true, false and
-`NULL` with `p`. A pair may have another schema than the node: an outer
-projection built over a `project` node, for the projection fusion and pruning
-rules, selects other columns. -/
+At each node `p` of a query's plan, `rewrites p` are `(rewritten, guarantee)`
+pairs to compare with `p` itself, and `pairs p` are `(original, rewritten,
+guarantee)` triples of other plans to compare. A rule at the corpus's own nodes
+fills `rewrites` (`Probe.ofRule`), so the node is evaluated once however many
+rules fire there. Everything else fills `pairs`: a rule run on left-hand sides
+built from the node (`Probe.ofRuleOn`), and a law with no rule (`Probe.ofLaw`),
+such as the ternary partition, which at `filter p e` compares the `UNION ALL` of
+`p`'s rows where `e` is true, false and `NULL` with `p`. A pair may have another
+schema than the node: an outer projection built over a `project` node, for the
+projection fusion and pruning rules, selects other columns.
+
+`guarantees` lists the guarantees this probe pre-seeds in the report's tally
+array (with zero counts when it never fires); any other guarantee emitted at
+runtime is still checked and tallied. -/
 structure Probe (D : Dialect) where
   name : String
-  relation : Relation
-  rewrites : {s : Schema D} → Plan D [] s → List (Plan D [] s) := fun _ => []
-  pairs : {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u × Plan D [] u) := fun _ => []
+  guarantees : List Guarantee
+  rewrites : {s : Schema D} → Plan D [] s → List (Plan D [] s × Guarantee) := fun _ => []
+  pairs : {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u × Plan D [] u × Guarantee) := fun _ => []
 
 /-- Plans built from a node, of any schema: the left-hand sides a rule is run on
 when the corpus rarely contains them (`Runner/Falsify/Inputs.lean`). -/
@@ -80,29 +79,29 @@ abbrev PredicateBuilder (D : Dialect) :=
   {Γ : Ctx D} → Expr D Γ D.boolTy → List (Expr D Γ D.boolTy)
 
 /-- The probe of a plan rule at the corpus's own nodes: at a node `p` where
-`r p = some q`, compare `p` with `q`. -/
-def Probe.ofRule (name : String) (relation : Relation) (r : Rule D) : Probe D where
+`r p = some (q, g)`, compare `p` with `q` at guarantee `g`. -/
+def Probe.ofRule (name : String) (guarantees : List Guarantee) (r : Rule D) : Probe D where
   name := name
-  relation := relation
+  guarantees := guarantees
   rewrites p := (r p).toList
 
 /-- The probe of a plan rule on left-hand sides built from each node: every plan
-`lhs p` builds from a node `p` is compared with what `r` makes of it, where `r`
-fires. The rule itself, not a restatement of its law, is checked on the corpus's
-data, preconditions included. -/
-def Probe.ofRuleOn (name : String) (relation : Relation) (r : Rule D) (lhs : LhsBuilder D) :
+`lhs p` builds from a node `p` is compared with what `r` makes of it, at the
+guarantee `r` returns, where `r` fires. The rule itself, not a restatement of
+its law, is checked on the corpus's data, preconditions included. -/
+def Probe.ofRuleOn (name : String) (guarantees : List Guarantee) (r : Rule D) (lhs : LhsBuilder D) :
     Probe D where
   name := name
-  relation := relation
-  pairs p := (lhs p).filterMap fun ⟨_, q⟩ => (r q).map fun q' => ⟨_, q, q'⟩
+  guarantees := guarantees
+  pairs p := (lhs p).filterMap fun ⟨_, q⟩ => (r q).map fun (q', g) => ⟨_, q, q', g⟩
 
 /-- The probe of a law with no rule (`SPEC.md` §8.1): `pairs p` are the law's
-(original, rewritten) instances built from a node `p`. -/
-def Probe.ofLaw (name : String) (relation : Relation)
+(original, rewritten) instances built from a node `p`, checked at guarantee `g`. -/
+def Probe.ofLaw (name : String) (g : Guarantee)
     (pairs : {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u × Plan D [] u)) : Probe D where
   name := name
-  relation := relation
-  pairs := pairs
+  guarantees := [g]
+  pairs p := (pairs p).map fun ⟨u, a, b⟩ => ⟨u, a, b, g⟩
 
 /-- At a `filter` or `join` node, the node with its predicate `e` replaced by each
 expression of `f e`; none at any other node. This instantiates an expression
@@ -126,10 +125,10 @@ def predicatePairs
 
 /-- The probe of an expression law with no rule, instantiated at every `filter`
 and `join` predicate by `f` (`predicatePairs`). -/
-def Probe.ofPredicateLaw (name : String) (relation : Relation)
+def Probe.ofPredicateLaw (name : String) (g : Guarantee)
     (f : {Γ : Ctx D} → Expr D Γ D.boolTy → List (Expr D Γ D.boolTy × Expr D Γ D.boolTy)) :
     Probe D :=
-  Probe.ofLaw name relation fun p => (predicatePairs f p).map (⟨_, ·⟩)
+  Probe.ofLaw name g fun p => (predicatePairs f p).map (⟨_, ·⟩)
 
 /-- Every node of a plan, in pre-order: the plan itself first, then the nodes of
 its children from left to right. A node's position in this list is its index in
@@ -159,11 +158,11 @@ def Outcome.of (render : {s : Schema D} → Row D s → List Json) {s : Schema D
     (rows.map fun row => let vals := render row; ((Json.arr vals.toArray).compress, vals)).mergeSort
       fun x y => decide (x.1 ≤ y.1)
 
-/-- Whether the rewritten plan's outcome `b` is allowed by `rel` given the
+/-- Whether the rewritten plan's outcome `b` is allowed by guarantee `g` given the
 original's outcome `a`: both errors hold; an error removed holds for
 `refinesRemoveErr` only; an error introduced never holds; two results must be
 equal as bags. -/
-def Relation.holds : Relation → Outcome → Outcome → Bool
+def holds : Guarantee → Outcome → Outcome → Bool
   | _, .error _, .error _ => true
   | .refinesRemoveErr, .error _, .ok _ => true
   | .refines, .error _, .ok _ => false
@@ -218,31 +217,48 @@ def violationOutcomes (a b : Outcome) : Shown × Shown :=
       | .error _ => []
     (Shown.of (rows a) a, Shown.of (rows b) b)
 
-/-- What one probe did over one query: comparisons made, comparisons skipped by
-the row limit, and comparisons that violated the probe's relation (a subset of
-those made). -/
+/-- What one `(probe, guarantee)` did over one query: comparisons made,
+comparisons skipped by the row limit, and comparisons that violated `relation`
+(a subset of those made). -/
 structure Tally where
   name : String
-  relation : Relation
+  relation : Guarantee
   checked : Nat
   skipped : Nat
   violated : Nat
 
-/-- A comparison that violated its probe's relation, at the node of the given
+/-- A comparison that violated its claimed guarantee, at the node of the given
 pre-order index (`Plan.nodes`). -/
 structure Violation where
   probe : String
-  relation : Relation
+  relation : Guarantee
   node : Nat
   original : Shown
   rewritten : Shown
 
-/-- The result of falsifying one query: a tally for every probe, in the order of
-the probe list (a probe that never fired has zero counts), and the first
-`maxViolations` violations. -/
+/-- The result of falsifying one query: a tally for every `(probe, guarantee)`
+pair (in the order of the probe list, with zero counts where a pair never fired),
+and the first `maxViolations` violations. -/
 structure Report where
   tallies : Array Tally
   violations : Array Violation
+
+/-- Precomputed tally indices for a probe's three possible guarantees, for O(1)
+updates in the inner loop of `falsify`. -/
+private structure ProbeSlots where
+  equiv : Option Nat := none
+  refines : Option Nat := none
+  refinesRemoveErr : Option Nat := none
+
+private def ProbeSlots.get (s : ProbeSlots) : Guarantee → Option Nat
+  | .equiv => s.equiv
+  | .refines => s.refines
+  | .refinesRemoveErr => s.refinesRemoveErr
+
+private def ProbeSlots.set (s : ProbeSlots) (idx : Nat) : Guarantee → ProbeSlots
+  | .equiv => { s with equiv := some idx }
+  | .refines => { s with refines := some idx }
+  | .refinesRemoveErr => { s with refinesRemoveErr := some idx }
 
 /-- Falsify `probes` over every node of `plan`, evaluating with `exec` under
 statement environment `env` and database `db`.
@@ -255,35 +271,51 @@ once, and only when some probe compares something with it within the limit. -/
 def falsify (render : {s : Schema D} → Row D s → List Json) (env : D.Env) (db : DB D)
     (size : String → Nat) (maxRows : Nat) (probes : List (Probe D)) {s : Schema D}
     (plan : Plan D [] s) : Report := Id.run do
-  let mut tallies : Array Tally := (probes.map fun pr =>
-    { name := pr.name, relation := pr.relation, checked := 0, skipped := 0, violated := 0 }).toArray
+  let mut tallies : Array Tally := #[]
+  let mut slots : Array ProbeSlots := #[]
+  for pr in probes do
+    let mut s : ProbeSlots := {}
+    for g in pr.guarantees do
+      let idx := tallies.size
+      tallies := tallies.push
+        { name := pr.name, relation := g, checked := 0, skipped := 0, violated := 0 }
+      s := s.set idx g
+    slots := slots.push s
   let mut violations : Array Violation := #[]
   for (⟨_, p⟩, node) in (Plan.nodes plan).zipIdx do
     let evalOf {s : Schema D} (q : Plan D [] s) : Outcome := Outcome.of render (exec env db .nil q)
     let within {s : Schema D} (q : Plan D [] s) : Bool := (Plan.rowBound size q).2 ≤ maxRows
     let here := Thunk.mk fun _ => evalOf p
     for (pr, k) in probes.zipIdx do
-      -- Each comparison: whether both sides are within the limit, and how to evaluate
-      -- them. A pair's sides may have another schema than the node, so they are kept as
-      -- their bounds and evaluations rather than as plans.
-      let comparisons : List (Bool × (Unit → Outcome) × (Unit → Outcome)) :=
-        (pr.rewrites p).map (fun b =>
-          (within p && within b, fun (_ : Unit) => here.get, fun (_ : Unit) => evalOf b)) ++
-        (pr.pairs p).map fun ⟨_, a, b⟩ =>
-          (within a && within b, fun (_ : Unit) => evalOf a, fun (_ : Unit) => evalOf b)
-      for (ok, evalA, evalB) in comparisons do
+      -- Each comparison: whether both sides are within the limit, its guarantee, and
+      -- how to evaluate both sides. A pair's sides may have another schema than the
+      -- node, so they are kept as their bounds and evaluations rather than as plans.
+      let comparisons : List (Bool × Guarantee × (Unit → Outcome) × (Unit → Outcome)) :=
+        (pr.rewrites p).map (fun (b, g) =>
+          (within p && within b, g, fun (_ : Unit) => here.get, fun (_ : Unit) => evalOf b)) ++
+        (pr.pairs p).map fun ⟨_, a, b, g⟩ =>
+          (within a && within b, g, fun (_ : Unit) => evalOf a, fun (_ : Unit) => evalOf b)
+      for (ok, g, evalA, evalB) in comparisons do
+        let idx ← match (slots[k]?.getD {}).get g with
+          | some i => pure i
+          | none =>
+            let i := tallies.size
+            tallies := tallies.push
+              { name := pr.name, relation := g, checked := 0, skipped := 0, violated := 0 }
+            slots := slots.modify k fun s => s.set i g
+            pure i
         unless ok do
-          tallies := tallies.modify k fun t => { t with skipped := t.skipped + 1 }
+          tallies := tallies.modify idx fun t => { t with skipped := t.skipped + 1 }
           continue
         let ra := evalA ()
         let rb := evalB ()
-        let held := pr.relation.holds ra rb
-        tallies := tallies.modify k fun t =>
+        let held := holds g ra rb
+        tallies := tallies.modify idx fun t =>
           { t with checked := t.checked + 1, violated := t.violated + (if held then 0 else 1) }
         if !held && violations.size < maxViolations then
           let (original, rewritten) := violationOutcomes ra rb
           violations := violations.push
-            { probe := pr.name, relation := pr.relation, node, original, rewritten }
+            { probe := pr.name, relation := g, node, original, rewritten }
   return { tallies, violations }
 
 end Sqlemma.Runner

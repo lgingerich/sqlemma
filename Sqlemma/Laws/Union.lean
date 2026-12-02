@@ -65,28 +65,28 @@ theorem union_empty_left {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D} (
 
 /-! ## Rule soundness -/
 
-/-- Soundness of `unionComm` at `Equiv`. -/
+/-- Soundness of `unionComm`. -/
 theorem unionComm_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : unionComm p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : unionComm p = some (q, g)) :
+    Rel g C p q := by
   unfold unionComm at h
   split at h
   · cases h; exact union_comm _ _
   · cases h
 
-/-- Soundness of `unionAssoc` at `Equiv`. -/
+/-- Soundness of `unionAssoc`. -/
 theorem unionAssoc_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : unionAssoc p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : unionAssoc p = some (q, g)) :
+    Rel g C p q := by
   unfold unionAssoc at h
   split at h
   · cases h; exact union_assoc _ _ _
   · cases h
 
-/-- Soundness of `unionEmpty` at `Equiv`. -/
+/-- Soundness of `unionEmpty`. -/
 theorem unionEmpty_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    {p q : Plan D Γ s} (h : unionEmpty p = some q) :
-    Equiv C p q := by
+    {p q : Plan D Γ s} {g : Guarantee} (h : unionEmpty p = some (q, g)) :
+    Rel g C p q := by
   unfold unionEmpty at h
   split at h
   · cases h; exact union_empty_right _

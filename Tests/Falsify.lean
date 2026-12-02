@@ -23,9 +23,10 @@ show that it reports:
   and at a join's condition.
 
 The registry (`Runner/Falsify/Registry.lean`) is tested by properties, not by
-counts: its names and relations are pinned once, every probe fires on some
+counts: its `(probe, guarantee)` pairs are pinned once, every pair fires on some
 witness plan, and no witness violates any probe. Exact counts remain only where a
-test pins one input builder and the precondition the rule checks on its inputs.
+test pins one input builder and the preconditions the unified rule checks on its
+inputs.
 
 The wire form of a `falsify` request is pinned in `Tests/Runner.lean`. The Rust
 tests (`conformance/src/protocol.rs`) read this file and decode every violation
@@ -61,13 +62,17 @@ def check (vals : List (Option Int)) (probes : List (Probe P)) {s : Schema P}
   falsify (renderRow postgres) () (dbOf vals) (fun n => if n = "a" then vals.length else 0)
     maxRows probes plan
 
-/-- Each probe's name, pairs checked, pairs skipped and violations. -/
-def tallies (r : Report) : List (String × Nat × Nat × Nat) :=
-  r.tallies.toList.map fun t => (t.name, t.checked, t.skipped, t.violated)
+/-- Each probe's name, guarantee, pairs checked, pairs skipped and violations. -/
+def tallies (r : Report) : List (String × Guarantee × Nat × Nat × Nat) :=
+  r.tallies.toList.map fun t => (t.name, t.relation, t.checked, t.skipped, t.violated)
 
 /-- The listed violations as compact JSON, as a `falsify` response writes them. -/
 def violations (r : Report) : List String :=
   r.violations.toList.map fun v => v.toJson.compress
+
+/-- Override a rule's emitted guarantee to test the checker against false tags. -/
+def withGuarantee (g : Guarantee) (r : Rule P) : Rule P :=
+  fun p => (r p).map fun (q, _) => (q, g)
 
 /-- The scan of `a`. -/
 def scanA : Plan P [] I1 := .scan tA
@@ -82,29 +87,29 @@ def invIsOne : Expr P [.row I1] .bool := .eq (call2 .div (int 1) c0) (int 1)
 
 /-- Drop any filter: false as an `equiv` rule. -/
 def dropFilter : Rule P
-  | _, _, .filter p _ => some p
+  | _, _, .filter p _ => some (p, .equiv)
   | _, _, _ => none
 
-def dropFilterProbe : Probe P := .ofRule "dropFilter" .equiv dropFilter
+def dropFilterProbe : Probe P := .ofRule "dropFilter" [.equiv] dropFilter
 
 -- The filter drops the row 2: a violation at the root, showing the extra row.
 #guard tallies (check [some 1, some 2] [dropFilterProbe] (.filter scanA isOne))
-  = [("dropFilter", 1, 0, 1)]
+  = [("dropFilter", .equiv, 1, 0, 1)]
 #guard violations (check [some 1, some 2] [dropFilterProbe] (.filter scanA isOne))
   = [r#"{"node":0,"original":{"rows":{"count":1,"sample":[]}},"probe":"dropFilter","relation":"equiv","rewritten":{"rows":{"count":2,"sample":[[2]]}}}"#]
 -- Near miss: on a table where the filter drops nothing, the rule is not caught.
 #guard tallies (check [some 1, some 1] [dropFilterProbe] (.filter scanA isOne))
-  = [("dropFilter", 1, 0, 0)]
+  = [("dropFilter", .equiv, 1, 0, 0)]
 
 /-- Drop a filter directly over a scan: false as an `equiv` rule. -/
 def dropScanFilter : Rule P
-  | _, _, .filter (.scan t) _ => some (.scan t)
+  | _, _, .filter (.scan t) _ => some (.scan t, .equiv)
   | _, _, _ => none
 
 -- The comparison is made at the node, not at the root: the rule fires only at
 -- node 1, under a filter that keeps no row, so the two whole queries agree, but the
 -- difference is still found at node 1.
-#guard violations (check [some 1, some 2] [.ofRule "dropScanFilter" .equiv dropScanFilter]
+#guard violations (check [some 1, some 2] [.ofRule "dropScanFilter" [.equiv] dropScanFilter]
     (.filter (.filter scanA isOne) (bool false)))
   = [r#"{"node":1,"original":{"rows":{"count":1,"sample":[]}},"probe":"dropScanFilter","relation":"equiv","rewritten":{"rows":{"count":2,"sample":[[2]]}}}"#]
 
@@ -115,39 +120,43 @@ def splitPlan : Plan P [] I1 := .filter scanA (.and isOne invIsOne)
 
 -- `filterSplit` removes the error: a violation of `equiv`, allowed by `refinesRemoveErr`.
 #guard tallies (check [some 1, some 0]
-    [.ofRule "splitAsEquiv" .equiv filterSplit,
-     .ofRule "splitAsRefines" .refines filterSplit,
-     .ofRule "splitAsRemoveErr" .refinesRemoveErr filterSplit] splitPlan)
-  = [("splitAsEquiv", 1, 0, 1), ("splitAsRefines", 1, 0, 1), ("splitAsRemoveErr", 1, 0, 0)]
-#guard violations (check [some 1, some 0] [.ofRule "splitAsEquiv" .equiv filterSplit] splitPlan)
+    [.ofRule "splitAsEquiv" [.equiv] (withGuarantee .equiv filterSplit),
+     .ofRule "splitAsRefines" [.refines] (withGuarantee .refines filterSplit),
+     .ofRule "splitAsRemoveErr" [.refinesRemoveErr] filterSplit] splitPlan)
+  = [("splitAsEquiv", .equiv, 1, 0, 1), ("splitAsRefines", .refines, 1, 0, 1),
+     ("splitAsRemoveErr", .refinesRemoveErr, 1, 0, 0)]
+#guard violations (check [some 1, some 0]
+    [.ofRule "splitAsEquiv" [.equiv] (withGuarantee .equiv filterSplit)] splitPlan)
   = [r#"{"node":0,"original":{"error":null},"probe":"splitAsEquiv","relation":"equiv","rewritten":{"rows":{"count":1,"sample":[[1]]}}}"#]
 -- Near miss: with no row on which `b` errors, all three hold.
 #guard tallies (check [some 1, some 2]
-    [.ofRule "splitAsEquiv" .equiv filterSplit,
-     .ofRule "splitAsRemoveErr" .refinesRemoveErr filterSplit] splitPlan)
-  = [("splitAsEquiv", 1, 0, 0), ("splitAsRemoveErr", 1, 0, 0)]
+    [.ofRule "splitAsEquiv" [.equiv] (withGuarantee .equiv filterSplit),
+     .ofRule "splitAsRemoveErr" [.refinesRemoveErr] filterSplit] splitPlan)
+  = [("splitAsEquiv", .equiv, 1, 0, 0), ("splitAsRemoveErr", .refinesRemoveErr, 1, 0, 0)]
 
 /-- Merge stacked filters without checking that the outer predicate cannot fail:
 not a law (`SPEC.md` §6.5). -/
-def mergeUnguarded : Rule P
-  | _, _, .filter (.filter p a) b => some (.filter p (.and a b))
+def mergeUnguarded (g : Guarantee) : Rule P
+  | _, _, .filter (.filter p a) b => some (.filter p (.and a b), g)
   | _, _, _ => none
 
 -- The merge introduces the error of `b` on the row `a` rejected: a violation under
 -- every relation.
 #guard tallies (check [some 1, some 0]
-    [.ofRule "mergeAsEquiv" .equiv mergeUnguarded,
-     .ofRule "mergeAsRefines" .refines mergeUnguarded,
-     .ofRule "mergeAsRemoveErr" .refinesRemoveErr mergeUnguarded]
+    [.ofRule "mergeAsEquiv" [.equiv] (mergeUnguarded .equiv),
+     .ofRule "mergeAsRefines" [.refines] (mergeUnguarded .refines),
+     .ofRule "mergeAsRemoveErr" [.refinesRemoveErr] (mergeUnguarded .refinesRemoveErr)]
     (.filter (.filter scanA isOne) invIsOne))
-  = [("mergeAsEquiv", 1, 0, 1), ("mergeAsRefines", 1, 0, 1), ("mergeAsRemoveErr", 1, 0, 1)]
-#guard violations (check [some 1, some 0] [.ofRule "mergeAsRemoveErr" .refinesRemoveErr mergeUnguarded]
+  = [("mergeAsEquiv", .equiv, 1, 0, 1), ("mergeAsRefines", .refines, 1, 0, 1),
+     ("mergeAsRemoveErr", .refinesRemoveErr, 1, 0, 1)]
+#guard violations (check [some 1, some 0]
+    [.ofRule "mergeAsRemoveErr" [.refinesRemoveErr] (mergeUnguarded .refinesRemoveErr)]
     (.filter (.filter scanA isOne) invIsOne))
   = [r#"{"node":0,"original":{"rows":{"count":1,"sample":[[1]]}},"probe":"mergeAsRemoveErr","relation":"refinesRemoveErr","rewritten":{"error":null}}"#]
 -- Both sides erroring holds under every relation.
-#guard tallies (check [some 0] [.ofRule "mergeAsEquiv" .equiv mergeUnguarded]
+#guard tallies (check [some 0] [.ofRule "mergeAsEquiv" [.equiv] (mergeUnguarded .equiv)]
     (.filter (.filter scanA (.not isOne)) invIsOne))
-  = [("mergeAsEquiv", 1, 0, 0)]
+  = [("mergeAsEquiv", .equiv, 1, 0, 0)]
 
 /-! ## Bags -/
 
@@ -162,13 +171,13 @@ def rowsFrom {Γ : Ctx P} {s : Schema P} : List (Exprs P Γ s) → Rows P Γ s
 
 /-- Reverse the rows of `values`: an `equiv` rule, since order is not observable. -/
 def reverseValues : Rule P
-  | _, _, .values rs => some (.values (rowsFrom (rowList rs).reverse))
+  | _, _, .values rs => some (.values (rowsFrom (rowList rs).reverse), .equiv)
   | _, _, _ => none
 
 /-- Replace the first row of `values` by its last: the same rows, the wrong counts. -/
 def firstToLast : Rule P
   | _, _, .values rs => match (rowList rs).reverse, rowList rs with
-    | last :: _, _ :: rest => some (.values (rowsFrom (last :: rest)))
+    | last :: _, _ :: rest => some (.values (rowsFrom (last :: rest)), .equiv)
     | _, _ => none
   | _, _, _ => none
 
@@ -177,17 +186,17 @@ def dupValues : Plan P [] I1 :=
   .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 1) .nil) (.cons (.cons (int 2) .nil) .nil)))
 
 -- Order is ignored.
-#guard tallies (check [] [.ofRule "reverseValues" .equiv reverseValues] dupValues)
-  = [("reverseValues", 1, 0, 0)]
+#guard tallies (check [] [.ofRule "reverseValues" [.equiv] reverseValues] dupValues)
+  = [("reverseValues", .equiv, 1, 0, 0)]
 -- Multiplicity is not: {1, 1, 2} and {2, 1, 2} have the same rows and sizes.
-#guard tallies (check [] [.ofRule "firstToLast" .equiv firstToLast] dupValues)
-  = [("firstToLast", 1, 0, 1)]
-#guard violations (check [] [.ofRule "firstToLast" .equiv firstToLast] dupValues)
+#guard tallies (check [] [.ofRule "firstToLast" [.equiv] firstToLast] dupValues)
+  = [("firstToLast", .equiv, 1, 0, 1)]
+#guard violations (check [] [.ofRule "firstToLast" [.equiv] firstToLast] dupValues)
   = [r#"{"node":0,"original":{"rows":{"count":3,"sample":[[1]]}},"probe":"firstToLast","relation":"equiv","rewritten":{"rows":{"count":3,"sample":[[2]]}}}"#]
 -- `NULL` is a value of its own in a bag.
-#guard Relation.equiv.holds (Outcome.of (renderRow postgres) (.ok (rowsOf [none, some 1])))
+#guard holds .equiv (Outcome.of (renderRow postgres) (.ok (rowsOf [none, some 1])))
   (Outcome.of (renderRow postgres) (.ok (rowsOf [some 1, none])))
-#guard !Relation.equiv.holds (Outcome.of (renderRow postgres) (.ok (rowsOf [none, none])))
+#guard !holds .equiv (Outcome.of (renderRow postgres) (.ok (rowsOf [none, none])))
   (Outcome.of (renderRow postgres) (.ok (rowsOf [none])))
 
 /-! ## The row limit -/
@@ -197,13 +206,13 @@ def selfJoin : Plan P [] (I1 ++ I1) := .join .inner scanA scanA (bool true)
 
 -- With two rows the join's bound is 4: over a limit of 3 the comparison is skipped,
 -- not checked; at 4 it is checked.
-#guard tallies (check [some 1, some 2] [.ofRule "joinComm" .equiv joinComm] selfJoin (maxRows := 3))
-  = [("joinComm", 0, 1, 0)]
-#guard tallies (check [some 1, some 2] [.ofRule "joinComm" .equiv joinComm] selfJoin (maxRows := 4))
-  = [("joinComm", 1, 0, 0)]
+#guard tallies (check [some 1, some 2] [.ofRule "joinComm" [.equiv] joinComm] selfJoin (maxRows := 3))
+  = [("joinComm", .equiv, 0, 1, 0)]
+#guard tallies (check [some 1, some 2] [.ofRule "joinComm" [.equiv] joinComm] selfJoin (maxRows := 4))
+  = [("joinComm", .equiv, 1, 0, 0)]
 -- A bogus rule over the limit is skipped, never reported.
 #guard tallies (check [some 1, some 2] [dropFilterProbe] (.filter selfJoin (bool false)) (maxRows := 3))
-  = [("dropFilter", 0, 1, 0)]
+  = [("dropFilter", .equiv, 0, 1, 0)]
 
 /-! ## The general form: a law that is not a rule -/
 
@@ -218,19 +227,24 @@ def ternaryPairs : {s : Schema P} → Plan P [] s → List (Plan P [] s × Plan 
 def ternary : Probe P := .ofLaw "ternary" .equiv fun p => (ternaryPairs p).map (⟨_, ·⟩)
 
 #guard tallies (check [some 1, none, some 2, some 1] [ternary] (.filter scanA isOne))
-  = [("ternary", 1, 0, 0)]
+  = [("ternary", .equiv, 1, 0, 0)]
 -- An erroring predicate: the original `a` succeeds, the partitions fail.
 #guard tallies (check [some 1, some 0] [ternary] (.filter scanA invIsOne))
-  = [("ternary", 1, 0, 1)]
+  = [("ternary", .equiv, 1, 0, 1)]
 -- The registered probes state the law the other way round (`filter_partition`): the
 -- union is the original, so its error is removed, which `refinesRemoveErr` allows; the
--- `refines` form is instantiated only at an error-free predicate.
+-- `refines` form is instantiated only at an error-free predicate, and the `equiv` form
+-- also requires a statically deterministic input.
 #guard tallies (check [some 1, some 0]
     (laws.filter fun pr => pr.name.startsWith "filter_partition") (.filter scanA invIsOne))
-  = [("filter_partition", 1, 0, 0), ("filter_partition_refines", 0, 0, 0)]
+  = [("filter_partition", .refinesRemoveErr, 1, 0, 0),
+     ("filter_partition_refines", .refines, 0, 0, 0),
+     ("filter_partition_equiv", .equiv, 0, 0, 0)]
 #guard tallies (check [some 1, none, some 2, some 1]
     (laws.filter fun pr => pr.name.startsWith "filter_partition") (.filter scanA isOne))
-  = [("filter_partition", 1, 0, 0), ("filter_partition_refines", 1, 0, 0)]
+  = [("filter_partition", .refinesRemoveErr, 1, 0, 0),
+     ("filter_partition_refines", .refines, 1, 0, 0),
+     ("filter_partition_equiv", .equiv, 1, 0, 0)]
 
 /-! ## Expression laws at a node's predicate -/
 
@@ -240,60 +254,56 @@ def andNull : Probe P :=
   .ofPredicateLaw "andNull" .equiv fun e => [(.not (.and e (.lit none)), .not (.lit none))]
 
 -- `a.0 = 1` is `FALSE` on the row 2: caught.
-#guard tallies (check [some 1, some 2] [andNull] (.filter scanA isOne)) = [("andNull", 1, 0, 1)]
+#guard tallies (check [some 1, some 2] [andNull] (.filter scanA isOne)) = [("andNull", .equiv, 1, 0, 1)]
 -- Near miss: where `e` is never `FALSE` the two sides agree.
-#guard tallies (check [some 1, none] [andNull] (.filter scanA isOne)) = [("andNull", 1, 0, 0)]
+#guard tallies (check [some 1, none] [andNull] (.filter scanA isOne)) = [("andNull", .equiv, 1, 0, 0)]
 -- A join condition is instantiated too; a node without a predicate is not.
 #guard tallies (check [some 1, some 2] [andNull] (.join .inner scanA scanA (.eq c0 (int 1))))
-  = [("andNull", 1, 0, 1)]
-#guard tallies (check [some 1, some 2] [andNull] (.distinct scanA)) = [("andNull", 0, 0, 0)]
+  = [("andNull", .equiv, 1, 0, 1)]
+#guard tallies (check [some 1, some 2] [andNull] (.distinct scanA)) = [("andNull", .equiv, 0, 0, 0)]
 
 /-! ## The registry -/
 
 /-- The registry at the test dialect. -/
 def registry : List (Probe P) := probes
 
-/-- Every registered probe with its relation, in registry order, pinned by hand: a
-probe dropped from the registry, or a relation changed by accident, fails here. A
-new rule adds its probe names here, one line; a new law with no rule adds its
-own. -/
-def registered : List (String × Relation) :=
-  [ ("filterSplit", .refinesRemoveErr)
-  , ("filterSplitEquiv", .equiv)
+/-- Every pre-seeded `(probe, guarantee)` pair in registry order, pinned by hand: a
+probe or guarantee dropped from the registry, or changed by accident, fails here. A
+new rule adds its entries here; a new law with no rule adds its own. -/
+def registered : List (String × Guarantee) :=
+  [ ("filterSplit", .equiv), ("filterSplit", .refinesRemoveErr)
   , ("filterMerge", .equiv)
-  , ("filterComm", .refinesRemoveErr), ("filterComm@lhs", .refinesRemoveErr)
-  , ("filterCommEquiv", .equiv), ("filterCommEquiv@lhs", .equiv)
+  , ("filterComm", .equiv), ("filterComm", .refinesRemoveErr)
+  , ("filterComm@lhs", .equiv), ("filterComm@lhs", .refinesRemoveErr)
   , ("filterTrue", .equiv), ("filterTrue@lhs", .equiv)
-  , ("filterFalse", .refinesRemoveErr), ("filterFalse@lhs", .refinesRemoveErr)
-  , ("filterFalseEquiv", .equiv), ("filterFalseEquiv@lhs", .equiv)
+  , ("filterFalse", .equiv), ("filterFalse", .refinesRemoveErr)
+  , ("filterFalse@lhs", .equiv), ("filterFalse@lhs", .refinesRemoveErr)
   , ("filterPushUnion", .equiv), ("filterPushUnion@lhs", .equiv)
   , ("filterIntoJoin", .equiv), ("filterIntoJoin@lhs", .equiv)
-  , ("filterPushJoinLeft", .refinesRemoveErr), ("filterPushJoinLeft@lhs", .refinesRemoveErr)
-  , ("filterPushJoinLeftEquiv", .equiv), ("filterPushJoinLeftEquiv@lhs", .equiv)
-  , ("filterPushJoinRight", .refinesRemoveErr), ("filterPushJoinRight@lhs", .refinesRemoveErr)
-  , ("filterPushJoinRightEquiv", .equiv), ("filterPushJoinRightEquiv@lhs", .equiv)
-  , ("filterPushDistinct", .refines), ("filterPushDistinct@lhs", .refines)
-  , ("filterPushDistinctEquiv", .equiv), ("filterPushDistinctEquiv@lhs", .equiv)
-  , ("filterPushProject", .refinesRemoveErr), ("filterPushProject@lhs", .refinesRemoveErr)
-  , ("filterPushProjectEquiv", .equiv), ("filterPushProjectEquiv@lhs", .equiv)
+  , ("filterPushJoinLeft", .equiv), ("filterPushJoinLeft", .refinesRemoveErr)
+  , ("filterPushJoinLeft@lhs", .equiv), ("filterPushJoinLeft@lhs", .refinesRemoveErr)
+  , ("filterPushJoinRight", .equiv), ("filterPushJoinRight", .refinesRemoveErr)
+  , ("filterPushJoinRight@lhs", .equiv), ("filterPushJoinRight@lhs", .refinesRemoveErr)
+  , ("filterPushDistinct", .equiv), ("filterPushDistinct@lhs", .equiv)
+  , ("filterPushProject", .equiv), ("filterPushProject", .refinesRemoveErr)
+  , ("filterPushProject@lhs", .equiv), ("filterPushProject@lhs", .refinesRemoveErr)
   , ("joinComm", .equiv)
-  , ("joinAssocRight", .refinesRemoveErr)
-  , ("joinAssocRightEquiv", .equiv)
-  , ("joinAssocLeft", .refinesRemoveErr)
-  , ("joinAssocLeftEquiv", .equiv)
-  , ("joinFalse", .refinesRemoveErr), ("joinFalse@lhs", .refinesRemoveErr)
-  , ("joinFalseEquiv", .equiv), ("joinFalseEquiv@lhs", .equiv)
-  , ("joinCondSplit", .refinesRemoveErr), ("joinCondSplit@lhs", .refinesRemoveErr)
-  , ("joinCondSplitEquiv", .equiv), ("joinCondSplitEquiv@lhs", .equiv)
+  , ("joinAssocRight", .equiv), ("joinAssocRight", .refinesRemoveErr)
+  , ("joinAssocLeft", .equiv), ("joinAssocLeft", .refinesRemoveErr)
+  , ("joinFalse", .equiv), ("joinFalse", .refinesRemoveErr)
+  , ("joinFalse@lhs", .equiv), ("joinFalse@lhs", .refinesRemoveErr)
+  , ("joinCondSplit", .equiv), ("joinCondSplit", .refinesRemoveErr)
+  , ("joinCondSplit@lhs", .equiv), ("joinCondSplit@lhs", .refinesRemoveErr)
   , ("unionComm", .equiv), ("unionComm@lhs", .equiv)
   , ("unionAssoc", .equiv), ("unionAssoc@lhs", .equiv)
   , ("unionEmpty", .equiv), ("unionEmpty@lhs", .equiv)
   , ("distinctIdem", .equiv), ("distinctIdem@lhs", .equiv)
   , ("distinctValues", .equiv), ("distinctValues@lhs", .equiv)
   , ("projectId", .equiv), ("projectId@lhs", .equiv)
-  , ("projectFuse", .refinesRemoveErr), ("projectFuse@lhs", .refinesRemoveErr)
-  , ("projectFuseEquiv", .equiv), ("projectFuseEquiv@lhs", .equiv)
-  , ("projectPruneEquiv", .equiv), ("projectPruneEquiv@lhs", .equiv)
+  , ("projectFuse", .equiv), ("projectFuse", .refinesRemoveErr)
+  , ("projectFuse@lhs", .equiv), ("projectFuse@lhs", .refinesRemoveErr)
+  , ("projectPrune", .equiv), ("projectPrune", .refinesRemoveErr)
+  , ("projectPrune@lhs", .equiv), ("projectPrune@lhs", .refinesRemoveErr)
   , ("projectPushUnion", .equiv), ("projectPushUnion@lhs", .equiv)
   , ("andComm", .equiv)
   , ("orComm", .equiv)
@@ -304,29 +314,29 @@ def registered : List (String × Relation) :=
   , ("notNot", .equiv)
   , ("andTrue", .equiv), ("andTrue@lhs", .equiv)
   , ("orFalse", .equiv), ("orFalse@lhs", .equiv)
-  , ("andFalse", .refinesRemoveErr), ("andFalse@lhs", .refinesRemoveErr)
-  , ("andFalseEquiv", .equiv), ("andFalseEquiv@lhs", .equiv)
-  , ("orTrue", .refinesRemoveErr), ("orTrue@lhs", .refinesRemoveErr)
-  , ("orTrueEquiv", .equiv), ("orTrueEquiv@lhs", .equiv)
+  , ("andFalse", .equiv), ("andFalse", .refinesRemoveErr)
+  , ("andFalse@lhs", .equiv), ("andFalse@lhs", .refinesRemoveErr)
+  , ("orTrue", .equiv), ("orTrue", .refinesRemoveErr)
+  , ("orTrue@lhs", .equiv), ("orTrue@lhs", .refinesRemoveErr)
   , ("iteLit", .equiv), ("iteLit@lhs", .equiv)
   , ("coalesceNull", .equiv), ("coalesceNull@lhs", .equiv)
   , ("coalesceAssoc", .equiv), ("coalesceAssoc@lhs", .equiv)
   , ("coalesceNotNull", .equiv)
-  , ("isNullNotNull", .refinesRemoveErr)
-  , ("isNullNotNullEquiv", .equiv)
+  , ("isNullNotNull", .equiv), ("isNullNotNull", .refinesRemoveErr)
   , ("and_self", .equiv)
   , ("or_self", .equiv)
   , ("coalesce_self", .equiv)
   , ("ite_self", .refinesRemoveErr)
   , ("ite_self_equiv", .equiv)
   , ("filter_partition", .refinesRemoveErr)
-  , ("filter_partition_refines", .refines) ]
+  , ("filter_partition_refines", .refines)
+  , ("filter_partition_equiv", .equiv) ]
 
-#guard registry.map (fun pr => (pr.name, pr.relation)) = registered
--- Names are unique: a report's tallies are merged by name.
-#guard (registered.map (·.1)).eraseDups.length = registered.length
+#guard registry.flatMap (fun pr => pr.guarantees.map (pr.name, ·)) = registered
+-- `(name, guarantee)` pairs are unique: a report's tallies are merged by `(name, relation)`.
+#guard registered.eraseDups.length = registered.length
 
-/-! ### Every probe fires on some witness, and holds on every one -/
+/-! ### Every `(probe, guarantee)` fires on some witness, and holds on every one -/
 
 /-- `a.0 IS NOT NULL`, which cannot fail. -/
 def notNull0 : Expr P [.row I1] .bool := .not (.isNull c0)
@@ -334,8 +344,16 @@ def notNull0 : Expr P [.row I1] .bool := .not (.isNull c0)
 /-- `VALUES (1)`. -/
 def oneRow : Plan P [] I1 := .values (.cons (.cons (int 1) .nil) .nil)
 
+/-- `SELECT 1 / 0`: a projection whose one expression always fails. -/
+def failingProject : Plan P [] [.int] :=
+  .project (.values (.cons .nil .nil)) (.cons (call2 .div (int 1) (int 0)) .nil)
+
+/-- `a ⋈[1 / a.0 = 1] a`: a join whose condition can fail. -/
+def failingJoin : Plan P [] (I1 ++ I1) :=
+  .join .inner scanA scanA (.eq (call2 .div (int 1) c0) (int 1))
+
 /-- A left-hand side of every Boolean rule over `a`'s row, one per column, so that
-each Boolean rule fires at a `project` of them: nested conjunctions and
+each Boolean rule fires at `.equiv` at a `project` of them: nested conjunctions and
 disjunctions (association, commutation), `NOT` over each connective and over
 `NOT`, each connective with each literal (units, zeros), `CASE` on `TRUE`,
 `COALESCE` with a leading `NULL`, nested, and with a non-`NULL` first argument,
@@ -349,98 +367,113 @@ def booleanForms : Σ ts, Exprs P [.row I1] ts :=
     .cons (.coalesce (.coalesce isOne notNull0) (bool true)) <| .cons (.coalesce (bool true) isOne) <|
     .cons (.isNull (int 1)) .nil⟩
 
-/-- Plans on which, together, every registered probe compares something: the rules
-fire at their own nodes, and the input builders and law probes at the filters,
-joins, projections and `values` among them. -/
+/-- Plans on which, together, every registered `(probe, guarantee)` pair compares
+something: the rules fire at their own nodes (at both `.equiv` and
+`.refinesRemoveErr` for error-sensitive rules), and the input builders and law
+probes at the filters, joins, projections and `values` among them. -/
 def witnesses : List (Σ s, Plan P [] s) :=
-  [ -- Stacked filters: merge and commutation.
+  [ -- Stacked filters: merge and commutation (`.equiv` and `.refinesRemoveErr`).
     ⟨_, .filter (.filter scanA isOne) notNull0⟩
-    -- Conjunctive predicates, one with a conjunct that can fail: the splits.
+  , ⟨_, .filter (.filter scanA invIsOne) notNull0⟩
+    -- Conjunctive predicates, one with a conjunct that can fail: `filterSplit`.
   , ⟨_, .filter scanA (.and isOne notNull0)⟩
   , ⟨_, .filter scanA (.and isOne invIsOne)⟩
-    -- Literal predicates.
+    -- Literal predicates, over safe and failing inputs: `filterTrue`, `filterFalse`.
   , ⟨_, .filter scanA (bool true)⟩
   , ⟨_, .filter scanA (bool false)⟩
-    -- A filter over `UNION ALL`, over `distinct`, and over an error-free projection.
+  , ⟨_, .filter failingProject (bool false)⟩
+    -- A filter over `UNION ALL`, over `distinct`, and over safe/failing projections.
   , ⟨_, .filter (.setOp .union true scanA scanA) isOne⟩
   , ⟨_, .filter (.distinct scanA) isOne⟩
   , ⟨_, .filter (.project scanA (.cons c0 .nil)) isOne⟩
-    -- A filter over a join, reading only its left input, and only its right.
+  , ⟨_, .filter failingProject isOne⟩
+    -- A filter over a safe or failing join, reading only its left input, and only its right.
   , ⟨_, .filter selfJoin (.isNull c0)⟩
   , ⟨_, .filter selfJoin (.isNull c1)⟩
-    -- Joins nested on the left and on the right: association.
+  , ⟨_, .filter failingJoin (.isNull c0)⟩
+  , ⟨_, .filter failingJoin (.isNull c1)⟩
+    -- Joins nested on the left and on the right: association (`.equiv` and `.refinesRemoveErr`).
   , ⟨_, .join .inner selfJoin scanA (bool true)⟩
   , ⟨_, .join .inner scanA selfJoin (bool true)⟩
-    -- Join conditions: a literal, and a conjunction.
+  , ⟨_, .join .inner failingJoin scanA (bool true)⟩
+  , ⟨_, .join .inner scanA failingJoin (bool true)⟩
+    -- Join conditions: literal over safe/failing input, and conjunction with safe/failing rhs.
   , ⟨_, .join .inner scanA scanA (bool false)⟩
+  , ⟨_, .join .inner failingProject scanA (bool false)⟩
   , ⟨_, .join .inner scanA scanA (.and (bool true) (.isNull c0))⟩
+  , ⟨_, .join .inner scanA scanA (.and (bool true) (.eq (call2 .div (int 1) c0) (int 1)))⟩
     -- `UNION ALL` nested on the left, with an empty input.
   , ⟨_, .setOp .union true (.setOp .union true scanA scanA) (.values .nil)⟩
     -- `distinct` over `distinct`, and over a one-row `values`.
   , ⟨_, .distinct (.distinct scanA)⟩
   , ⟨_, .distinct oneRow⟩
-    -- Stacked projections, and a projection over `UNION ALL`.
+    -- Stacked projections (safe and dropping a failing column), and a projection over `UNION ALL`.
   , ⟨_, .project (.project scanA (.cons c0 (.cons c0 .nil))) (.cons c0 .nil)⟩
+  , ⟨_, .project (.project scanA (.cons c0 (.cons (call2 .div (int 1) c0) .nil))) (.cons c0 .nil)⟩
   , ⟨_, .project (.setOp .union true scanA scanA) (.cons c0 .nil)⟩
-    -- Every Boolean rule's left-hand side.
-  , ⟨_, .project scanA booleanForms.2⟩ ]
+    -- Every Boolean rule's left-hand side (`.equiv`), plus `.refinesRemoveErr` forms.
+  , ⟨_, .project scanA booleanForms.2⟩
+  , ⟨_, .filter scanA (.and invIsOne (bool false))⟩
+  , ⟨_, .filter scanA (.or invIsOne (bool true))⟩
+  , ⟨_, .filter scanA (.isNull (.coalesce (call2 .div (int 1) c0) (int 1)))⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/
 def witnessRows : List (Option Int) := [some 1, none, some 2, some 0, some 1]
 
-/-- Each registered probe's name, and its comparisons checked and violated, summed
-over the witnesses. -/
-def witnessTallies : List (String × Nat × Nat) :=
-  witnesses.foldl (init := registry.map fun pr => (pr.name, 0, 0)) fun acc ⟨_, w⟩ =>
-    List.zipWith (fun (n, c, v) (t : Tally) => (n, c + t.checked, v + t.violated)) acc
+/-- Each registered `(probe, guarantee)` pair, and its comparisons checked and
+violated, summed over the witnesses. -/
+def witnessTallies : List (String × Guarantee × Nat × Nat) :=
+  witnesses.foldl (init := registered.map fun (n, g) => (n, g, 0, 0)) fun acc ⟨_, w⟩ =>
+    List.zipWith (fun (n, g, c, v) (t : Tally) => (n, g, c + t.checked, v + t.violated)) acc
       (check witnessRows registry w).tallies.toList
 
--- Every registered probe compares something on some witness, and no comparison on any
--- witness violates its probe's relation: the names listed are those that fail.
-#guard witnessTallies.filterMap (fun (n, c, v) => if c = 0 ∨ v ≠ 0 then some n else none) = []
+-- Every registered `(probe, guarantee)` pair compares something on some witness, and
+-- no comparison on any witness violates its probe's guarantee.
+#guard witnessTallies.filterMap (fun (n, g, c, v) => if c = 0 ∨ v ≠ 0 then some (n, g) else none) = []
 
 /-! ### Input builders, and the preconditions their rules check on them -/
 
 /-- The registered probes with the given names, in registry order. -/
 def named (names : List String) : List (Probe P) := registry.filter (names.contains ·.name)
 
-/-- `SELECT 1 / 0`: a projection whose one expression always fails. -/
-def failingProject : Plan P [] [.int] :=
-  .project (.values (.cons .nil .nil)) (.cons (call2 .div (int 1) (int 0)) .nil)
-
 /-- The probes run on the inputs built at a `project`. -/
 def projectBuilt : List (Probe P) :=
-  named ["filterPushProject@lhs", "filterPushProjectEquiv@lhs", "projectFuse@lhs",
-    "projectFuseEquiv@lhs", "projectPruneEquiv@lhs"]
+  named ["filterPushProject@lhs", "projectFuse@lhs", "projectPrune@lhs"]
 
--- At a projection that can fail, the pushdown below it is run under its four predicates
--- (`projectedPredicates`) and fusion under the five outer lists (`outerLists`), but their
--- `Equiv` forms never fire; pruning fires under the three column lists that keep the
--- failing column, not under the one that drops it nor the non-column list.
+-- At a projection that can fail, the pushdown below it certifies `.refinesRemoveErr`
+-- on all four predicates (`projectedPredicates`) and fusion on all five outer lists
+-- (`outerLists`); pruning certifies `.equiv` on the three column lists that keep the
+-- failing column and `.refinesRemoveErr` on the one that drops it (not on the non-column list).
 #guard tallies (check [] projectBuilt failingProject)
-  = [("filterPushProject@lhs", 4, 0, 0), ("filterPushProjectEquiv@lhs", 0, 0, 0),
-     ("projectFuse@lhs", 5, 0, 0), ("projectFuseEquiv@lhs", 0, 0, 0),
-     ("projectPruneEquiv@lhs", 3, 0, 0)]
--- At an error-free projection, every one of them fires on every input.
+  = [("filterPushProject@lhs", .equiv, 0, 0, 0),
+     ("filterPushProject@lhs", .refinesRemoveErr, 4, 0, 0),
+     ("projectFuse@lhs", .equiv, 0, 0, 0),
+     ("projectFuse@lhs", .refinesRemoveErr, 5, 0, 0),
+     ("projectPrune@lhs", .equiv, 3, 0, 0),
+     ("projectPrune@lhs", .refinesRemoveErr, 1, 0, 0)]
+-- At an error-free projection, every one of them certifies `.equiv` on every input.
 #guard tallies (check [some 1, none] projectBuilt (.project scanA (.cons c0 .nil)))
-  = [("filterPushProject@lhs", 4, 0, 0), ("filterPushProjectEquiv@lhs", 4, 0, 0),
-     ("projectFuse@lhs", 5, 0, 0), ("projectFuseEquiv@lhs", 5, 0, 0),
-     ("projectPruneEquiv@lhs", 4, 0, 0)]
+  = [("filterPushProject@lhs", .equiv, 4, 0, 0),
+     ("filterPushProject@lhs", .refinesRemoveErr, 0, 0, 0),
+     ("projectFuse@lhs", .equiv, 5, 0, 0),
+     ("projectFuse@lhs", .refinesRemoveErr, 0, 0, 0),
+     ("projectPrune@lhs", .equiv, 4, 0, 0),
+     ("projectPrune@lhs", .refinesRemoveErr, 0, 0, 0)]
 
 /-- The Boolean zero rules, run on `e AND FALSE`, `FALSE AND e`, `e OR TRUE` and
 `TRUE OR e` built from a predicate `e`. -/
 def zerosBuilt : List (Probe P) :=
-  named ["andFalse@lhs", "andFalseEquiv@lhs", "orTrue@lhs", "orTrueEquiv@lhs"]
+  named ["andFalse@lhs", "orTrue@lhs"]
 
 -- The rule, not a restatement of its law, runs on the built inputs, so its precondition
--- is the one checked: at a predicate that can fail, the zero rules fire on both orders,
--- their `Equiv` forms on neither; at one that cannot, all of them fire.
+-- is the one checked: at a predicate that can fail, the zero rules certify
+-- `.refinesRemoveErr` on both orders; at one that cannot, `.equiv` on both orders.
 #guard tallies (check [some 1, some 0] zerosBuilt (.filter scanA invIsOne))
-  = [("andFalse@lhs", 2, 0, 0), ("andFalseEquiv@lhs", 0, 0, 0), ("orTrue@lhs", 2, 0, 0),
-     ("orTrueEquiv@lhs", 0, 0, 0)]
+  = [("andFalse@lhs", .equiv, 0, 0, 0), ("andFalse@lhs", .refinesRemoveErr, 2, 0, 0),
+     ("orTrue@lhs", .equiv, 0, 0, 0), ("orTrue@lhs", .refinesRemoveErr, 2, 0, 0)]
 #guard tallies (check [some 1, some 0] zerosBuilt (.filter scanA isOne))
-  = [("andFalse@lhs", 2, 0, 0), ("andFalseEquiv@lhs", 2, 0, 0), ("orTrue@lhs", 2, 0, 0),
-     ("orTrueEquiv@lhs", 2, 0, 0)]
+  = [("andFalse@lhs", .equiv, 2, 0, 0), ("andFalse@lhs", .refinesRemoveErr, 0, 0, 0),
+     ("orTrue@lhs", .equiv, 2, 0, 0), ("orTrue@lhs", .refinesRemoveErr, 0, 0, 0)]
 
 end Sqlemma.Tests.Falsify

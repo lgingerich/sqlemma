@@ -13,6 +13,7 @@ use sqlparser::ast::Statement;
 
 use crate::compare::compare;
 use crate::cursor::Cursor;
+use crate::falsify::Falsified;
 use crate::frontend::{
     Action, Catalog, Changes, Plan, parse_statement, parse_statements, plan_statement, query_of,
 };
@@ -54,6 +55,8 @@ pub struct FileResult {
     pub other_engine: u64,
     /// Why the file could not be run, or not as written; such a file fails the run.
     pub error: Option<String>,
+    /// What `falsify` found in the file's queries; empty under `check`.
+    pub falsified: Falsified,
 }
 
 impl FileResult {
@@ -330,6 +333,13 @@ impl<E: Engine> Session<'_, E> {
     }
 }
 
+impl QueryJob {
+    /// The part of the file's log `log` the job's query sees.
+    pub fn log<'a>(&self, log: &'a [Change]) -> &'a [Change] {
+        log.get(..self.log_len).unwrap_or(log)
+    }
+}
+
 /// Runs a query job of `file`, whose log is `log`, and compares its result.
 pub fn run_query<E: Engine>(
     cursor: &mut Cursor<E>,
@@ -337,10 +347,48 @@ pub fn run_query<E: Engine>(
     log: &[Change],
     job: &QueryJob,
 ) -> Status {
-    let log = log.get(..job.log_len).unwrap_or(log);
-    match cursor.query(file, log, &job.query) {
+    match cursor.query(file, job.log(log), &job.query) {
         Ok(rows) => compare(&job.record, job.threshold, &rows),
         Err(e) => Status::from(e),
+    }
+}
+
+/// What a run does with each query job left once a file's statements ran: `check` evaluates
+/// and compares it ([`Check`]), `falsify` falsifies rules on it (`crate::falsify::Falsify`).
+/// The statement pass, the replay and the schedule are the same for both.
+pub trait QueryMode: Sync {
+    /// What running one job gives.
+    type Outcome;
+    /// Runs a query job of `file`, whose log is `log`.
+    fn run<E: Engine>(
+        &self,
+        cursor: &mut Cursor<E>,
+        file: usize,
+        log: &[Change],
+        job: &QueryJob,
+    ) -> Self::Outcome;
+    /// Counts the outcome of `job` into its file's result.
+    fn tally(&self, result: &mut FileResult, job: &QueryJob, outcome: Self::Outcome);
+}
+
+/// `check`: evaluate each query and compare it with its record.
+pub struct Check;
+
+impl QueryMode for Check {
+    type Outcome = Status;
+
+    fn run<E: Engine>(
+        &self,
+        cursor: &mut Cursor<E>,
+        file: usize,
+        log: &[Change],
+        job: &QueryJob,
+    ) -> Status {
+        run_query(cursor, file, log, job)
+    }
+
+    fn tally(&self, result: &mut FileResult, job: &QueryJob, outcome: Status) {
+        result.tally(job.line, &job.record.sql, &job.record.expected, outcome);
     }
 }
 

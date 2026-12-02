@@ -9,8 +9,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use conformance::raw::{
-    Change, JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, ResultSet, SetOpKind, SortKey,
-    TypeName, Value,
+    Change, FalsifyReport, JoinKind, Literal, Operator, ProbeTally, RawExpr, RawPlan, RawQuery,
+    Relation, ResultSet, SetOpKind, SortKey, TypeName, Value,
 };
 use conformance::runner::{Engine, EngineError, Runner};
 
@@ -342,4 +342,106 @@ fn the_resource_guard_answers_too_large() {
         rows: vec![vec![int(1)], vec![int(2)]],
     };
     assert_eq!(runner.query(&query(two, 1)), Err(EngineError::TooLarge));
+}
+
+/// The report of a falsification in which no probe found a violation and the registered
+/// probes have these (checked, skipped) counts, in registry order.
+fn falsified(counts: [(u64, u64); 8]) -> FalsifyReport {
+    let names = [
+        ("filterSplit", Relation::RefinesRemoveErr),
+        ("filterSplitEquiv", Relation::Equiv),
+        ("filterMerge", Relation::Equiv),
+        ("joinComm", Relation::Equiv),
+        ("joinAssocRight", Relation::RefinesRemoveErr),
+        ("joinAssocRightEquiv", Relation::Equiv),
+        ("joinAssocLeft", Relation::RefinesRemoveErr),
+        ("joinAssocLeftEquiv", Relation::Equiv),
+    ];
+    FalsifyReport {
+        probes: names
+            .into_iter()
+            .zip(counts)
+            .map(|((name, relation), (checked, skipped))| ProbeTally {
+                name: name.into(),
+                relation,
+                checked,
+                skipped,
+                violated: 0,
+            })
+            .collect(),
+        violations: vec![],
+    }
+}
+
+#[test]
+fn falsify_requests_report_every_probe() {
+    let mut runner = runner_with_t();
+    let c = RawExpr::col;
+    // `(t ⋈ t) ⋈ t` filtered on a conjunction: the filter splits, both joins commute, and the
+    // left-nested join reassociates to the right.
+    let plan = RawPlan::Filter {
+        input: bx(RawPlan::Join {
+            kind: JoinKind::Inner,
+            left: bx(RawPlan::Join {
+                kind: JoinKind::Inner,
+                left: bx(scan_t()),
+                right: bx(scan_t()),
+                on: RawExpr::Eq(bx(c(0)), bx(c(3))),
+            }),
+            right: bx(scan_t()),
+            on: boolean(true),
+        }),
+        pred: RawExpr::And(
+            bx(op(Operator::Gt, vec![c(0), int(0)])),
+            bx(RawExpr::IsNull(bx(c(1)))),
+        ),
+    };
+    let query = query(plan, 1);
+    assert_eq!(
+        runner.falsify(&query, 100),
+        Ok(falsified([
+            (1, 0),
+            (1, 0),
+            (0, 0),
+            (2, 0),
+            (1, 0),
+            (1, 0),
+            (0, 0),
+            (0, 0)
+        ]))
+    );
+    // Over the row limit (the joins' bound is 8), comparisons are skipped, never violations.
+    assert_eq!(
+        runner.falsify(&query, 7),
+        Ok(falsified([
+            (0, 1),
+            (0, 1),
+            (0, 0),
+            (1, 1),
+            (0, 1),
+            (0, 1),
+            (0, 0),
+            (0, 0)
+        ]))
+    );
+    // A query that does not elaborate is answered as a `query` request is.
+    let unknown = RawQuery {
+        plan: RawPlan::Scan("nope".into()),
+        ..query.clone()
+    };
+    assert_eq!(
+        runner.falsify(&unknown, 100),
+        Err(EngineError::Fail("unknown table nope".into()))
+    );
+    let function = RawQuery {
+        plan: select(vec![RawExpr::Call {
+            func: "abs".into(),
+            args: vec![int(1)],
+        }]),
+        ..query
+    };
+    assert_eq!(
+        runner.falsify(&function, 100),
+        Err(EngineError::Unsupported("function abs/1".into()))
+    );
 }

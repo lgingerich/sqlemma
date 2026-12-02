@@ -10,7 +10,7 @@
 
 use thiserror::Error;
 
-use crate::raw::{Change, RawQuery, ResultSet};
+use crate::raw::{Change, FalsifyReport, RawQuery, ResultSet};
 use crate::runner::{Engine, EngineError};
 
 /// A request made through a cursor that did not succeed.
@@ -118,6 +118,19 @@ impl<E: Engine> Cursor<E> {
         let outcome = self.engine.query(query);
         self.settle(outcome)
     }
+
+    /// Falsifies the registered probes over `query` at the end of `log`, the log of `file`.
+    pub fn falsify(
+        &mut self,
+        file: usize,
+        log: &[Change],
+        query: &RawQuery,
+        max_rows: u64,
+    ) -> Result<FalsifyReport, CursorError> {
+        self.sync(file, log)?;
+        let outcome = self.engine.falsify(query, max_rows);
+        self.settle(outcome)
+    }
 }
 
 #[cfg(test)]
@@ -155,6 +168,12 @@ mod tests {
                 rows: vec![],
             })
         }
+        fn falsify(&mut self, _: &RawQuery, _: u64) -> Result<FalsifyReport, EngineError> {
+            self.record("falsify".into()).map(|()| FalsifyReport {
+                probes: vec![],
+                violations: vec![],
+            })
+        }
     }
 
     fn create(name: &str) -> Change {
@@ -187,11 +206,13 @@ mod tests {
         cursor.query(0, &log, &query()).unwrap();
         // Another file: reset and replay its log.
         cursor.query(1, &[create("c")], &query()).unwrap();
+        // A falsification request is positioned the same way.
+        cursor.falsify(0, &log, &query(), 10).unwrap();
         assert_eq!(
             cursor.engine.sent,
             [
                 "reset", "a", "b", "query", "reset", "a", "query", "b", "query", "reset", "c",
-                "query"
+                "query", "reset", "a", "b", "falsify"
             ]
         );
     }

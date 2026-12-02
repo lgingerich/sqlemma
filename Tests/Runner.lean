@@ -317,4 +317,53 @@ def selfJoin : String :=
 #guard last (setup ++ [query (join "inner" (scan "t") (scan "t") (call "abs" [int 1])) 1])
     (maxRows := 1) = unsupported "function abs/1"
 
+/-! ## Falsification requests
+
+The checker itself is tested in `Tests/Falsify.lean`; these pin the request and
+the response on the wire, which `conformance/src/raw.rs` must match. -/
+
+def falsifyReq (plan : Json) (width : Nat) (maxRows : Nat) : String :=
+  (json% {"op": "falsify", "query": $(rawQuery plan width), "maxRows": $(maxRows)}).compress
+
+/-- The `probes` entry of a registered probe with the given counts. -/
+def tallyJson (name relation : String) (checked skipped : Nat) : String :=
+  s!"\{\"checked\":{checked},\"name\":\"{name}\",\"relation\":\"{relation}\",\"skipped\":{skipped},\"violated\":0}"
+
+/-- The response to falsifying a query on which the registered probes fire with
+these (checked, skipped) counts, in registry order, and find no violation. -/
+def falsified (counts : List (Nat × Nat)) : String :=
+  let names := [("filterSplit", "refinesRemoveErr"), ("filterSplitEquiv", "equiv"),
+    ("filterMerge", "equiv"), ("joinComm", "equiv"), ("joinAssocRight", "refinesRemoveErr"),
+    ("joinAssocRightEquiv", "equiv"), ("joinAssocLeft", "refinesRemoveErr"),
+    ("joinAssocLeftEquiv", "equiv")]
+  let tallies := (names.zip counts).map fun ((n, r), (c, s)) => tallyJson n r c s
+  "{\"falsified\":{\"probes\":[" ++ ",".intercalate tallies ++ "],\"violations\":[]}}"
+
+/-- A filter on a conjunction over a self-join of `t`. -/
+def splitJoin : Json :=
+  filter (join "inner" (scan "t") (scan "t") (bool true))
+    (bin "and" (bin "eq" (col 0) (int 1)) (un "isNull" (col 3)))
+
+#guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7)
+-- Every registered probe is reported, in order, including those that never fired.
+#guard withT (falsifyReq splitJoin 1 100)
+  = falsified [(1, 0), (1, 0), (0, 0), (1, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+-- The request's row limit skips comparisons over it (the self-join's bound is 16).
+#guard withT (falsifyReq splitJoin 1 15)
+  = falsified [(0, 1), (0, 1), (0, 0), (0, 1), (0, 0), (0, 0), (0, 0), (0, 0)]
+-- The runner's query guard does not apply to falsification, and the state is unchanged.
+#guard last (setup ++ [query splitJoin 1]) (maxRows := 4) = r#"{"tooLarge":16}"#
+#guard last (setup ++ [falsifyReq splitJoin 1 100]) (maxRows := 4)
+  = falsified [(1, 0), (1, 0), (0, 0), (1, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+#guard (session (setup ++ [falsifyReq splitJoin 1 100, query (scan "t") 1])).getLastD ""
+  = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
+-- A query that does not elaborate answers as a `query` request does.
+#guard answer (falsifyReq (scan "nope") 0 100) = fail "unknown table nope"
+#guard withT (falsifyReq (project (scan "t") [call "abs" [int 1]]) 1 100)
+  = unsupported "function abs/1"
+#guard answer (falsifyReq (select [op "div" [int 1, int 0]]) 1 100)
+  = falsified [(0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0), (0, 0)]
+#guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0}}"#
+  = malformed "property not found: maxRows"
+
 end Sqlemma.Tests.Runner

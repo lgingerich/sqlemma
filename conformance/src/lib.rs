@@ -6,6 +6,7 @@ pub mod baseline;
 pub mod compare;
 pub mod cursor;
 pub mod exclusions;
+pub mod falsify;
 pub mod file;
 pub mod frontend;
 pub mod raw;

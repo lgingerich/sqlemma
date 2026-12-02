@@ -1,10 +1,11 @@
 import Tests.Guards
 import Tests.Runner
+import Tests.Falsify
 
 /-!
 # `lake test`
 
-Importing `Tests.Guards` and `Tests.Runner` makes Lake build them first, which
+Importing `Tests.Guards`, `Tests.Runner` and `Tests.Falsify` makes Lake build them first, which
 runs every `#guard`. This executable then scans the sources under `Sqlemma/` and
 `Runner/` for escape hatches (`SPEC.md` §13, `AGENTS.md`).
 

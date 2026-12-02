@@ -76,6 +76,7 @@ cd conformance
 cargo fmt --check
 cargo clippy --all-targets --all-features -- -D warnings
 cargo run --release -- check          # smoke set against baseline.toml; add --full before closing a milestone
+cargo run --release -- falsify        # every registered rule and law probe over the smoke set; add --full before closing a milestone
 ```
 
 - **Never compile Mathlib from source.** If `lake build` starts building Mathlib files, stop and fetch the cache.

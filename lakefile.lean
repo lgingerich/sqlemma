@@ -34,15 +34,17 @@ lean_lib SqlemmaProofs where
   roots := #[`Sqlemma.Core.Lawful, `Sqlemma.Core.Semantics, `Sqlemma.Core.ExecSound,
     `Sqlemma.Dialects.PostgresLawful,
     `Sqlemma.Analyses.Sound,
-    `Sqlemma.Laws.Congruence, `Sqlemma.Laws.Eval, `Sqlemma.Laws.Filter, `Sqlemma.Laws.Join]
+    `Sqlemma.Laws.Congruence, `Sqlemma.Laws.Eval, `Sqlemma.Laws.Filter, `Sqlemma.Laws.Join,
+    `Sqlemma.Laws.Rule]
   leanOptions := sqlemmaOptions
 
-/-- The Lean side of the conformance harness (`SPEC.md` §9.2): raw plans and their
-JSON decoding, the elaborator, the `Postgres` front end and the request handler.
-Untrusted test tooling; it imports no Mathlib. -/
+/-- The Lean side of the conformance harness (`SPEC.md` §9.2, §9.4): raw plans and
+their JSON decoding, the elaborator, the `Postgres` front end, rule falsification
+and the request handler. Untrusted test tooling; it imports no Mathlib. -/
 @[default_target]
 lean_lib Runner where
-  roots := #[`Runner.RawPlan, `Runner.Elaborate, `Runner.Postgres, `Runner.Handler]
+  roots := #[`Runner.RawPlan, `Runner.Elaborate, `Runner.Postgres, `Runner.Falsify,
+    `Runner.Handler]
   leanOptions := sqlemmaOptions
 
 /-- `sqlemma-run`: the JSON-lines driver the Rust harness talks to. -/

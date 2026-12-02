@@ -212,6 +212,14 @@ pub enum Request<'a> {
     Query {
         query: &'a RawQuery,
     },
+    /// Falsify every registered rule and law probe at every node of the query's plan
+    /// (`SPEC.md` §9.4), skipping a comparison when either side's intermediate row bound
+    /// exceeds `max_rows`.
+    Falsify {
+        query: &'a RawQuery,
+        #[serde(rename = "maxRows")]
+        max_rows: u64,
+    },
 }
 
 /// A result value. Real values are not part of the M1 protocol.
@@ -231,6 +239,64 @@ pub struct ResultSet {
     pub rows: Vec<Vec<Value>>,
 }
 
+/// The relation a probe claims between the original and the rewritten plan (`SPEC.md` §6.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Relation {
+    Equiv,
+    Refines,
+    RefinesRemoveErr,
+}
+
+/// The wire name, as serde writes it, so that it is spelled in one place.
+impl fmt::Display for Relation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match serde_json::to_value(self) {
+            Ok(serde_json::Value::String(name)) => f.write_str(&name),
+            Ok(_) | Err(_) => Err(fmt::Error),
+        }
+    }
+}
+
+/// What one probe did over one query: comparisons made, comparisons skipped by the row limit,
+/// and comparisons that violated the probe's relation (a subset of those made).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ProbeTally {
+    pub name: String,
+    pub relation: Relation,
+    pub checked: u64,
+    pub skipped: u64,
+    pub violated: u64,
+}
+
+/// One side of a violation: the runtime error, or the row count and a few rows. When both
+/// sides are results, each side's sample is rows it has and the other lacks.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    Error(()),
+    Rows { count: u64, sample: Vec<Vec<Value>> },
+}
+
+/// A comparison that violated its probe's relation, at the node of the given pre-order index
+/// of the query's plan (the root is 0).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Violation {
+    pub probe: String,
+    pub relation: Relation,
+    pub node: u64,
+    pub original: Outcome,
+    pub rewritten: Outcome,
+}
+
+/// What falsifying one query found: a tally for every registered probe, in registry order,
+/// and the first few violations (every violation is counted in the tallies).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FalsifyReport {
+    pub probes: Vec<ProbeTally>,
+    pub violations: Vec<Violation>,
+}
+
 /// The runner's answer to one request.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -247,6 +313,8 @@ pub enum Response {
     /// a JSON number rather than a fixed-width integer.
     TooLarge(serde_json::Number),
     Fail(String),
+    /// What a `falsify` request found.
+    Falsified(FalsifyReport),
 }
 
 #[cfg(test)]
@@ -270,5 +338,43 @@ mod tests {
     fn type_names_display_as_on_the_wire() {
         assert_eq!(TypeName::Int.to_string(), "int");
         assert_eq!(TypeName::Real.to_string(), "real");
+        assert_eq!(Relation::RefinesRemoveErr.to_string(), "refinesRemoveErr");
+    }
+
+    /// The real runner reports no violation for a proved rule, so `tests/contract.rs` cannot
+    /// make it write one; these lines are the ones `Tests/Falsify.lean` pins.
+    #[test]
+    fn violations_decode_as_the_runner_writes_them() {
+        let line = r#"{"falsified":{"probes":[{"checked":1,"name":"dropFilter","relation":"equiv","skipped":0,"violated":1}],"violations":[{"node":0,"original":{"rows":{"count":1,"sample":[]}},"probe":"dropFilter","relation":"equiv","rewritten":{"rows":{"count":2,"sample":[[2]]}}}]}}"#;
+        assert_eq!(
+            serde_json::from_str::<Response>(line).unwrap(),
+            Response::Falsified(FalsifyReport {
+                probes: vec![ProbeTally {
+                    name: "dropFilter".into(),
+                    relation: Relation::Equiv,
+                    checked: 1,
+                    skipped: 0,
+                    violated: 1,
+                }],
+                violations: vec![Violation {
+                    probe: "dropFilter".into(),
+                    relation: Relation::Equiv,
+                    node: 0,
+                    original: Outcome::Rows {
+                        count: 1,
+                        sample: vec![]
+                    },
+                    rewritten: Outcome::Rows {
+                        count: 2,
+                        sample: vec![vec![Value::Int(2)]]
+                    },
+                }],
+            })
+        );
+        let error = r#"{"node":0,"original":{"error":null},"probe":"splitAsEquiv","relation":"equiv","rewritten":{"rows":{"count":1,"sample":[[1]]}}}"#;
+        assert_eq!(
+            serde_json::from_str::<Violation>(error).unwrap().original,
+            Outcome::Error(())
+        );
     }
 }

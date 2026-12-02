@@ -12,6 +12,7 @@ The Rust conformance harness for `sqlemma` (`SPEC.md` §9). It is **untrusted te
 ## Key files & folders
 
 - `src/main.rs` — CLI entry point (`cargo run --release -- check` for the smoke set; `--full` for all 622 files).
+- `src/falsify.rs` — `cargo run --release -- falsify` (`SPEC.md` §9.4): the same files, statement pass, replay and workers as `check`, but every query `check` would evaluate is sent as a `falsify` request, which checks every registered rule and law probe (`Runner/Falsify.lean`) at every node of its plan. Prints a table per probe (relation, comparisons checked and skipped, violations) and every violation with file, record line, SQL, node index and both outcomes; exits nonzero on a violation, a non-timeout fail or a file error. `--falsify-rows N` sets the row limit above which a comparison is skipped (default 100,000); `--full` runs the whole corpus. It never touches `baseline.toml` or `exclusions.toml`. A probe with 0 checked was not exercised by the files run.
 - `src/frontend/` — SQL-to-`RawPlan` translator (never optimizes or simplifies).
 - `tests/` — Rust integration tests (`contract.rs` tests the JSON wire contract against `sqlemma-run`; `runner.rs` tests timeout/crash handling).
 - `smoke.txt` — fixed subset of test files run on every change.

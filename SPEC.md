@@ -431,6 +431,7 @@ abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Op
 - For each rule `r`, `Laws/` proves `r p = some q → Rel C p q`.
 - A rule that permutes or reassociates columns wraps its result in a `project` that restores the original schema. Join commutation is `join inner l r c ↦ project (join inner r l c′) swap`.
 - A column-mapped form of each relation (`EquivUpTo ρ`) is used inside proofs and is not part of any rule's interface.
+- **Expression rules.** `abbrev ExprRule (D : Dialect) := ∀ {Γ : Ctx D} {t : D.Ty}, Expr D Γ t → Option (Expr D Γ t)` (in `Rewrite/Rule.lean`). `Expr.rewriteFirst r` (with `Exprs.rewriteFirst` and `Rows.rewriteFirst`) rewrites at the first position, in pre-order (the node, then its operands left to right), where `r` fires. `Plan.rewriteExpr r : Rule D` lifts an expression rule to a plan rule: it applies `rewriteFirst r` to the node's own expressions (the predicate of `filter`, the list of `project`, the condition of `join`, the rows of `values`), never descending into child plans. Expression laws therefore become plan rules through the lift; `Laws/Rule.lean` proves once, by congruence and generically in the relation, that an expression rule sound at `g` gives a plan rule sound at `g` (`Expr.rewriteFirst_sound`, `Plan.rewriteExpr_sound`).
 
 ### 8.2 Decorrelation (M3)
 
@@ -512,6 +513,16 @@ Every record ends in exactly one status:
 
 For every query the pipeline can represent, and every node where a rule fires, the harness evaluates the plan before and after and checks the rule's relation: equal results, or an error in the original where the relation allows it. This runs for candidate rules before any proof is attempted, and stays on afterwards as a check that `exec`, the rules and the proofs still agree.
 
+**Implementation** (`Runner/Falsify.lean`, `conformance/src/falsify.rs`):
+
+- **Probes.** A probe has a name, a relation tag (`equiv`, `refines`, `refinesRemoveErr`; the tooling's own, not `Guarantee`), and, at a node `p`, plans to compare with `p` itself (`rewrites`) and general (original, rewritten) pairs (`pairs`). `Probe.ofRule` and `Probe.ofExprRule` (through `Plan.rewriteExpr`) fill `rewrites`; a law that is not a rule, such as the ternary partition, fills `pairs`. The registry `probes` lists every rule with the relation its soundness theorem proves; adding a rule or law is one line.
+- **Local comparison.** Every node of the query's plan, the root included, is visited in pre-order. In M1 each node of a closed query lives in context `[]`, so it is evaluated on its own with `exec` and the empty valuation, and the comparison is made at the node, so a parent operator cannot mask a difference. A node is evaluated at most once, only if some probe compares something with it.
+- **Verdict.** For outcomes `a` (original) and `b` (rewritten): both errors hold; `a` an error and `b` a result holds only for `refinesRemoveErr`; `a` a result and `b` an error is a violation; two results must be equal as bags (rendered rows, sorted, `O(n log n)`).
+- **Ceiling.** `exec` resolves choice deterministically, so `refines` and `equiv` demand equal bags. That is exact when `gkey` is injective (`Postgres` in M1); with a non-injective `gkey` it can report a violation that is not one. The upgrade is the verified result checker of §10.
+- **Resource skip.** A comparison is skipped, and counted as skipped, never as a violation, when the largest intermediate row bound of either side (the rule of §9.3, on the typed plan) exceeds the falsification row limit (`falsify --falsify-rows`, default 100,000), which is separate from the query guard.
+- **Command.** `conformance falsify` (`--full` for the whole corpus) runs the same file selection, statement pass, replay, workers and timeout as `check`, and sends every query `check` would evaluate as a `falsify` request instead. It prints a table of every probe (relation, comparisons checked and skipped, violations) and each violation with its file, record line, SQL, node index and both outcomes. It exits nonzero on any violation, any fail other than a timeout, and any file error; it never touches `baseline.toml`.
+- **Zero counts.** A probe with zero checked comparisons was not falsified by the corpus; its evidence is the hand-written `#guard` tests (`Tests/Falsify.lean`).
+
 ### 9.5 What the suites do not establish
 
 - **Errors.** The corpus rarely exercises runtime errors, so §6.3 rests on PostgreSQL's specification, the SQL standard and hand-written `#guard` tests.
@@ -559,8 +570,8 @@ sqlemma/
 │   ├── Analyses/
 │   │   ├── Static.lean         -- the analyses of §7                       compute
 │   │   └── Sound.lean                                                      proof
-│   ├── Rewrite/                -- one file per operator family             compute
-│   ├── Laws/                   -- Congruence + one file per Rewrite file   proof
+│   ├── Rewrite/                -- one file per operator family; Rule.lean: Rule, ExprRule, the lift   compute
+│   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift)      proof
 │   ├── Catalog.lean            -- M4                                       compute
 │   ├── Normalize.lean          -- M4                                       compute
 │   └── NormalizeSound.lean     -- M4                                       proof
@@ -568,10 +579,12 @@ sqlemma/
 │   ├── RawPlan.lean            -- positional untyped plan, requests, JSON decoding
 │   ├── Elaborate.lean          -- RawPlan → typed IR, for any dialect's `FrontEnd`
 │   ├── Postgres.lean           -- `Postgres`'s front end: type names, literals, overloads, rendering
+│   ├── Falsify.lean            -- rule falsification (§9.4): probes, registry, local checker
 │   ├── Handler.lean            -- table state, requests to responses, resource guard
 │   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
 ├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison
-│   ├── src/main.rs             -- `check`: command line, file list, baseline ratchet
+│   ├── src/main.rs             -- `check` and `falsify`: command line, file list, baseline ratchet
+│   ├── src/falsify.rs          -- `falsify` (§9.4): the query mode, its tallies and report
 │   ├── src/suite.rs            -- the crate's own reader of SQLite `sqllogictest` files,
 │   │                           --   following the corpus's `src/sqllogictest.c`
 │   ├── src/frontend/           -- SQL text → requests: names, `*`, desugaring, statements, poisoning
@@ -596,6 +609,7 @@ sqlemma/
 └── Tests/
     ├── Guards.lean             -- #guard tests of exec, of each analysis and of each rule
     ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler
+    ├── Falsify.lean            -- #guard tests that the falsification checker finds false rules
     ├── AxiomCheck.lean
     └── Main.lean               -- `lake test`: escape-hatch scan
 ```

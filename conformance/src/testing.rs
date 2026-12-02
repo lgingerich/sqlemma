@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::raw::{Change, Literal, RawExpr, RawPlan, RawQuery, ResultSet, TypeName, Value};
+use crate::raw::{
+    Change, FalsifyReport, Literal, Outcome, ProbeTally, RawExpr, RawPlan, RawQuery, Relation,
+    ResultSet, TypeName, Value, Violation,
+};
 use crate::runner::{Engine, EngineError};
 
 /// Holds tables of integers and logs what it is sent, as `reset`, `create t`, `drop t`,
@@ -12,6 +15,10 @@ use crate::runner::{Engine, EngineError};
 /// values as one integer column, and any other query one row holding `1`. A table named `real*`
 /// is unsupported, `bad` fails to be created, `huge` exceeds the resource guard on queries and
 /// inserts, and a query of `slow` times out and loses every table, as a killed runner does.
+///
+/// A falsification is logged as `falsify t` (or `falsify`) and reports two probes: `never`,
+/// which does not fire, and `fires`, which fires once: skipped on `huge`, violated on `wrong`,
+/// and holding anywhere else. `slow` times out and an unknown table fails, as for a query.
 #[derive(Default)]
 pub struct Fake {
     pub sent: Vec<String>,
@@ -95,6 +102,54 @@ impl Engine for Fake {
         Ok(ResultSet {
             types: vec![TypeName::Int],
             rows,
+        })
+    }
+
+    fn falsify(&mut self, query: &RawQuery, _: u64) -> Result<FalsifyReport, EngineError> {
+        let table = scanned(&query.plan);
+        self.sent
+            .push(table.map_or_else(|| "falsify".to_owned(), |t| format!("falsify {t}")));
+        if let Some(table) = table {
+            if table == "slow" {
+                self.tables.clear();
+                return Err(EngineError::Timeout);
+            }
+            if table != "huge" && !self.tables.contains_key(table) {
+                return Err(EngineError::Fail(format!("unknown table {table}")));
+            }
+        }
+        let tally = |name: &str, relation, (checked, skipped, violated)| ProbeTally {
+            name: name.into(),
+            relation,
+            checked,
+            skipped,
+            violated,
+        };
+        let fires = match table {
+            Some("huge") => (0, 1, 0),
+            Some("wrong") => (1, 0, 1),
+            Some(_) | None => (1, 0, 0),
+        };
+        let violations = if fires.2 > 0 {
+            vec![Violation {
+                probe: "fires".into(),
+                relation: Relation::RefinesRemoveErr,
+                node: 1,
+                original: Outcome::Rows {
+                    count: 1,
+                    sample: vec![vec![Value::Int(1)]],
+                },
+                rewritten: Outcome::Error(()),
+            }]
+        } else {
+            vec![]
+        };
+        Ok(FalsifyReport {
+            probes: vec![
+                tally("never", Relation::Equiv, (0, 0, 0)),
+                tally("fires", Relation::RefinesRemoveErr, fires),
+            ],
+            violations,
         })
     }
 }

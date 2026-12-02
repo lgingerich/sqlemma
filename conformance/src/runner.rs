@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::raw::{Change, RawQuery, Request, Response, ResultSet};
+use crate::raw::{Change, FalsifyReport, RawQuery, Request, Response, ResultSet};
 
 /// Something that holds tables and answers queries: the runner process, or a stand-in in tests.
 pub trait Engine {
@@ -23,6 +23,9 @@ pub trait Engine {
     fn apply(&mut self, change: &Change) -> Result<(), EngineError>;
     /// Evaluates a query.
     fn query(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError>;
+    /// Falsifies the registered rule and law probes at every node of a query's plan, skipping
+    /// comparisons whose intermediate row bound exceeds `max_rows` (`SPEC.md` §9.4).
+    fn falsify(&mut self, query: &RawQuery, max_rows: u64) -> Result<FalsifyReport, EngineError>;
 }
 
 /// Why a request did not succeed: the runner's answer, or a failure to get one.
@@ -71,6 +74,7 @@ impl EngineError {
             Response::Error(()) => EngineError::RuntimeError,
             Response::TooLarge(_) => EngineError::TooLarge,
             Response::Fail(message) => EngineError::Fail(message),
+            Response::Falsified(_) => EngineError::Malformed("unexpected falsified".into()),
         }
     }
 }
@@ -184,7 +188,8 @@ impl Runner {
             | Response::Unsupported(_)
             | Response::Error(())
             | Response::TooLarge(_)
-            | Response::Fail(_)) => Err(self.refused(other)),
+            | Response::Fail(_)
+            | Response::Falsified(_)) => Err(self.refused(other)),
         }
     }
 
@@ -216,6 +221,19 @@ impl Engine for Runner {
         match self.send(&Request::Query { query })? {
             Response::Rows(rows) => Ok(rows),
             other @ (Response::Ok(())
+            | Response::Unsupported(_)
+            | Response::Error(())
+            | Response::TooLarge(_)
+            | Response::Fail(_)
+            | Response::Falsified(_)) => Err(self.refused(other)),
+        }
+    }
+
+    fn falsify(&mut self, query: &RawQuery, max_rows: u64) -> Result<FalsifyReport, EngineError> {
+        match self.send(&Request::Falsify { query, max_rows })? {
+            Response::Falsified(report) => Ok(report),
+            other @ (Response::Ok(())
+            | Response::Rows(_)
             | Response::Unsupported(_)
             | Response::Error(())
             | Response::TooLarge(_)

@@ -6,6 +6,8 @@
 //! [`Cursor`], which replays the file's log on its engine as far as the unit needs, and prefers
 //! units of the file its engine already holds. Each worker evaluates one query at a time, so the
 //! number of queries in flight, and the memory they hold, is bounded by the number of workers.
+//! What a worker does with a query job, compare its result or falsify rules on it, is the run's
+//! [`QueryMode`].
 //!
 //! The results do not depend on the schedule: a file's statuses come from one statement pass
 //! and from queries that each see the tables of their own point of the log, and the counts and
@@ -20,11 +22,10 @@ use thiserror::Error;
 
 use crate::cursor::Cursor;
 use crate::exclusions::Exclusions;
-use crate::file::{FilePass, FileResult, QueryJob, run_query, run_statements};
+use crate::file::{FilePass, FileResult, QueryJob, QueryMode, run_statements};
 use crate::frontend::PARSER_STACK;
 use crate::raw::Change;
 use crate::runner::Engine;
-use crate::status::Status;
 use crate::suite::{Record, SuiteError};
 
 #[derive(Debug, Error)]
@@ -166,23 +167,21 @@ impl Shared<'_> {
         Ok(())
     }
 
-    /// Records the statuses of some query jobs of a file, and the file's result once its last
+    /// Records the outcomes of some query jobs of a file, and the file's result once its last
     /// job is in.
-    fn queries_done(
+    fn queries_done<M: QueryMode>(
         &self,
+        mode: &M,
         file: usize,
         jobs: &[QueryJob],
-        statuses: Vec<Status>,
+        outcomes: Vec<M::Outcome>,
     ) -> Result<(), ScheduleError> {
         let mut state = self.lock()?;
         let Some(Some(pending)) = state.pending.get_mut(file) else {
             return Ok(());
         };
-        for (job, status) in jobs.iter().zip(statuses) {
-            let record = &job.record;
-            pending
-                .result
-                .tally(job.line, &record.sql, &record.expected, status);
+        for (job, outcome) in jobs.iter().zip(outcomes) {
+            mode.tally(&mut pending.result, job, outcome);
         }
         pending.remaining = pending.remaining.saturating_sub(jobs.len());
         if pending.remaining == 0
@@ -205,19 +204,21 @@ pub struct Options<'a> {
     pub progress: &'a (dyn Fn(&str) + Sync),
 }
 
-/// Runs `files`, read by `read`, each worker on an engine from `engine`. The results come back
-/// in the order of `files`.
-pub fn run_files<E, R, M>(
+/// Runs `files`, read by `read`, each worker on an engine from `engine`, doing what `mode` says
+/// with each query job. The results come back in the order of `files`.
+pub fn run_files<E, R, G, M>(
     files: &[String],
     exclusions: &Exclusions,
     read: R,
-    engine: M,
+    engine: G,
+    mode: &M,
     options: &Options<'_>,
 ) -> Result<Vec<FileResult>, ScheduleError>
 where
     E: Engine,
     R: Fn(&str) -> Result<Vec<Record>, SuiteError> + Sync,
-    M: Fn() -> E + Sync,
+    G: Fn() -> E + Sync,
+    M: QueryMode,
 {
     let shared = Shared {
         state: Mutex::new(State {
@@ -252,11 +253,11 @@ where
                 }
                 Unit::Queries { file, work, jobs } => {
                     let jobs = work.jobs.get(jobs).unwrap_or_default();
-                    let statuses = jobs
+                    let outcomes = jobs
                         .iter()
-                        .map(|job| run_query(&mut cursor, file, &work.log, job))
+                        .map(|job| mode.run(&mut cursor, file, &work.log, job))
                         .collect();
-                    shared.queries_done(file, jobs, statuses)?;
+                    shared.queries_done(mode, file, jobs, outcomes)?;
                 }
             }
         }
@@ -299,7 +300,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::run_file;
+    use crate::file::{Check, run_file};
     use crate::suite::parse;
     use crate::testing::Fake;
 
@@ -358,7 +359,15 @@ mod tests {
             queries_per_unit: 2,
             progress: &|_| {},
         };
-        run_files(&names, &Exclusions::new(), read, Fake::default, &options).unwrap()
+        run_files(
+            &names,
+            &Exclusions::new(),
+            read,
+            Fake::default,
+            &Check,
+            &options,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -401,7 +410,15 @@ mod tests {
             queries_per_unit: 1,
             progress: &|_| {},
         };
-        let results = run_files(&names, &Exclusions::new(), read, Fake::default, &options).unwrap();
+        let results = run_files(
+            &names,
+            &Exclusions::new(),
+            read,
+            Fake::default,
+            &Check,
+            &options,
+        )
+        .unwrap();
         assert_eq!(
             results
                 .iter()
@@ -427,6 +444,13 @@ mod tests {
         ) -> Result<crate::raw::ResultSet, crate::runner::EngineError> {
             panic!("a bug in an engine")
         }
+        fn falsify(
+            &mut self,
+            _: &crate::raw::RawQuery,
+            _: u64,
+        ) -> Result<crate::raw::FalsifyReport, crate::runner::EngineError> {
+            panic!("a bug in an engine")
+        }
     }
 
     #[test]
@@ -445,7 +469,14 @@ mod tests {
             queries_per_unit: 2,
             progress: &|_| {},
         };
-        let outcome = run_files(&names, &Exclusions::new(), read, || Panicking, &options);
+        let outcome = run_files(
+            &names,
+            &Exclusions::new(),
+            read,
+            || Panicking,
+            &Check,
+            &options,
+        );
         assert!(
             matches!(outcome, Err(ScheduleError::Panicked)),
             "{outcome:?}"

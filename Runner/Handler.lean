@@ -1,4 +1,5 @@
 import Runner.Elaborate
+import Runner.Falsify
 import Sqlemma.Core.Exec
 
 /-!
@@ -38,6 +39,10 @@ abbrev State (D : Dialect) := List (StoredTable D)
 def State.find? (st : State D) (name : String) : Option (StoredTable D) :=
   List.find? (·.name = name) st
 
+/-- The number of rows of the named table; 0 for a table that does not exist. -/
+def State.size (st : State D) (name : String) : Nat :=
+  ((st.find? name).map (·.revRows.length)).getD 0
+
 /-- The state as a database for `exec`. A scan always names a stored table with
 its stored schema, because the elaborator takes both from this state; any other
 table is empty. -/
@@ -58,6 +63,8 @@ inductive Response where
   /-- The bound on intermediate row counts exceeded the limit; nothing was evaluated. -/
   | tooLarge (bound : Nat)
   | fail (message : String)
+  /-- What falsifying a query found (`Runner/Falsify.lean`). -/
+  | falsified (report : Report)
 
 /-- The JSON form of a response: an object with one key, distinct for each kind of
 response, so the client never infers one from the request it sent. -/
@@ -70,6 +77,7 @@ def Response.toJson : Response → Json
   | .error => Json.mkObj [("error", .null)]
   | .tooLarge bound => Json.mkObj [("tooLarge", .num bound)]
   | .fail message => Json.mkObj [("fail", .str message)]
+  | .falsified report => Json.mkObj [("falsified", report.toJson)]
 
 /-- The default limit on intermediate row counts (`SPEC.md` §9.3, resource guard). -/
 def defaultMaxRows : Nat := 2000000
@@ -137,7 +145,7 @@ of its raw plan exceeds `maxRows`: its rows, `tooLarge`, or `error` for the SQL
 runtime error. -/
 def run (maxRows : Nat) (st : State D) (raw : RawPlan) {out : Schema D} (q : Query D out) :
     Except Response (List (Row D out)) := do
-  let (_, bound) := raw.bound fun name => ((st.find? name).map (·.revRows.length)).getD 0
+  let (_, bound) := raw.bound st.size
   if bound > maxRows then throw (.tooLarge bound)
   match execQ fe.env st.db q with
   | .ok rows => pure rows
@@ -169,6 +177,12 @@ def step (maxRows : Nat) (st : State D) : Request → Except Response (State D �
     let ⟨out, query⟩ ← elaborate fe st [] q
     let rows ← run fe maxRows st q.plan query
     pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)))
+  | .falsify q falsifyMaxRows => do
+    -- Elaborated exactly as `.query` is, so a query that does not elaborate gets the same
+    -- answer. The query's own row guard does not apply: each comparison is bounded instead.
+    let ⟨_, query⟩ ← elaborate fe st [] q
+    let report := falsify (renderRow fe) fe.env st.db st.size falsifyMaxRows probes query.plan
+    pure (st, .falsified report)
 
 /-- Handle one request: the next state and the response. A request that does not
 succeed leaves the state unchanged. -/

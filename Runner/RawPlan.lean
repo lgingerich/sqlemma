@@ -101,6 +101,10 @@ inductive Request where
   position `columns[i]` of the table, and unlisted positions get `NULL`. -/
   | insert (table : String) (columns : List Nat) (query : RawQuery)
   | query (query : RawQuery)
+  /-- Falsify every registered probe at every node of `query`'s plan
+  (`Runner/Falsify.lean`), skipping comparisons whose either side's intermediate
+  row bound exceeds `maxRows`. -/
+  | falsify (query : RawQuery) (maxRows : Nat)
 
 namespace Decode
 
@@ -213,6 +217,7 @@ def request (fuel : Nat) (j : Json) : M Request := do
   | "insert" =>
     return .insert (← strField j "table") (← nats (← field j "columns")) (← query fuel (← field j "query"))
   | "query" => return .query (← query fuel (← field j "query"))
+  | "falsify" => return .falsify (← query fuel (← field j "query")) (← natField j "maxRows")
   | op => throw s!"unknown op `{op}`"
 
 end Decode

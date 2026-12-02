@@ -18,6 +18,7 @@ import Sqlemma.Laws.Congruence
 import Sqlemma.Laws.Eval
 import Sqlemma.Laws.Filter
 import Sqlemma.Laws.Join
+import Sqlemma.Laws.Rule
 
 /-!
 # Axiom check

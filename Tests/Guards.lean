@@ -33,12 +33,18 @@ def vi (n : Int) : Option (Postgres.Val .int) := some (Int64.ofInt n)
 def vt (s : String) : Option (Postgres.Val .text) := some s
 /-- A non-null Boolean value. -/
 def vb (b : Bool) : Option (Postgres.Val .bool) := some b
+/-- A non-null 32-bit integer value. -/
+def vi4 (n : Int) : Option (Postgres.Val .int4) := some (Int32.ofInt n)
+/-- A non-null floating-point value. -/
+def vr (x : Float) : Option (Postgres.Val .real) := some x
 
 def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | _, none => "NULL"
   | .int, some x => toString (Int64.toInt x)
   | .text, some x => x
   | .bool, some x => toString (α := Bool) x
+  | .int4, some x => toString (Int32.toInt x)
+  | .real, some x => toString (α := Float) x
 
 def showRow : {s : Schema P} → Row P s → List String
   | [], .nil => []
@@ -78,6 +84,8 @@ def runE {t : Postgres.Ty} (e : Expr P [] t) : Option (List (List String)) :=
 def int {Γ : Ctx P} (n : Int) : Expr P Γ .int := .lit (vi n)
 def txt {Γ : Ctx P} (s : String) : Expr P Γ .text := .lit (vt s)
 def bool {Γ : Ctx P} (b : Bool) : Expr P Γ .bool := .lit (vb b)
+def int4 {Γ : Ctx P} (n : Int) : Expr P Γ .int4 := .lit (vi4 n)
+def real {Γ : Ctx P} (x : Float) : Expr P Γ .real := .lit (vr x)
 def null {Γ : Ctx P} (t : Postgres.Ty) : Expr P Γ t := .lit none
 
 def call2 {Γ : Ctx P} {a b r : Postgres.Ty} (f : Postgres.Op [a, b] r) (x : Expr P Γ a)
@@ -135,6 +143,65 @@ def truthPairs : Plan P [] [.bool, .bool] :=
 #guard runE (call2 (.lt .bool) (bool false) (bool true)) = some [["true"]]
 #guard runE (call2 (.ge .int) (int 2) (int 2)) = some [["true"]]
 #guard runE (call2 (.ne .int) (int 2) (null .int)) = some [["NULL"]]
+
+
+-- `int4`: 32-bit checked arithmetic, division/remainder by zero and `INT32_MIN`
+#guard runE (.call .pos4 (.cons (int4 (-2147483648)) .nil)) = some [["-2147483648"]]
+#guard runE (.call .neg4 (.cons (int4 (-2147483648)) .nil)) = none
+#guard runE (call2 .add4 (int4 2147483647) (int4 1)) = none
+#guard runE (call2 .sub4 (int4 (-2147483648)) (int4 1)) = none
+#guard runE (call2 .mul4 (int4 65536) (int4 65536)) = none
+#guard runE (call2 .div4 (int4 (-7)) (int4 2)) = some [["-3"]]
+#guard runE (call2 .mod4 (int4 (-7)) (int4 2)) = some [["-1"]]
+#guard runE (call2 .div4 (int4 (-2147483648)) (int4 (-1))) = none
+#guard runE (call2 .mod4 (int4 (-2147483648)) (int4 (-1))) = some [["0"]]
+#guard runE (call2 .div4 (int4 1) (int4 0)) = none
+#guard runE (call2 .mod4 (int4 1) (int4 0)) = none
+#guard runE (call2 .div4 (null .int4) (int4 0)) = some [["NULL"]]
+
+-- `real`: PostgreSQL `float8` equality (`NaN = NaN`, `-0.0 = +0.0`), ordering
+-- (`-Inf < finite < +Inf < NaN`), arithmetic overflow/underflow/div0, and casts
+def posInf : Float := 1.0 / 0.0
+def negInf : Float := -1.0 / 0.0
+def nanVal : Float := 0.0 / 0.0
+#guard runE (.eq (real (-0.0)) (real 0.0)) = some [["true"]]
+#guard runE (.eq (real nanVal) (real nanVal)) = some [["true"]]
+#guard runE (call2 (.lt .real) (real negInf) (real (-1.0))) = some [["true"]]
+#guard runE (call2 (.lt .real) (real posInf) (real nanVal)) = some [["true"]]
+#guard runE (call2 (.le .real) (real nanVal) (real nanVal)) = some [["true"]]
+#guard runE (call2 (.ne .real) (real (-0.0)) (real 0.0)) = some [["false"]]
+#guard runE (call2 .divR (real 1.0) (real 0.0)) = none
+#guard runE (call2 .divR (real 0.0) (real 0.0)) = none
+#guard runE (call2 .divR (real nanVal) (real 0.0)) = some [[toString nanVal]]
+#guard runE (call2 .addR (real 1.0e308) (real 1.0e308)) = none
+#guard runE (call2 .mulR (real 1.0e-300) (real 1.0e-300)) = none
+#guard runE (call2 .divR (real 1.0e-300) (real 1.0e300)) = none
+#guard runE (.call .negR (.cons (real 1.5) .nil)) = some [["-1.500000"]]
+-- Numeric casts: widening is exact/error-free; narrowing checks range and rounds half-to-even
+#guard runE (.call .int4ToInt (.cons (int4 (-2147483648)) .nil)) = some [["-2147483648"]]
+#guard runE (.call .intToInt4 (.cons (int 2147483648) .nil)) = none
+#guard runE (.call .intToInt4 (.cons (int (-2147483648)) .nil)) = some [["-2147483648"]]
+#guard runE (.call .realToInt4 (.cons (real 2.5) .nil)) = some [["2"]]
+#guard runE (.call .realToInt4 (.cons (real 3.5) .nil)) = some [["4"]]
+#guard runE (.call .realToInt4 (.cons (real (-2.5)) .nil)) = some [["-2"]]
+#guard runE (.call .realToInt4 (.cons (real (-3.5)) .nil)) = some [["-4"]]
+#guard runE (.call .realToInt4 (.cons (real 0.5) .nil)) = some [["0"]]
+#guard runE (.call .realToInt4 (.cons (real (-0.5)) .nil)) = some [["0"]]
+#guard runE (.call .realToInt4 (.cons (real nanVal) .nil)) = none
+#guard runE (.call .realToInt4 (.cons (real posInf) .nil)) = none
+#guard runE (.call .realToInt4 (.cons (real 3.0e9) .nil)) = none
+#guard runE (.call .realToInt (.cons (real 3.0e9) .nil)) = some [["3000000000"]]
+#guard runE (.call .realToInt (.cons (real 1.0e20) .nil)) = none
+-- `distinct` on `-0.0` and `+0.0` collapses them into one grouping class
+#guard (run (.distinct (.values (.cons (.cons (real (-0.0)) .nil) (.cons (.cons (real 0.0) .nil) .nil))))).map List.length = some 1
+-- `opErrorFree`: widening casts and `negR` are error-free; narrowing casts and float binary ops are not
+#guard (Expr.call .int4ToInt (.cons (int4 1) .nil) : Expr P [] .int).errorFree = true
+#guard (Expr.call .int4ToReal (.cons (int4 1) .nil) : Expr P [] .real).errorFree = true
+#guard (Expr.call .intToReal (.cons (int 1) .nil) : Expr P [] .real).errorFree = true
+#guard (Expr.call .negR (.cons (real 1.0) .nil) : Expr P [] .real).errorFree = true
+#guard (Expr.call .intToInt4 (.cons (int 1) .nil) : Expr P [] .int4).errorFree = false
+#guard (Expr.call .realToInt4 (.cons (real 1.0) .nil) : Expr P [] .int4).errorFree = false
+#guard (call2 .addR (real 1.0) (real 2.0) : Expr P [] .real).errorFree = false
 
 -- `and`, `or`, `not`: Kleene truth tables
 #guard run (.project truthPairs (.cons (.and c0 c1) .nil)) =
@@ -456,9 +523,11 @@ def CI : Dialect := { Postgres with
     (match t, v with
       | .text, v => String.toLower v
       | .int, v => v
-      | .bool, v => v : Postgres.Val t)
+      | .bool, v => v
+      | .int4, v => v
+      | .real, v => Postgres.realOrderKey v : Postgres.GKey t)
   eqIsKeyEq := fun (t : Postgres.Ty) => t != .text
-  keyIsId := fun (t : Postgres.Ty) => t != .text }
+  keyIsId := fun (t : Postgres.Ty) => t != .text && t != .real }
 
 abbrev ITci : Schema CI := [Postgres.Ty.int, Postgres.Ty.text]
 

@@ -56,6 +56,8 @@ inductive RawExpr where
   | op (name : String) (args : List RawExpr)
   /-- A SQL function call, by its lower-case name as written. -/
   | call (fn : String) (args : List RawExpr)
+  /-- An explicit cast `CAST(expr AS ty)` (or PostgreSQL `expr::ty`) to a canonical type name. -/
+  | cast (expr : RawExpr) (ty : String)
   /-- The remaining forms are those of `Expr` (`Core/Plan.lean`), untyped. -/
   | conn (c : Connective) (a b : RawExpr)
   | cmp (c : Comparison) (a b : RawExpr)
@@ -159,6 +161,9 @@ def expr : Nat → Json → M RawExpr
     | "call" =>
       onlyFields "`call`" v ["fn", "args"]
       return .call (← strField v "fn") (← (← elems (← field v "args")).mapM sub)
+    | "cast" =>
+      onlyFields "`cast`" v ["expr", "ty"]
+      return .cast (← sub (← field v "expr")) (← strField v "ty")
     | "not" => return .not (← sub v)
     | "isNull" => return .isNull (← sub v)
     | _ =>

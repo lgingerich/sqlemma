@@ -213,12 +213,34 @@ fn state_requests_and_type_names() {
             ]
         ))
     );
-    assert_eq!(
-        runner.apply(&Change::CreateTable {
+    runner
+        .apply(&Change::CreateTable {
             name: "r".into(),
-            columns: vec![TypeName::Real],
-        }),
-        Err(EngineError::Unsupported("type real".into()))
+            columns: vec![TypeName::Int4, TypeName::Real],
+        })
+        .unwrap();
+    runner
+        .apply(&Change::Insert {
+            table: "r".into(),
+            columns: vec![0, 1],
+            query: query(
+                RawPlan::Values {
+                    arity: 2,
+                    rows: vec![vec![
+                        RawExpr::Lit(Literal::Int4(7)),
+                        RawExpr::Lit(Literal::Real("1.5".into())),
+                    ]],
+                },
+                2,
+            ),
+        })
+        .unwrap();
+    assert_eq!(
+        runner.query(&query(RawPlan::Scan("r".into()), 2)),
+        Ok(result(
+            &[TypeName::Int4, TypeName::Real],
+            vec![vec![Value::Int(7), Value::real(1.5)]]
+        ))
     );
     runner
         .apply(&Change::DropTable { name: "t".into() })
@@ -315,8 +337,18 @@ fn refusals_name_what_is_refused() {
         unsupported("function add/2")
     );
     assert_eq!(
-        runner.query(&one(RawExpr::Lit(Literal::Real("1.5".into())))),
-        unsupported("type real")
+        runner.query(&one(RawExpr::Cast {
+            expr: bx(RawExpr::Lit(Literal::Real("1.5".into()))),
+            ty: TypeName::Int4,
+        })),
+        Ok(result(&[TypeName::Int4], vec![vec![Value::Int(2)]]))
+    );
+    assert_eq!(
+        runner.query(&one(RawExpr::Cast {
+            expr: bx(int(1)),
+            ty: TypeName::Text,
+        })),
+        unsupported("cast int to text")
     );
     assert_eq!(
         runner.query(&one(op(Operator::Div, vec![int(1), int(0)]))),

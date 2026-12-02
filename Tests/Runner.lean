@@ -27,6 +27,9 @@ open Sqlemma.Runner
 
 def lit (ty : String) (v : Json) : Json := json% {"lit": {"ty": $(ty), "value": $(v)}}
 def int (n : Int) : Json := lit "int" n
+def int4 (n : Int) : Json := lit "int4" n
+def real (s : String) : Json := lit "real" s
+def cast (e : Json) (ty : String) : Json := json% {"cast": {"expr": $(e), "ty": $(ty)}}
 def txt (s : String) : Json := lit "text" s
 def bool (b : Bool) : Json := lit "bool" b
 def col (i : Nat) : Json := json% {"col": {"depth": 0, "index": $(i)}}
@@ -168,7 +171,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":2}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":3}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -190,8 +193,10 @@ changes with any message shape, on both sides. -/
 #guard answer (query (select [nul]) 1) = unsupported "untyped NULL"
 #guard answer (query (select [bin "coalesce" nul nul]) 1) = unsupported "untyped NULL"
 #guard answer (query (values 1 [[nul], [nul]]) 1) = unsupported "untyped NULL"
-#guard answer (query (setOp "union" true (select [int 1]) (select [nul])) 1)
+#guard answer (query (setOp "union" true (select [nul]) (select [nul])) 1)
   = unsupported "untyped NULL"
+#guard answer (query (setOp "union" true (select [int 1]) (select [nul])) 1)
+  = r#"{"rows":{"rows":[[1],[null]],"types":["int"]}}"#
 -- Type-independent positions: `IS NULL`, `=`, `IS NOT DISTINCT FROM` and strict
 -- comparisons assign a default type when their operands are untyped `NULL`s.
 #guard answer (query (select [un "isNull" nul, bin "eq" nul nul, bin "notDistinct" nul nul,
@@ -270,10 +275,37 @@ changes with any message shape, on both sides. -/
   = unsupported "implicit cast text to int"
 #guard withT (insert "t" [0] (select [txt "a"]) 1) = unsupported "implicit cast text to int"
 
-/-! ## Other `unsupported` reasons -/
+/-! ## `int4`, `real`, casts and numeric promotions -/
 
-#guard answer (create "r" ["real"]) = unsupported "type real"
-#guard answer (query (select [lit "real" "1.5"]) 1) = unsupported "type real"
+#guard parseRequest (query (select [cast (int4 1) "real"]) 1)
+  matches .ok (.query ⟨.project _ [.cast (.lit "int4" _) "real"], [], none, 0, 1⟩)
+#guard answer (query (select [json% {"cast": {"expr": $(int 1), "ty": "real", "extra": 1}}]) 1)
+  = malformed "unknown field `extra` in `cast`"
+#guard answer (query (select [int4 7, real "1.5"]) 2)
+  = r#"{"rows":{"rows":[[7,{"real":4609434218613702656}]],"types":["int4","real"]}}"#
+-- Widening: `int4 + int` → `int`, `int4 + real` → `real`, `int + real` → `real`.
+#guard answer (query (select [op "add" [int4 1, int 2], op "add" [int4 1, real "0.5"],
+    op "add" [int 2, real "0.5"]]) 3)
+  = r#"{"rows":{"rows":[[3,{"real":4609434218613702656},{"real":4612811918334230528}]],"types":["int","real","real"]}}"#
+-- `VALUES` and `UNION ALL` widen to the common numeric type.
+#guard answer (query (values 1 [[int4 1], [real "1.5"]]) 1)
+  = r#"{"rows":{"rows":[[{"real":4607182418800017408}],[{"real":4609434218613702656}]],"types":["real"]}}"#
+#guard answer (query (setOp "union" true (select [int4 1]) (select [int 2])) 1)
+  = r#"{"rows":{"rows":[[1],[2]],"types":["int"]}}"#
+-- Explicit casts: numeric casts work (including round-half-to-even and overflow errors);
+-- non-numeric casts are `unsupported`.
+#guard answer (query (select [cast (real "2.5") "int4", cast (real "3.5") "int4",
+    cast (int 42) "int4", cast nul "real"]) 4)
+  = r#"{"rows":{"rows":[[2,4,42,null]],"types":["int4","int4","int4","real"]}}"#
+#guard answer (query (select [cast (int 3000000000) "int4"]) 1) = r#"{"error":null}"#
+#guard answer (query (select [cast (int 1) "text"]) 1) = unsupported "cast int to text"
+#guard answer (query (select [op "mod" [real "5.0", real "2.0"]]) 1) = unsupported "operator mod on real"
+-- `INSERT` assignment casts: widening and narrowing numeric casts, with runtime error on overflow.
+#guard session [create "n" ["int4", "real"],
+    insert "n" [0, 1] (values 2 [[real "2.5", int4 1]]) 2,
+    insert "n" [0] (values 1 [[int 3000000000]]) 1,
+    query (scan "n") 2]
+  = [ok, ok, r#"{"error":null}"#, r#"{"rows":{"rows":[[2,{"real":4607182418800017408}]],"types":["int4","real"]}}"#]
 
 /-! ## `fail`: ill-formed plans on supported constructs -/
 

@@ -4,15 +4,19 @@ import Runner.RawPlan
 # Elaboration: raw plans to the typed IR
 
 Step 4 of the conformance pipeline (`SPEC.md` §9.2). The elaborator infers types,
-resolves overloads and builds a `Query D out`. It translates only: the typed plan
-has the same operators, in the same order, as the raw plan.
+resolves overloads, inserts dialect widening casts (`FrontEnd.promote`) and
+explicit `CAST` operations (`FrontEnd.explicitCast`), and builds a `Query D out`.
+It translates only: the typed plan has the same operators, in the same order, as
+the raw plan (with a widening `project` on a set-operation side only when the
+two sides have different schemas that share a common supertype).
 
 Typing is bidirectional. `elabExpr` infers a type and takes an optional expected
 type, which only a bare `NULL` needs, and which `ite` and `coalesce` pass down to
-their branches. A caller that needs a particular type then checks the inferred one
-with `coerce`. There are no implicit casts (`SPEC.md` §2), so a type that differs
-from the one required is `unsupported "implicit cast <from> to <to>"`. Any other
-ill-typed or ill-scoped plan is `fail`.
+their branches when both are untyped `NULL`s. A caller that needs a particular
+type then checks or widens the inferred one with `coerce`. A conversion that is
+not an implicit widening cast of the dialect is
+`unsupported "implicit cast <from> to <to>"`. Any other ill-typed or ill-scoped
+plan is `fail`.
 
 Where an expression's type does not escape and cannot affect the result (`IS NULL`,
 `=`, `IS NOT DISTINCT FROM`), an untyped-`NULL` operand is given `D.boolTy`, since
@@ -23,8 +27,9 @@ which a position that can supply a type recovers from with `typed?`; a dialect's
 overload resolution raises it too, for an operator it cannot resolve without a
 typed argument (`Postgres`'s arithmetic).
 
-The dialect-specific parts (type names, literals, overload resolution, value
-rendering) are a `FrontEnd` record, so this module works for every dialect.
+The dialect-specific parts (type names, literals, implicit widening and explicit
+casts, overload resolution, value rendering) are a `FrontEnd` record, so this
+module works for every dialect.
 -/
 
 namespace Sqlemma.Runner
@@ -67,6 +72,8 @@ abbrev Resolver (D : Dialect) :=
 * `ty` maps a canonical type name to a type, or answers `unsupported` for a type
   the dialect lacks; `tyName` is its inverse, used in responses and reasons.
 * `lit t v` decodes the JSON value of a literal of type `t`.
+* `promote t u` is the implicit widening cast from `t` to `u`, if any.
+* `explicitCast t u` is the explicit (and assignment) cast from `t` to `u`, if any.
 * `resolveOp` resolves an operator by its canonical wire name, and `resolveFn` a
   SQL function by the name written in the query. They are separate so that no
   function name a query can spell reaches an operator.
@@ -76,6 +83,8 @@ structure FrontEnd (D : Dialect) where
   ty : String → ElabM D.Ty
   tyName : D.Ty → String
   lit : (t : D.Ty) → Json → ElabM (D.Val t)
+  promote : (t u : D.Ty) → Option (D.Op [t] u)
+  explicitCast : (t u : D.Ty) → Option (D.Op [t] u)
   resolveOp : Resolver D
   resolveFn : Resolver D
   render : (t : D.Ty) → D.Val t → Json
@@ -87,9 +96,29 @@ variable {D : Dialect} (fe : FrontEnd D)
 def castError (t u : D.Ty) : ElabError :=
   .unsupported s!"implicit cast {fe.tyName t} to {fe.tyName u}"
 
-/-- Use an expression of some type at type `u`: it must already have type `u`. -/
+/-- Common supertype of two types under `fe.promote`, if one exists. -/
+def commonType (a b : D.Ty) : Option D.Ty :=
+  if a = b then some a
+  else if (fe.promote a b).isSome then some b
+  else if (fe.promote b a).isSome then some a
+  else none
+
+/-- Use an expression of some type at type `u`, inserting an implicit widening
+cast from `fe.promote` when needed. -/
 def coerce {Γ : Ctx D} (u : D.Ty) : (Σ t, Expr D Γ t) → ElabM (Expr D Γ u)
-  | ⟨t, e⟩ => if h : t = u then pure (h ▸ e) else throw (castError fe t u)
+  | ⟨t, e⟩ =>
+    if h : t = u then pure (h ▸ e)
+    else match fe.promote t u with
+      | some op => pure (.call op (.cons e .nil))
+      | none => throw (castError fe t u)
+
+/-- Explicitly cast an expression of some type to type `u` (`CAST(e AS u)`). -/
+def castExpr {Γ : Ctx D} (u : D.Ty) : (Σ t, Expr D Γ t) → ElabM (Expr D Γ u)
+  | ⟨t, e⟩ =>
+    if h : t = u then pure (h ▸ e)
+    else match fe.explicitCast t u with
+      | some op => pure (.call op (.cons e .nil))
+      | none => throw (.unsupported s!"cast {fe.tyName t} to {fe.tyName u}")
 
 /-- The column of a schema at a position, with its type. -/
 def colAt : (s : Schema D) → Nat → Option (Σ t, Col s t)
@@ -105,41 +134,39 @@ def varAt : (Γ : Ctx D) → Nat → Nat → Option (Σ t, Var Γ t)
   | .row _ :: Γ, d + 1, i => (varAt Γ d i).map fun ⟨t, v⟩ => ⟨t, .there v⟩
   | .rel _ :: Γ, d, i => (varAt Γ d i).map fun ⟨t, v⟩ => ⟨t, .there v⟩
 
-/-- Expressions elaborated one by one, with `none` for a bare `NULL` whose type is
-not known yet, fitted to a list of types. -/
-def fitExprs {Γ : Ctx D} : (ts : List D.Ty) → List (Option (Σ t, Expr D Γ t)) →
-    ElabM (Exprs D Γ ts)
-  | [], [] => pure .nil
-  | _ :: ts, none :: es => return .cons (.lit none) (← fitExprs ts es)
-  | t :: ts, some e :: es => return .cons (← coerce fe t e) (← fitExprs ts es)
-  | ts, es => throw (.fail s!"expected {ts.length} expressions, got {es.length}")
-
 /-- The type of an elaborated operand, if it has one. -/
 def typeOf? {Γ : Ctx D} : Option (Σ t, Expr D Γ t) → Option D.Ty :=
   Option.map (·.1)
 
 /-- Two operands that must share a type (the branches of `ite` and `coalesce`, the
-sides of a comparison). When `expected` is given, both receive it (with `b`
-preferring `a`'s inferred type). Otherwise, if `a` is an untyped-`NULL` expression,
-`b` is inferred first and its type is passed back to `a`; if both are untyped
-`NULL`s, `untypedNull` is raised. `elabA` and `elabB` are passed as functions so
-that the caller's recursion stays structural. -/
+sides of a comparison). Typed operands are widened to their `commonType`; an
+untyped-`NULL` operand takes the other's type; if both are untyped `NULL`s,
+`expected` types them (else `untypedNull` is raised). `elabA` and `elabB` are
+passed as functions so that the caller's recursion stays structural. -/
 def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D Γ t))
-    (expected : Option D.Ty) : ElabM (Σ t, Expr D Γ t × Expr D Γ t) :=
-  match expected with
-  | some t => do
-    let a ← elabA (some t)
-    let b ← elabB (some a.1)
-    return ⟨a.1, a.2, ← coerce fe a.1 b⟩
-  | none => do
-    match ← typed? (elabA none) with
-    | some ⟨t, a⟩ =>
-      let b ← elabB (some t)
-      return ⟨t, a, ← coerce fe t b⟩
+    (expected : Option D.Ty) : ElabM (Σ t, Expr D Γ t × Expr D Γ t) := do
+  match ← typed? (elabA none) with
+  | some a =>
+    match ← typed? (elabB none) with
+    | some b =>
+      match commonType fe a.1 b.1 with
+      | some c => return ⟨c, ← coerce fe c a, ← coerce fe c b⟩
+      | none => throw (castError fe b.1 a.1)
     | none =>
-      let ⟨t, b⟩ ← elabB none
-      let a ← coerce fe t (← elabA (some t))
-      pure ⟨t, a, b⟩
+      let b ← coerce fe a.1 (← elabB (some a.1))
+      pure ⟨a.1, a.2, b⟩
+  | none =>
+    match ← typed? (elabB none) with
+    | some b =>
+      let a ← coerce fe b.1 (← elabA (some b.1))
+      pure ⟨b.1, a, b.2⟩
+    | none =>
+      match expected with
+      | some t =>
+        let a ← coerce fe t (← elabA (some t))
+        let b ← coerce fe t (← elabB (some t))
+        pure ⟨t, a, b⟩
+      | none => throw .untypedNull
 
 /-- The expression a connective builds. -/
 def Connective.build {Γ : Ctx D} : Connective → Expr D Γ D.boolTy → Expr D Γ D.boolTy →
@@ -157,7 +184,8 @@ mutual
 
 /-- Elaborate an expression in context `Γ`, inferring its type. `expected` is the
 type the context requires, if it is known; it types a bare `NULL` and is passed to
-the branches of `ite` and `coalesce`, but the result is not checked against it. -/
+the branches of `ite` and `coalesce` when both are untyped `NULL`s, but the result
+is not checked against it. -/
 def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t)
   | .col d i, _ => match varAt Γ d i with
     | some ⟨t, v⟩ => pure ⟨t, .var v⟩
@@ -175,6 +203,11 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t
     let es ← elabArgs Γ args
     let ⟨ts, ret, op⟩ ← fe.resolveFn fn (es.map typeOf?)
     return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
+  | .cast inner tyName, _ => do
+    let target ← fe.ty tyName
+    match ← typed? (elabExpr Γ inner none) with
+    | some e => return ⟨target, ← castExpr fe target e⟩
+    | none => return ⟨target, ← castExpr fe target (← elabExpr Γ inner (some target))⟩
   | .conn c a b, _ => do
     let a ← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))
     let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
@@ -231,40 +264,66 @@ def toExprs {Γ : Ctx D} : List (Σ t, Expr D Γ t) → (Σ ts, Exprs D Γ ts)
   | ⟨_, e⟩ :: es => let ⟨_, es⟩ := toExprs es; ⟨_, .cons e es⟩
 
 /-- The rows of a `values` plan, each fitted to the schema `s`. -/
-def toRows {Γ : Ctx D} (s : Schema D) : List (List (Option (Σ t, Expr D Γ t))) →
-    ElabM (Rows D Γ s)
-  | [] => pure .nil
-  | r :: rs => return .cons (← fitExprs fe s r) (← toRows s rs)
+def toRows {Γ : Ctx D} (s : Schema D) : List (List RawExpr) →
+    List (List (Option (Σ t, Expr D Γ t))) → ElabM (Rows D Γ s)
+  | [], [] => pure .nil
+  | raw :: raws, r :: rs => return .cons (← fitArgs fe Γ raw s r) (← toRows s raws rs)
+  | _, _ => throw (.fail "row count mismatch in VALUES")
 
-/-- The type of each column of `values`: the expected type if one is given, else the
-type of the column's first elaborated cell. A column of bare `NULL`s with no
-expected type has none. -/
+/-- Combine the inferred types of column `i` across `rows` via `commonType`. -/
+def commonColType {Γ : Ctx D} (rows : List (List (Option (Σ t, Expr D Γ t)))) (i : Nat) :
+    ElabM (Option D.Ty) :=
+  rows.foldlM (init := none) fun acc r =>
+    match acc, typeOf? r[i]?.join with
+    | acc, none => pure acc
+    | none, some t => pure (some t)
+    | some a, some b =>
+      match commonType fe a b with
+      | some c => pure (some c)
+      | none => throw (castError fe b a)
+
+/-- The type of each column of `values`: the common supertype of the column's
+typed cells, falling back to `expected[i]` when every cell in the column is an
+untyped `NULL`. -/
 def valuesSchema {Γ : Ctx D} (expected : List (Option D.Ty))
     (rows : List (List (Option (Σ t, Expr D Γ t)))) (arity : Nat) : ElabM (Schema D) :=
-  (List.range arity).mapM fun i =>
-    match expected[i]?.join.or (rows.findSome? fun r => typeOf? r[i]?.join) with
+  (List.range arity).mapM fun i => do
+    match (← commonColType fe rows i).or expected[i]?.join with
     | some t => pure t
     | none => throw .untypedNull
 
-/-- Two schemas of the same length are equal, or the first column where they differ
-needs an implicit cast. -/
-def sameSchema : (s s' : Schema D) → ElabM (PLift (s = s'))
-  | [], [] => pure ⟨rfl⟩
-  | t :: s, u :: s' =>
-    if h : t = u then do
-      let ⟨h'⟩ ← sameSchema s s'
-      pure ⟨h ▸ h' ▸ rfl⟩
-    else throw (castError fe t u)
-  | s, s' => throw (.fail s!"schemas of {s.length} and {s'.length} columns")
+/-- The common schema of two set-operation sides, column by column via
+`commonType`. -/
+def commonSchema (sl sr : Schema D) : ElabM (Schema D) := do
+  unless sl.length = sr.length do
+    throw (.fail s!"set operation sides have {sl.length} and {sr.length} columns")
+  go sl sr
+where
+  go : (sl sr : Schema D) → ElabM (Schema D)
+    | [], [] => pure []
+    | t :: sl, u :: sr =>
+      match commonType fe t u with
+      | some c => return c :: (← go sl sr)
+      | none => throw (castError fe u t)
+    | sl, sr => throw (.fail s!"set operation sides have {sl.length} and {sr.length} columns")
 
-/-- Use the right side of a set operation, of schema `s`, where the left side's
-schema `s'` is required. -/
-def coerceSide {Γ : Ctx D} {s : Schema D} (s' : Schema D) (p : Plan D Γ s) :
-    ElabM (Plan D Γ s') := do
-  unless s.length = s'.length do
-    throw (.fail s!"set operation sides have {s'.length} and {s.length} columns")
-  let ⟨h⟩ ← sameSchema fe s s'
-  pure (h ▸ p)
+/-- Projection expressions widening each column of `fromS` to the corresponding
+column of `toS`. -/
+def widenCols {Γ : Ctx D} {s : Schema D} :
+    (fromS toS : Schema D) → (∀ {t}, Col fromS t → Col s t) → ElabM (Exprs D (.row s :: Γ) toS)
+  | [], [], _ => pure .nil
+  | t :: fs, u :: ts, lift => do
+    let e ← coerce fe u ⟨t, .var (.here (lift .here))⟩
+    let rest ← widenCols fs ts (fun c => lift (.there c))
+    pure (.cons e rest)
+  | _, _, _ => throw (.fail "schema length mismatch")
+
+/-- Widen a plan of schema `s` to `toS`, wrapping it in `Plan.project` only when
+the schemas differ. -/
+def widenPlan {Γ : Ctx D} {s : Schema D} (toS : Schema D) (p : Plan D Γ s) :
+    ElabM (Plan D Γ toS) :=
+  if h : s = toS then pure (h ▸ p)
+  else return .project p (← widenCols fe s toS id)
 
 /-- Elaborate a plan in context `Γ`, given the tables' schemas. `expected` holds an
 expected type for some output columns, by position; it types bare `NULL`s in
@@ -274,14 +333,12 @@ def elabPlan (tables : String → Option (Schema D)) (Γ : Ctx D) (expected : Li
   | .scan name => match tables name with
     | some s => pure ⟨s, .scan ⟨name, s⟩⟩
     | none => throw (.fail s!"unknown table {name}")
-  | .values arity rows => do
-    let rows ← rows.mapM fun r => do
+  | .values arity rawRows => do
+    let rows ← rawRows.mapM fun r => do
       unless r.length = arity do throw (.fail s!"a row of {r.length} values in VALUES of arity {arity}")
-      r.zipIdx.mapM fun (e, i) => match e, expected[i]?.join with
-        | .null, none => pure none
-        | e, t => some <$> elabExpr fe Γ e t
-    let s ← valuesSchema expected rows arity
-    return ⟨s, .values (← toRows fe s rows)⟩
+      elabArgs fe Γ r
+    let s ← valuesSchema fe expected rows arity
+    return ⟨s, .values (← toRows fe s rawRows rows)⟩
   | .filter input pred => do
     let ⟨s, p⟩ ← elabPlan tables Γ expected input
     return ⟨s, .filter p (← checkExpr fe (.row s :: Γ) pred D.boolTy)⟩
@@ -298,9 +355,18 @@ def elabPlan (tables : String → Option (Schema D)) (Γ : Ctx D) (expected : Li
     let ⟨b, r⟩ ← elabPlan tables Γ (expected.drop a.length) right
     return ⟨_, .join kind l r (← checkExpr fe (.row (a ++ b) :: Γ) on D.boolTy)⟩
   | .setOp op all left right => do
-    let ⟨s, l⟩ ← elabPlan tables Γ expected left
-    let ⟨_, r⟩ ← elabPlan tables Γ expected right
-    return ⟨s, .setOp op all l (← coerceSide fe s r)⟩
+    match ← typed? (elabPlan tables Γ expected left) with
+    | some ⟨sl, l⟩ =>
+      let ⟨sr, r⟩ ← match ← typed? (elabPlan tables Γ expected right) with
+        | some v => pure v
+        | none => elabPlan tables Γ (sl.map some) right
+      let c ← commonSchema fe sl sr
+      return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
+    | none =>
+      let ⟨sr, r⟩ ← elabPlan tables Γ expected right
+      let ⟨sl, l⟩ ← elabPlan tables Γ (sr.map some) left
+      let c ← commonSchema fe sl sr
+      return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
 
 /-- The columns of `s` at the given positions. -/
 def colsAt (s : Schema D) : List Nat → ElabM (Σ out, Cols s out)

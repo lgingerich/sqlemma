@@ -9,13 +9,9 @@ use crate::util::variant_name;
 /// The canonical type of a column declared with `ty`, and its length limit in characters if it
 /// is a `VARCHAR(n)`.
 ///
-/// `INTEGER`, `INT`, `BIGINT` and `INT8` without a display width are all `int`, the 64-bit
-/// integer type of `Postgres`. For `BIGINT` and `INT8`, two names of one type, that is
-/// PostgreSQL's `int8`. For `INTEGER` and `INT` it is a deliberate simplification (`SPEC.md`
-/// §5), not an equivalence: PostgreSQL types them `int4` and raises SQLSTATE 22003 outside
-/// ±2^31, so where its `int4` arithmetic overflows, `exec` returns the 64-bit result and a record
-/// PostgreSQL rejects can pass. An `int4` type replaces this in M2; until then `INT4`, which
-/// names the 32-bit type outright, is `unsupported` rather than a further case of it.
+/// `INTEGER`, `INT`, and `INT4` without a display width are `int4` (PostgreSQL's 32-bit signed
+/// integer); `BIGINT` and `INT8` without a display width are `int` (PostgreSQL's 64-bit signed
+/// integer `int8`).
 ///
 /// `VARCHAR(n)` (and its synonyms) is `text` with the limit `n` kept by the catalog. PostgreSQL
 /// rejects a longer value, except that it truncates one whose excess characters are all spaces
@@ -23,20 +19,24 @@ use crate::util::variant_name;
 /// `VARCHAR(3)` stores `abc`; neither is modelled, and an `INSERT` of a string literal longer
 /// than `n` into the column is `unsupported` (`statement.rs`). A value computed by an expression
 /// or by `INSERT ... SELECT` is not length-checked: an over-length computed value is stored
-/// whole where PostgreSQL rejects or truncates it. `CHAR(n)` pads, so it is not `text`. Every
-/// floating-point name is `real`; the runner decides whether the dialect has it.
+/// whole where PostgreSQL rejects or truncates it. `CHAR(n)` pads, so it is not `text`.
+///
+/// Floating-point names (`REAL`, `FLOAT4`, `FLOAT`, `DOUBLE PRECISION`, `FLOAT8`) are mapped to
+/// `real` (modelled as IEEE-754 binary64 / `float8` in `Postgres`, a deliberate M2
+/// simplification for `REAL`/`FLOAT4`; see `SPEC.md` §5).
 #[expect(
     clippy::too_many_lines,
     reason = "the exhaustive list of unsupported variants"
 )]
 pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<u64>)> {
     match ty {
-        DataType::Int(None)
-        | DataType::Integer(None)
-        | DataType::BigInt(None)
-        | DataType::Int8(None) => Ok((TypeName::Int, None)),
+        DataType::Int(None) | DataType::Integer(None) | DataType::Int4(None) => {
+            Ok((TypeName::Int4, None))
+        }
+        DataType::BigInt(None) | DataType::Int8(None) => Ok((TypeName::Int, None)),
         DataType::Int(Some(_))
         | DataType::Integer(Some(_))
+        | DataType::Int4(Some(_))
         | DataType::BigInt(Some(_))
         | DataType::Int8(Some(_)) => unsupported("type with display width"),
         DataType::Text => Ok((TypeName::Text, None)),
@@ -84,7 +84,6 @@ pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<u64>)> {
         | DataType::USmallInt
         | DataType::MediumInt(..)
         | DataType::MediumIntUnsigned(..)
-        | DataType::Int4(..)
         | DataType::Int16
         | DataType::Int32
         | DataType::Int64

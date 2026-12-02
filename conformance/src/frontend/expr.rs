@@ -1,11 +1,12 @@
 //! Scalar expressions: `sqlparser` expressions to positional [`RawExpr`]s.
 
 use sqlparser::ast::{
-    BinaryOperator, CaseWhen, DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr,
-    FunctionArguments, InTarget, ObjectNamePart, UnaryOperator, Value,
+    BinaryOperator, CaseWhen, CastKind, DuplicateTreatment, Expr, Function, FunctionArg,
+    FunctionArgExpr, FunctionArguments, InTarget, ObjectNamePart, UnaryOperator, Value,
 };
 
 use super::scope::Scope;
+use super::types::column_type;
 use super::{Result, ident_name, refuse, unsupported};
 use crate::raw::{Literal, Operator, RawExpr};
 use crate::util::variant_name;
@@ -45,7 +46,22 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
         }
         Expr::UnaryOp { op, expr: a } => match op {
             UnaryOperator::Plus => Ok(RawExpr::op(Operator::Pos, vec![expr(scope, a)?])),
-            UnaryOperator::Minus => Ok(RawExpr::op(Operator::Neg, vec![expr(scope, a)?])),
+            UnaryOperator::Minus => {
+                // PostgreSQL's grammar folds `-2147483648` into `int4` `i32::MIN` and
+                // `-9223372036854775808` into `int8` `i64::MIN` (`doNegate` in `gram.y`),
+                // whereas `-(2147483648)` stays unary minus on `int8`.
+                if let Expr::Value(v) = a.as_ref()
+                    && let Value::Number(text, false) = &v.value
+                {
+                    if text == "2147483648" {
+                        return Ok(RawExpr::Lit(Literal::Int4(i32::MIN)));
+                    }
+                    if text == "9223372036854775808" {
+                        return Ok(RawExpr::Lit(Literal::Int(i64::MIN)));
+                    }
+                }
+                Ok(RawExpr::op(Operator::Neg, vec![expr(scope, a)?]))
+            }
             UnaryOperator::Not => Ok(RawExpr::Not(sub(a)?)),
             UnaryOperator::AtDashAt
             | UnaryOperator::BangNot
@@ -62,6 +78,26 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
                 unsupported(format!("unary operator {}", variant_name(op)))
             }
         },
+        Expr::Cast {
+            kind,
+            expr: inner,
+            data_type,
+            format,
+        } => {
+            refuse(format.is_some(), "cast format")?;
+            match kind {
+                CastKind::Cast | CastKind::DoubleColon => {}
+                CastKind::TryCast | CastKind::SafeCast => {
+                    return unsupported(format!("cast {}", variant_name(kind)));
+                }
+            }
+            let (ty, max_chars) = column_type(data_type)?;
+            refuse(max_chars.is_some(), "cast with length limit")?;
+            Ok(RawExpr::Cast {
+                expr: sub(inner)?,
+                ty,
+            })
+        }
         Expr::Between {
             expr: a,
             negated,
@@ -133,7 +169,6 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
         | Expr::AnyOp { .. }
         | Expr::AllOp { .. }
         | Expr::Convert { .. }
-        | Expr::Cast { .. }
         | Expr::AtTimeZone { .. }
         | Expr::Extract { .. }
         | Expr::Ceil { .. }
@@ -204,12 +239,17 @@ fn literal(value: &Value) -> Result<RawExpr> {
     }
 }
 
-/// A numeric literal: an exact integer if it is all digits, else a real carrying its text.
+/// A numeric literal: an exact `int4` if it is all digits and fits in signed 32-bit, an `int`
+/// (`int8`) if it fits in signed 64-bit, else a real carrying its text (PostgreSQL manual
+/// §4.1.2.6).
 fn number(text: &str) -> Result<RawExpr> {
     if text.bytes().all(|b| b.is_ascii_digit()) {
-        match text.parse::<i64>() {
-            Ok(n) => Ok(RawExpr::Lit(Literal::Int(n))),
-            Err(_) => unsupported("integer literal out of range"),
+        if let Ok(n) = text.parse::<i32>() {
+            Ok(RawExpr::Lit(Literal::Int4(n)))
+        } else if let Ok(n) = text.parse::<i64>() {
+            Ok(RawExpr::Lit(Literal::Int(n)))
+        } else {
+            unsupported("integer literal out of range")
         }
     } else {
         Ok(RawExpr::Lit(Literal::Real(text.to_owned())))

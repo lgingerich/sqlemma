@@ -64,25 +64,42 @@ def renderRow : {s : Schema D} → Row D s → List Json
   | [], .nil => []
   | t :: _, .cons x xs => (match x with | some v => fe.render t v | none => .null) :: renderRow xs
 
+/-- How one target table column is populated by an `INSERT`: unlisted (`NULL`),
+direct copy of a query output column of the same type, or an assignment cast. -/
+inductive InsertCol (D : Dialect) (out : Schema D) (t : D.Ty) where
+  | none
+  | direct (c : Col out t)
+  | cast {u : D.Ty} (c : Col out u) (op : D.Op [u] t)
+
 /-- For each column of a table of schema `ts`, starting at position `j`, the query
-output column stored there, if any: output column `i` goes to `columns[i]`. The
-types must match exactly. -/
+output column stored there, if any: output column `i` goes to `columns[i]`, with
+an assignment cast (`fe.explicitCast`) when the types differ. -/
 def insertSources {out : Schema D} (columns : List Nat) :
-    (ts : Schema D) → Nat → ElabM (HList (fun t => Option (Col out t)) ts)
+    (ts : Schema D) → Nat → ElabM (HList (InsertCol D out) ts)
   | [], _ => pure .nil
   | t :: ts, j => do
     let src ← match columns.idxOf? j with
-      | none => pure none
+      | none => pure .none
       | some i => match colAt out i with
-        | some ⟨u, c⟩ => if h : u = t then pure (some (h ▸ c)) else throw (castError fe u t)
+        | some ⟨u, c⟩ =>
+          if h : u = t then pure (.direct (h ▸ c))
+          else match fe.explicitCast u t with
+            | some op => pure (.cast c op)
+            | none => throw (castError fe u t)
         | none => throw (.fail s!"no output column {i}")
     return .cons src (← insertSources columns ts (j + 1))
 
-/-- The table row for a query row: each column from its source, or `NULL`. -/
-def fillRow {out : Schema D} (r : Row D out) :
-    {ts : Schema D} → HList (fun t => Option (Col out t)) ts → Row D ts
-  | [], .nil => .nil
-  | _ :: _, .cons src srcs => .cons (src.bind r.get) (fillRow r srcs)
+/-- The table row for a query row: each column from its source (evaluating any
+assignment cast), or `NULL`. -/
+def fillRow (env : D.Env) {out : Schema D} (r : Row D out) :
+    {ts : Schema D} → HList (InsertCol D out) ts → Except Unit (Row D ts)
+  | [], .nil => .ok .nil
+  | _ :: _, .cons src srcs => do
+    let v ← match src with
+      | .none => .ok none
+      | .direct c => .ok (r.get c)
+      | .cast c op => D.evalOp env op (.cons (r.get c) .nil)
+    return .cons v (← fillRow env r srcs)
 
 /-- An elaboration error as a response. -/
 def ElabError.toResponse : ElabError → Response
@@ -132,7 +149,11 @@ def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
       throw (.fail s!"the query has {out.length} columns, the insert lists {columns.length}")
     let srcs ← liftElab (insertSources fe (out := out) columns tb.schema 0)
     let rows ← run fe maxRows st query
-    let tb' := { tb with revRows := rows.foldl (fun acc r => fillRow r srcs :: acc) tb.revRows }
+    let revRows ← match rows.foldlM (init := tb.revRows) fun acc r => do
+        return (← fillRow fe.env r srcs) :: acc with
+      | .ok rs => pure rs
+      | .error () => throw .error
+    let tb' := { tb with revRows }
     pure (st.map fun t => if t.name = table then tb' else t, .ok)
   | .query q => do
     let ⟨out, query⟩ ← elaborate fe st [] q

@@ -13,6 +13,7 @@ use crate::util::write_wire_name;
 #[serde(rename_all = "lowercase")]
 pub enum TypeName {
     Int,
+    Int4,
     Text,
     Bool,
     Real,
@@ -31,6 +32,7 @@ impl fmt::Display for TypeName {
 #[serde(tag = "ty", content = "value", rename_all = "lowercase")]
 pub enum Literal {
     Int(i64),
+    Int4(i32),
     Text(String),
     Bool(bool),
     Real(String),
@@ -83,6 +85,11 @@ pub enum RawExpr {
         #[serde(rename = "fn")]
         func: String,
         args: Vec<RawExpr>,
+    },
+    /// An explicit cast `CAST(expr AS ty)` or `expr::ty`.
+    Cast {
+        expr: Box<RawExpr>,
+        ty: TypeName,
     },
     And(Box<RawExpr>, Box<RawExpr>),
     Or(Box<RawExpr>, Box<RawExpr>),
@@ -192,6 +199,7 @@ mod tests {
     #[test]
     fn type_names_display_as_on_the_wire() {
         assert_eq!(TypeName::Int.to_string(), "int");
+        assert_eq!(TypeName::Int4.to_string(), "int4");
         assert_eq!(TypeName::Real.to_string(), "real");
     }
 }

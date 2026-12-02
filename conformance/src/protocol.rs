@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 2;
+pub const PROTOCOL_VERSION: u64 = 3;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -61,7 +61,15 @@ pub enum Request<'a> {
     Change(&'a Change),
 }
 
-/// A result value. Real values are not part of the M1 protocol.
+/// An IEEE-754 binary64 value on the wire, carrying its exact 64-bit representation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RealBits {
+    pub real: u64,
+}
+
+/// A result value. Floating-point values carry their exact IEEE-754 bit pattern as
+/// `{"real": <u64>}` so `-0.0`, `+0.0`, `±Infinity` and `NaN` round-trip losslessly.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -69,6 +77,14 @@ pub enum Value {
     Bool(bool),
     Int(i64),
     Text(String),
+    Real(RealBits),
+}
+
+impl Value {
+    /// A floating-point result value from an `f64`.
+    pub fn real(x: f64) -> Value {
+        Value::Real(RealBits { real: x.to_bits() })
+    }
 }
 
 /// The typed rows of a query.
@@ -173,6 +189,7 @@ mod tests {
         ));
         assert!(parse(r#"{"ok":null,"fail":"x"}"#).is_err());
         assert!(parse(r#"{"rows":{"types":["int"],"rows":[[1.5]]}}"#).is_err());
+        assert!(parse(r#"{"rows":{"types":["real"],"rows":[[{"real":0,"extra":1}]]}}"#).is_err());
         assert!(parse(r#"{"ok":{"types":[],"rows":[]}}"#).is_err());
     }
 

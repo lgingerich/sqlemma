@@ -6,15 +6,16 @@
 //! `sqlite3_column_int` and so prints its low 32 bits. The two agree on every value in the
 //! 32-bit range; outside it this harness shows the value the query computed.
 //!
-//! A column's type must be its letter's, with one exception: an integer column under `T` is
-//! rendered as its decimal text. The reference drivers read a `T` column as the engine's text
-//! of the value (`sqlite3_column_text` in `slt_sqlite.c`, `SQL_C_CHAR` in `slt_odbc3.c`), and
-//! PostgreSQL's text of an integer is its decimal digits, so that is the line the record
-//! expects; nothing is cast. Every other mismatch is `unsupported`.
+//! A column's type must match its letter's (`int` or `int4` under `I`, `text` under `T`, `real`
+//! under `R`), with one exception: an integer column (`int` or `int4`) under `T` is rendered as
+//! its decimal text. The reference drivers read a `T` column as the engine's text of the value
+//! (`sqlite3_column_text` in `slt_sqlite.c`, `SQL_C_CHAR` in `slt_odbc3.c`), and PostgreSQL's
+//! text of an integer is its decimal digits, so that is the line the record expects; nothing is
+//! cast. Every other mismatch is `unsupported`.
 
 use md5::{Digest, Md5};
 
-use crate::protocol::{ResultSet, Value};
+use crate::protocol::{RealBits, ResultSet, Value};
 use crate::raw::TypeName;
 use crate::status::Status;
 use crate::suite::{QueryRecord, SortMode, TypeLetter};
@@ -36,10 +37,14 @@ fn letter_type(letter: TypeLetter) -> TypeName {
     }
 }
 
-/// Whether a column of type `ty` is compared under `letter`: its letter's type, or an integer
-/// under `T`, whose rendering is the same decimal text.
+/// Whether a column of type `ty` is compared under `letter`: its letter's type (`int` or `int4`
+/// for `I`), or an integer (`int` or `int4`) under `T`, whose rendering is the same decimal text.
 fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
-    ty == letter_type(letter) || (ty == TypeName::Int && letter == TypeLetter::Text)
+    match letter {
+        TypeLetter::Integer => matches!(ty, TypeName::Int | TypeName::Int4),
+        TypeLetter::Text => matches!(ty, TypeName::Text | TypeName::Int | TypeName::Int4),
+        TypeLetter::Real => ty == TypeName::Real,
+    }
 }
 
 /// Compares `result` with a query record, under the file's hash threshold.
@@ -91,11 +96,16 @@ pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) ->
 }
 
 /// Renders a value of type `ty`, or `None` if it is not one. `NULL` is `NULL`; the empty string
-/// is `(empty)`; in other strings every byte outside printable ASCII becomes `@`.
+/// is `(empty)`; in other strings every byte outside printable ASCII becomes `@`; reals are
+/// formatted to three decimal places (`%.3f`, matching `slt_odbc3.c` / `slt_sqlite.c`).
 fn render(value: &Value, ty: TypeName) -> Option<String> {
     match (value, ty) {
         (Value::Null, _) => Some("NULL".to_owned()),
         (Value::Int(n), TypeName::Int) => Some(n.to_string()),
+        (Value::Int(n), TypeName::Int4) => i32::try_from(*n).ok().map(|v| v.to_string()),
+        (Value::Real(RealBits { real }), TypeName::Real) => {
+            Some(format!("{:.3}", f64::from_bits(*real)))
+        }
         (Value::Text(s), TypeName::Text) if s.is_empty() => Some("(empty)".to_owned()),
         (Value::Text(s), TypeName::Text) => Some(
             s.bytes()
@@ -109,7 +119,7 @@ fn render(value: &Value, ty: TypeName) -> Option<String> {
                 .collect(),
         ),
         (Value::Bool(b), TypeName::Bool) => Some(b.to_string()),
-        (Value::Int(_) | Value::Text(_) | Value::Bool(_), _) => None,
+        (Value::Int(_) | Value::Text(_) | Value::Bool(_) | Value::Real(_), _) => None,
     }
 }
 
@@ -215,6 +225,15 @@ mod tests {
             Some("a@b@@".into())
         );
         assert_eq!(render(&Value::Int(-7), TypeName::Int), Some("-7".into()));
+        assert_eq!(render(&Value::Int(-7), TypeName::Int4), Some("-7".into()));
+        assert_eq!(
+            render(&Value::Int(i64::from(i32::MAX) + 1), TypeName::Int4),
+            None
+        );
+        assert_eq!(
+            render(&Value::real(1.5), TypeName::Real),
+            Some("1.500".into())
+        );
         assert_eq!(render(&Value::Int(1), TypeName::Text), None);
     }
 
@@ -295,7 +314,7 @@ mod tests {
     #[test]
     fn an_integer_column_under_t_is_its_decimal_text() {
         let r = result(
-            vec![TypeName::Int],
+            vec![TypeName::Int4],
             [417, 14, 102, 634, 511]
                 .into_iter()
                 .map(|v| vec![int(v)])

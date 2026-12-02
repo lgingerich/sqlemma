@@ -95,8 +95,12 @@ impl Engine for Fake {
                 };
                 if let RawPlan::Values { rows: values, .. } = &query.plan {
                     for row in values {
-                        if let Some(RawExpr::Lit(Literal::Int(n))) = row.first() {
-                            rows.push(Value::Int(*n));
+                        match row.first() {
+                            Some(RawExpr::Lit(Literal::Int(n))) => rows.push(Value::Int(*n)),
+                            Some(RawExpr::Lit(Literal::Int4(n))) => {
+                                rows.push(Value::Int(i64::from(*n)));
+                            }
+                            _ => {}
                         }
                     }
                 }

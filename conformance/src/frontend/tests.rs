@@ -68,7 +68,11 @@ fn c(i: usize) -> RawExpr {
     RawExpr::col(i)
 }
 
-fn int(n: i64) -> RawExpr {
+fn int(n: i32) -> RawExpr {
+    RawExpr::Lit(Literal::Int4(n))
+}
+
+fn int8(n: i64) -> RawExpr {
     RawExpr::Lit(Literal::Int(n))
 }
 
@@ -152,6 +156,23 @@ fn literals() {
     assert_eq!(expr_of("1.50"), RawExpr::Lit(Literal::Real("1.50".into())));
     assert_eq!(expr_of("+7"), op(Operator::Pos, vec![int(7)]));
     assert_eq!(expr_of("-7"), op(Operator::Neg, vec![int(7)]));
+    assert_eq!(expr_of("3000000000"), int8(3_000_000_000));
+    assert_eq!(expr_of("-2147483648"), int(i32::MIN));
+    assert_eq!(expr_of("-9223372036854775808"), int8(i64::MIN));
+    assert_eq!(
+        expr_of("CAST(a AS INTEGER)"),
+        RawExpr::Cast {
+            expr: b(c(0)),
+            ty: TypeName::Int4,
+        }
+    );
+    assert_eq!(
+        expr_of("a::REAL"),
+        RawExpr::Cast {
+            expr: b(c(0)),
+            ty: TypeName::Real,
+        }
+    );
 }
 
 #[test]
@@ -593,7 +614,11 @@ fn unsupported_constructs_name_the_construct() {
         ("WITH w AS (SELECT 1) SELECT * FROM w", "with"),
         ("SELECT * FROM t1 JOIN t2 USING (a)", "join USING"),
         ("SELECT * FROM t1 NATURAL JOIN t2", "natural join"),
-        ("SELECT CAST(a AS TEXT) FROM t1", "expression Cast"),
+        (
+            "SELECT CAST(a AS VARCHAR(5)) FROM t1",
+            "cast with length limit",
+        ),
+        ("SELECT TRY_CAST(a AS INT) FROM t1", "cast TryCast"),
         ("SELECT a LIKE 'x' FROM t1", "expression Like"),
         ("SELECT ~a FROM t1", "unary operator BitwiseNot"),
         ("SELECT a & b FROM t1", "binary operator BitwiseAnd"),
@@ -646,7 +671,7 @@ fn create_table_and_insert() {
                 change: Some(Change::CreateTable {
                     name: "t3".into(),
                     columns: vec![
-                        TypeName::Int,
+                        TypeName::Int4,
                         TypeName::Text,
                         TypeName::Text,
                         TypeName::Bool
@@ -745,18 +770,20 @@ fn column_type_of(ty: &str) -> std::result::Result<TypeName, Reject> {
 }
 
 #[test]
-fn int8_is_bigint_and_int4_stays_unsupported() {
-    for ty in ["INT8", "BIGINT", "INTEGER", "INT"] {
+fn int4_and_int8_map_to_distinct_wire_types() {
+    for ty in ["INT", "INTEGER", "INT4"] {
+        assert_eq!(column_type_of(ty), Ok(TypeName::Int4), "{ty}");
+    }
+    for ty in ["INT8", "BIGINT"] {
         assert_eq!(column_type_of(ty), Ok(TypeName::Int), "{ty}");
     }
-    assert_eq!(
-        column_type_of("INT8(4)"),
-        Err(Reject::Unsupported("type with display width".into()))
-    );
-    assert_eq!(
-        column_type_of("INT4"),
-        Err(Reject::Unsupported("type Int4".into()))
-    );
+    for ty in ["INT(4)", "INT4(4)", "INT8(4)"] {
+        assert_eq!(
+            column_type_of(ty),
+            Err(Reject::Unsupported("type with display width".into())),
+            "{ty}"
+        );
+    }
 }
 
 /// A catalog with `s(x, y VARCHAR(3))`, as `CREATE TABLE` records it.

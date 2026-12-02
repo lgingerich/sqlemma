@@ -56,27 +56,4 @@ class LawfulDialect (D : Dialect) : Prop where
   keyIsId_spec : ∀ (t : D.Ty),
     D.keyIsId t = true → ∀ (x y : D.Val t), D.gkey t x = D.gkey t y → x = y
 
-namespace LawfulDialect
-
-variable {D : Dialect} [LawfulDialect D]
-
-/-- Every value compares equal to itself under `D.cmp`. -/
-theorem cmp_refl (t : D.Ty) (x : D.Val t) : D.cmp t x x = .eq := by
-  have h := cmp_swap (D := D) t x x
-  cases hcmp : D.cmp t x x <;> simp only [hcmp, Ordering.swap] at h ⊢ <;> cases h
-
-/-- `D.cmp t` is total: for any two values, at least one is `≤` the other. -/
-theorem cmp_le_total (t : D.Ty) (x y : D.Val t) :
-    D.cmp t x y ≠ .gt ∨ D.cmp t y x ≠ .gt := by
-  have h := cmp_swap (D := D) t x y
-  cases hcmp : D.cmp t x y
-  · left; decide
-  · left; decide
-  · right
-    simp only [hcmp, Ordering.swap] at h
-    rw [← h]
-    decide
-
-end LawfulDialect
-
 end Sqlemma

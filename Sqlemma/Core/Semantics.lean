@@ -3,6 +3,7 @@ module
 public import Mathlib.Data.Multiset.Basic
 public import Mathlib.Data.Multiset.Bind
 public import Mathlib.Data.Set.Basic
+public import Sqlemma.Core.Guarantee
 public import Sqlemma.Core.Plan
 
 /-!
@@ -229,17 +230,6 @@ def Satisfies (M : Model D) (C : List (Constraint D)) : Prop :=
 infix:50 " ⊨ " => Satisfies
 
 /-! ## Semantic relations -/
-
-/-- The three nested semantic guarantees a rewrite rule can satisfy (`SPEC.md` §6.5). -/
-inductive Guarantee where
-  /-- Indistinguishable: the rewritten outcome set equals the original (`O₂ = O₁`). -/
-  | equiv
-  /-- Choice refinement: the rewritten outcome set is a subset of the original (`O₂ ⊆ O₁`). -/
-  | refines
-  /-- Error-removing refinement: whenever the original cannot fail, the rewritten
-  outcome set is a subset of the original (`.error () ∉ O₁ → O₂ ⊆ O₁`). -/
-  | refinesRemoveErr
-  deriving DecidableEq, Repr
 
 /-- The outcome-set relation corresponding to a guarantee `g`, where `o₁` is the
 original outcome set and `o₂` is the rewritten outcome set (`SPEC.md` §6.5). -/

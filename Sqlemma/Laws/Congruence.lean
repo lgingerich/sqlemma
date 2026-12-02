@@ -1,6 +1,6 @@
 module
 
-public import Sqlemma.Core.Bag
+public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.ExecSound
 
 /-!
@@ -11,7 +11,8 @@ Proves that each of the three semantic relations of `SPEC.md` §6.5 — `Equiv`,
 (`Equiv → Refines → RefinesRemoveErr`, by `of_equiv` and `to_removeErr`), and a
 congruence for every Core constructor of `Expr`, `Exprs`, `Plan`, `Rows` and
 `Query`. The same properties of the underlying `Outcomes.Rel` are in
-`Core/Outcomes.lean` and, through the bag combinators, `Core/Bag.lean`.
+`Core/OutcomesRel.lean` and, through the bag combinators, `Core/Bag.lean` and
+`Core/BagFilter.lean`.
 
 All proofs are stated polymorphically over `g : Guarantee`, so a single theorem
 covers all three relations at once.

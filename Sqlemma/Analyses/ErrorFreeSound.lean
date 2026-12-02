@@ -2,7 +2,7 @@ module
 
 public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Static
-public import Sqlemma.Core.Bag
+public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.Lawful
 
 /-!
@@ -13,9 +13,10 @@ properties of `Analyses/Property.lean` (`SPEC.md` §7): `Expr.errorFree_sound`,
 `Exprs.errorFree_sound`, `Plan.errorFree_sound`, and `Exprs.errorFreeExcept_sound`
 for the check projection pruning uses.
 
-Also here: every Core expression is deterministic (`Expr.deterministic_core`).
-That has no analysis until the M2 `deterministic` analysis on plans; its proof is
-the same induction as the one for errors, with `Outcomes.subsingleton_bind` and
+Also here: every Core expression and expression list is deterministic
+(`Expr.deterministic_core`, `Exprs.deterministic_core`). That has no analysis
+until the M2 `deterministic` analysis on plans; its proof is the same induction
+as the one for errors, with `Outcomes.subsingleton_bind` and
 `Outcomes.subsingleton_both` in place of `Outcomes.error_not_mem_bind` and
 `Outcomes.error_not_mem_both`.
 -/
@@ -229,6 +230,11 @@ end
 theorem Expr.deterministic_core (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty}
     (e : Expr D Γ t) : Expr.Deterministic C e :=
   fun M _ ρ => evalE_subsingleton M ρ e
+
+/-- Every Core (M1) expression list is semantically deterministic under any constraints `C`. -/
+theorem Exprs.deterministic_core (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
+    (es : Exprs D Γ ts) : Exprs.Deterministic C es :=
+  fun M _ ρ => evalEs_subsingleton M ρ es
 
 /-! ## Non-vacuity examples
 

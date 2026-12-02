@@ -4,7 +4,9 @@ public import Sqlemma.Core.Lawful
 public import Sqlemma.Core.Semantics
 public import Sqlemma.Core.Truth
 public import Sqlemma.Core.Outcomes
+public import Sqlemma.Core.OutcomesRel
 public import Sqlemma.Core.Bag
+public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.ExecSound
 public import Sqlemma.Dialects.PostgresLawful
 public import Sqlemma.Analyses.Property

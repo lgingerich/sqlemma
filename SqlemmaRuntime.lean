@@ -3,6 +3,7 @@ module
 public import Sqlemma.Core.Dialect
 public import Sqlemma.Core.Ctx
 public import Sqlemma.Core.Plan
+public import Sqlemma.Core.Guarantee
 public import Sqlemma.Core.Subst
 public import Sqlemma.Core.Exec
 public import Sqlemma.Dialects.Postgres

@@ -2,7 +2,7 @@ module
 
 public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Static
-public import Sqlemma.Core.Bag
+public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.Truth
 
 /-!
@@ -11,9 +11,8 @@ public import Sqlemma.Core.Truth
 The `NULL` analyses of `Analyses/Static.lean` imply the semantic properties of
 `Analyses/Property.lean` (`SPEC.md` §7):
 
-* `Expr.notNull_sound`, for the expression analysis, and
-  `Expr.NotNull.of_notNull`, its form with no variable known to be non-`NULL`
-  (the check the M1 rules use);
+* `evalE_notNull`, for a single valuation with known non-`NULL` variables, and
+  `Expr.notNull_sound`, for `Expr.NotNull`;
 * `Expr.nullRejects_sound`, for `Expr.NullRejects`;
 * `Plan.notNull_sound`, for `Plan.NotNull`.
 
@@ -238,9 +237,9 @@ end
 
 /-! ## Soundness of `notNull` and `nullRejects` on expressions -/
 
-/-- Soundness of `Expr.notNull`: under a valuation whose `nonNull` variables are
-not `NULL`, a statically non-`NULL` expression never evaluates to `NULL`. -/
-theorem Expr.notNull_sound [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ : Valuation D Γ}
+/-- Under a valuation whose `nonNull` variables are not `NULL`, a statically
+non-`NULL` expression never evaluates to `NULL`. -/
+theorem evalE_notNull [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ : Valuation D Γ}
     {nonNull : {t : D.Ty} → Var Γ t → Bool}
     (hρ : ∀ {t : D.Ty} (v : Var Γ t), nonNull v = true → ρ.lookup v ≠ none)
     {t : D.Ty} {e : Expr D Γ t} (h : e.notNull nonNull = true) : .ok none ∉ evalE M ρ e := by
@@ -256,15 +255,16 @@ theorem Expr.notNull_sound [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ : Va
       · exact TruthSet.has_any _) e none hmem
   simp only [Expr.notNull, hnull, Bool.not_true, Bool.false_eq_true] at h
 
-/-- Soundness of `Expr.notNull` with no variable known to be non-`NULL`: an
-expression it accepts is `Expr.NotNull` under any constraints.
+/-- Soundness of `Expr.notNull`: an expression statically shown non-`NULL` with
+no variable assumptions satisfies `Expr.NotNull C e` under any constraints `C`
+(`SPEC.md` §7).
 
 This is the check the M1 rules use, so they never see a column as non-`NULL`.
 The upgrade path is a plan-level rule that feeds the input's `Plan.notNullCols`
 to `Expr.notNull` and uses `evalE_isNull_eq_false` per valuation. -/
-theorem Expr.NotNull.of_notNull [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+theorem Expr.notNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {t : D.Ty} {e : Expr D Γ t} (h : e.notNull (fun _ => false) = true) : Expr.NotNull C e :=
-  fun M _ _ => Expr.notNull_sound M (fun _ hv => absurd hv Bool.false_ne_true) h
+  fun M _ _ => evalE_notNull M (fun _ hv => absurd hv Bool.false_ne_true) h
 
 /-- If `e.nullRejects i = true`, then `e` is not `TRUE` on a row whose column
 `i` is `NULL`. -/
@@ -342,7 +342,7 @@ theorem eval_notNullCols [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valu
     intro hnull
     have hget := evalEs_get M (.row r₀ ρ) es i hrow
     rw [hnull] at hget
-    refine Expr.notNull_sound M (fun v hv => ?_) h hget
+    refine evalE_notNull M (fun v hv => ?_) h hget
     cases v with
     | here c => exact eval_notNullCols M ρ p b₀ hb₀ r₀ hr₀ _ c hv
     | there _ => cases hv
@@ -399,7 +399,7 @@ theorem evalRows_notNullCols [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : 
     · intro hnull
       have hget := evalEs_get M ρ es i hx
       rw [hnull] at hget
-      exact Expr.notNull_sound M (fun _ hv => by cases hv) h.1 hget
+      exact evalE_notNull M (fun _ hv => by cases hv) h.1 hget
     · exact evalRows_notNullCols M ρ rs b' hb' r hr' t i h.2
 
 end
@@ -417,7 +417,7 @@ theorem Plan.notNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
 `NULL`, whatever is known about `x`. -/
 example [LawfulDialect D] (M : Model D) (u : D.Ty) (c : D.Val u) (r : Row D [u]) :
     .ok none ∉ evalE M (.row r .nil) (.coalesce (.var (.here .here)) (.lit (some c))) :=
-  Expr.notNull_sound M (nonNull := fun _ => false) (fun _ hv => by cases hv) rfl
+  evalE_notNull M (nonNull := fun _ => false) (fun _ hv => by cases hv) rfl
 
 /-- Concrete example: `x IS NOT NULL` rejects a `NULL` `x`. -/
 example [LawfulDialect D] (u : D.Ty) (s : Schema D) :

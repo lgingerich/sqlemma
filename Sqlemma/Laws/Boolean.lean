@@ -515,7 +515,7 @@ theorem coalesceNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
   unfold coalesceNotNull at h
   split at h
   · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact Expr.coalesce_of_notNull _ _ (Expr.NotNull.of_notNull ha)
+    exact Expr.coalesce_of_notNull _ _ (Expr.notNull_sound ha)
   · cases h
 
 /-- Soundness of `isNullNotNull` at `RefinesRemoveErr`. -/
@@ -524,7 +524,7 @@ theorem isNullNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
   unfold isNullNotNull at h
   split at h
   · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact Expr.isNull_of_notNull _ (Expr.NotNull.of_notNull ha)
+    exact Expr.isNull_of_notNull _ (Expr.notNull_sound ha)
   · cases h
 
 /-- Soundness of `isNullNotNullEquiv` at `Equiv`. -/
@@ -533,7 +533,7 @@ theorem isNullNotNullEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
   unfold isNullNotNullEquiv at h
   split at h
   · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact Expr.isNull_of_notNull_equiv _ (Expr.NotNull.of_notNull ha.1) (Expr.errorFree_sound ha.2)
+    exact Expr.isNull_of_notNull_equiv _ (Expr.notNull_sound ha.1) (Expr.errorFree_sound ha.2)
   · cases h
 
 /-! ## Non-vacuity examples
@@ -606,11 +606,11 @@ example : Expr.Equiv (C₀ (D := D)) (.coalesce (.coalesce x (.not x)) (lit true
     (.coalesce x (.coalesce (.not x) (lit true))) :=
   Expr.coalesce_assoc _ _ _
 example : Expr.Equiv (C₀ (D := D)) (.coalesce (.isNull x) x) (.isNull x) :=
-  Expr.coalesce_of_notNull _ _ (Expr.NotNull.of_notNull rfl)
+  Expr.coalesce_of_notNull _ _ (Expr.notNull_sound rfl)
 example : Expr.Equiv (C₀ (D := D)) (.isNull (.isNull x)) (lit false) :=
-  Expr.isNull_of_notNull_equiv _ (Expr.NotNull.of_notNull rfl) (Expr.errorFree_sound rfl)
+  Expr.isNull_of_notNull_equiv _ (Expr.notNull_sound rfl) (Expr.errorFree_sound rfl)
 example : Expr.RefinesRemoveErr (C₀ (D := D)) (.isNull (.isNull x)) (lit false) :=
-  Expr.isNull_of_notNull _ (Expr.NotNull.of_notNull rfl)
+  Expr.isNull_of_notNull _ (Expr.notNull_sound rfl)
 
 /-- Concrete example: the lift of `andTrue` fires inside a filter predicate on a
 base table, and `Plan.rewriteExpr_sound` relates the result at `Equiv`. -/

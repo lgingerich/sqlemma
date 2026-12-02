@@ -11,12 +11,13 @@ public import Sqlemma.Laws.Congruence
 
 Provides reusable semantic infrastructure for proving SQL rewrite laws in
 `Laws/` (`SPEC.md` §6, §12). The algebra of outcome sets and of the bag
-combinators it builds on lives in `Core/Outcomes.lean` and `Core/Bag.lean`;
-evaluation under renaming and substitution is in `Laws/Subst.lean`, and
-`DISTINCT` representatives are in `Laws/Distinct.lean`.
+combinators it builds on lives in `Core/Outcomes.lean`, `Core/OutcomesRel.lean`,
+`Core/Bag.lean` and `Core/BagFilter.lean`; evaluation under renaming and
+substitution is in `Laws/Subst.lean`, and `DISTINCT` representatives are in
+`Laws/Distinct.lean`.
 
 * `evalEs_ofCols` and `eval_project_ofCols` for schema-restoring projections.
-* A Core predicate as a deterministic function of the row (`exists_det_truthOf`).
+* A deterministic predicate as a function of the row (`exists_det_truthOf`).
 * Inner joins as filtered products (`eval_join_inner`, `product_map_eq_bind`,
   `filter_product_fst`, `map_append_product_filter_left`, ...).
 -/
@@ -102,14 +103,14 @@ theorem det_ne_error {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D
   | error u => cases u; exact herr r hx
   | ok _ => cases hxe
 
-/-- Every Core predicate over a row frame reads as a deterministic function of the
-row (`evalE_subsingleton`). -/
+/-- A deterministic predicate over a row frame reads as a function of the row. -/
 theorem exists_det_truthOf (M : Model D) {Γ : Ctx D} {s : Schema D} (ρ : Valuation D Γ)
-    (e : Expr D (.row s :: Γ) D.boolTy) :
+    (e : Expr D (.row s :: Γ) D.boolTy)
+    (hdet : ∀ r, (evalE M (.row r ρ) e).Subsingleton) :
     ∃ f : Row D s → Except Unit (Option Bool),
       ∀ r, (evalE M (.row r ρ) e).map truthOf = {f r} :=
   exists_det_of_nonempty_subsingleton (fun r => evalE_map_truthOf_nonempty M (.row r ρ) e)
-    (fun r => evalE_map_truthOf_subsingleton M (.row r ρ) (evalE_subsingleton M (.row r ρ) e))
+    (fun r => evalE_map_truthOf_subsingleton M (.row r ρ) (hdet r))
 
 /-! ## Inner joins -/
 

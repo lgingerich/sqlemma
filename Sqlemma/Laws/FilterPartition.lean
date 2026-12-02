@@ -8,16 +8,12 @@ public import Sqlemma.Laws.Eval
 Proves the ternary partition of `SPEC.md` §12 step 6 (SQLancer's ternary logic
 partitioning): `(σ[e](p) ∪ σ[¬e](p)) ∪ σ[e IS NULL](p) → p`, at
 `RefinesRemoveErr` unconditionally (`filter_partition`), at `Refines` when `e`
-cannot fail (`filter_partition_refines`), and at `Equiv` when `p` is also
-deterministic (`filter_partition_equiv`), since the left side evaluates `p` three
-times (`SPEC.md` §6.5).
+cannot fail (`filter_partition_refines`), and at `Equiv` when `e` and `p` are
+also deterministic (`filter_partition_equiv`), since the left side evaluates `p`
+and `e` three times (`SPEC.md` §6.5).
 
 It has no rule (`SPEC.md` §8.1): the split direction would have to choose a
 predicate, and the merge direction needs decidable equality on plans (M4).
-
-The proofs read the predicate as a deterministic function of the row
-(`exists_det_truthOf`, from `evalE_subsingleton`), so no law states a determinism
-hypothesis on an expression.
 -/
 
 @[expose] public section
@@ -57,8 +53,8 @@ private theorem filter_three {α : Type} (b : Multiset α) (g : α → Option Bo
         Bool.false_eq_true, Bool.true_eq_false, Multiset.singleton_add, zero_add,
         Multiset.cons_add, Multiset.add_cons]
 
-/-- The ternary partition of every bag of `o` by a deterministic reading `f` of a
-predicate: the union of its rows where `f` is true, false and `NULL`. -/
+/-- The ternary partition of every bag of `o` by a choice `f` of truth values:
+the union of its rows where `f` is true, false and `NULL`. -/
 private def partition {s : Schema D} (o : Outcomes (Bag D s))
     (f : Row D s → Except Unit (Option Bool)) : Outcomes (Bag D s) :=
   Outcomes.both
@@ -101,22 +97,44 @@ private theorem partition_err {s : Schema D} (f : Row D s → Except Unit (Optio
   simp only [partition, Outcomes.bind_err,
     Outcomes.both_err_left (⟨_, rfl⟩ : (Outcomes.err : Outcomes (Bag D s)).Nonempty)]
 
-/-- Partitioning one of the outcomes of `o` gives outcomes of partitioning `o`. -/
-private theorem partition_mono {s : Schema D} {o : Outcomes (Bag D s)} (ho : o.Nonempty)
-    (f : Row D s → Except Unit (Option Bool)) {r : Except Unit (Bag D s)} (hr : r ∈ o) :
-    partition {r} f ⊆ partition o f := by
-  -- Each third of the partition binds `o` to a total filter, monotonically in `o`.
-  have hF : ∀ h : Row D s → Except Unit (Option Bool),
-      (o.bind fun b => evalBagFilter b fun x => {h x}).Nonempty :=
-    fun _ => Outcomes.bind_nonempty ho fun b => evalBagFilter_nonempty b fun _ => ⟨_, rfl⟩
-  have hbind : ∀ h : Row D s → Except Unit (Option Bool), Outcomes.Rel .refines
-      (o.bind fun b => evalBagFilter b fun x => {h x})
-      (({r} : Outcomes (Bag D s)).bind fun b => evalBagFilter b fun x => {h x}) :=
-    fun _ => Outcomes.Rel.bind (Set.singleton_subset_iff.mpr hr) fun _ => Outcomes.Rel.refl _ _
+/-- Partitioning one outcome of `p` by any row-wise choice `f` from `e`'s
+outcomes gives outcomes of the ternary partition plan. -/
+private theorem partition_subset [LawfulDialect D] (M : Model D) {Γ : Ctx D} {s : Schema D}
+    (ρ : Valuation D Γ) (p : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy)
+    {f : Row D s → Except Unit (Option Bool)}
+    (hf : ∀ x, f x ∈ (evalE M (.row x ρ) e).map truthOf)
+    {r : Except Unit (Bag D s)} (hr : r ∈ eval M ρ p) :
+    partition {r} f ⊆
+      eval M ρ (.setOp .union true (.setOp .union true (.filter p e) (.filter p (.not e)))
+        (.filter p (.isNull e))) := by
+  have hF : ∀ (q : Expr D (.row s :: Γ) D.boolTy),
+      ((eval M ρ p).bind fun b => evalBagFilter b fun x =>
+        (evalE M (.row x ρ) q).map truthOf).Nonempty := fun q =>
+    Outcomes.bind_nonempty (eval_nonempty M ρ p) fun b =>
+      evalBagFilter_nonempty b fun x => evalE_map_truthOf_nonempty M (.row x ρ) q
+  have hbind : ∀ (q : Expr D (.row s :: Γ) D.boolTy) (h : Row D s → Except Unit (Option Bool)),
+      (∀ x, h x ∈ (evalE M (.row x ρ) q).map truthOf) →
+      Outcomes.Rel .refines
+        ((eval M ρ p).bind fun b => evalBagFilter b fun x => (evalE M (.row x ρ) q).map truthOf)
+        (({r} : Outcomes (Bag D s)).bind fun b => evalBagFilter b fun x => {h x}) :=
+    fun q h hh => Outcomes.Rel.bind (Set.singleton_subset_iff.mpr hr) fun b =>
+      Outcomes.Rel.evalBagFilter b (fun x => evalE_map_truthOf_nonempty M (.row x ρ) q)
+        (fun x => Set.singleton_subset_iff.mpr (hh x))
+  have hfNot : ∀ x, (f x).map (Option.map (!·)) ∈ (evalE M (.row x ρ) (.not e)).map truthOf := by
+    intro x
+    rw [evalE_not_map_truthOf]
+    exact ⟨f x, hf x, rfl⟩
+  have hfNull : ∀ x, (f x).map (fun v => some v.isNone) ∈
+      (evalE M (.row x ρ) (.isNull e)).map truthOf := by
+    intro x
+    rw [evalE_isNull_map_truthOf]
+    exact ⟨f x, hf x, rfl⟩
+  simp only [eval, ↓reduceIte, partition]
   exact Outcomes.Rel.both
-    (Outcomes.both_nonempty (hF _) (hF _) fun _ _ => ⟨_, rfl⟩) (hF _)
-    (Outcomes.Rel.both (hF _) (hF _) (hbind f) (hbind _) fun _ _ => Outcomes.Rel.refl _ _)
-    (hbind _) fun _ _ => Outcomes.Rel.refl _ _
+    (Outcomes.both_nonempty (hF e) (hF (.not e)) fun _ _ => ⟨_, rfl⟩) (hF (.isNull e))
+    (Outcomes.Rel.both (hF e) (hF (.not e)) (hbind e f hf) (hbind (.not e) _ hfNot)
+      fun _ _ => Outcomes.Rel.refl _ _)
+    (hbind (.isNull e) _ hfNull) fun _ _ => Outcomes.Rel.refl _ _
 
 /-- The union of the rows of `p` where `e` is true, false and `NULL` is the
 partition of `p`'s outcomes by the deterministic reading `f` of `e`. -/
@@ -130,8 +148,8 @@ private theorem eval_partition [LawfulDialect D] (M : Model D) {Γ : Ctx D} {s :
 
 /-- The ternary partition, `(σ[e](p) ∪ σ[¬e](p)) ∪ σ[e IS NULL](p) → p` (SQLancer's
 ternary logic partitioning), is unconditionally an error-removing refinement
-(`RefinesRemoveErr`): every row of `p` has exactly one of the three truth values
-of `e`, and the left side fails where `e` fails on a row (`SPEC.md` §6.5). -/
+(`RefinesRemoveErr`): every row of `p` has some truth value for `e`, and the
+left side fails where `e` fails on a row (`SPEC.md` §6.5). -/
 theorem filter_partition [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy) :
     RefinesRemoveErr C
@@ -139,9 +157,8 @@ theorem filter_partition [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
         (.filter p (.isNull e)))
       p := by
   intro M _ ρ hne r hr
-  obtain ⟨f, hf⟩ := exists_det_truthOf M ρ e
-  rw [eval_partition M ρ p e hf] at hne ⊢
-  have hsub := partition_mono (eval_nonempty M ρ p) f hr
+  obtain ⟨f, hf⟩ := Classical.axiomOfChoice fun x => evalE_map_truthOf_nonempty M (.row x ρ) e
+  have hsub := partition_subset M ρ p e hf hr
   cases r with
   | error u =>
     cases u
@@ -159,8 +176,9 @@ theorem filter_partition [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
 
 /-- The ternary partition `(σ[e](p) ∪ σ[¬e](p)) ∪ σ[e IS NULL](p) → p` is a choice
 refinement (`Refines`) when `e` is semantically error-free (`SPEC.md` §6.5). It is
-not an equivalence in general: the left side evaluates `p` three times, and a `p`
-with implementation-defined choice can return a different bag each time. -/
+not an equivalence in general: the left side evaluates `p` and `e` three times,
+and a non-deterministic `p` or `e` can choose differently across the three
+evaluations. -/
 theorem filter_partition_refines [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} (p : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy)
     (he : Expr.ErrorFree C e) :
@@ -169,9 +187,8 @@ theorem filter_partition_refines [LawfulDialect D] {C : List (Constraint D)} {Γ
         (.filter p (.isNull e)))
       p := by
   intro M hM ρ r hr
-  obtain ⟨f, hf⟩ := exists_det_truthOf M ρ e
-  rw [eval_partition M ρ p e hf]
-  have hsub := partition_mono (eval_nonempty M ρ p) f hr
+  obtain ⟨f, hf⟩ := Classical.axiomOfChoice fun x => evalE_map_truthOf_nonempty M (.row x ρ) e
+  have hsub := partition_subset M ρ p e hf hr
   cases r with
   | error u =>
     cases u
@@ -179,25 +196,27 @@ theorem filter_partition_refines [LawfulDialect D] {C : List (Constraint D)} {Γ
     rw [partition_err] at hsub
     exact hsub rfl
   | ok b =>
-    have h : ¬ ∃ x ∈ b, f x = .error () :=
-      fun ⟨x, _, hx⟩ => det_ne_error hf (fun r => he M hM (.row r ρ)) x hx
+    have h : ¬ ∃ x ∈ b, f x = .error () := by
+      rintro ⟨x, _, hx⟩
+      have hmem : .error () ∈ (evalE M (.row x ρ) e).map truthOf := hx ▸ hf x
+      exact error_not_mem_map_truthOf (he M hM (.row x ρ)) hmem
     change partition (Outcomes.pure b) f ⊆ _ at hsub
     rw [partition_pure] at hsub
     simp only [h, ↓reduceIte] at hsub
     exact hsub rfl
 
 /-- The ternary partition `(σ[e](p) ∪ σ[¬e](p)) ∪ σ[e IS NULL](p) → p` is an
-equivalence (`Equiv`) when `e` is semantically error-free and `p` is
-deterministic (`SPEC.md` §6.5). -/
+equivalence (`Equiv`) when `e` is semantically error-free and deterministic and
+`p` is deterministic (`SPEC.md` §6.5). -/
 theorem filter_partition_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} (p : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy)
-    (he : Expr.ErrorFree C e) (hp : Plan.Deterministic C p) :
+    (he : Expr.ErrorFree C e) (he_det : Expr.Deterministic C e) (hp : Plan.Deterministic C p) :
     Equiv C
       (.setOp .union true (.setOp .union true (.filter p e) (.filter p (.not e)))
         (.filter p (.isNull e)))
       p := by
   intro M hM ρ
-  obtain ⟨f, hf⟩ := exists_det_truthOf M ρ e
+  obtain ⟨f, hf⟩ := exists_det_truthOf M ρ e fun r => he_det M hM (.row r ρ)
   obtain ⟨r, hr⟩ := outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M ρ p) (hp M hM ρ)
   simp only [Outcomes.Rel, eval_partition M ρ p e hf, hr]
   cases r with
@@ -240,6 +259,6 @@ example [LawfulDialect D] (t : Table D) :
         (.filter (.scan t) (.isNull trueIsNull)))
       (.scan t) :=
   filter_partition_equiv (.scan t) trueIsNull (Expr.errorFree_sound rfl)
-    fun _ _ _ => Set.subsingleton_singleton
+    (Expr.deterministic_core [] _) fun _ _ _ => Set.subsingleton_singleton
 
 end Sqlemma

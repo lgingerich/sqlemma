@@ -116,12 +116,12 @@ theorem join_false {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
 
 /-- Moving the second conjunct of an inner join's condition into a filter above
 the join, `l ⋈[c ∧ e] r → σ[e](l ⋈[c] r)`, is an equivalence (`Equiv`) when `e`
-is semantically error-free: `filter_join` reversed (`SPEC.md` §6.5). -/
+is semantically error-free: `filter_into_join` reversed (`SPEC.md` §6.5). -/
 theorem join_cond_split_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b) (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (he : Expr.ErrorFree C e) :
     Equiv C (.join .inner l r (.and c e)) (.filter (.join .inner l r c) e) :=
-  Rel.symm (filter_join l r c e he)
+  Rel.symm (filter_into_join l r c e he)
 
 /-- Moving the second conjunct of an inner join's condition into a filter above
 the join, `l ⋈[c ∧ e] r → σ[e](l ⋈[c] r)`, is unconditionally an error-removing

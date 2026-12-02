@@ -14,9 +14,11 @@ Facts about `evalBagMap`, `evalListMap` and `distinctOutcomes`
   `evalBagMap` (`Outcomes.Rel.evalBagMap`);
 * which rows a result holds and when it can fail
   (`exists_of_ok_mem_evalBagMap`, `error_not_mem_evalBagMap`,
-  `error_not_mem_distinctOutcomes`);
-* identities: a pure map (`evalBagMap_pure`), a sum of bags (`evalBagMap_add`),
-  and a deterministic (singleton) function (`evalBagMap_singleton`).
+  `evalBagMap_eq_err_of_mem`, `error_not_mem_distinctOutcomes`);
+* identities: a pure map (`evalBagMap_pure`), mapping a mapped bag
+  (`evalBagMap_map`), congruence on bag elements (`evalBagMap_congr`), a sum of
+  bags (`evalBagMap_add`), and a deterministic (singleton) function
+  (`evalBagMap_singleton`).
 
 The companion file `Core/BagFilter.lean` covers `evalBagFilter` and
 `evalListFilter`.
@@ -160,6 +162,28 @@ theorem error_not_mem_evalBagMap {α β : Type} {b : Multiset α} {f : α → Ou
   rintro ⟨xs, _, h⟩
   exact Outcomes.error_not_mem_map (error_not_mem_evalListMap hf xs) h
 
+/-- If a total mapper only fails on some element of a list, `evalListMap` only fails. -/
+private theorem evalListMap_eq_err_of_mem {α β : Type} {f : α → Outcomes β}
+    (hf : ∀ x, (f x).Nonempty) :
+    ∀ {xs : List α} {x : α}, x ∈ xs → f x = Outcomes.err → evalListMap xs f = Outcomes.err
+  | [], _, hx, _ => nomatch hx
+  | y :: ys, x, hx, herr => by
+    simp only [evalListMap]
+    rcases List.mem_cons.mp hx with rfl | hx'
+    · rw [herr]
+      exact Outcomes.both_err_left (evalListMap_nonempty hf ys) _
+    · rw [evalListMap_eq_err_of_mem hf hx' herr, Outcomes.both_comm]
+      exact Outcomes.both_err_left (hf y) _
+
+/-- If a total mapper only fails on some element of a bag, `evalBagMap` only fails. -/
+theorem evalBagMap_eq_err_of_mem {α β : Type} {b : Multiset α} {f : α → Outcomes β}
+    (hf : ∀ x, (f x).Nonempty) {x : α} (hx : x ∈ b) (herr : f x = Outcomes.err) :
+    evalBagMap b f = Outcomes.err := by
+  refine Quotient.inductionOn b (fun xs hx => ?_) hx
+  change evalBagMap (xs : Multiset α) f = Outcomes.err
+  rw [evalBagMap_ofList, evalListMap_eq_err_of_mem hf (Multiset.mem_coe.mp hx) herr,
+    Outcomes.map_err]
+
 /-- `DISTINCT` cannot fail. -/
 theorem error_not_mem_distinctOutcomes {s : Schema D} (b : Bag D s) :
     .error () ∉ distinctOutcomes b := by
@@ -186,6 +210,35 @@ theorem evalBagMap_pure {α β : Type} (b : Multiset α) (f : α → β) :
   change evalBagMap (xs : Multiset α) (fun x => Outcomes.pure (f x)) =
     Outcomes.pure ((xs : Multiset α).map f)
   rw [evalBagMap_ofList, evalListMap_pure, Outcomes.map_pure, Multiset.map_coe]
+
+private theorem evalListMap_map {α β γ : Type} (k : α → β) (f : β → Outcomes γ) :
+    ∀ xs : List α, evalListMap (xs.map k) f = evalListMap xs fun x => f (k x)
+  | [] => rfl
+  | x :: xs => by simp only [List.map_cons, evalListMap, evalListMap_map k f xs]
+
+/-- Mapping a bag that was already mapped by a pure function composes `k` into
+the mapper. -/
+theorem evalBagMap_map {α β γ : Type} (b : Multiset α) (k : α → β) (f : β → Outcomes γ) :
+    evalBagMap (b.map k) f = evalBagMap b fun x => f (k x) := by
+  refine Quotient.inductionOn b fun xs => ?_
+  change evalBagMap ((xs : Multiset α).map k) f = evalBagMap (xs : Multiset α) fun x => f (k x)
+  rw [Multiset.map_coe, evalBagMap_ofList, evalBagMap_ofList, evalListMap_map]
+
+private theorem evalListMap_congr {α β : Type} {f₁ f₂ : α → Outcomes β} :
+    ∀ (xs : List α), (∀ x ∈ xs, f₁ x = f₂ x) → evalListMap xs f₁ = evalListMap xs f₂
+  | [], _ => rfl
+  | x :: xs, hf => by
+    simp only [evalListMap]
+    rw [hf x List.mem_cons_self,
+      evalListMap_congr xs (fun y hy => hf y (List.mem_cons_of_mem x hy))]
+
+/-- Bag mapping depends on the mapper only on elements of the bag. -/
+theorem evalBagMap_congr {α β : Type} {b : Multiset α} {f₁ f₂ : α → Outcomes β}
+    (h : ∀ x ∈ b, f₁ x = f₂ x) : evalBagMap b f₁ = evalBagMap b f₂ := by
+  refine Quotient.inductionOn b (fun xs h => ?_) h
+  change evalBagMap (xs : Multiset α) f₁ = evalBagMap (xs : Multiset α) f₂
+  rw [evalBagMap_ofList, evalBagMap_ofList,
+    evalListMap_congr xs fun x hx => h x (Multiset.mem_coe.mpr hx)]
 
 /-- Mapping a concatenation maps both parts, evaluating the mapper on every
 element of each, when the mapper is total. -/

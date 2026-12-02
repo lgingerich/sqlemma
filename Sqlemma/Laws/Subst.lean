@@ -16,10 +16,9 @@ Likewise, evaluating `e.subst σ` under a valuation `v'` is evaluating `e` under
 `evalRows_subst`.
 
 The agreement asks each substituted expression to be deterministic and
-error-free at `v'`. That is what a pushed-down filter can rely on: under
-`Sub.ofExprs es` (`Core/Subst.lean`), it holds at an input row on which `es`
-succeeds (`SubAgrees.ofExprs`), and Core expressions are deterministic
-(`evalE_subsingleton`).
+error-free at `v'`. That is what a pushed-down filter or fused projection can
+rely on: under `Sub.ofExprs es` (`Core/Subst.lean`), it holds at an input row on
+which a deterministic `es` succeeds (`SubAgrees.ofExprs`).
 -/
 
 @[expose] public section
@@ -127,6 +126,59 @@ end
 
 /-! ## Semantic substitution -/
 
+/-- When a deterministic expression list succeeds with `r'`, each of its
+columns evaluates deterministically to the corresponding value in `r'`. -/
+private theorem evalEs_subsingleton_get (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {ts : Schema D} → (es : Exprs D Γ ts) → {r' : Row D ts} →
+    .ok r' ∈ evalEs M ρ es → (evalEs M ρ es).Subsingleton →
+    ∀ {t : D.Ty} (c : Col ts t), evalE M ρ (es.get c) = Outcomes.pure (r'.get c)
+  | _, .nil, _, _, _, _, c => nomatch c
+  | _, .cons e es, r', h, hsub, _, c => by
+    obtain ⟨v, rs, hv, hrs, hr'⟩ := Outcomes.ok_mem_both.mp h
+    cases Outcomes.ok_mem_pure.mp hr'
+    have he : evalE M ρ e = Outcomes.pure v := by
+      ext x
+      simp only [Outcomes.pure, Set.mem_singleton_iff]
+      constructor
+      · intro hx
+        cases x with
+        | error u =>
+          cases u
+          have herr : .error () ∈ evalEs M ρ (.cons e es) :=
+            Outcomes.error_mem_both_left ⟨_, hrs⟩ hx
+          cases hsub herr h
+        | ok v' =>
+          have hmem : .ok (.cons v' rs) ∈ evalEs M ρ (.cons e es) :=
+            Outcomes.ok_mem_both.mpr ⟨v', rs, hx, hrs, rfl⟩
+          have heq := Except.ok.inj (hsub hmem h)
+          cases heq
+          rfl
+      · rintro rfl; exact hv
+    have hes : (evalEs M ρ es).Subsingleton := by
+      have hesEq : evalEs M ρ es = Outcomes.pure rs := by
+        ext y
+        simp only [Outcomes.pure, Set.mem_singleton_iff]
+        constructor
+        · intro hy
+          cases y with
+          | error u =>
+            cases u
+            have herr : .error () ∈ evalEs M ρ (.cons e es) :=
+              Outcomes.error_mem_both_right ⟨_, hv⟩ hy
+            cases hsub herr h
+          | ok rs' =>
+            have hmem : .ok (.cons v rs') ∈ evalEs M ρ (.cons e es) :=
+              Outcomes.ok_mem_both.mpr ⟨v, rs', hv, hy, rfl⟩
+            have heq := Except.ok.inj (hsub hmem h)
+            cases heq
+            rfl
+        · rintro rfl; exact hrs
+      rw [hesEq]
+      exact Set.subsingleton_singleton
+    cases c with
+    | here => exact he
+    | there c' => exact evalEs_subsingleton_get M ρ es hrs hes c'
+
 /-- Valuation `v'` agrees with valuation `v` along substitution `σ` in model `M`:
 evaluating `σ.var x` under `v'` has the single outcome `v.lookup x`, so it
 neither fails nor chooses. No Core constructor reads a relation frame, so, as for
@@ -150,24 +202,16 @@ theorem lift_row {M : Model D} {Γ Γ' : Ctx D} {σ : Sub Γ Γ'} {v : Valuation
       rfl
 
 /-- Reading the output row `r'` of `project p es` through `Sub.ofExprs es` agrees
-with reading the input row `r` it came from, when `es` can return `r'` on `r`:
-each projected expression then has the single outcome of its column of `r'`
-(`evalE_subsingleton`). -/
+with reading the input row `r` it came from, when `es` is deterministic on `r`
+and returns `r'`: each projected expression then has the single outcome of its
+column of `r'`. -/
 theorem ofExprs (M : Model D) {Γ : Ctx D} {s s' : Schema D} {es : Exprs D (.row s :: Γ) s'}
-    {ρ : Valuation D Γ} {r : Row D s} {r' : Row D s'} (h : .ok r' ∈ evalEs M (.row r ρ) es) :
+    {ρ : Valuation D Γ} {r : Row D s} {r' : Row D s'}
+    (h : .ok r' ∈ evalEs M (.row r ρ) es) (hsub : (evalEs M (.row r ρ) es).Subsingleton) :
     SubAgrees M (Sub.ofExprs es) (.row r' ρ) (.row r ρ) where
   var x := by
     cases x with
-    | here c =>
-      have hm := evalEs_get M (.row r ρ) es c h
-      ext y
-      constructor
-      · intro hy
-        exact evalE_subsingleton M (.row r ρ) (es.get c) hy hm
-      · intro hy
-        rw [Outcomes.pure, Set.mem_singleton_iff] at hy
-        subst hy
-        exact hm
+    | here c => exact evalEs_subsingleton_get M (.row r ρ) es h hsub c
     | there _ => rfl
 
 end SubAgrees
@@ -178,18 +222,18 @@ private def nullRow : (s : Schema D) → Row D s
   | [] => .nil
   | _ :: s => .cons none (nullRow s)
 
-/-- Every Core expression list over a row frame reads as a deterministic function
-`G` of the row (`evalEs_subsingleton`), with `k` its value wherever it succeeds:
-a projection, and so each copy `Sub.ofExprs` makes of it, returns one row or
-fails. -/
+/-- A deterministic expression list over a row frame reads as a function `G` of
+the row, with `k` its value wherever it succeeds: a projection, and so each copy
+`Sub.ofExprs` makes of it, returns one row or fails. -/
 theorem exists_det_evalEs (M : Model D) {Γ : Ctx D} {s s' : Schema D} (ρ : Valuation D Γ)
-    (es : Exprs D (.row s :: Γ) s') :
+    (es : Exprs D (.row s :: Γ) s')
+    (hdet : ∀ r, (evalEs M (.row r ρ) es).Subsingleton) :
     ∃ (G : Row D s → Except Unit (Row D s')) (k : Row D s → Row D s'),
       (∀ r, evalEs M (.row r ρ) es = {G r}) ∧ ∀ r, G r ≠ .error () → G r = .ok (k r) := by
   obtain ⟨G, hG⟩ : ∃ G : Row D s → Except Unit (Row D s'),
       ∀ r, evalEs M (.row r ρ) es = {G r} :=
     Classical.axiomOfChoice fun r => outcomes_eq_singleton_of_nonempty_subsingleton
-      (evalEs_nonempty M (.row r ρ) es) (evalEs_subsingleton M (.row r ρ) es)
+      (evalEs_nonempty M (.row r ρ) es) (hdet r)
   refine ⟨G, fun r => match G r with | .ok r' => r' | .error _ => nullRow s', hG, fun r hr => ?_⟩
   cases hGr : G r with
   | error u => cases u; exact absurd hGr hr

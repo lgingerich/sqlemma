@@ -13,7 +13,7 @@ input, and the soundness of their rules in `Rewrite/Filter.lean` (`SPEC.md` §6.
 * split and merge (`filter_split_equiv`, `filter_split`, `filter_merge`);
 * commutation (`filter_comm_equiv`, `filter_comm`);
 * literal predicates (`filter_true`, `filter_false_equiv`, `filter_false`);
-* through `UNION ALL` (`filter_union`).
+* through `UNION ALL` (`filter_push_union`).
 
 The truth values of a conjunction (`evalE_and_map_truthOf`) and a conjunctive bag
 filter against two filters in turn (`evalBagFilter_and_removeErr`) are shared
@@ -175,7 +175,7 @@ theorem filter_false {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
 /-- Pushing a filter into both inputs of a `UNION ALL`,
 `σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)`, is unconditionally an equivalence (`Equiv`):
 both sides evaluate `e` on every row of both inputs (`SPEC.md` §6.5). -/
-theorem filter_union {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+theorem filter_push_union {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (l r : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy) :
     Equiv C (.filter (.setOp .union true l r) e) (.setOp .union true (.filter l e) (.filter r e)) := by
   intro M _ ρ
@@ -278,7 +278,7 @@ theorem filterPushUnion_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema
     Equiv C p q := by
   unfold filterPushUnion at h
   split at h
-  · cases h; exact filter_union _ _ _
+  · cases h; exact filter_push_union _ _ _
   · cases h
 
 /-! ## Non-vacuity examples -/
@@ -337,11 +337,11 @@ example [LawfulDialect D] {s : Schema D} (p : Plan D [] s) :
     RefinesRemoveErr [] (.filter p (.lit (some (D.ofBool false)))) (.values .nil) :=
   filter_false p (some (D.ofBool false)) (by rw [truthOf_ofBool]; exact nofun)
 
-/-- Concrete example: `filter_union` on a base table and a filter of it. -/
+/-- Concrete example: `filter_push_union` on a base table and a filter of it. -/
 example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
     Equiv []
       (.filter (.setOp .union true (.scan t) (.filter (.scan t) (.not e))) e)
       (.setOp .union true (.filter (.scan t) e) (.filter (.filter (.scan t) (.not e)) e)) :=
-  filter_union (.scan t) (.filter (.scan t) (.not e)) e
+  filter_push_union (.scan t) (.filter (.scan t) (.not e)) e
 
 end Sqlemma

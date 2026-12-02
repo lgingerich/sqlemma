@@ -16,7 +16,7 @@ units and zeros; `ite` on a literal and with equal branches; `coalesce` with
 
 Each law is stated at the strongest relation that holds. Laws whose rewrite
 drops an operand that the original evaluates (the zeros, `ite_self`,
-`isNull_of_notNull`) are `Equiv` when that operand cannot fail and
+`isNull_notNull`) are `Equiv` when that operand cannot fail and
 `RefinesRemoveErr` otherwise, and are stated twice.
 
 No law here uses the determinism of Core expressions: each is proved from the
@@ -37,7 +37,7 @@ variable {D : Dialect}
 
 /-- For one model and valuation: if `a` can neither be `NULL` nor fail, then
 `a IS NULL` evaluates exactly as the literal `FALSE`. The core of
-`Expr.isNull_of_notNull`, stated per valuation so that a plan-level rule can
+`Expr.isNull_notNull`, stated per valuation so that a plan-level rule can
 supply what it knows about the current row. -/
 theorem evalE_isNull_eq_false (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {t : D.Ty}
     {a : Expr D Γ t} (hnull : .ok none ∉ evalE M ρ a) (herr : .error () ∉ evalE M ρ a) :
@@ -327,7 +327,7 @@ theorem coalesce_assoc {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty} (a b c 
 
 /-- `COALESCE(a, b)` and `a` are equivalent when `a` is never `NULL`: `b` is then
 never evaluated, so it may fail. -/
-theorem coalesce_of_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+theorem coalesce_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (a b : Expr D Γ t) (ha : NotNull C a) :
     Equiv C (.coalesce a b) a := by
   intro M hM ρ
@@ -339,14 +339,14 @@ theorem coalesce_of_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
 
 /-- `a IS NULL` and `FALSE` are equivalent when `a` is never `NULL` and cannot
 fail. -/
-theorem isNull_of_notNull_equiv {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+theorem isNull_notNull_equiv {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (a : Expr D Γ t) (ha : NotNull C a) (he : ErrorFree C a) :
     Equiv C (.isNull a) (.lit (some (D.ofBool false))) :=
   fun M hM ρ => (evalE_isNull_eq_false M ρ (ha M hM ρ) (he M hM ρ)).symm
 
 /-- `a IS NULL → FALSE` is an error-removing refinement when `a` is never
 `NULL`: `a` is no longer evaluated. -/
-theorem isNull_of_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+theorem isNull_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (a : Expr D Γ t) (ha : NotNull C a) :
     RefinesRemoveErr C (.isNull a) (.lit (some (D.ofBool false))) :=
   fun M hM ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_isNull_eq_false M ρ (ha M hM ρ) h).symm)
@@ -515,7 +515,7 @@ theorem coalesceNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
   unfold coalesceNotNull at h
   split at h
   · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact Expr.coalesce_of_notNull _ _ (Expr.notNull_sound ha)
+    exact Expr.coalesce_notNull _ _ (Expr.notNull_sound ha)
   · cases h
 
 /-- Soundness of `isNullNotNull` at `RefinesRemoveErr`. -/
@@ -524,7 +524,7 @@ theorem isNullNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
   unfold isNullNotNull at h
   split at h
   · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact Expr.isNull_of_notNull _ (Expr.notNull_sound ha)
+    exact Expr.isNull_notNull _ (Expr.notNull_sound ha)
   · cases h
 
 /-- Soundness of `isNullNotNullEquiv` at `Equiv`. -/
@@ -533,7 +533,7 @@ theorem isNullNotNullEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
   unfold isNullNotNullEquiv at h
   split at h
   · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact Expr.isNull_of_notNull_equiv _ (Expr.notNull_sound ha.1) (Expr.errorFree_sound ha.2)
+    exact Expr.isNull_notNull_equiv _ (Expr.notNull_sound ha.1) (Expr.errorFree_sound ha.2)
   · cases h
 
 /-! ## Non-vacuity examples
@@ -606,11 +606,11 @@ example : Expr.Equiv (C₀ (D := D)) (.coalesce (.coalesce x (.not x)) (lit true
     (.coalesce x (.coalesce (.not x) (lit true))) :=
   Expr.coalesce_assoc _ _ _
 example : Expr.Equiv (C₀ (D := D)) (.coalesce (.isNull x) x) (.isNull x) :=
-  Expr.coalesce_of_notNull _ _ (Expr.notNull_sound rfl)
+  Expr.coalesce_notNull _ _ (Expr.notNull_sound rfl)
 example : Expr.Equiv (C₀ (D := D)) (.isNull (.isNull x)) (lit false) :=
-  Expr.isNull_of_notNull_equiv _ (Expr.notNull_sound rfl) (Expr.errorFree_sound rfl)
+  Expr.isNull_notNull_equiv _ (Expr.notNull_sound rfl) (Expr.errorFree_sound rfl)
 example : Expr.RefinesRemoveErr (C₀ (D := D)) (.isNull (.isNull x)) (lit false) :=
-  Expr.isNull_of_notNull _ (Expr.notNull_sound rfl)
+  Expr.isNull_notNull _ (Expr.notNull_sound rfl)
 
 /-- Concrete example: the lift of `andTrue` fires inside a filter predicate on a
 base table, and `Plan.rewriteExpr_sound` relates the result at `Equiv`. -/

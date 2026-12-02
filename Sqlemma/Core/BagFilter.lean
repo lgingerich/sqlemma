@@ -12,12 +12,14 @@ Facts about `evalBagFilter` and `evalListFilter` (`Core/Semantics.lean`,
   (`evalBagFilter_ofList`);
 * totality (`evalBagFilter_nonempty`) and `Outcomes.Rel g` lifted through
   `evalBagFilter` (`Outcomes.Rel.evalBagFilter`);
-* which rows a result holds and when it can fail (`mem_of_ok_mem_evalBagFilter`,
+* exact membership and error characterizations (`ok_mem_evalBagFilter_iff`,
+  `error_mem_evalBagFilter_iff`, `mem_of_ok_mem_evalBagFilter`,
   `error_not_mem_evalBagFilter`, `error_mem_evalBagFilter_of_mem`);
-* identities: a mapped bag, a conjunction, a sum of bags (`evalBagFilter_map`,
-  `evalBagFilter_and`, `evalBagFilter_add`);
+* identities: a mapped bag, congruence on bag elements, a conjunction, a sum of
+  bags (`evalBagFilter_map`, `evalBagFilter_congr`, `evalBagFilter_and`,
+  `evalBagFilter_add`);
 * a deterministic (singleton) predicate as `Multiset.filter` unless it fails
-  (`evalBagFilter_singleton`, `evalBagFilter_const`, `evalBagFilter_bind_filter`).
+  (`evalBagFilter_singleton`, `evalBagFilter_const`).
 -/
 
 @[expose] public section
@@ -162,6 +164,98 @@ theorem mem_of_ok_mem_evalBagFilter {α : Type} {b b' : Multiset α}
   have hmem := mem_of_ok_mem_evalListFilter xs hys y (Multiset.mem_coe.mp hy)
   exact ⟨Multiset.mem_coe.mpr hmem.1, hmem.2⟩
 
+/-- Forward direction of `ok_mem_evalBagFilter_iff` on a list: any kept result
+splits the input bag into kept elements (`p` can be `TRUE`) and dropped elements
+(`p` can be non-`TRUE`). -/
+private theorem ok_mem_evalListFilter_split {α : Type} {p : α → Outcomes (Option Bool)} :
+    ∀ (xs : List α) {ys : List α}, .ok ys ∈ evalListFilter xs p →
+      ∃ bDrop : Multiset α, (xs : Multiset α) = (ys : Multiset α) + bDrop ∧
+        (∀ y ∈ (ys : Multiset α), .ok (some true) ∈ p y) ∧
+        (∀ y ∈ bDrop, ∃ v, v ≠ some true ∧ .ok v ∈ p y)
+  | [], ys, h => by
+    obtain rfl := Outcomes.ok_mem_pure.mp h
+    exact ⟨0, rfl, (fun _ hy => nomatch Multiset.mem_coe.mp hy),
+      fun y hy => absurd hy (Multiset.notMem_zero y)⟩
+  | x :: xs, ys, h => by
+    obtain ⟨v, zs, hv, hzs, h⟩ := Outcomes.ok_mem_both.mp h
+    obtain ⟨bDrop, hsplit, hkeep, hdrop⟩ := ok_mem_evalListFilter_split xs hzs
+    by_cases hvt : v = some true
+    · subst hvt
+      simp only [↓reduceIte] at h
+      obtain rfl := Outcomes.ok_mem_pure.mp h
+      refine ⟨bDrop, ?_, fun y hy => ?_, hdrop⟩
+      · rw [← Multiset.cons_coe, ← Multiset.cons_coe, Multiset.cons_add, hsplit]
+      · rcases List.mem_cons.mp (Multiset.mem_coe.mp hy) with rfl | hy'
+        · exact hv
+        · exact hkeep y (Multiset.mem_coe.mpr hy')
+    · simp only [hvt, ↓reduceIte] at h
+      obtain rfl := Outcomes.ok_mem_pure.mp h
+      refine ⟨x ::ₘ bDrop, ?_, hkeep, fun y hy => ?_⟩
+      · rw [← Multiset.cons_coe, Multiset.add_cons, hsplit]
+      · rcases Multiset.mem_cons.mp hy with rfl | hy'
+        · exact ⟨v, hvt, hv⟩
+        · exact hdrop y hy'
+
+/-- If `p` can evaluate to `TRUE` on every element of `ys`, keeping all of `ys`
+is a valid outcome of `evalListFilter ys p`. -/
+private theorem ok_self_mem_evalListFilter {α : Type} {p : α → Outcomes (Option Bool)} :
+    ∀ (ys : List α), (∀ y ∈ ys, .ok (some true) ∈ p y) → .ok ys ∈ evalListFilter ys p
+  | [], _ => rfl
+  | y :: ys, h =>
+    Outcomes.ok_mem_both.mpr ⟨some true, ys, h y List.mem_cons_self,
+      ok_self_mem_evalListFilter ys (fun z hz => h z (List.mem_cons_of_mem y hz)),
+      by simp only [↓reduceIte, Outcomes.ok_mem_pure]⟩
+
+/-- If `p` can evaluate to a non-`TRUE` value on every element of `zs`, keeping
+nothing is a valid outcome of `evalListFilter zs p`. -/
+private theorem ok_nil_mem_evalListFilter {α : Type} {p : α → Outcomes (Option Bool)} :
+    ∀ (zs : List α), (∀ z ∈ zs, ∃ v, v ≠ some true ∧ .ok v ∈ p z) → .ok [] ∈ evalListFilter zs p
+  | [], _ => rfl
+  | z :: zs, h => by
+    obtain ⟨v, hv, hvp⟩ := h z List.mem_cons_self
+    exact Outcomes.ok_mem_both.mpr ⟨v, [], hvp,
+      ok_nil_mem_evalListFilter zs (fun w hw => h w (List.mem_cons_of_mem z hw)),
+      by simp only [hv, ↓reduceIte, Outcomes.ok_mem_pure]⟩
+
+/-- Exact characterization of successful outcomes of `evalBagFilter`: `b'` is a
+valid filtered bag iff `b` splits as `b' + bDrop` where `p` can accept every
+element of `b'` and reject every element of `bDrop`. -/
+theorem ok_mem_evalBagFilter_iff {α : Type} {b b' : Multiset α}
+    {p : α → Outcomes (Option Bool)} :
+    .ok b' ∈ evalBagFilter b p ↔
+      ∃ bDrop : Multiset α, b = b' + bDrop ∧
+        (∀ y ∈ b', .ok (some true) ∈ p y) ∧
+        (∀ y ∈ bDrop, ∃ v, v ≠ some true ∧ .ok v ∈ p y) := by
+  constructor
+  · rintro ⟨xs, rfl, h⟩
+    obtain ⟨ys, hys, rfl⟩ := Outcomes.ok_mem_map.mp h
+    exact ok_mem_evalListFilter_split xs hys
+  · rintro ⟨bDrop, rfl, hkeep, hdrop⟩
+    refine ⟨b'.toList ++ bDrop.toList, ?_, ?_⟩
+    · rw [← Multiset.coe_add, Multiset.coe_toList, Multiset.coe_toList]
+    · have hys : .ok b'.toList ∈ evalListFilter b'.toList p :=
+        ok_self_mem_evalListFilter _ fun y hy => hkeep y (Multiset.mem_toList.mp hy)
+      have hzs : .ok [] ∈ evalListFilter bDrop.toList p :=
+        ok_nil_mem_evalListFilter _ fun z hz => hdrop z (Multiset.mem_toList.mp hz)
+      have hcat : ∀ (xs₁ xs₂ : List α) {ys₁ ys₂ : List α},
+          .ok ys₁ ∈ evalListFilter xs₁ p → .ok ys₂ ∈ evalListFilter xs₂ p →
+          .ok (ys₁ ++ ys₂) ∈ evalListFilter (xs₁ ++ xs₂) p := by
+        intro xs₁ xs₂
+        induction xs₁ with
+        | nil =>
+          intro ys₁ ys₂ h₁ h₂
+          cases Outcomes.ok_mem_pure.mp h₁
+          exact h₂
+        | cons x xs₁ ih =>
+          intro ys₁ ys₂ h₁ h₂
+          obtain ⟨v, rs, hv, hrs, h1⟩ := Outcomes.ok_mem_both.mp h₁
+          cases Outcomes.ok_mem_pure.mp h1
+          exact Outcomes.ok_mem_both.mpr ⟨v, rs ++ ys₂, hv, ih hrs h₂, by
+            by_cases hvt : v = some true <;>
+              simp only [hvt, ↓reduceIte, List.cons_append, Outcomes.ok_mem_pure]⟩
+      exact Outcomes.ok_mem_map.mpr ⟨b'.toList ++ [], hcat _ _ hys hzs, by
+        simp only [List.append_nil, Multiset.coe_toList]⟩
+
 /-- Filtering a list by a predicate that cannot fail cannot fail. -/
 theorem error_not_mem_evalListFilter {α : Type} {p : α → Outcomes (Option Bool)}
     (hp : ∀ x, .error () ∉ p x) : ∀ xs : List α, .error () ∉ evalListFilter xs p
@@ -194,6 +288,22 @@ private theorem error_mem_evalListFilter_of_mem {α : Type} {p : α → Outcomes
       | error u => cases u; exact ⟨.error (), hry, .error (), hrec, rfl⟩
       | ok v => exact ⟨.ok v, hry, .error (), hrec, rfl⟩
 
+/-- If `evalListFilter` can fail, the predicate can fail on some element of the list. -/
+private theorem exists_error_of_error_mem_evalListFilter {α : Type} {p : α → Outcomes (Option Bool)} :
+    ∀ {xs : List α}, .error () ∈ evalListFilter xs p → ∃ x ∈ xs, .error () ∈ p x
+  | [], h => absurd h (Outcomes.error_not_mem_pure _)
+  | x :: xs, h => by
+    obtain ⟨rx, hrx, rxs, hrxs, hm⟩ := h
+    cases rx with
+    | error u => cases u; exact ⟨x, List.mem_cons_self, hrx⟩
+    | ok _ =>
+      cases rxs with
+      | error u =>
+        cases u
+        obtain ⟨y, hy, hye⟩ := exists_error_of_error_mem_evalListFilter hrxs
+        exact ⟨y, List.mem_cons_of_mem x hy, hye⟩
+      | ok _ => cases hm
+
 /-- If a total predicate can error on some element of a bag, `evalBagFilter`
 contains `.error ()`. -/
 theorem error_mem_evalBagFilter_of_mem {α : Type} {b : Multiset α}
@@ -204,6 +314,21 @@ theorem error_mem_evalBagFilter_of_mem {α : Type} {b : Multiset α}
   change .error () ∈ evalBagFilter (xs : Multiset α) p
   rw [evalBagFilter_ofList]
   exact ⟨.error (), error_mem_evalListFilter_of_mem hp (Multiset.mem_coe.mp hx) herr, rfl⟩
+
+/-- A total bag filter can fail iff the predicate can fail on some element of the bag. -/
+theorem error_mem_evalBagFilter_iff {α : Type} {b : Multiset α}
+    {p : α → Outcomes (Option Bool)} (hp : ∀ x, (p x).Nonempty) :
+    .error () ∈ evalBagFilter b p ↔ ∃ x ∈ b, .error () ∈ p x := by
+  constructor
+  · rintro ⟨xs, rfl, r, hr, hre⟩
+    cases r with
+    | error u =>
+      cases u
+      obtain ⟨x, hx, hxe⟩ := exists_error_of_error_mem_evalListFilter hr
+      exact ⟨x, Multiset.mem_coe.mpr hx, hxe⟩
+    | ok _ => cases hre
+  · rintro ⟨x, hx, hxe⟩
+    exact error_mem_evalBagFilter_of_mem hp hx hxe
 
 /-! ## Identities -/
 
@@ -246,6 +371,14 @@ private theorem evalListFilter_congr {α : Type} {q₁ q₂ : α → Outcomes (O
     simp only [evalListFilter]
     rw [hq y List.mem_cons_self,
       evalListFilter_congr ys (fun z hz => hq z (List.mem_cons_of_mem y hz))]
+
+/-- Bag filtering depends on the predicate only on elements of the bag. -/
+theorem evalBagFilter_congr {α : Type} {b : Multiset α} {p₁ p₂ : α → Outcomes (Option Bool)}
+    (h : ∀ x ∈ b, p₁ x = p₂ x) : evalBagFilter b p₁ = evalBagFilter b p₂ := by
+  refine Quotient.inductionOn b (fun xs h => ?_) h
+  change evalBagFilter (xs : Multiset α) p₁ = evalBagFilter (xs : Multiset α) p₂
+  rw [evalBagFilter_ofList, evalBagFilter_ofList,
+    evalListFilter_congr xs fun x hx => h x (Multiset.mem_coe.mpr hx)]
 
 private theorem evalListFilter_and_cons_mp {α : Type} {p₁ p₂ : α → Outcomes (Option Bool)}
     (hp₁ : ∀ x, (p₁ x).Nonempty) (hne₂ : ∀ x, .error () ∉ p₂ x)
@@ -572,40 +705,3 @@ theorem evalBagFilter_bind_ne_error {α β : Type} (b : Multiset α)
     (evalBagFilter b fun x => {f x}).bind k = k (b.filter fun x => isOkTrue (f x) = true) := by
   have hno : ¬ ∃ x ∈ b, f x = .error () := fun ⟨x, _, h⟩ => hf x h
   simp only [evalBagFilter_singleton, hno, ↓reduceIte, Outcomes.bind_pure]
-
-/-- Filtering a bag `b` by a deterministic `fc` and then by a deterministic `fe`
-of each element's `side`, where `fe` never fails, is filtering by `fc` the bag
-`b'` of the elements `fe` keeps, unless `fc` fails on an element of `b`. This is
-a filter pushed below the side of a join it reads. -/
-theorem evalBagFilter_bind_filter {α σ : Type} (b b' : Multiset α)
-    (fc : α → Except Unit (Option Bool)) (fe : σ → Except Unit (Option Bool))
-    (side : α → σ) (hfe : ∀ x, fe x ≠ .error ())
-    (hb' : b' = b.filter fun x => isOkTrue (fe (side x)) = true)
-    (hc : ¬ ∃ x ∈ b, fc x = .error ()) :
-    ((evalBagFilter b fun x => {fc x}).bind fun b₁ => evalBagFilter b₁ fun x => {fe (side x)}) =
-      evalBagFilter b' fun x => {fc x} := by
-  subst hb'
-  have hc' : ¬ ∃ x ∈ b.filter fun x => isOkTrue (fe (side x)) = true, fc x = .error () :=
-    fun ⟨x, hx, herr⟩ => hc ⟨x, (Multiset.mem_filter.mp hx).1, herr⟩
-  have he : ∀ b₁ : Multiset α, ¬ ∃ x ∈ b₁, fe (side x) = .error () :=
-    fun _ ⟨x, _, herr⟩ => hfe _ herr
-  simp only [evalBagFilter_singleton, hc, hc', he, ↓reduceIte, Outcomes.bind_pure,
-    Multiset.filter_filter]
-  exact congrArg Outcomes.pure (Multiset.filter_congr fun _ _ => and_comm)
-
-/-- `evalBagFilter_bind_filter` as a relation: the two sides are related by `g`
-when either `g` removes errors (an `fc` failure on `b` makes the left side fail)
-or `fc` never fails. -/
-theorem evalBagFilter_bind_filter_rel {α σ : Type} {g : Guarantee} (b b' : Multiset α)
-    (fc : α → Except Unit (Option Bool)) (fe : σ → Except Unit (Option Bool))
-    (side : α → σ) (hfe : ∀ x, fe x ≠ .error ())
-    (hb' : b' = b.filter fun x => isOkTrue (fe (side x)) = true)
-    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ x, fc x ≠ .error ())) :
-    Outcomes.Rel g
-      ((evalBagFilter b fun x => {fc x}).bind fun b₁ => evalBagFilter b₁ fun x => {fe (side x)})
-      (evalBagFilter b' fun x => {fc x}) :=
-  Outcomes.Rel.of_eq_of_err (fun hc => (evalBagFilter_bind_filter b b' fc fe side hfe hb' hc).symm)
-    (fun hc => by simp only [evalBagFilter_singleton, hc, ↓reduceIte, Outcomes.bind_err]; rfl)
-    (hg.imp_right (And.imp_right fun hc ⟨x, _, h⟩ => hc x h))
-
-end Sqlemma

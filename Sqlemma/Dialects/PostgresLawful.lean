@@ -190,11 +190,11 @@ private abbrev aIsOne : Expr Postgres [.row [.int]] Postgres.boolTy :=
 `int` is key equality (`eqIsKeyEq`). -/
 example : Expr.ErrorFree [] aIsOne := Expr.errorFree_sound rfl
 
-/-- Concrete example of `filter_distinct_equiv`: `σ[a = 1](δ(t))` and `δ(σ[a = 1](t))`
+/-- Concrete example of `filter_push_distinct_equiv`: `σ[a = 1](δ(t))` and `δ(σ[a = 1](t))`
 are equivalent, since `a = 1` respects keys (`respectsKeys`, from `eqIsKeyEq`) and
 Boolean keys are injective (`keyIsId boolTy`). -/
 example : Equiv (Γ := []) [] (.filter (.distinct (.scan intTable)) aIsOne)
     (.distinct (.filter (.scan intTable) aIsOne)) :=
-  filter_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
+  filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
 
 end Sqlemma

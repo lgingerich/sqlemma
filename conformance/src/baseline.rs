@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::file::FileResult;
+use crate::result::FileRun;
 use crate::util::{TomlFileError, read_toml};
 
 #[derive(Debug, Error)]
@@ -51,13 +51,12 @@ impl Baseline {
             .map_err(BaselineError::from)
     }
 
-    /// Why `results` fall short of the baseline: each file that passes fewer records than its
-    /// count and, when the run is `complete` (the whole corpus), each baselined file it did not
-    /// run.
-    pub fn regressions(&self, results: &[(String, FileResult)], complete: bool) -> Vec<String> {
-        let mut out: Vec<String> = results
+    /// Why `runs` fall short of the baseline: each file that passes fewer records than its count
+    /// and, when the run is `complete` (the whole corpus), each baselined file it did not run.
+    pub fn regressions<F>(&self, runs: &[FileRun<F>], complete: bool) -> Vec<String> {
+        let mut out: Vec<String> = runs
             .iter()
-            .filter_map(|(file, result)| {
+            .filter_map(|FileRun { file, result, .. }| {
                 let floor = self.pass.get(file).copied().unwrap_or(0);
                 (result.pass < floor)
                     .then(|| format!("{file}: {} pass, baseline {floor}", result.pass))
@@ -67,25 +66,25 @@ impl Baseline {
             out.extend(
                 self.pass
                     .keys()
-                    .filter(|file| !results.iter().any(|(f, _)| f == *file))
+                    .filter(|file| !runs.iter().any(|r| r.file == **file))
                     .map(|file| format!("{file}: in the baseline, not in the run")),
             );
         }
         out
     }
 
-    /// The baseline raised to `results`. Refuses if any file would go down.
-    pub fn raised(
+    /// The baseline raised to `runs`. Refuses if any file would go down.
+    pub fn raised<F>(
         &self,
-        results: &[(String, FileResult)],
+        runs: &[FileRun<F>],
         complete: bool,
     ) -> Result<Baseline, BaselineError> {
-        let regressions = self.regressions(results, complete);
+        let regressions = self.regressions(runs, complete);
         if !regressions.is_empty() {
             return Err(BaselineError::Lowered(regressions));
         }
         let mut raised = self.clone();
-        for (file, result) in results {
+        for FileRun { file, result, .. } in runs {
             if result.pass > 0 {
                 raised.pass.insert(file.clone(), result.pass);
             }
@@ -97,11 +96,16 @@ impl Baseline {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::result::FileResult;
 
-    fn result(pass: u64) -> FileResult {
-        FileResult {
-            pass,
-            ..FileResult::default()
+    fn result(file: &str, pass: u64) -> FileRun<()> {
+        FileRun {
+            file: file.into(),
+            result: FileResult {
+                pass,
+                ..FileResult::default()
+            },
+            found: (),
         }
     }
 
@@ -110,10 +114,7 @@ mod tests {
         let base = Baseline {
             pass: BTreeMap::from([("a.test".to_owned(), 5), ("b.test".to_owned(), 2)]),
         };
-        let up = vec![
-            ("a.test".to_owned(), result(7)),
-            ("c.test".to_owned(), result(1)),
-        ];
+        let up = vec![result("a.test", 7), result("c.test", 1)];
         assert_eq!(base.regressions(&up, false), Vec::<String>::new());
         let raised = base.raised(&up, false).unwrap();
         assert_eq!(
@@ -124,7 +125,7 @@ mod tests {
                 ("c.test".to_owned(), 1)
             ])
         );
-        let down = vec![("a.test".to_owned(), result(4))];
+        let down = vec![result("a.test", 4)];
         assert_eq!(
             base.regressions(&down, false),
             vec!["a.test: 4 pass, baseline 5"]
@@ -140,7 +141,7 @@ mod tests {
         let base = Baseline {
             pass: BTreeMap::from([("a.test".to_owned(), 1), ("b.test".to_owned(), 1)]),
         };
-        let run = vec![("a.test".to_owned(), result(1))];
+        let run = vec![result("a.test", 1)];
         assert_eq!(base.regressions(&run, false), Vec::<String>::new());
         assert_eq!(
             base.regressions(&run, true),

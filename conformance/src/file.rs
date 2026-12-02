@@ -1,25 +1,25 @@
-//! Runs the records of one test file and gives each its status (`SPEC.md` §9.2, §9.3).
+//! The statement pass of one test file (`SPEC.md` §9.2, §9.3).
 //!
 //! A file runs in two passes. [`run_statements`] reads its records in order on one engine: it
 //! interprets the statements, keeping the catalog and the log of changes the runner accepted,
 //! and decides every record it can without the runner. What is left is a [`QueryJob`] per query
-//! to run, each at its point of the log. [`run_query`] runs one, on any engine, through a
-//! [`Cursor`] that brings the engine to that point. [`run_file`] does both on one engine;
-//! `crate::schedule` spreads the queries of many files over several.
+//! to run, each at its point of the log; what is done with one is the run's mode
+//! (`crate::mode`), and `crate::schedule` spreads the jobs of many files over several engines.
 
 use std::collections::{BTreeMap, HashSet};
 
 use sqlparser::ast::Statement;
 
-use crate::compare::compare;
 use crate::cursor::Cursor;
-use crate::falsify::Falsified;
 use crate::frontend::{
-    Action, Catalog, Changes, Plan, parse_statement, parse_statements, plan_statement, query_of,
+    Action, Catalog, Changes, StatementPlan, parse_statement, parse_statements, plan_statement,
+    query_of,
 };
-use crate::raw::{Change, RawQuery};
+use crate::protocol::Change;
+use crate::raw::RawQuery;
+use crate::result::{Excluded, FileResult};
 use crate::runner::Engine;
-use crate::status::{FailKind, Status};
+use crate::status::Status;
 use crate::suite::{Condition, QueryRecord, Record, RecordKind};
 use crate::util::variant_name;
 
@@ -28,72 +28,6 @@ const ENGINE: &str = "postgresql";
 
 /// The hash threshold when a file sets none, as in SQLite's `sqllogictest.c`.
 const DEFAULT_HASH_THRESHOLD: u64 = 8;
-
-/// A record that failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Failure {
-    pub line: u32,
-    pub sql: String,
-    pub expected: Vec<String>,
-    pub actual: Vec<String>,
-    pub kind: FailKind,
-    pub reason: String,
-}
-
-/// The statuses of one file's records.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FileResult {
-    pub pass: u64,
-    /// `unsupported` counts by reason.
-    pub unsupported: BTreeMap<String, u64>,
-    /// Records stopped by the runner's deterministic intermediate-row guard.
-    pub resource_limit: u64,
-    pub excluded: u64,
-    /// The failed records, by line.
-    pub fails: Vec<Failure>,
-    /// Records skipped for [`ENGINE`] by `skipif`/`onlyif`.
-    pub other_engine: u64,
-    /// Why the file could not be run, or not as written; such a file fails the run.
-    pub error: Option<String>,
-    /// What `falsify` found in the file's queries; empty under `check`.
-    pub falsified: Falsified,
-}
-
-impl FileResult {
-    /// The result of a file that could not be run.
-    pub fn failed(error: String) -> FileResult {
-        FileResult {
-            error: Some(error),
-            ..FileResult::default()
-        }
-    }
-
-    /// Counts the status of the record at `line`.
-    pub fn tally(&mut self, line: u32, sql: &str, expected: &[String], status: Status) {
-        match status {
-            Status::Pass => self.pass += 1,
-            Status::Unsupported(reason) => *self.unsupported.entry(reason).or_default() += 1,
-            Status::ResourceLimit => self.resource_limit += 1,
-            Status::Fail {
-                kind,
-                reason,
-                actual,
-            } => {
-                let failure = Failure {
-                    line,
-                    sql: sql.to_owned(),
-                    expected: expected.to_vec(),
-                    actual,
-                    kind,
-                    reason,
-                };
-                // Kept in line order, whatever order the records finish in.
-                let at = self.fails.partition_point(|f| f.line <= line);
-                self.fails.insert(at, failure);
-            }
-        }
-    }
-}
 
 /// A query record left to run once the file's statements have run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -136,10 +70,11 @@ enum Disposition {
     /// A statement or query skipped for [`ENGINE`] by `skipif`/`onlyif`. Because [`ENGINE`]
     /// itself skips it, a skipped statement does not poison any table.
     OtherEngine,
-    /// An applicable record listed in `exclusions.toml`. An excluded statement is not applied,
-    /// so it poisons what it may change.
+    /// An applicable record listed in `exclusions.toml`, with the reason given there. An
+    /// excluded statement is not applied, so it poisons what it may change.
     Excluded {
         statement: Option<String>,
+        reason: String,
     },
     Statement {
         sql: String,
@@ -148,20 +83,29 @@ enum Disposition {
     Query(QueryRecord),
 }
 
-/// The disposition of `record`; `excluded` is set when `exclusions.toml` lists the record.
-fn disposition(record: Record, excluded: bool) -> Disposition {
+/// The disposition of `record`; `excluded` is the reason `exclusions.toml` gives for it, if it
+/// lists the record.
+fn disposition(record: Record, excluded: Option<&String>) -> Disposition {
     let applies = applies_to_engine(&record.conditions);
-    match record.kind {
-        RecordKind::HashThreshold(_) | RecordKind::Halt if !applies => Disposition::Ignore,
-        RecordKind::HashThreshold(threshold) => Disposition::SetThreshold(threshold),
-        RecordKind::Halt => Disposition::Stop,
-        RecordKind::Statement { .. } | RecordKind::Query(_) if !applies => Disposition::OtherEngine,
-        RecordKind::Statement { sql, .. } if excluded => Disposition::Excluded {
+    match (record.kind, excluded) {
+        (RecordKind::HashThreshold(_) | RecordKind::Halt, _) if !applies => Disposition::Ignore,
+        (RecordKind::HashThreshold(threshold), _) => Disposition::SetThreshold(threshold),
+        (RecordKind::Halt, _) => Disposition::Stop,
+        (RecordKind::Statement { .. } | RecordKind::Query(_), _) if !applies => {
+            Disposition::OtherEngine
+        }
+        (RecordKind::Statement { sql, .. }, Some(reason)) => Disposition::Excluded {
             statement: Some(sql),
+            reason: reason.clone(),
         },
-        RecordKind::Statement { sql, expect_ok } => Disposition::Statement { sql, expect_ok },
-        RecordKind::Query(_) if excluded => Disposition::Excluded { statement: None },
-        RecordKind::Query(query) => Disposition::Query(query),
+        (RecordKind::Query(_), Some(reason)) => Disposition::Excluded {
+            statement: None,
+            reason: reason.clone(),
+        },
+        (RecordKind::Statement { sql, expect_ok }, None) => {
+            Disposition::Statement { sql, expect_ok }
+        }
+        (RecordKind::Query(query), None) => Disposition::Query(query),
     }
 }
 
@@ -192,15 +136,14 @@ pub fn run_statements<E: Engine>(
     };
     for record in records {
         let line = record.line;
-        let excluded = exclusions.contains_key(&line);
-        match disposition(record, excluded) {
+        match disposition(record, exclusions.get(&line)) {
             Disposition::SetThreshold(threshold) => session.threshold = threshold,
             Disposition::Stop => break,
             Disposition::Ignore => {}
             Disposition::OtherEngine => session.pass.result.other_engine += 1,
-            Disposition::Excluded { statement } => {
+            Disposition::Excluded { statement, reason } => {
                 matched_exclusions.insert(line);
-                session.pass.result.excluded += 1;
+                session.pass.result.excluded.push(Excluded { line, reason });
                 if let Some(sql) = statement {
                     session.poison_excluded(&sql);
                 }
@@ -246,7 +189,7 @@ impl<E: Engine> Session<'_, E> {
         match parse_statements(sql) {
             Ok(statements) => {
                 for statement in &statements {
-                    let Plan { changes, .. } = plan_statement(&self.catalog, statement);
+                    let StatementPlan { changes, .. } = plan_statement(&self.catalog, statement);
                     let cause = format!("excluded statement {}", variant_name(statement));
                     self.catalog.poison(&changes, &cause);
                 }
@@ -276,7 +219,7 @@ impl<E: Engine> Session<'_, E> {
     /// Interprets one statement. A statement that is not applied poisons the tables it may
     /// change, since the reference engine applied it.
     fn statement(&mut self, statement: &Statement) -> Status {
-        let Plan { action, changes } = plan_statement(&self.catalog, statement);
+        let StatementPlan { action, changes } = plan_statement(&self.catalog, statement);
         match action {
             Action::Apply { change, edit } => {
                 if let Some(change) = change
@@ -289,10 +232,15 @@ impl<E: Engine> Session<'_, E> {
                 self.catalog.apply(edit);
                 Status::Pass
             }
-            Action::Query(query) => match self.cursor.query(self.file, &self.pass.log, &query) {
-                Ok(_) => Status::Pass,
-                Err(e) => Status::from(e),
-            },
+            Action::Query(query) => {
+                match self
+                    .cursor
+                    .request(self.file, &self.pass.log, |e| e.query(&query))
+                {
+                    Ok(_) => Status::Pass,
+                    Err(e) => Status::from(e),
+                }
+            }
             Action::Skip { reject, edit } => {
                 let status = Status::from(reject);
                 self.poison(&changes, &status, statement);
@@ -340,87 +288,17 @@ impl QueryJob {
     }
 }
 
-/// Runs a query job of `file`, whose log is `log`, and compares its result.
-pub fn run_query<E: Engine>(
-    cursor: &mut Cursor<E>,
-    file: usize,
-    log: &[Change],
-    job: &QueryJob,
-) -> Status {
-    match cursor.query(file, job.log(log), &job.query) {
-        Ok(rows) => compare(&job.record, job.threshold, &rows),
-        Err(e) => Status::from(e),
-    }
-}
-
-/// What a run does with each query job left once a file's statements ran: `check` evaluates
-/// and compares it ([`Check`]), `falsify` falsifies rules on it (`crate::falsify::Falsify`).
-/// The statement pass, the replay and the schedule are the same for both.
-pub trait QueryMode: Sync {
-    /// What running one job gives.
-    type Outcome;
-    /// Runs a query job of `file`, whose log is `log`.
-    fn run<E: Engine>(
-        &self,
-        cursor: &mut Cursor<E>,
-        file: usize,
-        log: &[Change],
-        job: &QueryJob,
-    ) -> Self::Outcome;
-    /// Counts the outcome of `job` into its file's result.
-    fn tally(&self, result: &mut FileResult, job: &QueryJob, outcome: Self::Outcome);
-}
-
-/// `check`: evaluate each query and compare it with its record.
-pub struct Check;
-
-impl QueryMode for Check {
-    type Outcome = Status;
-
-    fn run<E: Engine>(
-        &self,
-        cursor: &mut Cursor<E>,
-        file: usize,
-        log: &[Change],
-        job: &QueryJob,
-    ) -> Status {
-        run_query(cursor, file, log, job)
-    }
-
-    fn tally(&self, result: &mut FileResult, job: &QueryJob, outcome: Status) {
-        result.tally(job.line, &job.record.sql, &job.record.expected, outcome);
-    }
-}
-
-/// Runs a whole file on one engine: its statements, then its queries.
-pub fn run_file<E: Engine>(
-    records: Vec<Record>,
-    cursor: &mut Cursor<E>,
-    file: usize,
-    exclusions: &BTreeMap<u32, String>,
-) -> FileResult {
-    let FilePass {
-        mut result,
-        log,
-        jobs,
-    } = run_statements(records, cursor, file, exclusions);
-    for job in &jobs {
-        let status = run_query(cursor, file, &log, job);
-        result.tally(job.line, &job.record.sql, &job.record.expected, status);
-    }
-    result
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status::FailKind;
     use crate::suite::parse;
-    use crate::testing::Fake;
+    use crate::testing::{Fake, check_file};
 
     fn run_with(text: &str, exclusions: &BTreeMap<u32, String>) -> (FileResult, Vec<String>) {
         let records = parse(text).unwrap();
         let mut cursor = Cursor::new(Fake::default());
-        let result = run_file(records, &mut cursor, 0, exclusions);
+        let result = check_file(records, &mut cursor, 0, exclusions);
         (result, cursor.into_engine().sent)
     }
 
@@ -552,11 +430,18 @@ mod tests {
     }
 
     #[test]
-    fn excluded_records_are_counted_and_an_unmatched_exclusion_is_an_error() {
+    fn excluded_records_keep_their_reason_and_an_unmatched_exclusion_is_an_error() {
         let text = format!("{TABLES}query I nosort\nSELECT a FROM t1\n----\n1\n");
         let excluded = BTreeMap::from([(10, "why".to_owned())]);
         let (result, _) = run_with(&text, &excluded);
-        assert_eq!((result.pass, result.excluded, result.error), (3, 1, None));
+        let why = Excluded {
+            line: 10,
+            reason: "why".into(),
+        };
+        assert_eq!(
+            (result.pass, result.excluded, result.error),
+            (3, vec![why], None)
+        );
         let excluded = BTreeMap::from([(11, "why".to_owned())]);
         let (result, _) = run_with(&text, &excluded);
         assert_eq!(
@@ -717,5 +602,25 @@ mod tests {
         let (result, _) = run("hash-threshold 0\n\nquery I nosort\nSELECT 1\n----\n1\n\n\
              hash-threshold 1\n\nquery I nosort\nSELECT 1\n----\n1\n");
         assert_eq!(result.pass, 2);
+    }
+
+    /// A short `INSERT` fills the trailing columns with `NULL` only because no table the runner
+    /// holds has a `DEFAULT`: one that has is never created, and every insert into it is
+    /// `unsupported`.
+    #[test]
+    fn a_short_insert_is_applied_unless_its_table_has_a_default() {
+        let (result, sent) = run("statement ok\nCREATE TABLE t1(a INTEGER, b INTEGER)\n\n\
+             statement ok\nINSERT INTO t1 VALUES (1)\n\n\
+             statement ok\nCREATE TABLE d(a INTEGER, b INTEGER DEFAULT 5)\n\n\
+             statement ok\nINSERT INTO d VALUES (1)\n");
+        assert_eq!(result.pass, 2, "{result:?}");
+        assert_eq!(
+            reasons(&result),
+            vec![
+                ("column option Default", 1),
+                ("table changed by unsupported statement CreateTable", 1)
+            ]
+        );
+        assert_eq!(sent, ["reset", "create t1", "insert t1"]);
     }
 }

@@ -13,7 +13,8 @@ struct Rel {
     columns: Vec<Option<Name>>,
 }
 
-/// The relations in scope, in `FROM` order; their columns are concatenated left to right.
+/// The relations in scope, in `FROM` order; their columns are concatenated left to right. No
+/// two of them have the same qualifier ([`Scope::concat`]).
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scope {
     rels: Vec<Rel>,
@@ -40,10 +41,21 @@ impl Scope {
         }
     }
 
-    /// The scope of a join: `self`'s columns, then `right`'s.
-    pub(crate) fn concat(mut self, right: Scope) -> Scope {
+    /// The scope of a join: `self`'s columns, then `right`'s. PostgreSQL rejects a `FROM` clause
+    /// in which two items have the same name, a table's name or its alias ("table name ...
+    /// specified more than once", `checkNameSpaceConflicts`), so this fails on a qualifier of
+    /// `right` that `self` has. A derived table without an alias has no name and never
+    /// conflicts.
+    pub(crate) fn concat(mut self, right: Scope) -> Result<Scope> {
+        for rel in &right.rels {
+            if let Some(q) = &rel.qualifier
+                && self.rels.iter().any(|r| r.qualifier.as_ref() == Some(q))
+            {
+                return fail(format!("table name {q} specified more than once"));
+            }
+        }
         self.rels.extend(right.rels);
-        self
+        Ok(self)
     }
 
     /// The relations with their first column's position.
@@ -58,13 +70,13 @@ impl Scope {
     /// The position of column `column`, qualified by `qualifier` if given.
     pub(crate) fn resolve(&self, qualifier: Option<&str>, column: &str) -> Result<usize> {
         let mut found = Vec::new();
-        let mut qualifier_seen = 0;
+        let mut qualifier_seen = false;
         for (start, rel) in self.positioned() {
             if let Some(q) = qualifier {
                 if rel.qualifier.as_deref() != Some(q) {
                     continue;
                 }
-                qualifier_seen += 1;
+                qualifier_seen = true;
             }
             found.extend(
                 rel.columns_from(start)
@@ -76,12 +88,9 @@ impl Scope {
             Some(q) => format!("{q}.{column}"),
             None => column.to_owned(),
         };
-        if qualifier.is_some() && qualifier_seen > 1 {
-            return fail(format!("ambiguous table in {}", shown()));
-        }
         match found.as_slice() {
             [position] => Ok(*position),
-            [] if qualifier.is_some() && qualifier_seen == 0 => {
+            [] if qualifier.is_some() && !qualifier_seen => {
                 fail(format!("unknown table in {}", shown()))
             }
             [] => fail(format!("unknown column {}", shown())),
@@ -98,13 +107,12 @@ impl Scope {
 
     /// The columns of `qualifier.*`.
     pub(crate) fn qualified_all(&self, qualifier: &str) -> Result<Expanded<'_>> {
-        let mut matching = self
+        match self
             .positioned()
-            .filter(|(_, rel)| rel.qualifier.as_deref() == Some(qualifier));
-        match (matching.next(), matching.next()) {
-            (Some((start, rel)), None) => Ok(rel.columns_from(start).collect()),
-            (None, _) => fail(format!("unknown table {qualifier}")),
-            (Some(_), Some(_)) => fail(format!("ambiguous table {qualifier}")),
+            .find(|(_, rel)| rel.qualifier.as_deref() == Some(qualifier))
+        {
+            Some((start, rel)) => Ok(rel.columns_from(start).collect()),
+            None => fail(format!("unknown table {qualifier}")),
         }
     }
 }
@@ -121,7 +129,8 @@ mod tests {
     fn scope() -> Scope {
         Scope::single(Some("t1".into()), names(&["a", "b"]))
             .concat(Scope::single(Some("x".into()), names(&["b", "c"])))
-            .concat(Scope::single(None, vec![None, Some("d".into())]))
+            .and_then(|s| s.concat(Scope::single(None, vec![None, Some("d".into())])))
+            .unwrap()
     }
 
     #[test]
@@ -153,13 +162,25 @@ mod tests {
             s.resolve(Some("x"), "a"),
             Err(Reject::Fail("unknown column x.a".into()))
         );
-        let twice = Scope::single(Some("t".into()), names(&["a"]))
-            .concat(Scope::single(Some("t".into()), names(&["a"])));
+    }
+
+    #[test]
+    fn a_name_given_to_two_relations_is_refused() {
+        let named = |q: &str| Scope::single(Some(q.into()), names(&["a"]));
         assert_eq!(
-            twice.resolve(Some("t"), "a"),
-            Err(Reject::Fail("ambiguous table in t.a".into()))
+            named("t").concat(named("t")).map(|_| ()),
+            Err(Reject::Fail("table name t specified more than once".into()))
         );
-        assert!(twice.qualified_all("t").is_err());
+        assert_eq!(
+            scope().concat(named("x")).map(|_| ()),
+            Err(Reject::Fail("table name x specified more than once".into())),
+            "with any relation already in scope"
+        );
+        let unnamed = || Scope::single(None, names(&["a"]));
+        assert!(
+            unnamed().concat(unnamed()).is_ok(),
+            "unnamed relations never conflict"
+        );
     }
 
     #[test]

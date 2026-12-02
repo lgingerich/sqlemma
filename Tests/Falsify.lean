@@ -27,7 +27,10 @@ counts: its names and relations are pinned once, every probe fires on some
 witness plan, and no witness violates any probe. Exact counts remain only where a
 test pins one input builder and the precondition the rule checks on its inputs.
 
-The wire form of a `falsify` request is pinned in `Tests/Runner.lean`.
+The wire form of a `falsify` request is pinned in `Tests/Runner.lean`. The Rust
+tests (`conformance/src/protocol.rs`) read this file and decode every violation
+pinned below as a raw string, so the two sides share each line; keep each one raw
+string.
 -/
 
 namespace Sqlemma.Tests.Falsify

@@ -8,7 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use conformance::raw::{Change, PROTOCOL_VERSION, RawPlan, RawQuery, ResultSet, TypeName, Value};
+use conformance::protocol::{Change, PROTOCOL_VERSION, ResultSet, Value};
+use conformance::raw::{RawPlan, RawQuery, TypeName};
 use conformance::runner::{Engine, EngineError, Runner};
 
 /// A fresh directory holding the stub, removed when dropped.
@@ -88,13 +89,7 @@ impl Drop for Stub {
 }
 
 fn scan(table: &str) -> RawQuery {
-    RawQuery {
-        plan: RawPlan::Scan(table.into()),
-        order: vec![],
-        fetch: None,
-        offset: 0,
-        width: 1,
-    }
+    RawQuery::new(RawPlan::Scan(table.into()), 1)
 }
 
 fn create(name: &str) -> Change {
@@ -190,6 +185,33 @@ fn a_runner_of_another_protocol_version_is_refused_when_it_starts() {
         !lines.iter().any(|l| l.contains("createTable")),
         "only the version request is sent: {lines:?}"
     );
+}
+
+/// The harness starts one runner before a run (`main.rs`), so that a runner of another protocol
+/// version is one error, not a fail of every record; nothing but the version request is sent.
+#[test]
+fn starting_a_runner_of_another_protocol_version_is_refused() {
+    let stub = Stub::answering_hello("start", r#"{"hello":{"protocol":0}}"#);
+    let mut runner = stub.runner(Duration::from_secs(5), None);
+    let error = runner.start().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "cannot start the runner: {} speaks protocol 0, this harness protocol \
+             {PROTOCOL_VERSION}: rebuild it with `lake build sqlemma-run`",
+            stub.script().display()
+        )
+    );
+    assert_eq!(stub.log_lines(), ["args ", r#"{"op":"hello"}"#]);
+    let good = Stub::new("start-good");
+    let mut runner = good.runner(Duration::from_secs(5), None);
+    assert_eq!(runner.start(), Ok(()));
+    assert_eq!(
+        runner.start(),
+        Ok(()),
+        "a started runner is not started again"
+    );
+    assert_eq!(good.log_lines(), ["args ", r#"{"op":"hello"}"#]);
 }
 
 #[test]

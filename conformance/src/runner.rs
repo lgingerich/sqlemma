@@ -11,12 +11,13 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use serde::Serialize;
 use thiserror::Error;
 
-use crate::raw::{Change, FalsifyReport, PROTOCOL_VERSION, RawQuery, Request, Response, ResultSet};
+use crate::protocol::{Change, FalsifyReport, PROTOCOL_VERSION, Request, Response, ResultSet};
+use crate::raw::RawQuery;
 
 /// Something that holds tables and answers queries: the runner process, or a stand-in in tests.
+/// Each method is one request of the protocol and the success it expects.
 pub trait Engine {
     /// Drops every table.
     fn reset(&mut self) -> Result<(), EngineError>;
@@ -66,19 +67,26 @@ impl EngineError {
         }
     }
 
-    /// The error for a response that is not a success.
+    /// The error for a response that is not the success its request expects: the one
+    /// classifier of responses. A success of another request is outside the protocol.
     fn refused(response: Response) -> EngineError {
+        let unexpected = |what: &str| EngineError::Malformed(format!("unexpected {what}"));
         match response {
-            Response::Hello { .. } => EngineError::Malformed("unexpected hello".into()),
-            Response::Ok(()) => EngineError::Malformed("unexpected ok".into()),
-            Response::Rows(_) => EngineError::Malformed("unexpected rows".into()),
+            Response::Hello { .. } => unexpected("hello"),
+            Response::Ok(()) => unexpected("ok"),
+            Response::Rows(_) => unexpected("rows"),
+            Response::Falsified(_) => unexpected("falsified"),
             Response::Unsupported(reason) => EngineError::Unsupported(reason),
             Response::Error(()) => EngineError::RuntimeError,
             Response::TooLarge(_) => EngineError::TooLarge,
             Response::Fail(message) => EngineError::Fail(message),
-            Response::Falsified(_) => EngineError::Malformed("unexpected falsified".into()),
         }
     }
+}
+
+/// The runner executable `lake build sqlemma-run` writes, relative to this crate.
+pub fn default_program() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../.lake/build/bin/sqlemma-run")
 }
 
 /// A running `sqlemma-run` process.
@@ -90,11 +98,7 @@ struct Process {
 
 impl Process {
     /// Starts the runner and checks that it speaks [`PROTOCOL_VERSION`].
-    fn spawn(
-        program: &PathBuf,
-        args: &[String],
-        timeout: Duration,
-    ) -> Result<Process, EngineError> {
+    fn spawn(program: &Path, args: &[String], timeout: Duration) -> Result<Process, EngineError> {
         let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::piped())
@@ -130,9 +134,7 @@ impl Process {
     /// crate's, or which predates the request: a stale binary is then one clear error, not a run
     /// of malformed answers.
     fn check_protocol(&mut self, program: &Path, timeout: Duration) -> Result<(), EngineError> {
-        let line = serde_json::to_string(&Request::Hello)
-            .map_err(|e| EngineError::Malformed(e.to_string()))?;
-        let answer = self.exchange(&line, timeout)?;
+        let answer = self.exchange(&Request::Hello, timeout)?;
         let rebuild = "rebuild it with `lake build sqlemma-run`";
         match serde_json::from_str::<Response>(&answer) {
             Ok(Response::Hello { protocol }) if protocol == PROTOCOL_VERSION => Ok(()),
@@ -157,8 +159,14 @@ impl Process {
         }
     }
 
-    /// Sends one line and waits for one line back.
-    fn exchange(&mut self, line: &str, timeout: Duration) -> Result<String, EngineError> {
+    /// Sends one request line and waits for one line back.
+    fn exchange(
+        &mut self,
+        request: &Request<'_>,
+        timeout: Duration,
+    ) -> Result<String, EngineError> {
+        let line =
+            serde_json::to_string(request).map_err(|e| EngineError::Malformed(e.to_string()))?;
         writeln!(self.stdin, "{line}")
             .and_then(|()| self.stdin.flush())
             .map_err(|e| EngineError::Crashed(e.to_string()))?;
@@ -205,34 +213,28 @@ impl Runner {
         }
     }
 
+    /// Starts the process if it is not running, which checks its protocol version. A harness
+    /// calls this once before a run, so that a runner that cannot start, or speaks another
+    /// protocol, is one error rather than a fail of every record.
+    pub fn start(&mut self) -> Result<(), EngineError> {
+        if self.process.is_none() {
+            self.process = Some(Process::spawn(&self.program, &self.args, self.timeout)?);
+        }
+        Ok(())
+    }
+
     /// Sends one request and reads its response. On any failure to get a response the process
     /// is dropped (killed), and the next request starts a fresh one.
-    fn send(&mut self, request: &impl Serialize) -> Result<Response, EngineError> {
-        let line =
-            serde_json::to_string(request).map_err(|e| EngineError::Malformed(e.to_string()))?;
+    fn send(&mut self, request: &Request<'_>) -> Result<Response, EngineError> {
         let mut process = match self.process.take() {
             Some(process) => process,
             None => Process::spawn(&self.program, &self.args, self.timeout)?,
         };
-        let answer = process.exchange(&line, self.timeout)?;
+        let answer = process.exchange(request, self.timeout)?;
         let response = serde_json::from_str::<Response>(&answer)
             .map_err(|e| EngineError::Malformed(format!("{e}: {answer}")))?;
         self.process = Some(process);
         Ok(response)
-    }
-
-    /// Sends a request whose success is `ok`.
-    fn send_ok(&mut self, request: &impl Serialize) -> Result<(), EngineError> {
-        match self.send(request)? {
-            Response::Ok(()) => Ok(()),
-            other @ (Response::Hello { .. }
-            | Response::Rows(_)
-            | Response::Unsupported(_)
-            | Response::Error(())
-            | Response::TooLarge(_)
-            | Response::Fail(_)
-            | Response::Falsified(_)) => Err(self.refused(other)),
-        }
     }
 
     /// The error for an answer that is not the expected success; an answer outside the protocol
@@ -243,6 +245,15 @@ impl Runner {
             self.process = None;
         }
         error
+    }
+
+    /// Sends a request whose success is `ok`.
+    fn send_ok(&mut self, request: &Request<'_>) -> Result<(), EngineError> {
+        let response = self.send(request)?;
+        let Response::Ok(()) = response else {
+            return Err(self.refused(response));
+        };
+        Ok(())
     }
 }
 
@@ -256,32 +267,22 @@ impl Engine for Runner {
     }
 
     fn apply(&mut self, change: &Change) -> Result<(), EngineError> {
-        self.send_ok(change)
+        self.send_ok(&Request::Change(change))
     }
 
     fn query(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError> {
-        match self.send(&Request::Query { query })? {
-            Response::Rows(rows) => Ok(rows),
-            other @ (Response::Hello { .. }
-            | Response::Ok(())
-            | Response::Unsupported(_)
-            | Response::Error(())
-            | Response::TooLarge(_)
-            | Response::Fail(_)
-            | Response::Falsified(_)) => Err(self.refused(other)),
-        }
+        let response = self.send(&Request::Query { query })?;
+        let Response::Rows(rows) = response else {
+            return Err(self.refused(response));
+        };
+        Ok(rows)
     }
 
     fn falsify(&mut self, query: &RawQuery, max_rows: u64) -> Result<FalsifyReport, EngineError> {
-        match self.send(&Request::Falsify { query, max_rows })? {
-            Response::Falsified(report) => Ok(report),
-            other @ (Response::Hello { .. }
-            | Response::Ok(())
-            | Response::Rows(_)
-            | Response::Unsupported(_)
-            | Response::Error(())
-            | Response::TooLarge(_)
-            | Response::Fail(_)) => Err(self.refused(other)),
-        }
+        let response = self.send(&Request::Falsify { query, max_rows })?;
+        let Response::Falsified(report) = response else {
+            return Err(self.refused(response));
+        };
+        Ok(report)
     }
 }

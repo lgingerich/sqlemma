@@ -9,7 +9,7 @@ Decoding, elaboration (`NULL` typing in each position, overloads, every
 `unsupported` reason, `fail` on ill-typed plans), the request handler and the JSON
 rendering of results. Most tests drive `handleLine` with request lines built by
 the helpers below and compare the exact response lines, so they also pin the wire
-format (`Runner/Protocol.lean`), which `conformance/src/raw.rs` must match. A
+format (`Runner/Protocol.lean`), which `conformance/src/protocol.rs` must match. A
 `fail` is always compared with its exact message, so a malformed test request
 cannot pass as some other `fail`.
 
@@ -386,8 +386,10 @@ def selfJoin : String :=
 /-! ## Falsification requests
 
 The checker and the registry are tested in `Tests/Falsify.lean`; these pin the
-request and the response on the wire, which `conformance/src/raw.rs` must match,
-with the two probes of `wireProbes`. -/
+request and the response on the wire, which `conformance/src/protocol.rs` must match,
+with the two probes of `wireProbes`. The Rust tests (`conformance/src/protocol.rs`)
+read this file and decode every `falsified` response pinned below as a raw string,
+so the two sides share each line; keep each one raw string. -/
 
 def falsifyReq (plan : Json) (width : Nat) (maxRows : Nat) : String :=
   (json% {"op": "falsify", "query": $(rawQuery plan width), "maxRows": $(maxRows)}).compress

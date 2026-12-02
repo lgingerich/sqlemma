@@ -3,8 +3,17 @@
 use std::fmt;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Writes a unit enum value's wire name, as serde writes it, so that the name is spelled once,
+/// in the `rename` attributes; a value that does not serialize to a string is a format error.
+pub fn write_wire_name<T: Serialize>(value: &T, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    match serde_json::to_value(value) {
+        Ok(serde_json::Value::String(name)) => f.write_str(&name),
+        Ok(_) | Err(_) => Err(fmt::Error),
+    }
+}
 
 /// The name of an enum value's variant, read from its `Debug` output. This names unhandled
 /// `sqlparser` variants in `unsupported` reasons without a catch-all arm.

@@ -42,7 +42,11 @@ struct Exclusion {
 
 /// Reads `exclusions.toml`. Every entry needs a reason.
 pub fn load(path: &Path) -> Result<Exclusions, ExclusionsError> {
-    let parsed: ExclusionsFile = read_toml(path)?;
+    collect(read_toml(path)?, path)
+}
+
+/// The exclusions of the parsed file `path`; an entry whose reason is blank is refused.
+fn collect(parsed: ExclusionsFile, path: &Path) -> Result<Exclusions, ExclusionsError> {
     let mut out = Exclusions::new();
     for Exclusion { file, line, reason } in parsed.exclusion {
         if reason.trim().is_empty() {
@@ -61,12 +65,33 @@ pub fn load(path: &Path) -> Result<Exclusions, ExclusionsError> {
 mod tests {
     use super::*;
 
+    fn exclusions(toml: &str) -> Result<Exclusions, ExclusionsError> {
+        collect(toml::from_str(toml).unwrap(), Path::new("x.toml"))
+    }
+
     #[test]
-    fn exclusions_need_a_reason() {
-        let parsed: ExclusionsFile =
-            toml::from_str("[[exclusion]]\nfile = \"a.test\"\nline = 3\nreason = \"why\"\n")
-                .unwrap();
-        assert_eq!(parsed.exclusion.len(), 1);
+    fn an_exclusion_with_a_blank_reason_is_refused() {
+        let entry = |reason: &str| {
+            format!("[[exclusion]]\nfile = \"a.test\"\nline = 3\nreason = \"{reason}\"\n")
+        };
+        let loaded = exclusions(&entry("why")).unwrap();
+        assert_eq!(
+            loaded.get("a.test"),
+            Some(&BTreeMap::from([(3, "why".to_owned())]))
+        );
+        let refused = exclusions(&entry("  ")).unwrap_err();
+        assert!(
+            matches!(&refused, ExclusionsError::NoReason { file, line: 3, .. } if file == "a.test"),
+            "{refused}"
+        );
+        assert_eq!(
+            refused.to_string(),
+            "x.toml: exclusion of a.test:3 has no reason"
+        );
+    }
+
+    #[test]
+    fn an_exclusion_without_a_reason_does_not_parse() {
         assert!(
             toml::from_str::<ExclusionsFile>("[[exclusion]]\nfile = \"a.test\"\nline = 3\n")
                 .is_err()

@@ -7,18 +7,17 @@
 //!
 //! The runner must be built first (`lake build`); without it these tests fail.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
+use conformance::protocol::{Change, FalsifyReport, ResultSet, Value};
 use conformance::raw::{
-    Change, FalsifyReport, JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, ResultSet,
-    SetOpKind, SortKey, TypeName, Value,
+    JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey, TypeName,
 };
-use conformance::runner::{Engine, EngineError, Runner};
+use conformance::runner::{Engine, EngineError, Runner, default_program};
 
 /// A client of the built runner, with the given row bound.
 fn runner_with(max_rows: Option<u64>) -> Runner {
-    let program = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.lake/build/bin/sqlemma-run");
+    let program = default_program();
     assert!(
         program.is_file(),
         "{} is missing: build it with `lake build sqlemma-run` before `cargo test`",
@@ -94,13 +93,7 @@ fn select(exprs: Vec<RawExpr>) -> RawPlan {
 }
 
 fn query(plan: RawPlan, width: usize) -> RawQuery {
-    RawQuery {
-        plan,
-        order: vec![],
-        fetch: None,
-        offset: 0,
-        width,
-    }
+    RawQuery::new(plan, width)
 }
 
 fn result(types: &[TypeName], rows: Vec<Vec<Value>>) -> ResultSet {
@@ -200,6 +193,7 @@ fn expression_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
 #[test]
 fn the_built_runner_speaks_this_protocol_version() {
     let mut runner = runner_with(None);
+    assert_eq!(runner.start(), Ok(()));
     assert_eq!(
         runner.query(&query(select(vec![int(1)]), 1)),
         Ok(result(&[TypeName::Int], vec![vec![Value::Int(1)]]))
@@ -244,6 +238,37 @@ fn state_requests_and_type_names() {
     assert_eq!(
         runner.query(&query(RawPlan::Scan("u".into()), 1)),
         Err(EngineError::Fail("unknown table u".into()))
+    );
+}
+
+/// An `INSERT` without a column list into a wider table lists only the source's columns
+/// (`frontend::statement`), relying on the runner to store `NULL` in the others.
+#[test]
+fn an_insert_stores_null_in_every_unlisted_column() {
+    let mut runner = runner_with(None);
+    runner
+        .apply(&Change::CreateTable {
+            name: "u".into(),
+            columns: vec![TypeName::Int, TypeName::Text, TypeName::Bool],
+        })
+        .unwrap();
+    let five = RawPlan::Values {
+        arity: 1,
+        rows: vec![vec![int(5)]],
+    };
+    runner
+        .apply(&Change::Insert {
+            table: "u".into(),
+            columns: vec![0],
+            query: query(five, 1),
+        })
+        .unwrap();
+    assert_eq!(
+        runner.query(&query(RawPlan::Scan("u".into()), 3)),
+        Ok(result(
+            &[TypeName::Int, TypeName::Text, TypeName::Bool],
+            vec![vec![Value::Int(5), Value::Null, Value::Null]]
+        ))
     );
 }
 

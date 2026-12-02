@@ -1,15 +1,23 @@
-//! What the front end knows about a test file's relations: each table's column names, which
-//! names are views, and which tables an unsupported statement may have changed.
+//! What the front end knows about a test file's relations: each table's columns, which names are
+//! views, and which tables an unsupported statement may have changed.
 
 use std::collections::HashMap;
 
 use super::{Changes, Edit, Name, Result, fail, unsupported};
 
+/// A column of a table the runner holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Column {
+    pub name: Name,
+    /// For a `VARCHAR(n)` column, `n`: the most characters PostgreSQL stores in it.
+    pub max_chars: Option<u64>,
+}
+
 /// The front end's knowledge of one relation name.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Relation {
-    /// A table the runner holds, with its column names in order.
-    Table(Vec<Name>),
+pub enum CatalogEntry {
+    /// A table the runner holds, with its columns in order.
+    Table(Vec<Column>),
     /// A view: unsupported on use.
     View,
     /// A table whose contents or definition an unsupported statement may have changed. The
@@ -20,26 +28,26 @@ pub enum Relation {
 /// The relations of one test file.
 #[derive(Clone, Debug, Default)]
 pub struct Catalog {
-    relations: HashMap<Name, Relation>,
+    relations: HashMap<Name, CatalogEntry>,
     /// Set once a statement changed tables that cannot be determined: a
-    /// [`Relation::Poisoned`] that every name stands for.
-    all_poisoned: Option<Relation>,
+    /// [`CatalogEntry::Poisoned`] that every name stands for.
+    all_poisoned: Option<CatalogEntry>,
 }
 
 impl Catalog {
     /// What `name` is, if anything.
-    pub fn get(&self, name: &str) -> Option<&Relation> {
+    pub fn get(&self, name: &str) -> Option<&CatalogEntry> {
         self.all_poisoned
             .as_ref()
             .or_else(|| self.relations.get(name))
     }
 
     /// The columns of the table `name`, or why it cannot be read.
-    pub fn table(&self, name: &str) -> Result<&[Name]> {
+    pub fn table(&self, name: &str) -> Result<&[Column]> {
         match self.get(name) {
-            Some(Relation::Table(columns)) => Ok(columns),
-            Some(Relation::View) => unsupported("view"),
-            Some(Relation::Poisoned(reason)) => unsupported(reason.as_str()),
+            Some(CatalogEntry::Table(columns)) => Ok(columns),
+            Some(CatalogEntry::View) => unsupported("view"),
+            Some(CatalogEntry::Poisoned(reason)) => unsupported(reason.as_str()),
             None => fail(format!("unknown table {name}")),
         }
     }
@@ -49,13 +57,13 @@ impl Catalog {
         match edit {
             Edit::Nothing => {}
             Edit::CreateTable(name, columns) => {
-                self.relations.insert(name, Relation::Table(columns));
+                self.relations.insert(name, CatalogEntry::Table(columns));
             }
             Edit::Remove(name) => {
                 self.relations.remove(&name);
             }
             Edit::RegisterView(name) => {
-                self.relations.insert(name, Relation::View);
+                self.relations.insert(name, CatalogEntry::View);
             }
         }
     }
@@ -69,14 +77,14 @@ impl Catalog {
             Changes::Nothing => {}
             Changes::Unknown => {
                 if self.all_poisoned.is_none() {
-                    self.all_poisoned = Some(Relation::Poisoned(reason()));
+                    self.all_poisoned = Some(CatalogEntry::Poisoned(reason()));
                 }
             }
             Changes::Tables(names) => {
                 for name in names {
-                    if !matches!(self.relations.get(name), Some(Relation::Poisoned(_))) {
+                    if !matches!(self.relations.get(name), Some(CatalogEntry::Poisoned(_))) {
                         self.relations
-                            .insert(name.clone(), Relation::Poisoned(reason()));
+                            .insert(name.clone(), CatalogEntry::Poisoned(reason()));
                     }
                 }
             }

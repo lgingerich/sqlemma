@@ -7,7 +7,7 @@ use sqlparser::ast::{
     TableAliasColumnDef, TableFactor, TableWithJoins, Values, WildcardAdditionalOptions,
 };
 
-use super::expr::{expr, unsigned_integer};
+use super::expr::{expr, integer_constant, unsigned_integer};
 use super::scope::{Expanded, Scope};
 use super::{Catalog, Name, Result, fail, ident_name, object_name, refuse, unsupported};
 use crate::raw::{JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
@@ -261,15 +261,17 @@ impl SelectParts {
     }
 }
 
-/// The output column an `ORDER BY` expression names, by ordinal (possibly in parentheses) or by
-/// output name, among output columns called `names`; `None` if it does neither. Several columns
-/// of the name are ambiguous unless `same` says each is the first one.
+/// The output column an `ORDER BY` expression names, by ordinal or by output name, among output
+/// columns called `names`; `None` if it does neither. An ordinal is any integer constant, as
+/// PostgreSQL reads one: under parentheses and minus signs too, so `ORDER BY -1` is the ordinal
+/// -1 and out of range, never a constant sort key. Several columns of the name are ambiguous
+/// unless `same` says each is the first one.
 fn output_column(
     names: &[Option<Name>],
     same: impl Fn(usize, usize) -> bool,
     e: &Expr,
 ) -> Result<Option<usize>> {
-    if let Some(k) = unsigned_integer(e) {
+    if let Some(k) = integer_constant(e) {
         return ordinal(k, names.len()).map(Some);
     }
     let Expr::Identifier(ident) = e else {
@@ -291,7 +293,7 @@ fn output_column(
     }
 }
 
-fn ordinal(k: u64, width: usize) -> Result<usize> {
+fn ordinal(k: i128, width: usize) -> Result<usize> {
     match usize::try_from(k) {
         Ok(k) if (1..=width).contains(&k) => Ok(k - 1),
         _ => fail(format!("order by ordinal {k} out of range")),
@@ -541,14 +543,16 @@ fn plain_wildcard(options: &WildcardAdditionalOptions) -> Result<()> {
     )
 }
 
-/// `FROM a, b, ...`: comma joins are inner joins on `TRUE`. Without `FROM`, one empty row.
+/// `FROM a, b, ...`: comma joins are inner joins on `TRUE`. Without `FROM`, one empty row. Two
+/// items of one name (a table name or an alias), whether joined by a comma or a `JOIN`, are
+/// refused by [`Scope::concat`].
 fn from_clause(cat: &Catalog, from: &[TableWithJoins]) -> Result<(RawPlan, Scope)> {
     let mut acc: Option<(RawPlan, Scope)> = None;
     for item in from {
         let (plan, scope) = table_with_joins(cat, item)?;
         acc = Some(match acc {
             None => (plan, scope),
-            Some((left, left_scope)) => (cross(left, plan), left_scope.concat(scope)),
+            Some((left, left_scope)) => (cross(left, plan), left_scope.concat(scope)?),
         });
     }
     Ok(acc.unwrap_or_else(|| {
@@ -581,7 +585,7 @@ fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Sc
     {
         refuse(*global, "join GLOBAL")?;
         let (right, right_scope) = factor(cat, relation)?;
-        let scope_after = scope.concat(right_scope);
+        let scope_after = scope.concat(right_scope)?;
         let on = match join_operator {
             JoinOperator::Join(constraint) | JoinOperator::Inner(constraint) => match constraint {
                 JoinConstraint::On(e) => expr(&scope_after, e)?,
@@ -657,7 +661,11 @@ fn factor(cat: &Catalog, f: &TableFactor) -> Result<(RawPlan, Scope)> {
                 "table reference options",
             )?;
             let table = object_name(name)?;
-            let columns = cat.table(&table)?.iter().cloned().map(Some).collect();
+            let columns = cat
+                .table(&table)?
+                .iter()
+                .map(|c| Some(c.name.clone()))
+                .collect();
             let (qualifier, columns) = aliased(alias.as_ref(), Some(table.clone()), columns)?;
             Ok((RawPlan::Scan(table), Scope::single(qualifier, columns)))
         }

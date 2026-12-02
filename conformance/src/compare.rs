@@ -5,10 +5,17 @@
 //! One rendering differs: an integer is rendered in full, where `slt_sqlite.c` reads it with
 //! `sqlite3_column_int` and so prints its low 32 bits. The two agree on every value in the
 //! 32-bit range; outside it this harness shows the value the query computed.
+//!
+//! A column's type must be its letter's, with one exception: an integer column under `T` is
+//! rendered as its decimal text. The reference drivers read a `T` column as the engine's text
+//! of the value (`sqlite3_column_text` in `slt_sqlite.c`, `SQL_C_CHAR` in `slt_odbc3.c`), and
+//! PostgreSQL's text of an integer is its decimal digits, so that is the line the record
+//! expects; nothing is cast. Every other mismatch is `unsupported`.
 
 use md5::{Digest, Md5};
 
-use crate::raw::{ResultSet, TypeName, Value};
+use crate::protocol::{ResultSet, Value};
+use crate::raw::TypeName;
 use crate::status::Status;
 use crate::suite::{QueryRecord, SortMode, TypeLetter};
 
@@ -29,6 +36,12 @@ fn letter_type(letter: TypeLetter) -> TypeName {
     }
 }
 
+/// Whether a column of type `ty` is compared under `letter`: its letter's type, or an integer
+/// under `T`, whose rendering is the same decimal text.
+fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
+    ty == letter_type(letter) || (ty == TypeName::Int && letter == TypeLetter::Text)
+}
+
 /// Compares `result` with a query record, under the file's hash threshold.
 pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) -> Status {
     let letters = &record.types;
@@ -41,9 +54,8 @@ pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) ->
     }
     // A value is never converted to its column's letter type: that would be an implicit cast.
     for (&ty, &letter) in result.types.iter().zip(letters) {
-        let want = letter_type(letter);
-        if ty != want {
-            return Status::Unsupported(format!("implicit cast {ty} to {want}"));
+        if !rendered_under(ty, letter) {
+            return Status::Unsupported(format!("implicit cast {ty} to {}", letter_type(letter)));
         }
     }
     let mut rows = Vec::with_capacity(result.rows.len());
@@ -266,6 +278,44 @@ mod tests {
             compare(&record(&[TypeLetter::Real], SortMode::NoSort, ""), 8, &r),
             Status::Unsupported("implicit cast int to real".into())
         );
+        let r = result(vec![TypeName::Text], vec![vec![Value::Text("1".into())]]);
+        assert_eq!(
+            compare(
+                &record(&[TypeLetter::Integer], SortMode::NoSort, "1"),
+                8,
+                &r
+            ),
+            Status::Unsupported("implicit cast text to int".into()),
+            "only an integer under T is compared"
+        );
+    }
+
+    /// `testdata/sqllogictest/test/select4.test` line 4360: a `UNION ALL` of integer columns in a
+    /// `query T valuesort` record, whose expected lines are the integers' decimal text.
+    #[test]
+    fn an_integer_column_under_t_is_its_decimal_text() {
+        let r = result(
+            vec![TypeName::Int],
+            [417, 14, 102, 634, 511]
+                .into_iter()
+                .map(|v| vec![int(v)])
+                .collect(),
+        );
+        let under_t = |expected| record(&[TypeLetter::Text], SortMode::ValueSort, expected);
+        assert_eq!(
+            compare(&under_t("102\n14\n417\n511\n634"), 8, &r),
+            Status::Pass
+        );
+        assert_eq!(
+            compare(&under_t("102\n14\n417\n511\n635"), 8, &r),
+            wrong(
+                ["102", "14", "417", "511", "634"]
+                    .map(str::to_owned)
+                    .to_vec()
+            )
+        );
+        let r = result(vec![TypeName::Int], vec![vec![Value::Null], vec![int(-7)]]);
+        assert_eq!(compare(&under_t("-7\nNULL"), 8, &r), Status::Pass);
     }
 
     #[test]

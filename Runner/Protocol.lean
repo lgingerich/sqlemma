@@ -8,7 +8,8 @@ import Runner.RawPlan
 The messages between the Rust harness and `sqlemma-run` (`SPEC.md` §9.2): one
 JSON object per line in each direction. Requests are decoded and responses are
 encoded here; the plans a request carries are decoded by `Runner/RawPlan.lean`.
-The Rust half is `conformance/src/raw.rs`. `Tests/Runner.lean` pins this half, and
+The Rust half is `conformance/src/protocol.rs`, with `conformance/src/raw.rs` for
+the plans. `Tests/Runner.lean` pins this half, and
 `conformance/tests/contract.rs` sends every request shape Rust can serialize to
 the built `sqlemma-run`.
 

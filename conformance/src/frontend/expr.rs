@@ -230,6 +230,38 @@ pub(crate) fn unsigned_integer(e: &Expr) -> Option<u64> {
     }
 }
 
+/// The value of `e` if PostgreSQL's parser reads it as an integer constant: an unsigned integer
+/// literal under any number of parentheses and unary minus signs. PostgreSQL's grammar folds a
+/// minus sign applied to a numeric constant into the constant (`doNegate` in `gram.y`), so
+/// `-1` and `-(1)` are the constant -1, while a unary plus stays an operator.
+pub(crate) fn integer_constant(e: &Expr) -> Option<i128> {
+    if let Expr::Nested(inner) = e {
+        integer_constant(inner)
+    } else if let Expr::UnaryOp {
+        op: UnaryOperator::Minus,
+        expr: inner,
+    } = e
+    {
+        integer_constant(inner).map(|n| -n)
+    } else {
+        unsigned_integer(e).map(i128::from)
+    }
+}
+
+/// The text of `e` if it is a string literal, possibly in parentheses: a constant PostgreSQL
+/// types by the column it is stored in.
+pub(crate) fn string_literal(e: &Expr) -> Option<&str> {
+    if let Expr::Nested(inner) = e {
+        string_literal(inner)
+    } else if let Expr::Value(v) = e
+        && let Value::SingleQuotedString(text) = &v.value
+    {
+        Some(text)
+    } else {
+        None
+    }
+}
+
 /// What a binary operator of SQL becomes.
 #[derive(Clone, Copy)]
 enum Binary {

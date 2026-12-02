@@ -6,18 +6,21 @@ use std::collections::HashSet;
 use sqlparser::ast::helpers::stmt_create_table::CreateTableBuilder;
 use sqlparser::ast::{
     ColumnDef, ColumnOption, ColumnOptionDef, CreateIndex, CreateTable, Delete, FromTable, Insert,
-    ObjectName, ObjectType, Statement, TableConstraint, TableFactor, TableObject, TableWithJoins,
-    Truncate, Update,
+    ObjectName, ObjectType, Query, SetExpr, Statement, TableConstraint, TableFactor, TableObject,
+    TableWithJoins, Truncate, Update,
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
 
+use super::expr::string_literal;
 use super::query::root;
 use super::types::column_type;
 use super::{
-    Catalog, Name, Reject, Relation, Result, fail, ident_name, object_name, refuse, unsupported,
+    Catalog, CatalogEntry, Column, Name, Reject, Result, fail, ident_name, object_name, refuse,
+    unsupported,
 };
-use crate::raw::{Change, RawQuery};
+use crate::protocol::Change;
+use crate::raw::RawQuery;
 use crate::util::variant_name;
 
 /// The tables a statement may change.
@@ -33,7 +36,7 @@ pub enum Changes {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
     Nothing,
-    CreateTable(Name, Vec<Name>),
+    CreateTable(Name, Vec<Column>),
     Remove(Name),
     RegisterView(Name),
 }
@@ -54,16 +57,16 @@ pub enum Action {
 
 /// How the harness handles one statement.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Plan {
+pub struct StatementPlan {
     pub action: Action,
     /// The tables to poison if the statement is not applied as written.
     pub changes: Changes,
 }
 
-impl Plan {
+impl StatementPlan {
     /// A statement that is not interpreted and leaves the catalog alone.
-    fn skip(changes: Changes, reject: Reject) -> Plan {
-        Plan {
+    fn skip(changes: Changes, reject: Reject) -> StatementPlan {
+        StatementPlan {
             action: skip(reject),
             changes,
         }
@@ -71,24 +74,24 @@ impl Plan {
 
     /// The plan of a statement on the relations `names`, which are what it may change; every
     /// table may change when they are not plain names.
-    fn on(names: Result<Vec<Name>>, plan: impl FnOnce(&[Name]) -> Result<Action>) -> Plan {
+    fn on(names: Result<Vec<Name>>, plan: impl FnOnce(&[Name]) -> Result<Action>) -> StatementPlan {
         match names {
-            Ok(names) => Plan {
+            Ok(names) => StatementPlan {
                 action: plan(&names).unwrap_or_else(skip),
                 changes: Changes::Tables(names),
             },
-            Err(reject) => Plan::skip(Changes::Unknown, reject),
+            Err(reject) => StatementPlan::skip(Changes::Unknown, reject),
         }
     }
 
-    /// [`Plan::on`] for a statement on one relation.
-    fn on_one(name: Result<Name>, plan: impl FnOnce(&Name) -> Result<Action>) -> Plan {
+    /// [`StatementPlan::on`] for a statement on one relation.
+    fn on_one(name: Result<Name>, plan: impl FnOnce(&Name) -> Result<Action>) -> StatementPlan {
         match name {
-            Ok(name) => Plan {
+            Ok(name) => StatementPlan {
                 action: plan(&name).unwrap_or_else(skip),
                 changes: Changes::Tables(vec![name]),
             },
-            Err(reject) => Plan::skip(Changes::Unknown, reject),
+            Err(reject) => StatementPlan::skip(Changes::Unknown, reject),
         }
     }
 }
@@ -158,18 +161,18 @@ pub fn query_of(cat: &Catalog, statement: &Statement) -> Result<RawQuery> {
     clippy::too_many_lines,
     reason = "the exhaustive list of uninterpreted variants"
 )]
-pub fn plan_statement(cat: &Catalog, statement: &Statement) -> Plan {
+pub fn plan_statement(cat: &Catalog, statement: &Statement) -> StatementPlan {
     let uninterpreted = || Reject::Unsupported(format!("statement {}", variant_name(statement)));
     match statement {
-        Statement::Query(q) => Plan {
+        Statement::Query(q) => StatementPlan {
             action: root(cat, q).map_or_else(skip, Action::Query),
             changes: Changes::Nothing,
         },
         Statement::CreateTable(ct) => {
-            Plan::on_one(object_name(&ct.name), |name| create_table(cat, name, ct))
+            StatementPlan::on_one(object_name(&ct.name), |name| create_table(cat, name, ct))
         }
         Statement::Insert(insert) => {
-            Plan::on_one(insert_target(insert), |name| insert_rows(cat, name, insert))
+            StatementPlan::on_one(insert_target(insert), |name| insert_rows(cat, name, insert))
         }
         Statement::Drop {
             object_type,
@@ -181,11 +184,11 @@ pub fn plan_statement(cat: &Catalog, statement: &Statement) -> Plan {
             temporary,
             table: _,
         } => match object_type {
-            ObjectType::Index => Plan {
+            ObjectType::Index => StatementPlan {
                 action: accept(Edit::Nothing),
                 changes: Changes::Nothing,
             },
-            ObjectType::Table | ObjectType::View => Plan::on(names_of(names), |names| {
+            ObjectType::Table | ObjectType::View => StatementPlan::on(names_of(names), |names| {
                 refuse(
                     *cascade || *restrict || *purge || *temporary,
                     "drop options",
@@ -204,20 +207,20 @@ pub fn plan_statement(cat: &Catalog, statement: &Statement) -> Plan {
             | ObjectType::Type
             | ObjectType::User
             | ObjectType::Stream
-            | ObjectType::Warehouse => Plan::skip(
+            | ObjectType::Warehouse => StatementPlan::skip(
                 Changes::Unknown,
                 Reject::Unsupported(format!("drop {}", variant_name(object_type).to_lowercase())),
             ),
         },
-        Statement::CreateIndex(ci) => Plan {
+        Statement::CreateIndex(ci) => StatementPlan {
             action: create_index(cat, ci).unwrap_or_else(skip),
             changes: Changes::Nothing,
         },
         Statement::CreateView(cv) => {
-            Plan::on_one(object_name(&cv.name), |name| create_view(cat, name))
+            StatementPlan::on_one(object_name(&cv.name), |name| create_view(cat, name))
         }
         Statement::Update(Update { table, .. }) => {
-            Plan::skip(changed_by_dml(std::slice::from_ref(table)), uninterpreted())
+            StatementPlan::skip(changed_by_dml(std::slice::from_ref(table)), uninterpreted())
         }
         Statement::Delete(Delete { tables, from, .. }) => {
             let changes = match from {
@@ -228,9 +231,9 @@ pub fn plan_statement(cat: &Catalog, statement: &Statement) -> Plan {
                 }
                 FromTable::WithFromKeyword(_) | FromTable::WithoutKeyword(_) => Changes::Unknown,
             };
-            Plan::skip(changes, uninterpreted())
+            StatementPlan::skip(changes, uninterpreted())
         }
-        Statement::AlterTable(alter) => Plan::skip(
+        Statement::AlterTable(alter) => StatementPlan::skip(
             names_of(std::slice::from_ref(&alter.name)).map_or(Changes::Unknown, Changes::Tables),
             uninterpreted(),
         ),
@@ -244,7 +247,7 @@ pub fn plan_statement(cat: &Catalog, statement: &Statement) -> Plan {
                 None => names_of(&names).map_or(Changes::Unknown, Changes::Tables),
                 Some(_) => Changes::Unknown,
             };
-            Plan::skip(changes, uninterpreted())
+            StatementPlan::skip(changes, uninterpreted())
         }
         Statement::StartTransaction { .. }
         | Statement::Commit { .. }
@@ -265,7 +268,7 @@ pub fn plan_statement(cat: &Catalog, statement: &Statement) -> Plan {
         | Statement::ShowObjects(..)
         | Statement::ShowTables { .. }
         | Statement::ShowViews { .. }
-        | Statement::ShowCollation { .. } => Plan::skip(Changes::Nothing, uninterpreted()),
+        | Statement::ShowCollation { .. } => StatementPlan::skip(Changes::Nothing, uninterpreted()),
         Statement::Set(..)
         | Statement::Msck(..)
         | Statement::Install { .. }
@@ -386,7 +389,9 @@ pub fn plan_statement(cat: &Catalog, statement: &Statement) -> Plan {
         | Statement::AlterUser(..)
         | Statement::Vacuum(..)
         | Statement::Reset(..)
-        | Statement::RefreshMaterializedView(..) => Plan::skip(Changes::Unknown, uninterpreted()),
+        | Statement::RefreshMaterializedView(..) => {
+            StatementPlan::skip(Changes::Unknown, uninterpreted())
+        }
     }
 }
 
@@ -436,7 +441,7 @@ fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> 
             }
         }
     }
-    let mut names = Vec::with_capacity(ct.columns.len());
+    let mut columns: Vec<Column> = Vec::with_capacity(ct.columns.len());
     let mut types = Vec::with_capacity(ct.columns.len());
     for ColumnDef {
         name: column,
@@ -448,26 +453,33 @@ fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> 
             column_option(option)?;
         }
         let column = ident_name(column);
-        if names.contains(&column) {
+        if columns.iter().any(|c| c.name == column) {
             return fail(format!("duplicate column {column}"));
         }
-        names.push(column);
-        types.push(column_type(data_type)?);
+        let (ty, max_chars) = column_type(data_type)?;
+        columns.push(Column {
+            name: column,
+            max_chars,
+        });
+        types.push(ty);
     }
     match cat.get(name) {
-        Some(Relation::Poisoned(reason)) => return unsupported(reason.as_str()),
-        Some(Relation::View) => return fail(format!("relation {name} exists")),
-        Some(Relation::Table(_)) | None => {}
+        Some(CatalogEntry::Poisoned(reason)) => return unsupported(reason.as_str()),
+        Some(CatalogEntry::View) => return fail(format!("relation {name} exists")),
+        Some(CatalogEntry::Table(_)) | None => {}
     }
     Ok(send(
         Change::CreateTable {
             name: name.clone(),
             columns: types,
         },
-        Edit::CreateTable(name.clone(), names),
+        Edit::CreateTable(name.clone(), columns),
     ))
 }
 
+/// A column option is accepted and not checked unless it changes what the table holds. A
+/// `DEFAULT` is refused, so every column of a table the runner holds defaults to `NULL`, which
+/// `insert_rows` relies on.
 fn column_option(option: &ColumnOption) -> Result<()> {
     match option {
         // Accepted and not checked; see `create_table`.
@@ -507,6 +519,12 @@ fn insert_target(insert: &Insert) -> Result<Name> {
     }
 }
 
+/// An `INSERT` into `table`. Its rows' column `i` goes to the `i`th listed column or, without a
+/// column list, to the table's `i`th column: PostgreSQL then targets the table's first `n`
+/// columns, `n` the width of the source, and gives the rest their defaults (PostgreSQL manual,
+/// `INSERT`), which are `NULL` here since a column with a `DEFAULT` makes its `CREATE TABLE`
+/// unsupported. A string literal of a `VALUES` row longer than its `VARCHAR(n)` column is
+/// `unsupported`, since PostgreSQL rejects it or truncates trailing spaces (`types.rs`).
 fn insert_rows(cat: &Catalog, table: &Name, insert: &Insert) -> Result<Action> {
     let Insert {
         insert_token: _,
@@ -566,27 +584,22 @@ fn insert_rows(cat: &Catalog, table: &Name, insert: &Insert) -> Result<Action> {
         return unsupported("insert without source");
     };
     let table_columns = cat.table(table)?;
-    let positions = if columns.is_empty() {
-        (0..table_columns.len()).collect()
-    } else {
-        let mut positions = Vec::with_capacity(columns.len());
-        let mut seen = HashSet::new();
-        for column in columns {
-            let column = object_name(column)?;
-            let Some(position) = table_columns.iter().position(|c| *c == column) else {
-                return fail(format!("unknown column {column} in {table}"));
-            };
-            if !seen.insert(position) {
-                return fail(format!("duplicate column {column}"));
-            }
-            positions.push(position);
-        }
-        positions
-    };
+    // The column list is resolved before the source is translated, so that a fail in it is
+    // never hidden behind an `unsupported` source.
+    let listed = listed_columns(table, table_columns, columns)?;
     let query = root(cat, source)?;
-    if query.width != positions.len() {
-        return fail("insert source arity differs from the column list");
-    }
+    let positions = if columns.is_empty() {
+        if query.width > table_columns.len() {
+            return fail("insert has more expressions than target columns");
+        }
+        (0..query.width).collect()
+    } else {
+        if query.width != listed.len() {
+            return fail("insert source arity differs from the column list");
+        }
+        listed
+    };
+    check_lengths(source, table_columns, &positions)?;
     Ok(send(
         Change::Insert {
             table: table.clone(),
@@ -597,22 +610,64 @@ fn insert_rows(cat: &Catalog, table: &Name, insert: &Insert) -> Result<Action> {
     ))
 }
 
+/// The positions in `table`, whose columns are `table_columns`, of the columns an `INSERT`
+/// lists, in order.
+fn listed_columns(
+    table: &Name,
+    table_columns: &[Column],
+    columns: &[ObjectName],
+) -> Result<Vec<usize>> {
+    let mut listed = Vec::with_capacity(columns.len());
+    let mut seen = HashSet::new();
+    for column in columns {
+        let column = object_name(column)?;
+        let Some(position) = table_columns.iter().position(|c| c.name == column) else {
+            return fail(format!("unknown column {column} in {table}"));
+        };
+        if !seen.insert(position) {
+            return fail(format!("duplicate column {column}"));
+        }
+        listed.push(position);
+    }
+    Ok(listed)
+}
+
+/// Refuses an `INSERT ... VALUES` that stores a string literal longer than its `VARCHAR(n)`
+/// column, column `i` of each row going to `table_columns[positions[i]]`. Only literals of a
+/// `VALUES` source are checked; a computed value is not (`types.rs`).
+fn check_lengths(source: &Query, table_columns: &[Column], positions: &[usize]) -> Result<()> {
+    let SetExpr::Values(values) = source.body.as_ref() else {
+        return Ok(());
+    };
+    for row in &values.rows {
+        for (e, position) in row.content.iter().zip(positions) {
+            let limit = table_columns.get(*position).and_then(|c| c.max_chars);
+            if let (Some(limit), Some(text)) = (limit, string_literal(e))
+                && usize::try_from(limit).is_ok_and(|limit| text.chars().count() > limit)
+            {
+                return unsupported("string longer than its varchar(n) column");
+            }
+        }
+    }
+    Ok(())
+}
+
 fn drop(cat: &Catalog, table: bool, if_exists: bool, names: &[Name]) -> Result<Action> {
     let [name] = names else {
         return unsupported("drop several");
     };
     match (cat.get(name), table) {
-        (Some(Relation::Poisoned(reason)), _) => unsupported(reason.as_str()),
-        (Some(Relation::Table(_)), true) => Ok(send(
+        (Some(CatalogEntry::Poisoned(reason)), _) => unsupported(reason.as_str()),
+        (Some(CatalogEntry::Table(_)), true) => Ok(send(
             Change::DropTable { name: name.clone() },
             Edit::Remove(name.clone()),
         )),
-        (Some(Relation::View), false) => Ok(Action::Skip {
+        (Some(CatalogEntry::View), false) => Ok(Action::Skip {
             reject: Reject::Unsupported("view".into()),
             edit: Edit::Remove(name.clone()),
         }),
-        (Some(Relation::View), true) => fail(format!("{name} is a view")),
-        (Some(Relation::Table(_)), false) => fail(format!("{name} is a table")),
+        (Some(CatalogEntry::View), true) => fail(format!("{name} is a view")),
+        (Some(CatalogEntry::Table(_)), false) => fail(format!("{name} is a table")),
         (None, _) if if_exists => Ok(accept(Edit::Nothing)),
         (None, _) => fail(format!("unknown relation {name}")),
     }
@@ -626,8 +681,10 @@ fn create_index(cat: &Catalog, ci: &CreateIndex) -> Result<Action> {
 
 fn create_view(cat: &Catalog, name: &Name) -> Result<Action> {
     match cat.get(name) {
-        Some(Relation::Poisoned(reason)) => unsupported(reason.as_str()),
-        Some(Relation::Table(_) | Relation::View) => fail(format!("relation {name} exists")),
+        Some(CatalogEntry::Poisoned(reason)) => unsupported(reason.as_str()),
+        Some(CatalogEntry::Table(_) | CatalogEntry::View) => {
+            fail(format!("relation {name} exists"))
+        }
         None => Ok(Action::Skip {
             reject: Reject::Unsupported("statement CreateView".into()),
             edit: Edit::RegisterView(name.clone()),

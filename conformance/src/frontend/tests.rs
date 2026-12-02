@@ -3,16 +3,27 @@
 //! values is checked against the runner by `tests/contract.rs`.
 
 use super::*;
+use crate::protocol::Change;
 use crate::raw::{
-    Change, JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey, TypeName,
+    JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey, TypeName,
 };
+
+/// Columns of the given names, with no length limit.
+fn columns(names: &[&str]) -> Vec<Column> {
+    names
+        .iter()
+        .map(|n| Column {
+            name: (*n).to_owned(),
+            max_chars: None,
+        })
+        .collect()
+}
 
 /// A catalog with `t1(a, b, c)`, `t2(a, d)`, a view `v` and a poisoned table `p`.
 fn catalog() -> Catalog {
     let mut cat = Catalog::default();
-    let names = |ns: &[&str]| ns.iter().map(|n| (*n).to_owned()).collect();
-    cat.apply(Edit::CreateTable("t1".into(), names(&["a", "b", "c"])));
-    cat.apply(Edit::CreateTable("t2".into(), names(&["a", "d"])));
+    cat.apply(Edit::CreateTable("t1".into(), columns(&["a", "b", "c"])));
+    cat.apply(Edit::CreateTable("t2".into(), columns(&["a", "d"])));
     cat.apply(Edit::RegisterView("v".into()));
     cat.poison(
         &Changes::Tables(vec!["p".into()]),
@@ -110,13 +121,7 @@ fn join(left: Box<RawPlan>, right: Box<RawPlan>, on: RawExpr) -> Box<RawPlan> {
 }
 
 fn root(plan: RawPlan, width: usize) -> RawQuery {
-    RawQuery {
-        plan,
-        order: vec![],
-        fetch: None,
-        offset: 0,
-        width,
-    }
+    RawQuery::new(plan, width)
 }
 
 #[test]
@@ -451,6 +456,58 @@ fn a_parenthesized_ordinal_is_an_ordinal() {
     );
 }
 
+/// PostgreSQL folds a minus sign into an integer constant, so `ORDER BY -1` is an ordinal and
+/// fails as an out-of-range one does ("ORDER BY position -1 is not in select list"), where it
+/// used to sort by a constant.
+#[test]
+fn a_negated_integer_in_order_by_is_an_ordinal() {
+    for (sql, k) in [
+        ("SELECT a FROM t1 ORDER BY -1", -1),
+        ("SELECT a FROM t1 ORDER BY - 1", -1),
+        ("SELECT a FROM t1 ORDER BY -(1)", -1),
+        ("SELECT a FROM t1 ORDER BY (-0)", 0),
+        (
+            "SELECT a FROM t1 UNION ALL SELECT d FROM t2 ORDER BY -1",
+            -1,
+        ),
+    ] {
+        assert_eq!(
+            fails(sql),
+            format!("order by ordinal {k} out of range"),
+            "{sql}"
+        );
+    }
+    // Two minus signs fold to the ordinal 1.
+    let by_one = query("SELECT a, b FROM t1 ORDER BY - -1").unwrap();
+    assert_eq!(by_one.order.first().map(|k| k.col), Some(0));
+    // A unary plus is an operator, not part of the constant: a constant sort key.
+    let by_plus = query("SELECT a FROM t1 ORDER BY +1").unwrap();
+    assert_eq!(
+        (by_plus.order.first().map(|k| k.col), by_plus.width),
+        (Some(1), 1)
+    );
+}
+
+#[test]
+fn a_table_name_or_alias_given_twice_in_from_fails() {
+    for (sql, name) in [
+        ("SELECT * FROM t1, t1", "t1"),
+        ("SELECT * FROM t1 JOIN t1 ON TRUE", "t1"),
+        ("SELECT * FROM t1 AS x, t2 AS x", "x"),
+        ("SELECT * FROM t1, t2 AS t1", "t1"),
+        ("SELECT * FROM t1, (SELECT a FROM t2) AS t1", "t1"),
+        ("SELECT * FROM (t1 JOIN t2 ON TRUE) CROSS JOIN t2", "t2"),
+    ] {
+        assert_eq!(
+            fails(sql),
+            format!("table name {name} specified more than once"),
+            "{sql}"
+        );
+    }
+    assert!(query("SELECT * FROM t1, t1 AS x").is_ok());
+    assert!(query("SELECT * FROM (SELECT a FROM t1), (SELECT a FROM t1)").is_ok());
+}
+
 #[test]
 fn unsupported_constructs_name_the_construct() {
     let cases = [
@@ -501,7 +558,7 @@ fn parse_errors_and_non_queries_fail() {
     assert!(matches!(query("DROP TABLE t1"), Err(Reject::Fail(_))));
 }
 
-fn plan(cat: &Catalog, sql: &str) -> Plan {
+fn plan(cat: &Catalog, sql: &str) -> StatementPlan {
     plan_statement(cat, &parse_statement(sql).unwrap())
 }
 
@@ -515,12 +572,16 @@ fn skipped(reject: Reject) -> Action {
 #[test]
 fn create_table_and_insert() {
     let cat = catalog();
+    let mut t3 = columns(&["x", "y", "z", "w"]);
+    if let Some(z) = t3.get_mut(2) {
+        z.max_chars = Some(10);
+    }
     assert_eq!(
         plan(
             &cat,
             "CREATE TABLE t3(x INTEGER PRIMARY KEY, y TEXT NOT NULL, z VARCHAR(10), w BOOLEAN)"
         ),
-        Plan {
+        StatementPlan {
             action: Action::Apply {
                 change: Some(Change::CreateTable {
                     name: "t3".into(),
@@ -531,10 +592,7 @@ fn create_table_and_insert() {
                         TypeName::Bool
                     ],
                 }),
-                edit: Edit::CreateTable(
-                    "t3".into(),
-                    vec!["x".into(), "y".into(), "z".into(), "w".into()]
-                ),
+                edit: Edit::CreateTable("t3".into(), t3),
             },
             changes: Changes::Tables(vec!["t3".into()]),
         }
@@ -579,8 +637,12 @@ fn create_table_and_insert() {
             Reject::Fail("duplicate column a".into()),
         ),
         (
-            "INSERT INTO t1 VALUES (1)",
+            "INSERT INTO t1(a, b) VALUES (1)",
             Reject::Fail("insert source arity differs from the column list".into()),
+        ),
+        (
+            "INSERT INTO t1 VALUES (1, 2, 3, 4)",
+            Reject::Fail("insert has more expressions than target columns".into()),
         ),
         (
             "CREATE TABLE t5(x INTEGER DEFAULT 1)",
@@ -607,6 +669,118 @@ fn create_table_and_insert() {
     }
 }
 
+/// The type of the one column of `CREATE TABLE t5(x <ty>)`, or why it has none.
+fn column_type_of(ty: &str) -> std::result::Result<TypeName, Reject> {
+    match plan(&catalog(), &format!("CREATE TABLE t5(x {ty})")).action {
+        Action::Apply {
+            change: Some(Change::CreateTable { columns, .. }),
+            ..
+        } => match columns.as_slice() {
+            [ty] => Ok(*ty),
+            other => panic!("{other:?}"),
+        },
+        Action::Skip { reject, .. } => Err(reject),
+        other @ (Action::Apply { .. } | Action::Query(_)) => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn int8_is_bigint_and_int4_stays_unsupported() {
+    for ty in ["INT8", "BIGINT", "INTEGER", "INT"] {
+        assert_eq!(column_type_of(ty), Ok(TypeName::Int), "{ty}");
+    }
+    assert_eq!(
+        column_type_of("INT8(4)"),
+        Err(Reject::Unsupported("type with display width".into()))
+    );
+    assert_eq!(
+        column_type_of("INT4"),
+        Err(Reject::Unsupported("type Int4".into()))
+    );
+}
+
+/// A catalog with `s(x, y VARCHAR(3))`, as `CREATE TABLE` records it.
+fn varchar_catalog() -> Catalog {
+    let mut cat = catalog();
+    let StatementPlan {
+        action: Action::Apply { edit, .. },
+        ..
+    } = plan(&cat, "CREATE TABLE s(x INTEGER, y VARCHAR(3))")
+    else {
+        panic!("not applied")
+    };
+    cat.apply(edit);
+    cat
+}
+
+#[test]
+fn a_string_literal_longer_than_its_varchar_column_is_unsupported() {
+    let cat = varchar_catalog();
+    let over = skipped(Reject::Unsupported(
+        "string longer than its varchar(n) column".into(),
+    ));
+    // PostgreSQL truncates `'abc   '` to `abc`, and rejects `'abcd'`: neither is modelled.
+    for sql in [
+        "INSERT INTO s VALUES (1, 'abcd')",
+        "INSERT INTO s VALUES (1, 'abc   ')",
+        "INSERT INTO s VALUES (1, 'ab'), (2, ('abcd'))",
+        "INSERT INTO s(y, x) VALUES ('abcd', 1)",
+    ] {
+        assert_eq!(plan(&cat, sql).action, over, "{sql}");
+    }
+    // Characters are counted, not bytes; a value that fits, and a computed value, are sent.
+    for sql in [
+        "INSERT INTO s VALUES (1, 'abc')",
+        "INSERT INTO s VALUES (1, 'é€x')",
+        "INSERT INTO s VALUES (1, NULL)",
+        "INSERT INTO s VALUES (1, 'ab' || 'cd')",
+        "INSERT INTO s SELECT 1, 'abcd'",
+    ] {
+        assert!(
+            matches!(
+                plan(&cat, sql).action,
+                Action::Apply {
+                    change: Some(Change::Insert { .. }),
+                    ..
+                }
+            ),
+            "{sql}"
+        );
+    }
+    assert_eq!(
+        column_type_of("VARCHAR(MAX)"),
+        Err(Reject::Unsupported("varchar(max)".into()))
+    );
+}
+
+/// PostgreSQL fills the trailing columns an `INSERT` without a column list leaves out with their
+/// defaults, `NULL` here.
+#[test]
+fn an_insert_without_a_column_list_may_leave_trailing_columns_null() {
+    let cat = catalog();
+    assert_eq!(
+        plan(&cat, "INSERT INTO t1 VALUES (1)").action,
+        Action::Apply {
+            change: Some(Change::Insert {
+                table: "t1".into(),
+                columns: vec![0],
+                query: root(
+                    RawPlan::Values {
+                        arity: 1,
+                        rows: vec![vec![int(1)]]
+                    },
+                    1
+                ),
+            }),
+            edit: Edit::Nothing,
+        }
+    );
+    assert!(matches!(
+        plan(&cat, "INSERT INTO t1 SELECT a, d FROM t2").action,
+        Action::Apply { change: Some(Change::Insert { columns, .. }), .. } if columns == vec![0, 1]
+    ));
+}
+
 #[test]
 fn statements_classify_and_name_what_they_change() {
     let cat = catalog();
@@ -616,7 +790,7 @@ fn statements_classify_and_name_what_they_change() {
     };
     assert_eq!(
         plan(&cat, "UPDATE t1 SET a = 1"),
-        Plan {
+        StatementPlan {
             action: skipped(Reject::Unsupported("statement Update".into())),
             changes: Changes::Tables(vec!["t1".into()]),
         }

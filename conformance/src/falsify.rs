@@ -1,7 +1,7 @@
 //! `conformance falsify` (`SPEC.md` §9.4): every query record `check` would evaluate is sent to
 //! the runner as a `falsify` request instead, which checks every registered rule and law probe
-//! at every node of the query's plan (`Runner/Falsify.lean`). The statement pass, the replay
-//! and the schedule are `check`'s; only what is done with each query job differs ([`Falsify`]).
+//! at every node of the query's plan (`Runner/Falsify/`). The statement pass, the replay and
+//! the schedule are `check`'s; only what is done with each query job differs ([`Falsify`]).
 //!
 //! The run fails on any violation, any fail other than a timeout, and any file error. A timeout
 //! and a comparison skipped by the row limit are counted and reported, not failures: neither is
@@ -9,10 +9,13 @@
 
 use std::fmt::Write as _;
 
-use crate::cursor::{Cursor, CursorError};
-use crate::file::{FileResult, QueryJob, QueryMode};
-use crate::raw::{Change, FalsifyReport, Outcome, ProbeTally, Value, Violation};
-use crate::runner::Engine;
+use crate::cursor::CursorError;
+use crate::file::QueryJob;
+use crate::mode::QueryMode;
+use crate::protocol::{FalsifyReport, Outcome, ProbeTally, Value, Violation};
+use crate::report::Summary;
+use crate::result::{FileResult, FileRun};
+use crate::runner::{Engine, EngineError};
 use crate::status::{FailKind, Status};
 
 /// The default bound on the intermediate row count of either side of a comparison. Chosen so
@@ -77,36 +80,38 @@ pub struct Falsify {
 }
 
 impl QueryMode for Falsify {
-    type Outcome = Result<FalsifyReport, CursorError>;
+    type Found = Falsified;
+    type Answer = FalsifyReport;
 
-    fn run<E: Engine>(
-        &self,
-        cursor: &mut Cursor<E>,
-        file: usize,
-        log: &[Change],
-        job: &QueryJob,
-    ) -> Self::Outcome {
-        cursor.falsify(file, job.log(log), &job.query, self.max_rows)
+    fn ask<E: Engine>(&self, engine: &mut E, job: &QueryJob) -> Result<FalsifyReport, EngineError> {
+        engine.falsify(&job.query, self.max_rows)
     }
 
     /// A report is counted into the file's falsification; a request that did not succeed takes
     /// the status `check` would give it (`unsupported`, or a fail).
-    fn tally(&self, result: &mut FileResult, job: &QueryJob, outcome: Self::Outcome) {
+    fn tally(
+        &self,
+        result: &mut FileResult,
+        found: &mut Falsified,
+        job: &QueryJob,
+        answer: Result<FalsifyReport, CursorError>,
+    ) {
         let record = &job.record;
-        match outcome {
-            Ok(report) => result.falsified.add(job.line, &record.sql, report),
+        match answer {
+            Ok(report) => found.add(job.line, &record.sql, report),
             Err(e) => result.tally(job.line, &record.sql, &record.expected, Status::from(e)),
         }
     }
 }
 
 /// Whether a falsification run passed: no violation, no fail but timeouts, no file error.
-pub fn passed(results: &[(String, FileResult)]) -> bool {
-    results.iter().all(|(_, r)| {
-        r.error.is_none()
-            && r.fails.iter().all(|f| f.kind == FailKind::Timeout)
-            && r.falsified.probes.iter().all(|t| t.violated == 0)
-    })
+pub fn passed(runs: &[FileRun<Falsified>]) -> bool {
+    let summary = Summary::of(runs);
+    summary.errors.is_empty()
+        && summary.fails_of(FailKind::Other) == 0
+        && runs
+            .iter()
+            .all(|r| r.found.probes.iter().all(|t| t.violated == 0))
 }
 
 /// A value as the report shows it.
@@ -186,50 +191,24 @@ fn render_table(out: &mut String, probes: &[ProbeTally]) {
     }
 }
 
-/// The report of a falsification run: totals, a table of every probe, every violation listed,
-/// every fail and every file error.
-pub fn render(results: &[(String, FileResult)]) -> String {
+/// The report of a falsification run: totals, a table of every probe, every file error, every
+/// violation listed, and every fail.
+pub fn render(runs: &[FileRun<Falsified>]) -> String {
     let mut queries = 0;
     let mut probes: Vec<ProbeTally> = Vec::new();
-    let mut unsupported = 0;
-    let mut resource_limit = 0;
     let mut violations = Vec::new();
-    let mut fails = Vec::new();
-    let mut errors = Vec::new();
-    for (file, result) in results {
-        queries += result.falsified.queries;
-        for tally in &result.falsified.probes {
+    for FileRun { file, found, .. } in runs {
+        queries += found.queries;
+        for tally in &found.probes {
             merge_tally(&mut probes, tally);
         }
-        unsupported += result.unsupported.values().sum::<u64>();
-        resource_limit += result.resource_limit;
-        violations.extend(result.falsified.violations.iter().map(|v| (file, v)));
-        fails.extend(result.fails.iter().map(|f| (file, f)));
-        errors.extend(result.error.iter().map(|e| (file, e)));
+        violations.extend(found.violations.iter().map(|v| (file, v)));
     }
-    let timeouts = fails
-        .iter()
-        .filter(|(_, f)| f.kind == FailKind::Timeout)
-        .count();
+    let summary = Summary::of(runs);
     let mut out = String::new();
-    let _ = writeln!(out, "files                {}", results.len());
-    let _ = writeln!(out, "queries falsified    {queries}");
-    let _ = writeln!(out, "unsupported          {unsupported}");
-    let _ = writeln!(out, "resource limit       {resource_limit}");
-    let _ = writeln!(
-        out,
-        "fail                 {} (timeout: {timeouts}, other: {})",
-        fails.len(),
-        fails.len() - timeouts
-    );
-    let _ = writeln!(out, "file errors          {}", errors.len());
+    summary.write_totals(&mut out, &[("queries falsified", queries)]);
     render_table(&mut out, &probes);
-    if !errors.is_empty() {
-        let _ = writeln!(out, "\nfile errors:");
-    }
-    for (file, error) in errors {
-        let _ = writeln!(out, "{file}: {error}");
-    }
+    summary.write_file_errors(&mut out);
     if !violations.is_empty() {
         let _ = writeln!(out, "\nviolations (at most a few per query are listed):");
     }
@@ -248,13 +227,9 @@ pub fn render(results: &[(String, FileResult)]) -> String {
         let _ = writeln!(out, "  original:  {}", show_outcome(&v.original));
         let _ = writeln!(out, "  rewritten: {}", show_outcome(&v.rewritten));
     }
-    if !fails.is_empty() {
-        let _ = writeln!(out, "\nfails:");
-    }
-    for (file, f) in fails {
-        let _ = writeln!(out, "{file}:{}: {}", f.line, f.reason);
-        let _ = writeln!(out, "  sql:      {}", f.sql.replace('\n', "\n            "));
-    }
+    // A fail here is a request the runner did not answer; the record's expected rows say
+    // nothing about it.
+    summary.write_fails(&mut out, false);
     out
 }
 
@@ -266,7 +241,7 @@ mod tests {
     use crate::suite::parse;
     use crate::testing::Fake;
 
-    fn falsify(files: &[(&str, &str)]) -> Vec<(String, FileResult)> {
+    fn falsify(files: &[(&str, &str)]) -> Vec<FileRun<Falsified>> {
         let names: Vec<String> = files.iter().map(|(n, _)| (*n).to_owned()).collect();
         let read = |name: &str| {
             let text = files.iter().find(|(n, _)| *n == name).map(|(_, t)| *t);
@@ -278,15 +253,15 @@ mod tests {
             progress: &|_| {},
         };
         let mode = Falsify { max_rows: 10 };
-        let results = run_files(
+        run_files(
             &names,
             &Exclusions::new(),
             read,
             Fake::default,
             &mode,
             &options,
-        );
-        names.into_iter().zip(results.unwrap()).collect()
+        )
+        .unwrap()
     }
 
     const TABLES: &str = "statement ok\nCREATE TABLE t(a INTEGER)\n\n\
@@ -303,26 +278,24 @@ mod tests {
              skipif postgresql\nquery I nosort\nSELECT a FROM wrong\n----\n"
         );
         let results = falsify(&[("a.test", &text)]);
-        let [(_, result)] = results.as_slice() else {
+        let [FileRun { result, found, .. }] = results.as_slice() else {
             panic!("one file")
         };
-        assert_eq!(result.falsified.queries, 2, "{result:?}");
+        assert_eq!(found.queries, 2, "{found:?}");
         assert_eq!(
-            result
-                .falsified
+            found
                 .probes
                 .iter()
                 .map(|t| (t.name.as_str(), t.checked, t.skipped, t.violated))
                 .collect::<Vec<_>>(),
             [("never", 0, 0, 0), ("fires", 2, 0, 1)]
         );
-        let found: Vec<_> = result
-            .falsified
+        let violations: Vec<_> = found
             .violations
             .iter()
             .map(|f| (f.line, f.sql.as_str(), f.violation.node))
             .collect();
-        assert_eq!(found, [(14, "SELECT a FROM wrong", 1)]);
+        assert_eq!(violations, [(14, "SELECT a FROM wrong", 1)]);
         // The query on `nope` fails in the front end, before the runner, as under `check`; the
         // timeout is a fail of its own kind, and does not fail the run.
         let fails: Vec<_> = result.fails.iter().map(|f| (f.line, f.kind)).collect();

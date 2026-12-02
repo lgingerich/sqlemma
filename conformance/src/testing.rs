@@ -1,12 +1,38 @@
-//! A stand-in engine for the crate's tests.
+//! A stand-in engine for the crate's tests, and a whole file run on one engine.
 
 use std::collections::BTreeMap;
 
-use crate::raw::{
-    Change, FalsifyReport, Literal, Outcome, ProbeTally, RawExpr, RawPlan, RawQuery, Relation,
-    ResultSet, TypeName, Value, Violation,
+use crate::check::Check;
+use crate::cursor::Cursor;
+use crate::file::{FilePass, run_statements};
+use crate::mode::{QueryMode, run_job};
+use crate::protocol::{
+    Change, FalsifyReport, Outcome, ProbeTally, Relation, ResultSet, Value, Violation,
 };
+use crate::raw::{Literal, RawExpr, RawPlan, RawQuery, TypeName};
+use crate::result::FileResult;
 use crate::runner::{Engine, EngineError};
+use crate::suite::Record;
+
+/// Runs a whole file on one engine as `check` does, without a schedule: its statements, then
+/// its queries in order. The schedule must give the same result with any number of engines.
+pub fn check_file<E: Engine>(
+    records: Vec<Record>,
+    cursor: &mut Cursor<E>,
+    file: usize,
+    exclusions: &BTreeMap<u32, String>,
+) -> FileResult {
+    let FilePass {
+        mut result,
+        log,
+        jobs,
+    } = run_statements(records, cursor, file, exclusions);
+    for job in &jobs {
+        let answer = run_job(&Check, cursor, file, &log, job);
+        Check.tally(&mut result, &mut (), job, answer);
+    }
+    result
+}
 
 /// Holds tables of integers and logs what it is sent, as `reset`, `create t`, `drop t`,
 /// `insert t` and `query t` (or `query` without a table).

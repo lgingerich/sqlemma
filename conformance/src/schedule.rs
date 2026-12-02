@@ -7,11 +7,12 @@
 //! units of the file its engine already holds. Each worker evaluates one query at a time, so the
 //! number of queries in flight, and the memory they hold, is bounded by the number of workers.
 //! What a worker does with a query job, compare its result or falsify rules on it, is the run's
-//! [`QueryMode`].
+//! [`QueryMode`], and every job is run at its own point of its file's log by [`run_job`].
 //!
 //! The results do not depend on the schedule: a file's statuses come from one statement pass
 //! and from queries that each see the tables of their own point of the log, and the counts and
-//! the line-ordered fails of [`FileResult`] are the same in any order of arrival.
+//! the line-ordered fails of [`FileResult`] are the same in any order of arrival (as is what
+//! each mode finds, by the mode's own tally).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::ops::Range;
@@ -20,11 +21,13 @@ use std::thread;
 
 use thiserror::Error;
 
-use crate::cursor::Cursor;
+use crate::cursor::{Cursor, CursorError};
 use crate::exclusions::Exclusions;
-use crate::file::{FilePass, FileResult, QueryJob, QueryMode, run_statements};
+use crate::file::{FilePass, QueryJob, run_statements};
 use crate::frontend::PARSER_STACK;
-use crate::raw::Change;
+use crate::mode::{QueryMode, run_job};
+use crate::protocol::Change;
+use crate::result::{FileResult, FileRun};
 use crate::runner::Engine;
 use crate::suite::{Record, SuiteError};
 
@@ -56,23 +59,24 @@ enum Unit {
     },
 }
 
-/// A file whose queries are still running.
-struct Pending {
+/// A file whose queries are still running, and what its mode has found in those that ran.
+struct Pending<F> {
     result: FileResult,
+    found: F,
     remaining: usize,
 }
 
-struct State {
+struct State<F> {
     units: VecDeque<Unit>,
     /// Units taken and not yet finished. A worker that finds no unit waits while any is
     /// running, since a `Read` adds units.
     running: usize,
-    pending: Vec<Option<Pending>>,
-    done: Vec<Option<FileResult>>,
+    pending: Vec<Option<Pending<F>>>,
+    done: Vec<Option<(FileResult, F)>>,
 }
 
-struct Shared<'a> {
-    state: Mutex<State>,
+struct Shared<'a, F> {
+    state: Mutex<State<F>>,
     wake: Condvar,
     files: &'a [String],
     progress: &'a (dyn Fn(&str) + Sync),
@@ -80,9 +84,9 @@ struct Shared<'a> {
 
 /// Marks a taken unit finished when dropped, also when its worker panics, so that no other
 /// worker waits for it forever.
-struct Running<'s, 'a>(&'s Shared<'a>);
+struct Running<'s, 'a, F>(&'s Shared<'a, F>);
 
-impl Drop for Running<'_, '_> {
+impl<F> Drop for Running<'_, '_, F> {
     fn drop(&mut self) {
         // The count must go down even if another worker poisoned the lock by panicking; the
         // others then see the poison on their next lock and stop with an error.
@@ -93,8 +97,8 @@ impl Drop for Running<'_, '_> {
     }
 }
 
-impl Shared<'_> {
-    fn lock(&self) -> Result<MutexGuard<'_, State>, ScheduleError> {
+impl<F: Default> Shared<'_, F> {
+    fn lock(&self) -> Result<MutexGuard<'_, State<F>>, ScheduleError> {
         self.state.lock().map_err(|_| ScheduleError::Panicked)
     }
 
@@ -125,9 +129,9 @@ impl Shared<'_> {
     }
 
     /// Records a file's final result.
-    fn finish(&self, state: &mut State, file: usize, result: FileResult) {
+    fn finish(&self, state: &mut State<F>, file: usize, result: FileResult, found: F) {
         if let Some(slot) = state.done.get_mut(file) {
-            *slot = Some(result);
+            *slot = Some((result, found));
         }
         (self.progress)(self.files.get(file).map_or("", String::as_str));
     }
@@ -143,7 +147,7 @@ impl Shared<'_> {
         let FilePass { result, log, jobs } = pass;
         let mut state = self.lock()?;
         if jobs.is_empty() {
-            self.finish(&mut state, file, result);
+            self.finish(&mut state, file, result, F::default());
             return Ok(());
         }
         let count = jobs.len();
@@ -159,6 +163,7 @@ impl Shared<'_> {
         if let Some(slot) = state.pending.get_mut(file) {
             *slot = Some(Pending {
                 result,
+                found: F::default(),
                 remaining: count,
             });
         }
@@ -167,28 +172,28 @@ impl Shared<'_> {
         Ok(())
     }
 
-    /// Records the outcomes of some query jobs of a file, and the file's result once its last
+    /// Records the answers to some query jobs of a file, and the file's result once its last
     /// job is in.
-    fn queries_done<M: QueryMode>(
+    fn queries_done<M: QueryMode<Found = F>>(
         &self,
         mode: &M,
         file: usize,
         jobs: &[QueryJob],
-        outcomes: Vec<M::Outcome>,
+        answers: Vec<Result<M::Answer, CursorError>>,
     ) -> Result<(), ScheduleError> {
         let mut state = self.lock()?;
         let Some(Some(pending)) = state.pending.get_mut(file) else {
             return Ok(());
         };
-        for (job, outcome) in jobs.iter().zip(outcomes) {
-            mode.tally(&mut pending.result, job, outcome);
+        for (job, answer) in jobs.iter().zip(answers) {
+            mode.tally(&mut pending.result, &mut pending.found, job, answer);
         }
         pending.remaining = pending.remaining.saturating_sub(jobs.len());
         if pending.remaining == 0
-            && let Some(Some(Pending { result, .. })) =
+            && let Some(Some(Pending { result, found, .. })) =
                 state.pending.get_mut(file).map(Option::take)
         {
-            self.finish(&mut state, file, result);
+            self.finish(&mut state, file, result, found);
         }
         Ok(())
     }
@@ -213,7 +218,7 @@ pub fn run_files<E, R, G, M>(
     engine: G,
     mode: &M,
     options: &Options<'_>,
-) -> Result<Vec<FileResult>, ScheduleError>
+) -> Result<Vec<FileRun<M::Found>>, ScheduleError>
 where
     E: Engine,
     R: Fn(&str) -> Result<Vec<Record>, SuiteError> + Sync,
@@ -247,17 +252,18 @@ where
                         }
                         Err(e) => {
                             let mut state = shared.lock()?;
-                            shared.finish(&mut state, file, FileResult::failed(e.to_string()));
+                            let result = FileResult::failed(e.to_string());
+                            shared.finish(&mut state, file, result, M::Found::default());
                         }
                     }
                 }
                 Unit::Queries { file, work, jobs } => {
                     let jobs = work.jobs.get(jobs).unwrap_or_default();
-                    let outcomes = jobs
+                    let answers = jobs
                         .iter()
-                        .map(|job| mode.run(&mut cursor, file, &work.log, job))
+                        .map(|job| run_job(mode, &mut cursor, file, &work.log, job))
                         .collect();
-                    shared.queries_done(mode, file, jobs, outcomes)?;
+                    shared.queries_done(mode, file, jobs, answers)?;
                 }
             }
         }
@@ -294,15 +300,26 @@ where
             total: files.len(),
         });
     }
-    Ok(state.done.into_iter().flatten().collect())
+    Ok(files
+        .iter()
+        .zip(state.done.into_iter().flatten())
+        .map(|(file, (result, found))| FileRun {
+            file: file.clone(),
+            result,
+            found,
+        })
+        .collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::file::{Check, run_file};
+    use crate::check::Check;
+    use crate::protocol::{FalsifyReport, ResultSet};
+    use crate::raw::RawQuery;
+    use crate::runner::EngineError;
     use crate::suite::parse;
-    use crate::testing::Fake;
+    use crate::testing::{Fake, check_file};
 
     /// Small files exercising statements between queries, poison, a failing statement, a
     /// timeout and an engine-specific record.
@@ -340,7 +357,7 @@ mod tests {
             .enumerate()
             .map(|(i, (_, text))| {
                 let mut cursor = Cursor::new(Fake::default());
-                run_file(parse(text).unwrap(), &mut cursor, i, &BTreeMap::new())
+                check_file(parse(text).unwrap(), &mut cursor, i, &BTreeMap::new())
             })
             .collect()
     }
@@ -359,7 +376,7 @@ mod tests {
             queries_per_unit: 2,
             progress: &|_| {},
         };
-        run_files(
+        let runs = run_files(
             &names,
             &Exclusions::new(),
             read,
@@ -367,7 +384,9 @@ mod tests {
             &Check,
             &options,
         )
-        .unwrap()
+        .unwrap();
+        assert!(runs.iter().map(|r| &r.file).eq(&names), "in file order");
+        runs.into_iter().map(|r| r.result).collect()
     }
 
     #[test]
@@ -422,7 +441,7 @@ mod tests {
         assert_eq!(
             results
                 .iter()
-                .map(|r| r.error.as_deref())
+                .map(|r| r.result.error.as_deref())
                 .collect::<Vec<_>>(),
             [Some("line 1: unknown record type 'bogus'"), None]
         );
@@ -432,23 +451,16 @@ mod tests {
     struct Panicking;
 
     impl Engine for Panicking {
-        fn reset(&mut self) -> Result<(), crate::runner::EngineError> {
+        fn reset(&mut self) -> Result<(), EngineError> {
             Ok(())
         }
-        fn apply(&mut self, _: &Change) -> Result<(), crate::runner::EngineError> {
+        fn apply(&mut self, _: &Change) -> Result<(), EngineError> {
             Ok(())
         }
-        fn query(
-            &mut self,
-            _: &crate::raw::RawQuery,
-        ) -> Result<crate::raw::ResultSet, crate::runner::EngineError> {
+        fn query(&mut self, _: &RawQuery) -> Result<ResultSet, EngineError> {
             panic!("a bug in an engine")
         }
-        fn falsify(
-            &mut self,
-            _: &crate::raw::RawQuery,
-            _: u64,
-        ) -> Result<crate::raw::FalsifyReport, crate::runner::EngineError> {
+        fn falsify(&mut self, _: &RawQuery, _: u64) -> Result<FalsifyReport, EngineError> {
             panic!("a bug in an engine")
         }
     }

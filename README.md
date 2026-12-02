@@ -16,8 +16,8 @@ The dialect is `Postgres`: PostgreSQL, parsed with the `sqlparser` crate's `Post
 
 | result | smoke (19 files) | full (622 files) | meaning |
 |---|---:|---:|---|
-| pass | 51,073 | 2,377,279 | the evaluator matches the expected result |
-| unsupported | 40,190 | 3,297,133 | the query uses SQL this stage does not cover |
+| pass | 51,073 | 2,377,286 | the evaluator matches the expected result |
+| unsupported | 40,190 | 3,297,126 | the query uses SQL this stage does not cover |
 | resource limit | 0 | 736 | exceeds the evaluator's row guard |
 | excluded | 0 | 32 | documented exclusion in `conformance/exclusions.toml` |
 | other engine | 26,385 | 1,745,458 | skipped by `skipif postgresql` or `onlyif <other>` |

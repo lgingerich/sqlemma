@@ -6,11 +6,12 @@
 //! the log it lacks, or, when the engine holds another file, is past that point or may have lost
 //! its tables, by resetting it and replaying the log from the start. This is the harness's only
 //! replay mechanism: it serves a query run on another worker than its file's statements, and a
-//! runner restarted after a timeout or a crash, alike.
+//! runner restarted after a timeout or a crash, alike. Every request but a change goes through
+//! [`Cursor::request`], whatever it asks.
 
 use thiserror::Error;
 
-use crate::raw::{Change, FalsifyReport, RawQuery, ResultSet};
+use crate::protocol::Change;
 use crate::runner::{Engine, EngineError};
 
 /// A request made through a cursor that did not succeed.
@@ -107,28 +108,16 @@ impl<E: Engine> Cursor<E> {
         Ok(())
     }
 
-    /// Runs `query` at the end of `log`, the log of `file`.
-    pub fn query(
+    /// Makes a request that changes no table, `ask`, of the engine at the end of `log`, the log
+    /// of `file`.
+    pub fn request<T>(
         &mut self,
         file: usize,
         log: &[Change],
-        query: &RawQuery,
-    ) -> Result<ResultSet, CursorError> {
+        ask: impl FnOnce(&mut E) -> Result<T, EngineError>,
+    ) -> Result<T, CursorError> {
         self.sync(file, log)?;
-        let outcome = self.engine.query(query);
-        self.settle(outcome)
-    }
-
-    /// Falsifies the registered probes over `query` at the end of `log`, the log of `file`.
-    pub fn falsify(
-        &mut self,
-        file: usize,
-        log: &[Change],
-        query: &RawQuery,
-        max_rows: u64,
-    ) -> Result<FalsifyReport, CursorError> {
-        self.sync(file, log)?;
-        let outcome = self.engine.falsify(query, max_rows);
+        let outcome = ask(&mut self.engine);
         self.settle(outcome)
     }
 }
@@ -136,7 +125,8 @@ impl<E: Engine> Cursor<E> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::raw::{RawPlan, TypeName};
+    use crate::protocol::{FalsifyReport, ResultSet};
+    use crate::raw::{RawPlan, RawQuery, TypeName};
 
     /// Logs what it is sent; fails the `n`th request (counting from 1) with `error` if asked.
     #[derive(Default)]
@@ -160,7 +150,11 @@ mod tests {
             self.record("reset".into())
         }
         fn apply(&mut self, change: &Change) -> Result<(), EngineError> {
-            self.record(change.table().to_owned())
+            let table = match change {
+                Change::CreateTable { name, .. } | Change::DropTable { name } => name,
+                Change::Insert { table, .. } => table,
+            };
+            self.record(table.clone())
         }
         fn query(&mut self, _: &RawQuery) -> Result<ResultSet, EngineError> {
             self.record("query".into()).map(|()| ResultSet {
@@ -183,14 +177,10 @@ mod tests {
         }
     }
 
-    fn query() -> RawQuery {
-        RawQuery {
-            plan: RawPlan::Scan("a".into()),
-            order: vec![],
-            fetch: None,
-            offset: 0,
-            width: 1,
-        }
+    /// Queries the engine at the end of `log`, the log of `file`.
+    fn query(cursor: &mut Cursor<Log>, file: usize, log: &[Change]) -> Result<(), CursorError> {
+        let query = RawQuery::new(RawPlan::Scan("a".into()), 1);
+        cursor.request(file, log, |e| e.query(&query)).map(drop)
     }
 
     #[test]
@@ -199,15 +189,16 @@ mod tests {
         let mut log = Vec::new();
         cursor.apply(0, &mut log, create("a")).unwrap();
         cursor.apply(0, &mut log, create("b")).unwrap();
-        cursor.query(0, &log, &query()).unwrap();
+        query(&mut cursor, 0, &log).unwrap();
         // Behind: the prefix of one change needs a reset and a replay.
-        cursor.query(0, &log[..1], &query()).unwrap();
+        query(&mut cursor, 0, &log[..1]).unwrap();
         // Forward again: only the missing change.
-        cursor.query(0, &log, &query()).unwrap();
+        query(&mut cursor, 0, &log).unwrap();
         // Another file: reset and replay its log.
-        cursor.query(1, &[create("c")], &query()).unwrap();
-        // A falsification request is positioned the same way.
-        cursor.falsify(0, &log, &query(), 10).unwrap();
+        query(&mut cursor, 1, &[create("c")]).unwrap();
+        // Any request is positioned the same way.
+        let any = RawQuery::new(RawPlan::Scan("a".into()), 1);
+        cursor.request(0, &log, |e| e.falsify(&any, 10)).unwrap();
         assert_eq!(
             cursor.engine.sent,
             [
@@ -227,10 +218,10 @@ mod tests {
         cursor.apply(0, &mut log, create("a")).unwrap();
         cursor.apply(0, &mut log, create("b")).unwrap();
         assert_eq!(
-            cursor.query(0, &log, &query()),
+            query(&mut cursor, 0, &log),
             Err(CursorError::Request(EngineError::Timeout))
         );
-        cursor.query(0, &log, &query()).unwrap();
+        query(&mut cursor, 0, &log).unwrap();
         assert_eq!(
             cursor.engine.sent,
             ["reset", "a", "b", "query", "reset", "a", "b", "query"]
@@ -246,7 +237,7 @@ mod tests {
         let mut log = Vec::new();
         cursor.apply(0, &mut log, create("a")).unwrap();
         assert!(cursor.apply(0, &mut log, create("r")).is_err());
-        cursor.query(0, &log, &query()).unwrap();
+        query(&mut cursor, 0, &log).unwrap();
         assert_eq!(log, [create("a")]);
         assert_eq!(cursor.engine.sent, ["reset", "a", "r", "query"]);
     }
@@ -258,7 +249,7 @@ mod tests {
             ..Log::default()
         });
         assert_eq!(
-            cursor.query(0, &[create("a")], &query()),
+            query(&mut cursor, 0, &[create("a")]),
             Err(CursorError::Replay(EngineError::Timeout))
         );
         assert_eq!(cursor.file(), None);

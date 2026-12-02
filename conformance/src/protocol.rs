@@ -1,0 +1,267 @@
+//! The wire protocol between this crate and `sqlemma-run`: one JSON object per line in each
+//! direction, a [`Request`] from the harness and a [`Response`] from the runner. This module
+//! mirrors `Runner/Protocol.lean`; the plans the messages carry are [`crate::raw`]'s, which
+//! mirror `Runner/RawPlan.lean`. `tests/contract.rs` sends every request shape to the built
+//! runner and checks its answers, and `Tests/Runner.lean` pins the Lean half. Both sides name the
+//! protocol by [`PROTOCOL_VERSION`], which the client checks when it starts a runner.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::raw::{RawQuery, TypeName};
+use crate::util::write_wire_name;
+
+/// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
+/// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
+/// on both sides.
+pub const PROTOCOL_VERSION: u64 = 1;
+
+/// A request that changes the runner's tables: what a file's applied statements are logged as.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Change {
+    CreateTable {
+        name: String,
+        columns: Vec<TypeName>,
+    },
+    DropTable {
+        name: String,
+    },
+    /// Append the rows of `query`; column `i` of the query goes to position `columns[i]`, and
+    /// every position not listed gets `NULL`.
+    Insert {
+        table: String,
+        columns: Vec<usize>,
+        query: RawQuery,
+    },
+}
+
+/// One request line, as `Runner/Protocol.lean`'s `Request` decodes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum Request<'a> {
+    /// Ask for the protocol version.
+    Hello,
+    /// Drop every table.
+    Reset,
+    Query {
+        query: &'a RawQuery,
+    },
+    /// Falsify every registered rule and law probe at every node of the query's plan
+    /// (`SPEC.md` §9.4), skipping a comparison when either side's intermediate row bound
+    /// exceeds `max_rows`.
+    Falsify {
+        query: &'a RawQuery,
+        #[serde(rename = "maxRows")]
+        max_rows: u64,
+    },
+    /// A change, written as [`Change`] writes it: its own `op` names it.
+    #[serde(untagged)]
+    Change(&'a Change),
+}
+
+/// A result value. Real values are not part of the M1 protocol.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(untagged)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Text(String),
+}
+
+/// The typed rows of a query.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ResultSet {
+    pub types: Vec<TypeName>,
+    pub rows: Vec<Vec<Value>>,
+}
+
+/// The relation a probe claims between the original and the rewritten plan (`SPEC.md` §6.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Relation {
+    Equiv,
+    Refines,
+    RefinesRemoveErr,
+}
+
+/// The wire name, as serde writes it, so that it is spelled in one place.
+impl fmt::Display for Relation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_wire_name(self, f)
+    }
+}
+
+/// What one probe did over one query: comparisons made, comparisons skipped by the row limit,
+/// and comparisons that violated the probe's relation (a subset of those made).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct ProbeTally {
+    pub name: String,
+    pub relation: Relation,
+    pub checked: u64,
+    pub skipped: u64,
+    pub violated: u64,
+}
+
+/// One side of a violation: the runtime error, or the row count and a few rows. When both
+/// sides are results, each side's sample is rows it has and the other lacks.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Outcome {
+    Error(()),
+    Rows { count: u64, sample: Vec<Vec<Value>> },
+}
+
+/// A comparison that violated its probe's relation, at the node of the given pre-order index
+/// of the query's plan (the root is 0).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Violation {
+    pub probe: String,
+    pub relation: Relation,
+    pub node: u64,
+    pub original: Outcome,
+    pub rewritten: Outcome,
+}
+
+/// What falsifying one query found: a tally for every registered probe, in registry order,
+/// and the first few violations (every violation is counted in the tallies).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FalsifyReport {
+    pub probes: Vec<ProbeTally>,
+    pub violations: Vec<Violation>,
+}
+
+/// The runner's answer to one request: an object with one key, distinct for each kind of
+/// response, so the client never infers one from the request it sent.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Response {
+    /// The runner's protocol version, the answer to [`Request::Hello`].
+    Hello {
+        protocol: u64,
+    },
+    /// A reset or a change succeeded.
+    Ok(()),
+    /// A query's result.
+    Rows(ResultSet),
+    Unsupported(String),
+    /// `exec` returned the SQL runtime error.
+    Error(()),
+    /// The bound on intermediate row counts exceeded the runner's limit; nothing was evaluated.
+    /// The bound is a natural number of any size (a product of table sizes), so it is kept as
+    /// a JSON number rather than a fixed-width integer.
+    TooLarge(serde_json::Number),
+    Fail(String),
+    /// What a `falsify` request found.
+    Falsified(FalsifyReport),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::raw::RawPlan;
+
+    /// What the runner never writes, which `tests/contract.rs` therefore cannot cover.
+    #[test]
+    fn malformed_responses_are_rejected() {
+        let parse = |s: &str| serde_json::from_str::<Response>(s);
+        assert!(matches!(
+            parse(r#"{"tooLarge":100000000000000000000000000000000000000000}"#),
+            Ok(Response::TooLarge(_))
+        ));
+        assert!(parse(r#"{"ok":null,"fail":"x"}"#).is_err());
+        assert!(parse(r#"{"rows":{"types":["int"],"rows":[[1.5]]}}"#).is_err());
+        assert!(parse(r#"{"ok":{"types":[],"rows":[]}}"#).is_err());
+    }
+
+    #[test]
+    fn relations_display_as_on_the_wire() {
+        assert_eq!(Relation::RefinesRemoveErr.to_string(), "refinesRemoveErr");
+    }
+
+    /// Every request line, byte for byte as `Tests/Runner.lean` writes them: a change is written
+    /// by its own `op`, with no wrapper.
+    #[test]
+    fn requests_are_written_as_the_runner_decodes_them() {
+        let query = RawQuery::new(RawPlan::Scan("t".into()), 1);
+        let change = Change::DropTable { name: "t".into() };
+        let line = |r: Request<'_>| serde_json::to_string(&r).unwrap();
+        assert_eq!(line(Request::Hello), r#"{"op":"hello"}"#);
+        assert_eq!(line(Request::Reset), r#"{"op":"reset"}"#);
+        assert_eq!(
+            line(Request::Change(&change)),
+            r#"{"op":"dropTable","name":"t"}"#
+        );
+        let query_line = r#"{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":1}"#;
+        assert_eq!(
+            line(Request::Query { query: &query }),
+            format!(r#"{{"op":"query","query":{query_line}}}"#)
+        );
+        assert_eq!(
+            line(Request::Falsify {
+                query: &query,
+                max_rows: 7
+            }),
+            format!(r#"{{"op":"falsify","query":{query_line},"maxRows":7}}"#)
+        );
+    }
+
+    /// The values pinned as raw strings (`r#"…"#`) in a Lean test file that start with `prefix`,
+    /// each decoded as a `T`.
+    fn pinned<T: for<'de> Deserialize<'de>>(lean: &str, prefix: &str) -> Vec<T> {
+        lean.split("r#\"")
+            .skip(1)
+            .filter_map(|s| s.split_once("\"#").map(|(value, _)| value))
+            .filter(|value| value.starts_with(prefix))
+            .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}")))
+            .collect()
+    }
+
+    /// The real runner reports no violation for a proved rule, so `tests/contract.rs` cannot make
+    /// it write one. The Lean tests pin the lines the runner writes for the probes of their own
+    /// false rules; this decodes every one of them, read from the Lean sources, so the two sides
+    /// share one copy of each line.
+    #[test]
+    fn falsify_reports_decode_as_the_lean_tests_pin_them() {
+        let responses: Vec<Response> =
+            pinned(include_str!("../../Tests/Runner.lean"), "{\"falsified\"");
+        assert!(responses.len() >= 4, "{responses:?}");
+        let rows = |count, sample| Outcome::Rows { count, sample };
+        let tally = |name: &str, checked, violated| ProbeTally {
+            name: name.into(),
+            relation: Relation::Equiv,
+            checked,
+            skipped: 0,
+            violated,
+        };
+        let dropped_filter = Response::Falsified(FalsifyReport {
+            probes: vec![tally("joinComm", 0, 0), tally("dropFilter", 1, 1)],
+            violations: vec![Violation {
+                probe: "dropFilter".into(),
+                relation: Relation::Equiv,
+                node: 0,
+                original: rows(2, vec![]),
+                rewritten: rows(
+                    4,
+                    vec![
+                        vec![Value::Int(3), Value::Null],
+                        vec![Value::Null, Value::Text("b".into())],
+                    ],
+                ),
+            }],
+        });
+        assert!(responses.contains(&dropped_filter), "{responses:?}");
+        let violations: Vec<Violation> =
+            pinned(include_str!("../../Tests/Falsify.lean"), "{\"node\"");
+        assert!(
+            violations.iter().any(|v| v.original == Outcome::Error(())),
+            "{violations:?}"
+        );
+        assert!(
+            violations.iter().any(|v| v.rewritten == Outcome::Error(())),
+            "{violations:?}"
+        );
+    }
+}

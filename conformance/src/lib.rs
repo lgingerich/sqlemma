@@ -3,16 +3,21 @@
 //! records. It is test tooling: no proof depends on it.
 
 pub mod baseline;
+pub mod check;
 pub mod compare;
 pub mod cursor;
 pub mod exclusions;
 pub mod falsify;
 pub mod file;
 pub mod frontend;
+pub mod mode;
+pub mod protocol;
 pub mod raw;
 pub mod report;
+pub mod result;
 pub mod runner;
 pub mod schedule;
+pub mod selection;
 pub mod status;
 pub mod suite;
 #[cfg(test)]

@@ -212,6 +212,7 @@ theorem Plan.rewriteExpr_sound [LawfulDialect D] {C : List (Constraint D)} {r : 
     exact join_congr k (Rel.refl g C l) (Rel.refl g C r') (Expr.rewriteFirst_sound hr c c' g hc)
   | setOp _ _ _ _ => nomatch h
   | limit _ _ _ _ => nomatch h
+  | aggregate _ _ _ => nomatch h
 
 -- The examples of the lift use real rules, whose soundness is proved after this
 -- module: `Laws/Boolean.lean` lifts `andTrue` to a filter predicate's root and

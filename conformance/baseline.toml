@@ -2080,234 +2080,217 @@ pass = 9903
 "operator in/7" = 180
 
 [files."test/index/random/10/slt_good_0.test"]
-pass = 2642
+pass = 3507
 
 [files."test/index/random/10/slt_good_0.test".unsupported]
-aggregate = 1065
-"implicit cast real to int" = 4570
-"implicit cast text to int" = 500
-"operator in/2" = 550
-"operator in/3" = 100
+"implicit cast real to int" = 4700
+"implicit cast text to int" = 515
+"operator in/2" = 590
+"operator in/3" = 115
 "operator in/4" = 50
 "operator in/5" = 25
 "operator in/6" = 5
 "operator in/8" = 5
 
 [files."test/index/random/10/slt_good_1.test"]
-pass = 2869
+pass = 3619
 
 [files."test/index/random/10/slt_good_1.test".unsupported]
-aggregate = 905
-"implicit cast real to int" = 4430
+"implicit cast real to int" = 4520
 "implicit cast text to int" = 465
-"operator in/2" = 655
+"operator in/2" = 720
 "operator in/3" = 140
 "operator in/4" = 35
 "operator in/5" = 15
 "operator in/6" = 10
 
 [files."test/index/random/10/slt_good_10.test"]
-pass = 2754
+pass = 3609
 
 [files."test/index/random/10/slt_good_10.test".unsupported]
-aggregate = 1020
-"implicit cast real to int" = 4540
-"implicit cast text to int" = 505
-"operator in/2" = 515
-"operator in/3" = 155
+"implicit cast real to int" = 4670
+"implicit cast text to int" = 510
+"operator in/2" = 540
+"operator in/3" = 160
 "operator in/4" = 40
 "operator in/5" = 20
 
 [files."test/index/random/10/slt_good_11.test"]
-pass = 2671
+pass = 3516
 
 [files."test/index/random/10/slt_good_11.test".unsupported]
-aggregate = 1025
-"implicit cast real to int" = 4410
-"implicit cast text to int" = 545
-"operator in/2" = 595
+"implicit cast real to int" = 4495
+"implicit cast text to int" = 555
+"operator in/2" = 660
 "operator in/3" = 160
-"operator in/4" = 55
-"operator in/5" = 15
+"operator in/4" = 70
+"operator in/5" = 20
 "operator in/7" = 5
 
 [files."test/index/random/10/slt_good_12.test"]
-pass = 2978
+pass = 3748
 
 [files."test/index/random/10/slt_good_12.test".unsupported]
-aggregate = 955
-"implicit cast real to int" = 4320
-"implicit cast text to int" = 460
-"operator in/2" = 500
-"operator in/3" = 125
+"implicit cast real to int" = 4435
+"implicit cast text to int" = 480
+"operator in/2" = 545
+"operator in/3" = 130
 "operator in/4" = 65
 "operator in/5" = 25
 "operator in/6" = 10
 "operator in/7" = 5
 
 [files."test/index/random/10/slt_good_13.test"]
-pass = 2887
+pass = 3697
 
 [files."test/index/random/10/slt_good_13.test".unsupported]
-aggregate = 960
-"implicit cast real to int" = 4470
-"implicit cast text to int" = 475
-"operator in/2" = 550
-"operator in/3" = 105
+"implicit cast real to int" = 4560
+"implicit cast text to int" = 480
+"operator in/2" = 595
+"operator in/3" = 115
 "operator in/4" = 35
 "operator in/5" = 10
 
 [files."test/index/random/10/slt_good_14.test"]
-pass = 2766
+pass = 3551
 
 [files."test/index/random/10/slt_good_14.test".unsupported]
-aggregate = 930
-"implicit cast real to int" = 4495
-"implicit cast text to int" = 530
-"operator in/2" = 540
-"operator in/3" = 125
+"implicit cast real to int" = 4575
+"implicit cast text to int" = 540
+"operator in/2" = 580
+"operator in/3" = 140
 "operator in/4" = 45
 "operator in/5" = 20
 "operator in/6" = 5
 
 [files."test/index/random/10/slt_good_2.test"]
-pass = 2819
+pass = 3544
 
 [files."test/index/random/10/slt_good_2.test".unsupported]
-aggregate = 885
-"implicit cast real to int" = 4535
-"implicit cast text to int" = 550
-"operator in/2" = 515
-"operator in/3" = 170
-"operator in/4" = 60
+"implicit cast real to int" = 4620
+"implicit cast text to int" = 565
+"operator in/2" = 560
+"operator in/3" = 175
+"operator in/4" = 70
 "operator in/5" = 5
 "operator in/6" = 30
 
 [files."test/index/random/10/slt_good_3.test"]
-pass = 2714
+pass = 3484
 
 [files."test/index/random/10/slt_good_3.test".unsupported]
-aggregate = 950
-"implicit cast real to int" = 4820
-"implicit cast text to int" = 440
-"operator in/2" = 545
-"operator in/3" = 120
+"implicit cast real to int" = 4925
+"implicit cast text to int" = 455
+"operator in/2" = 590
+"operator in/3" = 135
 "operator in/4" = 45
 "operator in/5" = 5
 "operator in/6" = 5
 
 [files."test/index/random/10/slt_good_4.test"]
-pass = 2908
+pass = 3718
 
 [files."test/index/random/10/slt_good_4.test".unsupported]
-aggregate = 985
-"implicit cast real to int" = 4375
+"implicit cast real to int" = 4475
 "implicit cast text to int" = 460
-"operator in/2" = 535
-"operator in/3" = 120
+"operator in/2" = 590
+"operator in/3" = 135
 "operator in/4" = 50
 "operator in/5" = 25
 "operator in/6" = 10
+"operator in/7" = 5
 
 [files."test/index/random/10/slt_good_5.test"]
-pass = 2694
+pass = 3374
 
 [files."test/index/random/10/slt_good_5.test".unsupported]
-aggregate = 825
-"implicit cast real to int" = 4895
-"implicit cast text to int" = 565
-"operator in/2" = 460
+"implicit cast real to int" = 4970
+"implicit cast text to int" = 585
+"operator in/2" = 510
 "operator in/3" = 155
 "operator in/4" = 45
 "operator in/5" = 5
 "operator in/6" = 5
 
 [files."test/index/random/10/slt_good_6.test"]
-pass = 2819
+pass = 3584
 
 [files."test/index/random/10/slt_good_6.test".unsupported]
-aggregate = 940
-"implicit cast real to int" = 4620
-"implicit cast text to int" = 590
-"operator in/2" = 470
-"operator in/3" = 90
+"implicit cast real to int" = 4715
+"implicit cast text to int" = 610
+"operator in/2" = 520
+"operator in/3" = 100
 "operator in/4" = 25
 "operator in/5" = 15
 "operator in/6" = 5
 
 [files."test/index/random/10/slt_good_7.test"]
-pass = 2891
+pass = 3501
 
 [files."test/index/random/10/slt_good_7.test".unsupported]
-aggregate = 785
-"implicit cast real to int" = 4525
-"implicit cast text to int" = 545
-"operator in/2" = 615
-"operator in/3" = 85
+"implicit cast real to int" = 4610
+"implicit cast text to int" = 575
+"operator in/2" = 660
+"operator in/3" = 100
 "operator in/4" = 55
 "operator in/5" = 30
 "operator in/6" = 5
 
 [files."test/index/random/10/slt_good_8.test"]
-pass = 2827
+pass = 3547
 
 [files."test/index/random/10/slt_good_8.test".unsupported]
-aggregate = 960
-"implicit cast real to int" = 4510
-"implicit cast text to int" = 465
-"operator in/2" = 535
-"operator in/3" = 140
-"operator in/4" = 55
-"operator in/5" = 15
-"operator in/6" = 15
+"implicit cast real to int" = 4655
+"implicit cast text to int" = 480
+"operator in/2" = 590
+"operator in/3" = 150
+"operator in/4" = 60
+"operator in/5" = 20
+"operator in/6" = 20
 
 [files."test/index/random/10/slt_good_9.test"]
-pass = 2756
+pass = 3511
 
 [files."test/index/random/10/slt_good_9.test".unsupported]
-aggregate = 940
-"implicit cast real to int" = 4475
-"implicit cast text to int" = 490
-"operator in/2" = 655
-"operator in/3" = 130
+"implicit cast real to int" = 4580
+"implicit cast text to int" = 510
+"operator in/2" = 695
+"operator in/3" = 145
 "operator in/4" = 65
-"operator in/5" = 15
+"operator in/5" = 20
 "operator in/6" = 5
 
 [files."test/index/random/100/slt_good_0.test"]
-pass = 2663
+pass = 3328
 
 [files."test/index/random/100/slt_good_0.test".unsupported]
-aggregate = 840
-"implicit cast real to int" = 4990
-"implicit cast text to int" = 525
-"operator in/2" = 500
-"operator in/3" = 85
+"implicit cast real to int" = 5085
+"implicit cast text to int" = 540
+"operator in/2" = 555
+"operator in/3" = 95
 "operator in/4" = 15
 "operator in/5" = 15
 "operator in/6" = 10
 
 [files."test/index/random/100/slt_good_1.test"]
-pass = 2953
+pass = 3588
 
 [files."test/index/random/100/slt_good_1.test".unsupported]
-aggregate = 830
-"implicit cast real to int" = 4530
-"implicit cast text to int" = 510
-"operator in/2" = 595
-"operator in/3" = 95
+"implicit cast real to int" = 4610
+"implicit cast text to int" = 545
+"operator in/2" = 660
+"operator in/3" = 105
 "operator in/4" = 60
 "operator in/5" = 25
-"operator in/6" = 5
+"operator in/6" = 10
 
 [files."test/index/random/1000/slt_good_0.test"]
-pass = 1232
+pass = 1327
 
 [files."test/index/random/1000/slt_good_0.test".unsupported]
-aggregate = 120
-"implicit cast real to int" = 560
+"implicit cast real to int" = 570
 "implicit cast text to int" = 60
-"operator in/2" = 40
+"operator in/2" = 55
 "operator in/3" = 15
 
 [files."test/index/random/1000/slt_good_1.test"]
@@ -2333,53 +2316,49 @@ pass = 1022
 "operator in/2" = 5
 
 [files."test/index/random/1000/slt_good_5.test"]
-pass = 1923
+pass = 2183
 
 [files."test/index/random/1000/slt_good_5.test".unsupported]
-aggregate = 300
-"implicit cast real to int" = 1550
-"implicit cast text to int" = 165
-"operator in/2" = 195
+"implicit cast real to int" = 1575
+"implicit cast text to int" = 170
+"operator in/2" = 205
 "operator in/3" = 30
 "operator in/4" = 5
 "operator in/5" = 5
 
 [files."test/index/random/1000/slt_good_6.test"]
-pass = 3721
+pass = 4396
 
 [files."test/index/random/1000/slt_good_6.test".unsupported]
-aggregate = 830
-"implicit cast real to int" = 4635
-"implicit cast text to int" = 560
-"operator in/2" = 570
-"operator in/3" = 120
+"implicit cast real to int" = 4725
+"implicit cast text to int" = 565
+"operator in/2" = 625
+"operator in/3" = 125
 "operator in/4" = 35
 "operator in/5" = 5
 "operator in/6" = 15
 
 [files."test/index/random/1000/slt_good_7.test"]
-pass = 3757
+pass = 4477
 
 [files."test/index/random/1000/slt_good_7.test".unsupported]
-aggregate = 890
-"implicit cast real to int" = 4560
-"implicit cast text to int" = 495
-"operator in/2" = 655
-"operator in/3" = 90
+"implicit cast real to int" = 4665
+"implicit cast text to int" = 515
+"operator in/2" = 695
+"operator in/3" = 95
 "operator in/4" = 75
 "operator in/5" = 25
 "operator in/6" = 10
 "operator in/8" = 5
 
 [files."test/index/random/1000/slt_good_8.test"]
-pass = 2067
+pass = 2342
 
 [files."test/index/random/1000/slt_good_8.test".unsupported]
-aggregate = 320
-"implicit cast real to int" = 1869
+"implicit cast real to int" = 1894
 "implicit cast text to int" = 180
-"operator in/2" = 155
-"operator in/3" = 50
+"operator in/2" = 170
+"operator in/3" = 55
 "operator in/4" = 30
 "operator in/5" = 5
 "operator in/6" = 10
@@ -2563,2728 +2542,2762 @@ pass = 10292
 view = 240
 
 [files."test/random/aggregates/slt_good_0.test"]
-pass = 6591
+pass = 8692
 
 [files."test/random/aggregates/slt_good_0.test".unsupported]
-aggregate = 2179
-"implicit cast real to int" = 73
-"operator in/2" = 195
-"operator in/3" = 49
-"operator in/4" = 22
-"operator in/5" = 16
+"implicit cast real to int" = 120
+"operator in/2" = 217
+"operator in/3" = 54
+"operator in/4" = 24
+"operator in/5" = 17
 "operator in/6" = 3
 "operator in/7" = 1
-"operator in/8" = 1
+"operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_1.test"]
-pass = 6373
+pass = 8791
 
 [files."test/random/aggregates/slt_good_1.test".unsupported]
-aggregate = 2478
-"implicit cast real to int" = 62
-"operator in/2" = 139
-"operator in/3" = 58
-"operator in/4" = 14
+"implicit cast real to int" = 102
+"operator in/2" = 153
+"operator in/3" = 62
+"operator in/4" = 15
 "operator in/5" = 11
-"operator in/6" = 4
+"operator in/6" = 5
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_10.test"]
-pass = 6597
+pass = 8625
 
 [files."test/random/aggregates/slt_good_10.test".unsupported]
-aggregate = 2134
-"implicit cast real to int" = 66
-"operator in/2" = 183
-"operator in/3" = 49
-"operator in/4" = 27
-"operator in/5" = 11
+"implicit cast real to int" = 140
+"operator in/2" = 204
+"operator in/3" = 54
+"operator in/4" = 32
+"operator in/5" = 12
 "operator in/6" = 5
 "operator in/7" = 4
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_100.test"]
-pass = 6557
+pass = 8601
 
 [files."test/random/aggregates/slt_good_100.test".unsupported]
-aggregate = 2156
-"implicit cast real to int" = 54
-"operator in/2" = 221
-"operator in/3" = 53
-"operator in/4" = 28
-"operator in/5" = 8
-"operator in/6" = 4
+"implicit cast real to int" = 124
+"operator in/2" = 253
+"operator in/3" = 60
+"operator in/4" = 29
+"operator in/5" = 9
+"operator in/6" = 5
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_101.test"]
-pass = 6695
+pass = 8699
 
 [files."test/random/aggregates/slt_good_101.test".unsupported]
-aggregate = 2087
-"implicit cast real to int" = 73
-"operator in/2" = 180
-"operator in/3" = 56
-"operator in/4" = 31
-"operator in/5" = 13
+"implicit cast real to int" = 136
+"operator in/2" = 193
+"operator in/3" = 58
+"operator in/4" = 33
+"operator in/5" = 16
 "operator in/6" = 1
 "operator in/7" = 1
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_102.test"]
-pass = 6551
+pass = 8632
 
 [files."test/random/aggregates/slt_good_102.test".unsupported]
-aggregate = 2173
-"implicit cast real to int" = 55
-"operator in/2" = 195
-"operator in/3" = 43
-"operator in/4" = 25
+"implicit cast real to int" = 119
+"operator in/2" = 216
+"operator in/3" = 47
+"operator in/4" = 28
 "operator in/5" = 10
 "operator in/6" = 4
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_103.test"]
-pass = 6557
+pass = 8613
 
 [files."test/random/aggregates/slt_good_103.test".unsupported]
-aggregate = 2161
-"implicit cast real to int" = 64
-"operator in/2" = 206
-"operator in/3" = 49
-"operator in/4" = 34
-"operator in/5" = 16
-"operator in/6" = 3
+"implicit cast real to int" = 128
+"operator in/2" = 228
+"operator in/3" = 59
+"operator in/4" = 37
+"operator in/5" = 19
+"operator in/6" = 5
 "operator in/7" = 1
+"operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_104.test"]
-pass = 6582
+pass = 8648
 
 [files."test/random/aggregates/slt_good_104.test".unsupported]
-aggregate = 2150
-"implicit cast real to int" = 65
-"operator in/2" = 187
-"operator in/3" = 61
-"operator in/4" = 36
+"implicit cast real to int" = 120
+"operator in/2" = 212
+"operator in/3" = 63
+"operator in/4" = 38
 "operator in/5" = 13
 "operator in/6" = 2
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_105.test"]
-pass = 6550
+pass = 8628
 
 [files."test/random/aggregates/slt_good_105.test".unsupported]
-aggregate = 2174
-"implicit cast real to int" = 66
-"operator in/2" = 216
-"operator in/3" = 60
-"operator in/4" = 23
-"operator in/5" = 10
+"implicit cast real to int" = 127
+"operator in/2" = 240
+"operator in/3" = 64
+"operator in/4" = 28
+"operator in/5" = 12
 "operator in/6" = 2
 "operator in/7" = 1
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_106.test"]
-pass = 6494
+pass = 8596
 
 [files."test/random/aggregates/slt_good_106.test".unsupported]
-aggregate = 2196
-"implicit cast real to int" = 65
-"operator in/2" = 213
-"operator in/3" = 58
-"operator in/4" = 29
-"operator in/5" = 12
-"operator in/6" = 6
+"implicit cast real to int" = 127
+"operator in/2" = 235
+"operator in/3" = 63
+"operator in/4" = 32
+"operator in/5" = 13
+"operator in/6" = 7
 "operator in/7" = 2
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_107.test"]
-pass = 6500
+pass = 8744
 
 [files."test/random/aggregates/slt_good_107.test".unsupported]
-aggregate = 2322
-"implicit cast real to int" = 70
-"operator in/2" = 166
-"operator in/3" = 42
-"operator in/4" = 23
-"operator in/5" = 7
+"implicit cast real to int" = 122
+"operator in/2" = 184
+"operator in/3" = 47
+"operator in/4" = 25
+"operator in/5" = 8
 "operator in/6" = 3
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_108.test"]
-pass = 6643
+pass = 8701
 
 [files."test/random/aggregates/slt_good_108.test".unsupported]
-aggregate = 2157
-"implicit cast real to int" = 67
-"operator in/2" = 185
-"operator in/3" = 61
+"implicit cast real to int" = 130
+"operator in/2" = 217
+"operator in/3" = 65
 "operator in/4" = 34
 "operator in/5" = 6
 "operator in/6" = 5
 "operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_109.test"]
-pass = 6534
+pass = 8646
 
 [files."test/random/aggregates/slt_good_109.test".unsupported]
-aggregate = 2201
-"implicit cast real to int" = 66
-"operator in/2" = 179
-"operator in/3" = 52
+"implicit cast real to int" = 120
+"operator in/2" = 203
+"operator in/3" = 60
 "operator in/4" = 22
-"operator in/5" = 14
+"operator in/5" = 15
 "operator in/6" = 3
+"operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_11.test"]
-pass = 6568
+pass = 8647
 
 [files."test/random/aggregates/slt_good_11.test".unsupported]
-aggregate = 2168
-"implicit cast real to int" = 64
-"operator in/2" = 205
-"operator in/3" = 60
-"operator in/4" = 27
-"operator in/5" = 13
-"operator in/6" = 3
+"implicit cast real to int" = 120
+"operator in/2" = 230
+"operator in/3" = 64
+"operator in/4" = 29
+"operator in/5" = 14
+"operator in/6" = 4
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_110.test"]
-pass = 6614
+pass = 8697
 
 [files."test/random/aggregates/slt_good_110.test".unsupported]
-aggregate = 2165
-"implicit cast real to int" = 64
-"operator in/2" = 204
-"operator in/3" = 62
-"operator in/4" = 23
-"operator in/5" = 8
-"operator in/6" = 5
+"implicit cast real to int" = 117
+"operator in/2" = 223
+"operator in/3" = 68
+"operator in/4" = 24
+"operator in/5" = 10
+"operator in/6" = 6
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_111.test"]
-pass = 6537
+pass = 8584
 
 [files."test/random/aggregates/slt_good_111.test".unsupported]
-aggregate = 2151
-"implicit cast real to int" = 61
-"operator in/2" = 194
-"operator in/3" = 54
-"operator in/4" = 22
+"implicit cast real to int" = 131
+"operator in/2" = 219
+"operator in/3" = 60
+"operator in/4" = 24
 "operator in/5" = 9
-"operator in/6" = 6
+"operator in/6" = 7
 "operator in/7" = 5
 
 [files."test/random/aggregates/slt_good_112.test"]
-pass = 6510
+pass = 8632
 
 [files."test/random/aggregates/slt_good_112.test".unsupported]
-aggregate = 2233
-"implicit cast real to int" = 76
-"operator in/2" = 195
-"operator in/3" = 61
-"operator in/4" = 21
-"operator in/5" = 14
+"implicit cast real to int" = 157
+"operator in/2" = 215
+"operator in/3" = 66
+"operator in/4" = 24
+"operator in/5" = 15
 "operator in/6" = 5
+"operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_113.test"]
-pass = 6522
+pass = 8640
 
 [files."test/random/aggregates/slt_good_113.test".unsupported]
-aggregate = 2194
-"implicit cast real to int" = 79
-"operator in/2" = 195
-"operator in/3" = 58
-"operator in/4" = 31
+"implicit cast real to int" = 137
+"operator in/2" = 208
+"operator in/3" = 62
+"operator in/4" = 32
 "operator in/5" = 6
 "operator in/6" = 1
 
 [files."test/random/aggregates/slt_good_114.test"]
-pass = 6545
+pass = 8641
 
 [files."test/random/aggregates/slt_good_114.test".unsupported]
-aggregate = 2188
-"implicit cast real to int" = 56
-"operator in/2" = 204
-"operator in/3" = 47
-"operator in/4" = 32
-"operator in/5" = 7
+"implicit cast real to int" = 115
+"operator in/2" = 227
+"operator in/3" = 52
+"operator in/4" = 36
+"operator in/5" = 8
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_115.test"]
-pass = 6545
+pass = 8668
 
 [files."test/random/aggregates/slt_good_115.test".unsupported]
-aggregate = 2211
-"implicit cast real to int" = 82
-"operator in/2" = 186
-"operator in/3" = 52
-"operator in/4" = 31
+"implicit cast real to int" = 139
+"operator in/2" = 210
+"operator in/3" = 57
+"operator in/4" = 32
 "operator in/5" = 7
-"operator in/6" = 8
+"operator in/6" = 9
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_116.test"]
-pass = 6538
+pass = 8634
 
 [files."test/random/aggregates/slt_good_116.test".unsupported]
-aggregate = 2186
-"implicit cast real to int" = 78
-"operator in/2" = 205
-"operator in/3" = 68
-"operator in/4" = 29
-"operator in/5" = 7
+"implicit cast real to int" = 134
+"operator in/2" = 229
+"operator in/3" = 72
+"operator in/4" = 32
+"operator in/5" = 9
 "operator in/6" = 3
-"operator in/7" = 1
+"operator in/7" = 2
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_117.test"]
-pass = 6454
+pass = 8617
 
 [files."test/random/aggregates/slt_good_117.test".unsupported]
-aggregate = 2266
-"implicit cast real to int" = 62
-"operator in/2" = 200
-"operator in/3" = 56
-"operator in/4" = 23
-"operator in/5" = 12
+"implicit cast real to int" = 129
+"operator in/2" = 228
+"operator in/3" = 59
+"operator in/4" = 27
+"operator in/5" = 13
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_118.test"]
-pass = 6445
+pass = 8709
 
 [files."test/random/aggregates/slt_good_118.test".unsupported]
-aggregate = 2361
-"implicit cast real to int" = 52
-"operator in/2" = 177
-"operator in/3" = 48
-"operator in/4" = 24
+"implicit cast real to int" = 116
+"operator in/2" = 199
+"operator in/3" = 56
+"operator in/4" = 26
 "operator in/5" = 4
-"operator in/6" = 7
+"operator in/6" = 8
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_119.test"]
-pass = 6541
+pass = 8627
 
 [files."test/random/aggregates/slt_good_119.test".unsupported]
-aggregate = 2169
-"implicit cast real to int" = 73
-"operator in/2" = 192
-"operator in/3" = 51
-"operator in/4" = 31
+"implicit cast real to int" = 130
+"operator in/2" = 210
+"operator in/3" = 55
+"operator in/4" = 35
 "operator in/5" = 13
 "operator in/6" = 8
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_12.test"]
-pass = 6527
+pass = 8590
 
 [files."test/random/aggregates/slt_good_12.test".unsupported]
-aggregate = 2144
-"implicit cast real to int" = 61
-"operator in/2" = 201
-"operator in/3" = 51
-"operator in/4" = 20
+"implicit cast real to int" = 122
+"operator in/2" = 216
+"operator in/3" = 54
+"operator in/4" = 22
 "operator in/5" = 12
 "operator in/6" = 5
 
 [files."test/random/aggregates/slt_good_120.test"]
-pass = 6530
+pass = 8613
 
 [files."test/random/aggregates/slt_good_120.test".unsupported]
-aggregate = 2177
-"implicit cast real to int" = 76
-"operator in/2" = 189
-"operator in/3" = 59
-"operator in/4" = 23
+"implicit cast real to int" = 134
+"operator in/2" = 218
+"operator in/3" = 62
+"operator in/4" = 26
 "operator in/5" = 9
-"operator in/6" = 5
+"operator in/6" = 6
 "operator in/7" = 3
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_121.test"]
-pass = 6545
+pass = 8579
 
 [files."test/random/aggregates/slt_good_121.test".unsupported]
-aggregate = 2114
-"implicit cast real to int" = 69
-"operator in/2" = 221
-"operator in/3" = 59
-"operator in/4" = 25
-"operator in/5" = 14
-"operator in/6" = 4
+"implicit cast real to int" = 121
+"operator in/2" = 240
+"operator in/3" = 63
+"operator in/4" = 28
+"operator in/5" = 15
+"operator in/6" = 5
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_122.test"]
-pass = 6527
+pass = 8644
 
 [files."test/random/aggregates/slt_good_122.test".unsupported]
-aggregate = 2215
-"implicit cast real to int" = 76
-"operator in/2" = 202
-"operator in/3" = 58
-"operator in/4" = 25
-"operator in/5" = 7
+"implicit cast real to int" = 147
+"operator in/2" = 220
+"operator in/3" = 61
+"operator in/4" = 29
+"operator in/5" = 8
 "operator in/6" = 2
 "operator in/7" = 5
 
 [files."test/random/aggregates/slt_good_123.test"]
-pass = 6481
+pass = 8610
 
 [files."test/random/aggregates/slt_good_123.test".unsupported]
-aggregate = 2224
-"implicit cast real to int" = 76
-"operator in/2" = 196
-"operator in/3" = 54
-"operator in/4" = 26
-"operator in/5" = 14
+"implicit cast real to int" = 145
+"operator in/2" = 213
+"operator in/3" = 59
+"operator in/4" = 29
+"operator in/5" = 15
 "operator in/6" = 8
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_124.test"]
-pass = 6582
+pass = 8633
 
 [files."test/random/aggregates/slt_good_124.test".unsupported]
-aggregate = 2157
-"implicit cast real to int" = 65
-"operator in/2" = 212
-"operator in/3" = 59
-"operator in/4" = 26
+"implicit cast real to int" = 139
+"operator in/2" = 230
+"operator in/3" = 66
+"operator in/4" = 31
 "operator in/5" = 10
 "operator in/6" = 1
-"operator in/7" = 3
-
-[files."test/random/aggregates/slt_good_125.test"]
-pass = 6543
-
-[files."test/random/aggregates/slt_good_125.test".unsupported]
-aggregate = 2171
-"implicit cast real to int" = 85
-"operator in/2" = 218
-"operator in/3" = 57
-"operator in/4" = 14
-"operator in/5" = 5
-"operator in/6" = 4
 "operator in/7" = 4
 
+[files."test/random/aggregates/slt_good_125.test"]
+pass = 8616
+
+[files."test/random/aggregates/slt_good_125.test".unsupported]
+"implicit cast real to int" = 146
+"operator in/2" = 242
+"operator in/3" = 62
+"operator in/4" = 20
+"operator in/5" = 5
+"operator in/6" = 5
+"operator in/7" = 4
+"operator in/8" = 1
+
 [files."test/random/aggregates/slt_good_126.test"]
-pass = 6613
+pass = 8638
 
 [files."test/random/aggregates/slt_good_126.test".unsupported]
-aggregate = 2102
-"implicit cast real to int" = 72
-"operator in/2" = 202
-"operator in/3" = 60
-"operator in/4" = 30
-"operator in/5" = 8
+"implicit cast real to int" = 119
+"operator in/2" = 223
+"operator in/3" = 65
+"operator in/4" = 33
+"operator in/5" = 9
 "operator in/6" = 4
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_127.test"]
-pass = 6537
+pass = 8653
 
 [files."test/random/aggregates/slt_good_127.test".unsupported]
-aggregate = 2219
-"implicit cast real to int" = 84
+"implicit cast real to int" = 145
 "operator in/10" = 1
-"operator in/2" = 201
-"operator in/3" = 49
-"operator in/4" = 29
-"operator in/5" = 11
+"operator in/2" = 228
+"operator in/3" = 59
+"operator in/4" = 33
+"operator in/5" = 12
 "operator in/6" = 3
 "operator in/7" = 2
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_128.test"]
-pass = 6580
+pass = 8606
 
 [files."test/random/aggregates/slt_good_128.test".unsupported]
-aggregate = 2103
-"implicit cast real to int" = 67
-"operator in/2" = 210
-"operator in/3" = 59
-"operator in/4" = 29
-"operator in/5" = 8
-"operator in/6" = 3
+"implicit cast real to int" = 118
+"operator in/2" = 228
+"operator in/3" = 64
+"operator in/4" = 30
+"operator in/5" = 9
+"operator in/6" = 4
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_129.test"]
-pass = 512
+pass = 694
 
 [files."test/random/aggregates/slt_good_129.test".unsupported]
-aggregate = 188
-"implicit cast real to int" = 11
-"operator in/2" = 13
+"implicit cast real to int" = 14
+"operator in/2" = 16
 "operator in/3" = 5
 "operator in/4" = 1
 "operator in/5" = 1
 
 [files."test/random/aggregates/slt_good_13.test"]
-pass = 6428
+pass = 8723
 
 [files."test/random/aggregates/slt_good_13.test".unsupported]
-aggregate = 2368
-"implicit cast real to int" = 55
-"operator in/2" = 185
-"operator in/3" = 46
-"operator in/4" = 20
+"implicit cast real to int" = 104
+"operator in/2" = 204
+"operator in/3" = 49
+"operator in/4" = 22
 "operator in/5" = 16
 "operator in/6" = 8
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_14.test"]
-pass = 6600
+pass = 8585
 
 [files."test/random/aggregates/slt_good_14.test".unsupported]
-aggregate = 2081
-"implicit cast real to int" = 79
-"operator in/2" = 201
-"operator in/3" = 66
-"operator in/4" = 28
+"implicit cast real to int" = 138
+"operator in/2" = 227
+"operator in/3" = 72
+"operator in/4" = 32
 "operator in/5" = 9
 "operator in/6" = 7
 "operator in/7" = 3
+"operator in/8" = 1
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_15.test"]
-pass = 6664
+pass = 8652
 
 [files."test/random/aggregates/slt_good_15.test".unsupported]
-aggregate = 2080
-"implicit cast real to int" = 53
-"operator in/2" = 208
-"operator in/3" = 47
-"operator in/4" = 19
-"operator in/5" = 15
+"implicit cast real to int" = 113
+"operator in/2" = 231
+"operator in/3" = 53
+"operator in/4" = 21
+"operator in/5" = 16
 "operator in/6" = 6
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_16.test"]
-pass = 6601
+pass = 8658
 
 [files."test/random/aggregates/slt_good_16.test".unsupported]
-aggregate = 2130
-"implicit cast real to int" = 54
-"operator in/2" = 187
-"operator in/3" = 67
-"operator in/4" = 23
-"operator in/5" = 12
+"implicit cast real to int" = 102
+"operator in/2" = 201
+"operator in/3" = 72
+"operator in/4" = 27
+"operator in/5" = 14
 "operator in/6" = 5
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_17.test"]
-pass = 6597
+pass = 8620
 
 [files."test/random/aggregates/slt_good_17.test".unsupported]
-aggregate = 2116
-"implicit cast real to int" = 59
-"operator in/2" = 192
-"operator in/3" = 56
-"operator in/4" = 20
+"implicit cast real to int" = 120
+"operator in/2" = 219
+"operator in/3" = 58
+"operator in/4" = 22
 "operator in/5" = 2
 "operator in/6" = 6
-"operator in/7" = 1
+"operator in/7" = 2
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_18.test"]
-pass = 6620
+pass = 8721
 
 [files."test/random/aggregates/slt_good_18.test".unsupported]
-aggregate = 2194
-"implicit cast real to int" = 70
-"operator in/2" = 195
-"operator in/3" = 61
-"operator in/4" = 25
+"implicit cast real to int" = 125
+"operator in/2" = 221
+"operator in/3" = 70
+"operator in/4" = 27
 "operator in/5" = 12
-"operator in/6" = 3
+"operator in/6" = 4
 
 [files."test/random/aggregates/slt_good_19.test"]
-pass = 6631
+pass = 8677
 
 [files."test/random/aggregates/slt_good_19.test".unsupported]
-aggregate = 2146
-"implicit cast real to int" = 79
-"operator in/2" = 194
-"operator in/3" = 52
-"operator in/4" = 19
+"implicit cast real to int" = 145
+"operator in/2" = 213
+"operator in/3" = 57
+"operator in/4" = 26
 "operator in/5" = 12
-"operator in/6" = 6
-"operator in/7" = 6
+"operator in/6" = 8
+"operator in/7" = 7
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_2.test"]
-pass = 6424
+pass = 8682
 
 [files."test/random/aggregates/slt_good_2.test".unsupported]
-aggregate = 2345
-"implicit cast real to int" = 57
-"operator in/2" = 197
-"operator in/3" = 41
-"operator in/4" = 21
+"implicit cast real to int" = 117
+"operator in/2" = 216
+"operator in/3" = 46
+"operator in/4" = 23
 "operator in/5" = 16
 "operator in/6" = 4
-"operator in/7" = 1
+"operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_20.test"]
-pass = 6538
+pass = 8593
 
 [files."test/random/aggregates/slt_good_20.test".unsupported]
-aggregate = 2143
-"implicit cast real to int" = 84
-"operator in/2" = 189
-"operator in/3" = 54
-"operator in/4" = 27
-"operator in/5" = 5
-"operator in/6" = 8
+"implicit cast real to int" = 144
+"operator in/2" = 206
+"operator in/3" = 58
+"operator in/4" = 30
+"operator in/5" = 8
+"operator in/6" = 9
 "operator in/7" = 1
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_21.test"]
-pass = 6535
+pass = 8660
 
 [files."test/random/aggregates/slt_good_21.test".unsupported]
-aggregate = 2217
-"implicit cast real to int" = 59
-"operator in/2" = 222
-"operator in/3" = 51
-"operator in/4" = 25
-"operator in/5" = 8
-"operator in/6" = 1
+"implicit cast real to int" = 121
+"operator in/2" = 244
+"operator in/3" = 54
+"operator in/4" = 27
+"operator in/5" = 10
+"operator in/6" = 2
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_22.test"]
-pass = 6606
+pass = 8645
 
 [files."test/random/aggregates/slt_good_22.test".unsupported]
-aggregate = 2131
-"implicit cast real to int" = 70
-"operator in/2" = 190
-"operator in/3" = 61
-"operator in/4" = 26
-"operator in/5" = 10
+"implicit cast real to int" = 131
+"operator in/2" = 212
+"operator in/3" = 66
+"operator in/4" = 28
+"operator in/5" = 12
 "operator in/6" = 5
 "operator in/7" = 3
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_23.test"]
-pass = 6530
+pass = 8609
 
 [files."test/random/aggregates/slt_good_23.test".unsupported]
-aggregate = 2162
-"implicit cast real to int" = 82
-"operator in/2" = 210
-"operator in/3" = 63
-"operator in/4" = 19
-"operator in/5" = 6
-"operator in/6" = 5
+"implicit cast real to int" = 146
+"operator in/2" = 223
+"operator in/3" = 65
+"operator in/4" = 21
+"operator in/5" = 7
+"operator in/6" = 6
 "operator in/7" = 4
 "operator in/8" = 3
 
 [files."test/random/aggregates/slt_good_24.test"]
-pass = 6403
+pass = 8652
 
 [files."test/random/aggregates/slt_good_24.test".unsupported]
-aggregate = 2338
-"implicit cast real to int" = 72
-"operator in/2" = 205
-"operator in/3" = 51
-"operator in/4" = 19
-"operator in/5" = 13
+"implicit cast real to int" = 136
+"operator in/2" = 220
+"operator in/3" = 56
+"operator in/4" = 23
+"operator in/5" = 14
 "operator in/6" = 7
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_25.test"]
-pass = 6464
+pass = 8627
 
 [files."test/random/aggregates/slt_good_25.test".unsupported]
-aggregate = 2247
-"implicit cast real to int" = 70
-"operator in/2" = 186
-"operator in/3" = 52
-"operator in/4" = 25
-"operator in/5" = 15
-"operator in/6" = 6
+"implicit cast real to int" = 129
+"operator in/2" = 202
+"operator in/3" = 57
+"operator in/4" = 27
+"operator in/5" = 16
+"operator in/6" = 7
 "operator in/7" = 1
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_26.test"]
-pass = 6550
+pass = 8644
 
 [files."test/random/aggregates/slt_good_26.test".unsupported]
-aggregate = 2181
-"implicit cast real to int" = 54
-"operator in/2" = 212
-"operator in/3" = 50
-"operator in/4" = 33
-"operator in/5" = 8
+"implicit cast real to int" = 104
+"operator in/2" = 240
+"operator in/3" = 55
+"operator in/4" = 35
+"operator in/5" = 10
 "operator in/6" = 9
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_27.test"]
-pass = 6555
+pass = 8634
 
 [files."test/random/aggregates/slt_good_27.test".unsupported]
-aggregate = 2182
-"implicit cast real to int" = 61
-"operator in/2" = 221
-"operator in/3" = 62
-"operator in/4" = 34
-"operator in/5" = 9
-"operator in/6" = 7
+"implicit cast real to int" = 127
+"operator in/2" = 247
+"operator in/3" = 69
+"operator in/4" = 35
+"operator in/5" = 10
+"operator in/6" = 9
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_28.test"]
-pass = 6481
+pass = 8628
 
 [files."test/random/aggregates/slt_good_28.test".unsupported]
-aggregate = 2246
-"implicit cast real to int" = 57
-"operator in/2" = 196
-"operator in/3" = 60
+"implicit cast real to int" = 121
+"operator in/2" = 227
+"operator in/3" = 62
 "operator in/4" = 29
-"operator in/5" = 11
-"operator in/6" = 5
+"operator in/5" = 12
+"operator in/6" = 6
 "operator in/7" = 1
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_29.test"]
-pass = 6584
+pass = 8721
 
 [files."test/random/aggregates/slt_good_29.test".unsupported]
-aggregate = 2238
-"implicit cast real to int" = 74
-"operator in/2" = 188
-"operator in/3" = 45
-"operator in/4" = 13
-"operator in/5" = 9
-"operator in/6" = 1
+"implicit cast real to int" = 151
+"operator in/2" = 203
+"operator in/3" = 49
+"operator in/4" = 16
+"operator in/5" = 10
+"operator in/6" = 2
 "operator in/7" = 2
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_3.test"]
-pass = 6562
+pass = 8610
 
 [files."test/random/aggregates/slt_good_3.test".unsupported]
-aggregate = 2152
-"implicit cast real to int" = 79
-"operator in/2" = 194
-"operator in/3" = 57
-"operator in/4" = 26
-"operator in/5" = 13
+"implicit cast real to int" = 146
+"operator in/2" = 216
+"operator in/3" = 65
+"operator in/4" = 31
+"operator in/5" = 14
 "operator in/6" = 6
-"operator in/7" = 2
+"operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_30.test"]
-pass = 6425
+pass = 8627
 
 [files."test/random/aggregates/slt_good_30.test".unsupported]
-aggregate = 2314
-"implicit cast real to int" = 71
-"operator in/2" = 191
-"operator in/3" = 66
-"operator in/4" = 23
+"implicit cast real to int" = 139
+"operator in/2" = 224
+"operator in/3" = 72
+"operator in/4" = 28
 "operator in/5" = 7
 "operator in/6" = 5
 
 [files."test/random/aggregates/slt_good_31.test"]
-pass = 6477
+pass = 8585
 
 [files."test/random/aggregates/slt_good_31.test".unsupported]
-aggregate = 2221
-"implicit cast real to int" = 71
-"operator in/2" = 199
-"operator in/3" = 55
-"operator in/4" = 23
-"operator in/5" = 13
+"implicit cast real to int" = 141
+"operator in/2" = 231
+"operator in/3" = 62
+"operator in/4" = 24
+"operator in/5" = 14
 "operator in/6" = 1
+"operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_32.test"]
-pass = 6498
+pass = 8646
 
 [files."test/random/aggregates/slt_good_32.test".unsupported]
-aggregate = 2227
-"implicit cast real to int" = 65
-"operator in/2" = 206
-"operator in/3" = 61
-"operator in/4" = 23
+"implicit cast real to int" = 119
+"operator in/2" = 227
+"operator in/3" = 63
+"operator in/4" = 25
 "operator in/5" = 16
 "operator in/6" = 4
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_33.test"]
-pass = 6545
+pass = 8651
 
 [files."test/random/aggregates/slt_good_33.test".unsupported]
-aggregate = 2205
-"implicit cast real to int" = 69
-"operator in/2" = 227
-"operator in/3" = 52
-"operator in/4" = 20
+"implicit cast real to int" = 135
+"operator in/2" = 247
+"operator in/3" = 58
+"operator in/4" = 24
 "operator in/5" = 10
-"operator in/6" = 4
+"operator in/6" = 7
 "operator in/7" = 1
 "operator in/8" = 4
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_34.test"]
-pass = 6474
+pass = 8644
 
 [files."test/random/aggregates/slt_good_34.test".unsupported]
-aggregate = 2255
-"implicit cast real to int" = 75
-"operator in/2" = 200
-"operator in/3" = 50
-"operator in/4" = 20
+"implicit cast real to int" = 146
+"operator in/2" = 209
+"operator in/3" = 53
+"operator in/4" = 22
 "operator in/5" = 15
 "operator in/6" = 8
 "operator in/7" = 3
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_35.test"]
-pass = 6467
+pass = 8723
 
 [files."test/random/aggregates/slt_good_35.test".unsupported]
-aggregate = 2345
-"implicit cast real to int" = 57
-"operator in/2" = 189
-"operator in/3" = 43
-"operator in/4" = 19
-"operator in/5" = 6
+"implicit cast real to int" = 124
+"operator in/2" = 202
+"operator in/3" = 48
+"operator in/4" = 20
+"operator in/5" = 9
 "operator in/6" = 4
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_36.test"]
-pass = 6546
+pass = 8732
 
 [files."test/random/aggregates/slt_good_36.test".unsupported]
-aggregate = 2257
-"implicit cast real to int" = 60
-"operator in/2" = 187
-"operator in/3" = 50
-"operator in/4" = 23
-"operator in/5" = 10
+"implicit cast real to int" = 109
+"operator in/2" = 202
+"operator in/3" = 54
+"operator in/4" = 25
+"operator in/5" = 11
 "operator in/6" = 4
 
 [files."test/random/aggregates/slt_good_37.test"]
-pass = 6507
+pass = 8659
 
 [files."test/random/aggregates/slt_good_37.test".unsupported]
-aggregate = 2235
-"implicit cast real to int" = 79
-"operator in/2" = 181
-"operator in/3" = 52
-"operator in/4" = 26
+"implicit cast real to int" = 135
+"operator in/2" = 201
+"operator in/3" = 57
+"operator in/4" = 28
 "operator in/5" = 14
 "operator in/6" = 4
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_38.test"]
-pass = 6443
+pass = 8663
 
 [files."test/random/aggregates/slt_good_38.test".unsupported]
-aggregate = 2321
-"implicit cast real to int" = 75
-"operator in/2" = 191
-"operator in/3" = 46
-"operator in/4" = 27
-"operator in/5" = 13
+"implicit cast real to int" = 143
+"operator in/2" = 214
+"operator in/3" = 52
+"operator in/4" = 29
+"operator in/5" = 15
 "operator in/6" = 4
 "operator in/7" = 5
 "operator in/8" = 1
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_39.test"]
-pass = 6591
+pass = 8725
 
 [files."test/random/aggregates/slt_good_39.test".unsupported]
-aggregate = 2207
-"implicit cast real to int" = 69
-"operator in/2" = 171
-"operator in/3" = 43
-"operator in/4" = 23
-"operator in/5" = 12
+"implicit cast real to int" = 110
+"operator in/2" = 194
+"operator in/3" = 48
+"operator in/4" = 26
+"operator in/5" = 13
 "operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_4.test"]
-pass = 6651
+pass = 8644
 
 [files."test/random/aggregates/slt_good_4.test".unsupported]
-aggregate = 2092
-"implicit cast real to int" = 58
-"operator in/2" = 193
-"operator in/3" = 54
-"operator in/4" = 29
+"implicit cast real to int" = 122
+"operator in/2" = 214
+"operator in/3" = 62
+"operator in/4" = 34
 "operator in/5" = 6
-"operator in/6" = 3
+"operator in/6" = 4
 "operator in/7" = 2
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_40.test"]
-pass = 6465
+pass = 8677
 
 [files."test/random/aggregates/slt_good_40.test".unsupported]
-aggregate = 2301
-"implicit cast real to int" = 74
-"operator in/2" = 204
-"operator in/3" = 51
-"operator in/4" = 29
-"operator in/5" = 11
+"implicit cast real to int" = 131
+"operator in/2" = 225
+"operator in/3" = 58
+"operator in/4" = 30
+"operator in/5" = 14
 "operator in/6" = 6
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_41.test"]
-pass = 6468
+pass = 8679
 
 [files."test/random/aggregates/slt_good_41.test".unsupported]
-aggregate = 2293
-"implicit cast real to int" = 62
-"operator in/2" = 168
-"operator in/3" = 47
+"implicit cast real to int" = 126
+"operator in/2" = 185
+"operator in/3" = 48
 "operator in/4" = 38
 "operator in/5" = 6
 "operator in/6" = 3
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_42.test"]
-pass = 6415
+pass = 8593
 
 [files."test/random/aggregates/slt_good_42.test".unsupported]
-aggregate = 2273
-"implicit cast real to int" = 74
-"operator in/2" = 192
-"operator in/3" = 57
-"operator in/4" = 16
+"implicit cast real to int" = 138
+"operator in/2" = 217
+"operator in/3" = 62
+"operator in/4" = 17
 "operator in/5" = 13
 "operator in/6" = 3
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_43.test"]
-pass = 6592
+pass = 8680
 
 [files."test/random/aggregates/slt_good_43.test".unsupported]
-aggregate = 2178
-"implicit cast real to int" = 65
-"operator in/2" = 192
-"operator in/3" = 51
-"operator in/4" = 26
+"implicit cast real to int" = 116
+"operator in/2" = 219
+"operator in/3" = 58
+"operator in/4" = 30
 "operator in/5" = 11
-"operator in/6" = 3
+"operator in/6" = 4
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_44.test"]
-pass = 6626
+pass = 8752
 
 [files."test/random/aggregates/slt_good_44.test".unsupported]
-aggregate = 2197
-"implicit cast real to int" = 56
-"operator in/2" = 190
-"operator in/3" = 50
-"operator in/4" = 13
-"operator in/5" = 12
+"implicit cast real to int" = 104
+"operator in/2" = 204
+"operator in/3" = 53
+"operator in/4" = 18
+"operator in/5" = 13
 "operator in/6" = 2
 "operator in/7" = 3
 "operator in/8" = 1
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_45.test"]
-pass = 6540
+pass = 8676
 
 [files."test/random/aggregates/slt_good_45.test".unsupported]
-aggregate = 2235
-"implicit cast real to int" = 86
-"operator in/2" = 178
-"operator in/3" = 60
-"operator in/4" = 24
-"operator in/5" = 8
+"implicit cast real to int" = 153
+"operator in/2" = 202
+"operator in/3" = 63
+"operator in/4" = 28
+"operator in/5" = 9
 "operator in/6" = 5
 
 [files."test/random/aggregates/slt_good_46.test"]
-pass = 6467
+pass = 8631
 
 [files."test/random/aggregates/slt_good_46.test".unsupported]
-aggregate = 2255
-"implicit cast real to int" = 78
-"operator in/2" = 203
-"operator in/3" = 50
-"operator in/4" = 32
-"operator in/5" = 10
+"implicit cast real to int" = 144
+"operator in/2" = 220
+"operator in/3" = 53
+"operator in/4" = 35
+"operator in/5" = 11
 "operator in/6" = 5
 "operator in/7" = 2
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_47.test"]
-pass = 6571
+pass = 8691
 
 [files."test/random/aggregates/slt_good_47.test".unsupported]
-aggregate = 2217
-"implicit cast real to int" = 71
-"operator in/2" = 167
-"operator in/3" = 49
-"operator in/4" = 24
-"operator in/5" = 10
+"implicit cast real to int" = 135
+"operator in/2" = 192
+"operator in/3" = 54
+"operator in/4" = 26
+"operator in/5" = 11
 "operator in/6" = 4
 "operator in/7" = 2
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_48.test"]
-pass = 6501
+pass = 8629
 
 [files."test/random/aggregates/slt_good_48.test".unsupported]
-aggregate = 2222
-"implicit cast real to int" = 69
-"operator in/2" = 198
-"operator in/3" = 38
-"operator in/4" = 27
-"operator in/5" = 15
+"implicit cast real to int" = 133
+"operator in/2" = 222
+"operator in/3" = 39
+"operator in/4" = 30
+"operator in/5" = 17
 "operator in/6" = 5
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_49.test"]
-pass = 6596
+pass = 8691
 
 [files."test/random/aggregates/slt_good_49.test".unsupported]
-aggregate = 2167
-"implicit cast real to int" = 61
-"operator in/2" = 173
-"operator in/3" = 53
+"implicit cast real to int" = 117
+"operator in/2" = 184
+"operator in/3" = 58
 "operator in/4" = 27
 "operator in/5" = 11
 "operator in/6" = 5
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_5.test"]
-pass = 6614
+pass = 8665
 
 [files."test/random/aggregates/slt_good_5.test".unsupported]
-aggregate = 2140
-"implicit cast real to int" = 76
-"operator in/2" = 187
-"operator in/3" = 45
-"operator in/4" = 33
-"operator in/5" = 9
+"implicit cast real to int" = 128
+"operator in/2" = 213
+"operator in/3" = 50
+"operator in/4" = 36
+"operator in/5" = 12
 "operator in/6" = 4
 "operator in/7" = 3
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_50.test"]
-pass = 6605
+pass = 8663
 
 [files."test/random/aggregates/slt_good_50.test".unsupported]
-aggregate = 2157
-"implicit cast real to int" = 66
-"operator in/2" = 187
-"operator in/3" = 44
-"operator in/4" = 25
+"implicit cast real to int" = 126
+"operator in/2" = 221
+"operator in/3" = 46
+"operator in/4" = 27
 "operator in/5" = 9
-"operator in/6" = 3
+"operator in/6" = 4
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_51.test"]
-pass = 6545
+pass = 8644
 
 [files."test/random/aggregates/slt_good_51.test".unsupported]
-aggregate = 2194
-"implicit cast real to int" = 64
-"operator in/2" = 190
-"operator in/3" = 49
+"implicit cast real to int" = 130
+"operator in/2" = 212
+"operator in/3" = 54
 "operator in/4" = 27
-"operator in/5" = 10
+"operator in/5" = 12
 "operator in/6" = 3
 "operator in/7" = 4
 
 [files."test/random/aggregates/slt_good_52.test"]
-pass = 6461
+pass = 8714
 
 [files."test/random/aggregates/slt_good_52.test".unsupported]
-aggregate = 2322
-"implicit cast real to int" = 67
-"operator in/2" = 165
-"operator in/3" = 48
-"operator in/4" = 30
+"implicit cast real to int" = 107
+"operator in/2" = 184
+"operator in/3" = 54
+"operator in/4" = 33
 "operator in/5" = 3
-"operator in/6" = 3
+"operator in/6" = 4
 
 [files."test/random/aggregates/slt_good_53.test"]
-pass = 6598
+pass = 8691
 
 [files."test/random/aggregates/slt_good_53.test".unsupported]
-aggregate = 2187
-"implicit cast real to int" = 51
-"operator in/2" = 192
-"operator in/3" = 49
-"operator in/4" = 25
-"operator in/5" = 7
+"implicit cast real to int" = 104
+"operator in/2" = 217
+"operator in/3" = 55
+"operator in/4" = 31
+"operator in/5" = 11
 "operator in/6" = 4
 
 [files."test/random/aggregates/slt_good_54.test"]
-pass = 6636
+pass = 8707
 
 [files."test/random/aggregates/slt_good_54.test".unsupported]
-aggregate = 2141
-"implicit cast real to int" = 60
-"operator in/2" = 202
-"operator in/3" = 35
-"operator in/4" = 25
-"operator in/5" = 14
+"implicit cast real to int" = 104
+"operator in/2" = 218
+"operator in/3" = 40
+"operator in/4" = 28
+"operator in/5" = 16
 "operator in/6" = 5
 "operator in/7" = 2
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_55.test"]
-pass = 6616
+pass = 8683
 
 [files."test/random/aggregates/slt_good_55.test".unsupported]
-aggregate = 2145
-"implicit cast real to int" = 52
-"operator in/2" = 181
-"operator in/3" = 46
-"operator in/4" = 23
+"implicit cast real to int" = 105
+"operator in/2" = 203
+"operator in/3" = 48
+"operator in/4" = 24
 "operator in/5" = 6
 "operator in/6" = 5
 "operator in/7" = 2
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_56.test"]
-pass = 6487
+pass = 8649
 
 [files."test/random/aggregates/slt_good_56.test".unsupported]
-aggregate = 2243
-"implicit cast real to int" = 65
+"implicit cast real to int" = 122
 "operator in/10" = 1
-"operator in/2" = 175
-"operator in/3" = 57
-"operator in/4" = 31
-"operator in/5" = 14
+"operator in/2" = 194
+"operator in/3" = 60
+"operator in/4" = 32
+"operator in/5" = 15
 "operator in/6" = 8
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_57.test"]
-pass = 6512
+pass = 8677
 
 [files."test/random/aggregates/slt_good_57.test".unsupported]
-aggregate = 2244
-"implicit cast real to int" = 61
-"operator in/2" = 193
-"operator in/3" = 54
-"operator in/4" = 17
-"operator in/5" = 10
+"implicit cast real to int" = 115
+"operator in/2" = 214
+"operator in/3" = 55
+"operator in/4" = 19
+"operator in/5" = 11
 "operator in/6" = 3
 "operator in/7" = 7
 
 [files."test/random/aggregates/slt_good_58.test"]
-pass = 6517
+pass = 8639
 
 [files."test/random/aggregates/slt_good_58.test".unsupported]
-aggregate = 2205
-"implicit cast real to int" = 59
-"operator in/2" = 167
-"operator in/3" = 55
-"operator in/4" = 23
-"operator in/5" = 4
+"implicit cast real to int" = 109
+"operator in/2" = 191
+"operator in/3" = 60
+"operator in/4" = 25
+"operator in/5" = 6
 "operator in/6" = 6
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_59.test"]
-pass = 6478
+pass = 8628
 
 [files."test/random/aggregates/slt_good_59.test".unsupported]
-aggregate = 2246
-"implicit cast real to int" = 67
-"operator in/2" = 176
-"operator in/3" = 33
-"operator in/4" = 28
-"operator in/5" = 12
-"operator in/6" = 3
+"implicit cast real to int" = 128
+"operator in/2" = 196
+"operator in/3" = 40
+"operator in/4" = 33
+"operator in/5" = 14
+"operator in/6" = 4
 "operator in/7" = 4
 
 [files."test/random/aggregates/slt_good_6.test"]
-pass = 6533
+pass = 8603
 
 [files."test/random/aggregates/slt_good_6.test".unsupported]
-aggregate = 2169
-"implicit cast real to int" = 78
-"operator in/2" = 207
-"operator in/3" = 56
-"operator in/4" = 38
+"implicit cast real to int" = 150
+"operator in/2" = 227
+"operator in/3" = 59
+"operator in/4" = 41
 "operator in/5" = 13
-"operator in/6" = 7
+"operator in/6" = 8
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_60.test"]
-pass = 6515
+pass = 8664
 
 [files."test/random/aggregates/slt_good_60.test".unsupported]
-aggregate = 2225
-"implicit cast real to int" = 77
-"operator in/2" = 200
-"operator in/3" = 57
-"operator in/4" = 21
-"operator in/5" = 10
+"implicit cast real to int" = 126
+"operator in/2" = 217
+"operator in/3" = 64
+"operator in/4" = 23
+"operator in/5" = 11
 "operator in/6" = 5
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_61.test"]
-pass = 6585
+pass = 8661
 
 [files."test/random/aggregates/slt_good_61.test".unsupported]
-aggregate = 2156
-"implicit cast real to int" = 60
-"operator in/2" = 187
-"operator in/3" = 54
-"operator in/4" = 27
-"operator in/5" = 16
+"implicit cast real to int" = 117
+"operator in/2" = 203
+"operator in/3" = 59
+"operator in/4" = 28
+"operator in/5" = 17
 "operator in/7" = 4
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_62.test"]
-pass = 6581
+pass = 8671
 
 [files."test/random/aggregates/slt_good_62.test".unsupported]
-aggregate = 2167
-"implicit cast real to int" = 75
-"operator in/2" = 195
-"operator in/3" = 54
-"operator in/4" = 25
+"implicit cast real to int" = 127
+"operator in/2" = 213
+"operator in/3" = 58
+"operator in/4" = 27
 "operator in/5" = 10
 "operator in/6" = 6
 "operator in/7" = 3
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_63.test"]
-pass = 6455
+pass = 8718
 
 [files."test/random/aggregates/slt_good_63.test".unsupported]
-aggregate = 2344
-"implicit cast real to int" = 56
+"implicit cast real to int" = 107
 "operator in/13" = 1
-"operator in/2" = 153
-"operator in/3" = 55
-"operator in/4" = 21
-"operator in/5" = 9
+"operator in/2" = 176
+"operator in/3" = 59
+"operator in/4" = 23
+"operator in/5" = 10
 "operator in/6" = 2
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_64.test"]
-pass = 6524
+pass = 8627
 
 [files."test/random/aggregates/slt_good_64.test".unsupported]
-aggregate = 2181
-"implicit cast real to int" = 65
-"operator in/2" = 206
-"operator in/3" = 55
-"operator in/4" = 25
-"operator in/5" = 14
-"operator in/6" = 1
+"implicit cast real to int" = 118
+"operator in/2" = 225
+"operator in/3" = 57
+"operator in/4" = 27
+"operator in/5" = 15
+"operator in/6" = 2
 
 [files."test/random/aggregates/slt_good_65.test"]
-pass = 6523
+pass = 8673
 
 [files."test/random/aggregates/slt_good_65.test".unsupported]
-aggregate = 2245
-"implicit cast real to int" = 83
-"operator in/2" = 164
-"operator in/3" = 49
-"operator in/4" = 26
-"operator in/5" = 9
-"operator in/6" = 7
+"implicit cast real to int" = 139
+"operator in/2" = 194
+"operator in/3" = 54
+"operator in/4" = 28
+"operator in/5" = 10
+"operator in/6" = 8
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_66.test"]
-pass = 6499
+pass = 8623
 
 [files."test/random/aggregates/slt_good_66.test".unsupported]
-aggregate = 2219
-"implicit cast real to int" = 54
-"operator in/2" = 215
-"operator in/3" = 54
-"operator in/4" = 28
-"operator in/5" = 15
+"implicit cast real to int" = 115
+"operator in/2" = 238
+"operator in/3" = 59
+"operator in/4" = 32
+"operator in/5" = 16
 "operator in/6" = 2
 "operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_67.test"]
-pass = 6523
+pass = 8638
 
 [files."test/random/aggregates/slt_good_67.test".unsupported]
-aggregate = 2203
-"implicit cast real to int" = 57
-"operator in/2" = 201
-"operator in/3" = 56
-"operator in/4" = 21
-"operator in/5" = 14
+"implicit cast real to int" = 111
+"operator in/2" = 223
+"operator in/3" = 65
+"operator in/4" = 23
+"operator in/5" = 15
 "operator in/6" = 6
 
 [files."test/random/aggregates/slt_good_68.test"]
-pass = 6454
+pass = 8614
 
 [files."test/random/aggregates/slt_good_68.test".unsupported]
-aggregate = 2252
-"implicit cast real to int" = 65
-"operator in/2" = 191
-"operator in/3" = 65
-"operator in/4" = 30
-"operator in/5" = 10
+"implicit cast real to int" = 130
+"operator in/2" = 210
+"operator in/3" = 70
+"operator in/4" = 32
+"operator in/5" = 11
 "operator in/6" = 4
 
 [files."test/random/aggregates/slt_good_69.test"]
-pass = 6536
+pass = 8670
 
 [files."test/random/aggregates/slt_good_69.test".unsupported]
-aggregate = 2221
-"implicit cast real to int" = 53
-"operator in/2" = 203
-"operator in/3" = 59
-"operator in/4" = 19
-"operator in/5" = 9
+"implicit cast real to int" = 103
+"operator in/2" = 233
+"operator in/3" = 62
+"operator in/4" = 20
+"operator in/5" = 11
 "operator in/6" = 5
-"operator in/7" = 4
+"operator in/7" = 5
 
 [files."test/random/aggregates/slt_good_7.test"]
-pass = 6650
+pass = 8630
 
 [files."test/random/aggregates/slt_good_7.test".unsupported]
-aggregate = 2069
-"implicit cast real to int" = 70
-"operator in/2" = 216
-"operator in/3" = 51
-"operator in/4" = 20
-"operator in/5" = 7
+"implicit cast real to int" = 124
+"operator in/2" = 246
+"operator in/3" = 54
+"operator in/4" = 21
+"operator in/5" = 8
 "operator in/6" = 7
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_70.test"]
-pass = 6508
+pass = 8631
 
 [files."test/random/aggregates/slt_good_70.test".unsupported]
-aggregate = 2206
-"implicit cast real to int" = 73
-"operator in/2" = 192
-"operator in/3" = 64
-"operator in/4" = 25
-"operator in/5" = 9
+"implicit cast real to int" = 125
+"operator in/2" = 213
+"operator in/3" = 68
+"operator in/4" = 29
+"operator in/5" = 11
 "operator in/6" = 4
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_71.test"]
-pass = 6496
+pass = 8653
 
 [files."test/random/aggregates/slt_good_71.test".unsupported]
-aggregate = 2242
-"implicit cast real to int" = 80
-"operator in/2" = 184
-"operator in/3" = 53
-"operator in/4" = 29
+"implicit cast real to int" = 137
+"operator in/2" = 202
+"operator in/3" = 59
+"operator in/4" = 30
 "operator in/5" = 9
-"operator in/6" = 2
+"operator in/6" = 5
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_72.test"]
-pass = 6535
+pass = 8699
 
 [files."test/random/aggregates/slt_good_72.test".unsupported]
-aggregate = 2256
-"implicit cast real to int" = 66
-"operator in/2" = 172
-"operator in/3" = 47
-"operator in/4" = 33
-"operator in/5" = 12
-"operator in/6" = 4
+"implicit cast real to int" = 132
+"operator in/2" = 194
+"operator in/3" = 48
+"operator in/4" = 34
+"operator in/5" = 13
+"operator in/6" = 5
 "operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_73.test"]
-pass = 6467
+pass = 8685
 
 [files."test/random/aggregates/slt_good_73.test".unsupported]
-aggregate = 2322
-"implicit cast real to int" = 76
-"operator in/2" = 156
-"operator in/3" = 49
-"operator in/4" = 29
-"operator in/5" = 8
+"implicit cast real to int" = 150
+"operator in/2" = 177
+"operator in/3" = 53
+"operator in/4" = 32
+"operator in/5" = 10
 "operator in/6" = 4
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_74.test"]
-pass = 6396
+pass = 8647
 
 [files."test/random/aggregates/slt_good_74.test".unsupported]
-aggregate = 2354
-"implicit cast real to int" = 45
+"implicit cast real to int" = 111
 "operator in/10" = 1
-"operator in/2" = 183
-"operator in/3" = 62
-"operator in/4" = 24
-"operator in/5" = 8
-"operator in/6" = 2
+"operator in/2" = 208
+"operator in/3" = 66
+"operator in/4" = 29
+"operator in/5" = 10
+"operator in/6" = 3
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_75.test"]
-pass = 6448
+pass = 8668
 
 [files."test/random/aggregates/slt_good_75.test".unsupported]
-aggregate = 2319
-"implicit cast real to int" = 70
-"operator in/2" = 173
-"operator in/3" = 64
-"operator in/4" = 18
-"operator in/5" = 8
-"operator in/6" = 6
+"implicit cast real to int" = 141
+"operator in/2" = 192
+"operator in/3" = 68
+"operator in/4" = 20
+"operator in/5" = 9
+"operator in/6" = 7
+"operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_76.test"]
-pass = 6455
+pass = 8592
 
 [files."test/random/aggregates/slt_good_76.test".unsupported]
-aggregate = 2241
-"implicit cast real to int" = 71
-"operator in/2" = 211
-"operator in/3" = 48
-"operator in/4" = 27
-"operator in/5" = 12
+"implicit cast real to int" = 137
+"operator in/2" = 239
+"operator in/3" = 51
+"operator in/4" = 30
+"operator in/5" = 15
 "operator in/6" = 5
-"operator in/7" = 2
+"operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_77.test"]
-pass = 6469
+pass = 8568
 
 [files."test/random/aggregates/slt_good_77.test".unsupported]
-aggregate = 2190
-"implicit cast real to int" = 65
-"operator in/2" = 196
-"operator in/3" = 60
-"operator in/4" = 30
+"implicit cast real to int" = 130
+"operator in/2" = 214
+"operator in/3" = 65
+"operator in/4" = 31
 "operator in/5" = 12
-"operator in/6" = 3
-"operator in/7" = 2
+"operator in/6" = 4
+"operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_78.test"]
-pass = 6535
+pass = 8640
 
 [files."test/random/aggregates/slt_good_78.test".unsupported]
-aggregate = 2183
-"implicit cast real to int" = 66
-"operator in/2" = 214
-"operator in/3" = 52
-"operator in/4" = 26
-"operator in/5" = 13
-"operator in/6" = 4
+"implicit cast real to int" = 123
+"operator in/2" = 230
+"operator in/3" = 53
+"operator in/4" = 27
+"operator in/5" = 14
+"operator in/6" = 5
 "operator in/7" = 1
-"operator in/8" = 1
+"operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_79.test"]
-pass = 6511
+pass = 8652
 
 [files."test/random/aggregates/slt_good_79.test".unsupported]
-aggregate = 2216
-"implicit cast real to int" = 61
-"operator in/2" = 198
-"operator in/3" = 47
-"operator in/4" = 24
-"operator in/5" = 9
+"implicit cast real to int" = 110
+"operator in/2" = 214
+"operator in/3" = 51
+"operator in/4" = 27
+"operator in/5" = 11
 "operator in/6" = 3
 "operator in/7" = 1
+"operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_8.test"]
-pass = 6629
+pass = 8630
 
 [files."test/random/aggregates/slt_good_8.test".unsupported]
-aggregate = 2088
-"implicit cast real to int" = 66
-"operator in/2" = 207
-"operator in/3" = 60
-"operator in/4" = 23
-"operator in/5" = 9
+"implicit cast real to int" = 119
+"operator in/2" = 231
+"operator in/3" = 67
+"operator in/4" = 24
+"operator in/5" = 10
 "operator in/6" = 9
+"operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_80.test"]
-pass = 6541
+pass = 8678
 
 [files."test/random/aggregates/slt_good_80.test".unsupported]
-aggregate = 2236
-"implicit cast real to int" = 69
-"operator in/2" = 181
-"operator in/3" = 38
-"operator in/4" = 26
-"operator in/5" = 17
+"implicit cast real to int" = 141
+"operator in/2" = 202
+"operator in/3" = 41
+"operator in/4" = 28
+"operator in/5" = 18
 "operator in/6" = 6
 "operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_81.test"]
-pass = 6527
+pass = 8643
 
 [files."test/random/aggregates/slt_good_81.test".unsupported]
-aggregate = 2204
-"implicit cast real to int" = 62
-"operator in/2" = 177
-"operator in/3" = 58
-"operator in/4" = 33
+"implicit cast real to int" = 124
+"operator in/2" = 198
+"operator in/3" = 62
+"operator in/4" = 34
 "operator in/5" = 11
 "operator in/6" = 5
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_82.test"]
-pass = 6490
+pass = 8557
 
 [files."test/random/aggregates/slt_good_82.test".unsupported]
-aggregate = 2156
-"implicit cast real to int" = 91
-"operator in/2" = 216
-"operator in/3" = 42
-"operator in/4" = 26
-"operator in/5" = 10
-"operator in/6" = 3
+"implicit cast real to int" = 154
+"operator in/2" = 232
+"operator in/3" = 48
+"operator in/4" = 27
+"operator in/5" = 12
+"operator in/6" = 4
 "operator in/7" = 2
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_83.test"]
-pass = 6610
+pass = 8671
 
 [files."test/random/aggregates/slt_good_83.test".unsupported]
-aggregate = 2147
-"implicit cast real to int" = 71
-"operator in/2" = 190
-"operator in/3" = 50
-"operator in/4" = 29
-"operator in/5" = 11
-"operator in/6" = 4
+"implicit cast real to int" = 133
+"operator in/2" = 205
+"operator in/3" = 55
+"operator in/4" = 31
+"operator in/5" = 12
+"operator in/6" = 5
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_84.test"]
-pass = 6700
+pass = 8690
 
 [files."test/random/aggregates/slt_good_84.test".unsupported]
-aggregate = 2081
-"implicit cast real to int" = 82
-"operator in/2" = 183
-"operator in/3" = 54
-"operator in/4" = 18
-"operator in/5" = 11
+"implicit cast real to int" = 131
+"operator in/2" = 214
+"operator in/3" = 58
+"operator in/4" = 23
+"operator in/5" = 13
 "operator in/6" = 6
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_85.test"]
-pass = 6506
+pass = 8748
 
 [files."test/random/aggregates/slt_good_85.test".unsupported]
-aggregate = 2333
-"implicit cast real to int" = 54
-"operator in/2" = 173
-"operator in/3" = 45
-"operator in/4" = 15
-"operator in/5" = 10
+"implicit cast real to int" = 113
+"operator in/2" = 196
+"operator in/3" = 47
+"operator in/4" = 18
+"operator in/5" = 14
 "operator in/6" = 5
 "operator in/7" = 1
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_86.test"]
-pass = 6539
+pass = 8625
 
 [files."test/random/aggregates/slt_good_86.test".unsupported]
-aggregate = 2166
-"implicit cast real to int" = 78
+"implicit cast real to int" = 128
 "operator in/12" = 1
-"operator in/2" = 203
-"operator in/3" = 48
-"operator in/4" = 26
-"operator in/5" = 11
-"operator in/6" = 2
+"operator in/2" = 220
+"operator in/3" = 53
+"operator in/4" = 30
+"operator in/5" = 13
+"operator in/6" = 4
 "operator in/7" = 3
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_87.test"]
-pass = 6535
+pass = 8625
 
 [files."test/random/aggregates/slt_good_87.test".unsupported]
-aggregate = 2200
-"implicit cast real to int" = 77
-"operator in/2" = 200
-"operator in/3" = 64
-"operator in/4" = 23
+"implicit cast real to int" = 153
+"operator in/2" = 226
+"operator in/3" = 70
+"operator in/4" = 25
 "operator in/5" = 9
 
 [files."test/random/aggregates/slt_good_88.test"]
-pass = 6590
+pass = 8671
 
 [files."test/random/aggregates/slt_good_88.test".unsupported]
-aggregate = 2163
-"implicit cast real to int" = 68
+"implicit cast real to int" = 122
 "operator in/11" = 1
-"operator in/2" = 199
-"operator in/3" = 54
+"operator in/2" = 221
+"operator in/3" = 57
 "operator in/4" = 27
-"operator in/5" = 9
-"operator in/6" = 3
+"operator in/5" = 11
+"operator in/6" = 4
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_89.test"]
-pass = 6580
+pass = 8730
 
 [files."test/random/aggregates/slt_good_89.test".unsupported]
-aggregate = 2247
-"implicit cast real to int" = 65
-"operator in/2" = 185
-"operator in/3" = 48
+"implicit cast real to int" = 127
+"operator in/2" = 215
+"operator in/3" = 51
 "operator in/4" = 17
-"operator in/5" = 9
-"operator in/6" = 5
+"operator in/5" = 10
+"operator in/6" = 6
 "operator in/7" = 4
 
 [files."test/random/aggregates/slt_good_9.test"]
-pass = 6574
+pass = 8603
 
 [files."test/random/aggregates/slt_good_9.test".unsupported]
-aggregate = 2113
-"implicit cast real to int" = 82
-"operator in/2" = 220
-"operator in/3" = 67
-"operator in/4" = 20
+"implicit cast real to int" = 147
+"operator in/2" = 236
+"operator in/3" = 69
+"operator in/4" = 21
 "operator in/5" = 17
 "operator in/6" = 4
 "operator in/7" = 2
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_90.test"]
-pass = 6617
+pass = 8653
 
 [files."test/random/aggregates/slt_good_90.test".unsupported]
-aggregate = 2138
-"implicit cast real to int" = 61
-"operator in/2" = 176
-"operator in/3" = 51
-"operator in/4" = 33
-"operator in/5" = 13
-"operator in/6" = 4
+"implicit cast real to int" = 129
+"operator in/2" = 201
+"operator in/3" = 55
+"operator in/4" = 36
+"operator in/5" = 14
+"operator in/6" = 5
 "operator in/7" = 4
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_91.test"]
-pass = 6581
+pass = 8640
 
 [files."test/random/aggregates/slt_good_91.test".unsupported]
-aggregate = 2142
-"implicit cast real to int" = 72
-"operator in/2" = 198
-"operator in/3" = 45
-"operator in/4" = 30
-"operator in/5" = 10
+"implicit cast real to int" = 127
+"operator in/2" = 214
+"operator in/3" = 48
+"operator in/4" = 37
+"operator in/5" = 12
 "operator in/6" = 4
 "operator in/7" = 1
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_92.test"]
-pass = 6572
+pass = 8607
 
 [files."test/random/aggregates/slt_good_92.test".unsupported]
-aggregate = 2135
-"implicit cast real to int" = 76
-"operator in/2" = 210
-"operator in/3" = 44
-"operator in/4" = 12
-"operator in/5" = 7
+"implicit cast real to int" = 147
+"operator in/2" = 229
+"operator in/3" = 50
+"operator in/4" = 14
+"operator in/5" = 9
 "operator in/6" = 3
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_93.test"]
-pass = 6578
+pass = 8620
 
 [files."test/random/aggregates/slt_good_93.test".unsupported]
-aggregate = 2139
-"implicit cast real to int" = 50
-"operator in/2" = 178
-"operator in/3" = 51
-"operator in/4" = 24
+"implicit cast real to int" = 110
+"operator in/2" = 203
+"operator in/3" = 56
+"operator in/4" = 29
 "operator in/5" = 15
+"operator in/6" = 8
+"operator in/7" = 2
+"operator in/8" = 1
+
+[files."test/random/aggregates/slt_good_94.test"]
+pass = 8707
+
+[files."test/random/aggregates/slt_good_94.test".unsupported]
+"implicit cast real to int" = 125
+"operator in/2" = 220
+"operator in/3" = 41
+"operator in/4" = 27
+"operator in/5" = 13
+"operator in/6" = 5
+
+[files."test/random/aggregates/slt_good_95.test"]
+pass = 8693
+
+[files."test/random/aggregates/slt_good_95.test".unsupported]
+"implicit cast real to int" = 132
+"operator in/2" = 198
+"operator in/3" = 65
+"operator in/4" = 28
+"operator in/5" = 14
 "operator in/6" = 7
 "operator in/7" = 1
 "operator in/8" = 1
 
-[files."test/random/aggregates/slt_good_94.test"]
-pass = 6636
-
-[files."test/random/aggregates/slt_good_94.test".unsupported]
-aggregate = 2169
-"implicit cast real to int" = 60
-"operator in/2" = 195
-"operator in/3" = 37
-"operator in/4" = 25
-"operator in/5" = 11
-"operator in/6" = 5
-
-[files."test/random/aggregates/slt_good_95.test"]
-pass = 6631
-
-[files."test/random/aggregates/slt_good_95.test".unsupported]
-aggregate = 2151
-"implicit cast real to int" = 68
-"operator in/2" = 184
-"operator in/3" = 57
-"operator in/4" = 27
-"operator in/5" = 13
-"operator in/6" = 6
-"operator in/7" = 1
-"operator in/8" = 1
-
 [files."test/random/aggregates/slt_good_96.test"]
-pass = 6469
+pass = 8667
 
 [files."test/random/aggregates/slt_good_96.test".unsupported]
-aggregate = 2291
-"implicit cast real to int" = 73
-"operator in/2" = 170
-"operator in/3" = 46
-"operator in/4" = 25
-"operator in/5" = 15
+"implicit cast real to int" = 133
+"operator in/2" = 194
+"operator in/3" = 49
+"operator in/4" = 29
+"operator in/5" = 16
 "operator in/6" = 3
 
 [files."test/random/aggregates/slt_good_97.test"]
-pass = 6559
+pass = 8628
 
 [files."test/random/aggregates/slt_good_97.test".unsupported]
-aggregate = 2167
-"implicit cast real to int" = 80
-"operator in/2" = 198
-"operator in/3" = 58
-"operator in/4" = 18
-"operator in/5" = 9
+"implicit cast real to int" = 151
+"operator in/2" = 218
+"operator in/3" = 61
+"operator in/4" = 21
+"operator in/5" = 10
 "operator in/6" = 4
 "operator in/7" = 3
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_98.test"]
-pass = 6563
+pass = 8598
 
 [files."test/random/aggregates/slt_good_98.test".unsupported]
-aggregate = 2112
-"implicit cast real to int" = 77
-"operator in/2" = 229
-"operator in/3" = 61
-"operator in/4" = 19
+"implicit cast real to int" = 133
+"operator in/2" = 240
+"operator in/3" = 68
+"operator in/4" = 21
 "operator in/5" = 11
 "operator in/6" = 5
-"operator in/7" = 1
+"operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_99.test"]
-pass = 6587
+pass = 8640
 
 [files."test/random/aggregates/slt_good_99.test".unsupported]
-aggregate = 2139
-"implicit cast real to int" = 51
-"operator in/2" = 196
+"implicit cast real to int" = 113
+"operator in/2" = 217
 "operator in/3" = 65
-"operator in/4" = 20
+"operator in/4" = 22
 "operator in/5" = 8
 "operator in/6" = 3
-"operator in/7" = 2
+"operator in/7" = 3
 "operator in/9" = 2
 
 [files."test/random/expr/slt_good_0.test"]
-pass = 5790
+pass = 9820
 
 [files."test/random/expr/slt_good_0.test".unsupported]
-aggregate = 4168
-"implicit cast real to int" = 54
+"implicit cast real to int" = 185
+"operator in/2" = 5
+"operator in/3" = 1
 
 [files."test/random/expr/slt_good_1.test"]
-pass = 6951
+pass = 9844
 
 [files."test/random/expr/slt_good_1.test".unsupported]
-aggregate = 2942
-"implicit cast real to int" = 119
+"implicit cast real to int" = 168
 
 [files."test/random/expr/slt_good_10.test"]
-pass = 5428
+pass = 9785
 
 [files."test/random/expr/slt_good_10.test".unsupported]
-aggregate = 4515
-"implicit cast real to int" = 68
-"operator in/2" = 1
+"implicit cast real to int" = 219
+"operator in/2" = 6
+"operator in/4" = 2
 
 [files."test/random/expr/slt_good_100.test"]
-pass = 5447
+pass = 9775
 
 [files."test/random/expr/slt_good_100.test".unsupported]
-aggregate = 4487
-"implicit cast real to int" = 74
-"operator in/2" = 3
+"implicit cast real to int" = 229
+"operator in/2" = 6
+"operator in/8" = 1
 
 [files."test/random/expr/slt_good_101.test"]
-pass = 5443
+pass = 9818
 
 [files."test/random/expr/slt_good_101.test".unsupported]
-aggregate = 4502
-"implicit cast real to int" = 67
+"implicit cast real to int" = 186
+"operator in/2" = 4
+"operator in/4" = 1
+"operator in/5" = 1
+"operator in/8" = 1
 
 [files."test/random/expr/slt_good_102.test"]
-pass = 5400
+pass = 9771
 
 [files."test/random/expr/slt_good_102.test".unsupported]
-aggregate = 4534
-"implicit cast real to int" = 76
-"operator in/2" = 2
+"implicit cast real to int" = 235
+"operator in/2" = 3
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_103.test"]
-pass = 5419
+pass = 9805
 
 [files."test/random/expr/slt_good_103.test".unsupported]
-aggregate = 4542
-"implicit cast real to int" = 48
-"operator in/2" = 2
+"implicit cast real to int" = 200
+"operator in/2" = 4
+"operator in/3" = 1
 "operator in/4" = 1
 
 [files."test/random/expr/slt_good_104.test"]
-pass = 5576
+pass = 9808
 
 [files."test/random/expr/slt_good_104.test".unsupported]
-aggregate = 4363
-"implicit cast real to int" = 73
+"implicit cast real to int" = 197
+"operator in/2" = 3
+"operator in/3" = 1
+"operator in/4" = 2
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_105.test"]
-pass = 5414
+pass = 9787
 
 [files."test/random/expr/slt_good_105.test".unsupported]
-aggregate = 4536
-"implicit cast real to int" = 62
+"implicit cast real to int" = 221
+"operator in/2" = 2
+"operator in/3" = 1
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_106.test"]
-pass = 5449
+pass = 9807
 
 [files."test/random/expr/slt_good_106.test".unsupported]
-aggregate = 4497
-"implicit cast real to int" = 65
-"operator in/3" = 1
+"implicit cast real to int" = 198
+"operator in/2" = 3
+"operator in/3" = 3
 
 [files."test/random/expr/slt_good_107.test"]
-pass = 5485
+pass = 9799
 
 [files."test/random/expr/slt_good_107.test".unsupported]
-aggregate = 4464
-"implicit cast real to int" = 62
-"operator in/3" = 1
+"implicit cast real to int" = 204
+"operator in/2" = 3
+"operator in/3" = 4
+"operator in/4" = 1
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_108.test"]
-pass = 5537
+pass = 9816
 
 [files."test/random/expr/slt_good_108.test".unsupported]
-aggregate = 4416
-"implicit cast real to int" = 59
+"implicit cast real to int" = 191
+"operator in/2" = 4
+"operator in/3" = 1
 
 [files."test/random/expr/slt_good_109.test"]
-pass = 5725
+pass = 9800
 
 [files."test/random/expr/slt_good_109.test".unsupported]
-aggregate = 4227
-"implicit cast real to int" = 59
-"operator in/2" = 1
+"implicit cast real to int" = 202
+"operator in/2" = 5
+"operator in/3" = 3
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_11.test"]
-pass = 5487
+pass = 9811
 
 [files."test/random/expr/slt_good_11.test".unsupported]
-aggregate = 4454
-"implicit cast real to int" = 71
+"implicit cast real to int" = 192
+"operator in/2" = 3
+"operator in/3" = 1
+"operator in/4" = 2
+"operator in/5" = 3
 
 [files."test/random/expr/slt_good_110.test"]
-pass = 5532
+pass = 9770
 
 [files."test/random/expr/slt_good_110.test".unsupported]
-aggregate = 4405
-"implicit cast real to int" = 75
+"implicit cast real to int" = 232
+"operator in/2" = 3
+"operator in/3" = 3
+"operator in/4" = 1
+"operator in/5" = 1
+"operator in/6" = 1
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_111.test"]
-pass = 5475
+pass = 9796
 
 [files."test/random/expr/slt_good_111.test".unsupported]
-aggregate = 4464
-"implicit cast real to int" = 71
-"operator in/2" = 2
+"implicit cast real to int" = 205
+"operator in/2" = 8
+"operator in/3" = 1
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_112.test"]
-pass = 5444
+pass = 9813
 
 [files."test/random/expr/slt_good_112.test".unsupported]
-aggregate = 4515
-"implicit cast real to int" = 52
-"operator in/2" = 1
+"implicit cast real to int" = 191
+"operator in/2" = 4
+"operator in/4" = 2
+"operator in/5" = 1
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_113.test"]
-pass = 5444
+pass = 9786
 
 [files."test/random/expr/slt_good_113.test".unsupported]
-aggregate = 4517
-"implicit cast real to int" = 50
-"operator in/2" = 1
+"implicit cast real to int" = 218
+"operator in/2" = 6
+"operator in/4" = 1
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_114.test"]
-pass = 5548
+pass = 9804
 
 [files."test/random/expr/slt_good_114.test".unsupported]
-aggregate = 4402
-"implicit cast real to int" = 61
-"operator in/2" = 1
+"implicit cast real to int" = 199
+"operator in/2" = 2
+"operator in/3" = 3
+"operator in/4" = 1
+"operator in/5" = 1
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_115.test"]
-pass = 5487
+pass = 9783
 
 [files."test/random/expr/slt_good_115.test".unsupported]
-aggregate = 4456
-"implicit cast real to int" = 69
+"implicit cast real to int" = 218
+"operator in/2" = 4
+"operator in/3" = 2
+"operator in/4" = 3
 
 [files."test/random/expr/slt_good_116.test"]
-pass = 5453
+pass = 9789
 
 [files."test/random/expr/slt_good_116.test".unsupported]
-aggregate = 4490
-"implicit cast real to int" = 69
+"implicit cast real to int" = 220
+"operator in/2" = 1
+"operator in/3" = 1
 
 [files."test/random/expr/slt_good_117.test"]
-pass = 5477
+pass = 9784
 
 [files."test/random/expr/slt_good_117.test".unsupported]
-aggregate = 4458
-"implicit cast real to int" = 76
-"operator in/2" = 1
+"implicit cast real to int" = 219
+"operator in/2" = 5
+"operator in/3" = 2
+"operator in/4" = 1
 
 [files."test/random/expr/slt_good_118.test"]
-pass = 5424
+pass = 9790
 
 [files."test/random/expr/slt_good_118.test".unsupported]
-aggregate = 4515
-"implicit cast real to int" = 72
-"operator in/2" = 1
+"implicit cast real to int" = 215
+"operator in/2" = 3
+"operator in/3" = 2
+"operator in/9" = 1
 
 [files."test/random/expr/slt_good_119.test"]
-pass = 4883
+pass = 8750
 
 [files."test/random/expr/slt_good_119.test".unsupported]
-aggregate = 4000
-"implicit cast real to int" = 55
+"implicit cast real to int" = 184
+"operator in/2" = 3
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_12.test"]
-pass = 5492
+pass = 9804
 
 [files."test/random/expr/slt_good_12.test".unsupported]
-aggregate = 4469
-"implicit cast real to int" = 50
-"operator in/2" = 1
+"implicit cast real to int" = 201
+"operator in/2" = 5
+"operator in/4" = 1
 
 [files."test/random/expr/slt_good_13.test"]
-pass = 6159
+pass = 9840
 
 [files."test/random/expr/slt_good_13.test".unsupported]
-aggregate = 3788
-"implicit cast real to int" = 64
-"operator in/2" = 1
+"implicit cast real to int" = 164
+"operator in/2" = 6
+"operator in/3" = 1
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_14.test"]
-pass = 5451
+pass = 9794
 
 [files."test/random/expr/slt_good_14.test".unsupported]
-aggregate = 4499
-"implicit cast real to int" = 60
-"operator in/2" = 2
+"implicit cast real to int" = 209
+"operator in/2" = 7
+"operator in/3" = 1
 
 [files."test/random/expr/slt_good_15.test"]
-pass = 5446
+pass = 9757
 
 [files."test/random/expr/slt_good_15.test".unsupported]
-aggregate = 4494
-"implicit cast real to int" = 72
-
-[files."test/random/expr/slt_good_16.test"]
-pass = 5469
-
-[files."test/random/expr/slt_good_16.test".unsupported]
-aggregate = 4480
-"implicit cast real to int" = 63
-
-[files."test/random/expr/slt_good_17.test"]
-pass = 5385
-
-[files."test/random/expr/slt_good_17.test".unsupported]
-aggregate = 4566
-"implicit cast real to int" = 61
-
-[files."test/random/expr/slt_good_18.test"]
-pass = 5417
-
-[files."test/random/expr/slt_good_18.test".unsupported]
-aggregate = 4524
-"implicit cast real to int" = 70
-"operator in/3" = 1
-
-[files."test/random/expr/slt_good_19.test"]
-pass = 5469
-
-[files."test/random/expr/slt_good_19.test".unsupported]
-aggregate = 4462
-"implicit cast real to int" = 81
-
-[files."test/random/expr/slt_good_2.test"]
-pass = 6639
-
-[files."test/random/expr/slt_good_2.test".unsupported]
-aggregate = 3308
-"implicit cast real to int" = 65
-
-[files."test/random/expr/slt_good_20.test"]
-pass = 5490
-
-[files."test/random/expr/slt_good_20.test".unsupported]
-aggregate = 4467
-"implicit cast real to int" = 54
-
-[files."test/random/expr/slt_good_21.test"]
-pass = 5519
-
-[files."test/random/expr/slt_good_21.test".unsupported]
-aggregate = 4432
-"implicit cast real to int" = 60
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_22.test"]
-pass = 5529
-
-[files."test/random/expr/slt_good_22.test".unsupported]
-aggregate = 4418
-"implicit cast real to int" = 64
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_23.test"]
-pass = 5593
-
-[files."test/random/expr/slt_good_23.test".unsupported]
-aggregate = 4347
-"implicit cast real to int" = 71
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_24.test"]
-pass = 5959
-
-[files."test/random/expr/slt_good_24.test".unsupported]
-aggregate = 3977
-"implicit cast real to int" = 75
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_25.test"]
-pass = 5800
-
-[files."test/random/expr/slt_good_25.test".unsupported]
-aggregate = 4150
-"implicit cast real to int" = 61
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_26.test"]
-pass = 5772
-
-[files."test/random/expr/slt_good_26.test".unsupported]
-aggregate = 4168
-"implicit cast real to int" = 71
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_27.test"]
-pass = 5722
-
-[files."test/random/expr/slt_good_27.test".unsupported]
-aggregate = 4229
-"implicit cast real to int" = 61
-
-[files."test/random/expr/slt_good_28.test"]
-pass = 5698
-
-[files."test/random/expr/slt_good_28.test".unsupported]
-aggregate = 4257
-"implicit cast real to int" = 54
+"implicit cast real to int" = 247
 "operator in/2" = 2
 "operator in/3" = 1
+"operator in/4" = 2
+"operator in/8" = 1
+
+[files."test/random/expr/slt_good_16.test"]
+pass = 9789
+
+[files."test/random/expr/slt_good_16.test".unsupported]
+"implicit cast real to int" = 220
+"operator in/2" = 1
+"operator in/3" = 2
+
+[files."test/random/expr/slt_good_17.test"]
+pass = 9789
+
+[files."test/random/expr/slt_good_17.test".unsupported]
+"implicit cast real to int" = 214
+"operator in/2" = 3
+"operator in/4" = 4
+"operator in/6" = 1
+
+[files."test/random/expr/slt_good_18.test"]
+pass = 9774
+
+[files."test/random/expr/slt_good_18.test".unsupported]
+"implicit cast real to int" = 230
+"operator in/2" = 6
+"operator in/3" = 1
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_19.test"]
+pass = 9799
+
+[files."test/random/expr/slt_good_19.test".unsupported]
+"implicit cast real to int" = 207
+"operator in/2" = 5
+"operator in/6" = 1
+
+[files."test/random/expr/slt_good_2.test"]
+pass = 9841
+
+[files."test/random/expr/slt_good_2.test".unsupported]
+"implicit cast real to int" = 164
+"operator in/2" = 3
+"operator in/3" = 2
+"operator in/4" = 1
+"operator in/8" = 1
+
+[files."test/random/expr/slt_good_20.test"]
+pass = 9828
+
+[files."test/random/expr/slt_good_20.test".unsupported]
+"implicit cast real to int" = 176
+"operator in/2" = 6
+
+[files."test/random/expr/slt_good_21.test"]
+pass = 9816
+
+[files."test/random/expr/slt_good_21.test".unsupported]
+"implicit cast real to int" = 191
+"operator in/2" = 3
+"operator in/3" = 2
+
+[files."test/random/expr/slt_good_22.test"]
+pass = 9804
+
+[files."test/random/expr/slt_good_22.test".unsupported]
+"implicit cast real to int" = 202
+"operator in/2" = 5
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_23.test"]
+pass = 9807
+
+[files."test/random/expr/slt_good_23.test".unsupported]
+"implicit cast real to int" = 202
+"operator in/2" = 2
+
+[files."test/random/expr/slt_good_24.test"]
+pass = 9826
+
+[files."test/random/expr/slt_good_24.test".unsupported]
+"implicit cast real to int" = 182
+"operator in/2" = 2
+
+[files."test/random/expr/slt_good_25.test"]
+pass = 9809
+
+[files."test/random/expr/slt_good_25.test".unsupported]
+"implicit cast real to int" = 192
+"operator in/2" = 8
+"operator in/3" = 1
+"operator in/4" = 1
+"operator in/7" = 1
+
+[files."test/random/expr/slt_good_26.test"]
+pass = 9819
+
+[files."test/random/expr/slt_good_26.test".unsupported]
+"implicit cast real to int" = 186
+"operator in/2" = 4
+"operator in/5" = 1
+"operator in/6" = 2
+
+[files."test/random/expr/slt_good_27.test"]
+pass = 9815
+
+[files."test/random/expr/slt_good_27.test".unsupported]
+"implicit cast real to int" = 190
+"operator in/2" = 4
+"operator in/3" = 2
+
+[files."test/random/expr/slt_good_28.test"]
+pass = 9816
+
+[files."test/random/expr/slt_good_28.test".unsupported]
+"implicit cast real to int" = 185
+"operator in/2" = 7
+"operator in/3" = 2
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_29.test"]
-pass = 6575
+pass = 9861
 
 [files."test/random/expr/slt_good_29.test".unsupported]
-aggregate = 3378
-"implicit cast real to int" = 58
-"operator in/2" = 1
+"implicit cast real to int" = 143
+"operator in/2" = 6
+"operator in/3" = 1
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_3.test"]
-pass = 5350
+pass = 9794
 
 [files."test/random/expr/slt_good_3.test".unsupported]
-aggregate = 4605
-"implicit cast real to int" = 57
+"implicit cast real to int" = 210
+"operator in/2" = 7
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_30.test"]
-pass = 6197
+pass = 9841
 
 [files."test/random/expr/slt_good_30.test".unsupported]
-aggregate = 3745
-"implicit cast real to int" = 69
-"operator in/2" = 1
+"implicit cast real to int" = 167
+"operator in/2" = 2
 
 [files."test/random/expr/slt_good_31.test"]
-pass = 5903
+pass = 9823
 
 [files."test/random/expr/slt_good_31.test".unsupported]
-aggregate = 4043
-"implicit cast real to int" = 65
-"operator in/2" = 1
+"implicit cast real to int" = 181
+"operator in/2" = 7
+"operator in/3" = 1
 
 [files."test/random/expr/slt_good_32.test"]
-pass = 5930
+pass = 9822
 
 [files."test/random/expr/slt_good_32.test".unsupported]
-aggregate = 3976
-"implicit cast real to int" = 106
+"implicit cast real to int" = 190
 
 [files."test/random/expr/slt_good_33.test"]
-pass = 5824
+pass = 9813
 
 [files."test/random/expr/slt_good_33.test".unsupported]
-aggregate = 4112
-"implicit cast real to int" = 75
-"operator in/2" = 1
+"implicit cast real to int" = 190
+"operator in/2" = 4
+"operator in/4" = 1
+"operator in/5" = 1
+"operator in/6" = 2
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_34.test"]
-pass = 5688
+pass = 9792
 
 [files."test/random/expr/slt_good_34.test".unsupported]
-aggregate = 4243
-"implicit cast real to int" = 81
+"implicit cast real to int" = 218
+"operator in/2" = 2
 
 [files."test/random/expr/slt_good_35.test"]
-pass = 5666
+pass = 9830
 
 [files."test/random/expr/slt_good_35.test".unsupported]
-aggregate = 4291
-"implicit cast real to int" = 55
+"implicit cast real to int" = 178
+"operator in/2" = 3
+"operator in/3" = 1
 
 [files."test/random/expr/slt_good_36.test"]
-pass = 5565
+pass = 9812
 
 [files."test/random/expr/slt_good_36.test".unsupported]
-aggregate = 4382
-"implicit cast real to int" = 64
-"operator in/4" = 1
+"implicit cast real to int" = 192
+"operator in/2" = 4
+"operator in/3" = 1
+"operator in/4" = 3
 
 [files."test/random/expr/slt_good_37.test"]
-pass = 5593
+pass = 9786
 
 [files."test/random/expr/slt_good_37.test".unsupported]
-aggregate = 4345
-"implicit cast real to int" = 73
-"operator in/2" = 1
+"implicit cast real to int" = 219
+"operator in/2" = 5
+"operator in/3" = 1
+"operator in/4" = 1
 
 [files."test/random/expr/slt_good_38.test"]
-pass = 5566
+pass = 9782
 
 [files."test/random/expr/slt_good_38.test".unsupported]
-aggregate = 4383
-"implicit cast real to int" = 62
-"operator in/2" = 1
+"implicit cast real to int" = 223
+"operator in/2" = 3
+"operator in/3" = 1
+"operator in/4" = 3
 
 [files."test/random/expr/slt_good_39.test"]
-pass = 5493
+pass = 9786
 
 [files."test/random/expr/slt_good_39.test".unsupported]
-aggregate = 4463
-"implicit cast real to int" = 54
-"operator in/2" = 1
+"implicit cast real to int" = 218
+"operator in/2" = 5
 "operator in/3" = 1
+"operator in/7" = 1
+"operator in/8" = 1
 
 [files."test/random/expr/slt_good_4.test"]
-pass = 5400
+pass = 9778
 
 [files."test/random/expr/slt_good_4.test".unsupported]
-aggregate = 4540
-"implicit cast real to int" = 72
+"implicit cast real to int" = 229
+"operator in/3" = 1
+"operator in/4" = 2
+"operator in/5" = 1
+"operator in/8" = 1
 
 [files."test/random/expr/slt_good_40.test"]
-pass = 5454
+pass = 9773
 
 [files."test/random/expr/slt_good_40.test".unsupported]
-aggregate = 4491
-"implicit cast real to int" = 66
-"operator in/3" = 1
+"implicit cast real to int" = 227
+"operator in/2" = 8
+"operator in/3" = 3
+"operator in/4" = 1
 
 [files."test/random/expr/slt_good_41.test"]
-pass = 5479
+pass = 9802
 
 [files."test/random/expr/slt_good_41.test".unsupported]
-aggregate = 4472
-"implicit cast real to int" = 61
+"implicit cast real to int" = 208
+"operator in/2" = 2
 
 [files."test/random/expr/slt_good_42.test"]
-pass = 5521
+pass = 9822
 
 [files."test/random/expr/slt_good_42.test".unsupported]
-aggregate = 4428
-"implicit cast real to int" = 62
-"operator in/2" = 1
+"implicit cast real to int" = 185
+"operator in/2" = 4
 
 [files."test/random/expr/slt_good_43.test"]
-pass = 5465
+pass = 9815
 
 [files."test/random/expr/slt_good_43.test".unsupported]
-aggregate = 4447
-"implicit cast real to int" = 100
+"implicit cast real to int" = 196
+"operator in/2" = 1
 
 [files."test/random/expr/slt_good_44.test"]
-pass = 5592
+pass = 9822
 
 [files."test/random/expr/slt_good_44.test".unsupported]
-aggregate = 4372
-"implicit cast real to int" = 47
+"implicit cast real to int" = 184
+"operator in/2" = 4
 "operator in/4" = 1
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_45.test"]
-pass = 5585
+pass = 9787
 
 [files."test/random/expr/slt_good_45.test".unsupported]
-aggregate = 4355
-"implicit cast real to int" = 71
+"implicit cast real to int" = 218
+"operator in/2" = 4
+"operator in/3" = 1
 "operator in/4" = 1
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_46.test"]
-pass = 5630
+pass = 9783
 
 [files."test/random/expr/slt_good_46.test".unsupported]
-aggregate = 4315
-"implicit cast real to int" = 66
-"operator in/2" = 1
+"implicit cast real to int" = 221
+"operator in/2" = 6
+"operator in/3" = 2
 
 [files."test/random/expr/slt_good_47.test"]
-pass = 5542
+pass = 9798
 
 [files."test/random/expr/slt_good_47.test".unsupported]
-aggregate = 4408
-"implicit cast real to int" = 61
-"operator in/2" = 1
+"implicit cast real to int" = 204
+"operator in/2" = 8
+"operator in/5" = 1
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_48.test"]
-pass = 5572
+pass = 9811
 
 [files."test/random/expr/slt_good_48.test".unsupported]
-aggregate = 4379
-"implicit cast real to int" = 59
-"operator in/2" = 1
+"implicit cast real to int" = 194
+"operator in/2" = 3
+"operator in/3" = 1
 "operator in/5" = 1
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_49.test"]
-pass = 5533
+pass = 9777
 
 [files."test/random/expr/slt_good_49.test".unsupported]
-aggregate = 4426
-"implicit cast real to int" = 51
-"operator in/3" = 1
-
-[files."test/random/expr/slt_good_5.test"]
-pass = 5377
-
-[files."test/random/expr/slt_good_5.test".unsupported]
-aggregate = 4552
-"implicit cast real to int" = 82
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_50.test"]
-pass = 5515
-
-[files."test/random/expr/slt_good_50.test".unsupported]
-aggregate = 4430
-"implicit cast real to int" = 67
-
-[files."test/random/expr/slt_good_51.test"]
-pass = 5467
-
-[files."test/random/expr/slt_good_51.test".unsupported]
-aggregate = 4485
-"implicit cast real to int" = 59
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_52.test"]
-pass = 5542
-
-[files."test/random/expr/slt_good_52.test".unsupported]
-aggregate = 4394
-"implicit cast real to int" = 76
-
-[files."test/random/expr/slt_good_53.test"]
-pass = 5515
-
-[files."test/random/expr/slt_good_53.test".unsupported]
-aggregate = 4433
-"implicit cast real to int" = 63
-
-[files."test/random/expr/slt_good_54.test"]
-pass = 5414
-
-[files."test/random/expr/slt_good_54.test".unsupported]
-aggregate = 4499
-"implicit cast real to int" = 99
-
-[files."test/random/expr/slt_good_55.test"]
-pass = 5630
-
-[files."test/random/expr/slt_good_55.test".unsupported]
-aggregate = 4318
-"implicit cast real to int" = 63
+"implicit cast real to int" = 223
+"operator in/2" = 5
+"operator in/3" = 2
+"operator in/4" = 2
 "operator in/5" = 1
 
+[files."test/random/expr/slt_good_5.test"]
+pass = 9784
+
+[files."test/random/expr/slt_good_5.test".unsupported]
+"implicit cast real to int" = 222
+"operator in/2" = 4
+"operator in/4" = 2
+
+[files."test/random/expr/slt_good_50.test"]
+pass = 9792
+
+[files."test/random/expr/slt_good_50.test".unsupported]
+"implicit cast real to int" = 211
+"operator in/2" = 3
+"operator in/3" = 1
+"operator in/4" = 2
+"operator in/5" = 1
+
+[files."test/random/expr/slt_good_51.test"]
+pass = 9799
+
+[files."test/random/expr/slt_good_51.test".unsupported]
+"implicit cast real to int" = 207
+"operator in/2" = 3
+"operator in/4" = 1
+"operator in/7" = 1
+"operator in/9" = 1
+
+[files."test/random/expr/slt_good_52.test"]
+pass = 9795
+
+[files."test/random/expr/slt_good_52.test".unsupported]
+"implicit cast real to int" = 210
+"operator in/12" = 1
+"operator in/2" = 2
+"operator in/3" = 2
+"operator in/5" = 1
+"operator in/7" = 1
+
+[files."test/random/expr/slt_good_53.test"]
+pass = 9811
+
+[files."test/random/expr/slt_good_53.test".unsupported]
+"implicit cast real to int" = 196
+"operator in/2" = 2
+"operator in/5" = 1
+
+[files."test/random/expr/slt_good_54.test"]
+pass = 9804
+
+[files."test/random/expr/slt_good_54.test".unsupported]
+"implicit cast real to int" = 208
+
+[files."test/random/expr/slt_good_55.test"]
+pass = 9816
+
+[files."test/random/expr/slt_good_55.test".unsupported]
+"implicit cast real to int" = 190
+"operator in/2" = 1
+"operator in/3" = 1
+"operator in/4" = 1
+"operator in/5" = 1
+"operator in/6" = 1
+
 [files."test/random/expr/slt_good_56.test"]
-pass = 5488
+pass = 9784
 
 [files."test/random/expr/slt_good_56.test".unsupported]
-aggregate = 4468
-"implicit cast real to int" = 56
+"implicit cast real to int" = 220
+"operator in/2" = 6
+"operator in/5" = 2
 
 [files."test/random/expr/slt_good_57.test"]
-pass = 5557
+pass = 9821
 
 [files."test/random/expr/slt_good_57.test".unsupported]
-aggregate = 4403
-"implicit cast real to int" = 52
+"implicit cast real to int" = 183
+"operator in/2" = 3
+"operator in/3" = 2
+"operator in/4" = 2
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_58.test"]
-pass = 5508
+pass = 9820
 
 [files."test/random/expr/slt_good_58.test".unsupported]
-aggregate = 4445
-"implicit cast real to int" = 59
+"implicit cast real to int" = 190
+"operator in/2" = 2
 
 [files."test/random/expr/slt_good_59.test"]
-pass = 5572
+pass = 9815
 
 [files."test/random/expr/slt_good_59.test".unsupported]
-aggregate = 4378
-"implicit cast real to int" = 62
+"implicit cast real to int" = 190
+"operator in/2" = 3
+"operator in/3" = 3
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_6.test"]
-pass = 5466
+pass = 9781
 
 [files."test/random/expr/slt_good_6.test".unsupported]
-aggregate = 4478
-"implicit cast real to int" = 66
+"implicit cast real to int" = 219
+"operator in/2" = 4
+"operator in/3" = 3
+"operator in/4" = 2
 
 [files."test/random/expr/slt_good_60.test"]
-pass = 5502
+pass = 9788
 
 [files."test/random/expr/slt_good_60.test".unsupported]
-aggregate = 4435
-"implicit cast real to int" = 75
+"implicit cast real to int" = 222
+"operator in/3" = 2
 
 [files."test/random/expr/slt_good_61.test"]
-pass = 5462
+pass = 9781
 
 [files."test/random/expr/slt_good_61.test".unsupported]
-aggregate = 4474
-"implicit cast real to int" = 75
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_62.test"]
-pass = 5478
-
-[files."test/random/expr/slt_good_62.test".unsupported]
-aggregate = 4465
-"implicit cast real to int" = 69
-
-[files."test/random/expr/slt_good_63.test"]
-pass = 5439
-
-[files."test/random/expr/slt_good_63.test".unsupported]
-aggregate = 4512
-"implicit cast real to int" = 60
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_64.test"]
-pass = 5460
-
-[files."test/random/expr/slt_good_64.test".unsupported]
-aggregate = 4484
-"implicit cast real to int" = 67
-
-[files."test/random/expr/slt_good_65.test"]
-pass = 5346
-
-[files."test/random/expr/slt_good_65.test".unsupported]
-aggregate = 4555
-"implicit cast real to int" = 111
-
-[files."test/random/expr/slt_good_66.test"]
-pass = 5392
-
-[files."test/random/expr/slt_good_66.test".unsupported]
-aggregate = 4537
-"implicit cast real to int" = 81
+"implicit cast real to int" = 223
+"operator in/2" = 4
+"operator in/3" = 2
 "operator in/4" = 1
 
+[files."test/random/expr/slt_good_62.test"]
+pass = 9806
+
+[files."test/random/expr/slt_good_62.test".unsupported]
+"implicit cast real to int" = 202
+"operator in/2" = 3
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_63.test"]
+pass = 9803
+
+[files."test/random/expr/slt_good_63.test".unsupported]
+"implicit cast real to int" = 201
+"operator in/2" = 6
+"operator in/4" = 2
+
+[files."test/random/expr/slt_good_64.test"]
+pass = 9801
+
+[files."test/random/expr/slt_good_64.test".unsupported]
+"implicit cast real to int" = 208
+"operator in/3" = 1
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_65.test"]
+pass = 9793
+
+[files."test/random/expr/slt_good_65.test".unsupported]
+"implicit cast real to int" = 218
+"operator in/2" = 1
+
+[files."test/random/expr/slt_good_66.test"]
+pass = 9769
+
+[files."test/random/expr/slt_good_66.test".unsupported]
+"implicit cast real to int" = 235
+"operator in/2" = 2
+"operator in/3" = 1
+"operator in/4" = 4
+
 [files."test/random/expr/slt_good_67.test"]
-pass = 5497
+pass = 9813
 
 [files."test/random/expr/slt_good_67.test".unsupported]
-aggregate = 4455
-"implicit cast real to int" = 59
+"implicit cast real to int" = 194
+"operator in/2" = 4
 "operator in/3" = 1
 
 [files."test/random/expr/slt_good_68.test"]
-pass = 5460
+pass = 9771
 
 [files."test/random/expr/slt_good_68.test".unsupported]
-aggregate = 4470
-"implicit cast real to int" = 82
+"implicit cast real to int" = 234
+"operator in/2" = 3
+"operator in/3" = 1
+"operator in/4" = 1
+"operator in/5" = 1
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_69.test"]
-pass = 5549
+pass = 9814
 
 [files."test/random/expr/slt_good_69.test".unsupported]
-aggregate = 4410
-"implicit cast real to int" = 52
+"implicit cast real to int" = 190
+"operator in/2" = 4
+"operator in/3" = 2
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_7.test"]
-pass = 5476
+pass = 9779
 
 [files."test/random/expr/slt_good_7.test".unsupported]
-aggregate = 4454
-"implicit cast real to int" = 81
-"operator in/2" = 1
+"implicit cast real to int" = 223
+"operator in/2" = 4
+"operator in/3" = 2
+"operator in/5" = 1
+"operator in/6" = 1
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_70.test"]
-pass = 5507
+pass = 9784
 
 [files."test/random/expr/slt_good_70.test".unsupported]
-aggregate = 4433
-"implicit cast real to int" = 72
+"implicit cast real to int" = 222
+"operator in/2" = 3
+"operator in/6" = 3
 
 [files."test/random/expr/slt_good_71.test"]
-pass = 5532
+pass = 9791
 
 [files."test/random/expr/slt_good_71.test".unsupported]
-aggregate = 4414
-"implicit cast real to int" = 66
+"implicit cast real to int" = 216
+"operator in/2" = 4
 
 [files."test/random/expr/slt_good_72.test"]
-pass = 5511
+pass = 9803
 
 [files."test/random/expr/slt_good_72.test".unsupported]
-aggregate = 4443
-"implicit cast real to int" = 57
-"operator in/2" = 1
+"implicit cast real to int" = 199
+"operator in/2" = 5
+"operator in/3" = 2
+"operator in/5" = 1
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_73.test"]
-pass = 5506
+pass = 9799
 
 [files."test/random/expr/slt_good_73.test".unsupported]
-aggregate = 4435
-"implicit cast real to int" = 70
-"operator in/2" = 1
+"implicit cast real to int" = 206
+"operator in/2" = 3
+"operator in/3" = 3
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_74.test"]
-pass = 5504
+pass = 9800
 
 [files."test/random/expr/slt_good_74.test".unsupported]
-aggregate = 4442
-"implicit cast real to int" = 65
-"operator in/3" = 1
+"implicit cast real to int" = 205
+"operator in/2" = 4
+"operator in/3" = 2
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_75.test"]
-pass = 5422
+pass = 9796
 
 [files."test/random/expr/slt_good_75.test".unsupported]
-aggregate = 4512
-"implicit cast real to int" = 78
+"implicit cast real to int" = 209
+"operator in/2" = 3
+"operator in/4" = 2
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_76.test"]
-pass = 5166
+pass = 9789
 
 [files."test/random/expr/slt_good_76.test".unsupported]
-aggregate = 4735
-"implicit cast real to int" = 111
+"implicit cast real to int" = 222
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_77.test"]
-pass = 5432
+pass = 9810
 
 [files."test/random/expr/slt_good_77.test".unsupported]
-aggregate = 4521
-"implicit cast real to int" = 58
+"implicit cast real to int" = 194
+"operator in/2" = 5
 "operator in/4" = 1
+"operator in/5" = 1
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_78.test"]
-pass = 5526
+pass = 9804
 
 [files."test/random/expr/slt_good_78.test".unsupported]
-aggregate = 4410
-"implicit cast real to int" = 74
-"operator in/2" = 2
+"implicit cast real to int" = 200
+"operator in/2" = 4
+"operator in/3" = 2
+"operator in/5" = 1
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_79.test"]
-pass = 5497
+pass = 9803
 
 [files."test/random/expr/slt_good_79.test".unsupported]
-aggregate = 4446
-"implicit cast real to int" = 66
+"implicit cast real to int" = 200
+"operator in/2" = 6
+"operator in/3" = 2
+
+[files."test/random/expr/slt_good_8.test"]
+pass = 9775
+
+[files."test/random/expr/slt_good_8.test".unsupported]
+"implicit cast real to int" = 231
+"operator in/2" = 4
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_80.test"]
+pass = 9794
+
+[files."test/random/expr/slt_good_80.test".unsupported]
+"implicit cast real to int" = 206
+"operator in/2" = 5
+"operator in/3" = 1
+"operator in/4" = 3
+"operator in/6" = 1
+"operator in/8" = 1
+
+[files."test/random/expr/slt_good_81.test"]
+pass = 9797
+
+[files."test/random/expr/slt_good_81.test".unsupported]
+"implicit cast real to int" = 205
+"operator in/2" = 7
+"operator in/4" = 1
+"operator in/5" = 1
+"operator in/7" = 1
+
+[files."test/random/expr/slt_good_82.test"]
+pass = 9777
+
+[files."test/random/expr/slt_good_82.test".unsupported]
+"implicit cast real to int" = 231
+"operator in/2" = 2
+"operator in/3" = 1
+"operator in/4" = 1
+
+[files."test/random/expr/slt_good_83.test"]
+pass = 9809
+
+[files."test/random/expr/slt_good_83.test".unsupported]
+"implicit cast real to int" = 200
 "operator in/2" = 2
 "operator in/3" = 1
 
-[files."test/random/expr/slt_good_8.test"]
-pass = 5475
-
-[files."test/random/expr/slt_good_8.test".unsupported]
-aggregate = 4465
-"implicit cast real to int" = 70
-"operator in/2" = 2
-
-[files."test/random/expr/slt_good_80.test"]
-pass = 5474
-
-[files."test/random/expr/slt_good_80.test".unsupported]
-aggregate = 4465
-"implicit cast real to int" = 73
-
-[files."test/random/expr/slt_good_81.test"]
-pass = 5608
-
-[files."test/random/expr/slt_good_81.test".unsupported]
-aggregate = 4344
-"implicit cast real to int" = 59
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_82.test"]
-pass = 5496
-
-[files."test/random/expr/slt_good_82.test".unsupported]
-aggregate = 4452
-"implicit cast real to int" = 64
-
-[files."test/random/expr/slt_good_83.test"]
-pass = 5454
-
-[files."test/random/expr/slt_good_83.test".unsupported]
-aggregate = 4506
-"implicit cast real to int" = 52
-
 [files."test/random/expr/slt_good_84.test"]
-pass = 5509
+pass = 9797
 
 [files."test/random/expr/slt_good_84.test".unsupported]
-aggregate = 4430
-"implicit cast real to int" = 70
-"operator in/2" = 1
-"operator in/4" = 1
+"implicit cast real to int" = 207
+"operator in/2" = 2
+"operator in/3" = 3
+"operator in/4" = 2
 
 [files."test/random/expr/slt_good_85.test"]
-pass = 5476
+pass = 9797
 
 [files."test/random/expr/slt_good_85.test".unsupported]
-aggregate = 4482
-"implicit cast real to int" = 52
+"implicit cast real to int" = 205
+"operator in/2" = 8
 "operator in/3" = 1
 "operator in/4" = 1
 
 [files."test/random/expr/slt_good_86.test"]
-pass = 5414
+pass = 9817
 
 [files."test/random/expr/slt_good_86.test".unsupported]
-aggregate = 4550
-"implicit cast real to int" = 48
+"implicit cast real to int" = 186
+"operator in/2" = 5
+"operator in/3" = 3
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_87.test"]
-pass = 5184
+pass = 9823
 
 [files."test/random/expr/slt_good_87.test".unsupported]
-aggregate = 4741
-"implicit cast real to int" = 87
+"implicit cast real to int" = 188
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_88.test"]
-pass = 5431
+pass = 9772
 
 [files."test/random/expr/slt_good_88.test".unsupported]
-aggregate = 4520
-"implicit cast real to int" = 61
+"implicit cast real to int" = 238
+"operator in/2" = 1
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_89.test"]
-pass = 5530
+pass = 9792
 
 [files."test/random/expr/slt_good_89.test".unsupported]
-aggregate = 4414
-"implicit cast real to int" = 66
-"operator in/2" = 1
-"operator in/3" = 1
+"implicit cast real to int" = 214
+"operator in/2" = 3
+"operator in/3" = 3
 
 [files."test/random/expr/slt_good_9.test"]
-pass = 5526
+pass = 9790
 
 [files."test/random/expr/slt_good_9.test".unsupported]
-aggregate = 4421
-"implicit cast real to int" = 64
+"implicit cast real to int" = 216
+"operator in/2" = 2
+"operator in/3" = 3
 "operator in/6" = 1
 
 [files."test/random/expr/slt_good_90.test"]
-pass = 5574
+pass = 9787
 
 [files."test/random/expr/slt_good_90.test".unsupported]
-aggregate = 4374
-"implicit cast real to int" = 63
-"operator in/2" = 1
-
-[files."test/random/expr/slt_good_91.test"]
-pass = 5431
-
-[files."test/random/expr/slt_good_91.test".unsupported]
-aggregate = 4504
-"implicit cast real to int" = 74
-"operator in/2" = 2
+"implicit cast real to int" = 218
+"operator in/2" = 6
 "operator in/3" = 1
 
+[files."test/random/expr/slt_good_91.test"]
+pass = 9798
+
+[files."test/random/expr/slt_good_91.test".unsupported]
+"implicit cast real to int" = 208
+"operator in/2" = 3
+"operator in/3" = 1
+"operator in/4" = 1
+
 [files."test/random/expr/slt_good_92.test"]
-pass = 5501
+pass = 9799
 
 [files."test/random/expr/slt_good_92.test".unsupported]
-aggregate = 4440
-"implicit cast real to int" = 71
+"implicit cast real to int" = 204
+"operator in/2" = 4
+"operator in/3" = 2
+"operator in/4" = 1
+"operator in/5" = 1
+"operator in/7" = 1
 
 [files."test/random/expr/slt_good_93.test"]
-pass = 5497
+pass = 9816
 
 [files."test/random/expr/slt_good_93.test".unsupported]
-aggregate = 4457
-"implicit cast real to int" = 57
-"operator in/2" = 1
+"implicit cast real to int" = 190
+"operator in/2" = 5
+"operator in/3" = 1
 
 [files."test/random/expr/slt_good_94.test"]
-pass = 5532
+pass = 9800
 
 [files."test/random/expr/slt_good_94.test".unsupported]
-aggregate = 4414
-"implicit cast real to int" = 66
+"implicit cast real to int" = 210
+"operator in/2" = 1
+"operator in/6" = 1
 
 [files."test/random/expr/slt_good_95.test"]
-pass = 5530
+pass = 9806
 
 [files."test/random/expr/slt_good_95.test".unsupported]
-aggregate = 4420
-"implicit cast real to int" = 61
-"operator in/2" = 1
+"implicit cast real to int" = 203
+"operator in/2" = 3
 
 [files."test/random/expr/slt_good_96.test"]
-pass = 5418
+pass = 9798
 
 [files."test/random/expr/slt_good_96.test".unsupported]
-aggregate = 4539
-"implicit cast real to int" = 55
+"implicit cast real to int" = 207
+"operator in/2" = 5
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_97.test"]
-pass = 5355
+pass = 9787
 
 [files."test/random/expr/slt_good_97.test".unsupported]
-aggregate = 4595
-"implicit cast real to int" = 62
+"implicit cast real to int" = 222
+"operator in/2" = 1
+"operator in/3" = 1
+"operator in/5" = 1
 
 [files."test/random/expr/slt_good_98.test"]
-pass = 5201
+pass = 9805
 
 [files."test/random/expr/slt_good_98.test".unsupported]
-aggregate = 4723
-"implicit cast real to int" = 88
+"implicit cast real to int" = 205
+"operator in/2" = 1
+"operator in/3" = 1
 
 [files."test/random/expr/slt_good_99.test"]
-pass = 5360
+pass = 9811
 
 [files."test/random/expr/slt_good_99.test".unsupported]
-aggregate = 4584
-"implicit cast real to int" = 66
-"operator in/2" = 1
+"implicit cast real to int" = 192
+"operator in/2" = 5
+"operator in/4" = 1
+"operator in/6" = 1
 
 [files."test/random/groupby/slt_good_0.test"]
-pass = 12
+pass = 9014
 
 [files."test/random/groupby/slt_good_0.test".unsupported]
-"group by" = 9038
+"implicit cast real to int" = 29
+"operator in/2" = 7
 
 [files."test/random/groupby/slt_good_1.test"]
-pass = 13
+pass = 8936
 
 [files."test/random/groupby/slt_good_1.test".unsupported]
-"group by" = 8962
+"implicit cast real to int" = 27
+"operator in/2" = 12
 
 [files."test/random/groupby/slt_good_10.test"]
-pass = 12
+pass = 8569
 
 [files."test/random/groupby/slt_good_10.test".unsupported]
-"group by" = 8820
+"implicit cast real to int" = 220
+"operator in/2" = 41
+"operator in/3" = 2
 
 [files."test/random/groupby/slt_good_11.test"]
-pass = 12
+pass = 8482
 
 [files."test/random/groupby/slt_good_11.test".unsupported]
-"group by" = 8866
+"implicit cast real to int" = 186
+"operator in/2" = 170
+"operator in/3" = 16
+"operator in/4" = 6
+"operator in/5" = 6
+"operator in/6" = 2
+"operator in/7" = 3
+"operator in/8" = 1
 
 [files."test/random/groupby/slt_good_12.test"]
-pass = 12
+pass = 8574
 
 [files."test/random/groupby/slt_good_12.test".unsupported]
-"group by" = 8972
+"implicit cast real to int" = 144
+"operator in/2" = 199
+"operator in/3" = 37
+"operator in/4" = 12
+"operator in/5" = 4
+"operator in/6" = 5
+"operator in/7" = 2
 
 [files."test/random/groupby/slt_good_13.test"]
-pass = 12
+pass = 2875
 
 [files."test/random/groupby/slt_good_13.test".unsupported]
-"group by" = 2878
+"implicit cast real to int" = 15
 
 [files."test/random/groupby/slt_good_2.test"]
-pass = 12
+pass = 8868
 
 [files."test/random/groupby/slt_good_2.test".unsupported]
-"group by" = 8899
+"implicit cast real to int" = 33
+"operator in/2" = 10
 
 [files."test/random/groupby/slt_good_3.test"]
-pass = 12
+pass = 8873
 
 [files."test/random/groupby/slt_good_3.test".unsupported]
-"group by" = 8912
+"implicit cast real to int" = 22
+"operator in/2" = 29
 
 [files."test/random/groupby/slt_good_4.test"]
-pass = 12
+pass = 8810
 
 [files."test/random/groupby/slt_good_4.test".unsupported]
-"group by" = 8887
+"implicit cast real to int" = 27
+"operator in/2" = 61
 
 [files."test/random/groupby/slt_good_5.test"]
-pass = 12
+pass = 8851
 
 [files."test/random/groupby/slt_good_5.test".unsupported]
-"group by" = 8883
+"implicit cast real to int" = 24
+"operator in/2" = 20
 
 [files."test/random/groupby/slt_good_6.test"]
-pass = 12
+pass = 8993
 
 [files."test/random/groupby/slt_good_6.test".unsupported]
-"group by" = 9040
+"implicit cast real to int" = 47
+"operator in/2" = 12
 
 [files."test/random/groupby/slt_good_7.test"]
-pass = 12
+pass = 8859
 
 [files."test/random/groupby/slt_good_7.test".unsupported]
-"group by" = 8922
+"implicit cast real to int" = 39
+"operator in/2" = 35
 
 [files."test/random/groupby/slt_good_8.test"]
-pass = 12
+pass = 8827
 
 [files."test/random/groupby/slt_good_8.test".unsupported]
-"group by" = 8908
+"implicit cast real to int" = 67
+"operator in/2" = 26
 
 [files."test/random/groupby/slt_good_9.test"]
-pass = 12
+pass = 8563
 
 [files."test/random/groupby/slt_good_9.test".unsupported]
-"group by" = 8769
+"implicit cast real to int" = 166
+"operator in/2" = 46
+"operator in/3" = 6
 
 [files."test/random/select/slt_good_0.test"]
 pass = 9090

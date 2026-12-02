@@ -437,6 +437,135 @@ def keyIsId : Ty → Bool
   | .real => false
   | .int | .text | .bool | .int4 => true
 
+/-- Aggregate functions of `Postgres` (`SPEC.md` §5):
+* `countStar` (`COUNT(*)`) and `count t` (`COUNT(x)`) return 64-bit `int` (`bigint`).
+  As a deliberate M2 simplification, `count` wraps via `Int64.ofInt` rather than
+  raising overflow at `2^63` rows, so `aggErrorFree` holds for `count`, `min` and `max`.
+* `sum4` (`SUM(int4)`) returns 64-bit `int` (`bigint`), checked for 64-bit overflow.
+* `sum8` (`SUM(int8)`), `avg4` (`AVG(int4)`), and `avg8` (`AVG(int8)`) compute exact
+  integer sums and counts and return `real` (`float8`) — a deliberate M2 simplification
+  for PostgreSQL's `numeric` (exact `Int` accumulation preserves `aggPermInvariant`).
+* `sumR` (`SUM(real)`) and `avgR` (`AVG(real)`) accumulate left-to-right with checked
+  `float8` arithmetic (`aggPermInvariant = false`, `aggErrorFree = false`).
+* `min t` and `max t` return `t` using `cmp t`; `aggPermInvariant` and
+  `aggDupInsensitive` hold when `keyIsId t` holds (`int`, `int4`, `text`, `bool`),
+  and are `false` on `real` where `-0.0` and `+0.0` compare equal (`cmp = .eq`) yet
+  are distinct values. -/
+inductive AggOp : List Ty → Ty → Type where
+  | countStar : AggOp [] .int
+  | count (t : Ty) : AggOp [t] .int
+  | sum4 : AggOp [.int4] .int
+  | sum8 : AggOp [.int] .real
+  | sumR : AggOp [.real] .real
+  | avg4 : AggOp [.int4] .real
+  | avg8 : AggOp [.int] .real
+  | avgR : AggOp [.real] .real
+  | min (t : Ty) : AggOp [t] t
+  | max (t : Ty) : AggOp [t] t
+
+/-- Count non-`NULL` values in a single-column argument list. -/
+def countNonNull {t : Ty} : List (Args [t]) → Nat
+  | [] => 0
+  | .cons none .nil :: xs => countNonNull xs
+  | .cons (some _) .nil :: xs => countNonNull xs + 1
+
+/-- Exact integer sum and non-`NULL` count of `int4` arguments. -/
+def sumCount4 : List (Args [.int4]) → Int × Nat
+  | [] => (0, 0)
+  | .cons none .nil :: xs => sumCount4 xs
+  | .cons (some x) .nil :: xs =>
+    let (s, n) := sumCount4 xs
+    (x.toInt + s, n + 1)
+
+/-- Exact integer sum and non-`NULL` count of `int` (`int8`) arguments. -/
+def sumCount8 : List (Args [.int]) → Int × Nat
+  | [] => (0, 0)
+  | .cons none .nil :: xs => sumCount8 xs
+  | .cons (some x) .nil :: xs =>
+    let (s, n) := sumCount8 xs
+    (x.toInt + s, n + 1)
+
+/-- Left-to-right checked `float8` sum and non-`NULL` count. -/
+def sumCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Nat)) :=
+  xs.foldlM (init := none) fun acc row =>
+    match row with
+    | .cons none .nil => .ok acc
+    | .cons (some x) .nil =>
+      match acc with
+      | none => .ok (some (x, 1))
+      | some (s, n) => do
+        match ← addReal s x with
+        | some r => .ok (some (r, n + 1))
+        | none => .error ()
+
+/-- Fold non-`NULL` values of a single-column argument list with `pick`. -/
+def foldNonNull {t : Ty} (pick : Val t → Val t → Val t) : List (Args [t]) → Option (Val t)
+  | [] => none
+  | .cons none .nil :: xs => foldNonNull pick xs
+  | .cons (some x) .nil :: xs =>
+    match foldNonNull pick xs with
+    | none => some x
+    | some y => some (pick x y)
+
+/-- Convert an exact integer sum to `float8`, erroring if it overflows to `±Infinity`. -/
+def intSumToReal (s : Int) : Except Unit (Option Float) :=
+  let f := Float.ofInt s
+  if f.isInf then .error () else .ok (some f)
+
+/-- Average of an exact integer sum and positive count as `float8`. -/
+def intAvgToReal (s : Int) (n : Nat) : Except Unit (Option Float) :=
+  let f := Float.ofInt s
+  if f.isInf then .error () else divReal f (Float.ofNat n)
+
+/-- The meaning of each `Postgres` aggregate function. -/
+def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
+    AggOp args ret → List (Args args) → Except Unit (Option (Val ret))
+  | .countStar, xs => .ok (some (Int64.ofInt (Int.ofNat xs.length)))
+  | .count _, xs => .ok (some (Int64.ofInt (Int.ofNat (countNonNull xs))))
+  | .sum4, xs =>
+    let (s, n) := sumCount4 xs
+    if n == 0 then .ok none else checked s
+  | .sum8, xs =>
+    let (s, n) := sumCount8 xs
+    if n == 0 then .ok none else intSumToReal s
+  | .sumR, xs => do
+    match ← sumCountReal xs with
+    | none => .ok none
+    | some (s, _) => .ok (some s)
+  | .avg4, xs =>
+    let (s, n) := sumCount4 xs
+    if n == 0 then .ok none else intAvgToReal s n
+  | .avg8, xs =>
+    let (s, n) := sumCount8 xs
+    if n == 0 then .ok none else intAvgToReal s n
+  | .avgR, xs => do
+    match ← sumCountReal xs with
+    | none => .ok none
+    | some (s, n) => divReal s (Float.ofNat n)
+  | .min t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs)
+  | .max t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs)
+
+/-- Value of each `Postgres` aggregate on an empty group (`0` for `count`, `NULL` for others). -/
+def aggOnEmpty {args : List Ty} {ret : Ty} : AggOp args ret → Option (Val ret)
+  | .countStar | .count _ => some (Int64.ofInt 0)
+  | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR | .min _ | .max _ => none
+
+/-- Whether `evalAgg` is invariant under row permutations. -/
+def aggPermInvariant {args : List Ty} {ret : Ty} : AggOp args ret → Bool
+  | .countStar | .count _ | .sum4 | .sum8 | .avg4 | .avg8 => true
+  | .sumR | .avgR => false
+  | .min t | .max t => t != .real
+
+/-- Whether `evalAgg` depends only on the set of input rows (insensitive to duplicates and order). -/
+def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
+  | .min t | .max t => t != .real
+  | .countStar | .count _ | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR => false
+
+/-- Whether `evalAgg` never fails. -/
+def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
+  | .countStar | .count _ | .min _ | .max _ => true
+  | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR => false
+
 end Postgres
 
 /-- The `Postgres` dialect. Grouping keys are value identity for `int`, `int4`,
@@ -462,5 +591,11 @@ def Postgres : Dialect where
   evalOp := Postgres.evalOp
   opStrict := Postgres.opStrict
   opErrorFree := Postgres.opErrorFree
+  AggOp := Postgres.AggOp
+  evalAgg := Postgres.evalAgg
+  aggOnEmpty := Postgres.aggOnEmpty
+  aggPermInvariant := Postgres.aggPermInvariant
+  aggDupInsensitive := Postgres.aggDupInsensitive
+  aggErrorFree := Postgres.aggErrorFree
 
 end Sqlemma

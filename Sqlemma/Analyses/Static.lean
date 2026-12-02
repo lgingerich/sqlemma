@@ -80,6 +80,15 @@ def Exprs.errorFreeExcept {Γ : Ctx D} :
   | _, .cons e es, keep =>
     (keep .here || e.errorFree) && es.errorFreeExcept fun c => keep (.there c)
 
+/-- Whether an aggregate call can never raise an error. -/
+def AggCall.errorFree {s : Schema D} {r : D.Ty} (c : AggCall D s r) : Bool :=
+  D.aggErrorFree c.op
+
+/-- Whether every aggregate call in a list can never raise an error. -/
+def AggCalls.errorFree {s : Schema D} : {as : Schema D} → AggCalls D s as → Bool
+  | _, .nil => true
+  | _, .cons c cs => c.errorFree && cs.errorFree
+
 mutual
 
 /-- Whether a plan is guaranteed never to raise a runtime error (`SPEC.md` §7):
@@ -101,6 +110,7 @@ def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .join _ l r c => l.errorFree && r.errorFree && c.errorFree
   | _, .setOp _ _ l r => l.errorFree && r.errorFree
   | _, .limit p _ _ _ => p.errorFree
+  | _, .aggregate p _ aggs => p.errorFree && aggs.errorFree
 
 /-- Whether every row of a `values` plan is guaranteed never to raise a runtime error. -/
 def Rows.errorFree {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
@@ -318,6 +328,13 @@ def Plan.notNullCols {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → ColSet s
     .ofFn s fun i => nl.contains i || nr.contains i
   | _, .setOp .except _ l _ => l.notNullCols
   | _, .limit p _ _ _ => p.notNullCols
+  | _, .aggregate (as := as) _ .scalar _ => .ofFn as fun _ => false
+  | _, .aggregate (ks := ks) (as := as) p (.keys cols) _ =>
+    let n := p.notNullCols
+    .ofFn (ks ++ as) fun i =>
+      match i.split with
+      | .inl ck => n.contains (Cols.get cols ck)
+      | .inr _ => false
 
 /-- The columns that are non-`NULL` in every row of a `values` plan: all of them
 when there is no row. -/
@@ -376,6 +393,15 @@ end
 
 /-! ## Determinism -/
 
+/-- Whether an aggregate call has at most one outcome for any input group bag. -/
+def AggCall.deterministic {s : Schema D} {r : D.Ty} (c : AggCall D s r) : Bool :=
+  D.aggPermInvariant c.op && (!c.distinct || c.args.all D.keyIsId)
+
+/-- Whether every aggregate call in a list is deterministic. -/
+def AggCalls.deterministic {s : Schema D} : {as : Schema D} → AggCalls D s as → Bool
+  | _, .nil => true
+  | _, .cons c cs => c.deterministic && cs.deterministic
+
 /-- Whether a plan is guaranteed to have at most one outcome (`SPEC.md` §7).
 In Core every expression is deterministic, so a plan can have several outcomes
 only at `distinct` or `UNION` without `ALL` over a schema that contains a type
@@ -392,5 +418,10 @@ def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | s, .setOp .except _ l r => s.all D.keyIsId && l.deterministic && r.deterministic
   | _, .limit p _ fetch offset =>
     (fetch == some 0 || (offset == 0 && fetch.isNone)) && p.deterministic
+  | _, .aggregate (ks := ks) p g aggs =>
+    p.deterministic && aggs.deterministic &&
+      match g with
+      | .scalar => true
+      | .keys _ => ks.all D.keyIsId
 
 end Sqlemma

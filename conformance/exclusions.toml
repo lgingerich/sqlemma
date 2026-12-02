@@ -955,3 +955,361 @@ reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003)
 file = "test/random/aggregates/slt_good_91.test"
 line = 51704
 reason = "strict §6.3 evaluates column-dependent `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate in WHERE"
+
+# ---------------------------------------------------------------------------
+# 2c. Corpus missing `skipif postgresql` in `test/random/expr/` on aggregate
+#     queries with `/ 0` (22012), `int4` overflow (22003), or SQLite truncating
+#     vs. PostgreSQL rounding `CAST(real AS INTEGER)` (46 records, unlocked M2.3)
+# ---------------------------------------------------------------------------
+
+[[exclusion]]
+file = "test/random/expr/slt_good_0.test"
+line = 77844
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_101.test"
+line = 55196
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_102.test"
+line = 2005
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_102.test"
+line = 15847
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_103.test"
+line = 68161
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_106.test"
+line = 79135
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_109.test"
+line = 27990
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_111.test"
+line = 20264
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_114.test"
+line = 80377
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_115.test"
+line = 38295
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_115.test"
+line = 92589
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_116.test"
+line = 60265
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_117.test"
+line = 8109
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_118.test"
+line = 73628
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_12.test"
+line = 2596
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_14.test"
+line = 89132
+reason = "test/random/expr lacks skipif postgresql; PostgreSQL (and sqlemma) rounds CAST(real AS INTEGER) while SQLite truncates toward zero"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_15.test"
+line = 14343
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_15.test"
+line = 62359
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_17.test"
+line = 54385
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_20.test"
+line = 2894
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_23.test"
+line = 22298
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_24.test"
+line = 51548
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_24.test"
+line = 72222
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_27.test"
+line = 60185
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_28.test"
+line = 82244
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_30.test"
+line = 59673
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_30.test"
+line = 80684
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_42.test"
+line = 17447
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_48.test"
+line = 15023
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_49.test"
+line = 66421
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_50.test"
+line = 34066
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_50.test"
+line = 62558
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_53.test"
+line = 82614
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_55.test"
+line = 20392
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_6.test"
+line = 63063
+reason = "test/random/expr lacks skipif postgresql; PostgreSQL (and sqlemma) rounds CAST(real AS INTEGER) while SQLite truncates toward zero"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_61.test"
+line = 23599
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_7.test"
+line = 65688
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_71.test"
+line = 21101
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_72.test"
+line = 21461
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_75.test"
+line = 20496
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_79.test"
+line = 28525
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_8.test"
+line = 17662
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_80.test"
+line = 37288
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_91.test"
+line = 31230
+reason = "test/random/expr lacks skipif postgresql; int4 arithmetic overflow raises SQLSTATE 22003 in PostgreSQL (and sqlemma) while SQLite/MySQL use 64-bit integers"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_96.test"
+line = 59132
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+[[exclusion]]
+file = "test/random/expr/slt_good_99.test"
+line = 54541
+reason = "test/random/expr lacks skipif postgresql; integer division by zero raises SQLSTATE 22012 in PostgreSQL (and sqlemma) while SQLite/MySQL return NULL"
+
+
+# ---------------------------------------------------------------------------
+# 3c. Strict §6.3 evaluation vs. PostgreSQL planner constant-folding of NULL
+#     or `AND` short-circuiting (`BETWEEN`) on `/ 0` (22012) or `int4` overflow
+#     (22003) in aggregate/GROUP BY queries (23 records, unlocked M2.3)
+# ---------------------------------------------------------------------------
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_109.test"
+line = 23659
+reason = "strict §6.3 evaluates `/ 0` (SQLSTATE 22012); PostgreSQL planner folds strict `* NULL` / `/ NULL` to NULL"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_122.test"
+line = 57257
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_124.test"
+line = 87666
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_31.test"
+line = 29735
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_46.test"
+line = 17616
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_62.test"
+line = 78678
+reason = "strict §6.3 evaluates `/ 0` (SQLSTATE 22012); PostgreSQL planner folds strict `* NULL` / `/ NULL` to NULL"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_66.test"
+line = 8895
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_96.test"
+line = 7270
+reason = "strict §6.3 evaluates both sides of BETWEEN (int4 overflow, SQLSTATE 22003); PostgreSQL short-circuits AND when lower bound is FALSE"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_11.test"
+line = 22850
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_11.test"
+line = 25949
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_11.test"
+line = 37081
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_11.test"
+line = 38617
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_11.test"
+line = 46566
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_11.test"
+line = 47238
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 14533
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 17061
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 23500
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 32501
+reason = "strict §6.3 evaluates both sides of BETWEEN (`/ col1` with col1=0, SQLSTATE 22012); PostgreSQL short-circuits AND or skips via HAVING"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 42595
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 54049
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 65481
+reason = "strict §6.3 evaluates `/ 0` or int4 overflow (SQLSTATE 22012/22003); PostgreSQL planner folds strict NULL predicate/operator"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_4.test"
+line = 47493
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_7.test"
+line = 20303
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"

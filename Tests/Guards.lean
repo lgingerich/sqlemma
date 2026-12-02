@@ -659,6 +659,83 @@ def noIdTrue : Expr noId [] Postgres.Ty.bool := .lit (vb true)
 #guard (Expr.and noIdTrue noIdTrue).respectsKeys = false
 #guard (Expr.ite noIdTrue noIdTrue noIdTrue).respectsKeys = false
 
+/-! ### M2.3: `Plan.aggregate` (`exec`, `errorFree`, `notNullCols`, `deterministic`) -/
+
+def aggCountStar {s : Schema P} : AggCall P s .int :=
+  { args := [], op := .countStar, argCols := .nil, distinct := false, filter := none, order := [] }
+def aggCount0 {s : Schema P} {t : Postgres.Ty} (c : Col s t) (dist : Bool := false)
+    (flt : Option (Col s .bool) := none) : AggCall P s .int :=
+  { args := [t], op := .count t, argCols := .cons c .nil, distinct := dist, filter := flt, order := [] }
+def aggSum4 {s : Schema P} (c : Col s .int4) (dist : Bool := false) : AggCall P s .int :=
+  { args := [.int4], op := .sum4, argCols := .cons c .nil, distinct := dist, filter := none, order := [] }
+def aggAvg4 {s : Schema P} (c : Col s .int4) : AggCall P s .real :=
+  { args := [.int4], op := .avg4, argCols := .cons c .nil, distinct := false, filter := none, order := [] }
+def aggMin {s : Schema P} {t : Postgres.Ty} (c : Col s t) : AggCall P s t :=
+  { args := [t], op := .min t, argCols := .cons c .nil, distinct := false, filter := none, order := [] }
+def aggMax {s : Schema P} {t : Postgres.Ty} (c : Col s t) : AggCall P s t :=
+  { args := [t], op := .max t, argCols := .cons c .nil, distinct := false, filter := none, order := [] }
+
+-- Scalar aggregate on `t` (`(1,a), (2,NULL), (NULL,c), (1,a), (NULL,c)`):
+-- COUNT(*) = 5, COUNT(col0) = 3, COUNT(DISTINCT col0) = 2, MIN(col0) = 1, MAX(col1) = c.
+#guard run (.aggregate scanT .scalar
+  (.cons aggCountStar (.cons (aggCount0 .here) (.cons (aggCount0 .here true)
+    (.cons (aggMin .here) (.cons (aggMax (.there .here)) .nil))))))
+  = some [["5", "3", "2", "1", "c"]]
+-- Scalar aggregate on empty input: produces 1 row `[0, 0, NULL, NULL]`.
+#guard run (.aggregate (.values (.nil : Rows P [] IT)) .scalar
+  (.cons aggCountStar (.cons (aggCount0 .here) (.cons (aggMin .here) (.cons (aggMax (.there .here)) .nil)))))
+  = some [["0", "0", "NULL", "NULL"]]
+-- Grouped aggregate on `t` by col0: 3 groups (`1`, `2`, `NULL`).
+#guard run (.aggregate scanT (.keys (.cons .here .nil))
+  (.cons aggCountStar (.cons (aggCount0 (.there .here)) (.cons (aggMax (.there .here)) .nil))))
+  = some [["1", "2", "2", "a"], ["2", "1", "0", "NULL"], ["NULL", "2", "2", "c"]]
+-- Grouped aggregate on empty input: produces 0 rows.
+#guard run (.aggregate (.values (.nil : Rows P [] IT)) (.keys (.cons .here .nil))
+  (.cons aggCountStar .nil))
+  = some []
+-- `FILTER (WHERE ...)` keeps only rows where the filter column is `TRUE` (drops `FALSE` and `NULL`).
+def aggFltPlan : Plan P [] [.int, .bool] :=
+  .values (.cons (.cons (int 10) (.cons (bool true) .nil))
+    (.cons (.cons (int 20) (.cons (bool false) .nil))
+      (.cons (.cons (int 30) (.cons (.lit none) .nil)) .nil)))
+#guard run (.aggregate aggFltPlan .scalar
+  (.cons (aggCount0 .here false (some (.there .here)))
+    (.cons (aggCount0 .here false none) .nil)))
+  = some [["1", "3"]]
+-- `SUM(int4)` and `AVG(int4)` with duplicates, `DISTINCT`, and `NULL`s.
+def i4Plan : Plan P [] [.int4] :=
+  .values (.cons (.cons (.lit (some (1 : Int32))) .nil)
+    (.cons (.cons (.lit (some (1 : Int32))) .nil)
+      (.cons (.cons (.lit (some (4 : Int32))) .nil)
+        (.cons (.cons (.lit none) .nil) .nil))))
+#guard run (.aggregate i4Plan .scalar
+  (.cons (aggSum4 .here false) (.cons (aggSum4 .here true) (.cons (aggAvg4 .here) .nil))))
+  = some [["6", "5", "2.000000"]]
+-- `SUM(real)` overflow propagates `.error ()`.
+def bigRealPlan : Plan P [] [.real] :=
+  .values (.cons (.cons (.lit (some (1.0e308 : Float))) .nil)
+    (.cons (.cons (.lit (some (1.0e308 : Float))) .nil) .nil))
+#guard run (.aggregate bigRealPlan .scalar
+  (.cons { args := [.real], op := .sumR, argCols := .cons .here .nil,
+           distinct := false, filter := none, order := [] } .nil))
+  = none
+-- Erroring input plan propagates `.error ()` even on scalar `COUNT(*)`.
+#guard run (.aggregate (.filter scanT boomB) .scalar (.cons aggCountStar .nil)) = none
+-- Static analyses on `Plan.aggregate`: `errorFree`, `notNullCols`, `deterministic`.
+#guard (Plan.aggregate scanT .scalar (.cons aggCountStar (.cons (aggMin .here) .nil))).errorFree = true
+#guard (Plan.aggregate i4Plan .scalar (.cons (aggSum4 .here) .nil)).errorFree = false
+#guard notNulls (.aggregate scanT0 (.keys (.cons .here .nil)) (.cons aggCountStar .nil)) = [true, false]
+#guard notNulls (.aggregate scanT0 .scalar (.cons aggCountStar .nil)) = [false]
+#guard (Plan.aggregate scanT (.keys (.cons .here .nil)) (.cons aggCountStar (.cons (aggMin .here) .nil))).deterministic = true
+-- Non-injective `.real` grouping key or `SUM(real)` makes `Plan.deterministic` return `false`.
+#guard (Plan.aggregate bigRealPlan (.keys (.cons .here .nil)) (.cons aggCountStar .nil)).deterministic = false
+#guard (Plan.aggregate bigRealPlan .scalar
+  (.cons { args := [.real], op := .sumR, argCols := .cons .here .nil,
+           distinct := false, filter := none, order := [] } .nil)).deterministic = false
+#guard (Plan.aggregate bigRealPlan .scalar (.cons (aggMin .here) .nil)).deterministic = false
+#guard (Plan.aggregate bigRealPlan .scalar (.cons (aggCount0 .here true) .nil)).deterministic = false
+#guard (Plan.aggregate bigRealPlan .scalar (.cons (aggCount0 .here false) .nil)).deterministic = true
+
 -- The other analyses read the same flags: at a type where `=` is not key equality it may fail
 -- or be `NULL` as far as the dialect promises.
 #guard (Expr.eq ciText (ciLit "a")).errorFree = false

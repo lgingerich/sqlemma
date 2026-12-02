@@ -40,6 +40,11 @@ inductive Cols {D : Dialect} (s : Schema D) : Schema D → Type where
   | nil : Cols s []
   | cons {t : D.Ty} {ts : Schema D} : Col s t → Cols s ts → Cols s (t :: ts)
 
+/-- The column of `s` at position `i` of a column selection `cs`. -/
+def Cols.get {s : Schema D} : {ts : Schema D} → {t : D.Ty} → Cols s ts → Col ts t → Col s t
+  | _ :: _, _, .cons c _, .here => c
+  | _ :: _, _, .cons _ cs, .there i => cs.get i
+
 /-- A column of some enclosing row frame. -/
 inductive Var {D : Dialect} : Ctx D → D.Ty → Type where
   | here {s : Schema D} {t : D.Ty} {Γ : Ctx D} : Col s t → Var (.row s :: Γ) t
@@ -327,6 +332,13 @@ theorem get_eq_none_of_sameAs : {s : Schema D} → {t u : D.Ty} → (r : Row D s
 def select {s : Schema D} : {ts : Schema D} → Row D s → Cols s ts → Row D ts
   | [], _, .nil => .nil
   | _ :: _, r, .cons c cs => .cons (r.get c) (select r cs)
+
+/-- Reading column `i` of `r.select cs` is reading `cs.get i` from `r`. -/
+theorem get_select {s : Schema D} (r : Row D s) :
+    {ts : Schema D} → {t : D.Ty} → (cs : Cols s ts) → (i : Col ts t) →
+    (r.select cs).get i = r.get (cs.get i)
+  | _ :: _, _, .cons _ _, .here => rfl
+  | _ :: _, _, .cons _ cs, .there i => get_select r cs i
 
 /-- Split a row of schema `a ++ b` into its `a` prefix and `b` suffix. -/
 def split : {a b : Schema D} → Row D (a ++ b) → Row D a × Row D b

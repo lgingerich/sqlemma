@@ -6,6 +6,7 @@
 //! with a short, stable reason naming the construct; a supported construct that cannot be
 //! translated (an unknown name, a wrong arity) is [`Reject::Fail`].
 
+mod agg;
 mod catalog;
 mod expr;
 mod query;

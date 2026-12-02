@@ -55,5 +55,16 @@ class LawfulDialect (D : Dialect) : Prop where
       D.evalEq t x y = .ok (some (decide (D.gkey t x = D.gkey t y)))
   keyIsId_spec : ∀ (t : D.Ty),
     D.keyIsId t = true → ∀ (x y : D.Val t), D.gkey t x = D.gkey t y → x = y
+  evalAgg_nil : ∀ {args : Schema D} {ret : D.Ty} (env : D.Env) (f : D.AggOp args ret),
+    D.evalAgg env f [] = .ok (D.aggOnEmpty f)
+  aggPermInvariant_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.AggOp args ret),
+    D.aggPermInvariant f = true → ∀ (env : D.Env) (xs ys : List (Row D args)),
+      xs.Perm ys → D.evalAgg env f xs = D.evalAgg env f ys
+  aggDupInsensitive_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.AggOp args ret),
+    D.aggDupInsensitive f = true → ∀ (env : D.Env) (xs ys : List (Row D args)),
+      (∀ r, r ∈ xs ↔ r ∈ ys) → D.evalAgg env f xs = D.evalAgg env f ys
+  aggErrorFree_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.AggOp args ret),
+    D.aggErrorFree f = true → ∀ (env : D.Env) (xs : List (Row D args)),
+      D.evalAgg env f xs ≠ .error ()
 
 end Sqlemma

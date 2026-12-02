@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use conformance::protocol::{Change, FalsifyReport, Relation, ResultSet, Value};
 use conformance::raw::{
-    JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey, TypeName,
+    AggOp, JoinKind, Literal, Operator, RawAggCall, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey,
+    TypeName,
 };
 use conformance::runner::{Engine, EngineError, Runner, default_program};
 
@@ -400,6 +401,76 @@ fn every_plan_form_with_order_window_and_width() {
         Ok(result(
             &[TypeName::Int],
             vec![vec![Value::Int(2)], vec![Value::Int(1)]]
+        ))
+    );
+}
+
+#[test]
+fn aggregate_plan_scalar_and_grouped() {
+    let mut runner = runner_with_t();
+    let agg_scalar = RawPlan::Aggregate {
+        input: bx(scan_t()),
+        group: None,
+        calls: vec![
+            RawAggCall {
+                op: AggOp::CountStar,
+                args: vec![],
+                distinct: false,
+                filter: None,
+                order: vec![],
+            },
+            RawAggCall {
+                op: AggOp::Count,
+                args: vec![1],
+                distinct: false,
+                filter: None,
+                order: vec![],
+            },
+            RawAggCall {
+                op: AggOp::Min,
+                args: vec![0],
+                distinct: false,
+                filter: None,
+                order: vec![],
+            },
+        ],
+    };
+    assert_eq!(
+        runner.query(&query(agg_scalar, 3)),
+        Ok(result(
+            &[TypeName::Int, TypeName::Int, TypeName::Int],
+            vec![vec![Value::Int(2), Value::Int(1), Value::Int(1)]]
+        ))
+    );
+    let agg_grouped = RawPlan::Aggregate {
+        input: bx(scan_t()),
+        group: Some(vec![0]),
+        calls: vec![RawAggCall {
+            op: AggOp::CountStar,
+            args: vec![],
+            distinct: false,
+            filter: Some(2),
+            order: vec![],
+        }],
+    };
+    assert_eq!(
+        runner.query(&RawQuery {
+            plan: agg_grouped,
+            order: vec![SortKey {
+                col: 0,
+                desc: false,
+                nulls_first: false,
+            }],
+            fetch: None,
+            offset: 0,
+            width: 2,
+        }),
+        Ok(result(
+            &[TypeName::Int, TypeName::Int],
+            vec![
+                vec![Value::Int(1), Value::Int(1)],
+                vec![Value::Int(2), Value::Int(0)],
+            ]
         ))
     );
 }

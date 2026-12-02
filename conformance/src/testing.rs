@@ -58,7 +58,8 @@ fn scanned(plan: &RawPlan) -> Option<&str> {
         RawPlan::Filter { input, .. }
         | RawPlan::Project { input, .. }
         | RawPlan::Distinct(input)
-        | RawPlan::Limit { input, .. } => scanned(input),
+        | RawPlan::Limit { input, .. }
+        | RawPlan::Aggregate { input, .. } => scanned(input),
         RawPlan::Values { .. } | RawPlan::Join { .. } | RawPlan::SetOp { .. } => None,
     }
 }

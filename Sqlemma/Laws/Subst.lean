@@ -126,6 +126,10 @@ theorem eval_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
   | _, .limit p _ _ _ => by
     simp only [Plan.rename, eval, eval_rename M h p]
+  | _, .aggregate p grp _ => by
+    cases grp with
+    | scalar => simp only [Plan.rename, eval, eval_rename M h p]
+    | keys _ => simp only [Plan.rename, eval, eval_rename M h p]
 
 /-- Evaluating renamed `VALUES` rows under an agreeing valuation gives the same
 outcomes. -/
@@ -320,6 +324,10 @@ theorem eval_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
     simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
   | _, .limit p _ _ _ => by
     simp only [Plan.subst, eval, eval_subst M h p]
+  | _, .aggregate p grp _ => by
+    cases grp with
+    | scalar => simp only [Plan.subst, eval, eval_subst M h p]
+    | keys _ => simp only [Plan.subst, eval, eval_subst M h p]
 
 /-- Evaluating substituted `VALUES` rows under an agreeing valuation gives the
 same outcomes. -/

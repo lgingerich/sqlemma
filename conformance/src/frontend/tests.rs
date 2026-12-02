@@ -716,10 +716,10 @@ fn a_table_name_or_alias_given_twice_in_from_fails() {
 #[test]
 fn unsupported_constructs_name_the_construct() {
     let cases = [
-        ("SELECT count(*) FROM t1", "aggregate"),
-        ("SELECT min(a) FROM t1", "aggregate"),
-        ("SELECT a FROM t1 GROUP BY a", "group by"),
-        ("SELECT a FROM t1 HAVING a > 1", "having"),
+        ("SELECT total(a) FROM t1", "aggregate"),
+        ("SELECT string_agg(a, ',') FROM t1", "aggregate"),
+        ("SELECT a FROM t1 GROUP BY ROLLUP(a)", "expression Rollup"),
+        ("SELECT a FROM t1 GROUP BY ALL", "group by all"),
         ("SELECT (SELECT 1) FROM t1", "scalar subquery"),
         ("SELECT a FROM t1 WHERE EXISTS (SELECT 1)", "exists"),
         (
@@ -1070,4 +1070,64 @@ fn plain_create_table_matches_the_builder() {
             ..
         }
     ));
+}
+
+#[test]
+fn aggregates_group_by_and_having() {
+    use crate::raw::{AggOp, RawAggCall};
+
+    // Scalar aggregate: COUNT(*), SUM(DISTINCT a) FILTER (WHERE b > 0)
+    let scalar = plan_of("SELECT COUNT(*), SUM(DISTINCT a) FILTER (WHERE b > 0) FROM t1");
+    assert_eq!(
+        scalar,
+        project(
+            Box::new(RawPlan::Aggregate {
+                input: Box::new(project(
+                    scan("t1"),
+                    vec![op(Operator::Gt, vec![c(1), int(0)]), c(0)],
+                )),
+                group: None,
+                calls: vec![
+                    RawAggCall {
+                        op: AggOp::CountStar,
+                        args: vec![],
+                        distinct: false,
+                        filter: None,
+                        order: vec![],
+                    },
+                    RawAggCall {
+                        op: AggOp::Sum,
+                        args: vec![1],
+                        distinct: true,
+                        filter: Some(0),
+                        order: vec![],
+                    },
+                ],
+            }),
+            vec![c(0), c(1)],
+        )
+    );
+
+    // Grouped aggregate with HAVING, GROUP BY ordinal and alias, and aggregate in ORDER BY.
+    assert!(query("SELECT a, COUNT(*) FROM t1 GROUP BY a HAVING SUM(b) > 10").is_ok());
+    assert!(query("SELECT a AS k, COUNT(b) FROM t1 GROUP BY 1 ORDER BY COUNT(b) DESC").is_ok());
+    assert!(query("SELECT a + 1 AS k, AVG(b) FROM t1 GROUP BY k").is_ok());
+    assert!(query("SELECT COUNT(*) FROM t1 GROUP BY ()").is_ok());
+    assert!(query("SELECT MIN(a), MAX(b) FROM t1").is_ok());
+
+    // Invalid aggregate queries fail.
+    assert!(fails("SELECT a, COUNT(*) FROM t1").contains("GROUP BY"));
+    assert_eq!(
+        fails("SELECT SUM(COUNT(a)) FROM t1"),
+        "aggregate functions are not allowed here"
+    );
+    assert_eq!(
+        fails("SELECT a FROM t1 WHERE COUNT(*) > 1"),
+        "aggregate functions are not allowed here"
+    );
+    assert_eq!(
+        fails("SELECT a FROM t1 GROUP BY COUNT(*)"),
+        "aggregate functions are not allowed here"
+    );
+    assert!(fails("SELECT a FROM t1 GROUP BY 5").contains("out of range"));
 }

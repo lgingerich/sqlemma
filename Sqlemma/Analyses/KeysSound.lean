@@ -327,6 +327,41 @@ private theorem exceptOutcomes_subsingleton [LawfulDialect D] {s : Schema D}
     rw [h₁.2 k, h₂.2 k]
   exact Multiset.map_injective (fun _ _ h => Row.eq_of_key_eq hs h) hkeys
 
+private theorem evalAggCall_subsingleton [LawfulDialect D] (env : D.Env) {s : Schema D} {r : D.Ty}
+    (c : AggCall D s r) (grp : Bag D s) (h : c.deterministic = true) :
+    (evalAggCall env c grp).Subsingleton := by
+  simp only [AggCall.deterministic, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+  rintro _ ⟨xs₁, hxs₁, rfl⟩ _ ⟨xs₂, hxs₂, rfl⟩
+  simp only [aggArgLists] at hxs₁ hxs₂
+  cases hd : c.distinct with
+  | false =>
+    simp only [hd, Bool.false_eq_true, ↓reduceIte, Set.mem_ofPred_eq] at hxs₁ hxs₂
+    obtain ⟨l₁, hl₁, _, rfl⟩ := hxs₁
+    obtain ⟨l₂, hl₂, _, rfl⟩ := hxs₂
+    have hperm : l₁.Perm l₂ := Multiset.coe_eq_coe.mp (hl₁.trans hl₂.symm)
+    exact LawfulDialect.aggPermInvariant_spec c.op h.1 env _ _ (hperm.map _)
+  | true =>
+    simp only [hd, ↓reduceIte, Set.mem_ofPred_eq] at hxs₁ hxs₂
+    have hkey : c.args.all D.keyIsId = true := h.2.resolve_left (by rw [hd]; decide)
+    obtain ⟨l₁, _, _, hrep₁, rfl⟩ := hxs₁
+    obtain ⟨l₂, _, _, hrep₂, rfl⟩ := hxs₂
+    have hsub := distinctOutcomes_subsingleton hkey ((aggFilterBag c.filter grp).map (·.select c.argCols))
+    have heq := Except.ok.inj (hsub ⟨_, hrep₁, rfl⟩ ⟨_, hrep₂, rfl⟩)
+    have hperm : (l₁.map (·.select c.argCols)).Perm (l₂.map (·.select c.argCols)) :=
+      Multiset.coe_eq_coe.mp heq
+    exact LawfulDialect.aggPermInvariant_spec c.op h.1 env _ _ hperm
+
+private theorem evalAggCalls_subsingleton [LawfulDialect D] (env : D.Env) {s : Schema D} :
+    {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
+    aggs.deterministic = true → (evalAggCalls env aggs grp).Subsingleton
+  | _, .nil, _, _ => Set.subsingleton_singleton
+  | _, .cons c cs, grp, h => by
+    simp only [AggCalls.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_both
+      (evalAggCall_subsingleton env c grp h.1)
+      (evalAggCalls_subsingleton env cs grp h.2)
+      (fun _ _ => Set.subsingleton_singleton)
+
 /-- If `p.deterministic = true`, then `eval M ρ p` has at most one outcome. -/
 theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) : {s : Schema D} → (p : Plan D Γ s) → p.deterministic = true →
@@ -399,6 +434,17 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
       have hfn : fetch = none := Option.isNone_iff_eq_none.mp hf
       subst ho0; subst hfn
       simp only [sliceRows, List.drop_zero, hxs₁, hxs₂]
+  | _, .aggregate p .scalar aggs, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true, Bool.and_true] at h
+    exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.1) fun b =>
+      subsingleton_map (evalAggCalls_subsingleton M.env aggs b h.2)
+  | _, .aggregate p (.keys cols) aggs, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    simp only [eval]
+    exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.1.1) fun b =>
+      Outcomes.subsingleton_bind (distinctOutcomes_subsingleton h.2 _) fun reps =>
+        evalBagMap_subsingleton reps fun kv =>
+          subsingleton_map (evalAggCalls_subsingleton M.env aggs _ h.1.2)
 
 /-- Soundness of `Plan.deterministic`: a statically deterministic plan satisfies
 `Plan.Deterministic C p` under any constraints `C` (`SPEC.md` §7). -/

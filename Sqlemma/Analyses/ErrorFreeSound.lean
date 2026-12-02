@@ -96,6 +96,23 @@ theorem evalEs_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valu
 
 end
 
+private theorem evalAggCall_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D} {r : D.Ty}
+    (c : AggCall D s r) (grp : Bag D s) (h : c.errorFree = true) :
+    .error () ∉ evalAggCall env c grp := by
+  rintro ⟨xs, _, heq⟩
+  exact LawfulDialect.aggErrorFree_spec c.op h env xs heq.symm
+
+private theorem evalAggCalls_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D} :
+    {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
+    aggs.errorFree = true → .error () ∉ evalAggCalls env aggs grp
+  | _, .nil, _, _ => Outcomes.error_not_mem_pure _
+  | _, .cons c cs, grp, h => by
+    simp only [AggCalls.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both
+      (evalAggCall_errorFree env c grp h.1)
+      (evalAggCalls_errorFree env cs grp h.2)
+      (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
+
 mutual
 
 /-- If `p.errorFree = true`, then `eval M ρ p` never contains `.error ()`. -/
@@ -147,6 +164,17 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
       fun _ _ _ _ ⟨_, _, heq⟩ => by cases heq
   | _, .limit p _ _ _, h =>
     Outcomes.error_not_mem_bind (eval_errorFree M ρ p h) fun _ _ ⟨_, _, _, heq⟩ => by cases heq
+  | _, .aggregate p .scalar aggs, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_bind (eval_errorFree M ρ p h.1) fun b _ =>
+      Outcomes.error_not_mem_map (evalAggCalls_errorFree M.env aggs b h.2)
+  | _, .aggregate p (.keys cols) aggs, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    simp only [eval]
+    exact Outcomes.error_not_mem_bind (eval_errorFree M ρ p h.1) fun b _ =>
+      Outcomes.error_not_mem_bind (error_not_mem_distinctOutcomes _) fun reps _ =>
+        error_not_mem_evalBagMap fun kv =>
+          Outcomes.error_not_mem_map (evalAggCalls_errorFree M.env aggs _ h.2)
 
 /-- If `rs.errorFree = true`, then `evalRows M ρ rs` never contains `.error ()`. -/
 theorem evalRows_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :

@@ -185,6 +185,55 @@ def limitOutcomes {s : Schema D} (keys : List (SortKey s)) (fetch : Option Nat)
       xs.Pairwise (fun x y => cmpRows keys x y ≠ .gt) ∧
       r = .ok (sliceRows offset fetch xs : Bag D s) }
 
+/-- Filter a bag by an aggregate call's optional Boolean filter column. -/
+def aggFilterBag {s : Schema D} (f : Option (Col s D.boolTy)) (b : Bag D s) : Bag D s :=
+  match f with
+  | none => b
+  | some c => b.filter fun r => truthOf (r.get c) == some true
+
+/-- Valid argument-row lists for one aggregate call on a filtered group bag `fg`:
+* when `c.distinct = false`: the projections of any ordering of `fg` consistent with `c.order`;
+* when `c.distinct = true`: the projections of any list `l` sorted by `c.order` whose rows come
+  from `fg` and whose projected bag is a `DISTINCT` representative of `fg.map (·.select c.argCols)`. -/
+def aggArgLists {s : Schema D} {r : D.Ty} (c : AggCall D s r) (fg : Bag D s) :
+    Set (List (Row D c.args)) :=
+  if c.distinct then
+    { xs | ∃ l : List (Row D s),
+        (∀ row ∈ l, row ∈ fg) ∧
+        l.Pairwise (fun x y => cmpRows c.order x y ≠ .gt) ∧
+        IsDistinctRep (fg.map (·.select c.argCols)) (l.map (·.select c.argCols) : Bag D c.args) ∧
+        xs = l.map (·.select c.argCols) }
+  else
+    { xs | ∃ l : List (Row D s),
+        (l : Bag D s) = fg ∧
+        l.Pairwise (fun x y => cmpRows c.order x y ≠ .gt) ∧
+        xs = l.map (·.select c.argCols) }
+
+/-- Evaluate one aggregate call on a group bag `grp`. -/
+def evalAggCall (env : D.Env) {s : Schema D} {r : D.Ty}
+    (c : AggCall D s r) (grp : Bag D s) : Outcomes (Option (D.Val r)) :=
+  { o | ∃ xs ∈ aggArgLists c (aggFilterBag c.filter grp), o = D.evalAgg env c.op xs }
+
+/-- Evaluate a list of aggregate calls on a group bag `grp`, evaluating every call
+symmetrically (`SPEC.md` §6.3). -/
+def evalAggCalls (env : D.Env) {s : Schema D} :
+    {as : Schema D} → AggCalls D s as → Bag D s → Outcomes (Row D as)
+  | _, .nil, _ => Outcomes.pure .nil
+  | _, .cons c cs, grp =>
+    Outcomes.both (evalAggCall env c grp) (evalAggCalls env cs grp) fun v vs =>
+      Outcomes.pure (.cons v vs)
+
+/-- Evaluate `GROUP BY cols` with aggregate calls `aggs` on an input bag `b`:
+choose one key-class representative `kv` per non-empty group class of `b.map (·.select cols)`,
+evaluate `aggs` on all rows of `b` in that key class, and prepend `kv`. -/
+def evalGroupKeys (env : D.Env) {s ks as : Schema D}
+    (cols : Cols s ks) (aggs : AggCalls D s as) (b : Bag D s) :
+    Outcomes (Bag D (ks ++ as)) :=
+  Outcomes.bind (distinctOutcomes (b.map (·.select cols))) fun reps =>
+    evalBagMap reps fun kv =>
+      let grp := b.filter fun r => Row.key (r.select cols) == Row.key kv
+      Outcomes.map (Row.append kv) (evalAggCalls env aggs grp)
+
 mutual
 
 /-- Evaluate a scalar expression under a model and valuation (`SPEC.md` §6.1, §6.3). -/
@@ -262,6 +311,11 @@ def eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     Outcomes.both (eval M ρ l) (eval M ρ r) (exceptOutcomes all)
   | _, .limit p keys fetch offset =>
     (eval M ρ p).bind (limitOutcomes keys fetch offset)
+  | _, .aggregate p .scalar aggs =>
+    (eval M ρ p).bind fun b =>
+      Outcomes.map (fun av => ({av} : Bag D _)) (evalAggCalls M.env aggs b)
+  | _, .aggregate p (.keys cols) aggs =>
+    (eval M ρ p).bind (evalGroupKeys M.env cols aggs)
 
 /-- Evaluate the rows of a `values` plan into a bag, evaluating every row
 symmetrically. -/

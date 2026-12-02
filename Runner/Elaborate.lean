@@ -67,6 +67,11 @@ signature decides. -/
 abbrev Resolver (D : Dialect) :=
   String → List (Option D.Ty) → ElabM ((args : List D.Ty) × (ret : D.Ty) × D.Op args ret)
 
+/-- An aggregate resolver: the dialect aggregate named by a canonical wire name
+for arguments of the given types. -/
+abbrev AggResolver (D : Dialect) :=
+  (name : String) → (args : List D.Ty) → ElabM ((ret : D.Ty) × D.AggOp args ret)
+
 /-- The dialect-specific part of the runner.
 
 * `ty` maps a canonical type name to a type, or answers `unsupported` for a type
@@ -87,6 +92,7 @@ structure FrontEnd (D : Dialect) where
   explicitCast : (t u : D.Ty) → Option (D.Op [t] u)
   resolveOp : Resolver D
   resolveFn : Resolver D
+  resolveAgg : AggResolver D
   render : (t : D.Ty) → D.Val t → Json
   env : D.Env
 
@@ -325,6 +331,72 @@ def widenPlan {Γ : Ctx D} {s : Schema D} (toS : Schema D) (p : Plan D Γ s) :
   if h : s = toS then pure (h ▸ p)
   else return .project p (← widenCols fe s toS id)
 
+/-- The columns of `s` at the given positions. -/
+def colsAt (s : Schema D) : List Nat → ElabM (Σ out, Cols s out)
+  | [] => pure ⟨[], .nil⟩
+  | i :: is => match colAt s i with
+    | some ⟨_, c⟩ => do
+      let ⟨_, cs⟩ ← colsAt s is
+      pure ⟨_, .cons c cs⟩
+    | none => throw (.fail s!"output column {i} is out of range")
+
+/-- Elaborate a single sort key against schema `s`. -/
+def elabSortKey (s : Schema D) (k : RawSortKey) : ElabM (SortKey s) :=
+  match colAt s k.col with
+  | some ⟨ty, col⟩ => pure { ty, col, desc := k.desc, nullsFirst := k.nullsFirst }
+  | none => throw (.fail s!"sort column {k.col} is out of range")
+
+/-- Elaborate one aggregate call against input schema `s`. -/
+def elabAggCall (s : Schema D) (c : RawAggCall) : ElabM (Σ r, AggCall D s r) := do
+  let ⟨args, argCols⟩ ← colsAt s c.args
+  let ⟨ret, op⟩ ← fe.resolveAgg c.op args
+  let filter : Option (Col s D.boolTy) ← match c.filter with
+    | none => pure none
+    | some fi => match colAt s fi with
+      | some ⟨t, col⟩ =>
+        if h : t = D.boolTy then pure (some (h ▸ col))
+        else throw (castError fe t D.boolTy)
+      | none => throw (.fail s!"filter column {fi} is out of range")
+  let order ← c.order.mapM (elabSortKey s)
+  pure ⟨ret, { args, op, argCols, distinct := c.distinct, filter, order }⟩
+
+/-- Elaborate a list of aggregate calls against input schema `s`. -/
+def elabAggCalls (s : Schema D) : List RawAggCall → ElabM (Σ as, AggCalls D s as)
+  | [] => pure ⟨[], .nil⟩
+  | c :: cs => do
+    let ⟨_, ec⟩ ← elabAggCall fe s c
+    let ⟨_, ecs⟩ ← elabAggCalls s cs
+    pure ⟨_, .cons ec ecs⟩
+
+/-- Expected input-column types inferred from an `aggregate` node's filter columns,
+group keys, and `COUNT`/`MIN`/`MAX` arguments, used only to type bare `NULL`s in
+the pre-aggregation input plan. -/
+def aggInputExpected (group : Option (List Nat)) (calls : List RawAggCall)
+    (expected : List (Option D.Ty)) : List (Option D.Ty) :=
+  let gCols := group.getD []
+  let allCols : List Nat := gCols ++ calls.flatMap fun c =>
+    c.args ++ c.filter.toList ++ c.order.map (·.col)
+  match allCols.foldl max 0, allCols.isEmpty with
+  | _, true => []
+  | maxCol, false =>
+    (List.range (maxCol + 1)).map fun idx =>
+      if calls.any fun c => c.filter == some idx then some D.boolTy
+      else
+        let fromGroup := (gCols.zipIdx.findSome? fun (g, k) =>
+          if g == idx then expected[k]?.join else none)
+        match fromGroup with
+        | some t => some t
+        | none =>
+          let fromMinMax := (calls.zipIdx.findSome? fun (c, j) =>
+            if (c.op == "min" || c.op == "max") && c.args == [idx] then
+              expected[gCols.length + j]?.join
+            else none)
+          match fromMinMax with
+          | some t => some t
+          | none =>
+            if calls.any fun c => c.op == "count" && c.args == [idx] then some D.boolTy
+            else none
+
 /-- Elaborate a plan in context `Γ`, given the tables' schemas. `expected` holds an
 expected type for some output columns, by position; it types bare `NULL`s in
 `values` and `project`, and passes through operators that keep the schema. -/
@@ -369,19 +441,17 @@ def elabPlan (tables : String → Option (Schema D)) (Γ : Ctx D) (expected : Li
       return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
   | .limit input order fetch offset => do
     let ⟨s, p⟩ ← elabPlan tables Γ expected input
-    let keys ← order.mapM fun k => match colAt s k.col with
-      | some ⟨ty, col⟩ => pure ({ ty, col, desc := k.desc, nullsFirst := k.nullsFirst } : SortKey s)
-      | none => throw (.fail s!"sort column {k.col} is out of range")
+    let keys ← order.mapM (elabSortKey s)
     return ⟨s, .limit p keys fetch offset⟩
-
-/-- The columns of `s` at the given positions. -/
-def colsAt (s : Schema D) : List Nat → ElabM (Σ out, Cols s out)
-  | [] => pure ⟨[], .nil⟩
-  | i :: is => match colAt s i with
-    | some ⟨_, c⟩ => do
-      let ⟨_, cs⟩ ← colsAt s is
-      pure ⟨_, .cons c cs⟩
-    | none => throw (.fail s!"output column {i} is out of range")
+  | .aggregate input group calls => do
+    let inExpected := aggInputExpected (D := D) group calls expected
+    let ⟨s, p⟩ ← elabPlan tables Γ inExpected input
+    let ⟨as, aggs⟩ ← elabAggCalls fe s calls
+    match group with
+    | none => pure ⟨[] ++ as, .aggregate p .scalar aggs⟩
+    | some gs =>
+      let ⟨ks, cols⟩ ← colsAt s gs
+      pure ⟨ks ++ as, .aggregate p (.keys cols) aggs⟩
 
 /-- Elaborate a query. `expected` holds expected types for columns of the plan's
 schema, by position, as for `elabPlan`. -/

@@ -373,6 +373,20 @@ theorem limit_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : 
     Rel g C (.limit p₁ keys fetch offset) (.limit p₂ keys fetch offset) :=
   fun M hM ρ => Outcomes.Rel.bind (hp M hM ρ) (fun _ => Outcomes.Rel.refl g _)
 
+/-- Congruence of `Plan.aggregate` in its input plan. -/
+theorem aggregate_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+    {s ks as : Schema D} {p₁ p₂ : Plan D Γ s} (grp : Group s ks) (aggs : AggCalls D s as)
+    (hp : Rel g C p₁ p₂) :
+    Rel g C (.aggregate p₁ grp aggs) (.aggregate p₂ grp aggs) := by
+  intro M hM ρ
+  cases grp with
+  | scalar =>
+    simp only [eval]
+    exact Outcomes.Rel.bind (hp M hM ρ) (fun _ => Outcomes.Rel.refl g _)
+  | keys cols =>
+    simp only [eval]
+    exact Outcomes.Rel.bind (hp M hM ρ) (fun _ => Outcomes.Rel.refl g _)
+
 /-- Congruence of `Query` in its underlying plan. -/
 theorem query_congr {g : Guarantee} {C : List (Constraint D)} {full out : Schema D}
     {p₁ p₂ : Plan D [] full} (order : List (SortKey full)) (fetch : Option Nat) (offset : Nat)

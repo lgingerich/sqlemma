@@ -7,7 +7,8 @@ use sqlparser::ast::{
     TableAliasColumnDef, TableFactor, TableWithJoins, Values, WildcardAdditionalOptions,
 };
 
-use super::expr::{expr, integer_constant, is_non_integer_constant};
+use super::agg::AggBuilder;
+use super::expr::{contains_aggregate, expr, integer_constant, is_non_integer_constant};
 use super::scope::{Expanded, Scope};
 use super::{Catalog, Name, Result, fail, ident_name, object_name, refuse, unsupported};
 use crate::raw::{JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
@@ -83,7 +84,7 @@ pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
     let items = order_items(c.order_by)?;
     let mut order = Vec::with_capacity(items.len());
     let (plan, width) = match translate(cat, c.body)? {
-        Translated::Select(parts) => {
+        Translated::Select(mut parts) => {
             let mut extra = Vec::new();
             for (e, options) in items {
                 order.push(sort_key(parts.sort_column(e, &mut extra)?, options)?);
@@ -122,7 +123,7 @@ fn subquery(cat: &Catalog, q: &Query) -> Result<Body> {
     }
     let mut order = Vec::with_capacity(items.len());
     let (plan, names, has_extra) = match translate(cat, c.body)? {
-        Translated::Select(parts) => {
+        Translated::Select(mut parts) => {
             let mut extra = Vec::new();
             for (e, options) in items {
                 order.push(sort_key(parts.sort_column(e, &mut extra)?, options)?);
@@ -244,13 +245,18 @@ fn values_plan(values: &Values) -> Result<(RawPlan, usize)> {
     Ok((RawPlan::Values { arity, rows: raw }, arity))
 }
 
+/// Whether a `SELECT` evaluates over its `FROM`/`WHERE` rows directly or through an
+/// `Aggregate` node.
+enum SelectBody {
+    Plain { input: RawPlan, scope: Scope },
+    Aggregated(AggBuilder),
+}
+
 /// A translated `SELECT` before its projection is built, so that the root can add `ORDER BY`
 /// expressions to it.
 struct SelectParts {
-    /// The `FROM` and `WHERE` plan.
-    input: RawPlan,
-    scope: Scope,
-    /// The select-list expressions over `input`.
+    body: SelectBody,
+    /// The select-list expressions over the `SelectBody`'s output.
     exprs: Vec<RawExpr>,
     names: Vec<Option<Name>>,
     distinct: bool,
@@ -259,29 +265,37 @@ struct SelectParts {
 impl SelectParts {
     /// The projection of the select list followed by `extra`, under `distinct` if asked.
     fn finish(self, extra: Vec<RawExpr>) -> RawPlan {
-        let mut exprs = self.exprs;
-        exprs.extend(extra);
-        let project = RawPlan::Project {
-            input: Box::new(self.input),
-            exprs,
-        };
-        if self.distinct {
-            RawPlan::Distinct(Box::new(project))
-        } else {
-            project
+        match self.body {
+            SelectBody::Plain { input, scope: _ } => {
+                let mut exprs = self.exprs;
+                exprs.extend(extra);
+                let project = RawPlan::Project {
+                    input: Box::new(input),
+                    exprs,
+                };
+                if self.distinct {
+                    RawPlan::Distinct(Box::new(project))
+                } else {
+                    project
+                }
+            }
+            SelectBody::Aggregated(agg) => agg.finish(self.exprs, extra, self.distinct),
         }
     }
 
     /// The column of the full schema an `ORDER BY` expression sorts by: an ordinal, an output
     /// column name, a select-list expression, or else a new column appended to `extra`.
-    fn sort_column(&self, e: &Expr, extra: &mut Vec<RawExpr>) -> Result<usize> {
+    fn sort_column(&mut self, e: &Expr, extra: &mut Vec<RawExpr>) -> Result<usize> {
         let width = self.exprs.len();
         // Output columns of one name are the same column if they compute the same expression.
         let same = |i: usize, j: usize| self.exprs.get(i) == self.exprs.get(j);
         if let Some(col) = output_column(&self.names, same, e)? {
             return Ok(col);
         }
-        let raw = expr(&self.scope, e)?;
+        let raw = match &mut self.body {
+            SelectBody::Plain { scope, .. } => expr(scope, e)?,
+            SelectBody::Aggregated(agg) => agg.translate_post_expr(e)?,
+        };
         if let Some(i) = self.exprs.iter().position(|x| *x == raw) {
             return Ok(i);
         }
@@ -362,7 +376,7 @@ fn order_items(order_by: Option<&OrderBy>) -> Result<Vec<(&Expr, &OrderByOptions
 
 /// A sort key. Without `NULLS FIRST`/`LAST`, PostgreSQL sorts NULLs as larger than any non-null
 /// value (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`).
-fn sort_key(col: usize, options: &OrderByOptions) -> Result<SortKey> {
+pub(crate) fn sort_key(col: usize, options: &OrderByOptions) -> Result<SortKey> {
     let desc = match &options.sort {
         None | Some(OrderBySort::Asc) => false,
         Some(OrderBySort::Desc) => true,
@@ -466,11 +480,14 @@ fn refuse_select_clauses(select: &Select) -> Result<()> {
     refuse(!lateral_views.is_empty(), "lateral view")?;
     refuse(prewhere.is_some(), "prewhere")?;
     refuse(!connect_by.is_empty(), "connect by")?;
+    let _ = having;
     match group_by {
-        GroupByExpr::Expressions(exprs, modifiers) if exprs.is_empty() && modifiers.is_empty() => {}
-        GroupByExpr::Expressions(..) | GroupByExpr::All(_) => return unsupported("group by"),
+        GroupByExpr::Expressions(_, modifiers) if !modifiers.is_empty() => {
+            return unsupported("group by modifier");
+        }
+        GroupByExpr::Expressions(..) => {}
+        GroupByExpr::All(_) => return unsupported("group by all"),
     }
-    refuse(having.is_some(), "having")?;
     refuse(
         !cluster_by.is_empty() || !distribute_by.is_empty() || !sort_by.is_empty(),
         "hive clauses",
@@ -486,39 +503,28 @@ fn refuse_select_clauses(select: &Select) -> Result<()> {
     }
 }
 
-fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
-    refuse_select_clauses(select)?;
-    let Select {
-        distinct,
-        projection,
-        from,
-        selection,
-        ..
-    } = select;
-    let distinct = match distinct {
-        None | Some(Distinct::All) => false,
-        Some(Distinct::Distinct) => true,
-        Some(Distinct::On(_)) => return unsupported("distinct on"),
-    };
-    let (mut input, scope) = from_clause(cat, from)?;
-    if let Some(pred) = selection {
-        input = RawPlan::Filter {
-            input: Box::new(input),
-            pred: expr(&scope, pred)?,
-        };
-    }
-    let mut exprs = Vec::with_capacity(projection.len());
-    let mut names = Vec::with_capacity(projection.len());
+/// One expanded `SELECT` item: either an explicit AST expression or a column position from `*`,
+/// paired with its output column name (if any) and whether that name is an explicit `AS` alias.
+enum ExpandedItem<'a> {
+    Expr(&'a Expr, Option<Name>, bool),
+    Col(usize, Option<Name>),
+}
+
+/// Expand `SELECT` items (wildcards and expressions) against `scope`.
+fn expand_projection<'a>(
+    projection: &'a [SelectItem],
+    has_from: bool,
+    scope: &Scope,
+) -> Result<Vec<ExpandedItem<'a>>> {
+    let mut out = Vec::with_capacity(projection.len());
     for item in projection {
         let expanded: Expanded = match item {
             SelectItem::UnnamedExpr(e) => {
-                exprs.push(expr(&scope, e)?);
-                names.push(implicit_name(e));
+                out.push(ExpandedItem::Expr(e, implicit_name(e), false));
                 continue;
             }
             SelectItem::ExprWithAlias { expr: e, alias } => {
-                exprs.push(expr(&scope, e)?);
-                names.push(Some(ident_name(alias)));
+                out.push(ExpandedItem::Expr(e, Some(ident_name(alias)), true));
                 continue;
             }
             SelectItem::ExprWithAliases { .. } => {
@@ -526,7 +532,7 @@ fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
             }
             SelectItem::Wildcard(options) => {
                 plain_wildcard(options)?;
-                if from.is_empty() {
+                if !has_from {
                     return fail("* without FROM");
                 }
                 scope.all()
@@ -544,13 +550,144 @@ fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
             }
         };
         for (position, name) in expanded {
-            exprs.push(RawExpr::col(position));
-            names.push(name.cloned());
+            out.push(ExpandedItem::Col(position, name.cloned()));
         }
     }
+    Ok(out)
+}
+
+/// Resolve one `GROUP BY` item against `scope` and expanded `SELECT` items (supporting PostgreSQL
+/// ordinals and fallback to explicit `SELECT` aliases when an unqualified identifier is not in
+/// `FROM`).
+fn resolve_group_item(scope: &Scope, items: &[ExpandedItem<'_>], ge: &Expr) -> Result<RawExpr> {
+    if let Some(k) = integer_constant(ge) {
+        let idx = match usize::try_from(k) {
+            Ok(k) if (1..=items.len()).contains(&k) => k - 1,
+            _ => return fail(format!("group by ordinal {k} out of range")),
+        };
+        return match items.get(idx) {
+            Some(ExpandedItem::Expr(e, _, _)) => expr(scope, e),
+            Some(ExpandedItem::Col(pos, _)) => Ok(RawExpr::col(*pos)),
+            None => fail(format!("group by ordinal {k} out of range")),
+        };
+    }
+    if let Expr::Identifier(ident) = ge {
+        let name = ident_name(ident);
+        if let Ok(pos) = scope.resolve(None, &name) {
+            return Ok(RawExpr::col(pos));
+        }
+        let mut matched: Option<RawExpr> = None;
+        for item in items {
+            if let ExpandedItem::Expr(e, Some(alias), true) = item
+                && *alias == name
+            {
+                let raw = expr(scope, e)?;
+                if let Some(prev) = &matched {
+                    if *prev != raw {
+                        return fail(format!("ambiguous group by column {name}"));
+                    }
+                } else {
+                    matched = Some(raw);
+                }
+            }
+        }
+        if let Some(raw) = matched {
+            return Ok(raw);
+        }
+    }
+    expr(scope, ge)
+}
+
+fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
+    refuse_select_clauses(select)?;
+    let Select {
+        distinct,
+        projection,
+        from,
+        selection,
+        group_by,
+        having,
+        ..
+    } = select;
+    let distinct = match distinct {
+        None | Some(Distinct::All) => false,
+        Some(Distinct::Distinct) => true,
+        Some(Distinct::On(_)) => return unsupported("distinct on"),
+    };
+    let (mut input, scope) = from_clause(cat, from)?;
+    if let Some(pred) = selection {
+        input = RawPlan::Filter {
+            input: Box::new(input),
+            pred: expr(&scope, pred)?,
+        };
+    }
+    let items = expand_projection(projection, !from.is_empty(), &scope)?;
+    let group_ast: &[Expr] = match group_by {
+        GroupByExpr::Expressions(exprs, _) => exprs.as_slice(),
+        GroupByExpr::All(_) => return unsupported("group by all"),
+    };
+    let is_empty_grouping = matches!(group_ast, [Expr::Tuple(t)] if t.is_empty());
+    let has_agg = !group_ast.is_empty()
+        || having.is_some()
+        || items
+            .iter()
+            .any(|it| matches!(it, ExpandedItem::Expr(e, _, _) if contains_aggregate(e)));
+    if !has_agg {
+        let mut exprs = Vec::with_capacity(items.len());
+        let mut names = Vec::with_capacity(items.len());
+        for item in items {
+            match item {
+                ExpandedItem::Expr(e, name, _) => {
+                    exprs.push(expr(&scope, e)?);
+                    names.push(name);
+                }
+                ExpandedItem::Col(pos, name) => {
+                    exprs.push(RawExpr::col(pos));
+                    names.push(name);
+                }
+            }
+        }
+        return Ok(SelectParts {
+            body: SelectBody::Plain { input, scope },
+            exprs,
+            names,
+            distinct,
+        });
+    }
+    let group_exprs = if group_ast.is_empty() || is_empty_grouping {
+        None
+    } else {
+        let mut resolved = Vec::with_capacity(group_ast.len());
+        for ge in group_ast {
+            resolved.push(resolve_group_item(&scope, &items, ge)?);
+        }
+        Some(resolved)
+    };
+    let mut agg = AggBuilder::new(input, scope, group_exprs);
+    let mut exprs = Vec::with_capacity(items.len());
+    let mut names = Vec::with_capacity(items.len());
+    for item in items {
+        match item {
+            ExpandedItem::Expr(e, name, _) => {
+                exprs.push(agg.translate_post_expr(e)?);
+                names.push(name);
+            }
+            ExpandedItem::Col(pos, name) => {
+                let Some(gidx) = agg.find_group_expr(&RawExpr::col(pos)) else {
+                    return fail(
+                        "column must appear in the GROUP BY clause or be used in an aggregate function",
+                    );
+                };
+                exprs.push(RawExpr::col(gidx));
+                names.push(name);
+            }
+        }
+    }
+    if let Some(pred) = having {
+        agg.set_having(pred)?;
+    }
     Ok(SelectParts {
-        input,
-        scope,
+        body: SelectBody::Aggregated(agg),
         exprs,
         names,
         distinct,

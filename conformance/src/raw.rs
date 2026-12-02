@@ -131,6 +131,28 @@ pub enum SetOpKind {
     Except,
 }
 
+/// The canonical wire names of aggregate functions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AggOp {
+    CountStar,
+    Count,
+    Sum,
+    Avg,
+    Min,
+    Max,
+}
+
+/// A positional aggregate call over columns of the aggregate's input plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct RawAggCall {
+    pub op: AggOp,
+    pub args: Vec<usize>,
+    pub distinct: bool,
+    pub filter: Option<usize>,
+    pub order: Vec<SortKey>,
+}
+
 /// A positional, untyped plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -166,6 +188,11 @@ pub enum RawPlan {
         order: Vec<SortKey>,
         fetch: Option<u64>,
         offset: u64,
+    },
+    Aggregate {
+        input: Box<RawPlan>,
+        group: Option<Vec<usize>>,
+        calls: Vec<RawAggCall>,
     },
 }
 

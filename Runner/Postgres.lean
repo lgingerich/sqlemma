@@ -238,6 +238,26 @@ def resolveFn (fn : String) (args : List (Option Ty)) :
     ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
   throw (.unsupported s!"function {fn}/{args.length}")
 
+/-- Aggregate resolution by canonical wire name and argument types. -/
+def resolveAgg (name : String) (args : List Ty) :
+    ElabM ((ret : Ty) × AggOp args ret) :=
+  match name, args with
+  | "countStar", [] => pure ⟨.int, .countStar⟩
+  | "count", [t] => pure ⟨.int, .count t⟩
+  | "sum", [.int4] => pure ⟨.int, .sum4⟩
+  | "sum", [.int] => pure ⟨.real, .sum8⟩
+  | "sum", [.real] => pure ⟨.real, .sumR⟩
+  | "sum", [t] => throw (.unsupported s!"aggregate sum on {tyName t}")
+  | "avg", [.int4] => pure ⟨.real, .avg4⟩
+  | "avg", [.int] => pure ⟨.real, .avg8⟩
+  | "avg", [.real] => pure ⟨.real, .avgR⟩
+  | "avg", [t] => throw (.unsupported s!"aggregate avg on {tyName t}")
+  | "min", [.bool] => throw (.unsupported "aggregate min on bool")
+  | "min", [t] => pure ⟨t, .min t⟩
+  | "max", [.bool] => throw (.unsupported "aggregate max on bool")
+  | "max", [t] => pure ⟨t, .max t⟩
+  | _, _ => throw (.fail s!"unknown aggregate {name}/{args.length}")
+
 /-- A value as JSON: an integer, a string, a Boolean, or `{"real": <IEEE-754 bits>}`. -/
 def render : (t : Ty) → Val t → Json
   | .int, v => .num (Int64.toInt v)
@@ -257,6 +277,7 @@ def postgres : FrontEnd Sqlemma.Postgres where
   explicitCast := Postgres.explicitCast
   resolveOp := Postgres.resolveOp
   resolveFn := Postgres.resolveFn
+  resolveAgg := Postgres.resolveAgg
   render := Postgres.render
   env := ()
 

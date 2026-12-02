@@ -456,6 +456,27 @@ theorem eval_notNullCols [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valu
       | none => exact List.mem_of_mem_drop hmem
       | some n => exact List.mem_of_mem_drop (List.mem_of_mem_take hmem)
     exact eval_notNullCols M ρ p b₀ hb₀ r (hxs ▸ Multiset.mem_coe.mpr hrxs) t i h
+  | _, .aggregate _ .scalar _, _, _, _, _, _, _, h => by
+    simp only [Plan.notNullCols, List.nil_append] at h
+    rw [ColSet.contains_ofFn] at h
+    cases h
+  | _, .aggregate p (.keys cols) aggs, b, hb, r, hr, t, i, h => by
+    simp only [eval] at hb
+    obtain ⟨b₀, hb₀, hgk⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨reps, hreps, hmap⟩ := Outcomes.ok_mem_bind.mp hgk
+    obtain ⟨out, hrep, hout⟩ := hreps
+    cases hout
+    obtain ⟨kv, hkv, hrow⟩ := exists_of_ok_mem_evalBagMap hmap r hr
+    obtain ⟨av, _, hav⟩ := Outcomes.ok_mem_map.mp hrow
+    subst hav
+    simp only [Plan.notNullCols, ColSet.contains_ofFn] at h
+    cases hs : i.split with
+    | inr _ => rw [hs] at h; cases h
+    | inl ck =>
+      rw [hs] at h
+      obtain ⟨r₀, hr₀, hr₀sel⟩ := Multiset.mem_map.mp (hrep.1 kv hkv)
+      rw [← Col.eq_inl_of_split i hs, Row.get_append_inl, ← hr₀sel, Row.get_select]
+      exact eval_notNullCols M ρ p b₀ hb₀ r₀ hr₀ t (Cols.get cols ck) h
 
 /-- No row of a `values` plan is `NULL` at a column of `rs.notNullCols`. -/
 theorem evalRows_notNullCols [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :

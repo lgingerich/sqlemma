@@ -64,6 +64,41 @@ def exceptAll {s : Schema D} : List (Row D s) → List (Row D s) → List (Row D
     | some rs' => exceptAll xs rs'
     | none => x :: exceptAll xs rs
 
+/-- Filter rows by an aggregate call's optional Boolean filter column. -/
+def aggFilter {s : Schema D} (f : Option (Col s D.boolTy)) (rows : List (Row D s)) :
+    List (Row D s) :=
+  match f with
+  | none => rows
+  | some c => rows.filter fun r => truthOf (r.get c) == some true
+
+/-- Evaluate one aggregate call on a list of input rows belonging to one group. -/
+def execAggCall (env : D.Env) {s : Schema D} {r : D.Ty}
+    (c : AggCall D s r) (rows : List (Row D s)) : Except Unit (Option (D.Val r)) :=
+  let filt := aggFilter c.filter rows
+  let sorted := filt.mergeSort fun x y => cmpRows c.order x y != .gt
+  let projected := sorted.map fun row => row.select c.argCols
+  let args := if c.distinct then dedupKey projected else projected
+  D.evalAgg env c.op args
+
+/-- Evaluate a list of aggregate calls on one group's rows. -/
+def execAggCalls (env : D.Env) {s : Schema D} :
+    {as : Schema D} → AggCalls D s as → List (Row D s) → Except Unit (Row D as)
+  | _, .nil, _ => pure .nil
+  | _, .cons c cs, rows => do
+    let v ← execAggCall env c rows
+    let vs ← execAggCalls env cs rows
+    pure (.cons v vs)
+
+/-- Evaluate `GROUP BY cols` with aggregate calls `aggs` on `rows`. -/
+def execGroupKeys (env : D.Env) {s ks as : Schema D}
+    (cols : Cols s ks) (aggs : AggCalls D s as) (rows : List (Row D s)) :
+    Except Unit (List (Row D (ks ++ as))) :=
+  let reps := dedupKey (rows.map fun r => r.select cols)
+  reps.mapM fun kv => do
+    let grp := rows.filter fun r => Row.key (r.select cols) == Row.key kv
+    let av ← execAggCalls env aggs grp
+    pure (Row.append kv av)
+
 mutual
 
 /-- Evaluate an expression under a valuation of its context. -/
@@ -166,6 +201,13 @@ def exec (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     let rows ← exec env db ρ p
     let sorted := rows.mergeSort fun x y => cmpRows keys x y != .gt
     pure (sliceRows offset fetch sorted)
+  | _, .aggregate p .scalar aggs => do
+    let rows ← exec env db ρ p
+    let av ← execAggCalls env aggs rows
+    pure [av]
+  | _, .aggregate p (.keys cols) aggs => do
+    let rows ← exec env db ρ p
+    execGroupKeys env cols aggs rows
 
 /-- Evaluate the rows of a `values` plan. -/
 def execRows (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :

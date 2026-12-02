@@ -2,22 +2,184 @@
 
 use sqlparser::ast::{
     BinaryOperator, CaseWhen, CastKind, DuplicateTreatment, Expr, Function, FunctionArg,
-    FunctionArgExpr, FunctionArguments, InTarget, ObjectNamePart, UnaryOperator, Value,
+    FunctionArgExpr, FunctionArgumentClause, FunctionArguments, InTarget, ObjectNamePart,
+    UnaryOperator, Value,
 };
 
+use super::agg::{AggBuilder, is_aggregate_call, is_aggregate_name};
 use super::scope::Scope;
 use super::types::column_type;
-use super::{Result, ident_name, refuse, unsupported};
+use super::{Result, fail, ident_name, refuse, unsupported};
 use crate::raw::{Literal, Operator, RawExpr};
 use crate::util::variant_name;
 
+/// Translation context for scalar expressions: plain row-level expressions, or post-aggregation
+/// expressions where aggregate calls are extracted into [`AggBuilder`] and non-aggregated columns
+/// must match a `GROUP BY` key.
+pub(crate) enum ExprMode<'a> {
+    Plain,
+    PostAgg(&'a mut AggBuilder),
+}
+
+/// Whether `e` contains any non-window aggregate function call (without descending into
+/// subqueries).
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive match over sqlparser::ast::Expr"
+)]
+pub(crate) fn contains_aggregate(e: &Expr) -> bool {
+    match e {
+        Expr::Function(f) => {
+            if is_aggregate_call(f) {
+                return true;
+            }
+            let in_args = match &f.args {
+                FunctionArguments::List(list) => {
+                    list.args.iter().any(|a| {
+                        let arg_expr = match a {
+                            FunctionArg::Unnamed(ae)
+                            | FunctionArg::Named { arg: ae, .. }
+                            | FunctionArg::ExprNamed { arg: ae, .. } => ae,
+                        };
+                        match arg_expr {
+                            FunctionArgExpr::Expr(x) => contains_aggregate(x),
+                            FunctionArgExpr::Wildcard
+                            | FunctionArgExpr::QualifiedWildcard(_)
+                            | FunctionArgExpr::WildcardWithOptions(_) => false,
+                        }
+                    }) || list.clauses.iter().any(|c| match c {
+                        FunctionArgumentClause::OrderBy(items) => {
+                            items.iter().any(|i| contains_aggregate(&i.expr))
+                        }
+                        FunctionArgumentClause::IgnoreOrRespectNulls(_)
+                        | FunctionArgumentClause::Where(_)
+                        | FunctionArgumentClause::Limit(_)
+                        | FunctionArgumentClause::OnOverflow(_)
+                        | FunctionArgumentClause::Having(_)
+                        | FunctionArgumentClause::Separator(_)
+                        | FunctionArgumentClause::JsonNullClause(_)
+                        | FunctionArgumentClause::JsonReturningClause(_) => false,
+                    })
+                }
+                FunctionArguments::None | FunctionArguments::Subquery(_) => false,
+            };
+            in_args || f.filter.as_deref().is_some_and(contains_aggregate)
+        }
+        Expr::Nested(a)
+        | Expr::IsNull(a)
+        | Expr::IsNotNull(a)
+        | Expr::UnaryOp { expr: a, .. }
+        | Expr::Cast { expr: a, .. } => contains_aggregate(a),
+        Expr::IsNotDistinctFrom(a, b)
+        | Expr::IsDistinctFrom(a, b)
+        | Expr::BinaryOp {
+            left: a, right: b, ..
+        } => contains_aggregate(a) || contains_aggregate(b),
+        Expr::Between {
+            expr: a, low, high, ..
+        } => contains_aggregate(a) || contains_aggregate(low) || contains_aggregate(high),
+        Expr::In {
+            expr: a, target, ..
+        } => {
+            contains_aggregate(a)
+                || matches!(target, InTarget::List(list) if list.iter().any(contains_aggregate))
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => {
+            operand.as_deref().is_some_and(contains_aggregate)
+                || conditions
+                    .iter()
+                    .any(|w| contains_aggregate(&w.condition) || contains_aggregate(&w.result))
+                || else_result.as_deref().is_some_and(contains_aggregate)
+        }
+        Expr::Identifier(_)
+        | Expr::CompoundIdentifier(_)
+        | Expr::CompoundFieldAccess { .. }
+        | Expr::JsonAccess { .. }
+        | Expr::IsFalse(_)
+        | Expr::IsNotFalse(_)
+        | Expr::IsTrue(_)
+        | Expr::IsNotTrue(_)
+        | Expr::IsUnknown(_)
+        | Expr::IsNotUnknown(_)
+        | Expr::IsJson { .. }
+        | Expr::IsNormalized { .. }
+        | Expr::Like { .. }
+        | Expr::ILike { .. }
+        | Expr::SimilarTo { .. }
+        | Expr::RLike { .. }
+        | Expr::AnyOp { .. }
+        | Expr::AllOp { .. }
+        | Expr::Convert { .. }
+        | Expr::AtTimeZone { .. }
+        | Expr::Extract { .. }
+        | Expr::Ceil { .. }
+        | Expr::Floor { .. }
+        | Expr::Position { .. }
+        | Expr::Substring { .. }
+        | Expr::Trim { .. }
+        | Expr::Overlay { .. }
+        | Expr::Collate { .. }
+        | Expr::Value(_)
+        | Expr::Prefixed { .. }
+        | Expr::TypedString(_)
+        | Expr::Exists { .. }
+        | Expr::Subquery(_)
+        | Expr::GroupingSets(_)
+        | Expr::Cube(_)
+        | Expr::Rollup(_)
+        | Expr::Tuple(_)
+        | Expr::Struct { .. }
+        | Expr::Named { .. }
+        | Expr::Dictionary(_)
+        | Expr::Map(_)
+        | Expr::Array(_)
+        | Expr::Interval(_)
+        | Expr::MatchAgainst { .. }
+        | Expr::Wildcard(_)
+        | Expr::QualifiedWildcard(..)
+        | Expr::OuterJoin(_)
+        | Expr::Prior(_)
+        | Expr::Lambda(_)
+        | Expr::MemberOf(_) => false,
+    }
+}
+
 /// Translates `e`, whose columns are resolved in `scope`.
+pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
+    expr_in(scope, &mut ExprMode::Plain, e)
+}
+
+/// Translates `e` in `mode`, resolving base columns in `scope`.
 #[expect(
     clippy::too_many_lines,
     reason = "the exhaustive list of unsupported variants"
 )]
-pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
-    let sub = |e: &Expr| expr(scope, e).map(Box::new);
+pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Result<RawExpr> {
+    if let ExprMode::PostAgg(agg) = mode {
+        if let Expr::Function(f) = e
+            && is_aggregate_call(f)
+        {
+            return agg.translate_agg_call(scope, f);
+        }
+        if !contains_aggregate(e)
+            && let Ok(raw) = expr(scope, e)
+            && let Some(gidx) = agg.find_group_expr(&raw)
+        {
+            return Ok(RawExpr::col(gidx));
+        }
+        if matches!(e, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
+            // Validate column existence first so unknown columns still report unknown-column fail.
+            let _ = expr(scope, e)?;
+            return fail(
+                "column must appear in the GROUP BY clause or be used in an aggregate function",
+            );
+        }
+    }
     match e {
         Expr::Identifier(ident) => Ok(RawExpr::col(scope.resolve(None, &ident_name(ident))?)),
         Expr::CompoundIdentifier(parts) => match parts.as_slice() {
@@ -26,15 +188,22 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
             )),
             _ => unsupported("qualified column name"),
         },
-        Expr::Nested(inner) => expr(scope, inner),
+        Expr::Nested(inner) => expr_in(scope, mode, inner),
         Expr::Value(value) => literal(&value.value),
-        Expr::IsNull(a) => Ok(RawExpr::IsNull(sub(a)?)),
-        Expr::IsNotNull(a) => Ok(RawExpr::Not(Box::new(RawExpr::IsNull(sub(a)?)))),
-        Expr::IsNotDistinctFrom(a, b) => Ok(RawExpr::NotDistinct(sub(a)?, sub(b)?)),
-        Expr::IsDistinctFrom(a, b) => Ok(RawExpr::Not(Box::new(RawExpr::NotDistinct(
-            sub(a)?,
-            sub(b)?,
-        )))),
+        Expr::IsNull(a) => Ok(RawExpr::IsNull(Box::new(expr_in(scope, mode, a)?))),
+        Expr::IsNotNull(a) => Ok(RawExpr::Not(Box::new(RawExpr::IsNull(Box::new(expr_in(
+            scope, mode, a,
+        )?))))),
+        Expr::IsNotDistinctFrom(a, b) => {
+            let a = Box::new(expr_in(scope, mode, a)?);
+            let b = Box::new(expr_in(scope, mode, b)?);
+            Ok(RawExpr::NotDistinct(a, b))
+        }
+        Expr::IsDistinctFrom(a, b) => {
+            let a = Box::new(expr_in(scope, mode, a)?);
+            let b = Box::new(expr_in(scope, mode, b)?);
+            Ok(RawExpr::Not(Box::new(RawExpr::NotDistinct(a, b))))
+        }
         Expr::BinaryOp { left, op, right } => {
             let op = binary(op)?;
             // `a = b < c` nests differently in different engines, and ISO SQL's <comparison
@@ -42,10 +211,12 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
             if op.is_comparison() && (is_comparison(left) || is_comparison(right)) {
                 return unsupported("chained comparison");
             }
-            Ok(op.apply(expr(scope, left)?, expr(scope, right)?))
+            let l = expr_in(scope, mode, left)?;
+            let r = expr_in(scope, mode, right)?;
+            Ok(op.apply(l, r))
         }
         Expr::UnaryOp { op, expr: a } => match op {
-            UnaryOperator::Plus => Ok(RawExpr::op(Operator::Pos, vec![expr(scope, a)?])),
+            UnaryOperator::Plus => Ok(RawExpr::op(Operator::Pos, vec![expr_in(scope, mode, a)?])),
             UnaryOperator::Minus => {
                 // PostgreSQL's grammar folds `-2147483648` into `int4` `i32::MIN` and
                 // `-9223372036854775808` into `int8` `i64::MIN` (`doNegate` in `gram.y`),
@@ -60,9 +231,9 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
                         return Ok(RawExpr::Lit(Literal::Int(i64::MIN)));
                     }
                 }
-                Ok(RawExpr::op(Operator::Neg, vec![expr(scope, a)?]))
+                Ok(RawExpr::op(Operator::Neg, vec![expr_in(scope, mode, a)?]))
             }
-            UnaryOperator::Not => Ok(RawExpr::Not(sub(a)?)),
+            UnaryOperator::Not => Ok(RawExpr::Not(Box::new(expr_in(scope, mode, a)?))),
             UnaryOperator::AtDashAt
             | UnaryOperator::BangNot
             | UnaryOperator::BitwiseNot
@@ -94,7 +265,7 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
             let (ty, max_chars) = column_type(data_type)?;
             refuse(max_chars.is_some(), "cast with length limit")?;
             Ok(RawExpr::Cast {
-                expr: sub(inner)?,
+                expr: Box::new(expr_in(scope, mode, inner)?),
                 ty,
             })
         }
@@ -105,13 +276,12 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
             high,
         } => {
             // `a BETWEEN l AND h` is `a >= l AND a <= h` (ISO 9075-2, 8.3).
-            let a = expr(scope, a)?;
+            let a = expr_in(scope, mode, a)?;
+            let l = expr_in(scope, mode, low)?;
+            let h = expr_in(scope, mode, high)?;
             let between = RawExpr::And(
-                Box::new(RawExpr::op(
-                    Operator::Ge,
-                    vec![a.clone(), expr(scope, low)?],
-                )),
-                Box::new(RawExpr::op(Operator::Le, vec![a, expr(scope, high)?])),
+                Box::new(RawExpr::op(Operator::Ge, vec![a.clone(), l])),
+                Box::new(RawExpr::op(Operator::Le, vec![a, h])),
             );
             Ok(negate_if(*negated, between))
         }
@@ -125,9 +295,9 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
             match target {
                 InTarget::List(list) => {
                     // `IN (list)` is a dialect function, tested value first (SPEC §4.2).
-                    let mut args = vec![expr(scope, a)?];
+                    let mut args = vec![expr_in(scope, mode, a)?];
                     for item in list {
-                        args.push(expr(scope, item)?);
+                        args.push(expr_in(scope, mode, item)?);
                     }
                     Ok(negate_if(*negated, RawExpr::op(Operator::In, args)))
                 }
@@ -145,11 +315,12 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
             end_token: _,
         } => case(
             scope,
+            mode,
             operand.as_deref(),
             conditions,
             else_result.as_deref(),
         ),
-        Expr::Function(f) => function(scope, f),
+        Expr::Function(f) => function(scope, mode, f),
         Expr::Exists { .. } => unsupported("exists"),
         Expr::Subquery(_) => unsupported("scalar subquery"),
         Expr::CompoundFieldAccess { .. }
@@ -474,41 +645,32 @@ fn binary(op: &BinaryOperator) -> Result<Binary> {
 /// `CASE x WHEN v THEN r` compares with `x = v` (ISO 9075-2, 6.12).
 fn case(
     scope: &Scope,
+    mode: &mut ExprMode<'_>,
     operand: Option<&Expr>,
     conditions: &[CaseWhen],
     else_result: Option<&Expr>,
 ) -> Result<RawExpr> {
-    let operand = operand.map(|o| expr(scope, o)).transpose()?;
+    let operand = operand.map(|o| expr_in(scope, mode, o)).transpose()?;
     let mut acc = match else_result {
-        Some(e) => expr(scope, e)?,
+        Some(e) => expr_in(scope, mode, e)?,
         None => RawExpr::Null(()),
     };
     for when in conditions.iter().rev() {
-        let test = expr(scope, &when.condition)?;
+        let test = expr_in(scope, mode, &when.condition)?;
         let test = match &operand {
             Some(o) => RawExpr::Eq(Box::new(o.clone()), Box::new(test)),
             None => test,
         };
         acc = RawExpr::Ite(
             Box::new(test),
-            Box::new(expr(scope, &when.result)?),
+            Box::new(expr_in(scope, mode, &when.result)?),
             Box::new(acc),
         );
     }
     Ok(acc)
 }
 
-/// Whether a call of `name` with `arity` arguments is an aggregate (M2).
-fn is_aggregate(name: &str, arity: usize) -> bool {
-    match name {
-        "count" | "sum" | "avg" | "total" | "group_concat" | "string_agg" => true,
-        // With several arguments `min` and `max` are scalar functions in some engines.
-        "min" | "max" => arity == 1,
-        _ => false,
-    }
-}
-
-fn function(scope: &Scope, f: &Function) -> Result<RawExpr> {
+fn function(scope: &Scope, mode: &mut ExprMode<'_>, f: &Function) -> Result<RawExpr> {
     let Function {
         name,
         uses_odbc_syntax,
@@ -529,8 +691,13 @@ fn function(scope: &Scope, f: &Function) -> Result<RawExpr> {
         FunctionArguments::None => return unsupported("function without argument list"),
         FunctionArguments::Subquery(_) => return unsupported("subquery"),
     };
-    if is_aggregate(&name, list.args.len()) {
-        return unsupported("aggregate");
+    if is_aggregate_name(&name, list.args.len()) {
+        return match name.as_str() {
+            "count" | "sum" | "avg" | "min" | "max" => {
+                fail("aggregate functions are not allowed here")
+            }
+            _ => unsupported("aggregate"),
+        };
     }
     refuse(*uses_odbc_syntax, "function ODBC syntax")?;
     refuse(
@@ -550,7 +717,7 @@ fn function(scope: &Scope, f: &Function) -> Result<RawExpr> {
     let mut raw = Vec::with_capacity(list.args.len());
     for arg in &list.args {
         match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => raw.push(expr(scope, e)?),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => raw.push(expr_in(scope, mode, e)?),
             FunctionArg::Unnamed(
                 FunctionArgExpr::Wildcard
                 | FunctionArgExpr::QualifiedWildcard(_)

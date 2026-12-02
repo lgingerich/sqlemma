@@ -198,9 +198,350 @@ private theorem keyIsId_spec (t : Ty) (ht : keyIsId t = true) (x y : Val t)
   | int | text | bool | int4 => exact h
   | real => cases ht
 
+private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs = ys
+  | [], [], _ => rfl
+  | [], _ :: _, h => by cases h
+  | _ :: _, [], h => by cases h
+  | c :: cs, d :: ds, h => by
+    simp only [cmpText] at h
+    cases hcd : compare c.val d.val with
+    | lt => rw [hcd] at h; cases h
+    | gt => rw [hcd] at h; cases h
+    | eq =>
+      rw [hcd] at h
+      have hval : c.val = d.val :=
+        (Std.LawfulEqCmp.compare_eq_iff_eq (a := c.val) (b := d.val)).mp hcd
+      have hc : c = d := Char.ext hval
+      rw [hc, cmpText_eq cs ds h]
+
+private theorem cmp_eq_of_ne_real (t : Ty) (ht : t ≠ .real) (x y : Val t)
+    (h : cmp t x y = .eq) : x = y := by
+  cases t with
+  | real => exact absurd rfl ht
+  | bool => cases x <;> cases y <;> first | rfl | cases h
+  | int =>
+    simp only [cmp] at h
+    have hi : x.toInt = y.toInt :=
+      (Std.LawfulEqCmp.compare_eq_iff_eq (a := x.toInt) (b := y.toInt)).mp h
+    exact Int64.toInt_inj.mp hi
+  | int4 =>
+    simp only [cmp] at h
+    have hi : x.toInt = y.toInt :=
+      (Std.LawfulEqCmp.compare_eq_iff_eq (a := x.toInt) (b := y.toInt)).mp h
+    exact Int32.toInt_inj.mp hi
+  | text =>
+    exact String.toList_injective (cmpText_eq x.toList y.toList h)
+
+private theorem countNonNull_perm {t : Ty} {xs ys : List (Args [t])}
+    (h : xs.Perm ys) : countNonNull xs = countNonNull ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih =>
+    cases a with
+    | cons a tail =>
+      cases tail
+      cases a <;> simp only [countNonNull, ih]
+  | swap a b _ =>
+    cases a with
+    | cons a ta =>
+      cases ta
+      cases b with
+      | cons b tb =>
+        cases tb
+        cases a <;> cases b <;> simp only [countNonNull]
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+private theorem sumCount4_perm {xs ys : List (Args [.int4])}
+    (h : xs.Perm ys) : sumCount4 xs = sumCount4 ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih =>
+    cases a with
+    | cons a tail =>
+      cases tail
+      cases a <;> simp only [sumCount4, ih]
+  | swap a b l =>
+    cases a with
+    | cons a ta =>
+      cases ta
+      cases b with
+      | cons b tb =>
+        cases tb
+        rcases h : sumCount4 l with ⟨s, n⟩
+        cases a with
+        | none => cases b <;> rfl
+        | some x =>
+          cases b with
+          | none => rfl
+          | some y =>
+            simp only [sumCount4, h, Prod.mk.injEq]
+            exact ⟨by omega, trivial⟩
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+private theorem sumCount8_perm {xs ys : List (Args [.int])}
+    (h : xs.Perm ys) : sumCount8 xs = sumCount8 ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih =>
+    cases a with
+    | cons a tail =>
+      cases tail
+      cases a <;> simp only [sumCount8, ih]
+  | swap a b l =>
+    cases a with
+    | cons a ta =>
+      cases ta
+      cases b with
+      | cons b tb =>
+        cases tb
+        rcases h : sumCount8 l with ⟨s, n⟩
+        cases a with
+        | none => cases b <;> rfl
+        | some x =>
+          cases b with
+          | none => rfl
+          | some y =>
+            simp only [sumCount8, h, Prod.mk.injEq]
+            exact ⟨by omega, trivial⟩
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+private theorem foldNonNull_none_iff {t : Ty} (pick : Val t → Val t → Val t) :
+    ∀ xs : List (Args [t]),
+      foldNonNull pick xs = none ↔ ∀ x : Val t, (.cons (some x) .nil : Args [t]) ∉ xs
+  | [] => by simp [foldNonNull]
+  | .cons none .nil :: xs => by
+    simp only [foldNonNull, List.mem_cons, HList.cons.injEq, reduceCtorEq, false_and, false_or]
+    exact foldNonNull_none_iff pick xs
+  | .cons (some x) .nil :: xs => by
+    simp only [foldNonNull, List.mem_cons]
+    cases foldNonNull pick xs with
+    | none =>
+      constructor
+      · intro h; cases h
+      · intro h; exact absurd (Or.inl rfl) (h x)
+    | some _ =>
+      constructor
+      · intro h; cases h
+      · intro h; exact absurd (Or.inl rfl) (h x)
+
+private theorem cmp_self_ne_gt (t : Ty) (x : Val t) : cmp t x x ≠ .gt := by
+  intro hgt
+  have hsw := cmp_swap t x x
+  rw [hgt] at hsw
+  cases hsw
+
+private theorem foldNonNull_min_spec (t : Ty) :
+    ∀ (xs : List (Args [t])) (m : Val t),
+      foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs = some m →
+      (.cons (some m) .nil : Args [t]) ∈ xs ∧
+      ∀ y : Val t, (.cons (some y) .nil : Args [t]) ∈ xs → cmp t m y ≠ .gt
+  | [], _, h => by cases h
+  | .cons none .nil :: xs, m, h => by
+    obtain ⟨hm, hle⟩ := foldNonNull_min_spec t xs m h
+    refine ⟨List.mem_cons_of_mem _ hm, fun y hy => ?_⟩
+    rcases List.mem_cons.mp hy with heq | hy'
+    · cases heq
+    · exact hle y hy'
+  | .cons (some x) .nil :: xs, m, h => by
+    simp only [foldNonNull] at h
+    cases hxs : foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs with
+    | none =>
+      rw [hxs] at h
+      obtain rfl := Option.some.inj h
+      have hnone := (foldNonNull_none_iff _ xs).mp hxs
+      refine ⟨List.mem_cons_self, fun y hy => ?_⟩
+      rcases List.mem_cons.mp hy with heq | hy'
+      · cases heq
+        exact cmp_self_ne_gt t x
+      · exact absurd hy' (hnone y)
+    | some k =>
+      rw [hxs] at h
+      dsimp only at h
+      obtain ⟨hkmem, hkle⟩ := foldNonNull_min_spec t xs k hxs
+      cases hcmp : cmp t x k with
+      | gt =>
+        rw [hcmp] at h
+        change some k = some m at h
+        obtain rfl := Option.some.inj h
+        refine ⟨List.mem_cons_of_mem _ hkmem, fun y hy => ?_⟩
+        rcases List.mem_cons.mp hy with heq | hy'
+        · cases heq
+          have hsw := cmp_swap t x k
+          rw [hcmp] at hsw
+          rw [← hsw]
+          exact nofun
+        · exact hkle y hy'
+      | lt =>
+        rw [hcmp] at h
+        change some x = some m at h
+        obtain rfl := Option.some.inj h
+        refine ⟨List.mem_cons_self, fun y hy => ?_⟩
+        rcases List.mem_cons.mp hy with heq | hy'
+        · cases heq
+          exact cmp_self_ne_gt t x
+        · exact cmp_le_trans t x k y (by rw [hcmp]; exact nofun) (hkle y hy')
+      | eq =>
+        rw [hcmp] at h
+        change some x = some m at h
+        obtain rfl := Option.some.inj h
+        refine ⟨List.mem_cons_self, fun y hy => ?_⟩
+        rcases List.mem_cons.mp hy with heq | hy'
+        · cases heq
+          exact cmp_self_ne_gt t x
+        · exact cmp_le_trans t x k y (by rw [hcmp]; exact nofun) (hkle y hy')
+
+private theorem foldNonNull_max_spec (t : Ty) :
+    ∀ (xs : List (Args [t])) (m : Val t),
+      foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs = some m →
+      (.cons (some m) .nil : Args [t]) ∈ xs ∧
+      ∀ y : Val t, (.cons (some y) .nil : Args [t]) ∈ xs → cmp t y m ≠ .gt
+  | [], _, h => by cases h
+  | .cons none .nil :: xs, m, h => by
+    obtain ⟨hm, hle⟩ := foldNonNull_max_spec t xs m h
+    refine ⟨List.mem_cons_of_mem _ hm, fun y hy => ?_⟩
+    rcases List.mem_cons.mp hy with heq | hy'
+    · cases heq
+    · exact hle y hy'
+  | .cons (some x) .nil :: xs, m, h => by
+    simp only [foldNonNull] at h
+    cases hxs : foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs with
+    | none =>
+      rw [hxs] at h
+      obtain rfl := Option.some.inj h
+      have hnone := (foldNonNull_none_iff _ xs).mp hxs
+      refine ⟨List.mem_cons_self, fun y hy => ?_⟩
+      rcases List.mem_cons.mp hy with heq | hy'
+      · cases heq
+        exact cmp_self_ne_gt t x
+      · exact absurd hy' (hnone y)
+    | some k =>
+      rw [hxs] at h
+      dsimp only at h
+      obtain ⟨hkmem, hkle⟩ := foldNonNull_max_spec t xs k hxs
+      cases hcmp : cmp t x k with
+      | lt =>
+        rw [hcmp] at h
+        change some k = some m at h
+        obtain rfl := Option.some.inj h
+        refine ⟨List.mem_cons_of_mem _ hkmem, fun y hy => ?_⟩
+        rcases List.mem_cons.mp hy with heq | hy'
+        · cases heq
+          rw [hcmp]
+          exact nofun
+        · exact hkle y hy'
+      | gt =>
+        rw [hcmp] at h
+        change some x = some m at h
+        obtain rfl := Option.some.inj h
+        refine ⟨List.mem_cons_self, fun y hy => ?_⟩
+        rcases List.mem_cons.mp hy with heq | hy'
+        · cases heq
+          exact cmp_self_ne_gt t x
+        · have hkx : cmp t k x ≠ .gt := by
+            have hsw := cmp_swap t x k
+            rw [hcmp] at hsw
+            rw [← hsw]
+            exact nofun
+          exact cmp_le_trans t y k x (hkle y hy') hkx
+      | eq =>
+        rw [hcmp] at h
+        change some x = some m at h
+        obtain rfl := Option.some.inj h
+        refine ⟨List.mem_cons_self, fun y hy => ?_⟩
+        rcases List.mem_cons.mp hy with heq | hy'
+        · cases heq
+          exact cmp_self_ne_gt t x
+        · have hkx : cmp t k x ≠ .gt := by
+            have hsw := cmp_swap t x k
+            rw [hcmp] at hsw
+            rw [← hsw]
+            exact nofun
+          exact cmp_le_trans t y k x (hkle y hy') hkx
+
+private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
+    (hf : aggDupInsensitive f = true) (env : Unit) (xs ys : List (Args args))
+    (hmem : ∀ r, r ∈ xs ↔ r ∈ ys) : evalAgg env f xs = evalAgg env f ys := by
+  cases f with
+  | countStar | count _ | sum4 | sum8 | sumR | avg4 | avg8 | avgR => cases hf
+  | min =>
+    have ht : ret ≠ .real := by simpa only [aggDupInsensitive, bne_iff_ne, ne_eq] using hf
+    simp only [evalAgg]
+    congr 1
+    cases h1 : foldNonNull (fun x y => if cmp ret x y == .gt then y else x) xs with
+    | none =>
+      have hnone := (foldNonNull_none_iff _ xs).mp h1
+      symm
+      exact (foldNonNull_none_iff _ ys).mpr fun x hx => hnone x ((hmem _).mpr hx)
+    | some m₁ =>
+      obtain ⟨hm₁, hle₁⟩ := foldNonNull_min_spec ret xs m₁ h1
+      cases h2 : foldNonNull (fun x y => if cmp ret x y == .gt then y else x) ys with
+      | none =>
+        exact absurd ((hmem _).mp hm₁) ((foldNonNull_none_iff _ ys).mp h2 m₁)
+      | some m₂ =>
+        obtain ⟨hm₂, hle₂⟩ := foldNonNull_min_spec ret ys m₂ h2
+        have h12 : cmp ret m₁ m₂ ≠ .gt := hle₁ m₂ ((hmem _).mpr hm₂)
+        have h21 : cmp ret m₂ m₁ ≠ .gt := hle₂ m₁ ((hmem _).mp hm₁)
+        have heq : cmp ret m₁ m₂ = .eq := by
+          cases hc : cmp ret m₁ m₂ with
+          | eq => rfl
+          | gt => exact absurd hc h12
+          | lt =>
+            have hsw := cmp_swap ret m₁ m₂
+            rw [hc] at hsw
+            exact absurd hsw.symm h21
+        exact congrArg some (cmp_eq_of_ne_real ret ht m₁ m₂ heq)
+  | max =>
+    have ht : ret ≠ .real := by simpa only [aggDupInsensitive, bne_iff_ne, ne_eq] using hf
+    simp only [evalAgg]
+    congr 1
+    cases h1 : foldNonNull (fun x y => if cmp ret x y == .lt then y else x) xs with
+    | none =>
+      have hnone := (foldNonNull_none_iff _ xs).mp h1
+      symm
+      exact (foldNonNull_none_iff _ ys).mpr fun x hx => hnone x ((hmem _).mpr hx)
+    | some m₁ =>
+      obtain ⟨hm₁, hle₁⟩ := foldNonNull_max_spec ret xs m₁ h1
+      cases h2 : foldNonNull (fun x y => if cmp ret x y == .lt then y else x) ys with
+      | none =>
+        exact absurd ((hmem _).mp hm₁) ((foldNonNull_none_iff _ ys).mp h2 m₁)
+      | some m₂ =>
+        obtain ⟨hm₂, hle₂⟩ := foldNonNull_max_spec ret ys m₂ h2
+        have h21 : cmp ret m₂ m₁ ≠ .gt := hle₁ m₂ ((hmem _).mpr hm₂)
+        have h12 : cmp ret m₁ m₂ ≠ .gt := hle₂ m₁ ((hmem _).mp hm₁)
+        have heq : cmp ret m₁ m₂ = .eq := by
+          cases hc : cmp ret m₁ m₂ with
+          | eq => rfl
+          | gt => exact absurd hc h12
+          | lt =>
+            have hsw := cmp_swap ret m₁ m₂
+            rw [hc] at hsw
+            exact absurd hsw.symm h21
+        exact congrArg some (cmp_eq_of_ne_real ret ht m₁ m₂ heq)
+
+private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
+    (hf : aggPermInvariant f = true) (env : Unit) (xs ys : List (Args args))
+    (hperm : xs.Perm ys) : evalAgg env f xs = evalAgg env f ys := by
+  cases f with
+  | countStar => simp only [evalAgg, hperm.length_eq]
+  | count _ => simp only [evalAgg, countNonNull_perm hperm]
+  | sum4 => simp only [evalAgg, sumCount4_perm hperm]
+  | sum8 => simp only [evalAgg, sumCount8_perm hperm]
+  | avg4 => simp only [evalAgg, sumCount4_perm hperm]
+  | avg8 => simp only [evalAgg, sumCount8_perm hperm]
+  | sumR | avgR => cases hf
+  | min => exact aggDupInsensitive_spec (.min ret) hf env xs ys (fun _ => hperm.mem_iff)
+  | max => exact aggDupInsensitive_spec (.max ret) hf env xs ys (fun _ => hperm.mem_iff)
+
+private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
+    (hf : aggErrorFree f = true) (env : Unit) (xs : List (Args args)) :
+    evalAgg env f xs ≠ .error () := by
+  cases f with
+  | sum4 | sum8 | sumR | avg4 | avg8 | avgR => cases hf
+  | countStar | count _ | min | max => intro h; cases h
+
 end Postgres
 
-/-- `Postgres` satisfies every Core `LawfulDialect` obligation. -/
+/-- `Postgres` satisfies every `LawfulDialect` obligation. -/
 instance : LawfulDialect Postgres where
   toBool_ofBool _ := rfl
   ofBool_toBool _ := rfl
@@ -210,6 +551,10 @@ instance : LawfulDialect Postgres where
   opErrorFree_spec := Postgres.opErrorFree_spec
   eqIsKeyEq_spec _ _ _ _ := rfl
   keyIsId_spec := Postgres.keyIsId_spec
+  evalAgg_nil _ f := by cases f <;> rfl
+  aggPermInvariant_spec := Postgres.aggPermInvariant_spec
+  aggDupInsensitive_spec := Postgres.aggDupInsensitive_spec
+  aggErrorFree_spec := Postgres.aggErrorFree_spec
 
 /-! ## Non-vacuity examples at `Postgres`
 

@@ -72,6 +72,14 @@ structure RawSortKey where
   desc : Bool
   nullsFirst : Bool
 
+/-- An untyped aggregate call over positional columns of the aggregate's input plan. -/
+structure RawAggCall where
+  op : String
+  args : List Nat
+  distinct : Bool
+  filter : Option Nat
+  order : List RawSortKey
+
 /-- A plan with positional columns. -/
 inductive RawPlan where
   | scan (table : String)
@@ -85,6 +93,8 @@ inductive RawPlan where
   | setOp (op : SetOp) (all : Bool) (left right : RawPlan)
   /-- Inner `ORDER BY` / `LIMIT` / `OFFSET` inside a subquery or derived table. -/
   | limit (input : RawPlan) (order : List RawSortKey) (fetch : Option Nat) (offset : Nat)
+  /-- Grouping and aggregation: `group = none` for scalar aggregation, `some cols` for `GROUP BY`. -/
+  | aggregate (input : RawPlan) (group : Option (List Nat)) (calls : List RawAggCall)
 
 /-- A query: a plan, an ordering on its columns, a window, and the number of
 leading columns of the plan's schema that are returned, after sorting. The
@@ -152,6 +162,16 @@ def sortKey (j : Json) : M RawSortKey := do
   onlyFields "a sort key" j ["col", "desc", "nullsFirst"]
   return { col := ← natField j "col", desc := ← boolField j "desc",
            nullsFirst := ← boolField j "nullsFirst" }
+
+/-- Decode an aggregate call. -/
+def aggCall (j : Json) : M RawAggCall := do
+  onlyFields "an aggregate call" j ["op", "args", "distinct", "filter", "order"]
+  let filt ← match ← field j "filter" with
+    | .null => pure none
+    | n => some <$> n.getNat?
+  return { op := ← strField j "op", args := ← nats (← field j "args"),
+           distinct := ← boolField j "distinct", filter := filt,
+           order := ← (← elems (← field j "order")).mapM sortKey }
 
 /-- Decode an expression; `fuel` bounds the nesting depth. -/
 def expr : Nat → Json → M RawExpr
@@ -225,6 +245,13 @@ def plan : Nat → Json → M RawPlan
       return .limit (← sub (← field v "input"))
         (← (← elems (← field v "order")).mapM sortKey)
         fetch (← natField v "offset")
+    | "aggregate" =>
+      onlyFields "`aggregate`" v ["input", "group", "calls"]
+      let group ← match ← field v "group" with
+        | .null => pure none
+        | g => some <$> nats g
+      let calls ← (← elems (← field v "calls")).mapM aggCall
+      return .aggregate (← sub (← field v "input")) group calls
     | _ => throw s!"unknown plan `{k}`"
 
 /-- Decode a query; `fuel` bounds the nesting depth of its plan. -/

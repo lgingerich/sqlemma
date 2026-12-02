@@ -142,6 +142,7 @@ def Plan.nodes {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List (Σ s, Pla
   | _, .join k l r c => ⟨_, .join k l r c⟩ :: (Plan.nodes l ++ Plan.nodes r)
   | _, .setOp op all l r => ⟨_, .setOp op all l r⟩ :: (Plan.nodes l ++ Plan.nodes r)
   | _, .limit p keys fetch offset => ⟨_, .limit p keys fetch offset⟩ :: Plan.nodes p
+  | _, .aggregate p grp aggs => ⟨_, .aggregate p grp aggs⟩ :: Plan.nodes p
 
 /-- A rendered row: its JSON encoding, which is what rows are compared by, and its
 values. -/

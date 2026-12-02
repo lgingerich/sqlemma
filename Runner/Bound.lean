@@ -64,5 +64,10 @@ def Plan.rowBound (size : String → Nat) {Γ : Ctx D} : {s : Schema D} → Plan
     let after := n - offset
     let out := match fetch with | some k => min k after | none => after
     (out, max out m)
+  | _, .aggregate p .scalar _ =>
+    let (_, m) := Plan.rowBound size p
+    (1, max 1 m)
+  | _, .aggregate p (.keys _) _ =>
+    Plan.rowBound size p
 
 end Sqlemma.Runner

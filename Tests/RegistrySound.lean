@@ -99,7 +99,7 @@ private theorem probeSound_ofPredicateLaw [LawfulDialect D] {C : List (Constrain
     obtain ⟨⟨x, y⟩, hxy, hpair⟩ := hmem
     cases hpair
     exact join_congr k (Rel.refl g C l) (Rel.refl g C r) (hf c x y hxy)
-  | scan _ | values _ | project _ _ | distinct _ | setOp _ _ _ _ | limit _ _ _ _ =>
+  | scan _ | values _ | project _ _ | distinct _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _ =>
     cases hmem
 
 /-- Every probe in `Sqlemma.Runner.rules` is sound. -/
@@ -188,7 +188,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         List.mem_singleton] at h
       cases h
       exact filter_partition p₀ e
-    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ => cases h
+    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
     cases p with
     | filter p₀ e =>
@@ -200,7 +200,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         simp only [List.mem_singleton] at h
         cases h
         exact filter_partition_refines p₀ e (Expr.errorFree_sound hne)
-    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ => cases h
+    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
     cases p with
     | filter p₀ e =>
@@ -214,7 +214,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         cases h
         exact filter_partition_equiv p₀ e (Expr.errorFree_sound hne.1)
           (Expr.deterministic_core C _) (Plan.deterministic_sound hne.2)
-    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ => cases h
+    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _ => cases h
 
 /-- Every probe in `Sqlemma.Runner.probes` satisfies the guarantee it claims. -/
 theorem registry_probes_sound [LawfulDialect D] {C : List (Constraint D)} :

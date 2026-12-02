@@ -743,6 +743,116 @@ private theorem exec_outerJoin_mem {a b : Schema D} (includeRight : Bool)
   cases h : ls.mapM (fun x => rs.mapM fun y => do let v ← p x y; pure (truthOf v == some true)) <;>
     rfl
 
+private def dedupKeyByFrom {s t : Schema D} (f : Row D s → Row D t)
+    (seen : List (Row D t)) : List (Row D s) → List (Row D s)
+  | [] => []
+  | r :: rs =>
+    if seen.any (Row.keyEq · (f r)) then dedupKeyByFrom f seen rs
+    else r :: dedupKeyByFrom f (f r :: seen) rs
+
+omit [LawfulDialect D] in
+private theorem dedupKeyByFrom_sublist {s t : Schema D} (f : Row D s → Row D t)
+    (seen : List (Row D t)) : ∀ xs : List (Row D s), (dedupKeyByFrom f seen xs).Sublist xs
+  | [] => .slnil
+  | r :: rs => by
+    simp only [dedupKeyByFrom]
+    split
+    · exact List.Sublist.cons r (dedupKeyByFrom_sublist f seen rs)
+    · exact List.Sublist.cons_cons r (dedupKeyByFrom_sublist f (f r :: seen) rs)
+
+omit [LawfulDialect D] in
+private theorem map_dedupKeyByFrom {s t : Schema D} (f : Row D s → Row D t)
+    (seen : List (Row D t)) : ∀ xs : List (Row D s),
+    (dedupKeyByFrom f seen xs).map f = dedupKeyFrom seen (xs.map f)
+  | [] => rfl
+  | r :: rs => by
+    simp only [dedupKeyByFrom, List.map_cons, dedupKeyFrom]
+    split
+    · exact map_dedupKeyByFrom f seen rs
+    · simp only [List.map_cons, map_dedupKeyByFrom f (f r :: seen) rs]
+
+omit [LawfulDialect D] in
+private theorem aggFilter_coe {s : Schema D} (f : Option (Col s D.boolTy))
+    (rows : List (Row D s)) :
+    (aggFilter f rows : Bag D s) = aggFilterBag f (rows : Bag D s) := by
+  cases f with
+  | none => rfl
+  | some c =>
+    simp only [aggFilter, aggFilterBag, Multiset.filter_coe, Bool.decide_eq_true]
+
+private theorem execAggCall_mem_evalAggCall (env : D.Env) {s : Schema D} {r : D.Ty}
+    (c : AggCall D s r) (rows : List (Row D s)) :
+    execAggCall env c rows ∈ evalAggCall env c (rows : Bag D s) := by
+  let filt := aggFilter c.filter rows
+  let le : Row D s → Row D s → Bool := fun x y => cmpRows c.order x y != .gt
+  let sorted := filt.mergeSort le
+  have hperm : sorted.Perm filt := List.mergeSort_perm filt le
+  have hpw : sorted.Pairwise (fun x y => cmpRows c.order x y ≠ .gt) := by
+    have h := List.pairwise_mergeSort (le := le)
+      (fun a b c' hab hbc => by
+        simp only [le, bne_iff_ne, ne_eq] at hab hbc ⊢
+        exact cmpRows_le_trans c.order a b c' hab hbc)
+      (fun a b => cmpRows_le_total c.order a b)
+      filt
+    exact h.imp fun hxy => by
+      simp only [le, bne_iff_ne, ne_eq] at hxy
+      exact hxy
+  have hfilt : (filt : Bag D s) = aggFilterBag c.filter (rows : Bag D s) :=
+    aggFilter_coe c.filter rows
+  refine ⟨if c.distinct then dedupKey (sorted.map (·.select c.argCols))
+          else sorted.map (·.select c.argCols), ?_, rfl⟩
+  simp only [aggArgLists]
+  cases hd : c.distinct with
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte, Set.mem_ofPred_eq]
+    refine ⟨sorted, ?_, hpw, rfl⟩
+    rw [← hfilt]
+    exact Multiset.coe_eq_coe.mpr hperm
+  | true =>
+    simp only [↓reduceIte, Set.mem_ofPred_eq]
+    let l := dedupKeyByFrom (·.select c.argCols) [] sorted
+    have hsub : l.Sublist sorted := dedupKeyByFrom_sublist (·.select c.argCols) [] sorted
+    have hmap : l.map (·.select c.argCols) = dedupKey (sorted.map (·.select c.argCols)) :=
+      map_dedupKeyByFrom (·.select c.argCols) [] sorted
+    refine ⟨l, ?_, hpw.sublist hsub, ?_, hmap.symm⟩
+    · intro row hrow
+      rw [← hfilt]
+      exact Multiset.mem_coe.mpr (hperm.subset (hsub.subset hrow))
+    · rw [hmap, ← hfilt, ← Multiset.coe_eq_coe.mpr hperm]
+      simpa only [Multiset.map_coe] using dedupKey_isDistinctRep (sorted.map (·.select c.argCols))
+
+private theorem execAggCalls_mem_evalAggCalls (env : D.Env) {s : Schema D} :
+    {as : Schema D} → (aggs : AggCalls D s as) → (rows : List (Row D s)) →
+    execAggCalls env aggs rows ∈ evalAggCalls env aggs (rows : Bag D s)
+  | _, .nil, _ => rfl
+  | _, .cons c cs, rows => by
+    simp only [execAggCalls, evalAggCalls]
+    exact except_both_mem_outcomes_both
+      (execAggCall_mem_evalAggCall env c rows)
+      (execAggCalls_mem_evalAggCalls env cs rows)
+      (fun _ _ => rfl)
+
+private theorem execGroupKeys_mem_evalGroupKeys (env : D.Env) {s ks as : Schema D}
+    (cols : Cols s ks) (aggs : AggCalls D s as) (rows : List (Row D s)) :
+    (execGroupKeys env cols aggs rows).map Multiset.ofList ∈
+      evalGroupKeys env cols aggs (rows : Bag D s) := by
+  simp only [execGroupKeys, evalGroupKeys]
+  let reps := dedupKey (rows.map fun r => r.select cols)
+  have hreps : .ok (reps : Bag D ks) ∈ distinctOutcomes ((rows : Bag D s).map (·.select cols)) := by
+    refine ⟨(reps : Bag D ks), ?_, rfl⟩
+    simpa only [Multiset.map_coe] using dedupKey_isDistinctRep (rows.map fun r => r.select cols)
+  refine Or.inr ⟨(reps : Bag D ks), hreps, ?_⟩
+  refine ⟨reps, rfl, ?_⟩
+  refine ⟨_, list_mapM_mem_evalListMap _ _ (fun kv => ?_) reps, rfl⟩
+  have hgrp : ((rows.filter fun r => Row.key (r.select cols) == Row.key kv) : Bag D s) =
+      (rows : Bag D s).filter fun r => Row.key (r.select cols) == Row.key kv := by
+    simp only [Multiset.filter_coe, Bool.decide_eq_true]
+  have hcalls := execAggCalls_mem_evalAggCalls env aggs
+    (rows.filter fun r => Row.key (r.select cols) == Row.key kv)
+  rw [hgrp] at hcalls
+  refine ⟨_, hcalls, ?_⟩
+  cases execAggCalls env aggs (rows.filter fun r => Row.key (r.select cols) == Row.key kv) <;> rfl
+
 /-- Every plan result computed by `exec`, read as a bag, is in `eval` (`SPEC.md` §6.6). -/
 theorem exec_mem_eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     {s : Schema D} → (p : Plan D Γ s) →
@@ -841,6 +951,15 @@ theorem exec_mem_eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
       exact hpw.imp fun h => by
         simp only [le, bne_iff_ne, ne_eq] at h
         exact h
+  | _, .aggregate p .scalar aggs => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_bind_mem (exec_mem_eval M ρ p) fun rows => ?_
+    refine ⟨execAggCalls M.env aggs rows, execAggCalls_mem_evalAggCalls M.env aggs rows, ?_⟩
+    cases execAggCalls M.env aggs rows <;> rfl
+  | _, .aggregate p (.keys cols) aggs => by
+    simp only [exec, eval, except_map_bind]
+    exact exec_bind_mem (exec_mem_eval M ρ p) fun rows =>
+      execGroupKeys_mem_evalGroupKeys M.env cols aggs rows
 
 /-- `eval` is total for any lawful dialect: it always has at least one outcome (`SPEC.md` §6.1). -/
 theorem eval_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Schema D}

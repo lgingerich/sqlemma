@@ -53,6 +53,11 @@ def setOp (op : String) (all : Bool) (l r : Json) : Json :=
 def limit (p : Json) (order : List Json := []) (fetch : Option Nat := none) (offset : Nat := 0) :
     Json :=
   json% {"limit": {"input": $(p), "order": $(order), "fetch": $(fetch), "offset": $(offset)}}
+def aggCall (op : String) (args : List Nat) (distinct : Bool := false)
+    (filter : Option Nat := none) (order : List Json := []) : Json :=
+  json% {"op": $(op), "args": $(args), "distinct": $(distinct), "filter": $(filter), "order": $(order)}
+def aggregate (p : Json) (group : Option (List Nat)) (calls : List Json) : Json :=
+  json% {"aggregate": {"input": $(p), "group": $(group), "calls": $(calls)}}
 /-- `SELECT es` with no `FROM`. -/
 def select (es : List Json) : Json := project (values 0 [[]]) es
 
@@ -187,7 +192,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":4}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":5}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -375,6 +380,29 @@ changes with any message shape, on both sides. -/
   = r#"{"rows":{"rows":[[9]],"types":["int"]}}"#
 #guard withT (query (limit (scan "t") [key 0 false false] (some 2) 1) 1)
   = r#"{"rows":{"rows":[[1],[3]],"types":["int"]}}"#
+-- Aggregates: scalar (`GROUP BY` none), grouped, `DISTINCT`, `FILTER`, `COUNT(*)`, empty input, errors.
+#guard parseRequest (query (aggregate (scan "t") (some [0]) [aggCall "countStar" []]) 2)
+  matches .ok (.query ⟨.aggregate (.scan "t") (some [0]) [⟨"countStar", [], false, none, []⟩], [], none, 0, 2⟩)
+#guard answer (query (json% {"aggregate": {"input": $(scan "t"), "group": null, "calls": [], "extra": 1}}) 0)
+  = malformed "unknown field `extra` in `aggregate`"
+#guard answer (query (aggregate (scan "t") none [json% {"op": "countStar", "args": [], "distinct": false, "filter": null, "order": [], "extra": 1}]) 1)
+  = malformed "unknown field `extra` in an aggregate call"
+#guard withT (query (aggregate (scan "t") none [aggCall "countStar" [], aggCall "count" [0], aggCall "count" [0] true, aggCall "min" [0], aggCall "max" [1]]) 5)
+  = r#"{"rows":{"rows":[[4,3,2,1,"b"]],"types":["int","int","int","int","text"]}}"#
+#guard withT (query (aggregate (filter (scan "t") (bool false)) none [aggCall "countStar" [], aggCall "count" [0], aggCall "min" [0]]) 3)
+  = r#"{"rows":{"rows":[[0,0,null]],"types":["int","int","int"]}}"#
+#guard withT (query (aggregate (scan "t") (some [0]) [aggCall "countStar" [], aggCall "max" [1]]) 3 [key 0 false false])
+  = r#"{"rows":{"rows":[[1,2,"a"],[3,1,null],[null,1,"b"]],"types":["int","int","text"]}}"#
+#guard withT (query (aggregate (filter (scan "t") (bool false)) (some [0]) [aggCall "countStar" []]) 2)
+  = r#"{"rows":{"rows":[],"types":["int","int"]}}"#
+-- `COUNT(NULL)` and `FILTER (WHERE NULL)` type via expected types; `SUM(text)` / `MIN(bool)` are `unsupported`.
+#guard answer (query (aggregate (select [nul, nul]) none [aggCall "count" [0] false (some 1)]) 1)
+  = r#"{"rows":{"rows":[[0]],"types":["int"]}}"#
+#guard withT (query (aggregate (scan "t") none [aggCall "sum" [1]]) 1) = unsupported "aggregate sum on text"
+#guard answer (query (aggregate (select [bool true]) none [aggCall "min" [0]]) 1) = unsupported "aggregate min on bool"
+-- `SUM(int4)` returns `int`, `AVG(int4)` / `SUM(int)` return `real`.
+#guard answer (query (aggregate (values 1 [[int4 1], [int4 2], [nul]]) none [aggCall "sum" [0], aggCall "avg" [0]]) 2)
+  = r#"{"rows":{"rows":[[3,{"real":4609434218613702656}]],"types":["int","real"]}}"#
 -- Ordering on a column that is not returned, with `NULLS LAST`, offset and fetch.
 #guard withT (query (project (scan "t") [col 1, col 0]) 1 [key 1 true false] (some 2) 1)
   = r#"{"rows":{"rows":[["a"],["a"]],"types":["text"]}}"#

@@ -99,6 +99,27 @@ def outerJoinRows {a b : Schema D} (includeRight : Bool)
     else []
   matched ++ unmatchedL ++ unmatchedR
 
+/-- Grouping specification of an aggregate plan (`SPEC.md` §4.2).
+* `scalar`: no grouping keys; always emits one output row (even on empty input).
+* `keys cols`: group by `cols`; emits one output row per non-empty key class. -/
+inductive Group {D : Dialect} (s : Schema D) : Schema D → Type where
+  | scalar : Group s []
+  | keys {ks : Schema D} : Cols s ks → Group s ks
+
+/-- One aggregate call over input rows of schema `s`, returning type `r` (`SPEC.md` §4.2). -/
+structure AggCall (D : Dialect) (s : Schema D) (r : D.Ty) where
+  args : Schema D
+  op : D.AggOp args r
+  argCols : Cols s args
+  distinct : Bool
+  filter : Option (Col s D.boolTy)
+  order : List (SortKey s)
+
+/-- An explicit list of aggregate calls over schema `s`, indexed by their result schema. -/
+inductive AggCalls (D : Dialect) (s : Schema D) : Schema D → Type where
+  | nil : AggCalls D s []
+  | cons {r : D.Ty} {rs : Schema D} : AggCall D s r → AggCalls D s rs → AggCalls D s (r :: rs)
+
 mutual
 
 /-- Scalar expressions of type `t` in context `Γ`. -/
@@ -151,6 +172,9 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type where
   /-- An inner ordering and row window (`ORDER BY` / `LIMIT` / `OFFSET`). -/
   | limit {Γ : Ctx D} {s : Schema D} :
       Plan D Γ s → List (SortKey s) → Option Nat → Nat → Plan D Γ s
+  /-- Grouping and aggregation (`SPEC.md` §4.2). -/
+  | aggregate {Γ : Ctx D} {s ks as : Schema D} :
+      Plan D Γ s → Group s ks → AggCalls D s as → Plan D Γ (ks ++ as)
 
 /-- The rows of a `values` plan. -/
 inductive Rows (D : Dialect) : Ctx D → Schema D → Type where

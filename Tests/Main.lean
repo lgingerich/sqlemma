@@ -2,6 +2,7 @@ import Tests.Guards
 import Tests.Runner
 import Tests.Falsify
 import Tests.Boolean
+import Tests.Support
 import Tests.Filter
 import Tests.FilterPush
 import Tests.Project
@@ -10,8 +11,8 @@ import Tests.JoinUnionDistinct
 /-!
 # `lake test`
 
-Importing `Tests.Guards`, `Tests.Runner`, `Tests.Falsify`, `Tests.Boolean`, `Tests.Filter`,
-`Tests.FilterPush`, `Tests.Project` and `Tests.JoinUnionDistinct`
+Importing `Tests.Guards`, `Tests.Runner`, `Tests.Falsify`, `Tests.Boolean`, `Tests.Support`,
+`Tests.Filter`, `Tests.FilterPush`, `Tests.Project` and `Tests.JoinUnionDistinct`
 makes Lake build them first, which runs every `#guard`. This executable then
 checks the sources under `Sqlemma/` and `Runner/` (`SPEC.md` §11, §13, `AGENTS.md`):
 

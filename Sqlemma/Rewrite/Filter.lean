@@ -13,8 +13,9 @@ join's condition and below one side of it, below `distinct` and below `project`.
 Each conditional rule checks a static analysis (`errorFree`, `respectsKeys`), and
 a rule that is `Equiv` only under a side condition comes in two forms
 (`SPEC.md` §6.5). The ternary partition is a law without a rule
-(`Laws/Filter.lean`). Soundness proofs live in `Laws/Filter.lean` and, for the
-`distinct` and `project` rules, `Laws/FilterPush.lean`.
+(`Laws/FilterPartition.lean`). Soundness proofs live in `Laws/Filter.lean` and,
+for the rules that push a filter into or below a join, below `distinct` or below
+`project`, `Laws/FilterPush.lean`.
 -/
 
 @[expose] public section

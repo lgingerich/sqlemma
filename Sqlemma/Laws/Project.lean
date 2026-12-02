@@ -117,21 +117,18 @@ private theorem project_fuse_rel {M : Model D} {Γ : Ctx D} {s s' s'' : Schema D
         Outcomes.err := fun h => by
     rw [evalBagMap_singleton b G₁ k₁ hk₁]
     simp only [h, ↓reduceIte, Outcomes.bind_err]
-  rcases hg with rfl | ⟨rfl, hes⟩
-  · intro hne
-    have hGb : ¬ ∃ x ∈ b, G₁ x = .error () := fun h => hne (by rw [herr h]; rfl)
-    rw [project_fuse_bag b hk₁ hk₂ hkH hHk hGb]
+  -- On each bag the sides agree unless the inner list fails on a row where the fused
+  -- list does not; then the original fails.
+  refine Outcomes.Rel.of_eq_of_err
+    (F := (∃ x ∈ b, G₁ x = .error ()) ∧ ¬ ∃ x ∈ b, H x = .error ())
+    (fun hF => ?_) (fun hF => by rw [herr hF.1]; rfl) ?_
   · by_cases hGb : ∃ x ∈ b, G₁ x = .error ()
-    · obtain ⟨x, hx, hGx⟩ := hGb
-      have hHx : H x = .error () := by
-        have h := hes x (by rw [hG₁ x, hGx]; rfl)
-        rw [hH x] at h
-        exact (Set.mem_singleton_iff.mp h).symm
-      have hex : ∃ x ∈ b, H x = .error () := ⟨x, hx, hHx⟩
-      refine Eq.trans ?_ (herr ⟨x, hx, hGx⟩).symm
-      rw [evalBagMap_singleton b H kH hkH]
-      simp only [hex, ↓reduceIte]
+    · rw [herr hGb, evalBagMap_singleton b H kH hkH, ite_eq_left (not_and_not_right.mp hF hGb)]
     · exact (project_fuse_bag b hk₁ hk₂ hkH hHk hGb).symm
+  · refine hg.imp_right (And.imp_right fun hes ⟨⟨x, hx, hGx⟩, hHb⟩ => hHb ⟨x, hx, ?_⟩)
+    have h := hes x (by rw [hG₁ x, hGx]; rfl)
+    rw [hH x] at h
+    exact (Set.mem_singleton_iff.mp h).symm
 
 /-- Fusing stacked projections, `π[es₂](π[es₁](p)) → π[es₂[es₁]](p)`, where
 `es₂[es₁]` is `es₂.subst (Sub.ofExprs es₁)`, is unconditionally an error-removing
@@ -258,94 +255,61 @@ theorem project_union {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
 theorem projectId_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : projectId p = some q) :
     Equiv C p q := by
-  cases p with
-  | project p₀ es =>
-    simp only [projectId] at h
-    split at h
+  unfold projectId at h
+  split at h
+  · split at h
     · rename_i cs hcs
       split at h
       · rename_i hs
         subst hs
-        split at h
-        · rename_i hid
-          cases h
-          rw [← Exprs.ofCols_of_asCols es hcs, Cols.eq_of_sameAs cs _ hid]
-          exact project_id p₀
-        · cases h
+        obtain ⟨hid, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        rw [← Exprs.ofCols_of_asCols _ hcs, Cols.eq_of_sameAs cs _ hid]
+        exact project_id _
       · cases h
     · cases h
-  | _ => simp only [projectId, reduceCtorEq] at h
+  · cases h
 
 /-- Soundness of `projectFuse` at `RefinesRemoveErr`. -/
 theorem projectFuse_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : projectFuse p = some q) :
     RefinesRemoveErr C p q := by
-  cases p with
-  | project p' es₂ =>
-    cases p' with
-    | project p₀ es₁ =>
-      simp only [projectFuse, Option.some.injEq] at h
-      subst h
-      exact project_fuse p₀ es₁ es₂
-    | _ => simp only [projectFuse, reduceCtorEq] at h
-  | _ => simp only [projectFuse, reduceCtorEq] at h
+  unfold projectFuse at h
+  split at h
+  · cases h; exact project_fuse _ _ _
+  · cases h
 
 /-- Soundness of `projectFuseEquiv` at `Equiv`. -/
 theorem projectFuseEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} (h : projectFuseEquiv p = some q) :
     Equiv C p q := by
-  cases p with
-  | project p' es₂ =>
-    cases p' with
-    | project p₀ es₁ =>
-      simp only [projectFuseEquiv] at h
-      split at h
-      · rename_i hes
-        cases h
-        exact project_fuse_equiv p₀ es₁ es₂ (Exprs.errorFree_sound hes)
-      · cases h
-    | _ => simp only [projectFuseEquiv, reduceCtorEq] at h
-  | _ => simp only [projectFuseEquiv, reduceCtorEq] at h
+  unfold projectFuseEquiv at h
+  split at h
+  · obtain ⟨hes, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    exact project_fuse_equiv _ _ _ (Exprs.errorFree_sound hes)
+  · cases h
 
 /-- Soundness of `projectPruneEquiv` at `Equiv`. -/
 theorem projectPruneEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} (h : projectPruneEquiv p = some q) :
     Equiv C p q := by
-  cases p with
-  | project p' es₂ =>
-    cases p' with
-    | project p₀ es =>
-      simp only [projectPruneEquiv] at h
-      split at h
-      · rename_i cs hcs
-        split at h
-        · rename_i hef
-          cases h
-          rw [← Exprs.ofCols_of_asCols es₂ hcs]
-          exact project_prune_equiv p₀ es cs fun c hc => Exprs.errorFreeExcept_sound hef c hc
-        · cases h
-      · cases h
-    | _ => simp only [projectPruneEquiv, reduceCtorEq] at h
-  | _ => simp only [projectPruneEquiv, reduceCtorEq] at h
+  unfold projectPruneEquiv at h
+  split at h
+  · split at h
+    · rename_i cs hcs
+      obtain ⟨hef, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      rw [← Exprs.ofCols_of_asCols _ hcs]
+      exact project_prune_equiv _ _ cs fun c hc => Exprs.errorFreeExcept_sound hef c hc
+    · cases h
+  · cases h
 
 /-- Soundness of `projectPushUnion` at `Equiv`. -/
 theorem projectPushUnion_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : projectPushUnion p = some q) :
     Equiv C p q := by
-  cases p with
-  | project p' es =>
-    cases p' with
-    | setOp op all l r =>
-      cases op with
-      | union =>
-        cases all with
-        | true =>
-          simp only [projectPushUnion, Option.some.injEq] at h
-          subst h
-          exact project_union l r es
-        | false => simp only [projectPushUnion, reduceCtorEq] at h
-    | _ => simp only [projectPushUnion, reduceCtorEq] at h
-  | _ => simp only [projectPushUnion, reduceCtorEq] at h
+  unfold projectPushUnion at h
+  split at h
+  · cases h; exact project_union _ _ _
+  · cases h
 
 /-! ## Non-vacuity examples -/
 

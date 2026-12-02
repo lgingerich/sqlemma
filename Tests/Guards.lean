@@ -1,21 +1,20 @@
 import Sqlemma.Analyses.Static
 import Sqlemma.Core.Exec
 import Sqlemma.Dialects.Postgres
-import Sqlemma.Rewrite.Filter
-import Sqlemma.Rewrite.Join
 
 /-!
-# `#guard` tests of `exec`, static analyses and rewrite rules
+# `#guard` tests of `exec` and the static analyses
 
 Each constructor is pinned on `NULL`s, duplicates, empty inputs and erroring rows
 (`SPEC.md` §6.6). The conformance suites barely exercise errors, so the error
 cases here are the main evidence for the reading of `SPEC.md` §6.3.
 
-Each rewrite rule is tested for firing, near misses, bag agreement under `exec`
-across `NULL`s, duplicates and empty tables, and error-removal counterexamples.
-
 Each static analysis is tested on a case it accepts and on a near miss, and
 what it accepts is checked against `exec`.
+
+The helpers here (the dialect `P`, the base table, `run`, `runBag`, literals and
+columns) are shared by every test file. The rewrite rules are tested with their
+laws, one file per family (`Tests/README.md`).
 
 Results are rendered as strings, `NULL` as `"NULL"`; an error is `none`.
 -/
@@ -274,7 +273,12 @@ def k1 (desc nullsFirst : Bool) : SortKey IT := ⟨.text, .there .here, desc, nu
 #guard runQ { q [k1 false false] none 0 with output := .cons .here .nil } =
   some [["1"], ["1"], ["NULL"], ["NULL"], ["2"]]
 
-/-! ## Static analyses & rewrite rules (M1 Step 4) -/
+/-! ## Static analyses
+
+Each analysis answers `true` on a matching case and `false` on a near miss. Where
+it answers `true`, the claim is also checked against `exec`; where it answers
+`false` although the property holds, the test says so, since that is the
+analysis's documented ceiling rather than a bug. -/
 
 /-- Compare rendered bags up to row order by sorting rendered rows lexicographically. -/
 def runBag {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
@@ -282,7 +286,14 @@ def runBag {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
 
 def scanT : Plan P [] IT := .scan tT
 
--- `Expr.errorFree` static check
+def col0 : Col IT .int := .here
+def col1 : Col IT .text := .there .here
+
+/-- Rows whose column 0 is `NULL`, with and without a `NULL` in column 1. -/
+def nullCol0Rows : List (Row P IT) := [r2 none (vt "a"), r2 none none]
+
+/-! ### `Expr.errorFree` -/
+
 #guard (Expr.eq (c0 : Expr P [.row IT] .int) (int 1)).errorFree = true
 #guard (Expr.and (Expr.isNull (c1 : Expr P [.row IT] .text))
   (call2 (.lt .int) c0 (int 5))).errorFree = true
@@ -290,171 +301,6 @@ def scanT : Plan P [] IT := .scan tT
 #guard (boomB (Γ := [.row IT])).errorFree = false
 #guard (call2 .add (c0 : Expr P [.row IT] .int) (int 1)).errorFree = false
 #guard (Expr.ite (bool true) (c0 : Expr P [.row IT] .int) boom).errorFree = false
-
--- `filterSplit`, `filterSplitEquiv`, `filterMerge`: firing and near misses
-def filterAndSafe : Plan P [] IT :=
-  .filter scanT (.and (.eq c0 (int 1)) (.not (.isNull c1)))
-
-def filterAndErrB : Plan P [] IT :=
-  .filter scanT (.and (.eq c0 (int 1))
-    (.eq (call2 .div (int 1) (call2 .sub (int 2) c0)) (int 1)))
-
-#guard (filterSplit filterAndSafe).isSome = true
-#guard (filterSplitEquiv filterAndSafe).isSome = true
-#guard (filterSplit (.filter scanT (.eq c0 (int 1)))).isNone = true
-#guard (filterSplit scanT).isNone = true
-
--- When `b` can error: `filterSplit` fires (`RefinesRemoveErr`), `filterSplitEquiv` does not (`Equiv`).
-#guard (filterSplit filterAndErrB).isSome = true
-#guard (filterSplitEquiv filterAndErrB).isNone = true
-
--- Counterexample: `filterSplit` removes an error on row `(2, NULL)` when `a` rejects it!
-#guard run filterAndErrB = none
-#guard (filterSplit filterAndErrB).bind run = some [["1", "a"], ["1", "a"]]
-
--- Bag agreement on `filterSplitEquiv` and round-trip `filterMerge`
-#guard (filterSplitEquiv filterAndSafe).bind runBag = runBag filterAndSafe
-#guard ((filterSplitEquiv filterAndSafe).bind filterMerge).bind runBag = runBag filterAndSafe
-#guard (filterSplitEquiv (.filter (.scan tE) (.and (.eq c0 (int 1)) (.isNull c1)))).bind runBag =
-  some []
-
--- `filterMerge` refuses when outer predicate can error, or when input is not stacked filters
-#guard ((filterSplit filterAndErrB).bind filterMerge).isNone = true
-#guard (filterMerge filterAndSafe).isNone = true
-#guard (filterMerge scanT).isNone = true
-
--- `joinComm`: firing, near misses, bag & error agreement, column-order preservation
-def joinNonEmpty : Plan P [] (IT ++ IT) := selfJoin (.eq key0 key2)
-def joinWithErr : Plan P [] (IT ++ IT) :=
-  selfJoin (.eq (call2 .div (int 1) (call2 .sub (int 2) key0)) (int 1))
-
-#guard (joinComm joinNonEmpty).isSome = true
-#guard (joinComm scanT).isNone = true
-#guard (joinComm joinNonEmpty).bind runBag = runBag joinNonEmpty
-#guard (joinComm (selfJoin (.notDistinct key0 key2))).bind runBag =
-  runBag (selfJoin (.notDistinct key0 key2))
-#guard (joinComm (.join .inner (.scan tE) (.scan tT) (bool true))).bind runBag = some []
--- `joinComm` preserves errors unconditionally (`Equiv`)
-#guard run joinWithErr = none
-#guard (joinComm joinWithErr).bind run = none
-
--- `joinAssocRight`, `joinAssocRightEquiv`, `joinAssocLeft`, `joinAssocLeftEquiv`
-abbrev T1 : Schema P := [.int]
-abbrev T2 : Schema P := [.int]
-abbrev T3 : Schema P := [.int]
-
-def p1 : Plan P [] T1 :=
-  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 2) .nil)
-    (.cons (.cons (null .int) .nil) (.cons (.cons (int 1) .nil) .nil))))
-def p2 : Plan P [] T2 :=
-  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 2) .nil)
-    (.cons (.cons (null .int) .nil) .nil)))
-def p3 : Plan P [] T3 :=
-  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 3) .nil) .nil))
-def pEmpty1 : Plan P [] T1 := .values .nil
-
--- Column helpers for `(T1 ++ T2) ++ T3` and `T1 ++ (T2 ++ T3)` (all 3 columns are `.int`)
-def colL0 : Expr P [.row ((T1 ++ T2) ++ T3)] .int := .var (.here .here)
-def colL1 : Expr P [.row ((T1 ++ T2) ++ T3)] .int := .var (.here (.there .here))
-def colL2 : Expr P [.row ((T1 ++ T2) ++ T3)] .int := .var (.here (.there (.there .here)))
-def colR0 : Expr P [.row (T1 ++ (T2 ++ T3))] .int := .var (.here .here)
-def colR1 : Expr P [.row (T1 ++ (T2 ++ T3))] .int := .var (.here (.there .here))
-def colR2 : Expr P [.row (T1 ++ (T2 ++ T3))] .int := .var (.here (.there (.there .here)))
-
--- Safe left-nested join: `(p1 ⋈[c0 = c1] p2) ⋈[c1 = c2] p3`
-def leftNestedSafe : Plan P [] ((T1 ++ T2) ++ T3) :=
-  .join .inner (.join .inner p1 p2 (.eq c0 c1)) p3 (.eq colL1 colL2)
-
--- Near miss: outer condition mentions `p1` (`colL0 = colL2`), so `dropLeftAssoc` fails
-def leftNestedCoupled : Plan P [] ((T1 ++ T2) ++ T3) :=
-  .join .inner (.join .inner p1 p2 (.eq c0 c1)) p3 (.eq colL0 colL2)
-
--- Erroring inner condition `1 / (2 - c1) = 1` with outer condition `c1 = c2` (`c1 = 2` doesn't match `p3`)
-def leftNestedErrInner : Plan P [] ((T1 ++ T2) ++ T3) :=
-  .join .inner
-    (.join .inner p1 p2 (.eq (call2 .div (int 1) (call2 .sub (int 2) c1)) (int 1)))
-    p3
-    (.eq colL1 colL2)
-
--- Erroring outer condition `1 / (2 - c1) = 1` (must NOT move inward!)
-def leftNestedErrOuter : Plan P [] ((T1 ++ T2) ++ T3) :=
-  .join .inner
-    (.join .inner p1 p2 (.eq c0 (int 1)))
-    p3
-    (.eq (call2 .div (int 1) (call2 .sub (int 2) colL1)) (int 1))
-
-#guard (joinAssocRight leftNestedSafe).isSome = true
-#guard (joinAssocRightEquiv leftNestedSafe).isSome = true
-#guard (joinAssocRight leftNestedSafe).bind runBag = runBag leftNestedSafe
-#guard (joinAssocRightEquiv leftNestedSafe).bind runBag = runBag leftNestedSafe
-#guard (joinAssocRight (.join .inner (.join .inner pEmpty1 p2 (.eq c0 c1)) p3 (.eq colL1 colL2))).bind runBag =
-  some []
--- Near misses
-#guard (joinAssocRight leftNestedCoupled).isNone = true
-#guard (joinAssocRightEquiv leftNestedCoupled).isNone = true
-#guard (joinAssocRight leftNestedErrOuter).isNone = true
-#guard (joinAssocRightEquiv leftNestedErrOuter).isNone = true
-#guard (joinAssocRight scanT).isNone = true
--- Erroring inner condition: `joinAssocRight` fires (`RefinesRemoveErr`), `joinAssocRightEquiv` refuses (`Equiv`)
-#guard (joinAssocRight leftNestedErrInner).isSome = true
-#guard (joinAssocRightEquiv leftNestedErrInner).isNone = true
--- Counterexample: `leftNestedErrInner` errors (on `c1 = 2`), while right-associated plan filters `c1 = 2` out first!
-#guard run leftNestedErrInner = none
-#guard (joinAssocRight leftNestedErrInner).bind runBag =
-  some [["1", "1", "1"], ["1", "1", "1"], ["2", "1", "1"], ["NULL", "1", "1"]]
-
--- Safe right-nested join: `p1 ⋈[c0 = c1] (p2 ⋈[c1 = c2] p3)`
-def rightNestedSafe : Plan P [] (T1 ++ (T2 ++ T3)) :=
-  .join .inner p1 (.join .inner p2 p3 (.eq c0 c1)) (.eq colR0 colR1)
-
--- Near miss: outer condition mentions `p3` (`colR0 = colR2`)
-def rightNestedCoupled : Plan P [] (T1 ++ (T2 ++ T3)) :=
-  .join .inner p1 (.join .inner p2 p3 (.eq c0 c1)) (.eq colR0 colR2)
-
--- Erroring inner condition `1 / (2 - c0) = 1` with outer condition `c0 = c1` where `p1` only has `1`
-def p1Only1 : Plan P [] T1 := .values (.cons (.cons (int 1) .nil) .nil)
-def rightNestedErrInner : Plan P [] (T1 ++ (T2 ++ T3)) :=
-  .join .inner p1Only1
-    (.join .inner p2 p3 (.eq (call2 .div (int 1) (call2 .sub (int 2) c0)) (int 1)))
-    (.eq colR0 colR1)
-
--- Erroring outer condition (must NOT move inward!)
-def rightNestedErrOuter : Plan P [] (T1 ++ (T2 ++ T3)) :=
-  .join .inner p1 (.join .inner p2 p3 (.eq c0 (int 1)))
-    (.eq (call2 .div (int 1) (call2 .sub (int 2) colR0)) (int 1))
-
-#guard (joinAssocLeft rightNestedSafe).isSome = true
-#guard (joinAssocLeftEquiv rightNestedSafe).isSome = true
-#guard (joinAssocLeft rightNestedSafe).bind runBag = runBag rightNestedSafe
-#guard (joinAssocLeftEquiv rightNestedSafe).bind runBag = runBag rightNestedSafe
-#guard (joinAssocLeft (.join .inner pEmpty1 (.join .inner p2 p3 (.eq c0 c1)) (.eq colR0 colR1))).bind runBag =
-  some []
--- Near misses
-#guard (joinAssocLeft rightNestedCoupled).isNone = true
-#guard (joinAssocLeftEquiv rightNestedCoupled).isNone = true
-#guard (joinAssocLeft rightNestedErrOuter).isNone = true
-#guard (joinAssocLeftEquiv rightNestedErrOuter).isNone = true
-#guard (joinAssocLeft scanT).isNone = true
--- Erroring inner condition: `joinAssocLeft` fires (`RefinesRemoveErr`), `joinAssocLeftEquiv` refuses (`Equiv`)
-#guard (joinAssocLeft rightNestedErrInner).isSome = true
-#guard (joinAssocLeftEquiv rightNestedErrInner).isNone = true
--- Counterexample: `rightNestedErrInner` errors (on `p2` row `2`), while left-associated plan filters `c0 = c1` (`1 = 2` false) first!
-#guard run rightNestedErrInner = none
-#guard (joinAssocLeft rightNestedErrInner).bind runBag =
-  some [["1", "1", "1"], ["1", "1", "3"]]
-
-/-! ## Static analyses (M1 Step 5)
-
-Each analysis answers `true` on a matching case and `false` on a near miss. Where
-it answers `true`, the claim is also checked against `exec`; where it answers
-`false` although the property holds, the test says so, since that is the
-analysis's documented ceiling rather than a bug. -/
-
-def col0 : Col IT .int := .here
-def col1 : Col IT .text := .there .here
-
-/-- Rows whose column 0 is `NULL`, with and without a `NULL` in column 1. -/
-def nullCol0Rows : List (Row P IT) := [r2 none (vt "a"), r2 none none]
 
 /-! ### `Plan.errorFree` -/
 

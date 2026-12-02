@@ -1,86 +1,57 @@
 import Sqlemma.Rewrite.Filter
-import Tests.Guards
+import Tests.Support
 
 /-!
 # `#guard` tests of the filter laws and rules
 
-For each filter law of `Laws/Filter.lean`, both sides are evaluated with `exec`
-on inputs with `NULL`s, duplicate rows, an empty input and a row on which a
-predicate fails, over predicates that can and cannot fail. A law that is `Equiv`
-only under a side condition is shown to differ only where the original fails,
-and to remove an error on some case.
-Each rule of `Rewrite/Filter.lean` added with these laws is shown to fire on a
-match, agreeing with `exec`, and to return `none` on a near miss.
+For each law of `Laws/Filter.lean`, of `Laws/FilterPartition.lean` and of the join
+pushdowns of `Laws/FilterPush.lean`, both sides are evaluated with `exec` on the
+inputs of `Tests/Support.lean`: `NULL`s, duplicate rows, an empty input and a row
+on which a predicate fails, over predicates that can and cannot fail. A law that
+is `Equiv` only under a side condition is shown to differ only where the original
+fails, and to remove an error on some case. Each of these rules of
+`Rewrite/Filter.lean` is shown to fire on a match, agreeing with `exec`, and to
+return `none` on a near miss.
 
 The non-laws that explain the side conditions are pinned as counterexamples.
 -/
 
 namespace Sqlemma.Tests.Filter
 
-open Sqlemma.Tests
+open Sqlemma.Tests Sqlemma.Tests.Support
 
-/-! ## Helpers -/
+/-! ## Split and merge: `σ[a ∧ b](p) ↔ σ[b](σ[a](p))`, on the base table -/
 
-/-- One integer column. -/
-abbrev I1 : Schema P := [.int]
+def filterAndSafe : Plan P [] IT :=
+  .filter scanT (.and (.eq c0 (int 1)) (.not (.isNull c1)))
 
-/-- A one-column `values` plan of the given integers; `none` is `NULL`. -/
-def vals (xs : List (Option Int)) : Plan P [] I1 :=
-  .values (xs.foldr (fun x rs => .cons (.cons (.lit (x.bind vi)) .nil) rs) .nil)
+def filterAndErrB : Plan P [] IT :=
+  .filter scanT (.and (.eq c0 (int 1))
+    (.eq (call2 .div (int 1) (call2 .sub (int 2) c0)) (int 1)))
 
-/-- Duplicates and a `NULL`; no zero. -/
-def nums : Plan P [] I1 := vals [some 1, some 2, none, some 1]
-/-- `nums` with a zero, on which `inv` fails. -/
-def numsZ : Plan P [] I1 := vals [some 1, some 2, none, some 1, some 0]
-/-- The empty input. -/
-def none0 : Plan P [] I1 := .values .nil
-/-- An input that fails. -/
-def boomP : Plan P [] I1 := .values (.cons (.cons boom .nil) .nil)
+#guard (filterSplit filterAndSafe).isSome = true
+#guard (filterSplitEquiv filterAndSafe).isSome = true
+#guard (filterSplit (.filter scanT (.eq c0 (int 1)))).isNone = true
+#guard (filterSplit scanT).isNone = true
 
-def inputs : List (Plan P [] I1) := [nums, numsZ, none0, boomP]
+-- When `b` can error: `filterSplit` fires (`RefinesRemoveErr`), `filterSplitEquiv` does not (`Equiv`).
+#guard (filterSplit filterAndErrB).isSome = true
+#guard (filterSplitEquiv filterAndErrB).isNone = true
 
-/-- `c₀ = 1`: `TRUE`, `FALSE` or `NULL`; never fails. -/
-def isOne : Expr P [.row I1] .bool := .eq c0 (int 1)
-/-- `c₀ > 1`: never fails. -/
-def gtOne : Expr P [.row I1] .bool := call2 (.gt .int) c0 (int 1)
-/-- `c₀ <> 0`: never fails, and rejects the row on which `inv` fails. -/
-def nonZero : Expr P [.row I1] .bool := call2 (.ne .int) c0 (int 0)
-/-- `1 / c₀ = 1`: fails on zero. -/
-def inv : Expr P [.row I1] .bool := .eq (call2 .div (int 1) c0) (int 1)
+-- Counterexample: `filterSplit` removes an error on row `(2, NULL)` when `a` rejects it!
+#guard run filterAndErrB = none
+#guard (filterSplit filterAndErrB).bind run = some [["1", "a"], ["1", "a"]]
 
-def safePreds : List (Expr P [.row I1] .bool) := [isOne, gtOne, nonZero, bool true, null .bool]
-def preds : List (Expr P [.row I1] .bool) := safePreds ++ [inv]
+-- Bag agreement on `filterSplitEquiv` and round-trip `filterMerge`
+#guard (filterSplitEquiv filterAndSafe).bind runBag = runBag filterAndSafe
+#guard ((filterSplitEquiv filterAndSafe).bind filterMerge).bind runBag = runBag filterAndSafe
+#guard (filterSplitEquiv (.filter (.scan tE) (.and (.eq c0 (int 1)) (.isNull c1)))).bind runBag =
+  some []
 
-/-- The two sides agree as bags, errors included. -/
-def same {s s' : Schema P} (p : Plan P [] s) (q : Plan P [] s') : Bool := runBag p == runBag q
-
-/-- Over all (original, rewritten) cases, the two sides differ only where the
-original fails, and on some case the original fails while the rewrite succeeds:
-the law holds at `RefinesRemoveErr` on these cases, and not at `Equiv`. -/
-def differOnError {s : Schema P} (cases : List (Plan P [] s × Plan P [] s)) : Bool :=
-  (cases.all fun (p, q) => (run p).isNone || same p q) &&
-    cases.any fun (p, q) => (run p).isNone && (run q).isSome
-
-/-- What a rule makes of a plan, evaluated as a bag; `none` if it does not fire. -/
-def fires {s : Schema P} (r : Rule P) (p : Plan P [] s) : Option (Option (List (List String))) :=
-  (r p).map runBag
-
-/-- Columns of a join of two `I1` inputs. -/
-def jl : Expr P [.row (I1 ++ I1)] .int := c0
-def jr : Expr P [.row (I1 ++ I1)] .int := c1
-
-/-- A predicate over one input, read on the join's left or right column. -/
-def onLeft (e : Expr P [.row I1] .bool) : Expr P [.row (I1 ++ I1)] .bool :=
-  e.rename (Ren.mapHead (Col.inl (b := I1)))
-def onRight (e : Expr P [.row I1] .bool) : Expr P [.row (I1 ++ I1)] .bool :=
-  e.rename (Ren.mapHead (Col.inr (a := I1)))
-
-/-- Join conditions: an equi-join, a cross join, and one that fails on a zero on the left. -/
-def eqLR : Expr P [.row (I1 ++ I1)] .bool := .eq jl jr
-def joinConds : List (Expr P [.row (I1 ++ I1)] .bool) := [eqLR, bool true, onLeft inv]
-
-/-- Every ordered pair of elements of `xs`. -/
-def pairsOf {α : Type} (xs : List α) : List (α × α) := xs.flatMap fun x => xs.map (x, ·)
+-- `filterMerge` refuses when outer predicate can error, or when input is not stacked filters
+#guard ((filterSplit filterAndErrB).bind filterMerge).isNone = true
+#guard (filterMerge filterAndSafe).isNone = true
+#guard (filterMerge scanT).isNone = true
 
 /-! ## Commuting stacked filters: `σ[b](σ[a](p)) → σ[a](σ[b](p))` -/
 
@@ -151,10 +122,6 @@ def pairsOf {α : Type} (xs : List α) : List (α × α) := xs.flatMap fun x => 
 #guard fires filterPushUnion (.setOp .union true nums nums) = none
 
 /-! ## Into an inner join's condition: `σ[e](l ⋈[c] r) → l ⋈[c ∧ e] r` -/
-
-/-- Join predicates to move into the condition: on the left, on the right, on both. -/
-def safeJoinPreds : List (Expr P [.row (I1 ++ I1)] .bool) :=
-  [onLeft isOne, onRight gtOne, call2 (.lt .int) jl jr, bool true]
 
 -- `Equiv` when `e` cannot fail, whatever `c` does.
 #guard safeJoinPreds.all fun e => joinConds.all fun c => (pairsOf inputs).all fun (l, r) =>

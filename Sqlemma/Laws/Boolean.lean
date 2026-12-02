@@ -215,8 +215,8 @@ theorem and_false_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 evaluated, so its error goes. -/
 theorem and_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} (a : Expr D Γ D.boolTy) :
     RefinesRemoveErr C (.and a (.lit (some (D.ofBool false)))) (.lit (some (D.ofBool false))) :=
-  fun M _ ρ =>
-    Outcomes.Rel.removeErr_of_eq (Outcomes.error_mem_both_left ⟨_, rfl⟩) (evalE_and_false M ρ)
+  fun M _ ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_and_false M ρ h).symm)
+    (Outcomes.error_mem_both_left ⟨_, rfl⟩) (Or.inl rfl)
 
 /-- `FALSE AND a` and `FALSE` are equivalent when `a` cannot fail. -/
 theorem false_and_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -227,8 +227,8 @@ theorem false_and_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 /-- `FALSE AND a → FALSE` is an error-removing refinement. -/
 theorem false_and [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} (a : Expr D Γ D.boolTy) :
     RefinesRemoveErr C (.and (.lit (some (D.ofBool false))) a) (.lit (some (D.ofBool false))) :=
-  fun M _ ρ =>
-    Outcomes.Rel.removeErr_of_eq (Outcomes.error_mem_both_right ⟨_, rfl⟩) (evalE_false_and M ρ)
+  fun M _ ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_false_and M ρ h).symm)
+    (Outcomes.error_mem_both_right ⟨_, rfl⟩) (Or.inl rfl)
 
 /-- `a OR TRUE` and `TRUE` are equivalent when `a` cannot fail. -/
 theorem or_true_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -239,8 +239,8 @@ theorem or_true_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 /-- `a OR TRUE → TRUE` is an error-removing refinement. -/
 theorem or_true [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} (a : Expr D Γ D.boolTy) :
     RefinesRemoveErr C (.or a (.lit (some (D.ofBool true)))) (.lit (some (D.ofBool true))) :=
-  fun M _ ρ =>
-    Outcomes.Rel.removeErr_of_eq (Outcomes.error_mem_both_left ⟨_, rfl⟩) (evalE_or_true M ρ)
+  fun M _ ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_or_true M ρ h).symm)
+    (Outcomes.error_mem_both_left ⟨_, rfl⟩) (Or.inl rfl)
 
 /-- `TRUE OR a` and `TRUE` are equivalent when `a` cannot fail. -/
 theorem true_or_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -251,8 +251,8 @@ theorem true_or_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 /-- `TRUE OR a → TRUE` is an error-removing refinement. -/
 theorem true_or [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} (a : Expr D Γ D.boolTy) :
     RefinesRemoveErr C (.or (.lit (some (D.ofBool true))) a) (.lit (some (D.ofBool true))) :=
-  fun M _ ρ =>
-    Outcomes.Rel.removeErr_of_eq (Outcomes.error_mem_both_right ⟨_, rfl⟩) (evalE_true_or M ρ)
+  fun M _ ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_true_or M ρ h).symm)
+    (Outcomes.error_mem_both_right ⟨_, rfl⟩) (Or.inl rfl)
 
 /-- `CASE WHEN v THEN a ELSE b END` on a literal condition `v` is equivalent to
 `a` if `v` is `TRUE`, and to `b` if it is `FALSE` or `NULL`. -/
@@ -274,7 +274,8 @@ no longer evaluated. -/
 theorem ite_self {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (c : Expr D Γ D.boolTy) (a : Expr D Γ t) :
     RefinesRemoveErr C (.ite c a a) a :=
-  fun M _ ρ => Outcomes.Rel.removeErr_of_eq (fun h => Or.inl ⟨rfl, h⟩) (evalE_ite_self M ρ a)
+  fun M _ ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_ite_self M ρ a h).symm)
+    (fun h => Or.inl ⟨rfl, h⟩) (Or.inl rfl)
 
 /-- `COALESCE(NULL, b)` and `b` are equivalent. -/
 theorem coalesce_null_left {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty} (b : Expr D Γ t) :
@@ -348,8 +349,8 @@ theorem isNull_of_notNull_equiv {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty
 theorem isNull_of_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (a : Expr D Γ t) (ha : NotNull C a) :
     RefinesRemoveErr C (.isNull a) (.lit (some (D.ofBool false))) :=
-  fun M hM ρ => Outcomes.Rel.removeErr_of_eq (fun h => Or.inl ⟨rfl, h⟩)
-    (evalE_isNull_eq_false M ρ (ha M hM ρ))
+  fun M hM ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_isNull_eq_false M ρ (ha M hM ρ) h).symm)
+    (fun h => Or.inl ⟨rfl, h⟩) (Or.inl rfl)
 
 end Expr
 
@@ -358,216 +359,182 @@ end Expr
 /-- Soundness of `andComm` at `Equiv`. -/
 theorem andComm_sound {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty} {e e' : Expr D Γ t}
     (h : andComm e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | and a b => cases h; exact Expr.and_comm a b
-  | _ => nomatch h
+  unfold andComm at h
+  split at h
+  · cases h; exact Expr.and_comm _ _
+  · cases h
 
 /-- Soundness of `orComm` at `Equiv`. -/
 theorem orComm_sound {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty} {e e' : Expr D Γ t}
     (h : orComm e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | or a b => cases h; exact Expr.or_comm a b
-  | _ => nomatch h
+  unfold orComm at h
+  split at h
+  · cases h; exact Expr.or_comm _ _
+  · cases h
 
 /-- Soundness of `andAssoc` at `Equiv`. -/
 theorem andAssoc_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : andAssoc e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | and x c =>
-    cases x with
-    | and a b => cases h; exact Expr.and_assoc a b c
-    | _ => nomatch h
-  | _ => nomatch h
+  unfold andAssoc at h
+  split at h
+  · cases h; exact Expr.and_assoc _ _ _
+  · cases h
 
 /-- Soundness of `orAssoc` at `Equiv`. -/
 theorem orAssoc_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : orAssoc e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | or x c =>
-    cases x with
-    | or a b => cases h; exact Expr.or_assoc a b c
-    | _ => nomatch h
-  | _ => nomatch h
+  unfold orAssoc at h
+  split at h
+  · cases h; exact Expr.or_assoc _ _ _
+  · cases h
 
 /-- Soundness of `notAnd` at `Equiv`. -/
 theorem notAnd_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : notAnd e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | not x =>
-    cases x with
-    | and a b => cases h; exact Expr.not_and a b
-    | _ => nomatch h
-  | _ => nomatch h
+  unfold notAnd at h
+  split at h
+  · cases h; exact Expr.not_and _ _
+  · cases h
 
 /-- Soundness of `notOr` at `Equiv`. -/
 theorem notOr_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : notOr e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | not x =>
-    cases x with
-    | or a b => cases h; exact Expr.not_or a b
-    | _ => nomatch h
-  | _ => nomatch h
+  unfold notOr at h
+  split at h
+  · cases h; exact Expr.not_or _ _
+  · cases h
 
 /-- Soundness of `notNot` at `Equiv`. -/
 theorem notNot_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : notNot e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | not x =>
-    cases x with
-    | not _ => cases h; exact Expr.not_not _
-    | _ => nomatch h
-  | _ => nomatch h
+  unfold notNot at h
+  split at h
+  · cases h; exact Expr.not_not _
+  · cases h
 
 /-- Soundness of `andTrue` at `Equiv`. -/
 theorem andTrue_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : andTrue e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | and a b =>
-    simp only [andTrue] at h
-    split at h
+  unfold andTrue at h
+  split at h
+  · split at h
     · cases h; obtain rfl := Expr.eq_lit_of_boolLit? ‹_›; exact Expr.and_true _
-    · split at h
-      · cases h; obtain rfl := Expr.eq_lit_of_boolLit? ‹_›; exact Expr.true_and _
-      · cases h
-  | _ => nomatch h
+    · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      obtain rfl := Expr.eq_lit_of_boolLit? ha; exact Expr.true_and _
+  · cases h
 
 /-- Soundness of `orFalse` at `Equiv`. -/
 theorem orFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : orFalse e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | or a b =>
-    simp only [orFalse] at h
-    split at h
+  unfold orFalse at h
+  split at h
+  · split at h
     · cases h; obtain rfl := Expr.eq_lit_of_boolLit? ‹_›; exact Expr.or_false _
-    · split at h
-      · cases h; obtain rfl := Expr.eq_lit_of_boolLit? ‹_›; exact Expr.false_or _
-      · cases h
-  | _ => nomatch h
+    · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      obtain rfl := Expr.eq_lit_of_boolLit? ha; exact Expr.false_or _
+  · cases h
 
 /-- Soundness of `andFalse` at `RefinesRemoveErr`. -/
 theorem andFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : andFalse e = some e') : Expr.RefinesRemoveErr C e e' := by
-  cases e with
-  | and a b =>
-    simp only [andFalse] at h
-    split at h
+  unfold andFalse at h
+  split at h
+  · split at h
     · cases h; obtain rfl := Expr.eq_lit_of_boolLit? ‹_›; exact Expr.and_false _
-    · split at h
-      · cases h; obtain rfl := Expr.eq_lit_of_boolLit? ‹_›; exact Expr.false_and _
-      · cases h
-  | _ => nomatch h
+    · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      obtain rfl := Expr.eq_lit_of_boolLit? ha; exact Expr.false_and _
+  · cases h
 
 /-- Soundness of `andFalseEquiv` at `Equiv`. -/
 theorem andFalseEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : andFalseEquiv e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | and a b =>
-    simp only [andFalseEquiv] at h
-    split at h
+  unfold andFalseEquiv at h
+  split at h
+  · split at h
     · rename_i hb; cases h; obtain rfl := Expr.eq_lit_of_boolLit? hb.1
       exact Expr.and_false_equiv _ (Expr.errorFree_sound hb.2)
-    · split at h
-      · rename_i ha; cases h; obtain rfl := Expr.eq_lit_of_boolLit? ha.1
-        exact Expr.false_and_equiv _ (Expr.errorFree_sound ha.2)
-      · cases h
-  | _ => nomatch h
+    · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      obtain rfl := Expr.eq_lit_of_boolLit? ha.1
+      exact Expr.false_and_equiv _ (Expr.errorFree_sound ha.2)
+  · cases h
 
 /-- Soundness of `orTrue` at `RefinesRemoveErr`. -/
 theorem orTrue_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : orTrue e = some e') : Expr.RefinesRemoveErr C e e' := by
-  cases e with
-  | or a b =>
-    simp only [orTrue] at h
-    split at h
+  unfold orTrue at h
+  split at h
+  · split at h
     · cases h; obtain rfl := Expr.eq_lit_of_boolLit? ‹_›; exact Expr.or_true _
-    · split at h
-      · cases h; obtain rfl := Expr.eq_lit_of_boolLit? ‹_›; exact Expr.true_or _
-      · cases h
-  | _ => nomatch h
+    · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      obtain rfl := Expr.eq_lit_of_boolLit? ha; exact Expr.true_or _
+  · cases h
 
 /-- Soundness of `orTrueEquiv` at `Equiv`. -/
 theorem orTrueEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : orTrueEquiv e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | or a b =>
-    simp only [orTrueEquiv] at h
-    split at h
+  unfold orTrueEquiv at h
+  split at h
+  · split at h
     · rename_i hb; cases h; obtain rfl := Expr.eq_lit_of_boolLit? hb.1
       exact Expr.or_true_equiv _ (Expr.errorFree_sound hb.2)
-    · split at h
-      · rename_i ha; cases h; obtain rfl := Expr.eq_lit_of_boolLit? ha.1
-        exact Expr.true_or_equiv _ (Expr.errorFree_sound ha.2)
-      · cases h
-  | _ => nomatch h
+    · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      obtain rfl := Expr.eq_lit_of_boolLit? ha.1
+      exact Expr.true_or_equiv _ (Expr.errorFree_sound ha.2)
+  · cases h
 
 /-- Soundness of `iteLit` at `Equiv`. -/
 theorem iteLit_sound {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty} {e e' : Expr D Γ t}
     (h : iteLit e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | ite c a b =>
-    cases c with
-    | lit v => cases h; exact Expr.ite_lit v a b
-    | _ => nomatch h
-  | _ => nomatch h
+  unfold iteLit at h
+  split at h
+  · cases h; exact Expr.ite_lit _ _ _
+  · cases h
 
 /-- Soundness of `coalesceNull` at `Equiv`. -/
 theorem coalesceNull_sound {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty} {e e' : Expr D Γ t}
     (h : coalesceNull e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | coalesce a b =>
-    simp only [coalesceNull] at h
-    split at h
+  unfold coalesceNull at h
+  split at h
+  · split at h
     · cases h; obtain rfl := Expr.eq_lit_none_of_isNullLit ‹_›; exact Expr.coalesce_null_left _
-    · split at h
-      · cases h; obtain rfl := Expr.eq_lit_none_of_isNullLit ‹_›; exact Expr.coalesce_null_right _
-      · cases h
-  | _ => nomatch h
+    · obtain ⟨hb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      obtain rfl := Expr.eq_lit_none_of_isNullLit hb; exact Expr.coalesce_null_right _
+  · cases h
 
 /-- Soundness of `coalesceAssoc` at `Equiv`. -/
 theorem coalesceAssoc_sound {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty} {e e' : Expr D Γ t}
     (h : coalesceAssoc e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | coalesce x c =>
-    cases x with
-    | coalesce a b => cases h; exact Expr.coalesce_assoc a b c
-    | _ => nomatch h
-  | _ => nomatch h
+  unfold coalesceAssoc at h
+  split at h
+  · cases h; exact Expr.coalesce_assoc _ _ _
+  · cases h
 
 /-- Soundness of `coalesceNotNull` at `Equiv`. -/
 theorem coalesceNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : coalesceNotNull e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | coalesce a b =>
-    simp only [coalesceNotNull] at h
-    split at h
-    · cases h; exact Expr.coalesce_of_notNull _ b (Expr.NotNull.of_notNull ‹_›)
-    · cases h
-  | _ => nomatch h
+  unfold coalesceNotNull at h
+  split at h
+  · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    exact Expr.coalesce_of_notNull _ _ (Expr.NotNull.of_notNull ha)
+  · cases h
 
 /-- Soundness of `isNullNotNull` at `RefinesRemoveErr`. -/
 theorem isNullNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} (h : isNullNotNull e = some e') : Expr.RefinesRemoveErr C e e' := by
-  cases e with
-  | isNull a =>
-    simp only [isNullNotNull] at h
-    split at h
-    · cases h; exact Expr.isNull_of_notNull a (Expr.NotNull.of_notNull ‹_›)
-    · cases h
-  | _ => nomatch h
+  unfold isNullNotNull at h
+  split at h
+  · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    exact Expr.isNull_of_notNull _ (Expr.NotNull.of_notNull ha)
+  · cases h
 
 /-- Soundness of `isNullNotNullEquiv` at `Equiv`. -/
 theorem isNullNotNullEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {t : D.Ty} {e e' : Expr D Γ t} (h : isNullNotNullEquiv e = some e') : Expr.Equiv C e e' := by
-  cases e with
-  | isNull a =>
-    simp only [isNullNotNullEquiv] at h
-    split at h
-    · rename_i ha; cases h
-      exact Expr.isNull_of_notNull_equiv a (Expr.NotNull.of_notNull ha.1)
-        (Expr.errorFree_sound ha.2)
-    · cases h
-  | _ => nomatch h
+  unfold isNullNotNullEquiv at h
+  split at h
+  · obtain ⟨ha, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    exact Expr.isNull_of_notNull_equiv _ (Expr.NotNull.of_notNull ha.1) (Expr.errorFree_sound ha.2)
+  · cases h
 
 /-! ## Non-vacuity examples
 

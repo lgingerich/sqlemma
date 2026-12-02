@@ -15,10 +15,12 @@ public import Sqlemma.Laws.Congruence
 public import Sqlemma.Laws.Eval
 public import Sqlemma.Laws.Filter
 public import Sqlemma.Laws.Join
+public import Sqlemma.Laws.JoinAssoc
 public import Sqlemma.Laws.Rule
 public import Sqlemma.Laws.Boolean
 public import Sqlemma.Laws.Subst
 public import Sqlemma.Laws.FilterPush
+public import Sqlemma.Laws.FilterPartition
 public import Sqlemma.Laws.Project
 public import Sqlemma.Laws.Union
 public import Sqlemma.Laws.Distinct

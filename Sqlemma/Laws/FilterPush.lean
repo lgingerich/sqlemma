@@ -1,26 +1,34 @@
 module
 
+public import Sqlemma.Laws.Distinct
+public import Sqlemma.Laws.Filter
 public import Sqlemma.Laws.Subst
-public import Sqlemma.Rewrite.Filter
 
 /-!
-# Filter pushdown below `distinct` and `project`
+# Filter pushdown
 
-Proves the filter laws of `SPEC.md` §12 step 6 that move a filter below
-`distinct` or below a `project`, and the soundness of their rules in
-`Rewrite/Filter.lean` (`SPEC.md` §6.5, §8.1):
+Proves the filter laws of `SPEC.md` §12 step 6 that move a filter below another
+operator, and the soundness of their rules in `Rewrite/Filter.lean`
+(`SPEC.md` §6.5, §8.1):
 
 * below `distinct` (`filter_distinct`, `filter_distinct_equiv`): unconditionally
   a choice refinement, and an equivalence when the predicate has one truth value
   on each key class;
 * below `project` (`filter_project`, `filter_project_equiv`): unconditionally an
   error-removing refinement, and an equivalence when the projected expressions
-  cannot fail.
+  cannot fail;
+* into an inner join's condition (`filter_join`), an equivalence when the filter
+  cannot fail;
+* below one side of an inner join (`filter_join_left_equiv`, `filter_join_left`,
+  `filter_join_right_equiv`, `filter_join_right`), when the filter cannot fail:
+  an equivalence if the join condition cannot fail either, and an error-removing
+  refinement otherwise.
 
-Both proofs read each Core expression as a deterministic function of the row
-(`exists_det_truthOf`, `evalEs_subsingleton`): the pushed filter below `project`
-copies the projected expressions into its predicate, which is sound only because
-those copies return the same value as the originals.
+The proofs read each Core expression as a deterministic function of the row
+(`exists_det_truthOf`, `evalEs_subsingleton`), so no law states a determinism
+hypothesis on an expression. The pushed filter below `project` copies the
+projected expressions into its predicate, which is sound only because those
+copies return the same value as the originals.
 -/
 
 @[expose] public section
@@ -186,15 +194,11 @@ private theorem filter_project_rel {M : Model D} {Γ : Ctx D} {s s' : Schema D}
     exact Set.singleton_injective hfr
   simp only [eval, Outcomes.bind_assoc, hG, hf, hh]
   refine Outcomes.Rel.bind (Outcomes.Rel.refl g _) fun b => ?_
-  rcases hg with rfl | ⟨rfl, hes⟩
-  · intro hne
-    have hGb : ¬ ∃ x ∈ b, G x = .error () := fun hex => hne (by
-      simp only [evalBagMap_singleton b G k hk, hex, ↓reduceIte, Outcomes.bind_err]
-      rfl)
-    rw [filter_project_bag b G k hk f h hhk hGb]
-  · have hGb : ¬ ∃ x ∈ b, G x = .error () := fun ⟨x, _, hGx⟩ =>
-      hes x (by rw [hG x, hGx]; rfl)
-    exact (filter_project_bag b G k hk f h hhk hGb).symm
+  -- On each bag the sides agree unless `es` fails on one of its rows, and then the
+  -- original fails.
+  exact Outcomes.Rel.of_eq_of_err (fun hGb => (filter_project_bag b G k hk f h hhk hGb).symm)
+    (fun hGb => by simp only [evalBagMap_singleton b G k hk, hGb, ↓reduceIte, Outcomes.bind_err]; rfl)
+    (hg.imp_right (And.imp_right fun hes ⟨x, _, hGx⟩ => hes x (by rw [hG x, hGx]; rfl)))
 
 /-- Pushing a filter below a `project`, `σ[e](π[es](p)) → π[es](σ[e[es]](p))`,
 where `e[es]` is `e.subst (Sub.ofExprs es)`, is unconditionally an error-removing
@@ -220,70 +224,245 @@ theorem filter_project_equiv {C : List (Constraint D)} {Γ : Ctx D} {s s' : Sche
     Equiv C (.filter (.project p es) e) (.project (.filter p (e.subst (Sub.ofExprs es))) es) :=
   fun M hM ρ => filter_project_rel p es e (Or.inr ⟨rfl, fun r => hes M hM (.row r ρ)⟩)
 
+/-! ## Into an inner join's condition -/
+
+/-- Moving a filter into an inner join's condition, `σ[e](l ⋈[c] r) → l ⋈[c ∧ e] r`,
+is an equivalence (`Equiv`) when `e` is semantically error-free: filter split
+and merge on the bag of pairs (`SPEC.md` §6.5). Without it this is not a law:
+`c ∧ e` evaluates `e` on the pairs `c` rejects (`Tests/Filter.lean`). -/
+theorem filter_join [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+    (l : Plan D Γ a) (r : Plan D Γ b) (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (he : Expr.ErrorFree C e) :
+    Equiv C (.filter (.join .inner l r c) e) (.join .inner l r (.and c e)) := by
+  intro M hM ρ
+  simp only [Outcomes.Rel, eval, Outcomes.bind_both, evalE_and_map_truthOf]
+  congr 1; funext bl br
+  exact evalBagFilter_and _ (fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c)
+    (fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) e)
+    (fun xy _ => error_not_mem_map_truthOf (he M hM (.row xy ρ)))
+
+/-! ## Below one side of an inner join -/
+
+/-- Both sides of `filter_join_left`, related by `g` when `e` cannot fail, and
+either `g` removes errors or `c` cannot fail either (`evalBagFilter_bind_filter_rel`
+on each pair of input bags). -/
+private theorem filter_join_left_rel {M : Model D} {Γ : Ctx D} {a b : Schema D}
+    {ρ : Valuation D Γ} (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (e : Expr D (.row a :: Γ) D.boolTy) (he : ∀ x, .error () ∉ evalE M (.row x ρ) e) {g : Guarantee}
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ xy, .error () ∉ evalE M (.row xy ρ) c)) :
+    Outcomes.Rel g (eval M ρ (.filter (.join .inner l r c) (e.rename (Ren.mapHead Col.inl))))
+      (eval M ρ (.join .inner (.filter l e) r c)) := by
+  obtain ⟨fc, hfc⟩ := exists_det_truthOf M ρ c
+  obtain ⟨fe, hfe⟩ := exists_det_truthOf M ρ e
+  have hfe' : ∀ xy : Row D (a ++ b),
+      (evalE M (.row xy ρ) (e.rename (Ren.mapHead Col.inl))).map truthOf = {fe xy.split.1} := by
+    intro xy
+    rw [← hfe, ← Row.append_split xy, Row.split_append,
+      evalE_rename M (RenAgrees.mapHead Col.inl ρ (Row.get_append_inl xy.split.1 xy.split.2)) e]
+  have hR : eval M ρ r = (eval M ρ r).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
+  conv_rhs => rw [eval_join_inner, eval, hR,
+    Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+      (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
+      fun _ => ⟨_, rfl⟩]
+  rw [eval, eval_join_inner, Outcomes.bind_both]
+  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
+    (Outcomes.Rel.refl g _) (Outcomes.Rel.refl g _) fun bl br => ?_
+  simp only [Outcomes.both_pure_right, hfc, hfe, hfe',
+    evalBagFilter_bind_ne_error bl (det_ne_error hfe he)]
+  exact evalBagFilter_bind_filter_rel _ _ fc fe (fun xy => xy.split.1) (det_ne_error hfe he)
+    (map_append_product_filter_left bl br _) (hg.imp_right (And.imp_right (det_ne_error hfc)))
+
+/-- Both sides of `filter_join_right`, related by `g` under the hypotheses of
+`filter_join_left_rel`. -/
+private theorem filter_join_right_rel {M : Model D} {Γ : Ctx D} {a b : Schema D}
+    {ρ : Valuation D Γ} (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (e : Expr D (.row b :: Γ) D.boolTy) (he : ∀ y, .error () ∉ evalE M (.row y ρ) e) {g : Guarantee}
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ xy, .error () ∉ evalE M (.row xy ρ) c)) :
+    Outcomes.Rel g (eval M ρ (.filter (.join .inner l r c) (e.rename (Ren.mapHead Col.inr))))
+      (eval M ρ (.join .inner l (.filter r e) c)) := by
+  obtain ⟨fc, hfc⟩ := exists_det_truthOf M ρ c
+  obtain ⟨fe, hfe⟩ := exists_det_truthOf M ρ e
+  have hfe' : ∀ xy : Row D (a ++ b),
+      (evalE M (.row xy ρ) (e.rename (Ren.mapHead Col.inr))).map truthOf = {fe xy.split.2} := by
+    intro xy
+    rw [← hfe, ← Row.append_split xy, Row.split_append,
+      evalE_rename M (RenAgrees.mapHead Col.inr ρ (Row.get_append_inr xy.split.1 xy.split.2)) e]
+  have hL : eval M ρ l = (eval M ρ l).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
+  conv_rhs => rw [eval_join_inner, eval, hL,
+    Outcomes.both_bind_bind _ (eval_nonempty M ρ r) (fun _ => ⟨_, rfl⟩)
+      fun br => evalBagFilter_nonempty br fun y => evalE_map_truthOf_nonempty M (.row y ρ) e]
+  rw [eval, eval_join_inner, Outcomes.bind_both]
+  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
+    (Outcomes.Rel.refl g _) (Outcomes.Rel.refl g _) fun bl br => ?_
+  simp only [Outcomes.both_pure_left, hfc, hfe, hfe',
+    evalBagFilter_bind_ne_error br (det_ne_error hfe he)]
+  exact evalBagFilter_bind_filter_rel _ _ fc fe (fun xy => xy.split.2) (det_ne_error hfe he)
+    (map_append_product_filter_right bl br _) (hg.imp_right (And.imp_right (det_ne_error hfc)))
+
+/-- Pushing a filter that reads only the left input below an inner join,
+`σ[e'](l ⋈[c] r) → σ[e](l) ⋈[c] r` where `e'` is `e` read on the left columns,
+is an equivalence (`Equiv`) when `e` and `c` are semantically error-free
+(`SPEC.md` §6.5). -/
+theorem filter_join_left_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+    (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (e : Expr D (.row a :: Γ) D.boolTy) (he : Expr.ErrorFree C e) (hc : Expr.ErrorFree C c) :
+    Equiv C (.filter (.join .inner l r c) (e.rename (Ren.mapHead Col.inl)))
+      (.join .inner (.filter l e) r c) :=
+  fun M hM ρ => filter_join_left_rel l r c e (fun x => he M hM (.row x ρ))
+    (Or.inr ⟨rfl, fun xy => hc M hM (.row xy ρ)⟩)
+
+/-- Pushing a filter that reads only the left input below an inner join,
+`σ[e'](l ⋈[c] r) → σ[e](l) ⋈[c] r` where `e'` is `e` read on the left columns,
+is an error-removing refinement (`RefinesRemoveErr`) when `e` is semantically
+error-free: `c` is evaluated only on the pairs whose left row `e` keeps
+(`SPEC.md` §6.5). Without it this is not a law: the pushed filter evaluates `e`
+on left rows that have no pair, for instance when `r` is empty
+(`Tests/Filter.lean`). -/
+theorem filter_join_left {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+    (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (e : Expr D (.row a :: Γ) D.boolTy) (he : Expr.ErrorFree C e) :
+    RefinesRemoveErr C (.filter (.join .inner l r c) (e.rename (Ren.mapHead Col.inl)))
+      (.join .inner (.filter l e) r c) :=
+  fun M hM ρ => filter_join_left_rel l r c e (fun x => he M hM (.row x ρ)) (Or.inl rfl)
+
+/-- Pushing a filter that reads only the right input below an inner join,
+`σ[e'](l ⋈[c] r) → l ⋈[c] σ[e](r)` where `e'` is `e` read on the right columns,
+is an equivalence (`Equiv`) when `e` and `c` are semantically error-free
+(`SPEC.md` §6.5). -/
+theorem filter_join_right_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+    (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (e : Expr D (.row b :: Γ) D.boolTy) (he : Expr.ErrorFree C e) (hc : Expr.ErrorFree C c) :
+    Equiv C (.filter (.join .inner l r c) (e.rename (Ren.mapHead Col.inr)))
+      (.join .inner l (.filter r e) c) :=
+  fun M hM ρ => filter_join_right_rel l r c e (fun y => he M hM (.row y ρ))
+    (Or.inr ⟨rfl, fun xy => hc M hM (.row xy ρ)⟩)
+
+/-- Pushing a filter that reads only the right input below an inner join,
+`σ[e'](l ⋈[c] r) → l ⋈[c] σ[e](r)` where `e'` is `e` read on the right columns,
+is an error-removing refinement (`RefinesRemoveErr`) when `e` is semantically
+error-free: `c` is evaluated only on the pairs whose right row `e` keeps
+(`SPEC.md` §6.5). -/
+theorem filter_join_right {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+    (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (e : Expr D (.row b :: Γ) D.boolTy) (he : Expr.ErrorFree C e) :
+    RefinesRemoveErr C (.filter (.join .inner l r c) (e.rename (Ren.mapHead Col.inr)))
+      (.join .inner l (.filter r e) c) :=
+  fun M hM ρ => filter_join_right_rel l r c e (fun y => he M hM (.row y ρ)) (Or.inl rfl)
+
 /-! ## Rule soundness -/
 
 /-- Soundness of `filterPushDistinct` at `Refines`. -/
 theorem filterPushDistinct_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : filterPushDistinct p = some q) :
     Refines C p q := by
-  cases p with
-  | filter p' e =>
-    cases p' with
-    | distinct p₀ =>
-      simp only [filterPushDistinct, Option.some.injEq] at h
-      subst h
-      exact filter_distinct p₀ e
-    | _ => simp only [filterPushDistinct, reduceCtorEq] at h
-  | _ => simp only [filterPushDistinct, reduceCtorEq] at h
+  unfold filterPushDistinct at h
+  split at h
+  · cases h; exact filter_distinct _ _
+  · cases h
 
 /-- Soundness of `filterPushDistinctEquiv` at `Equiv`. -/
 theorem filterPushDistinctEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} (h : filterPushDistinctEquiv p = some q) :
     Equiv C p q := by
-  cases p with
-  | filter p' e =>
-    cases p' with
-    | distinct p₀ =>
-      simp only [filterPushDistinctEquiv] at h
-      split at h
-      · rename_i hkb
-        simp only [Bool.and_eq_true] at hkb
-        cases h
-        exact filter_distinct_equiv p₀ e (Expr.respectsKeys_sound hkb.1) hkb.2
-      · cases h
-    | _ => simp only [filterPushDistinctEquiv, reduceCtorEq] at h
-  | _ => simp only [filterPushDistinctEquiv, reduceCtorEq] at h
+  unfold filterPushDistinctEquiv at h
+  split at h
+  · obtain ⟨hkb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    simp only [Bool.and_eq_true] at hkb
+    exact filter_distinct_equiv _ _ (Expr.respectsKeys_sound hkb.1) hkb.2
+  · cases h
 
 /-- Soundness of `filterPushProject` at `RefinesRemoveErr`. -/
 theorem filterPushProject_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : filterPushProject p = some q) :
     RefinesRemoveErr C p q := by
-  cases p with
-  | filter p' e =>
-    cases p' with
-    | project p₀ es =>
-      simp only [filterPushProject, Option.some.injEq] at h
-      subst h
-      exact filter_project p₀ es e
-    | _ => simp only [filterPushProject, reduceCtorEq] at h
-  | _ => simp only [filterPushProject, reduceCtorEq] at h
+  unfold filterPushProject at h
+  split at h
+  · cases h; exact filter_project _ _ _
+  · cases h
 
 /-- Soundness of `filterPushProjectEquiv` at `Equiv`. -/
 theorem filterPushProjectEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} (h : filterPushProjectEquiv p = some q) :
     Equiv C p q := by
-  cases p with
-  | filter p' e =>
-    cases p' with
-    | project p₀ es =>
-      simp only [filterPushProjectEquiv] at h
-      split at h
-      · rename_i hes
-        cases h
-        exact filter_project_equiv p₀ es e (Exprs.errorFree_sound hes)
-      · cases h
-    | _ => simp only [filterPushProjectEquiv, reduceCtorEq] at h
-  | _ => simp only [filterPushProjectEquiv, reduceCtorEq] at h
+  unfold filterPushProjectEquiv at h
+  split at h
+  · obtain ⟨hes, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    exact filter_project_equiv _ _ _ (Exprs.errorFree_sound hes)
+  · cases h
+
+/-- Soundness of `filterIntoJoin` at `Equiv`. -/
+theorem filterIntoJoin_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} (h : filterIntoJoin p = some q) :
+    Equiv C p q := by
+  unfold filterIntoJoin at h
+  split at h
+  · obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    exact filter_join _ _ _ _ (Expr.errorFree_sound he)
+  · cases h
+
+/-- Soundness of `filterPushJoinLeft` at `RefinesRemoveErr`. The rule reads the
+predicate on the left columns with `renameOpt`, which the renaming back to the
+join's columns inverts (`Expr.rename_renameOpt`). -/
+theorem filterPushJoinLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} (h : filterPushJoinLeft p = some q) :
+    RefinesRemoveErr C p q := by
+  unfold filterPushJoinLeft at h
+  split at h
+  · split at h
+    · rename_i hren
+      obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      rw [← Expr.rename_renameOpt
+        (PRen.mapHead_rightInv fun col _ hc => Col.inl_of_dropRight col hc) _ hren]
+      exact filter_join_left _ _ _ _ (Expr.errorFree_sound he)
+    · cases h
+  · cases h
+
+/-- Soundness of `filterPushJoinLeftEquiv` at `Equiv`. -/
+theorem filterPushJoinLeftEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} (h : filterPushJoinLeftEquiv p = some q) :
+    Equiv C p q := by
+  unfold filterPushJoinLeftEquiv at h
+  split at h
+  · split at h
+    · rename_i hren
+      obtain ⟨hec, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      simp only [Bool.and_eq_true] at hec
+      rw [← Expr.rename_renameOpt
+        (PRen.mapHead_rightInv fun col _ hc => Col.inl_of_dropRight col hc) _ hren]
+      exact filter_join_left_equiv _ _ _ _ (Expr.errorFree_sound hec.1) (Expr.errorFree_sound hec.2)
+    · cases h
+  · cases h
+
+/-- Soundness of `filterPushJoinRight` at `RefinesRemoveErr`. -/
+theorem filterPushJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} (h : filterPushJoinRight p = some q) :
+    RefinesRemoveErr C p q := by
+  unfold filterPushJoinRight at h
+  split at h
+  · split at h
+    · rename_i hren
+      obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      rw [← Expr.rename_renameOpt
+        (PRen.mapHead_rightInv fun col _ hc => Col.inr_of_dropLeft col hc) _ hren]
+      exact filter_join_right _ _ _ _ (Expr.errorFree_sound he)
+    · cases h
+  · cases h
+
+/-- Soundness of `filterPushJoinRightEquiv` at `Equiv`. -/
+theorem filterPushJoinRightEquiv_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} (h : filterPushJoinRightEquiv p = some q) :
+    Equiv C p q := by
+  unfold filterPushJoinRightEquiv at h
+  split at h
+  · split at h
+    · rename_i hren
+      obtain ⟨hec, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      simp only [Bool.and_eq_true] at hec
+      rw [← Expr.rename_renameOpt
+        (PRen.mapHead_rightInv fun col _ hc => Col.inr_of_dropLeft col hc) _ hren]
+      exact filter_join_right_equiv _ _ _ _ (Expr.errorFree_sound hec.1) (Expr.errorFree_sound hec.2)
+    · cases h
+  · cases h
 
 /-! ## Non-vacuity examples -/
 
@@ -313,5 +492,53 @@ example [LawfulDialect D] (t : Table D) (e : Expr D [.row [D.boolTy]] D.boolTy) 
       (.project (.filter (.scan t) (e.subst (Sub.ofExprs (.cons trueIsNull .nil))))
         (.cons trueIsNull .nil)) :=
   filter_project_equiv (.scan t) (.cons trueIsNull .nil) e (Exprs.errorFree_sound rfl)
+
+/-- Concrete example: `filter_join` on two base tables with `TRUE IS NULL`. -/
+example [LawfulDialect D] (t₁ t₂ : Table D)
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    Equiv []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) c) trueIsNull)
+      (.join .inner (.scan t₁) (.scan t₂) (.and c trueIsNull)) :=
+  filter_join (.scan t₁) (.scan t₂) c trueIsNull (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_join_left_equiv` on two base tables. -/
+example [LawfulDialect D] (t₁ t₂ : Table D) :
+    Equiv []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) trueIsNull)
+        ((trueIsNull : Expr D [.row t₁.schema] D.boolTy).rename
+          (Ren.mapHead (Col.inl (b := t₂.schema)))))
+      (.join .inner (.filter (.scan t₁) trueIsNull) (.scan t₂) trueIsNull) :=
+  filter_join_left_equiv (.scan t₁) (.scan t₂) trueIsNull trueIsNull
+    (Expr.errorFree_sound rfl) (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_join_left` applies with an arbitrary join condition. -/
+example [LawfulDialect D] (t₁ t₂ : Table D)
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    RefinesRemoveErr []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) c)
+        ((trueIsNull : Expr D [.row t₁.schema] D.boolTy).rename
+          (Ren.mapHead (Col.inl (b := t₂.schema)))))
+      (.join .inner (.filter (.scan t₁) trueIsNull) (.scan t₂) c) :=
+  filter_join_left (.scan t₁) (.scan t₂) c trueIsNull (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_join_right_equiv` on two base tables. -/
+example [LawfulDialect D] (t₁ t₂ : Table D) :
+    Equiv []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) trueIsNull)
+        ((trueIsNull : Expr D [.row t₂.schema] D.boolTy).rename
+          (Ren.mapHead (Col.inr (a := t₁.schema)))))
+      (.join .inner (.scan t₁) (.filter (.scan t₂) trueIsNull) trueIsNull) :=
+  filter_join_right_equiv (.scan t₁) (.scan t₂) trueIsNull trueIsNull
+    (Expr.errorFree_sound rfl) (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_join_right` applies with an arbitrary join condition. -/
+example [LawfulDialect D] (t₁ t₂ : Table D)
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    RefinesRemoveErr []
+      (.filter (.join .inner (.scan t₁) (.scan t₂) c)
+        ((trueIsNull : Expr D [.row t₂.schema] D.boolTy).rename
+          (Ren.mapHead (Col.inr (a := t₁.schema)))))
+      (.join .inner (.scan t₁) (.filter (.scan t₂) trueIsNull) c) :=
+  filter_join_right (.scan t₁) (.scan t₂) c trueIsNull (Expr.errorFree_sound rfl)
 
 end Sqlemma

@@ -19,7 +19,8 @@ condition that is a literal other than `TRUE` empties the join (`joinFalse`), an
 a conjunct leaves the condition as a filter above the join (`joinCondSplit`), from
 where the filter rules push it below one side.
 
-Soundness proofs live in `Laws/Join.lean`.
+Soundness proofs live in `Laws/Join.lean` and, for association,
+`Laws/JoinAssoc.lean`.
 -/
 
 @[expose] public section

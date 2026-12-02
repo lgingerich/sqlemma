@@ -4,7 +4,15 @@ public import Sqlemma.Laws.Eval
 public import Sqlemma.Rewrite.Distinct
 
 /-!
-# `DISTINCT` laws and rule soundness
+# `DISTINCT` representatives, `DISTINCT` laws and rule soundness
+
+Facts about `DISTINCT` representatives (`IsDistinctRep`), shared with the filter
+pushdown below `distinct` (`Laws/FilterPush.lean`): every bag has one, and one
+containing any given row (`exists_isDistinctRep`, `exists_isDistinctRep_mem`); a
+representative of a filtered bag extends to one of the bag
+(`exists_isDistinctRep_filter`); filtering a representative by a predicate that
+holds alike on key-equal rows represents the filtered bag
+(`IsDistinctRep.filter`).
 
 Proves the `DISTINCT` laws of `SPEC.md` §12 step 6 and the soundness of the rules
 of `Rewrite/Distinct.lean` (`SPEC.md` §6.5, §8.1): idempotence
@@ -24,6 +32,69 @@ has several outcomes: the second `distinct` keeps whichever the first chose.
 namespace Sqlemma
 
 variable {D : Dialect}
+
+/-! ## `DISTINCT` representatives -/
+
+/-- Every bag has a `DISTINCT` representative: the one `exec` picks. -/
+theorem exists_isDistinctRep {s : Schema D} (b : Bag D s) : ∃ out, IsDistinctRep b out := by
+  have h := dedupKey_isDistinctRep b.toList
+  rw [Multiset.coe_toList] at h
+  exact ⟨_, h⟩
+
+/-- Every member of a bag is in some `DISTINCT` representative of it: put it
+first, and `exec`'s `distinct` keeps it. -/
+theorem exists_isDistinctRep_mem {s : Schema D} {b : Bag D s} {x : Row D s} (hx : x ∈ b) :
+    ∃ out, IsDistinctRep b out ∧ x ∈ out := by
+  have hb : ((x :: (b.erase x).toList : List (Row D s)) : Bag D s) = b := by
+    rw [← Multiset.cons_coe, Multiset.coe_toList, Multiset.cons_erase hx]
+  have h := dedupKey_isDistinctRep (x :: (b.erase x).toList)
+  rw [hb] at h
+  refine ⟨_, h, ?_⟩
+  simp only [dedupKey, dedupKeyFrom, List.any_nil, Bool.false_eq_true, ↓reduceIte,
+    Multiset.mem_coe, List.mem_cons, true_or]
+
+open scoped Classical in
+/-- A `DISTINCT` representative `out'` of the rows of `b` satisfying `P` extends to
+a representative of `b` whose rows satisfying `P` are exactly `out'`: add a
+representative of the rows of `b` whose key class `out'` does not represent. -/
+theorem exists_isDistinctRep_filter {s : Schema D} (b : Bag D s) (P : Row D s → Prop)
+    [DecidablePred P] {out' : Bag D s} (h : IsDistinctRep (b.filter P) out') :
+    ∃ out, IsDistinctRep b out ∧ out.filter P = out' := by
+  obtain ⟨o₂, h₂⟩ := exists_isDistinctRep (b.filter fun x => Row.key x ∉ out'.map Row.key)
+  have hmem' : ∀ r ∈ out', r ∈ b ∧ P r := fun r hr => Multiset.mem_filter.mp (h.1 r hr)
+  have hmem₂ : ∀ r ∈ o₂, r ∈ b ∧ Row.key r ∉ out'.map Row.key :=
+    fun r hr => Multiset.mem_filter.mp (h₂.1 r hr)
+  refine ⟨out' + o₂, ⟨fun r hr => ?_, ?_, fun r hr => ?_⟩, ?_⟩
+  · rcases Multiset.mem_add.mp hr with hr | hr
+    · exact (hmem' r hr).1
+    · exact (hmem₂ r hr).1
+  · rw [Multiset.map_add, Multiset.nodup_add]
+    refine ⟨h.2.1, h₂.2.1, Multiset.disjoint_right.mpr fun hk => ?_⟩
+    obtain ⟨y, hy, rfl⟩ := Multiset.mem_map.mp hk
+    exact (hmem₂ y hy).2
+  · rw [Multiset.map_add, Multiset.mem_add]
+    by_cases hk : Row.key r ∈ out'.map Row.key
+    · exact Or.inl hk
+    · exact Or.inr (h₂.2.2 r (Multiset.mem_filter.mpr ⟨hr, hk⟩))
+  · have h₁ : out'.filter P = out' := Multiset.filter_eq_self.mpr fun r hr => (hmem' r hr).2
+    have h₀ : o₂.filter P = 0 := Multiset.filter_eq_nil.mpr fun r hr hP =>
+      (hmem₂ r hr).2 (h.2.2 r (Multiset.mem_filter.mpr ⟨(hmem₂ r hr).1, hP⟩))
+    rw [Multiset.filter_add, h₁, h₀, add_zero]
+
+/-- The rows of a `DISTINCT` representative of `b` that satisfy `P` represent the
+rows of `b` that satisfy `P`, when `P` holds alike on key-equal rows of `b`. -/
+theorem IsDistinctRep.filter {s : Schema D} {b out : Bag D s} (h : IsDistinctRep b out)
+    (P : Row D s → Prop) [DecidablePred P]
+    (hP : ∀ x ∈ b, ∀ y ∈ b, Row.key x = Row.key y → (P x ↔ P y)) :
+    IsDistinctRep (b.filter P) (out.filter P) := by
+  refine ⟨fun r hr => ?_, ?_, fun r hr => ?_⟩
+  · obtain ⟨hro, hPr⟩ := Multiset.mem_filter.mp hr
+    exact Multiset.mem_filter.mpr ⟨h.1 r hro, hPr⟩
+  · exact Multiset.nodup_of_le (Multiset.map_le_map (Multiset.filter_le P out)) h.2.1
+  · obtain ⟨hrb, hPr⟩ := Multiset.mem_filter.mp hr
+    obtain ⟨y, hy, hky⟩ := Multiset.mem_map.mp (h.2.2 r hrb)
+    have hPy : P y := (hP y (h.1 y hy) r hrb hky).mpr hPr
+    exact Multiset.mem_map.mpr ⟨y, Multiset.mem_filter.mpr ⟨hy, hPy⟩, hky⟩
 
 /-- A bag whose rows have pairwise distinct grouping keys is its own only
 `DISTINCT` representative: a representative is a sub-bag of it without repeated
@@ -49,6 +120,8 @@ theorem distinctOutcomes_of_nodup {s : Schema D} {b : Bag D s} (hb : (b.map Row.
   ext r
   simp only [distinctOutcomes, isDistinctRep_iff_eq hb, Outcomes.pure, Set.mem_singleton_iff,
     Set.mem_ofPred_eq, exists_eq_left]
+
+/-! ## Laws -/
 
 /-- Dropping a `distinct` directly over another, `δ(δ(p)) → δ(p)`, is
 unconditionally an equivalence (`Equiv`), for every dialect: each outcome of the
@@ -93,15 +166,10 @@ theorem distinct_values_single {C : List (Constraint D)} {Γ : Ctx D} {s : Schem
 theorem distinctIdem_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : distinctIdem p = some q) :
     Equiv C p q := by
-  cases p with
-  | distinct p' =>
-    cases p' with
-    | distinct p₀ =>
-      simp only [distinctIdem, Option.some.injEq] at h
-      subst h
-      exact distinct_idem p₀
-    | _ => simp only [distinctIdem, reduceCtorEq] at h
-  | _ => simp only [distinctIdem, reduceCtorEq] at h
+  unfold distinctIdem at h
+  split at h
+  · cases h; exact distinct_idem _
+  · cases h
 
 /-- Soundness of `distinctValues` at `Equiv`. -/
 theorem distinctValues_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}

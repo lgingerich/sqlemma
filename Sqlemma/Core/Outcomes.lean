@@ -18,8 +18,10 @@ analysis soundness proofs and the rewrite laws (`SPEC.md` §6):
   `Outcomes.subsingleton_both`);
 * `Outcomes.Rel g` is reflexive, transitive, nested
   (`Equiv → Refines → RefinesRemoveErr`) and preserved by `map`, `bind` and
-  `both`, polymorphically over `g : Guarantee`; and three-way `both`
-  reassociates under any `g` (`Outcomes.Rel.both_assoc`).
+  `both`, polymorphically over `g : Guarantee`; three-way `both` reassociates
+  under any `g` (`Outcomes.Rel.both_assoc`); and a law that is `Equiv` under a
+  side condition and `RefinesRemoveErr` without it gets both forms from one proof
+  (`Outcomes.Rel.of_eq_of_err`).
 
 The lifts of `Outcomes.Rel` through the bag combinators are in `Core/Bag.lean`.
 -/
@@ -374,6 +376,16 @@ theorem map_map {α β γ : Type} (ox : Outcomes α) (f : α → β) (g : β →
     refine ⟨x.map f, ⟨x, hx, rfl⟩, ?_⟩
     cases x <;> rfl
 
+/-- Mapping the identity leaves an outcome set unchanged. -/
+theorem map_id (ox : Outcomes α) : ox.map id = ox := by
+  ext r
+  simp only [Outcomes.map, Set.mem_ofPred_eq]
+  constructor
+  · rintro ⟨x, hx, rfl⟩
+    cases x <;> exact hx
+  · intro hr
+    exact ⟨r, hr, by cases r <;> rfl⟩
+
 /-- Mapping over a single outcome maps that outcome. -/
 theorem map_singleton {α β : Type} (x : Except Unit α) (f : α → β) :
     ({x} : Outcomes α).map f = {x.map f} := by
@@ -596,13 +608,18 @@ theorem to_removeErr {g : Guarantee} {o₁ o₂ : Outcomes α} (h : Outcomes.Rel
   | refines => exact fun _ => h
   | refinesRemoveErr => exact h
 
-/-- If an error in `oa` makes `o₁` fail, and `o₁ = o₂` whenever `oa` cannot fail,
-then `o₂` is an error-removing refinement of `o₁`. -/
-theorem removeErr_of_eq {α β : Type} {o₁ o₂ : Outcomes α} {oa : Outcomes β}
-    (hmono : .error () ∈ oa → .error () ∈ o₁) (heq : .error () ∉ oa → o₁ = o₂) :
-    Outcomes.Rel .refinesRemoveErr o₁ o₂ := by
-  intro hne
-  rw [heq fun h => hne (hmono h)]
+/-- Both forms of a law that is `Equiv` under a side condition and
+`RefinesRemoveErr` without it (`SPEC.md` §6.5), from one proof: the rewritten
+outcomes `o₂` are the original `o₁` unless `F` holds, and `F` makes the original
+fail. So `o₂` is related to `o₁` by `g` when `g` removes errors, or when `g` is
+`Equiv` and `F` is ruled out. -/
+theorem of_eq_of_err {F : Prop} {g : Guarantee} {o₁ o₂ : Outcomes α}
+    (heq : ¬ F → o₂ = o₁) (hfail : F → .error () ∈ o₁)
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ¬ F)) : Outcomes.Rel g o₁ o₂ := by
+  rcases hg with rfl | ⟨rfl, hF⟩
+  · intro hne
+    rw [heq fun hF => hne (hfail hF)]
+  · exact heq hF
 
 /-- `Outcomes.map` preserves `Outcomes.Rel g`. -/
 theorem map {g : Guarantee} (f : α → β) {o₁ o₂ : Outcomes α} (h : Outcomes.Rel g o₁ o₂) :

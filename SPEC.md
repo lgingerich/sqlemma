@@ -620,10 +620,15 @@ sqlemma/
 │   │                           --   literal recognisers
 │   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
 │   │                           --   Eval.lean: lemmas shared by the laws;
-│   │                           --   Subst.lean: semantic substitution; FilterPush.lean: the filter
-│   │                           --   laws below `distinct` and `project` (split from Filter.lean by size);
+│   │                           --   Subst.lean: semantic renaming and substitution;
+│   │                           --   Filter.lean: split, merge, commutation, literals, `UNION ALL`;
+│   │                           --   FilterPush.lean: every filter pushdown (into and below a join,
+│   │                           --   below `distinct` and `project`); FilterPartition.lean: the
+│   │                           --   ternary partition; Join.lean: commutation, condition
+│   │                           --   simplification; JoinAssoc.lean: association (both split by size);
 │   │                           --   Project.lean: identity, fusion, pruning, through `UNION ALL`;
-│   │                           --   Union.lean: `UNION ALL`; Distinct.lean: idempotence, over `values`
+│   │                           --   Union.lean: `UNION ALL`; Distinct.lean: `DISTINCT` representatives,
+│   │                           --   idempotence, over `values`
 │   ├── Catalog.lean            -- M4                                       compute
 │   ├── Normalize.lean          -- M4                                       compute
 │   └── NormalizeSound.lean     -- M4                                       proof
@@ -659,14 +664,15 @@ sqlemma/
 ├── testdata/                   -- pinned suites (submodules)
 │   └── sqllogictest/           -- the SQLite corpus
 └── Tests/
-    ├── Guards.lean             -- #guard tests of exec, of each analysis and of each rule
+    ├── Guards.lean             -- #guard tests of exec and of each analysis; helpers every test shares
     ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler
     ├── Falsify.lean            -- #guard tests that the falsification checker finds false rules
     ├── Boolean.lean            -- #guard tests of the Boolean laws and rules, and pinned non-laws
+    ├── Support.lean            -- inputs, predicates and comparisons the law tests below share
     ├── Filter.lean             -- #guard tests of the filter laws and rules, and pinned non-laws
     ├── FilterPush.lean         -- the same for the filter pushdown below `distinct` and `project`
     ├── Project.lean            -- the same for the projection laws and rules
-    ├── JoinUnionDistinct.lean  -- the same for the join condition, `UNION ALL` and `distinct` laws
+    ├── JoinUnionDistinct.lean  -- the same for the join, `UNION ALL` and `distinct` laws and rules
     ├── AxiomCheck.lean         -- the axiom check, over both umbrellas
     └── Main.lean               -- `lake test`: layering and escape-hatch scan
 ```

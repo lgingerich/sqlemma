@@ -787,13 +787,10 @@ theorem evalBagFilter_bind_filter_rel {α σ : Type} {g : Guarantee} (b b' : Mul
     (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ x, fc x ≠ .error ())) :
     Outcomes.Rel g
       ((evalBagFilter b fun x => {fc x}).bind fun b₁ => evalBagFilter b₁ fun x => {fe (side x)})
-      (evalBagFilter b' fun x => {fc x}) := by
-  rcases hg with rfl | ⟨rfl, hc⟩
-  · intro hne
-    have hc : ¬ ∃ x ∈ b, fc x = .error () := fun h => hne (by
-      simp only [evalBagFilter_singleton, h, ↓reduceIte, Outcomes.bind_err]; rfl)
-    rw [evalBagFilter_bind_filter b b' fc fe side hfe hb' hc]
-  · exact (evalBagFilter_bind_filter b b' fc fe side hfe hb' fun ⟨x, _, h⟩ => hc x h).symm
+      (evalBagFilter b' fun x => {fc x}) :=
+  Outcomes.Rel.of_eq_of_err (fun hc => (evalBagFilter_bind_filter b b' fc fe side hfe hb' hc).symm)
+    (fun hc => by simp only [evalBagFilter_singleton, hc, ↓reduceIte, Outcomes.bind_err]; rfl)
+    (hg.imp_right (And.imp_right fun hc ⟨x, _, h⟩ => hc x h))
 
 /-- On a deterministic (singleton) function, `evalListMap` either fails if the
 function fails on an element, or maps the list by `k`, the function's value

@@ -69,41 +69,19 @@ theorem union_empty_left {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D} (
 theorem unionComm_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : unionComm p = some q) :
     Equiv C p q := by
-  cases p with
-  | setOp op all l r =>
-    cases op with
-    | union =>
-      cases all with
-      | true =>
-        simp only [unionComm, Option.some.injEq] at h
-        subst h
-        exact union_comm l r
-      | false => simp only [unionComm, reduceCtorEq] at h
-  | _ => simp only [unionComm, reduceCtorEq] at h
+  unfold unionComm at h
+  split at h
+  · cases h; exact union_comm _ _
+  · cases h
 
 /-- Soundness of `unionAssoc` at `Equiv`. -/
 theorem unionAssoc_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} (h : unionAssoc p = some q) :
     Equiv C p q := by
-  cases p with
-  | setOp op all l c =>
-    cases op with
-    | union =>
-      cases all with
-      | true =>
-        cases l with
-        | setOp op' all' a b =>
-          cases op' with
-          | union =>
-            cases all' with
-            | true =>
-              simp only [unionAssoc, Option.some.injEq] at h
-              subst h
-              exact union_assoc a b c
-            | false => simp only [unionAssoc, reduceCtorEq] at h
-        | _ => simp only [unionAssoc, reduceCtorEq] at h
-      | false => simp only [unionAssoc, reduceCtorEq] at h
-  | _ => simp only [unionAssoc, reduceCtorEq] at h
+  unfold unionAssoc at h
+  split at h
+  · cases h; exact union_assoc _ _ _
+  · cases h
 
 /-- Soundness of `unionEmpty` at `Equiv`. -/
 theorem unionEmpty_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}

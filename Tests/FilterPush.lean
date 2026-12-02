@@ -1,15 +1,15 @@
 import Sqlemma.Rewrite.Filter
-import Tests.Filter
-import Tests.Guards
+import Tests.Support
 
 /-!
 # `#guard` tests of the filter pushdown below `distinct` and `project`
 
-For each law of `Laws/FilterPush.lean`, both sides are evaluated with `exec` on
-the inputs of `Tests/Filter.lean` (`NULL`s, duplicate rows, an empty input and a
-row on which a predicate fails), over predicates that can and cannot fail. Each
-rule is shown to fire on a match, agreeing with `exec`, and to return `none` on a
-near miss.
+For each law of `Laws/FilterPush.lean` that pushes a filter below `distinct` or
+`project`, both sides are evaluated with `exec` on the inputs of
+`Tests/Support.lean` (`NULL`s, duplicate rows, an empty input and a row on which
+a predicate fails), over predicates that can and cannot fail. Each rule is shown
+to fire on a match, agreeing with `exec`, and to return `none` on a near miss.
+The pushdowns into and below an inner join are tested in `Tests/Filter.lean`.
 
 The non-laws are pinned as counterexamples: below `distinct`, a predicate that
 does not respect keys, on the `CI` dialect of `Tests/Guards.lean`, whose text
@@ -19,7 +19,7 @@ a row the pushed filter rejects.
 
 namespace Sqlemma.Tests.FilterPush
 
-open Sqlemma.Tests Sqlemma.Tests.Filter
+open Sqlemma.Tests Sqlemma.Tests.Support
 
 /-! ## Below `distinct`: `σ[e](δ(p)) → δ(σ[e](p))` -/
 
@@ -100,14 +100,6 @@ def noIdNd : Expr noId [.row [Postgres.Ty.bool]] Postgres.Ty.bool :=
 #guard (filterPushDistinct (.filter (.distinct (.values .nil)) noIdNd)).isSome
 
 /-! ## Below `project`: `σ[e](π[es](p)) → π[es](σ[e[es]](p))` -/
-
-/-- Two integer columns. -/
-abbrev I2 : Schema P := [.int, .int]
-
-/-- `c₀, COALESCE(c₀, 0)`: never fails. -/
-def safeEs : Exprs P [.row I1] I2 := .cons c0 (.cons (.coalesce c0 (int 0)) .nil)
-/-- `c₀, 1 / c₀`: fails on zero. -/
-def riskyEs : Exprs P [.row I1] I2 := .cons c0 (.cons (call2 .div (int 1) c0) .nil)
 
 /-- Predicates over the projected row: on the first column, on the second, on both,
 and one that fails on a zero in the first. -/

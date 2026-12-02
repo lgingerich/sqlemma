@@ -2,16 +2,20 @@ import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.Join
 import Sqlemma.Rewrite.Distinct
 import Sqlemma.Rewrite.Union
-import Tests.Filter
 import Tests.FilterPush
-import Tests.Guards
+import Tests.Support
 
 /-!
-# `#guard` tests of the join condition, union and distinct laws and rules
+# `#guard` tests of the join, union and distinct laws and rules
 
-For each law of `Laws/Join.lean` (condition simplification), `Laws/Union.lean`
+Join commutation and association are tested on the base table of
+`Tests/Guards.lean` and small `values` inputs: each rule fires on a match and
+agrees with `exec` on bags, `NULL`s and duplicates included, returns `none` on a
+near miss, and the error-removing association is shown to remove an error.
+
+For each law of condition simplification (`Laws/Join.lean`), `Laws/Union.lean`
 and `Laws/Distinct.lean`, both sides are evaluated with `exec` on the inputs of
-`Tests/Filter.lean` (`NULL`s, duplicate rows, an empty input and a row on which an
+`Tests/Support.lean` (`NULL`s, duplicate rows, an empty input and a row on which an
 expression fails). A law that is `Equiv` only under a side condition is shown to
 differ only where the original fails, and to remove an error on some case. Each
 rule is shown to fire on a match, agreeing with `exec`, and to return `none` on a
@@ -22,7 +26,132 @@ The non-laws that explain the side conditions are pinned as counterexamples.
 
 namespace Sqlemma.Tests.JoinUnionDistinct
 
-open Sqlemma.Tests Sqlemma.Tests.Filter
+open Sqlemma.Tests Sqlemma.Tests.Support
+
+/-! ## Join commutation -/
+
+-- `joinComm`: firing, near misses, bag & error agreement, column-order preservation
+def joinNonEmpty : Plan P [] (IT ++ IT) := selfJoin (.eq key0 key2)
+def joinWithErr : Plan P [] (IT ++ IT) :=
+  selfJoin (.eq (call2 .div (int 1) (call2 .sub (int 2) key0)) (int 1))
+
+#guard (joinComm joinNonEmpty).isSome = true
+#guard (joinComm scanT).isNone = true
+#guard (joinComm joinNonEmpty).bind runBag = runBag joinNonEmpty
+#guard (joinComm (selfJoin (.notDistinct key0 key2))).bind runBag =
+  runBag (selfJoin (.notDistinct key0 key2))
+#guard (joinComm (.join .inner (.scan tE) (.scan tT) (bool true))).bind runBag = some []
+-- `joinComm` preserves errors unconditionally (`Equiv`)
+#guard run joinWithErr = none
+#guard (joinComm joinWithErr).bind run = none
+
+/-! ## Join association
+
+`joinAssocRight`, `joinAssocRightEquiv`, `joinAssocLeft`, `joinAssocLeftEquiv`. -/
+
+abbrev T1 : Schema P := [.int]
+abbrev T2 : Schema P := [.int]
+abbrev T3 : Schema P := [.int]
+
+def p1 : Plan P [] T1 :=
+  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 2) .nil)
+    (.cons (.cons (null .int) .nil) (.cons (.cons (int 1) .nil) .nil))))
+def p2 : Plan P [] T2 :=
+  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 2) .nil)
+    (.cons (.cons (null .int) .nil) .nil)))
+def p3 : Plan P [] T3 :=
+  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 3) .nil) .nil))
+def pEmpty1 : Plan P [] T1 := .values .nil
+
+-- Column helpers for `(T1 ++ T2) ++ T3` and `T1 ++ (T2 ++ T3)` (all 3 columns are `.int`)
+def colL0 : Expr P [.row ((T1 ++ T2) ++ T3)] .int := .var (.here .here)
+def colL1 : Expr P [.row ((T1 ++ T2) ++ T3)] .int := .var (.here (.there .here))
+def colL2 : Expr P [.row ((T1 ++ T2) ++ T3)] .int := .var (.here (.there (.there .here)))
+def colR0 : Expr P [.row (T1 ++ (T2 ++ T3))] .int := .var (.here .here)
+def colR1 : Expr P [.row (T1 ++ (T2 ++ T3))] .int := .var (.here (.there .here))
+def colR2 : Expr P [.row (T1 ++ (T2 ++ T3))] .int := .var (.here (.there (.there .here)))
+
+-- Safe left-nested join: `(p1 ⋈[c0 = c1] p2) ⋈[c1 = c2] p3`
+def leftNestedSafe : Plan P [] ((T1 ++ T2) ++ T3) :=
+  .join .inner (.join .inner p1 p2 (.eq c0 c1)) p3 (.eq colL1 colL2)
+
+-- Near miss: outer condition mentions `p1` (`colL0 = colL2`), so `dropLeftAssoc` fails
+def leftNestedCoupled : Plan P [] ((T1 ++ T2) ++ T3) :=
+  .join .inner (.join .inner p1 p2 (.eq c0 c1)) p3 (.eq colL0 colL2)
+
+-- Erroring inner condition `1 / (2 - c1) = 1` with outer condition `c1 = c2` (`c1 = 2` doesn't match `p3`)
+def leftNestedErrInner : Plan P [] ((T1 ++ T2) ++ T3) :=
+  .join .inner
+    (.join .inner p1 p2 (.eq (call2 .div (int 1) (call2 .sub (int 2) c1)) (int 1)))
+    p3
+    (.eq colL1 colL2)
+
+-- Erroring outer condition `1 / (2 - c1) = 1` (must NOT move inward!)
+def leftNestedErrOuter : Plan P [] ((T1 ++ T2) ++ T3) :=
+  .join .inner
+    (.join .inner p1 p2 (.eq c0 (int 1)))
+    p3
+    (.eq (call2 .div (int 1) (call2 .sub (int 2) colL1)) (int 1))
+
+#guard (joinAssocRight leftNestedSafe).isSome = true
+#guard (joinAssocRightEquiv leftNestedSafe).isSome = true
+#guard (joinAssocRight leftNestedSafe).bind runBag = runBag leftNestedSafe
+#guard (joinAssocRightEquiv leftNestedSafe).bind runBag = runBag leftNestedSafe
+#guard (joinAssocRight (.join .inner (.join .inner pEmpty1 p2 (.eq c0 c1)) p3 (.eq colL1 colL2))).bind runBag =
+  some []
+-- Near misses
+#guard (joinAssocRight leftNestedCoupled).isNone = true
+#guard (joinAssocRightEquiv leftNestedCoupled).isNone = true
+#guard (joinAssocRight leftNestedErrOuter).isNone = true
+#guard (joinAssocRightEquiv leftNestedErrOuter).isNone = true
+#guard (joinAssocRight scanT).isNone = true
+-- Erroring inner condition: `joinAssocRight` fires (`RefinesRemoveErr`), `joinAssocRightEquiv` refuses (`Equiv`)
+#guard (joinAssocRight leftNestedErrInner).isSome = true
+#guard (joinAssocRightEquiv leftNestedErrInner).isNone = true
+-- Counterexample: `leftNestedErrInner` errors (on `c1 = 2`), while right-associated plan filters `c1 = 2` out first!
+#guard run leftNestedErrInner = none
+#guard (joinAssocRight leftNestedErrInner).bind runBag =
+  some [["1", "1", "1"], ["1", "1", "1"], ["2", "1", "1"], ["NULL", "1", "1"]]
+
+-- Safe right-nested join: `p1 ⋈[c0 = c1] (p2 ⋈[c1 = c2] p3)`
+def rightNestedSafe : Plan P [] (T1 ++ (T2 ++ T3)) :=
+  .join .inner p1 (.join .inner p2 p3 (.eq c0 c1)) (.eq colR0 colR1)
+
+-- Near miss: outer condition mentions `p3` (`colR0 = colR2`)
+def rightNestedCoupled : Plan P [] (T1 ++ (T2 ++ T3)) :=
+  .join .inner p1 (.join .inner p2 p3 (.eq c0 c1)) (.eq colR0 colR2)
+
+-- Erroring inner condition `1 / (2 - c0) = 1` with outer condition `c0 = c1` where `p1` only has `1`
+def p1Only1 : Plan P [] T1 := .values (.cons (.cons (int 1) .nil) .nil)
+def rightNestedErrInner : Plan P [] (T1 ++ (T2 ++ T3)) :=
+  .join .inner p1Only1
+    (.join .inner p2 p3 (.eq (call2 .div (int 1) (call2 .sub (int 2) c0)) (int 1)))
+    (.eq colR0 colR1)
+
+-- Erroring outer condition (must NOT move inward!)
+def rightNestedErrOuter : Plan P [] (T1 ++ (T2 ++ T3)) :=
+  .join .inner p1 (.join .inner p2 p3 (.eq c0 (int 1)))
+    (.eq (call2 .div (int 1) (call2 .sub (int 2) colR0)) (int 1))
+
+#guard (joinAssocLeft rightNestedSafe).isSome = true
+#guard (joinAssocLeftEquiv rightNestedSafe).isSome = true
+#guard (joinAssocLeft rightNestedSafe).bind runBag = runBag rightNestedSafe
+#guard (joinAssocLeftEquiv rightNestedSafe).bind runBag = runBag rightNestedSafe
+#guard (joinAssocLeft (.join .inner pEmpty1 (.join .inner p2 p3 (.eq c0 c1)) (.eq colR0 colR1))).bind runBag =
+  some []
+-- Near misses
+#guard (joinAssocLeft rightNestedCoupled).isNone = true
+#guard (joinAssocLeftEquiv rightNestedCoupled).isNone = true
+#guard (joinAssocLeft rightNestedErrOuter).isNone = true
+#guard (joinAssocLeftEquiv rightNestedErrOuter).isNone = true
+#guard (joinAssocLeft scanT).isNone = true
+-- Erroring inner condition: `joinAssocLeft` fires (`RefinesRemoveErr`), `joinAssocLeftEquiv` refuses (`Equiv`)
+#guard (joinAssocLeft rightNestedErrInner).isSome = true
+#guard (joinAssocLeftEquiv rightNestedErrInner).isNone = true
+-- Counterexample: `rightNestedErrInner` errors (on `p2` row `2`), while left-associated plan filters `c0 = c1` (`1 = 2` false) first!
+#guard run rightNestedErrInner = none
+#guard (joinAssocLeft rightNestedErrInner).bind runBag =
+  some [["1", "1", "1"], ["1", "1", "3"]]
 
 /-! ## Join condition: a literal other than `TRUE`: `l ⋈[FALSE] r → ∅` -/
 

@@ -1,12 +1,11 @@
 import Sqlemma.Rewrite.Project
-import Tests.Filter
-import Tests.Guards
+import Tests.Support
 
 /-!
 # `#guard` tests of the projection laws and rules
 
 For each law of `Laws/Project.lean`, both sides are evaluated with `exec` on the
-inputs of `Tests/Filter.lean` (`NULL`s, duplicate rows, an empty input and a row
+inputs of `Tests/Support.lean` (`NULL`s, duplicate rows, an empty input and a row
 on which an expression fails), with inner projections that can and cannot fail
 and outer lists that keep, drop, reorder, duplicate or lazily read the inner
 columns. Each rule is shown to fire on a match, agreeing with `exec`, and to
@@ -21,18 +20,13 @@ pruning's condition is finer than fusion's: an inner list with a failing
 
 namespace Sqlemma.Tests.Project
 
-open Sqlemma.Tests Sqlemma.Tests.Filter
+open Sqlemma.Tests Sqlemma.Tests.Support
 
 /-! ## Helpers -/
 
-/-- Two and three integer columns. -/
-abbrev I2 : Schema P := [.int, .int]
+/-- Three integer columns. -/
 abbrev I3 : Schema P := [.int, .int, .int]
 
-/-- `c₀, COALESCE(c₀, 0)`: never fails. -/
-def safeEs : Exprs P [.row I1] I2 := .cons c0 (.cons (.coalesce c0 (int 0)) .nil)
-/-- `c₀, 1 / c₀`: the second fails on zero. -/
-def riskyEs : Exprs P [.row I1] I2 := .cons c0 (.cons (call2 .div (int 1) c0) .nil)
 /-- `1 / c₀, c₀`: the first fails on zero. -/
 def riskyFirst : Exprs P [.row I1] I2 := .cons (call2 .div (int 1) c0) (.cons c0 .nil)
 

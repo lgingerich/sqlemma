@@ -104,6 +104,75 @@ def Probe.ofPredicateLaw (name : String) (relation : Relation)
   relation := relation
   pairs := predicatePairs f
 
+/-- The probe of a rule whose left-hand side the corpus rarely contains: at each
+node `p`, `inst p` builds plans from `p` (and its predicate) on which `r` is
+meant to fire, and every such plan is compared with what `r` makes of it. The
+rule itself, not a restatement of its law, is then checked on the corpus's data. -/
+def Probe.ofRuleAt (name : String) (relation : Relation) (r : Rule D)
+    (inst : {s : Schema D} → Plan D [] s → List (Plan D [] s)) : Probe D where
+  name := name
+  relation := relation
+  pairs p := (inst p).filterMap fun q => (r q).map (q, ·)
+
+/-- Two predicates to stack from a corpus predicate `e`, for the filter
+commutation probes: the two conjuncts of `e` in both orders when `e` is a
+conjunction, and `e` with `e IS NOT NULL` in both orders. -/
+def commPairs {Γ : Ctx D} (e : Expr D Γ D.boolTy) : List (Expr D Γ D.boolTy × Expr D Γ D.boolTy) :=
+  (match e with
+    | .and x y => [(x, y), (y, x)]
+    | _ => []) ++ [(e, .not (.isNull e)), (.not (.isNull e), e)]
+
+/-- At `filter p e`, `p` filtered by each pair of `commPairs e`, stacked. -/
+def stackedFilters : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, .filter p e => (commPairs e).map fun (a, b) => .filter (.filter p a) b
+  | _, _ => []
+
+/-- At `filter p e`, `e` over the `UNION ALL` of `p` with itself and of `p` with
+its rows where `e` is not `TRUE`. -/
+def filteredUnions : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, .filter p e =>
+    [.filter (.setOp .union true p p) e, .filter (.setOp .union true p (.filter p (.not e))) e]
+  | _, _ => []
+
+/-- Predicates over the rows of a plan of schema `s`, to stack above a join:
+`c₀ IS NULL` and `NOT c₀ IS NULL` on its first column, and its own predicate when
+the plan is a filter. -/
+def sidePredicates : {s : Schema D} → Plan D [] s → List (Expr D [.row s] D.boolTy)
+  | s, p =>
+    let own : List (Expr D [.row s] D.boolTy) := match p with
+      | .filter _ e => [e]
+      | _ => []
+    let first : List (Expr D [.row s] D.boolTy) := match s with
+      | [] => []
+      | _ :: _ => [.isNull (.var (.here .here)), .not (.isNull (.var (.here .here)))]
+    first ++ own
+
+/-- At an inner join `l ⋈[c] r`, the join filtered by each predicate of
+`sidePredicates` of `l` (when `left`) or of `r` (otherwise), renamed to the
+join's schema: the left-hand sides of the filter pushdown and filter-into-join
+laws, from the corpus's own joins and data. -/
+def filteredJoins (left : Bool) : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, .join .inner (a := a) (b := b) l r c =>
+    if left then
+      (sidePredicates l).map fun e =>
+        .filter (.join .inner l r c) (e.rename (Ren.mapHead (Col.inl (b := b))))
+    else
+      (sidePredicates r).map fun e =>
+        .filter (.join .inner l r c) (e.rename (Ren.mapHead (Col.inr (a := a))))
+  | _, _ => []
+
+/-- The ternary partition law at a node `filter p e` (`filter_partition`): the
+`UNION ALL` of `p`'s rows where `e` is true, false and `NULL` (the original)
+against `p` (the rewritten); none at any other node. With `errorFreeOnly`, only
+where `e` is statically error-free, the hypothesis of `filter_partition_refines`. -/
+def partitionPairs (errorFreeOnly : Bool) :
+    {s : Schema D} → Plan D [] s → List (Plan D [] s × Plan D [] s)
+  | _, .filter p e =>
+    if errorFreeOnly && !e.errorFree then []
+    else [(.setOp .union true (.setOp .union true (.filter p e) (.filter p (.not e)))
+      (.filter p (.isNull e)), p)]
+  | _, _ => []
+
 /-- Every registered probe, each with the relation its soundness theorem proves
 (`Laws/`). A new rule or law is registered by adding one line here.
 
@@ -112,11 +181,27 @@ each corpus predicate `e`: `e AND e`, `e OR e`, `COALESCE(e, e)` and
 `CASE WHEN e THEN e ELSE e END` against `e`. So are the Boolean laws whose rule
 the smoke set never fires (units, zeros, `NOT (a OR b)`, `CASE` on a literal,
 `COALESCE` with `NULL` and its association), each with its left-hand side built
-from `e`, so that every Boolean law is checked on corpus data. -/
+from `e`, so that every Boolean law is checked on corpus data.
+
+The filter rules the smoke set never fires (commutation, `σ[TRUE]`, `σ[FALSE]`,
+through `UNION ALL`) are also run on left-hand sides built from each corpus node
+(`Probe.ofRuleAt`). The ternary partition, a law with no rule (`SPEC.md` §8.1),
+is a law probe at every `filter p e`. -/
 def probes : List (Probe D) :=
   [ .ofRule "filterSplit" .refinesRemoveErr filterSplit
   , .ofRule "filterSplitEquiv" .equiv filterSplitEquiv
   , .ofRule "filterMerge" .equiv filterMerge
+  , .ofRule "filterComm" .refinesRemoveErr filterComm
+  , .ofRule "filterCommEquiv" .equiv filterCommEquiv
+  , .ofRule "filterTrue" .equiv filterTrue
+  , .ofRule "filterFalse" .refinesRemoveErr filterFalse
+  , .ofRule "filterFalseEquiv" .equiv filterFalseEquiv
+  , .ofRule "filterPushUnion" .equiv filterPushUnion
+  , .ofRule "filterIntoJoin" .equiv filterIntoJoin
+  , .ofRule "filterPushJoinLeft" .refinesRemoveErr filterPushJoinLeft
+  , .ofRule "filterPushJoinLeftEquiv" .equiv filterPushJoinLeftEquiv
+  , .ofRule "filterPushJoinRight" .refinesRemoveErr filterPushJoinRight
+  , .ofRule "filterPushJoinRightEquiv" .equiv filterPushJoinRightEquiv
   , .ofRule "joinComm" .equiv joinComm
   , .ofRule "joinAssocRight" .refinesRemoveErr joinAssocRight
   , .ofRule "joinAssocRightEquiv" .equiv joinAssocRightEquiv
@@ -163,6 +248,21 @@ def probes : List (Probe D) :=
   , .ofPredicateLaw "coalesce_null" .equiv fun e => [(.coalesce (.lit none) e, e), (.coalesce e (.lit none), e)]
   , .ofPredicateLaw "coalesce_assoc" .equiv fun e =>
       [(.coalesce (.coalesce e (.not e)) (.isNull e), .coalesce e (.coalesce (.not e) (.isNull e)))]
+  , .ofRuleAt "filter_comm" .refinesRemoveErr filterComm stackedFilters
+  , .ofRuleAt "filter_comm_equiv" .equiv filterCommEquiv stackedFilters
+  , .ofRuleAt "filter_true" .equiv filterTrue fun p => [.filter p (lit true)]
+  , .ofRuleAt "filter_false" .refinesRemoveErr filterFalse fun p =>
+      [.filter p (lit false), .filter p (.lit none)]
+  , .ofRuleAt "filter_false_equiv" .equiv filterFalseEquiv fun p =>
+      [.filter p (lit false), .filter p (.lit none)]
+  , .ofRuleAt "filter_union" .equiv filterPushUnion filteredUnions
+  , .ofRuleAt "filter_join" .equiv filterIntoJoin fun p => filteredJoins true p ++ filteredJoins false p
+  , .ofRuleAt "filter_join_left" .refinesRemoveErr filterPushJoinLeft (filteredJoins true)
+  , .ofRuleAt "filter_join_left_equiv" .equiv filterPushJoinLeftEquiv (filteredJoins true)
+  , .ofRuleAt "filter_join_right" .refinesRemoveErr filterPushJoinRight (filteredJoins false)
+  , .ofRuleAt "filter_join_right_equiv" .equiv filterPushJoinRightEquiv (filteredJoins false)
+  , { name := "filter_partition", relation := .refinesRemoveErr, pairs := partitionPairs false }
+  , { name := "filter_partition_refines", relation := .refines, pairs := partitionPairs true }
   ]
 where
   /-- The Boolean literal `b`. -/

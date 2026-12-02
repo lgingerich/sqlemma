@@ -217,6 +217,15 @@ def ternary : Probe P := { name := "ternary", relation := .equiv, pairs := terna
 -- An erroring predicate: the original `a` succeeds, the partitions fail.
 #guard tallies (check [some 1, some 0] [ternary] (.filter scanA invIsOne))
   = [("ternary", 1, 0, 1)]
+-- The registered probes state the law the other way round (`filter_partition`): the
+-- union is the original, so its error is removed, which `refinesRemoveErr` allows; the
+-- `refines` form is instantiated only at an error-free predicate.
+#guard tallies (check [some 1, some 0]
+    (probes.filter fun pr => pr.name.startsWith "filter_partition") (.filter scanA invIsOne))
+  = [("filter_partition", 1, 0, 0), ("filter_partition_refines", 0, 0, 0)]
+#guard tallies (check [some 1, none, some 2, some 1]
+    (probes.filter fun pr => pr.name.startsWith "filter_partition") (.filter scanA isOne))
+  = [("filter_partition", 1, 0, 0), ("filter_partition_refines", 1, 0, 0)]
 
 /-! ## Expression laws at a node's predicate -/
 
@@ -241,15 +250,25 @@ def registryPlan : Plan P [] (I1 ++ I1 ++ I1) :=
   .filter (.join .inner selfJoin scanA (bool true)) (.and (.eq c0 (int 1)) (.eq c0 (int 1)))
 
 /-- The probes that compare something on `registryPlan`, with how many
-comparisons. Each law probe instantiates its law at the filter's predicate and
-at both join conditions. -/
+comparisons. Each Boolean law probe instantiates its law at the filter's
+predicate and at both join conditions. The filter's predicate reads the left
+input only, so it moves into the outer join's condition or below its left side.
+Of the filter law probes, `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) apply at each
+of the six nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the
+union and the partition at the filter, and the join probes at both joins, on the
+first column of each input. -/
 def registryCounts : List (String × Nat) :=
-  [("filterSplit", 1), ("filterSplitEquiv", 1), ("joinComm", 2), ("joinAssocRight", 1),
-    ("joinAssocRightEquiv", 1), ("andComm", 1),
+  [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1),
+    ("filterPushJoinLeft", 1), ("filterPushJoinLeftEquiv", 1),
+    ("joinComm", 2), ("joinAssocRight", 1), ("joinAssocRightEquiv", 1), ("andComm", 1),
     ("and_self", 3), ("or_self", 3), ("coalesce_self", 3), ("ite_self", 3), ("ite_self_equiv", 3),
     ("and_true", 6), ("or_false", 6), ("and_false", 6), ("and_false_equiv", 6), ("or_true", 6),
     ("or_true_equiv", 6), ("not_or", 3), ("ite_lit", 9), ("coalesce_null", 6),
-    ("coalesce_assoc", 3)]
+    ("coalesce_assoc", 3),
+    ("filter_comm", 4), ("filter_comm_equiv", 4), ("filter_true", 6), ("filter_false", 12),
+    ("filter_false_equiv", 12), ("filter_union", 2), ("filter_join", 8), ("filter_join_left", 4),
+    ("filter_join_left_equiv", 4), ("filter_join_right", 4), ("filter_join_right_equiv", 4),
+    ("filter_partition", 1), ("filter_partition_refines", 1)]
 
 -- Every registered probe is listed, in registry order (`Tests/Runner.lean`); each that
 -- fires here holds, and every other makes no comparison.

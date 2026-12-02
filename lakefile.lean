@@ -35,7 +35,7 @@ lean_lib SqlemmaProofs where
   roots := #[`Sqlemma.Core.Lawful, `Sqlemma.Core.Semantics, `Sqlemma.Core.ExecSound,
     `Sqlemma.Dialects.PostgresLawful,
     `Sqlemma.Analyses.Sound,
-    `Sqlemma.Laws.Congruence, `Sqlemma.Laws.Eval, `Sqlemma.Laws.Filter, `Sqlemma.Laws.Join,
+    `Sqlemma.Laws.Congruence, `Sqlemma.Laws.Outcomes, `Sqlemma.Laws.Eval, `Sqlemma.Laws.Filter, `Sqlemma.Laws.Join,
     `Sqlemma.Laws.Rule, `Sqlemma.Laws.Boolean]
   leanOptions := sqlemmaOptions
 

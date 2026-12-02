@@ -345,10 +345,21 @@ fn the_resource_guard_answers_too_large() {
 }
 
 /// Every registered probe with its relation, in the runner's registry order.
-const PROBES: [(&str, Relation); 42] = [
+const PROBES: [(&str, Relation); 66] = [
     ("filterSplit", Relation::RefinesRemoveErr),
     ("filterSplitEquiv", Relation::Equiv),
     ("filterMerge", Relation::Equiv),
+    ("filterComm", Relation::RefinesRemoveErr),
+    ("filterCommEquiv", Relation::Equiv),
+    ("filterTrue", Relation::Equiv),
+    ("filterFalse", Relation::RefinesRemoveErr),
+    ("filterFalseEquiv", Relation::Equiv),
+    ("filterPushUnion", Relation::Equiv),
+    ("filterIntoJoin", Relation::Equiv),
+    ("filterPushJoinLeft", Relation::RefinesRemoveErr),
+    ("filterPushJoinLeftEquiv", Relation::Equiv),
+    ("filterPushJoinRight", Relation::RefinesRemoveErr),
+    ("filterPushJoinRightEquiv", Relation::Equiv),
     ("joinComm", Relation::Equiv),
     ("joinAssocRight", Relation::RefinesRemoveErr),
     ("joinAssocRightEquiv", Relation::Equiv),
@@ -388,6 +399,19 @@ const PROBES: [(&str, Relation); 42] = [
     ("ite_lit", Relation::Equiv),
     ("coalesce_null", Relation::Equiv),
     ("coalesce_assoc", Relation::Equiv),
+    ("filter_comm", Relation::RefinesRemoveErr),
+    ("filter_comm_equiv", Relation::Equiv),
+    ("filter_true", Relation::Equiv),
+    ("filter_false", Relation::RefinesRemoveErr),
+    ("filter_false_equiv", Relation::Equiv),
+    ("filter_union", Relation::Equiv),
+    ("filter_join", Relation::Equiv),
+    ("filter_join_left", Relation::RefinesRemoveErr),
+    ("filter_join_left_equiv", Relation::Equiv),
+    ("filter_join_right", Relation::RefinesRemoveErr),
+    ("filter_join_right_equiv", Relation::Equiv),
+    ("filter_partition", Relation::RefinesRemoveErr),
+    ("filter_partition_refines", Relation::Refines),
 ];
 
 /// The report of a falsification in which no probe found a violation: every registered probe
@@ -444,8 +468,9 @@ const LAW_PAIRS: [(&str, u64); 15] = [
 fn falsify_requests_report_every_probe() {
     let mut runner = runner_with_t();
     let c = RawExpr::col;
-    // `(t ⋈ t) ⋈ t` filtered on a conjunction: the filter splits, both joins commute, and the
-    // left-nested join reassociates to the right.
+    // `(t ⋈ t) ⋈ t` filtered on a conjunction: the filter splits, moves into the outer join's
+    // condition and below its left input, both joins commute, and the left-nested join
+    // reassociates to the right.
     let plan = RawPlan::Filter {
         input: bx(RawPlan::Join {
             kind: JoinKind::Inner,
@@ -466,25 +491,60 @@ fn falsify_requests_report_every_probe() {
     let query = query(plan, 1);
     // Every predicate is error-free, so each law probe instantiates its law, `Equiv` forms
     // included, at the filter's predicate and both join conditions; the conjunction commutes.
+    // The filter law probes: `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) at each of the six
+    // nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the union and the
+    // partition at the filter, and the join probes at both joins, two predicates per input.
     let mut counts = vec![
         ("filterSplit", 1, 0),
         ("filterSplitEquiv", 1, 0),
+        ("filterIntoJoin", 1, 0),
+        ("filterPushJoinLeft", 1, 0),
+        ("filterPushJoinLeftEquiv", 1, 0),
         ("joinComm", 2, 0),
         ("joinAssocRight", 1, 0),
         ("joinAssocRightEquiv", 1, 0),
         ("andComm", 1, 0),
+        ("filter_comm", 4, 0),
+        ("filter_comm_equiv", 4, 0),
+        ("filter_true", 6, 0),
+        ("filter_false", 12, 0),
+        ("filter_false_equiv", 12, 0),
+        ("filter_union", 2, 0),
+        ("filter_join", 8, 0),
+        ("filter_join_left", 4, 0),
+        ("filter_join_left_equiv", 4, 0),
+        ("filter_join_right", 4, 0),
+        ("filter_join_right_equiv", 4, 0),
+        ("filter_partition", 1, 0),
+        ("filter_partition_refines", 1, 0),
     ];
     counts.extend(LAW_PAIRS.iter().map(|&(name, k)| (name, 3 * k, 0)));
     assert_eq!(runner.falsify(&query, 100), Ok(falsified(&counts)));
     // Over the row limit (the joins' bound is 8), comparisons are skipped, never violations:
-    // only the inner join (bound 4) is within it.
+    // only the inner join (bound 4) and the scans (bound 2) are within it.
     let mut counts = vec![
         ("filterSplit", 0, 1),
         ("filterSplitEquiv", 0, 1),
+        ("filterIntoJoin", 0, 1),
+        ("filterPushJoinLeft", 0, 1),
+        ("filterPushJoinLeftEquiv", 0, 1),
         ("joinComm", 1, 1),
         ("joinAssocRight", 0, 1),
         ("joinAssocRightEquiv", 0, 1),
         ("andComm", 0, 1),
+        ("filter_comm", 0, 4),
+        ("filter_comm_equiv", 0, 4),
+        ("filter_true", 4, 2),
+        ("filter_false", 8, 4),
+        ("filter_false_equiv", 8, 4),
+        ("filter_union", 0, 2),
+        ("filter_join", 4, 4),
+        ("filter_join_left", 2, 2),
+        ("filter_join_left_equiv", 2, 2),
+        ("filter_join_right", 2, 2),
+        ("filter_join_right_equiv", 2, 2),
+        ("filter_partition", 0, 1),
+        ("filter_partition_refines", 0, 1),
     ];
     counts.extend(LAW_PAIRS.iter().map(|&(name, k)| (name, k, 2 * k)));
     assert_eq!(runner.falsify(&query, 7), Ok(falsified(&counts)));

@@ -5,6 +5,6 @@ Computable, dialect-polymorphic SQL rewrite rules (`SPEC.md` §7, §11). Every m
 ## Files
 
 - `Rule.lean` — the `Rule` type alias (`Plan D Γ s → Option (Plan D Γ s)`), the `ExprRule` alias, `Expr.rewriteFirst` (first pre-order position where an expression rule fires) and `Plan.rewriteExpr`, which lifts an expression rule to a plan rule on a node's own expressions.
-- `Filter.lean` — filter rewrite rules: `filterSplit`, `filterSplitEquiv`, and `filterMerge`.
+- `Filter.lean` — filter rewrite rules: `filterSplit`, `filterSplitEquiv`, `filterMerge`, `filterComm`, `filterCommEquiv`, `filterTrue`, `filterFalse`, `filterFalseEquiv`, `filterPushUnion`, `filterIntoJoin`, `filterPushJoinLeft`, `filterPushJoinLeftEquiv`, `filterPushJoinRight`, and `filterPushJoinRightEquiv`. The ternary partition has a law but no rule (`SPEC.md` §8.1).
 - `Join.lean` — inner-join rewrite rules: `joinComm`, `joinAssocRight`, `joinAssocRightEquiv`, `joinAssocLeft`, and `joinAssocLeftEquiv`.
 - `Boolean.lean` — expression rules for `AND`, `OR`, `NOT`, `CASE`, `COALESCE` and `IS NULL`: commutation, association, De Morgan, double negation, units and zeros, `CASE` on a literal, `COALESCE` with `NULL` or a non-`NULL` first operand, `IS NULL` of a non-`NULL` expression. Idempotence has laws but no rule until the IR has decidable equality (`SPEC.md` §8.1).

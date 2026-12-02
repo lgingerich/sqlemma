@@ -9,8 +9,8 @@ This directory holds the SQL query representation, dialect definitions, static a
 - [`Core/`](Core/README.md) — dialect-independent building blocks: the `Dialect` interface, typed contexts/column references, the SQL plan IR (`Expr`, `Plan`, `Query`), renaming/substitution, the executable evaluator (`exec`), `LawfulDialect`, the trusted SQL semantics (`eval`), and evaluator agreement/totality (`ExecSound`).
 - [`Dialects/`](Dialects/README.md) — concrete SQL engine models implementing `Dialect` and their `LawfulDialect` proofs (currently PostgreSQL).
 - [`Analyses/`](Analyses/README.md) — computable static analyses over `Expr`/`Plan` (`Static`) and their semantic soundness proofs (`Sound`).
-- [`Rewrite/`](Rewrite/README.md) — computable, dialect-polymorphic rewrite rule definitions (`Rule`, `Filter`, `Join`).
-- [`Laws/`](Laws/README.md) — machine-checked semantic lemmas and soundness proofs for the rewrite rules (`Congruence`, `Eval`, `Filter`, `Join`).
+- [`Rewrite/`](Rewrite/README.md) — computable, dialect-polymorphic rewrite rule definitions (`Rule`, `Filter`, `Join`, `Boolean`).
+- [`Laws/`](Laws/README.md) — machine-checked semantic lemmas and soundness proofs for the rewrite rules (`Congruence`, `Outcomes`, `Eval`, `Filter`, `Join`, `Boolean`, `Rule`).
 
 ## Layering rule
 

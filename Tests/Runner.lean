@@ -333,7 +333,12 @@ def tallyJson (name relation : String) (checked skipped : Nat) : String :=
 list of every `falsify` response (`Runner/Falsify.lean`). -/
 def registry : List (String × String) :=
   [("filterSplit", "refinesRemoveErr"), ("filterSplitEquiv", "equiv"),
-    ("filterMerge", "equiv"), ("joinComm", "equiv"), ("joinAssocRight", "refinesRemoveErr"),
+    ("filterMerge", "equiv"), ("filterComm", "refinesRemoveErr"), ("filterCommEquiv", "equiv"),
+    ("filterTrue", "equiv"), ("filterFalse", "refinesRemoveErr"), ("filterFalseEquiv", "equiv"),
+    ("filterPushUnion", "equiv"), ("filterIntoJoin", "equiv"),
+    ("filterPushJoinLeft", "refinesRemoveErr"), ("filterPushJoinLeftEquiv", "equiv"),
+    ("filterPushJoinRight", "refinesRemoveErr"), ("filterPushJoinRightEquiv", "equiv"),
+    ("joinComm", "equiv"), ("joinAssocRight", "refinesRemoveErr"),
     ("joinAssocRightEquiv", "equiv"), ("joinAssocLeft", "refinesRemoveErr"),
     ("joinAssocLeftEquiv", "equiv"),
     ("andComm", "equiv"), ("orComm", "equiv"), ("andAssoc", "equiv"), ("orAssoc", "equiv"),
@@ -347,7 +352,13 @@ def registry : List (String × String) :=
     ("and_true", "equiv"), ("or_false", "equiv"), ("and_false", "refinesRemoveErr"),
     ("and_false_equiv", "equiv"), ("or_true", "refinesRemoveErr"), ("or_true_equiv", "equiv"),
     ("not_or", "equiv"), ("ite_lit", "equiv"), ("coalesce_null", "equiv"),
-    ("coalesce_assoc", "equiv")]
+    ("coalesce_assoc", "equiv"),
+    ("filter_comm", "refinesRemoveErr"), ("filter_comm_equiv", "equiv"), ("filter_true", "equiv"),
+    ("filter_false", "refinesRemoveErr"), ("filter_false_equiv", "equiv"),
+    ("filter_union", "equiv"), ("filter_join", "equiv"),
+    ("filter_join_left", "refinesRemoveErr"), ("filter_join_left_equiv", "equiv"),
+    ("filter_join_right", "refinesRemoveErr"), ("filter_join_right_equiv", "equiv"),
+    ("filter_partition", "refinesRemoveErr"), ("filter_partition_refines", "refines")]
 
 /-- The response to falsifying a query on which every registered probe, in
 registry order, finds no violation: the probes named in `counts` make the given
@@ -364,20 +375,35 @@ def splitJoin : Json :=
     (bin "and" (bin "eq" (col 0) (int 1)) (un "isNull" (col 3)))
 
 /-- The probes that compare something on `splitJoin`, with how many comparisons:
-the filter splits, the join commutes, the conjunction commutes, and each law
-probe instantiates its law at both predicates (the filter's and the join's). -/
+the filter splits, the error-free filter moves into the join, the join commutes,
+the conjunction commutes, and each law probe instantiates its law at both
+predicates (the filter's and the join's). Of the filter law probes, `σ[TRUE]`
+and `σ[FALSE]` (or `σ[NULL]`) apply at each of the four nodes, commutation,
+the union and the partition at the filter, and the join probes at the join, on
+the first column of each input. -/
 def splitJoinCounts : List (String × Nat) :=
-  [("filterSplit", 1), ("filterSplitEquiv", 1), ("joinComm", 1), ("andComm", 1),
+  [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1), ("joinComm", 1),
+    ("andComm", 1),
     ("and_self", 2), ("or_self", 2), ("coalesce_self", 2), ("ite_self", 2), ("ite_self_equiv", 2),
     ("and_true", 4), ("or_false", 4), ("and_false", 4), ("and_false_equiv", 4), ("or_true", 4),
     ("or_true_equiv", 4), ("not_or", 2), ("ite_lit", 6), ("coalesce_null", 4),
-    ("coalesce_assoc", 2)]
+    ("coalesce_assoc", 2),
+    ("filter_comm", 4), ("filter_comm_equiv", 4), ("filter_true", 4), ("filter_false", 8),
+    ("filter_false_equiv", 8), ("filter_union", 2), ("filter_join", 4), ("filter_join_left", 2),
+    ("filter_join_left_equiv", 2), ("filter_join_right", 2), ("filter_join_right_equiv", 2),
+    ("filter_partition", 1), ("filter_partition_refines", 1)]
+
+/-- The probes that apply at every node, whose comparisons at the two scans of
+`splitJoin` (bound 4) stay within a row limit of 15. -/
+def everyNode : List String := ["filter_true", "filter_false", "filter_false_equiv"]
 
 #guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7)
 -- Every registered probe is reported, in order, including those that never fired.
 #guard withT (falsifyReq splitJoin 1 100) = falsified (splitJoinCounts.map fun (n, k) => (n, k, 0))
--- The request's row limit skips comparisons over it (the self-join's bound is 16).
-#guard withT (falsifyReq splitJoin 1 15) = falsified (splitJoinCounts.map fun (n, k) => (n, 0, k))
+-- The request's row limit skips comparisons over it (the self-join's bound is 16); only
+-- the probes at every node compare something at the scans, half of their comparisons.
+#guard withT (falsifyReq splitJoin 1 15) = falsified (splitJoinCounts.map fun (n, k) =>
+  if everyNode.contains n then (n, k / 2, k / 2) else (n, 0, k))
 -- The runner's query guard does not apply to falsification, and the state is unchanged.
 #guard last (setup ++ [query splitJoin 1]) (maxRows := 4) = r#"{"tooLarge":16}"#
 #guard last (setup ++ [falsifyReq splitJoin 1 100]) (maxRows := 4)
@@ -388,7 +414,11 @@ def splitJoinCounts : List (String × Nat) :=
 #guard answer (falsifyReq (scan "nope") 0 100) = fail "unknown table nope"
 #guard withT (falsifyReq (project (scan "t") [call "abs" [int 1]]) 1 100)
   = unsupported "function abs/1"
-#guard answer (falsifyReq (select [op "div" [int 1, int 0]]) 1 100) = falsified []
+-- A query that fails is falsified too: `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) apply at
+-- the projection and at the `values` under it, the `Equiv` form of `σ[FALSE]` at the
+-- error-free `values` only.
+#guard answer (falsifyReq (select [op "div" [int 1, int 0]]) 1 100) =
+  falsified [("filter_true", 2, 0), ("filter_false", 4, 0), ("filter_false_equiv", 2, 0)]
 #guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0}}"#
   = malformed "property not found: maxRows"
 

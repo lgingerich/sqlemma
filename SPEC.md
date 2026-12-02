@@ -371,13 +371,17 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | `a AND FALSE → FALSE`, `a OR TRUE → TRUE` (either side) | `Equiv` if `ErrorFree a`, else `RefinesRemoveErr` (proved) |
 | `CASE WHEN c THEN a ELSE a END → a` | `Equiv` if `ErrorFree c`, else `RefinesRemoveErr` (proved) |
 | `x IS NULL → FALSE` for `x` never `NULL` | `Equiv` if `ErrorFree x`, else `RefinesRemoveErr` (proved) |
-| Split `σ[a ∧ b](P)` into `σ[b](σ[a](P))` | `Equiv` if `ErrorFree b`, else `RefinesRemoveErr` |
-| Merge `σ[b](σ[a](P))` into `σ[a ∧ b](P)` | `Equiv` if `ErrorFree b`; otherwise not a law |
-| Move a filter into an inner join's condition | `Equiv` if the filter is `ErrorFree`; otherwise not a law |
-| Push a filter below one side of an inner join | Needs the filter `ErrorFree`; then `Equiv` if the join condition is too, else `RefinesRemoveErr` |
+| Split `σ[a ∧ b](P)` into `σ[b](σ[a](P))` | `Equiv` if `ErrorFree b`, else `RefinesRemoveErr` (proved) |
+| Merge `σ[b](σ[a](P))` into `σ[a ∧ b](P)` | `Equiv` if `ErrorFree b`; otherwise not a law (proved) |
+| Commute `σ[b](σ[a](P))` into `σ[a](σ[b](P))` | Needs `ErrorFree b` (the predicate that moves inward); then `Equiv` if `ErrorFree a`, else `RefinesRemoveErr` (proved) |
+| Drop `σ[true](P)` | `Equiv` (proved) |
+| Push a filter through `UNION ALL` into both inputs | `Equiv` (proved) |
+| Move a filter into an inner join's condition | `Equiv` if the filter is `ErrorFree`; otherwise not a law (proved) |
+| Push a filter below one side of an inner join | Needs the filter `ErrorFree`; then `Equiv` if the join condition is too, else `RefinesRemoveErr` (proved) |
+| Ternary partition: `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P)` into `P` | `RefinesRemoveErr`; `Refines` if `ErrorFree e`; `Equiv` if also `P` is deterministic, since the left side evaluates `P` three times (proved) |
 | Join association | Needs the condition that moves inward `ErrorFree`; then as above |
 | Prune an unused projected expression | `Equiv` if it is `ErrorFree`, else `RefinesRemoveErr` |
-| Replace `σ[false](P)` by an empty `values` | `Equiv` if `P` is `ErrorFree`, else `RefinesRemoveErr` |
+| Replace `σ[false](P)` or `σ[NULL](P)` by an empty `values` | `Equiv` if `P` is `ErrorFree`, else `RefinesRemoveErr` (proved) |
 | Remove `distinct` over a unique key | `Equiv` |
 | Outer join to inner join under a null-rejecting filter | `Equiv` |
 | Subquery expression to `depJoin` (outside lazy positions) | `Equiv` |
@@ -437,6 +441,7 @@ abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Op
 - A column-mapped form of each relation (`EquivUpTo ρ`) is used inside proofs and is not part of any rule's interface.
 - **Expression rules.** `abbrev ExprRule (D : Dialect) := ∀ {Γ : Ctx D} {t : D.Ty}, Expr D Γ t → Option (Expr D Γ t)` (in `Rewrite/Rule.lean`). `Expr.rewriteFirst r` (with `Exprs.rewriteFirst` and `Rows.rewriteFirst`) rewrites at the first position, in pre-order (the node, then its operands left to right), where `r` fires. `Plan.rewriteExpr r : Rule D` lifts an expression rule to a plan rule: it applies `rewriteFirst r` to the node's own expressions (the predicate of `filter`, the list of `project`, the condition of `join`, the rows of `values`), never descending into child plans. Expression laws therefore become plan rules through the lift; `Laws/Rule.lean` proves once, by congruence and generically in the relation, that an expression rule sound at `g` gives a plan rule sound at `g` (`Expr.rewriteFirst_sound`, `Plan.rewriteExpr_sound`).
 - **Laws without a rule until the IR has decidable equality.** A law whose rule would have to compare two subexpressions for syntactic equality (`a AND a → a`, `a OR a → a`, `CASE WHEN c THEN a ELSE a END → a`, `COALESCE(a, a) → a`) is proved, but has no rule: decidable equality on `Expr` needs decidable equality on `D.Op`, a `Dialect` field that arrives when M4's `checkEquiv` needs it. Until then these laws are falsified over the corpus by law probes (§9.4).
+- **The ternary partition has no rule.** `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P) → P` is proved (`filter_partition`), but neither direction is a rule: splitting `P` needs a predicate `e` that the plan does not supply, and merging must recognise three copies of one plan, which needs decidable equality on plans (M4). It is falsified over the corpus by a law probe at every `filter` (§9.4).
 
 ### 8.2 Decorrelation (M3)
 
@@ -520,7 +525,7 @@ For every query the pipeline can represent, and every node where a rule fires, t
 
 **Implementation** (`Runner/Falsify.lean`, `conformance/src/falsify.rs`):
 
-- **Probes.** A probe has a name, a relation tag (`equiv`, `refines`, `refinesRemoveErr`; the tooling's own, not `Guarantee`), and, at a node `p`, plans to compare with `p` itself (`rewrites`) and general (original, rewritten) pairs (`pairs`). `Probe.ofRule` and `Probe.ofExprRule` (through `Plan.rewriteExpr`) fill `rewrites`; a law that is not a rule, such as the ternary partition, fills `pairs`. `Probe.ofPredicateLaw` instantiates an expression law at the predicate `e` of every `filter` and `join` (for instance `e AND e` against `e`), so a law without a rule (§8.1), or one whose rule the corpus never fires, is still checked on the corpus's data. The registry `probes` lists every rule with the relation its soundness theorem proves; adding a rule or law is one line.
+- **Probes.** A probe has a name, a relation tag (`equiv`, `refines`, `refinesRemoveErr`; the tooling's own, not `Guarantee`), and, at a node `p`, plans to compare with `p` itself (`rewrites`) and general (original, rewritten) pairs (`pairs`). `Probe.ofRule` and `Probe.ofExprRule` (through `Plan.rewriteExpr`) fill `rewrites`; a law that is not a rule, such as the ternary partition, fills `pairs`. `Probe.ofPredicateLaw` instantiates an expression law at the predicate `e` of every `filter` and `join` (for instance `e AND e` against `e`), so a law without a rule (§8.1), or one whose rule the corpus never fires, is still checked on the corpus's data. `Probe.ofRuleAt` does the same for a plan rule: it builds the rule's left-hand side from each node (`σ[true](p)`, stacked filters, a filter over `UNION ALL` or over an inner join filtered on one input's columns) and compares it with what the rule makes of it. The ternary partition is a law probe at every `filter p e`, not a rule probe, because it has no rule (§8.1). The registry `probes` lists every rule with the relation its soundness theorem proves; adding a rule or law is one line.
 - **Local comparison.** Every node of the query's plan, the root included, is visited in pre-order. In M1 each node of a closed query lives in context `[]`, so it is evaluated on its own with `exec` and the empty valuation, and the comparison is made at the node, so a parent operator cannot mask a difference. A node is evaluated at most once, only if some probe compares something with it.
 - **Verdict.** For outcomes `a` (original) and `b` (rewritten): both errors hold; `a` an error and `b` a result holds only for `refinesRemoveErr`; `a` a result and `b` an error is a violation; two results must be equal as bags (rendered rows, sorted, `O(n log n)`).
 - **Ceiling.** `exec` resolves choice deterministically, so `refines` and `equiv` demand equal bags. That is exact when `gkey` is injective (`Postgres` in M1); with a non-injective `gkey` it can report a violation that is not one. The upgrade is the verified result checker of §10.
@@ -576,7 +581,8 @@ sqlemma/
 │   │   ├── Static.lean         -- the analyses of §7                       compute
 │   │   └── Sound.lean                                                      proof
 │   ├── Rewrite/                -- one file per operator family; Rule.lean: Rule, ExprRule, the lift   compute
-│   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift)      proof
+│   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
+│   │                           --   Outcomes.lean and Eval.lean: lemmas shared by the laws
 │   ├── Catalog.lean            -- M4                                       compute
 │   ├── Normalize.lean          -- M4                                       compute
 │   └── NormalizeSound.lean     -- M4                                       proof
@@ -616,6 +622,7 @@ sqlemma/
     ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler
     ├── Falsify.lean            -- #guard tests that the falsification checker finds false rules
     ├── Boolean.lean            -- #guard tests of the Boolean laws and rules, and pinned non-laws
+    ├── Filter.lean             -- #guard tests of the filter laws and rules, and pinned non-laws
     ├── AxiomCheck.lean
     └── Main.lean               -- `lake test`: escape-hatch scan
 ```

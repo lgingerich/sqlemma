@@ -24,27 +24,6 @@ variable {D : Dialect}
 
 /-! ## Bag helpers for products and joins -/
 
-private theorem eval_join_inner (M : Model D) {Γ : Ctx D} {a b : Schema D}
-    (ρ : Valuation D Γ) (l : Plan D Γ a) (r : Plan D Γ b)
-    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
-    eval M ρ (.join .inner l r c) =
-      Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
-        evalBagFilter ((bl.product br).map fun xy => Row.append xy.1 xy.2) fun xy =>
-          (evalE M (.row xy ρ) c).map truthOf :=
-  rfl
-
-private theorem outcomes_map_map {α β γ : Type} (ox : Outcomes α) (f : α → β) (g : β → γ) :
-    (ox.map f).map g = ox.map (g ∘ f) := by
-  ext r
-  simp only [Outcomes.map, Set.mem_ofPred_eq]
-  constructor
-  · rintro ⟨_, ⟨x, hx, rfl⟩, rfl⟩
-    refine ⟨x, hx, ?_⟩
-    cases x <;> rfl
-  · rintro ⟨x, hx, rfl⟩
-    refine ⟨x.map f, ⟨x, hx, rfl⟩, ?_⟩
-    cases x <;> rfl
-
 private theorem product_map_eq_bind {α β γ : Type} (bl : Multiset α) (br : Multiset β)
     (f : α → β → γ) :
     (bl.product br).map (fun xy => f xy.1 xy.2) =
@@ -98,30 +77,6 @@ private theorem filter_product_append {a b : Schema D}
   rw [product_map_eq_bind, filter_bind_singleton, Multiset.bind_assoc]
   congr 1; funext x
   rw [bind_map_eq]
-
-private theorem evalE_map_truthOf_nonempty (M : Model D) {Γ : Ctx D}
-    (ρ : Valuation D Γ) (e : Expr D Γ D.boolTy) :
-    ((evalE M ρ e).map truthOf).Nonempty := by
-  obtain ⟨r, hr⟩ := evalE_nonempty M ρ e
-  exact ⟨r.map truthOf, r, hr, rfl⟩
-
-private theorem evalE_map_truthOf_subsingleton (M : Model D) {Γ : Ctx D}
-    (ρ : Valuation D Γ) {e : Expr D Γ D.boolTy} (hsub : (evalE M ρ e).Subsingleton) :
-    ((evalE M ρ e).map truthOf).Subsingleton := by
-  rintro r₁ ⟨x₁, hx₁, rfl⟩ r₂ ⟨x₂, hx₂, rfl⟩
-  rw [hsub hx₁ hx₂]
-
-private theorem det_ne_error {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D Γ}
-    {c : Expr D (.row s :: Γ) D.boolTy} {f : Row D s → Except Unit (Option Bool)}
-    (hf : ∀ r, (evalE M (.row r ρ) c).map truthOf = {f r})
-    (herr : ∀ r, .error () ∉ evalE M (.row r ρ) c) (r : Row D s) :
-    f r ≠ .error () := by
-  intro he
-  have hmem : .error () ∈ (evalE M (.row r ρ) c).map truthOf := by rw [hf r, he]; rfl
-  rcases hmem with ⟨x, hx, hxe⟩
-  cases x with
-  | error u => cases u; exact herr r hx
-  | ok _ => cases hxe
 
 /-- Pure bag identity for right-associating two filtered inner joins and
 restoring the `(a ++ b) ++ d` column layout with `Cols.assocRight`. -/
@@ -231,7 +186,7 @@ theorem join_comm {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
   rw [eval_join_inner, eval_join_inner, Outcomes.map_both]
   rw [Outcomes.both_comm (eval M ρ r) (eval M ρ l)]
   congr 1; funext bl br
-  rw [evalBagFilter_map, outcomes_map_map]
+  rw [evalBagFilter_map, Outcomes.map_map]
   have hcomp : ((Multiset.map fun row : Row D (b ++ a) => row.select (Cols.swap a b)) ∘
         Multiset.map fun yx : Row D b × Row D a => Row.append yx.1 yx.2) =
       Multiset.map fun yx : Row D b × Row D a => Row.append yx.2 yx.1 := by

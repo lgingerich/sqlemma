@@ -117,6 +117,18 @@ def dropRightAssoc {a b c : Schema D} {t : D.Ty} (col : Col (a ++ (b ++ c)) t) :
     | .inl cb => some (Col.inr cb)
     | .inr _ => none
 
+/-- Partial column map from `a ++ b` to `a`, dropping columns of `b`. -/
+def dropRight {a b : Schema D} {t : D.Ty} (col : Col (a ++ b) t) : Option (Col a t) :=
+  match col.split with
+  | .inl ca => some ca
+  | .inr _ => none
+
+/-- Partial column map from `a ++ b` to `b`, dropping columns of `a`. -/
+def dropLeft {a b : Schema D} {t : D.Ty} (col : Col (a ++ b) t) : Option (Col b t) :=
+  match col.split with
+  | .inl _ => none
+  | .inr cb => some cb
+
 /-- Splitting an `inl` column recovers the original column in the left half. -/
 theorem split_inl {a b : Schema D} {t : D.Ty} :
     (c : Col a t) → (Col.inl (b := b) c).split = .inl c
@@ -160,6 +172,22 @@ theorem eq_inr_of_split : {a b : Schema D} → {t : D.Ty} →
       rw [hs] at h
       cases h
       exact congrArg Col.there (eq_inr_of_split c hs)
+
+/-- `Col.inl` is a right inverse of `Col.dropRight`. -/
+theorem inl_of_dropRight {a b : Schema D} {t : D.Ty} (col : Col (a ++ b) t) {col' : Col a t}
+    (h : col.dropRight = some col') : Col.inl col' = col := by
+  simp only [dropRight] at h
+  cases hs : col.split with
+  | inl ca => simp only [hs, Option.some.injEq] at h; subst h; exact eq_inl_of_split col hs
+  | inr _ => simp only [hs, reduceCtorEq] at h
+
+/-- `Col.inr` is a right inverse of `Col.dropLeft`. -/
+theorem inr_of_dropLeft {a b : Schema D} {t : D.Ty} (col : Col (a ++ b) t) {col' : Col b t}
+    (h : col.dropLeft = some col') : Col.inr col' = col := by
+  simp only [dropLeft] at h
+  cases hs : col.split with
+  | inl _ => simp only [hs, reduceCtorEq] at h
+  | inr cb => simp only [hs, Option.some.injEq] at h; subst h; exact eq_inr_of_split col hs
 
 /-- `Col.inrAssoc` is a right inverse of `Col.dropLeftAssoc`. -/
 theorem inrAssoc_of_dropLeftAssoc {a b c : Schema D} {t : D.Ty}

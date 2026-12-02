@@ -3,15 +3,15 @@ module
 public import Sqlemma.Analyses.Sound
 public import Sqlemma.Core.Subst
 public import Sqlemma.Laws.Congruence
+public import Sqlemma.Laws.Outcomes
 
 /-!
 # Shared semantic lemmas for rewrite laws
 
 Provides reusable semantic infrastructure for proving SQL rewrite laws in
-`Laws/` (`SPEC.md` §6, §12):
+`Laws/` (`SPEC.md` §6, §12). The `Outcomes` combinator algebra it builds on
+lives in `Laws/Outcomes.lean`.
 
-* Algebraic laws for `Outcomes` combinators (`map`, `bind`, `both`, and 3-way
-  `Outcomes.Rel.both_assoc`).
 * Semantic renaming (`RenAgrees`, `evalE_rename`, `evalEs_rename`,
   `eval_rename`, `evalRows_rename`, and `evalE_renameOpt`), with one case per
   constructor.
@@ -27,456 +27,6 @@ namespace Sqlemma
 open scoped Classical
 
 variable {D : Dialect}
-
-/-! ## `Outcomes` combinator algebra -/
-
-namespace Outcomes
-
-variable {α β γ δ : Type}
-
-/-- Mapping a pure function over `Outcomes.pure` applies the function directly. -/
-theorem map_pure (f : α → β) (a : α) :
-    (Outcomes.pure a).map f = Outcomes.pure (f a) := by
-  ext r
-  simp only [Outcomes.map, Outcomes.pure, Set.mem_ofPred_eq, Set.mem_singleton_iff]
-  constructor
-  · rintro ⟨_, rfl, rfl⟩; rfl
-  · rintro rfl; exact ⟨.ok a, rfl, rfl⟩
-
-/-- Mapping a function over `Outcomes.err` leaves `.error ()` unchanged. -/
-theorem map_err (f : α → β) :
-    (Outcomes.err : Outcomes α).map f = Outcomes.err := by
-  ext r
-  simp only [Outcomes.map, Outcomes.err, Set.mem_ofPred_eq, Set.mem_singleton_iff]
-  constructor
-  · rintro ⟨_, rfl, rfl⟩; rfl
-  · rintro rfl; exact ⟨.error (), rfl, rfl⟩
-
-/-- Mapping over `Outcomes.bind` distributes into the continuation. -/
-theorem map_bind (ox : Outcomes α) (f : α → Outcomes β) (g : β → γ) :
-    (ox.bind f).map g = ox.bind fun a => (f a).map g := by
-  ext r
-  constructor
-  · rintro ⟨r₀, ⟨rfl, herr⟩ | ⟨a, ha, hr₀⟩, rfl⟩
-    · exact Or.inl ⟨rfl, herr⟩
-    · exact Or.inr ⟨a, ha, r₀, hr₀, rfl⟩
-  · rintro (⟨rfl, herr⟩ | ⟨a, ha, r₀, hr₀, rfl⟩)
-    · exact ⟨.error (), Or.inl ⟨rfl, herr⟩, rfl⟩
-    · exact ⟨r₀, Or.inr ⟨a, ha, hr₀⟩, rfl⟩
-
-/-- Binding after `Outcomes.map` composes the mapped function into the continuation. -/
-theorem bind_map (ox : Outcomes α) (f : α → β) (g : β → Outcomes γ) :
-    (ox.map f).bind g = ox.bind fun a => g (f a) := by
-  ext r
-  constructor
-  · rintro (⟨rfl, x, hx, hxe⟩ | ⟨b, ⟨x, hx, hxb⟩, hr⟩)
-    · cases x with
-      | error u => cases u; exact Or.inl ⟨rfl, hx⟩
-      | ok _ => cases hxe
-    · cases x with
-      | error _ => cases hxb
-      | ok a =>
-        simp only [Except.map, Except.ok.injEq] at hxb
-        subst hxb
-        exact Or.inr ⟨a, hx, hr⟩
-  · rintro (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
-    · exact Or.inl ⟨rfl, .error (), herr, rfl⟩
-    · exact Or.inr ⟨f a, ⟨.ok a, ha, rfl⟩, hr⟩
-
-/-- `Outcomes.bind` is associative. -/
-theorem bind_assoc (ox : Outcomes α) (f : α → Outcomes β) (g : β → Outcomes γ) :
-    (ox.bind f).bind g = ox.bind fun a => (f a).bind g := by
-  ext r
-  constructor
-  · rintro (⟨rfl, ⟨_, herr⟩ | ⟨a, ha, herr⟩⟩ | ⟨b, ⟨hbad, _⟩ | ⟨a, ha, hb⟩, hr⟩)
-    · exact Or.inl ⟨rfl, herr⟩
-    · exact Or.inr ⟨a, ha, Or.inl ⟨rfl, herr⟩⟩
-    · cases hbad
-    · exact Or.inr ⟨a, ha, Or.inr ⟨b, hb, hr⟩⟩
-  · rintro (⟨rfl, herr⟩ | ⟨a, ha, ⟨rfl, herr⟩ | ⟨b, hb, hr⟩⟩)
-    · exact Or.inl ⟨rfl, Or.inl ⟨rfl, herr⟩⟩
-    · exact Or.inl ⟨rfl, Or.inr ⟨a, ha, herr⟩⟩
-    · exact Or.inr ⟨b, Or.inr ⟨a, ha, hb⟩, hr⟩
-
-/-- Binding after `Outcomes.pure` evaluates the continuation directly. -/
-theorem bind_pure (a : α) (f : α → Outcomes β) :
-    (Outcomes.pure a).bind f = f a := by
-  ext r
-  constructor
-  · rintro (⟨_, herr⟩ | ⟨a', ha', hr⟩)
-    · simp only [Outcomes.pure, Set.mem_singleton_iff, reduceCtorEq] at herr
-    · simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at ha'
-      subst ha'; exact hr
-  · intro hr
-    exact Or.inr ⟨a, rfl, hr⟩
-
-/-- Binding after `Outcomes.err` yields `Outcomes.err`. -/
-theorem bind_err (f : α → Outcomes β) :
-    (Outcomes.err : Outcomes α).bind f = Outcomes.err := by
-  ext r
-  constructor
-  · rintro (⟨rfl, _⟩ | ⟨a, ha, _⟩)
-    · rfl
-    · simp only [Outcomes.err, Set.mem_singleton_iff, reduceCtorEq] at ha
-  · rintro rfl
-    exact Or.inl ⟨rfl, rfl⟩
-
-/-- `Outcomes.map` distributes over `Outcomes.both`. -/
-theorem map_both (ox : Outcomes α) (oy : Outcomes β)
-    (g : α → β → Outcomes γ) (f : γ → δ) :
-    (Outcomes.both ox oy g).map f = Outcomes.both ox oy fun a b => (g a b).map f := by
-  ext r
-  constructor
-  · rintro ⟨r₀, ⟨rx, hrx, ry, hry, hm⟩, rfl⟩
-    refine ⟨rx, hrx, ry, hry, ?_⟩
-    cases rx <;> cases ry
-    · rw [hm]; rfl
-    · rw [hm]; rfl
-    · rw [hm]; rfl
-    · exact ⟨r₀, hm, rfl⟩
-  · rintro ⟨rx, hrx, ry, hry, hm⟩
-    cases rx with
-    | error u =>
-      cases u; rw [hm]
-      exact ⟨.error (), ⟨.error (), hrx, ry, hry, rfl⟩, rfl⟩
-    | ok a =>
-      cases ry with
-      | error u =>
-        cases u; rw [hm]
-        exact ⟨.error (), ⟨.ok a, hrx, .error (), hry, rfl⟩, rfl⟩
-      | ok b =>
-        obtain ⟨r₀, hr₀, rfl⟩ := hm
-        exact ⟨r₀, ⟨.ok a, hrx, .ok b, hry, hr₀⟩, rfl⟩
-
-/-- `Outcomes.both` is symmetric in its two operand sets. -/
-theorem both_comm (ox : Outcomes α) (oy : Outcomes β) (g : α → β → Outcomes γ) :
-    Outcomes.both ox oy g = Outcomes.both oy ox fun b a => g a b := by
-  ext r
-  constructor
-  · rintro ⟨rx, hrx, ry, hry, hm⟩
-    refine ⟨ry, hry, rx, hrx, ?_⟩
-    cases rx <;> cases ry <;> exact hm
-  · rintro ⟨ry, hry, rx, hrx, hm⟩
-    refine ⟨rx, hrx, ry, hry, ?_⟩
-    cases rx <;> cases ry <;> exact hm
-
-/-- `Outcomes.both` with a mapped right operand composes the map into the combiner. -/
-theorem both_map_right (ox : Outcomes α) (oy : Outcomes β) (h : β → δ)
-    (g : α → δ → Outcomes γ) :
-    Outcomes.both ox (oy.map h) g = Outcomes.both ox oy fun a b => g a (h b) := by
-  ext r
-  constructor
-  · rintro ⟨rx, hrx, _, ⟨ry, hry, rfl⟩, hm⟩
-    refine ⟨rx, hrx, ry, hry, ?_⟩
-    cases rx <;> cases ry <;> exact hm
-  · rintro ⟨rx, hrx, ry, hry, hm⟩
-    refine ⟨rx, hrx, ry.map h, ⟨ry, hry, rfl⟩, ?_⟩
-    cases rx <;> cases ry <;> exact hm
-
-/-- `Outcomes.both` with a mapped left operand composes the map into the combiner. -/
-theorem both_map_left (ox : Outcomes α) (oy : Outcomes β) (h : α → δ)
-    (g : δ → β → Outcomes γ) :
-    Outcomes.both (ox.map h) oy g = Outcomes.both ox oy fun a b => g (h a) b := by
-  rw [both_comm, both_map_right, both_comm]
-
-/-- Binding to a pure function is mapping it. -/
-theorem bind_pure_comp (ox : Outcomes α) (f : α → β) :
-    ox.bind (fun a => Outcomes.pure (f a)) = ox.map f := by
-  ext r
-  constructor
-  · rintro (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
-    · exact ⟨.error (), herr, rfl⟩
-    · exact ⟨.ok a, ha, hr⟩
-  · rintro ⟨x, hx, rfl⟩
-    cases x with
-    | error u => cases u; exact Or.inl ⟨rfl, hx⟩
-    | ok a => exact Or.inr ⟨a, hx, rfl⟩
-
-/-- Binding each successful outcome to itself leaves the outcome set unchanged. -/
-theorem bind_eq_self {ox : Outcomes α} {f : α → Outcomes α}
-    (h : ∀ a, .ok a ∈ ox → f a = Outcomes.pure a) : ox.bind f = ox := by
-  ext r
-  constructor
-  · rintro (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
-    · exact herr
-    · rw [h a ha, Outcomes.pure, Set.mem_singleton_iff] at hr
-      rw [hr]; exact ha
-  · intro hr
-    cases r with
-    | error u => cases u; exact Or.inl ⟨rfl, hr⟩
-    | ok a => exact Or.inr ⟨a, hr, by rw [h a hr]; rfl⟩
-
-/-- Binding a nonempty outcome set that cannot fail to a constant continuation
-gives the continuation. -/
-theorem bind_const {ox : Outcomes α} {oy : Outcomes β} (hox : ox.Nonempty)
-    (hne : .error () ∉ ox) : ox.bind (fun _ => oy) = oy := by
-  obtain ⟨r, hr⟩ := hox
-  ext r'
-  constructor
-  · rintro (⟨rfl, herr⟩ | ⟨_, _, hr'⟩)
-    · exact absurd herr hne
-    · exact hr'
-  · intro hr'
-    cases r with
-    | error u => cases u; exact absurd hr hne
-    | ok a => exact Or.inr ⟨a, hr, hr'⟩
-
-/-- `Outcomes.both` with a single successful right operand binds the left one. -/
-theorem both_pure_right (ox : Outcomes α) (b : β) (g : α → β → Outcomes γ) :
-    Outcomes.both ox (Outcomes.pure b) g = ox.bind fun a => g a b := by
-  ext r
-  constructor
-  · rintro ⟨rx, hrx, ry, hry, hm⟩
-    rw [Outcomes.pure, Set.mem_singleton_iff] at hry
-    subst hry
-    cases rx with
-    | error u => cases u; exact Or.inl ⟨hm, hrx⟩
-    | ok a => exact Or.inr ⟨a, hrx, hm⟩
-  · rintro (⟨rfl, herr⟩ | ⟨a, ha, hr⟩)
-    · exact ⟨.error (), herr, .ok b, rfl, rfl⟩
-    · exact ⟨.ok a, ha, .ok b, rfl, hr⟩
-
-/-- `Outcomes.both` with a single successful left operand binds the right one. -/
-theorem both_pure_left (a : α) (oy : Outcomes β) (g : α → β → Outcomes γ) :
-    Outcomes.both (Outcomes.pure a) oy g = oy.bind fun b => g a b := by
-  rw [both_comm, both_pure_right]
-
-/-- Combining an outcome set with itself by a function that returns one of its
-two arguments, and `x` on `x, x`, gives the set back. The two operands are not
-assumed to take the same outcome, so this holds for sets of any size. -/
-theorem both_self (ox : Outcomes α) (f : α → α → α)
-    (hsel : ∀ x y, f x y = x ∨ f x y = y) (hidem : ∀ x, f x x = x) :
-    Outcomes.both ox ox (fun x y => Outcomes.pure (f x y)) = ox := by
-  ext r
-  constructor
-  · rintro ⟨rx, hrx, ry, hry, hm⟩
-    cases rx with
-    | error u => cases u; cases ry <;> (cases hm; exact hrx)
-    | ok x =>
-      cases ry with
-      | error u => cases u; cases hm; exact hry
-      | ok y =>
-        change r = .ok (f x y) at hm
-        subst hm
-        rcases hsel x y with h | h <;> rw [h] <;> assumption
-  · intro hr
-    cases r with
-    | error u => cases u; exact ⟨.error (), hr, .error (), hr, rfl⟩
-    | ok x => exact ⟨.ok x, hr, .ok x, hr, show .ok x ∈ Outcomes.pure (f x x) by rw [hidem]; rfl⟩
-
-/-- Left-nested `Outcomes.both` simplifies to a 3-way product with `bind`. -/
-private theorem mem_both_left_iff {α β γ δ ε : Type}
-    {ox : Outcomes α} {oy : Outcomes β} {oz : Outcomes γ}
-    {f₁ : α → β → Outcomes δ} {f₂ : δ → γ → Outcomes ε}
-    (hf₁ : ∀ a b, (f₁ a b).Nonempty) {r : Except Unit ε} :
-    r ∈ Outcomes.both (Outcomes.both ox oy f₁) oz f₂ ↔
-      ∃ rx ∈ ox, ∃ ry ∈ oy, ∃ rz ∈ oz,
-        match rx, ry, rz with
-        | .ok a, .ok b, .ok c => r ∈ (f₁ a b).bind fun ab => f₂ ab c
-        | _, _, _ => r = .error () := by
-  constructor
-  · rintro ⟨rab, ⟨rx, hrx, ry, hry, h₁⟩, rz, hrz, h₂⟩
-    refine ⟨rx, hrx, ry, hry, rz, hrz, ?_⟩
-    cases rx with
-    | error u =>
-      cases u; subst h₁
-      cases ry <;> cases rz <;> exact h₂
-    | ok a =>
-      cases ry with
-      | error u =>
-        cases u; subst h₁
-        cases rz <;> exact h₂
-      | ok b =>
-        cases rz with
-        | error u => cases u; cases rab <;> exact h₂
-        | ok c =>
-          cases rab with
-          | error u => cases u; exact Or.inl ⟨h₂, h₁⟩
-          | ok ab => exact Or.inr ⟨ab, h₁, h₂⟩
-  · rintro ⟨rx, hrx, ry, hry, rz, hrz, h⟩
-    cases rx with
-    | error u =>
-      cases u
-      refine ⟨.error (), ⟨.error (), hrx, ry, hry, rfl⟩, rz, hrz, ?_⟩
-      cases ry <;> cases rz <;> exact h
-    | ok a =>
-      cases ry with
-      | error u =>
-        cases u
-        refine ⟨.error (), ⟨.ok a, hrx, .error (), hry, rfl⟩, rz, hrz, ?_⟩
-        cases rz <;> exact h
-      | ok b =>
-        cases rz with
-        | error u =>
-          cases u
-          obtain ⟨rab, hrab⟩ := hf₁ a b
-          refine ⟨rab, ⟨.ok a, hrx, .ok b, hry, hrab⟩, .error (), hrz, ?_⟩
-          cases rab <;> exact h
-        | ok c =>
-          rcases h with ⟨rfl, herr⟩ | ⟨ab, hab, h₂⟩
-          · exact ⟨.error (), ⟨.ok a, hrx, .ok b, hry, herr⟩, .ok c, hrz, rfl⟩
-          · exact ⟨.ok ab, ⟨.ok a, hrx, .ok b, hry, hab⟩, .ok c, hrz, h₂⟩
-
-/-- Right-nested `Outcomes.both` simplifies to a 3-way product with `bind`. -/
-private theorem mem_both_right_iff {α β γ δ ε : Type}
-    {ox : Outcomes α} {oy : Outcomes β} {oz : Outcomes γ}
-    {g₁ : β → γ → Outcomes δ} {g₂ : α → δ → Outcomes ε}
-    (hg₁ : ∀ b c, (g₁ b c).Nonempty) {r : Except Unit ε} :
-    r ∈ Outcomes.both ox (Outcomes.both oy oz g₁) g₂ ↔
-      ∃ rx ∈ ox, ∃ ry ∈ oy, ∃ rz ∈ oz,
-        match rx, ry, rz with
-        | .ok a, .ok b, .ok c => r ∈ (g₁ b c).bind fun bc => g₂ a bc
-        | _, _, _ => r = .error () := by
-  constructor
-  · rintro ⟨rx, hrx, rbc, ⟨ry, hry, rz, hrz, h₁⟩, h₂⟩
-    refine ⟨rx, hrx, ry, hry, rz, hrz, ?_⟩
-    cases rx with
-    | error u => cases u; cases ry <;> cases rz <;> exact h₂
-    | ok a =>
-      cases ry with
-      | error u => cases u; subst h₁; cases rz <;> exact h₂
-      | ok b =>
-        cases rz with
-        | error u => cases u; subst h₁; exact h₂
-        | ok c =>
-          cases rbc with
-          | error u => cases u; exact Or.inl ⟨h₂, h₁⟩
-          | ok bc => exact Or.inr ⟨bc, h₁, h₂⟩
-  · rintro ⟨rx, hrx, ry, hry, rz, hrz, h⟩
-    cases rx with
-    | error u =>
-      cases u
-      cases ry with
-      | error u' =>
-        cases u'
-        refine ⟨.error (), hrx, .error (), ⟨.error (), hry, rz, hrz, rfl⟩, ?_⟩
-        cases rz <;> exact h
-      | ok b =>
-        cases rz with
-        | error u' =>
-          cases u'
-          exact ⟨.error (), hrx, .error (), ⟨.ok b, hry, .error (), hrz, rfl⟩, h⟩
-        | ok c =>
-          obtain ⟨rbc, hrbc⟩ := hg₁ b c
-          exact ⟨.error (), hrx, rbc, ⟨.ok b, hry, .ok c, hrz, hrbc⟩, h⟩
-    | ok a =>
-      cases ry with
-      | error u =>
-        cases u
-        refine ⟨.ok a, hrx, .error (), ⟨.error (), hry, rz, hrz, rfl⟩, ?_⟩
-        cases rz <;> exact h
-      | ok b =>
-        cases rz with
-        | error u =>
-          cases u
-          exact ⟨.ok a, hrx, .error (), ⟨.ok b, hry, .error (), hrz, rfl⟩, h⟩
-        | ok c =>
-          rcases h with ⟨rfl, herr⟩ | ⟨bc, hbc, h₂⟩
-          · exact ⟨.ok a, hrx, .error (), ⟨.ok b, hry, .ok c, hrz, herr⟩, rfl⟩
-          · exact ⟨.ok a, hrx, .ok bc, ⟨.ok b, hry, .ok c, hrz, hbc⟩, h₂⟩
-
-/-- Shared 3-way `Outcomes.Rel` lifting lemma for any pair of 3-way outcome sets
-characterized by the `match rx, ry, rz` triple predicate. -/
-private theorem rel_triple {α β γ ε : Type} {g : Guarantee}
-    {ox : Outcomes α} {oy : Outcomes β} {oz : Outcomes γ}
-    {P Q : α → β → γ → Outcomes ε} {L R : Outcomes ε}
-    (hox : ox.Nonempty) (hoy : oy.Nonempty) (hoz : oz.Nonempty)
-    (hL : ∀ r, r ∈ L ↔ ∃ rx ∈ ox, ∃ ry ∈ oy, ∃ rz ∈ oz,
-      match rx, ry, rz with | .ok a, .ok b, .ok c => r ∈ P a b c | _, _, _ => r = .error ())
-    (hR : ∀ r, r ∈ R ↔ ∃ rx ∈ ox, ∃ ry ∈ oy, ∃ rz ∈ oz,
-      match rx, ry, rz with | .ok a, .ok b, .ok c => r ∈ Q a b c | _, _, _ => r = .error ())
-    (hstep : ∀ a b c, Outcomes.Rel g (P a b c) (Q a b c)) :
-    Outcomes.Rel g L R := by
-  cases g with
-  | equiv =>
-    ext r; rw [hR, hL]
-    constructor <;> rintro ⟨rx, hrx, ry, hry, rz, hrz, h⟩ <;>
-      refine ⟨rx, hrx, ry, hry, rz, hrz, ?_⟩
-    · cases rx with
-      | error _ => exact h
-      | ok a => cases ry with
-        | error _ => exact h
-        | ok b => cases rz with
-          | error _ => exact h
-          | ok c =>
-            have heq : Q a b c = P a b c := hstep a b c
-            dsimp only at h ⊢; rw [← heq]; exact h
-    · cases rx with
-      | error _ => exact h
-      | ok a => cases ry with
-        | error _ => exact h
-        | ok b => cases rz with
-          | error _ => exact h
-          | ok c =>
-            have heq : Q a b c = P a b c := hstep a b c
-            dsimp only at h ⊢; rw [heq]; exact h
-  | refines =>
-    intro r hr; rw [hR] at hr; rw [hL]
-    rcases hr with ⟨rx, hrx, ry, hry, rz, hrz, h⟩
-    refine ⟨rx, hrx, ry, hry, rz, hrz, ?_⟩
-    cases rx with
-    | error _ => exact h
-    | ok a => cases ry with
-      | error _ => exact h
-      | ok b => cases rz with
-        | error _ => exact h
-        | ok c => exact hstep a b c h
-  | refinesRemoveErr =>
-    intro hne r hr; rw [hR] at hr; rw [hL]
-    rcases hr with ⟨rx, hrx, ry, hry, rz, hrz, h⟩
-    cases rx with
-    | error u =>
-      cases u; obtain ⟨ry₀, hry₀⟩ := hoy; obtain ⟨rz₀, hrz₀⟩ := hoz
-      exact absurd ((hL _).mpr ⟨.error (), hrx, ry₀, hry₀, rz₀, hrz₀,
-        by cases ry₀ <;> cases rz₀ <;> rfl⟩) hne
-    | ok a =>
-      cases ry with
-      | error u =>
-        cases u; obtain ⟨rx₀, hrx₀⟩ := hox; obtain ⟨rz₀, hrz₀⟩ := hoz
-        exact absurd ((hL _).mpr ⟨rx₀, hrx₀, .error (), hry, rz₀, hrz₀,
-          by cases rx₀ <;> cases rz₀ <;> rfl⟩) hne
-      | ok b =>
-        cases rz with
-        | error u =>
-          cases u; obtain ⟨rx₀, hrx₀⟩ := hox; obtain ⟨ry₀, hry₀⟩ := hoy
-          exact absurd ((hL _).mpr ⟨rx₀, hrx₀, ry₀, hry₀, .error (), hrz,
-            by cases rx₀ <;> cases ry₀ <;> rfl⟩) hne
-        | ok c =>
-          have hne_abc : .error () ∉ P a b c := fun herr =>
-            hne ((hL _).mpr ⟨.ok a, hrx, .ok b, hry, .ok c, hrz, herr⟩)
-          exact ⟨.ok a, hrx, .ok b, hry, .ok c, hrz, hstep a b c hne_abc h⟩
-
-/-- Reassociation of three-way `Outcomes.both` from left-nested to right-nested
-under any guarantee `g`. -/
-theorem Rel.both_assoc {α β γ δ₁ δ₂ ε : Type} {g : Guarantee}
-    {ox : Outcomes α} {oy : Outcomes β} {oz : Outcomes γ}
-    {f₁ : α → β → Outcomes δ₁} {f₂ : δ₁ → γ → Outcomes ε}
-    {g₁ : β → γ → Outcomes δ₂} {g₂ : α → δ₂ → Outcomes ε}
-    (hox : ox.Nonempty) (hoy : oy.Nonempty) (hoz : oz.Nonempty)
-    (hf₁ : ∀ a b, (f₁ a b).Nonempty) (hg₁ : ∀ b c, (g₁ b c).Nonempty)
-    (hstep : ∀ a b c,
-      Outcomes.Rel g ((f₁ a b).bind fun ab => f₂ ab c) ((g₁ b c).bind fun bc => g₂ a bc)) :
-    Outcomes.Rel g
-      (Outcomes.both (Outcomes.both ox oy f₁) oz f₂)
-      (Outcomes.both ox (Outcomes.both oy oz g₁) g₂) :=
-  rel_triple hox hoy hoz (fun _ => mem_both_left_iff hf₁) (fun _ => mem_both_right_iff hg₁) hstep
-
-/-- Reassociation of three-way `Outcomes.both` from right-nested to left-nested
-under any guarantee `g`. -/
-theorem Rel.both_assoc_left {α β γ δ₁ δ₂ ε : Type} {g : Guarantee}
-    {ox : Outcomes α} {oy : Outcomes β} {oz : Outcomes γ}
-    {g₁ : β → γ → Outcomes δ₂} {g₂ : α → δ₂ → Outcomes ε}
-    {f₁ : α → β → Outcomes δ₁} {f₂ : δ₁ → γ → Outcomes ε}
-    (hox : ox.Nonempty) (hoy : oy.Nonempty) (hoz : oz.Nonempty)
-    (hg₁ : ∀ b c, (g₁ b c).Nonempty) (hf₁ : ∀ a b, (f₁ a b).Nonempty)
-    (hstep : ∀ a b c,
-      Outcomes.Rel g ((g₁ b c).bind fun bc => g₂ a bc) ((f₁ a b).bind fun ab => f₂ ab c)) :
-    Outcomes.Rel g
-      (Outcomes.both ox (Outcomes.both oy oz g₁) g₂)
-      (Outcomes.both (Outcomes.both ox oy f₁) oz f₂) :=
-  rel_triple hox hoy hoz (fun _ => mem_both_right_iff hg₁) (fun _ => mem_both_left_iff hf₁) hstep
-
-end Outcomes
 
 /-! ## Semantic renaming -/
 
@@ -927,6 +477,37 @@ theorem error_mem_evalBagFilter_of_mem {α : Type} {b : Multiset α}
   rw [evalBagFilter_ofList]
   exact ⟨.error (), error_mem_evalListFilter_of_mem hp (Multiset.mem_coe.mp hx) herr, rfl⟩
 
+/-- Filtering a concatenation filters both parts, evaluating the predicate on
+every element of each, when the predicate is total. -/
+private theorem evalListFilter_append {α : Type} {p : α → Outcomes (Option Bool)}
+    (hp : ∀ x, (p x).Nonempty) (ys : List α) :
+    ∀ xs : List α, evalListFilter (xs ++ ys) p =
+      Outcomes.both (evalListFilter xs p) (evalListFilter ys p) fun a b => Outcomes.pure (a ++ b)
+  | [] => by
+    simp only [List.nil_append, evalListFilter, Outcomes.both_pure_left]
+    exact (Outcomes.bind_pure_self _).symm
+  | x :: xs => by
+    simp only [List.cons_append, evalListFilter, evalListFilter_append hp ys xs]
+    refine (Outcomes.Rel.both_assoc_left (g := .equiv) (hp x) (evalListFilter_nonempty' hp xs)
+      (evalListFilter_nonempty' hp ys) (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
+      fun v a b => ?_).symm
+    simp only [Outcomes.Rel, Outcomes.bind_pure]
+    by_cases hv : v = some true <;> simp only [hv, ↓reduceIte, List.cons_append]
+
+/-- Filtering the sum of two bags filters each, when the predicate is total
+(`UNION ALL` under a filter). -/
+theorem evalBagFilter_add {α : Type} (b₁ b₂ : Multiset α) {p : α → Outcomes (Option Bool)}
+    (hp : ∀ x, (p x).Nonempty) :
+    evalBagFilter (b₁ + b₂) p =
+      Outcomes.both (evalBagFilter b₁ p) (evalBagFilter b₂ p) fun x y => Outcomes.pure (x + y) := by
+  refine Quotient.inductionOn₂ b₁ b₂ fun xs ys => ?_
+  change evalBagFilter ((xs : Multiset α) + (ys : Multiset α)) p =
+    Outcomes.both (evalBagFilter (xs : Multiset α) p) (evalBagFilter (ys : Multiset α) p) _
+  rw [Multiset.coe_add, evalBagFilter_ofList, evalBagFilter_ofList, evalBagFilter_ofList,
+    evalListFilter_append hp, Outcomes.map_both, Outcomes.both_map_left, Outcomes.both_map_right]
+  congr 1; funext a b
+  rw [Outcomes.map_pure, Multiset.coe_add]
+
 /-! ## Deterministic `evalBagFilter` characterization -/
 
 /-- Whether a deterministic three-valued evaluation succeeded with `TRUE`. -/
@@ -1034,5 +615,174 @@ theorem exists_det_of_nonempty_subsingleton {α : Type} {p : α → Outcomes (Op
     ∃ f : α → Except Unit (Option Bool), ∀ x, p x = {f x} :=
   Classical.axiomOfChoice fun x =>
     outcomes_eq_singleton_of_nonempty_subsingleton (hne x) (hsub x)
+
+/-- A filter whose predicate has the same single successful truth value on every
+element keeps every element or none. -/
+theorem evalBagFilter_const {α : Type} (b : Multiset α) (v : Option Bool) :
+    evalBagFilter b (fun _ => Outcomes.pure v) =
+      Outcomes.pure (if v = some true then b else 0) := by
+  have h := evalBagFilter_singleton b fun _ => .ok v
+  have hno : ¬ ∃ x ∈ b, (Except.ok v : Except Unit (Option Bool)) = .error () :=
+    fun ⟨_, _, h⟩ => nomatch h
+  simp only [hno, ↓reduceIte] at h
+  refine h.trans ?_
+  by_cases hv : v = some true
+  · simp only [hv, isOkTrue, ↓reduceIte, Multiset.filter_true]
+  · have hok : isOkTrue (.ok v) = false := by
+      rcases v with _ | _ | _ <;> first | rfl | exact absurd rfl hv
+    simp only [hok, hv, ↓reduceIte, Bool.false_eq_true, Multiset.filter_false]
+
+/-! ## Truth values of a predicate over a row frame -/
+
+/-- The truth values of a Boolean expression form a nonempty outcome set. -/
+theorem evalE_map_truthOf_nonempty (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (e : Expr D Γ D.boolTy) :
+    ((evalE M ρ e).map truthOf).Nonempty := by
+  obtain ⟨r, hr⟩ := evalE_nonempty M ρ e
+  exact ⟨r.map truthOf, r, hr, rfl⟩
+
+/-- The truth values of a deterministic Boolean expression have at most one outcome. -/
+theorem evalE_map_truthOf_subsingleton (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {e : Expr D Γ D.boolTy} (hsub : (evalE M ρ e).Subsingleton) :
+    ((evalE M ρ e).map truthOf).Subsingleton := by
+  rintro r₁ ⟨x₁, hx₁, rfl⟩ r₂ ⟨x₂, hx₂, rfl⟩
+  rw [hsub hx₁ hx₂]
+
+/-- A deterministic reading `f` of a predicate that cannot fail on some row never
+fails there. -/
+theorem det_ne_error {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D Γ}
+    {c : Expr D (.row s :: Γ) D.boolTy} {f : Row D s → Except Unit (Option Bool)}
+    (hf : ∀ r, (evalE M (.row r ρ) c).map truthOf = {f r})
+    (herr : ∀ r, .error () ∉ evalE M (.row r ρ) c) (r : Row D s) :
+    f r ≠ .error () := by
+  intro he
+  have hmem : .error () ∈ (evalE M (.row r ρ) c).map truthOf := by rw [hf r, he]; rfl
+  rcases hmem with ⟨x, hx, hxe⟩
+  cases x with
+  | error u => cases u; exact herr r hx
+  | ok _ => cases hxe
+
+/-- Every Core predicate over a row frame reads as a deterministic function of the
+row (`evalE_subsingleton`). -/
+theorem exists_det_truthOf (M : Model D) {Γ : Ctx D} {s : Schema D} (ρ : Valuation D Γ)
+    (e : Expr D (.row s :: Γ) D.boolTy) :
+    ∃ f : Row D s → Except Unit (Option Bool),
+      ∀ r, (evalE M (.row r ρ) e).map truthOf = {f r} :=
+  exists_det_of_nonempty_subsingleton (fun r => evalE_map_truthOf_nonempty M (.row r ρ) e)
+    (fun r => evalE_map_truthOf_subsingleton M (.row r ρ) (evalE_subsingleton M (.row r ρ) e))
+
+/-! ## Inner joins -/
+
+/-- The meaning of an inner join (`eval`'s equation for it). -/
+theorem eval_join_inner (M : Model D) {Γ : Ctx D} {a b : Schema D}
+    (ρ : Valuation D Γ) (l : Plan D Γ a) (r : Plan D Γ b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+    eval M ρ (.join .inner l r c) =
+      Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+        evalBagFilter ((bl.product br).map fun xy => Row.append xy.1 xy.2) fun xy =>
+          (evalE M (.row xy ρ) c).map truthOf :=
+  rfl
+
+/-- Filtering a product on its left component filters the left factor. -/
+theorem filter_product_fst {α β : Type} (bl : Multiset α) (br : Multiset β) (P : α → Prop)
+    [DecidablePred P] :
+    (bl.product br).filter (fun xy => P xy.1) = (bl.filter P).product br := by
+  change (bl ×ˢ br).filter (fun xy => P xy.1) = bl.filter P ×ˢ br
+  induction bl using Multiset.induction_on with
+  | empty => simp only [Multiset.zero_product, Multiset.filter_zero]
+  | cons x s ih =>
+    rw [Multiset.cons_product, Multiset.filter_add, ih, Multiset.filter_map]
+    by_cases hx : P x
+    · simp only [Function.comp_def, hx, Multiset.filter_true, Multiset.filter_cons_of_pos _ hx,
+        Multiset.cons_product]
+    · simp only [Function.comp_def, hx, Multiset.filter_false, Multiset.map_zero, zero_add,
+        Multiset.filter_cons_of_neg _ hx]
+
+/-- Filtering a product on its right component filters the right factor. -/
+theorem filter_product_snd {α β : Type} (bl : Multiset α) (br : Multiset β) (P : β → Prop)
+    [DecidablePred P] :
+    (bl.product br).filter (fun xy => P xy.2) = bl.product (br.filter P) := by
+  change (bl ×ˢ br).filter (fun xy => P xy.2) = bl ×ˢ br.filter P
+  induction bl using Multiset.induction_on with
+  | empty => simp only [Multiset.zero_product, Multiset.filter_zero]
+  | cons x s ih =>
+    rw [Multiset.cons_product, Multiset.filter_add, ih, Multiset.filter_map,
+      Multiset.cons_product]
+    rfl
+
+/-- The pairs of a product whose left row passes `Q`, appended: the appended
+pairs of the left input filtered by `Q`. -/
+theorem map_append_product_filter_left {a b : Schema D} (bl : Bag D a) (br : Bag D b)
+    (Q : Row D a → Prop) [DecidablePred Q] :
+    ((bl.filter Q).product br).map (fun xy => Row.append xy.1 xy.2) =
+      ((bl.product br).map fun xy => Row.append xy.1 xy.2).filter fun xy => Q xy.split.1 := by
+  rw [Multiset.filter_map, ← filter_product_fst]
+  simp only [Function.comp_def, Row.split_append]
+
+/-- The pairs of a product whose right row passes `Q`, appended: the appended
+pairs of the right input filtered by `Q`. -/
+theorem map_append_product_filter_right {a b : Schema D} (bl : Bag D a) (br : Bag D b)
+    (Q : Row D b → Prop) [DecidablePred Q] :
+    (bl.product (br.filter Q)).map (fun xy => Row.append xy.1 xy.2) =
+      ((bl.product br).map fun xy => Row.append xy.1 xy.2).filter fun xy => Q xy.split.2 := by
+  rw [Multiset.filter_map, ← filter_product_snd]
+  simp only [Function.comp_def, Row.split_append]
+
+/-! ## Stacked deterministic filters -/
+
+/-- The truth values of a predicate that cannot fail do not include a failure. -/
+theorem error_not_mem_map_truthOf {M : Model D} {Γ : Ctx D} {ρ : Valuation D Γ}
+    {e : Expr D Γ D.boolTy} (he : .error () ∉ evalE M ρ e) :
+    .error () ∉ (evalE M ρ e).map truthOf := by
+  rintro ⟨x, hx, hxe⟩
+  cases x with
+  | error u => cases u; exact he hx
+  | ok _ => cases hxe
+
+/-- Binding after a filter whose deterministic reading never fails passes the
+filtered bag on. -/
+theorem evalBagFilter_bind_ne_error {α β : Type} (b : Multiset α)
+    {f : α → Except Unit (Option Bool)} (hf : ∀ x, f x ≠ .error ()) (k : Multiset α → Outcomes β) :
+    (evalBagFilter b fun x => {f x}).bind k = k (b.filter fun x => isOkTrue (f x) = true) := by
+  have hno : ¬ ∃ x ∈ b, f x = .error () := fun ⟨x, _, h⟩ => hf x h
+  simp only [evalBagFilter_singleton, hno, ↓reduceIte, Outcomes.bind_pure]
+
+/-- Filtering a bag `b` by a deterministic `fc` and then by a deterministic `fe`
+of each element's `side`, where `fe` never fails, is filtering by `fc` the bag
+`b'` of the elements `fe` keeps, unless `fc` fails on an element of `b`. This is
+a filter pushed below the side of a join it reads. -/
+theorem evalBagFilter_bind_filter {α σ : Type} (b b' : Multiset α)
+    (fc : α → Except Unit (Option Bool)) (fe : σ → Except Unit (Option Bool))
+    (side : α → σ) (hfe : ∀ x, fe x ≠ .error ())
+    (hb' : b' = b.filter fun x => isOkTrue (fe (side x)) = true)
+    (hc : ¬ ∃ x ∈ b, fc x = .error ()) :
+    ((evalBagFilter b fun x => {fc x}).bind fun b₁ => evalBagFilter b₁ fun x => {fe (side x)}) =
+      evalBagFilter b' fun x => {fc x} := by
+  subst hb'
+  have hc' : ¬ ∃ x ∈ b.filter fun x => isOkTrue (fe (side x)) = true, fc x = .error () :=
+    fun ⟨x, hx, herr⟩ => hc ⟨x, (Multiset.mem_filter.mp hx).1, herr⟩
+  have he : ∀ b₁ : Multiset α, ¬ ∃ x ∈ b₁, fe (side x) = .error () :=
+    fun _ ⟨x, _, herr⟩ => hfe _ herr
+  simp only [evalBagFilter_singleton, hc, hc', he, ↓reduceIte, Outcomes.bind_pure,
+    Multiset.filter_filter]
+  exact congrArg Outcomes.pure (Multiset.filter_congr fun _ _ => and_comm)
+
+/-- `evalBagFilter_bind_filter` as a relation: the two sides are related by `g`
+when either `g` removes errors (an `fc` failure on `b` makes the left side fail)
+or `fc` never fails. -/
+theorem evalBagFilter_bind_filter_rel {α σ : Type} {g : Guarantee} (b b' : Multiset α)
+    (fc : α → Except Unit (Option Bool)) (fe : σ → Except Unit (Option Bool))
+    (side : α → σ) (hfe : ∀ x, fe x ≠ .error ())
+    (hb' : b' = b.filter fun x => isOkTrue (fe (side x)) = true)
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ x, fc x ≠ .error ())) :
+    Outcomes.Rel g
+      ((evalBagFilter b fun x => {fc x}).bind fun b₁ => evalBagFilter b₁ fun x => {fe (side x)})
+      (evalBagFilter b' fun x => {fc x}) := by
+  rcases hg with rfl | ⟨rfl, hc⟩
+  · intro hne
+    have hc : ¬ ∃ x ∈ b, fc x = .error () := fun h => hne (by
+      simp only [evalBagFilter_singleton, h, ↓reduceIte, Outcomes.bind_err]; rfl)
+    rw [evalBagFilter_bind_filter b b' fc fe side hfe hb' hc]
+  · exact (evalBagFilter_bind_filter b b' fc fe side hfe hb' fun ⟨x, _, h⟩ => hc x h).symm
 
 end Sqlemma

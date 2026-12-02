@@ -2,6 +2,7 @@ module
 
 public import Sqlemma.Core.Exec
 public import Sqlemma.Core.Lawful
+public import Sqlemma.Core.OuterJoin
 public import Sqlemma.Core.Semantics
 
 /-!
@@ -19,7 +20,7 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-! ## Row keys and `dedupKey` -/
+/-! ## Row keys, `dedupKey`, `intersectAll`, `exceptAll` -/
 
 /-- `Row.keyEqVal` agrees with equality of optional grouping keys. -/
 theorem Row.keyEqVal_iff_map_gkey (t : D.Ty) (x y : Option (D.Val t)) :
@@ -38,6 +39,13 @@ theorem Row.keyEq_iff_key_eq : {s : Schema D} → (x y : Row D s) →
 private theorem any_keyEq_iff_mem_map_key {s : Schema D} (seen : List (Row D s)) (r : Row D s) :
     seen.any (Row.keyEq · r) = true ↔ Row.key r ∈ seen.map Row.key := by
   simp only [List.any_eq_true, List.mem_map, Row.keyEq_iff_key_eq]
+
+private theorem any_keyEq_right_iff_mem_map_key {s : Schema D} (rs : List (Row D s)) (x : Row D s) :
+    rs.any (Row.keyEq x ·) = true ↔ Row.key x ∈ rs.map Row.key := by
+  simp only [List.any_eq_true, List.mem_map, Row.keyEq_iff_key_eq]
+  constructor
+  · rintro ⟨y, hy, hxy⟩; exact ⟨y, hy, hxy.symm⟩
+  · rintro ⟨y, hy, hyx⟩; exact ⟨y, hy, hyx.symm⟩
 
 private theorem dedupKeyFrom_spec {s : Schema D} :
     ∀ (rows seen : List (Row D s)),
@@ -104,6 +112,251 @@ theorem dedupKey_isDistinctRep {s : Schema D} (rows : List (Row D s)) :
     have h := hcov r (Multiset.mem_coe.mp hr)
     simp only [List.map_nil, List.not_mem_nil, false_or] at h
     simpa only [dedupKey, Multiset.map_coe, Multiset.mem_coe] using h
+
+private theorem removeFirstKey_none {s : Schema D} (x : Row D s) :
+    ∀ {rs : List (Row D s)}, removeFirstKey x rs = none → Row.key x ∉ rs.map Row.key
+  | [], _ => List.not_mem_nil
+  | y :: rs, h => by
+    simp only [removeFirstKey] at h
+    split at h
+    · cases h
+    · rename_i hneq
+      cases h' : removeFirstKey x rs with
+      | some rs' => rw [h'] at h; cases h
+      | none =>
+        rw [List.map_cons, List.mem_cons]
+        rintro (heq | hmem)
+        · exact hneq ((Row.keyEq_iff_key_eq x y).mpr heq)
+        · exact removeFirstKey_none x h' hmem
+
+private theorem removeFirstKey_some {s : Schema D} (x : Row D s) :
+    ∀ {rs rs' : List (Row D s)}, removeFirstKey x rs = some rs' →
+      ((rs : Bag D s).map Row.key) = Row.key x ::ₘ ((rs' : Bag D s).map Row.key)
+  | [], _, h => by cases h
+  | y :: rs, rs', h => by
+    simp only [removeFirstKey] at h
+    split at h
+    · rename_i heq
+      cases h
+      have hk := (Row.keyEq_iff_key_eq x y).mp heq
+      simp only [Multiset.map_coe, List.map_cons, hk]
+      rfl
+    · cases h' : removeFirstKey x rs with
+      | none => rw [h'] at h; cases h
+      | some rs'' =>
+        rw [h'] at h
+        cases h
+        have ih := removeFirstKey_some x h'
+        change Row.key y ::ₘ ((rs : Bag D s).map Row.key) =
+          Row.key x ::ₘ Row.key y ::ₘ ((rs'' : Bag D s).map Row.key)
+        rw [ih, Multiset.cons_swap]
+
+private theorem intersectAll_mem {s : Schema D} :
+    ∀ (ls rs : List (Row D s)) {r : Row D s}, r ∈ intersectAll ls rs → r ∈ ls
+  | [], _, _, h => by cases h
+  | x :: xs, rs, r, h => by
+    simp only [intersectAll] at h
+    cases hrem : removeFirstKey x rs with
+    | none =>
+      rw [hrem] at h
+      exact List.mem_cons_of_mem x (intersectAll_mem xs rs h)
+    | some rs' =>
+      rw [hrem] at h
+      rcases List.mem_cons.mp h with rfl | h'
+      · exact List.mem_cons_self
+      · exact List.mem_cons_of_mem x (intersectAll_mem xs rs' h')
+
+private theorem intersectAll_count {s : Schema D} (k : RowKey D s) :
+    ∀ (ls rs : List (Row D s)),
+      (((intersectAll ls rs : Bag D s).map Row.key).count k) =
+        min (((ls : Bag D s).map Row.key).count k) (((rs : Bag D s).map Row.key).count k)
+  | [], rs => by simp only [intersectAll, Multiset.coe_nil, Multiset.map_zero,
+      Multiset.count_zero, Nat.zero_min]
+  | x :: xs, rs => by
+    simp only [intersectAll]
+    cases hrem : removeFirstKey x rs with
+    | none =>
+      have hnot := removeFirstKey_none x hrem
+      have ih := intersectAll_count k xs rs
+      rw [ih]
+      have hcons : (((x :: xs : List (Row D s)) : Bag D s).map Row.key) =
+          Row.key x ::ₘ ((xs : Bag D s).map Row.key) := rfl
+      rw [hcons, Multiset.count_cons]
+      by_cases hkx : k = Row.key x
+      · subst hkx
+        have hzero : ((rs : Bag D s).map Row.key).count (Row.key x) = 0 :=
+          Multiset.count_eq_zero.mpr (by simpa only [Multiset.map_coe, Multiset.mem_coe] using hnot)
+        simp only [hzero, Nat.min_zero]
+      · simp only [hkx, ↓reduceIte, add_zero]
+    | some rs' =>
+      have hsplit := removeFirstKey_some x hrem
+      have ih := intersectAll_count k xs rs'
+      have hconsL : (((x :: xs : List (Row D s)) : Bag D s).map Row.key) =
+          Row.key x ::ₘ ((xs : Bag D s).map Row.key) := rfl
+      have hconsO : (((x :: intersectAll xs rs' : List (Row D s)) : Bag D s).map Row.key) =
+          Row.key x ::ₘ ((intersectAll xs rs' : Bag D s).map Row.key) := rfl
+      rw [hconsO, hconsL, hsplit, Multiset.count_cons, Multiset.count_cons, Multiset.count_cons, ih]
+      by_cases hkx : k = Row.key x
+      · simp only [hkx, ↓reduceIte]
+        omega
+      · simp only [hkx, ↓reduceIte, add_zero]
+
+/-- `intersectAll` produces a valid `INTERSECT ALL` representative. -/
+theorem intersectAll_isIntersectRep {s : Schema D} (ls rs : List (Row D s)) :
+    IsIntersectRep true (ls : Bag D s) (rs : Bag D s) (intersectAll ls rs : Bag D s) := by
+  refine ⟨?_, ?_⟩
+  · intro r hr
+    exact Multiset.mem_add.mpr (Or.inl (Multiset.mem_coe.mpr
+      (intersectAll_mem ls rs (Multiset.mem_coe.mp hr))))
+  · intro k
+    simpa only [↓reduceIte] using intersectAll_count k ls rs
+
+private theorem exceptAll_mem {s : Schema D} :
+    ∀ (ls rs : List (Row D s)) {r : Row D s}, r ∈ exceptAll ls rs → r ∈ ls
+  | [], _, _, h => by cases h
+  | x :: xs, rs, r, h => by
+    simp only [exceptAll] at h
+    cases hrem : removeFirstKey x rs with
+    | some rs' =>
+      rw [hrem] at h
+      exact List.mem_cons_of_mem x (exceptAll_mem xs rs' h)
+    | none =>
+      rw [hrem] at h
+      rcases List.mem_cons.mp h with rfl | h'
+      · exact List.mem_cons_self
+      · exact List.mem_cons_of_mem x (exceptAll_mem xs rs h')
+
+private theorem exceptAll_count {s : Schema D} (k : RowKey D s) :
+    ∀ (ls rs : List (Row D s)),
+      (((exceptAll ls rs : Bag D s).map Row.key).count k) =
+        (((ls : Bag D s).map Row.key).count k) - (((rs : Bag D s).map Row.key).count k)
+  | [], rs => by simp only [exceptAll, Multiset.coe_nil, Multiset.map_zero,
+      Multiset.count_zero, Nat.zero_sub]
+  | x :: xs, rs => by
+    simp only [exceptAll]
+    have hconsL : (((x :: xs : List (Row D s)) : Bag D s).map Row.key) =
+        Row.key x ::ₘ ((xs : Bag D s).map Row.key) := rfl
+    cases hrem : removeFirstKey x rs with
+    | some rs' =>
+      have hsplit := removeFirstKey_some x hrem
+      have ih := exceptAll_count k xs rs'
+      rw [ih, hconsL, hsplit, Multiset.count_cons, Multiset.count_cons]
+      by_cases hkx : k = Row.key x
+      · simp only [hkx, ↓reduceIte]
+        omega
+      · simp only [hkx, ↓reduceIte, add_zero]
+    | none =>
+      have hnot := removeFirstKey_none x hrem
+      have ih := exceptAll_count k xs rs
+      have hconsO : (((x :: exceptAll xs rs : List (Row D s)) : Bag D s).map Row.key) =
+          Row.key x ::ₘ ((exceptAll xs rs : Bag D s).map Row.key) := rfl
+      rw [hconsO, hconsL, Multiset.count_cons, Multiset.count_cons, ih]
+      by_cases hkx : k = Row.key x
+      · subst hkx
+        have hzero : ((rs : Bag D s).map Row.key).count (Row.key x) = 0 :=
+          Multiset.count_eq_zero.mpr (by simpa only [Multiset.map_coe, Multiset.mem_coe] using hnot)
+        simp only [hzero, ↓reduceIte, Nat.sub_zero]
+      · simp only [hkx, ↓reduceIte, add_zero]
+
+/-- `exceptAll` produces a valid `EXCEPT ALL` representative. -/
+theorem exceptAll_isExceptRep {s : Schema D} (ls rs : List (Row D s)) :
+    IsExceptRep true (ls : Bag D s) (rs : Bag D s) (exceptAll ls rs : Bag D s) := by
+  refine ⟨?_, ?_⟩
+  · intro r hr
+    exact Multiset.mem_coe.mpr (exceptAll_mem ls rs (Multiset.mem_coe.mp hr))
+  · intro k
+    simpa only [↓reduceIte] using exceptAll_count k ls rs
+
+private theorem nodup_count_eq_ite {α : Type} [DecidableEq α] {m : Multiset α}
+    (hnd : m.Nodup) (a : α) :
+    m.count a = if a ∈ m then 1 else 0 := by
+  by_cases ha : a ∈ m
+  · simp only [ha, ↓reduceIte]
+    have hle := Multiset.nodup_iff_count_le_one.mp hnd a
+    have hpos := Multiset.count_pos.mpr ha
+    omega
+  · simp only [ha, ↓reduceIte]
+    exact Multiset.count_eq_zero.mpr ha
+
+/-- `dedupKey` after filtering by `rs.any (Row.keyEq x ·)` produces a valid
+`INTERSECT DISTINCT` representative. -/
+theorem intersectDistinct_isIntersectRep {s : Schema D} (ls rs : List (Row D s)) :
+    IsIntersectRep false (ls : Bag D s) (rs : Bag D s)
+      (dedupKey (ls.filter fun x => rs.any (Row.keyEq x ·)) : Bag D s) := by
+  let flt := ls.filter fun x => rs.any (Row.keyEq x ·)
+  obtain ⟨hsub, hnd, hcov⟩ := dedupKey_isDistinctRep flt
+  refine ⟨?_, ?_⟩
+  · intro r hr
+    have hmem : r ∈ flt := Multiset.mem_coe.mp (hsub r hr)
+    exact Multiset.mem_add.mpr (Or.inl (Multiset.mem_coe.mpr (List.mem_of_mem_filter hmem)))
+  · intro k
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [nodup_count_eq_ite hnd k]
+    have hiff : k ∈ ((dedupKey flt : Bag D s).map Row.key) ↔
+        ((ls : Bag D s).map Row.key).count k > 0 ∧ ((rs : Bag D s).map Row.key).count k > 0 := by
+      simp only [gt_iff_lt, Multiset.count_pos]
+      constructor
+      · intro hk
+        obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+        have hmem : r ∈ flt := Multiset.mem_coe.mp (hsub r hr)
+        obtain ⟨hrl, hrs⟩ := List.mem_filter.mp hmem
+        have hrs' : Row.key r ∈ rs.map Row.key := (any_keyEq_right_iff_mem_map_key rs r).mp hrs
+        exact ⟨Multiset.mem_map.mpr ⟨r, Multiset.mem_coe.mpr hrl, rfl⟩,
+          by simpa only [Multiset.map_coe, Multiset.mem_coe] using hrs'⟩
+      · rintro ⟨hl, hr⟩
+        obtain ⟨x, hx, rfl⟩ := Multiset.mem_map.mp hl
+        have hxl : x ∈ ls := Multiset.mem_coe.mp hx
+        have hxr : Row.key x ∈ rs.map Row.key := by
+          simpa only [Multiset.map_coe, Multiset.mem_coe] using hr
+        have hflt : x ∈ flt := List.mem_filter.mpr ⟨hxl, (any_keyEq_right_iff_mem_map_key rs x).mpr hxr⟩
+        exact hcov x (Multiset.mem_coe.mpr hflt)
+    by_cases h : ((ls : Bag D s).map Row.key).count k > 0 ∧ ((rs : Bag D s).map Row.key).count k > 0
+    · simp only [h.1, h.2, and_self, ↓reduceIte, hiff.mpr h]
+    · simp only [h, ↓reduceIte, mt hiff.mp h]
+
+/-- `dedupKey` after filtering by `!rs.any (Row.keyEq x ·)` produces a valid
+`EXCEPT DISTINCT` representative. -/
+theorem exceptDistinct_isExceptRep {s : Schema D} (ls rs : List (Row D s)) :
+    IsExceptRep false (ls : Bag D s) (rs : Bag D s)
+      (dedupKey (ls.filter fun x => !rs.any (Row.keyEq x ·)) : Bag D s) := by
+  let flt := ls.filter fun x => !rs.any (Row.keyEq x ·)
+  obtain ⟨hsub, hnd, hcov⟩ := dedupKey_isDistinctRep flt
+  refine ⟨?_, ?_⟩
+  · intro r hr
+    have hmem : r ∈ flt := Multiset.mem_coe.mp (hsub r hr)
+    exact Multiset.mem_coe.mpr (List.mem_of_mem_filter hmem)
+  · intro k
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    rw [nodup_count_eq_ite hnd k]
+    have hiff : k ∈ ((dedupKey flt : Bag D s).map Row.key) ↔
+        ((ls : Bag D s).map Row.key).count k > 0 ∧ ((rs : Bag D s).map Row.key).count k = 0 := by
+      simp only [gt_iff_lt, Multiset.count_pos, Multiset.count_eq_zero]
+      constructor
+      · intro hk
+        obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+        have hmem : r ∈ flt := Multiset.mem_coe.mp (hsub r hr)
+        obtain ⟨hrl, hrs⟩ := List.mem_filter.mp hmem
+        simp only [Bool.not_eq_true'] at hrs
+        have hnotr : Row.key r ∉ rs.map Row.key := by
+          intro h
+          have := (any_keyEq_right_iff_mem_map_key rs r).mpr h
+          rw [hrs] at this; cases this
+        exact ⟨Multiset.mem_map.mpr ⟨r, Multiset.mem_coe.mpr hrl, rfl⟩,
+          by simpa only [Multiset.map_coe, Multiset.mem_coe] using hnotr⟩
+      · rintro ⟨hl, hr⟩
+        obtain ⟨x, hx, rfl⟩ := Multiset.mem_map.mp hl
+        have hxl : x ∈ ls := Multiset.mem_coe.mp hx
+        have hnotr : Row.key x ∉ rs.map Row.key := by
+          simpa only [Multiset.map_coe, Multiset.mem_coe] using hr
+        have hfalse : rs.any (Row.keyEq x ·) = false := by
+          cases h : rs.any (Row.keyEq x ·) with
+          | false => rfl
+          | true => exact absurd ((any_keyEq_right_iff_mem_map_key rs x).mp h) hnotr
+        have hflt : x ∈ flt := List.mem_filter.mpr ⟨hxl, by simp only [hfalse, Bool.not_false]⟩
+        exact hcov x (Multiset.mem_coe.mpr hflt)
+    by_cases h : ((ls : Bag D s).map Row.key).count k > 0 ∧ ((rs : Bag D s).map Row.key).count k = 0
+    · simp only [h.1, h.2, and_self, ↓reduceIte, hiff.mpr h]
+    · simp only [h, ↓reduceIte, mt hiff.mp h]
 
 /-! ## Agreement between `exec` and `eval` -/
 
@@ -307,51 +560,7 @@ theorem execEs_mem_evalEs (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     except_both_mem_outcomes_both (execE_mem_evalE M ρ e) (execEs_mem_evalEs M ρ es)
       (fun _ _ => rfl)
 
-/-- Every plan result computed by `exec`, read as a bag, is in `eval` (`SPEC.md` §6.6). -/
-theorem exec_mem_eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
-    {s : Schema D} → (p : Plan D Γ s) →
-    (exec M.env M.db ρ p).map Multiset.ofList ∈ eval M ρ p
-  | _, .scan _ => rfl
-  | _, .values rs => execRows_mem_evalRows M ρ rs
-  | _, .filter p e => by
-    simp only [exec, eval, except_map_bind]
-    exact exec_bind_mem (exec_mem_eval M ρ p) fun rows =>
-      exec_filter_mem (fun r => execE M.env M.db (.row r ρ) e) (fun r => evalE M (.row r ρ) e)
-        (fun r => execE_mem_evalE M (.row r ρ) e) rows
-  | _, .project p es => by
-    simp only [exec, eval, except_map_bind]
-    exact exec_bind_mem (exec_mem_eval M ρ p) fun rows => ⟨rows, rfl, _,
-      list_mapM_mem_evalListMap (fun r => execEs M.env M.db (.row r ρ) es)
-        (fun r => evalEs M (.row r ρ) es) (fun r => execEs_mem_evalEs M (.row r ρ) es) rows, rfl⟩
-  | _, .distinct p => by
-    simp only [exec, eval, except_map_bind]
-    exact exec_bind_mem (exec_mem_eval M ρ p) fun rows =>
-      ⟨(dedupKey rows : Bag D _), dedupKey_isDistinctRep rows, rfl⟩
-  | _, .join .inner l r c => by
-    simp only [exec, eval, except_map_bind]
-    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
-      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
-    change _ ∈ evalBagFilter (((Multiset.ofList ls).product (Multiset.ofList rs)).map
-        fun xy => Row.append xy.1 xy.2) _
-    rw [product_map_append ls rs]
-    exact exec_filter_mem (fun xy => execE M.env M.db (.row xy ρ) c)
-      (fun xy => evalE M (.row xy ρ) c) (fun xy => execE_mem_evalE M (.row xy ρ) c)
-      (ls.flatMap fun x => rs.map fun y => Row.append x y)
-  | _, .setOp .union all l r => by
-    simp only [exec, eval, except_map_bind]
-    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
-      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
-    cases all with
-    | true =>
-      change Except.ok (Multiset.ofList (ls ++ rs)) ∈
-        Outcomes.pure (Multiset.ofList ls + Multiset.ofList rs)
-      rw [Outcomes.pure, Set.mem_singleton_iff, Multiset.coe_add]
-    | false =>
-      change Except.ok (Multiset.ofList (dedupKey (ls ++ rs))) ∈
-        distinctOutcomes (Multiset.ofList ls + Multiset.ofList rs)
-      refine ⟨Multiset.ofList (dedupKey (ls ++ rs)), ?_, rfl⟩
-      rw [Multiset.coe_add]
-      exact dedupKey_isDistinctRep (ls ++ rs)
+end
 
 /-- Every `VALUES` row bag computed by `execRows`, read as a bag, is in `evalRows`. -/
 theorem execRows_mem_evalRows (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
@@ -364,10 +573,6 @@ theorem execRows_mem_evalRows (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
       (by rw [Except.map_id]; exact execEs_mem_evalEs M ρ es) (execRows_mem_evalRows M ρ rs)
       fun _ _ => rfl
 
-end
-
-/-! ## Totality of `evalE`, `evalEs`, `eval`, `evalRows` -/
-
 /-- `evalE` is total: it always has at least one outcome (`SPEC.md` §6.1). -/
 theorem evalE_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {t : D.Ty}
     (e : Expr D Γ t) : (evalE M ρ e).Nonempty :=
@@ -378,17 +583,12 @@ theorem evalEs_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {ts : S
     (es : Exprs D Γ ts) : (evalEs M ρ es).Nonempty :=
   ⟨execEs M.env M.db ρ es, execEs_mem_evalEs M ρ es⟩
 
-/-- `eval` is total: it always has at least one outcome (`SPEC.md` §6.1). -/
-theorem eval_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Schema D}
-    (p : Plan D Γ s) : (eval M ρ p).Nonempty :=
-  ⟨(exec M.env M.db ρ p).map Multiset.ofList, exec_mem_eval M ρ p⟩
-
 /-- `evalRows` is total: it always has at least one outcome. -/
 theorem evalRows_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Schema D}
     (rs : Rows D Γ s) : (evalRows M ρ rs).Nonempty :=
   ⟨(execRows M.env M.db ρ rs).map Multiset.ofList, execRows_mem_evalRows M ρ rs⟩
 
-/-! ## Query ordering, agreement and totality -/
+/-! ## Row ordering, plan agreement, and totality -/
 
 section QueryOrder
 
@@ -514,6 +714,138 @@ theorem cmpRows_le_total {s : Schema D} (keys : List (SortKey s)) (x y : Row D s
     rw [h] at hswap
     rw [← hswap]
     rfl
+
+omit [LawfulDialect D] in
+private theorem exec_outerJoin_mem {a b : Schema D} (includeRight : Bool)
+    (ls : List (Row D a)) (rs : List (Row D b))
+    (p : Row D a → Row D b → Except Unit (Option (D.Val D.boolTy)))
+    (P : Row D a → Row D b → Outcomes (Option (D.Val D.boolTy)))
+    (hp : ∀ x y, p x y ∈ P x y) :
+    ((ls.mapM fun x => rs.mapM fun y => do
+        let v ← p x y
+        pure (truthOf v == some true)) >>= fun grid =>
+      pure (Multiset.ofList (outerJoinRows includeRight ls rs grid))) ∈
+      evalOuterJoin includeRight (ls : Bag D a) (rs : Bag D b)
+        (fun x y => (P x y).map truthOf) := by
+  rw [evalOuterJoin_ofList]
+  have hgrid : (ls.mapM fun x => rs.mapM fun y => do
+      let v ← p x y
+      pure (truthOf v == some true)) ∈
+      evalPairMatrix ls rs (fun x y => (P x y).map truthOf) := by
+    refine list_mapM_mem_evalListMap _ _ (fun x => ?_) ls
+    refine list_mapM_mem_evalListMap _ _ (fun y => ?_) rs
+    have hpxy : (p x y).map (fun v => truthOf v == some true) ∈
+        ((P x y).map truthOf).map (· == some true) :=
+      ⟨(p x y).map truthOf, ⟨p x y, hp x y, rfl⟩, by cases p x y <;> rfl⟩
+    convert hpxy using 1
+    cases p x y <;> rfl
+  refine ⟨_, hgrid, ?_⟩
+  cases h : ls.mapM (fun x => rs.mapM fun y => do let v ← p x y; pure (truthOf v == some true)) <;>
+    rfl
+
+/-- Every plan result computed by `exec`, read as a bag, is in `eval` (`SPEC.md` §6.6). -/
+theorem exec_mem_eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {s : Schema D} → (p : Plan D Γ s) →
+    (exec M.env M.db ρ p).map Multiset.ofList ∈ eval M ρ p
+  | _, .scan _ => rfl
+  | _, .values rs => execRows_mem_evalRows M ρ rs
+  | _, .filter p e => by
+    simp only [exec, eval, except_map_bind]
+    exact exec_bind_mem (exec_mem_eval M ρ p) fun rows =>
+      exec_filter_mem (fun r => execE M.env M.db (.row r ρ) e) (fun r => evalE M (.row r ρ) e)
+        (fun r => execE_mem_evalE M (.row r ρ) e) rows
+  | _, .project p es => by
+    simp only [exec, eval, except_map_bind]
+    exact exec_bind_mem (exec_mem_eval M ρ p) fun rows => ⟨rows, rfl, _,
+      list_mapM_mem_evalListMap (fun r => execEs M.env M.db (.row r ρ) es)
+        (fun r => evalEs M (.row r ρ) es) (fun r => execEs_mem_evalEs M (.row r ρ) es) rows, rfl⟩
+  | _, .distinct p => by
+    simp only [exec, eval, except_map_bind]
+    exact exec_bind_mem (exec_mem_eval M ρ p) fun rows =>
+      ⟨(dedupKey rows : Bag D _), dedupKey_isDistinctRep rows, rfl⟩
+  | _, .join .inner l r c => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
+      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
+    change _ ∈ evalBagFilter (((Multiset.ofList ls).product (Multiset.ofList rs)).map
+        fun xy => Row.append xy.1 xy.2) _
+    rw [product_map_append ls rs]
+    exact exec_filter_mem (fun xy => execE M.env M.db (.row xy ρ) c)
+      (fun xy => evalE M (.row xy ρ) c) (fun xy => execE_mem_evalE M (.row xy ρ) c)
+      (ls.flatMap fun x => rs.map fun y => Row.append x y)
+  | _, .join .left l r c => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
+      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
+    exact exec_outerJoin_mem false ls rs
+      (fun x y => execE M.env M.db (.row (Row.append x y) ρ) c)
+      (fun x y => evalE M (.row (Row.append x y) ρ) c)
+      (fun x y => execE_mem_evalE M (.row (Row.append x y) ρ) c)
+  | _, .join .full l r c => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
+      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
+    exact exec_outerJoin_mem true ls rs
+      (fun x y => execE M.env M.db (.row (Row.append x y) ρ) c)
+      (fun x y => evalE M (.row (Row.append x y) ρ) c)
+      (fun x y => execE_mem_evalE M (.row (Row.append x y) ρ) c)
+  | _, .setOp .union all l r => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
+      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
+    cases all with
+    | true =>
+      change Except.ok (Multiset.ofList (ls ++ rs)) ∈
+        Outcomes.pure (Multiset.ofList ls + Multiset.ofList rs)
+      rw [Outcomes.pure, Set.mem_singleton_iff, Multiset.coe_add]
+    | false =>
+      change Except.ok (Multiset.ofList (dedupKey (ls ++ rs))) ∈
+        distinctOutcomes (Multiset.ofList ls + Multiset.ofList rs)
+      refine ⟨Multiset.ofList (dedupKey (ls ++ rs)), ?_, rfl⟩
+      rw [Multiset.coe_add]
+      exact dedupKey_isDistinctRep (ls ++ rs)
+  | _, .setOp .intersect all l r => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
+      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
+    cases all with
+    | true =>
+      exact ⟨(intersectAll ls rs : Bag D _), intersectAll_isIntersectRep ls rs, rfl⟩
+    | false =>
+      exact ⟨(dedupKey (ls.filter fun x => rs.any (Row.keyEq x ·)) : Bag D _),
+        intersectDistinct_isIntersectRep ls rs, rfl⟩
+  | _, .setOp .except all l r => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
+      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
+    cases all with
+    | true =>
+      exact ⟨(exceptAll ls rs : Bag D _), exceptAll_isExceptRep ls rs, rfl⟩
+    | false =>
+      exact ⟨(dedupKey (ls.filter fun x => !rs.any (Row.keyEq x ·)) : Bag D _),
+        exceptDistinct_isExceptRep ls rs, rfl⟩
+  | _, .limit p keys fetch offset => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_bind_mem (exec_mem_eval M ρ p) fun rows => ?_
+    let le : Row D _ → Row D _ → Bool := fun x y => cmpRows keys x y != .gt
+    refine ⟨rows.mergeSort le, ?_, ?_, rfl⟩
+    · exact Multiset.coe_eq_coe.mpr (List.mergeSort_perm rows le)
+    · have hpw : (rows.mergeSort le).Pairwise (fun x y => le x y = true) :=
+        List.pairwise_mergeSort
+          (le := le)
+          (fun a b c hab hbc => by
+            simp only [le, bne_iff_ne, ne_eq] at hab hbc ⊢
+            exact cmpRows_le_trans keys a b c hab hbc)
+          (fun a b => cmpRows_le_total keys a b)
+          rows
+      exact hpw.imp fun h => by
+        simp only [le, bne_iff_ne, ne_eq] at h
+        exact h
+
+/-- `eval` is total for any lawful dialect: it always has at least one outcome (`SPEC.md` §6.1). -/
+theorem eval_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Schema D}
+    (p : Plan D Γ s) : (eval M ρ p).Nonempty :=
+  ⟨(exec M.env M.db ρ p).map Multiset.ofList, exec_mem_eval M ρ p⟩
 
 /-- Every query result computed by `execQ` is in `evalQ` (`SPEC.md` §6.6). -/
 theorem execQ_mem_evalQ (M : Model D) {out : Schema D} (q : Query D out) :

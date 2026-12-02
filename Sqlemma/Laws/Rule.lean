@@ -189,7 +189,7 @@ theorem Rows.rewriteFirst_sound {C : List (Constraint D)} {r : ExprRule D}
 /-- Soundness of the lift: if the expression rule `r` is sound under constraints
 `C`, then the plan rule `Plan.rewriteExpr r` is sound at the guarantee it
 returns. -/
-theorem Plan.rewriteExpr_sound {C : List (Constraint D)} {r : ExprRule D}
+theorem Plan.rewriteExpr_sound [LawfulDialect D] {C : List (Constraint D)} {r : ExprRule D}
     (hr : ∀ {Γ : Ctx D} {t : D.Ty} (e e' : Expr D Γ t) (g : Guarantee),
       r e = some (e', g) → Expr.Rel g C e e')
     {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
@@ -211,6 +211,7 @@ theorem Plan.rewriteExpr_sound {C : List (Constraint D)} {r : ExprRule D}
     obtain ⟨⟨c', _⟩, hc, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
     exact join_congr k (Rel.refl g C l) (Rel.refl g C r') (Expr.rewriteFirst_sound hr c c' g hc)
   | setOp _ _ _ _ => nomatch h
+  | limit _ _ _ _ => nomatch h
 
 -- The examples of the lift use real rules, whose soundness is proved after this
 -- module: `Laws/Boolean.lean` lifts `andTrue` to a filter predicate's root and

@@ -115,12 +115,48 @@ pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
 /// Translates a query below the root (a derived table or a parenthesized set operand).
 fn subquery(cat: &Catalog, q: &Query) -> Result<Body> {
     let c = clauses(q)?;
-    refuse(c.order_by.is_some(), "order by in subquery")?;
-    refuse(
-        c.limit_clause.is_some() || c.fetch.is_some(),
-        "limit in subquery",
-    )?;
-    Ok(translate(cat, c.body)?.finish())
+    let (fetch, offset) = window(c.limit_clause, c.fetch)?;
+    let items = order_items(c.order_by)?;
+    if items.is_empty() && fetch.is_none() && offset == 0 {
+        return Ok(translate(cat, c.body)?.finish());
+    }
+    let mut order = Vec::with_capacity(items.len());
+    let (plan, names, has_extra) = match translate(cat, c.body)? {
+        Translated::Select(parts) => {
+            let mut extra = Vec::new();
+            for (e, options) in items {
+                order.push(sort_key(parts.sort_column(e, &mut extra)?, options)?);
+            }
+            let names = parts.names.clone();
+            let has_extra = !extra.is_empty();
+            (parts.finish(extra), names, has_extra)
+        }
+        Translated::Other(body) => {
+            for (e, options) in items {
+                let col = output_column(&body.names, |_, _| false, e)?;
+                let Some(col) = col else {
+                    return unsupported("order by non-output column with set operation");
+                };
+                order.push(sort_key(col, options)?);
+            }
+            (body.plan, body.names, false)
+        }
+    };
+    let limited = RawPlan::Limit {
+        input: Box::new(plan),
+        order,
+        fetch,
+        offset,
+    };
+    let plan = if has_extra {
+        RawPlan::Project {
+            input: Box::new(limited),
+            exprs: (0..names.len()).map(RawExpr::col).collect(),
+        }
+    } else {
+        limited
+    };
+    Ok(Body { plan, names })
 }
 
 fn translate(cat: &Catalog, s: &SetExpr) -> Result<Translated> {
@@ -133,7 +169,7 @@ fn translate(cat: &Catalog, s: &SetExpr) -> Result<Translated> {
             set_quantifier,
             right,
         } => {
-            set_operation(*op, *set_quantifier)?;
+            let (kind, all) = set_operation(*op, *set_quantifier)?;
             let left = translate(cat, left)?.finish();
             let right = translate(cat, right)?.finish();
             if left.names.len() != right.names.len() {
@@ -141,8 +177,8 @@ fn translate(cat: &Catalog, s: &SetExpr) -> Result<Translated> {
             }
             Ok(Translated::Other(Body {
                 plan: RawPlan::SetOp {
-                    op: SetOpKind::Union,
-                    all: true,
+                    op: kind,
+                    all,
                     left: Box::new(left.plan),
                     right: Box::new(right.plan),
                 },
@@ -164,9 +200,8 @@ fn translate(cat: &Catalog, s: &SetExpr) -> Result<Translated> {
     }
 }
 
-/// Refuses every set operation but `UNION ALL`, the only one Core has. `UNION` (distinct) has a
-/// Core shape, `setOp union false`, but belongs to M2, so it is refused here (`SPEC.md` §2).
-fn set_operation(op: SetOperator, quantifier: SetQuantifier) -> Result<()> {
+/// Translates SQL set operations (`UNION`, `INTERSECT`, `EXCEPT`, each `ALL` or `DISTINCT`).
+fn set_operation(op: SetOperator, quantifier: SetQuantifier) -> Result<(SetOpKind, bool)> {
     let all = match quantifier {
         SetQuantifier::All => true,
         SetQuantifier::None | SetQuantifier::Distinct => false,
@@ -174,15 +209,13 @@ fn set_operation(op: SetOperator, quantifier: SetQuantifier) -> Result<()> {
             return unsupported("set operation by name");
         }
     };
-    match (op, all) {
-        (SetOperator::Union, true) => Ok(()),
-        (SetOperator::Union, false) => unsupported("union distinct"),
-        (SetOperator::Intersect, true) => unsupported("intersect all"),
-        (SetOperator::Intersect, false) => unsupported("intersect distinct"),
-        (SetOperator::Except, true) => unsupported("except all"),
-        (SetOperator::Except, false) => unsupported("except distinct"),
-        (SetOperator::Minus, _) => unsupported("minus"),
-    }
+    let kind = match op {
+        SetOperator::Union => SetOpKind::Union,
+        SetOperator::Intersect => SetOpKind::Intersect,
+        SetOperator::Except => SetOpKind::Except,
+        SetOperator::Minus => return unsupported("minus"),
+    };
+    Ok((kind, all))
 }
 
 /// A `VALUES` list as a plan, with its arity.
@@ -588,6 +621,48 @@ fn cross(left: RawPlan, right: RawPlan) -> RawPlan {
     }
 }
 
+fn join_on(scope: &Scope, constraint: &JoinConstraint) -> Result<RawExpr> {
+    match constraint {
+        JoinConstraint::On(e) => expr(scope, e),
+        JoinConstraint::Using(_) | JoinConstraint::UsingAlias(..) => unsupported("join USING"),
+        JoinConstraint::Natural => unsupported("natural join"),
+        JoinConstraint::None => unsupported("join without condition"),
+    }
+}
+
+/// Desugars `left RIGHT [OUTER] JOIN right ON constraint` as `LEFT JOIN` with swapped
+/// inputs under a column-reordering projection (`SPEC.md` §4.2).
+fn right_outer_join(
+    left: RawPlan,
+    left_scope: Scope,
+    right: RawPlan,
+    right_scope: Scope,
+    constraint: &JoinConstraint,
+) -> Result<(RawPlan, Scope)> {
+    let left_width = left_scope.len();
+    let right_width = right_scope.len();
+    let swapped_scope = right_scope.clone().concat(left_scope.clone())?;
+    let on = join_on(&swapped_scope, constraint)?;
+    let scope_after = left_scope.concat(right_scope)?;
+    let joined = RawPlan::Join {
+        kind: JoinKind::Left,
+        left: Box::new(right),
+        right: Box::new(left),
+        on,
+    };
+    let exprs = (0..left_width)
+        .map(|i| RawExpr::col(right_width + i))
+        .chain((0..right_width).map(RawExpr::col))
+        .collect();
+    Ok((
+        RawPlan::Project {
+            input: Box::new(joined),
+            exprs,
+        },
+        scope_after,
+    ))
+}
+
 fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Scope)> {
     let (mut plan, mut scope) = factor(cat, &item.relation)?;
     for Join {
@@ -598,29 +673,21 @@ fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Sc
     {
         refuse(*global, "join GLOBAL")?;
         let (right, right_scope) = factor(cat, relation)?;
-        let scope_after = scope.concat(right_scope)?;
-        let on = match join_operator {
-            JoinOperator::Join(constraint) | JoinOperator::Inner(constraint) => match constraint {
-                JoinConstraint::On(e) => expr(&scope_after, e)?,
-                JoinConstraint::Using(_) | JoinConstraint::UsingAlias(..) => {
-                    return unsupported("join USING");
-                }
-                JoinConstraint::Natural => return unsupported("natural join"),
-                JoinConstraint::None => return unsupported("join without condition"),
-            },
-            JoinOperator::CrossJoin(constraint) => match constraint {
-                JoinConstraint::None => RawExpr::Lit(Literal::Bool(true)),
+        let (kind, constraint_on) = match join_operator {
+            JoinOperator::Right(constraint) | JoinOperator::RightOuter(constraint) => {
+                (plan, scope) = right_outer_join(plan, scope, right, right_scope, constraint)?;
+                continue;
+            }
+            JoinOperator::Join(c) | JoinOperator::Inner(c) => (JoinKind::Inner, Some(c)),
+            JoinOperator::CrossJoin(JoinConstraint::None) => (JoinKind::Inner, None),
+            JoinOperator::CrossJoin(
                 JoinConstraint::On(_)
                 | JoinConstraint::Using(_)
                 | JoinConstraint::UsingAlias(..)
-                | JoinConstraint::Natural => return unsupported("cross join with condition"),
-            },
-            // Every other join has no Core shape. A right join is a left join swapped (M2).
-            JoinOperator::Left(_) | JoinOperator::LeftOuter(_) => return unsupported("join left"),
-            JoinOperator::Right(_) | JoinOperator::RightOuter(_) => {
-                return unsupported("join right");
-            }
-            JoinOperator::FullOuter(_) => return unsupported("join full"),
+                | JoinConstraint::Natural,
+            ) => return unsupported("cross join with condition"),
+            JoinOperator::Left(c) | JoinOperator::LeftOuter(c) => (JoinKind::Left, Some(c)),
+            JoinOperator::FullOuter(c) => (JoinKind::Full, Some(c)),
             JoinOperator::Semi(_) => return unsupported("join semi"),
             JoinOperator::LeftSemi(_) => return unsupported("join left semi"),
             JoinOperator::RightSemi(_) => return unsupported("join right semi"),
@@ -635,8 +702,13 @@ fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Sc
             | JoinOperator::LeftArrayJoin
             | JoinOperator::InnerArrayJoin => return unsupported("array join"),
         };
+        let scope_after = scope.concat(right_scope)?;
+        let on = match constraint_on {
+            Some(c) => join_on(&scope_after, c)?,
+            None => RawExpr::Lit(Literal::Bool(true)),
+        };
         plan = RawPlan::Join {
-            kind: JoinKind::Inner,
+            kind,
             left: Box::new(plan),
             right: Box::new(right),
             on,

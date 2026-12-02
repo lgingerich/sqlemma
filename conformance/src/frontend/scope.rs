@@ -98,6 +98,11 @@ impl Scope {
         }
     }
 
+    /// The total number of columns in scope.
+    pub(crate) fn len(&self) -> usize {
+        self.rels.iter().map(|r| r.columns.len()).sum()
+    }
+
     /// The columns of `*`: every column in order.
     pub(crate) fn all(&self) -> Expanded<'_> {
         self.positioned()

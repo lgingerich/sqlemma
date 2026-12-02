@@ -344,6 +344,102 @@ fn joins_and_where() {
 }
 
 #[test]
+fn outer_joins_and_right_join_desugaring() {
+    assert_eq!(
+        plan_of("SELECT * FROM t1 LEFT JOIN t2 ON t1.a = t2.a"),
+        project(
+            Box::new(RawPlan::Join {
+                kind: JoinKind::Left,
+                left: scan("t1"),
+                right: scan("t2"),
+                on: eq(c(0), c(3)),
+            }),
+            (0..5).map(c).collect()
+        )
+    );
+    assert_eq!(
+        plan_of("SELECT * FROM t1 FULL OUTER JOIN t2 ON t1.a = t2.a"),
+        project(
+            Box::new(RawPlan::Join {
+                kind: JoinKind::Full,
+                left: scan("t1"),
+                right: scan("t2"),
+                on: eq(c(0), c(3)),
+            }),
+            (0..5).map(c).collect()
+        )
+    );
+    // t1(a,b,c) RIGHT JOIN t2(a,d) ON t1.a = t2.a -> Project([2,3,4,0,1], LeftJoin(t2, t1, c(2) = c(0)))
+    assert_eq!(
+        plan_of("SELECT * FROM t1 RIGHT JOIN t2 ON t1.a = t2.a"),
+        project(
+            Box::new(project(
+                Box::new(RawPlan::Join {
+                    kind: JoinKind::Left,
+                    left: scan("t2"),
+                    right: scan("t1"),
+                    on: eq(c(2), c(0)),
+                }),
+                vec![c(2), c(3), c(4), c(0), c(1)]
+            )),
+            (0..5).map(c).collect()
+        )
+    );
+}
+
+#[test]
+fn set_operations_all_and_distinct() {
+    for (sql, op, all) in [
+        (
+            "SELECT a FROM t1 UNION SELECT d FROM t2",
+            SetOpKind::Union,
+            false,
+        ),
+        (
+            "SELECT a FROM t1 UNION DISTINCT SELECT d FROM t2",
+            SetOpKind::Union,
+            false,
+        ),
+        (
+            "SELECT a FROM t1 UNION ALL SELECT d FROM t2",
+            SetOpKind::Union,
+            true,
+        ),
+        (
+            "SELECT a FROM t1 INTERSECT SELECT d FROM t2",
+            SetOpKind::Intersect,
+            false,
+        ),
+        (
+            "SELECT a FROM t1 INTERSECT ALL SELECT d FROM t2",
+            SetOpKind::Intersect,
+            true,
+        ),
+        (
+            "SELECT a FROM t1 EXCEPT SELECT d FROM t2",
+            SetOpKind::Except,
+            false,
+        ),
+        (
+            "SELECT a FROM t1 EXCEPT ALL SELECT d FROM t2",
+            SetOpKind::Except,
+            true,
+        ),
+    ] {
+        assert_eq!(
+            plan_of(sql),
+            RawPlan::SetOp {
+                op,
+                all,
+                left: Box::new(project(scan("t1"), vec![c(0)])),
+                right: Box::new(project(scan("t2"), vec![c(1)])),
+            },
+            "{sql}"
+        );
+    }
+}
+
+#[test]
 fn stars_and_aliases_resolve_names() {
     assert_eq!(
         plan_of("SELECT t2.* FROM t1, t2"),
@@ -368,12 +464,40 @@ fn derived_tables_rename_and_scope() {
     );
     assert!(query("SELECT q FROM (SELECT a, b FROM t1) AS y(p, q)").is_ok());
     assert_eq!(
-        unsupported_reason("SELECT * FROM (SELECT a FROM t1 ORDER BY a) AS y"),
-        "order by in subquery"
+        plan_of("SELECT * FROM (SELECT a FROM t1 ORDER BY a LIMIT 2 OFFSET 1) AS y"),
+        project(
+            Box::new(RawPlan::Limit {
+                input: Box::new(project(scan("t1"), vec![c(0)])),
+                order: vec![SortKey {
+                    col: 0,
+                    desc: false,
+                    nulls_first: false,
+                }],
+                fetch: Some(2),
+                offset: 1,
+            }),
+            vec![c(0)]
+        )
     );
+    // An inner ORDER BY on a non-output column adds an extra column and projects it off after Limit.
     assert_eq!(
-        unsupported_reason("SELECT * FROM (SELECT a FROM t1 LIMIT 1) AS y"),
-        "limit in subquery"
+        plan_of("SELECT * FROM (SELECT a FROM t1 ORDER BY b LIMIT 1) AS y"),
+        project(
+            Box::new(project(
+                Box::new(RawPlan::Limit {
+                    input: Box::new(project(scan("t1"), vec![c(0), c(1)])),
+                    order: vec![SortKey {
+                        col: 1,
+                        desc: false,
+                        nulls_first: false,
+                    }],
+                    fetch: Some(1),
+                    offset: 0,
+                }),
+                vec![c(0)]
+            )),
+            vec![c(0)]
+        )
     );
 }
 
@@ -596,15 +720,6 @@ fn unsupported_constructs_name_the_construct() {
         ("SELECT min(a) FROM t1", "aggregate"),
         ("SELECT a FROM t1 GROUP BY a", "group by"),
         ("SELECT a FROM t1 HAVING a > 1", "having"),
-        ("SELECT * FROM t1 LEFT JOIN t2 ON TRUE", "join left"),
-        ("SELECT * FROM t1 RIGHT JOIN t2 ON TRUE", "join right"),
-        ("SELECT * FROM t1 FULL OUTER JOIN t2 ON TRUE", "join full"),
-        ("SELECT a FROM t1 UNION SELECT a FROM t2", "union distinct"),
-        (
-            "SELECT a FROM t1 INTERSECT SELECT a FROM t2",
-            "intersect distinct",
-        ),
-        ("SELECT a FROM t1 EXCEPT ALL SELECT a FROM t2", "except all"),
         ("SELECT (SELECT 1) FROM t1", "scalar subquery"),
         ("SELECT a FROM t1 WHERE EXISTS (SELECT 1)", "exists"),
         (

@@ -2385,197 +2385,182 @@ aggregate = 320
 "operator in/6" = 10
 
 [files."test/index/view/10/slt_good_1.test"]
-pass = 2675
+pass = 2990
 
 [files."test/index/view/10/slt_good_1.test".unsupported]
-"in subquery" = 75
-"operator in/2" = 25
-"operator in/3" = 25
-"operator in/4" = 25
-"operator in/6" = 50
+"in subquery" = 90
+"operator in/2" = 30
+"operator in/3" = 30
+"operator in/4" = 30
+"operator in/6" = 60
 "statement CreateView" = 1065
-"union distinct" = 710
-view = 2485
+view = 2840
 
 [files."test/index/view/10/slt_good_2.test"]
-pass = 2728
+pass = 3048
 
 [files."test/index/view/10/slt_good_2.test".unsupported]
-"in subquery" = 50
-"operator in/2" = 75
-"operator in/5" = 25
-"operator in/6" = 25
-"operator in/7" = 50
+"in subquery" = 60
+"operator in/2" = 90
+"operator in/5" = 30
+"operator in/6" = 30
+"operator in/7" = 60
 "statement CreateView" = 1095
-"union distinct" = 730
-view = 2555
+view = 2920
 
 [files."test/index/view/10/slt_good_3.test"]
-pass = 2389
+pass = 2659
 
 [files."test/index/view/10/slt_good_3.test".unsupported]
-"in subquery" = 100
-"operator in/2" = 25
-"operator in/3" = 50
-"operator in/4" = 75
-"operator in/5" = 75
+"in subquery" = 120
+"operator in/2" = 30
+"operator in/3" = 60
+"operator in/4" = 90
+"operator in/5" = 90
 "statement CreateView" = 1005
-"union distinct" = 670
-view = 2345
+view = 2680
 
 [files."test/index/view/10/slt_good_4.test"]
-pass = 2811
+pass = 3141
 
 [files."test/index/view/10/slt_good_4.test".unsupported]
-"in subquery" = 25
-"operator in/2" = 50
-"operator in/3" = 25
-"operator in/4" = 25
-"operator in/5" = 25
-"operator in/7" = 75
+"in subquery" = 30
+"operator in/2" = 60
+"operator in/3" = 30
+"operator in/4" = 30
+"operator in/5" = 30
+"operator in/7" = 90
 "statement CreateView" = 1125
-"union distinct" = 750
-view = 2625
+view = 3000
 
 [files."test/index/view/10/slt_good_5.test"]
-pass = 2617
+pass = 2917
 
 [files."test/index/view/10/slt_good_5.test".unsupported]
-"in subquery" = 25
-"operator in/2" = 25
-"operator in/4" = 100
-"operator in/5" = 50
-"operator in/6" = 25
-"operator in/7" = 75
+"in subquery" = 30
+"operator in/2" = 30
+"operator in/4" = 120
+"operator in/5" = 60
+"operator in/6" = 30
+"operator in/7" = 90
 "statement CreateView" = 1080
-"union distinct" = 720
-view = 2520
+view = 2880
 
 [files."test/index/view/10/slt_good_6.test"]
-pass = 2200
+pass = 2450
 
 [files."test/index/view/10/slt_good_6.test".unsupported]
-"in subquery" = 50
-"operator in/4" = 50
-"operator in/5" = 50
-"operator in/6" = 25
-"operator in/7" = 100
+"in subquery" = 60
+"operator in/4" = 60
+"operator in/5" = 60
+"operator in/6" = 30
+"operator in/7" = 120
 "statement CreateView" = 915
-"union distinct" = 610
-view = 2135
+view = 2440
 
 [files."test/index/view/10/slt_good_7.test"]
-pass = 2471
+pass = 2751
 
 [files."test/index/view/10/slt_good_7.test".unsupported]
-"in subquery" = 25
-"operator in/2" = 50
-"operator in/3" = 25
-"operator in/4" = 75
-"operator in/5" = 50
-"operator in/7" = 100
+"in subquery" = 30
+"operator in/2" = 60
+"operator in/3" = 30
+"operator in/4" = 90
+"operator in/5" = 60
+"operator in/7" = 120
 "statement CreateView" = 1035
-"union distinct" = 690
-view = 2415
+view = 2760
 
 [files."test/index/view/100/slt_good_0.test"]
-pass = 2941
+pass = 3276
 
 [files."test/index/view/100/slt_good_0.test".unsupported]
-"in subquery" = 75
-"operator in/3" = 100
-"operator in/6" = 50
+"in subquery" = 90
+"operator in/3" = 120
+"operator in/6" = 60
 "statement CreateView" = 1140
-"union distinct" = 760
-view = 2660
+view = 3040
 
 [files."test/index/view/100/slt_good_1.test"]
-pass = 2597
+pass = 2882
 
 [files."test/index/view/100/slt_good_1.test".unsupported]
-"operator in/2" = 25
-"operator in/3" = 150
-"operator in/4" = 75
-"operator in/5" = 50
-"operator in/6" = 25
+"operator in/2" = 30
+"operator in/3" = 180
+"operator in/4" = 90
+"operator in/5" = 60
+"operator in/6" = 30
 "statement CreateView" = 1050
-"union distinct" = 700
-view = 2450
+view = 2800
 
 [files."test/index/view/100/slt_good_2.test"]
-pass = 2803
+pass = 3123
 
 [files."test/index/view/100/slt_good_2.test".unsupported]
-"in subquery" = 50
-"operator in/3" = 75
-"operator in/5" = 25
-"operator in/6" = 25
-"operator in/7" = 25
+"in subquery" = 60
+"operator in/3" = 90
+"operator in/5" = 30
+"operator in/6" = 30
+"operator in/7" = 30
 "statement CreateView" = 1080
-"union distinct" = 720
-view = 2520
+view = 2880
 
 [files."test/index/view/100/slt_good_3.test"]
-pass = 2377
+pass = 2642
 
 [files."test/index/view/100/slt_good_3.test".unsupported]
-"in subquery" = 75
-"operator in/2" = 50
-"operator in/3" = 50
-"operator in/4" = 25
-"operator in/6" = 25
+"in subquery" = 90
+"operator in/2" = 60
+"operator in/3" = 60
+"operator in/4" = 30
+"operator in/6" = 30
 "statement CreateView" = 930
-"union distinct" = 620
-view = 2170
+view = 2480
 
 [files."test/index/view/100/slt_good_4.test"]
-pass = 2593
+pass = 2883
 
 [files."test/index/view/100/slt_good_4.test".unsupported]
-"in subquery" = 25
-"operator in/2" = 25
-"operator in/3" = 25
-"operator in/4" = 25
-"operator in/5" = 50
-"operator in/7" = 100
+"in subquery" = 30
+"operator in/2" = 30
+"operator in/3" = 30
+"operator in/4" = 30
+"operator in/5" = 60
+"operator in/7" = 120
 "statement CreateView" = 1020
-"union distinct" = 680
-view = 2380
+view = 2720
 
 [files."test/index/view/100/slt_good_5.test"]
-pass = 2727
+pass = 3032
 
 [files."test/index/view/100/slt_good_5.test".unsupported]
-"in subquery" = 25
-"operator in/2" = 25
-"operator in/4" = 50
-"operator in/5" = 25
-"operator in/6" = 75
-"operator in/7" = 75
+"in subquery" = 30
+"operator in/2" = 30
+"operator in/4" = 60
+"operator in/5" = 30
+"operator in/6" = 90
+"operator in/7" = 90
 "statement CreateView" = 1080
-"union distinct" = 720
-view = 2520
+view = 2880
 
 [files."test/index/view/1000/slt_good_0.test"]
-pass = 3168
+pass = 3423
 
 [files."test/index/view/1000/slt_good_0.test".unsupported]
-"in subquery" = 50
-"operator in/3" = 25
-"operator in/5" = 25
-"operator in/6" = 50
-"operator in/7" = 25
+"in subquery" = 60
+"operator in/3" = 30
+"operator in/5" = 30
+"operator in/6" = 60
+"operator in/7" = 30
 "statement CreateView" = 870
-"union distinct" = 580
-view = 2030
+view = 2320
 
 [files."test/index/view/10000/slt_good_0.test"]
-pass = 10262
+pass = 10292
 
 [files."test/index/view/10000/slt_good_0.test".unsupported]
 "statement CreateView" = 90
-"union distinct" = 60
-view = 210
+view = 240
 
 [files."test/random/aggregates/slt_good_0.test"]
 pass = 6591
@@ -2592,12 +2577,11 @@ aggregate = 2179
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_1.test"]
-pass = 6372
+pass = 6373
 
 [files."test/random/aggregates/slt_good_1.test".unsupported]
 aggregate = 2478
 "implicit cast real to int" = 62
-"join left" = 1
 "operator in/2" = 139
 "operator in/3" = 58
 "operator in/4" = 14
@@ -2606,12 +2590,11 @@ aggregate = 2478
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_10.test"]
-pass = 6593
+pass = 6597
 
 [files."test/random/aggregates/slt_good_10.test".unsupported]
 aggregate = 2134
 "implicit cast real to int" = 66
-"join left" = 4
 "operator in/2" = 183
 "operator in/3" = 49
 "operator in/4" = 27
@@ -2621,12 +2604,11 @@ aggregate = 2134
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_100.test"]
-pass = 6555
+pass = 6557
 
 [files."test/random/aggregates/slt_good_100.test".unsupported]
 aggregate = 2156
 "implicit cast real to int" = 54
-"join left" = 2
 "operator in/2" = 221
 "operator in/3" = 53
 "operator in/4" = 28
@@ -2635,12 +2617,11 @@ aggregate = 2156
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_101.test"]
-pass = 6694
+pass = 6695
 
 [files."test/random/aggregates/slt_good_101.test".unsupported]
 aggregate = 2087
 "implicit cast real to int" = 73
-"join left" = 1
 "operator in/2" = 180
 "operator in/3" = 56
 "operator in/4" = 31
@@ -2663,12 +2644,11 @@ aggregate = 2173
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_103.test"]
-pass = 6554
+pass = 6557
 
 [files."test/random/aggregates/slt_good_103.test".unsupported]
 aggregate = 2161
 "implicit cast real to int" = 64
-"join left" = 3
 "operator in/2" = 206
 "operator in/3" = 49
 "operator in/4" = 34
@@ -2677,12 +2657,11 @@ aggregate = 2161
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_104.test"]
-pass = 6579
+pass = 6582
 
 [files."test/random/aggregates/slt_good_104.test".unsupported]
 aggregate = 2150
 "implicit cast real to int" = 65
-"join left" = 3
 "operator in/2" = 187
 "operator in/3" = 61
 "operator in/4" = 36
@@ -2691,12 +2670,11 @@ aggregate = 2150
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_105.test"]
-pass = 6549
+pass = 6550
 
 [files."test/random/aggregates/slt_good_105.test".unsupported]
 aggregate = 2174
 "implicit cast real to int" = 66
-"join left" = 1
 "operator in/2" = 216
 "operator in/3" = 60
 "operator in/4" = 23
@@ -2706,12 +2684,11 @@ aggregate = 2174
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_106.test"]
-pass = 6490
+pass = 6494
 
 [files."test/random/aggregates/slt_good_106.test".unsupported]
-aggregate = 2195
+aggregate = 2196
 "implicit cast real to int" = 65
-"join left" = 5
 "operator in/2" = 213
 "operator in/3" = 58
 "operator in/4" = 29
@@ -2734,12 +2711,11 @@ aggregate = 2322
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_108.test"]
-pass = 6641
+pass = 6643
 
 [files."test/random/aggregates/slt_good_108.test".unsupported]
 aggregate = 2157
 "implicit cast real to int" = 67
-"join left" = 2
 "operator in/2" = 185
 "operator in/3" = 61
 "operator in/4" = 34
@@ -2761,12 +2737,11 @@ aggregate = 2201
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_11.test"]
-pass = 6566
+pass = 6568
 
 [files."test/random/aggregates/slt_good_11.test".unsupported]
 aggregate = 2168
 "implicit cast real to int" = 64
-"join left" = 2
 "operator in/2" = 205
 "operator in/3" = 60
 "operator in/4" = 27
@@ -2776,12 +2751,11 @@ aggregate = 2168
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_110.test"]
-pass = 6612
+pass = 6614
 
 [files."test/random/aggregates/slt_good_110.test".unsupported]
 aggregate = 2165
 "implicit cast real to int" = 64
-"join left" = 2
 "operator in/2" = 204
 "operator in/3" = 62
 "operator in/4" = 23
@@ -2790,12 +2764,11 @@ aggregate = 2165
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_111.test"]
-pass = 6535
+pass = 6537
 
 [files."test/random/aggregates/slt_good_111.test".unsupported]
 aggregate = 2151
 "implicit cast real to int" = 61
-"join left" = 2
 "operator in/2" = 194
 "operator in/3" = 54
 "operator in/4" = 22
@@ -2804,12 +2777,11 @@ aggregate = 2151
 "operator in/7" = 5
 
 [files."test/random/aggregates/slt_good_112.test"]
-pass = 6509
+pass = 6510
 
 [files."test/random/aggregates/slt_good_112.test".unsupported]
 aggregate = 2233
 "implicit cast real to int" = 76
-"join left" = 1
 "operator in/2" = 195
 "operator in/3" = 61
 "operator in/4" = 21
@@ -2818,12 +2790,11 @@ aggregate = 2233
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_113.test"]
-pass = 6521
+pass = 6522
 
 [files."test/random/aggregates/slt_good_113.test".unsupported]
 aggregate = 2194
 "implicit cast real to int" = 79
-"join left" = 1
 "operator in/2" = 195
 "operator in/3" = 58
 "operator in/4" = 31
@@ -2856,12 +2827,11 @@ aggregate = 2211
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_116.test"]
-pass = 6537
+pass = 6538
 
 [files."test/random/aggregates/slt_good_116.test".unsupported]
-aggregate = 2185
+aggregate = 2186
 "implicit cast real to int" = 78
-"join left" = 2
 "operator in/2" = 205
 "operator in/3" = 68
 "operator in/4" = 29
@@ -2874,9 +2844,8 @@ aggregate = 2185
 pass = 6454
 
 [files."test/random/aggregates/slt_good_117.test".unsupported]
-aggregate = 2265
+aggregate = 2266
 "implicit cast real to int" = 62
-"join left" = 1
 "operator in/2" = 200
 "operator in/3" = 56
 "operator in/4" = 23
@@ -2888,9 +2857,8 @@ aggregate = 2265
 pass = 6445
 
 [files."test/random/aggregates/slt_good_118.test".unsupported]
-aggregate = 2360
+aggregate = 2361
 "implicit cast real to int" = 52
-"join left" = 1
 "operator in/2" = 177
 "operator in/3" = 48
 "operator in/4" = 24
@@ -2925,12 +2893,11 @@ aggregate = 2144
 "operator in/6" = 5
 
 [files."test/random/aggregates/slt_good_120.test"]
-pass = 6527
+pass = 6530
 
 [files."test/random/aggregates/slt_good_120.test".unsupported]
 aggregate = 2177
 "implicit cast real to int" = 76
-"join left" = 3
 "operator in/2" = 189
 "operator in/3" = 59
 "operator in/4" = 23
@@ -2953,12 +2920,11 @@ aggregate = 2114
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_122.test"]
-pass = 6525
+pass = 6527
 
 [files."test/random/aggregates/slt_good_122.test".unsupported]
 aggregate = 2215
 "implicit cast real to int" = 76
-"join left" = 2
 "operator in/2" = 202
 "operator in/3" = 58
 "operator in/4" = 25
@@ -2967,12 +2933,11 @@ aggregate = 2215
 "operator in/7" = 5
 
 [files."test/random/aggregates/slt_good_123.test"]
-pass = 6480
+pass = 6481
 
 [files."test/random/aggregates/slt_good_123.test".unsupported]
 aggregate = 2224
 "implicit cast real to int" = 76
-"join left" = 1
 "operator in/2" = 196
 "operator in/3" = 54
 "operator in/4" = 26
@@ -2981,12 +2946,11 @@ aggregate = 2224
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_124.test"]
-pass = 6579
+pass = 6582
 
 [files."test/random/aggregates/slt_good_124.test".unsupported]
 aggregate = 2157
 "implicit cast real to int" = 65
-"join left" = 3
 "operator in/2" = 212
 "operator in/3" = 59
 "operator in/4" = 26
@@ -2995,12 +2959,11 @@ aggregate = 2157
 "operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_125.test"]
-pass = 6541
+pass = 6543
 
 [files."test/random/aggregates/slt_good_125.test".unsupported]
 aggregate = 2171
 "implicit cast real to int" = 85
-"join left" = 2
 "operator in/2" = 218
 "operator in/3" = 57
 "operator in/4" = 14
@@ -3009,12 +2972,11 @@ aggregate = 2171
 "operator in/7" = 4
 
 [files."test/random/aggregates/slt_good_126.test"]
-pass = 6610
+pass = 6613
 
 [files."test/random/aggregates/slt_good_126.test".unsupported]
 aggregate = 2102
 "implicit cast real to int" = 72
-"join left" = 3
 "operator in/2" = 202
 "operator in/3" = 60
 "operator in/4" = 30
@@ -3024,12 +2986,11 @@ aggregate = 2102
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_127.test"]
-pass = 6536
+pass = 6537
 
 [files."test/random/aggregates/slt_good_127.test".unsupported]
-aggregate = 2218
+aggregate = 2219
 "implicit cast real to int" = 84
-"join left" = 2
 "operator in/10" = 1
 "operator in/2" = 201
 "operator in/3" = 49
@@ -3064,12 +3025,11 @@ aggregate = 188
 "operator in/5" = 1
 
 [files."test/random/aggregates/slt_good_13.test"]
-pass = 6427
+pass = 6428
 
 [files."test/random/aggregates/slt_good_13.test".unsupported]
 aggregate = 2368
 "implicit cast real to int" = 55
-"join left" = 1
 "operator in/2" = 185
 "operator in/3" = 46
 "operator in/4" = 20
@@ -3079,12 +3039,11 @@ aggregate = 2368
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_14.test"]
-pass = 6598
+pass = 6600
 
 [files."test/random/aggregates/slt_good_14.test".unsupported]
 aggregate = 2081
 "implicit cast real to int" = 79
-"join left" = 2
 "operator in/2" = 201
 "operator in/3" = 66
 "operator in/4" = 28
@@ -3094,12 +3053,11 @@ aggregate = 2081
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_15.test"]
-pass = 6661
+pass = 6664
 
 [files."test/random/aggregates/slt_good_15.test".unsupported]
 aggregate = 2080
 "implicit cast real to int" = 53
-"join left" = 3
 "operator in/2" = 208
 "operator in/3" = 47
 "operator in/4" = 19
@@ -3109,12 +3067,11 @@ aggregate = 2080
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_16.test"]
-pass = 6599
+pass = 6601
 
 [files."test/random/aggregates/slt_good_16.test".unsupported]
 aggregate = 2130
 "implicit cast real to int" = 54
-"join left" = 2
 "operator in/2" = 187
 "operator in/3" = 67
 "operator in/4" = 23
@@ -3123,12 +3080,11 @@ aggregate = 2130
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_17.test"]
-pass = 6595
+pass = 6597
 
 [files."test/random/aggregates/slt_good_17.test".unsupported]
 aggregate = 2116
 "implicit cast real to int" = 59
-"join left" = 2
 "operator in/2" = 192
 "operator in/3" = 56
 "operator in/4" = 20
@@ -3150,12 +3106,11 @@ aggregate = 2194
 "operator in/6" = 3
 
 [files."test/random/aggregates/slt_good_19.test"]
-pass = 6629
+pass = 6631
 
 [files."test/random/aggregates/slt_good_19.test".unsupported]
 aggregate = 2146
 "implicit cast real to int" = 79
-"join left" = 2
 "operator in/2" = 194
 "operator in/3" = 52
 "operator in/4" = 19
@@ -3168,9 +3123,8 @@ aggregate = 2146
 pass = 6424
 
 [files."test/random/aggregates/slt_good_2.test".unsupported]
-aggregate = 2344
+aggregate = 2345
 "implicit cast real to int" = 57
-"join left" = 1
 "operator in/2" = 197
 "operator in/3" = 41
 "operator in/4" = 21
@@ -3179,12 +3133,11 @@ aggregate = 2344
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_20.test"]
-pass = 6537
+pass = 6538
 
 [files."test/random/aggregates/slt_good_20.test".unsupported]
 aggregate = 2143
 "implicit cast real to int" = 84
-"join left" = 1
 "operator in/2" = 189
 "operator in/3" = 54
 "operator in/4" = 27
@@ -3194,12 +3147,11 @@ aggregate = 2143
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_21.test"]
-pass = 6533
+pass = 6535
 
 [files."test/random/aggregates/slt_good_21.test".unsupported]
 aggregate = 2217
 "implicit cast real to int" = 59
-"join left" = 2
 "operator in/2" = 222
 "operator in/3" = 51
 "operator in/4" = 25
@@ -3208,12 +3160,11 @@ aggregate = 2217
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_22.test"]
-pass = 6604
+pass = 6606
 
 [files."test/random/aggregates/slt_good_22.test".unsupported]
 aggregate = 2131
 "implicit cast real to int" = 70
-"join left" = 2
 "operator in/2" = 190
 "operator in/3" = 61
 "operator in/4" = 26
@@ -3223,12 +3174,11 @@ aggregate = 2131
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_23.test"]
-pass = 6528
+pass = 6530
 
 [files."test/random/aggregates/slt_good_23.test".unsupported]
 aggregate = 2162
 "implicit cast real to int" = 82
-"join left" = 2
 "operator in/2" = 210
 "operator in/3" = 63
 "operator in/4" = 19
@@ -3238,12 +3188,11 @@ aggregate = 2162
 "operator in/8" = 3
 
 [files."test/random/aggregates/slt_good_24.test"]
-pass = 6402
+pass = 6403
 
 [files."test/random/aggregates/slt_good_24.test".unsupported]
-aggregate = 2337
+aggregate = 2338
 "implicit cast real to int" = 72
-"join left" = 2
 "operator in/2" = 205
 "operator in/3" = 51
 "operator in/4" = 19
@@ -3266,12 +3215,11 @@ aggregate = 2247
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_26.test"]
-pass = 6548
+pass = 6550
 
 [files."test/random/aggregates/slt_good_26.test".unsupported]
 aggregate = 2181
 "implicit cast real to int" = 54
-"join left" = 2
 "operator in/2" = 212
 "operator in/3" = 50
 "operator in/4" = 33
@@ -3293,12 +3241,11 @@ aggregate = 2182
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_28.test"]
-pass = 6478
+pass = 6481
 
 [files."test/random/aggregates/slt_good_28.test".unsupported]
 aggregate = 2246
 "implicit cast real to int" = 57
-"join left" = 3
 "operator in/2" = 196
 "operator in/3" = 60
 "operator in/4" = 29
@@ -3308,12 +3255,11 @@ aggregate = 2246
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_29.test"]
-pass = 6580
+pass = 6584
 
 [files."test/random/aggregates/slt_good_29.test".unsupported]
 aggregate = 2238
 "implicit cast real to int" = 74
-"join left" = 4
 "operator in/2" = 188
 "operator in/3" = 45
 "operator in/4" = 13
@@ -3323,12 +3269,11 @@ aggregate = 2238
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_3.test"]
-pass = 6561
+pass = 6562
 
 [files."test/random/aggregates/slt_good_3.test".unsupported]
 aggregate = 2152
 "implicit cast real to int" = 79
-"join left" = 1
 "operator in/2" = 194
 "operator in/3" = 57
 "operator in/4" = 26
@@ -3337,12 +3282,11 @@ aggregate = 2152
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_30.test"]
-pass = 6423
+pass = 6425
 
 [files."test/random/aggregates/slt_good_30.test".unsupported]
 aggregate = 2314
 "implicit cast real to int" = 71
-"join left" = 2
 "operator in/2" = 191
 "operator in/3" = 66
 "operator in/4" = 23
@@ -3350,12 +3294,11 @@ aggregate = 2314
 "operator in/6" = 5
 
 [files."test/random/aggregates/slt_good_31.test"]
-pass = 6476
+pass = 6477
 
 [files."test/random/aggregates/slt_good_31.test".unsupported]
 aggregate = 2221
 "implicit cast real to int" = 71
-"join left" = 1
 "operator in/2" = 199
 "operator in/3" = 55
 "operator in/4" = 23
@@ -3363,12 +3306,11 @@ aggregate = 2221
 "operator in/6" = 1
 
 [files."test/random/aggregates/slt_good_32.test"]
-pass = 6497
+pass = 6498
 
 [files."test/random/aggregates/slt_good_32.test".unsupported]
 aggregate = 2227
 "implicit cast real to int" = 65
-"join left" = 1
 "operator in/2" = 206
 "operator in/3" = 61
 "operator in/4" = 23
@@ -3377,12 +3319,11 @@ aggregate = 2227
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_33.test"]
-pass = 6543
+pass = 6545
 
 [files."test/random/aggregates/slt_good_33.test".unsupported]
 aggregate = 2205
 "implicit cast real to int" = 69
-"join left" = 2
 "operator in/2" = 227
 "operator in/3" = 52
 "operator in/4" = 20
@@ -3420,12 +3361,11 @@ aggregate = 2345
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_36.test"]
-pass = 6543
+pass = 6546
 
 [files."test/random/aggregates/slt_good_36.test".unsupported]
 aggregate = 2257
 "implicit cast real to int" = 60
-"join left" = 3
 "operator in/2" = 187
 "operator in/3" = 50
 "operator in/4" = 23
@@ -3433,12 +3373,11 @@ aggregate = 2257
 "operator in/6" = 4
 
 [files."test/random/aggregates/slt_good_37.test"]
-pass = 6505
+pass = 6507
 
 [files."test/random/aggregates/slt_good_37.test".unsupported]
 aggregate = 2235
 "implicit cast real to int" = 79
-"join left" = 2
 "operator in/2" = 181
 "operator in/3" = 52
 "operator in/4" = 26
@@ -3462,12 +3401,11 @@ aggregate = 2321
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_39.test"]
-pass = 6589
+pass = 6591
 
 [files."test/random/aggregates/slt_good_39.test".unsupported]
 aggregate = 2207
 "implicit cast real to int" = 69
-"join left" = 2
 "operator in/2" = 171
 "operator in/3" = 43
 "operator in/4" = 23
@@ -3489,12 +3427,11 @@ aggregate = 2092
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_40.test"]
-pass = 6462
+pass = 6465
 
 [files."test/random/aggregates/slt_good_40.test".unsupported]
-aggregate = 2300
+aggregate = 2301
 "implicit cast real to int" = 74
-"join left" = 4
 "operator in/2" = 204
 "operator in/3" = 51
 "operator in/4" = 29
@@ -3503,12 +3440,11 @@ aggregate = 2300
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_41.test"]
-pass = 6466
+pass = 6468
 
 [files."test/random/aggregates/slt_good_41.test".unsupported]
 aggregate = 2293
 "implicit cast real to int" = 62
-"join left" = 2
 "operator in/2" = 168
 "operator in/3" = 47
 "operator in/4" = 38
@@ -3517,12 +3453,11 @@ aggregate = 2293
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_42.test"]
-pass = 6414
+pass = 6415
 
 [files."test/random/aggregates/slt_good_42.test".unsupported]
 aggregate = 2273
 "implicit cast real to int" = 74
-"join left" = 1
 "operator in/2" = 192
 "operator in/3" = 57
 "operator in/4" = 16
@@ -3531,12 +3466,11 @@ aggregate = 2273
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_43.test"]
-pass = 6591
+pass = 6592
 
 [files."test/random/aggregates/slt_good_43.test".unsupported]
 aggregate = 2178
 "implicit cast real to int" = 65
-"join left" = 1
 "operator in/2" = 192
 "operator in/3" = 51
 "operator in/4" = 26
@@ -3545,12 +3479,11 @@ aggregate = 2178
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_44.test"]
-pass = 6625
+pass = 6626
 
 [files."test/random/aggregates/slt_good_44.test".unsupported]
 aggregate = 2197
 "implicit cast real to int" = 56
-"join left" = 1
 "operator in/2" = 190
 "operator in/3" = 50
 "operator in/4" = 13
@@ -3564,9 +3497,8 @@ aggregate = 2197
 pass = 6540
 
 [files."test/random/aggregates/slt_good_45.test".unsupported]
-aggregate = 2234
+aggregate = 2235
 "implicit cast real to int" = 86
-"join left" = 1
 "operator in/2" = 178
 "operator in/3" = 60
 "operator in/4" = 24
@@ -3574,12 +3506,11 @@ aggregate = 2234
 "operator in/6" = 5
 
 [files."test/random/aggregates/slt_good_46.test"]
-pass = 6466
+pass = 6467
 
 [files."test/random/aggregates/slt_good_46.test".unsupported]
 aggregate = 2255
 "implicit cast real to int" = 78
-"join left" = 1
 "operator in/2" = 203
 "operator in/3" = 50
 "operator in/4" = 32
@@ -3589,12 +3520,11 @@ aggregate = 2255
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_47.test"]
-pass = 6570
+pass = 6571
 
 [files."test/random/aggregates/slt_good_47.test".unsupported]
 aggregate = 2217
 "implicit cast real to int" = 71
-"join left" = 1
 "operator in/2" = 167
 "operator in/3" = 49
 "operator in/4" = 24
@@ -3604,12 +3534,11 @@ aggregate = 2217
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_48.test"]
-pass = 6499
+pass = 6501
 
 [files."test/random/aggregates/slt_good_48.test".unsupported]
 aggregate = 2222
 "implicit cast real to int" = 69
-"join left" = 2
 "operator in/2" = 198
 "operator in/3" = 38
 "operator in/4" = 27
@@ -3618,12 +3547,11 @@ aggregate = 2222
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_49.test"]
-pass = 6595
+pass = 6596
 
 [files."test/random/aggregates/slt_good_49.test".unsupported]
 aggregate = 2167
 "implicit cast real to int" = 61
-"join left" = 1
 "operator in/2" = 173
 "operator in/3" = 53
 "operator in/4" = 27
@@ -3632,12 +3560,11 @@ aggregate = 2167
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_5.test"]
-pass = 6613
+pass = 6614
 
 [files."test/random/aggregates/slt_good_5.test".unsupported]
-aggregate = 2139
+aggregate = 2140
 "implicit cast real to int" = 76
-"join left" = 2
 "operator in/2" = 187
 "operator in/3" = 45
 "operator in/4" = 33
@@ -3647,12 +3574,11 @@ aggregate = 2139
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_50.test"]
-pass = 6603
+pass = 6605
 
 [files."test/random/aggregates/slt_good_50.test".unsupported]
 aggregate = 2157
 "implicit cast real to int" = 66
-"join left" = 2
 "operator in/2" = 187
 "operator in/3" = 44
 "operator in/4" = 25
@@ -3674,12 +3600,11 @@ aggregate = 2194
 "operator in/7" = 4
 
 [files."test/random/aggregates/slt_good_52.test"]
-pass = 6460
+pass = 6461
 
 [files."test/random/aggregates/slt_good_52.test".unsupported]
 aggregate = 2322
 "implicit cast real to int" = 67
-"join left" = 1
 "operator in/2" = 165
 "operator in/3" = 48
 "operator in/4" = 30
@@ -3687,12 +3612,11 @@ aggregate = 2322
 "operator in/6" = 3
 
 [files."test/random/aggregates/slt_good_53.test"]
-pass = 6596
+pass = 6598
 
 [files."test/random/aggregates/slt_good_53.test".unsupported]
 aggregate = 2187
 "implicit cast real to int" = 51
-"join left" = 2
 "operator in/2" = 192
 "operator in/3" = 49
 "operator in/4" = 25
@@ -3700,12 +3624,11 @@ aggregate = 2187
 "operator in/6" = 4
 
 [files."test/random/aggregates/slt_good_54.test"]
-pass = 6633
+pass = 6636
 
 [files."test/random/aggregates/slt_good_54.test".unsupported]
 aggregate = 2141
 "implicit cast real to int" = 60
-"join left" = 3
 "operator in/2" = 202
 "operator in/3" = 35
 "operator in/4" = 25
@@ -3715,12 +3638,11 @@ aggregate = 2141
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_55.test"]
-pass = 6614
+pass = 6616
 
 [files."test/random/aggregates/slt_good_55.test".unsupported]
 aggregate = 2145
 "implicit cast real to int" = 52
-"join left" = 2
 "operator in/2" = 181
 "operator in/3" = 46
 "operator in/4" = 23
@@ -3745,12 +3667,11 @@ aggregate = 2243
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_57.test"]
-pass = 6510
+pass = 6512
 
 [files."test/random/aggregates/slt_good_57.test".unsupported]
 aggregate = 2244
 "implicit cast real to int" = 61
-"join left" = 2
 "operator in/2" = 193
 "operator in/3" = 54
 "operator in/4" = 17
@@ -3759,12 +3680,11 @@ aggregate = 2244
 "operator in/7" = 7
 
 [files."test/random/aggregates/slt_good_58.test"]
-pass = 6516
+pass = 6517
 
 [files."test/random/aggregates/slt_good_58.test".unsupported]
-aggregate = 2204
+aggregate = 2205
 "implicit cast real to int" = 59
-"join left" = 2
 "operator in/2" = 167
 "operator in/3" = 55
 "operator in/4" = 23
@@ -3787,12 +3707,11 @@ aggregate = 2246
 "operator in/7" = 4
 
 [files."test/random/aggregates/slt_good_6.test"]
-pass = 6530
+pass = 6533
 
 [files."test/random/aggregates/slt_good_6.test".unsupported]
 aggregate = 2169
 "implicit cast real to int" = 78
-"join left" = 3
 "operator in/2" = 207
 "operator in/3" = 56
 "operator in/4" = 38
@@ -3801,12 +3720,11 @@ aggregate = 2169
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_60.test"]
-pass = 6510
+pass = 6515
 
 [files."test/random/aggregates/slt_good_60.test".unsupported]
 aggregate = 2225
 "implicit cast real to int" = 77
-"join left" = 5
 "operator in/2" = 200
 "operator in/3" = 57
 "operator in/4" = 21
@@ -3815,12 +3733,11 @@ aggregate = 2225
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_61.test"]
-pass = 6582
+pass = 6585
 
 [files."test/random/aggregates/slt_good_61.test".unsupported]
 aggregate = 2156
 "implicit cast real to int" = 60
-"join left" = 3
 "operator in/2" = 187
 "operator in/3" = 54
 "operator in/4" = 27
@@ -3829,12 +3746,11 @@ aggregate = 2156
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_62.test"]
-pass = 6580
+pass = 6581
 
 [files."test/random/aggregates/slt_good_62.test".unsupported]
 aggregate = 2167
 "implicit cast real to int" = 75
-"join left" = 1
 "operator in/2" = 195
 "operator in/3" = 54
 "operator in/4" = 25
@@ -3844,12 +3760,11 @@ aggregate = 2167
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_63.test"]
-pass = 6454
+pass = 6455
 
 [files."test/random/aggregates/slt_good_63.test".unsupported]
 aggregate = 2344
 "implicit cast real to int" = 56
-"join left" = 1
 "operator in/13" = 1
 "operator in/2" = 153
 "operator in/3" = 55
@@ -3860,12 +3775,11 @@ aggregate = 2344
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_64.test"]
-pass = 6523
+pass = 6524
 
 [files."test/random/aggregates/slt_good_64.test".unsupported]
 aggregate = 2181
 "implicit cast real to int" = 65
-"join left" = 1
 "operator in/2" = 206
 "operator in/3" = 55
 "operator in/4" = 25
@@ -3873,12 +3787,11 @@ aggregate = 2181
 "operator in/6" = 1
 
 [files."test/random/aggregates/slt_good_65.test"]
-pass = 6522
+pass = 6523
 
 [files."test/random/aggregates/slt_good_65.test".unsupported]
-aggregate = 2244
+aggregate = 2245
 "implicit cast real to int" = 83
-"join left" = 2
 "operator in/2" = 164
 "operator in/3" = 49
 "operator in/4" = 26
@@ -3887,12 +3800,11 @@ aggregate = 2244
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_66.test"]
-pass = 6497
+pass = 6499
 
 [files."test/random/aggregates/slt_good_66.test".unsupported]
-aggregate = 2218
+aggregate = 2219
 "implicit cast real to int" = 54
-"join left" = 3
 "operator in/2" = 215
 "operator in/3" = 54
 "operator in/4" = 28
@@ -3913,12 +3825,11 @@ aggregate = 2203
 "operator in/6" = 6
 
 [files."test/random/aggregates/slt_good_68.test"]
-pass = 6452
+pass = 6454
 
 [files."test/random/aggregates/slt_good_68.test".unsupported]
 aggregate = 2252
 "implicit cast real to int" = 65
-"join left" = 2
 "operator in/2" = 191
 "operator in/3" = 65
 "operator in/4" = 30
@@ -3939,12 +3850,11 @@ aggregate = 2221
 "operator in/7" = 4
 
 [files."test/random/aggregates/slt_good_7.test"]
-pass = 6647
+pass = 6650
 
 [files."test/random/aggregates/slt_good_7.test".unsupported]
 aggregate = 2069
 "implicit cast real to int" = 70
-"join left" = 3
 "operator in/2" = 216
 "operator in/3" = 51
 "operator in/4" = 20
@@ -3966,12 +3876,11 @@ aggregate = 2206
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_71.test"]
-pass = 6494
+pass = 6496
 
 [files."test/random/aggregates/slt_good_71.test".unsupported]
 aggregate = 2242
 "implicit cast real to int" = 80
-"join left" = 2
 "operator in/2" = 184
 "operator in/3" = 53
 "operator in/4" = 29
@@ -3994,12 +3903,11 @@ aggregate = 2256
 "operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_73.test"]
-pass = 6465
+pass = 6467
 
 [files."test/random/aggregates/slt_good_73.test".unsupported]
 aggregate = 2322
 "implicit cast real to int" = 76
-"join left" = 2
 "operator in/2" = 156
 "operator in/3" = 49
 "operator in/4" = 29
@@ -4034,12 +3942,11 @@ aggregate = 2319
 "operator in/6" = 6
 
 [files."test/random/aggregates/slt_good_76.test"]
-pass = 6454
+pass = 6455
 
 [files."test/random/aggregates/slt_good_76.test".unsupported]
 aggregate = 2241
 "implicit cast real to int" = 71
-"join left" = 1
 "operator in/2" = 211
 "operator in/3" = 48
 "operator in/4" = 27
@@ -4048,12 +3955,11 @@ aggregate = 2241
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_77.test"]
-pass = 6466
+pass = 6469
 
 [files."test/random/aggregates/slt_good_77.test".unsupported]
 aggregate = 2190
 "implicit cast real to int" = 65
-"join left" = 3
 "operator in/2" = 196
 "operator in/3" = 60
 "operator in/4" = 30
@@ -4062,12 +3968,11 @@ aggregate = 2190
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_78.test"]
-pass = 6534
+pass = 6535
 
 [files."test/random/aggregates/slt_good_78.test".unsupported]
 aggregate = 2183
 "implicit cast real to int" = 66
-"join left" = 1
 "operator in/2" = 214
 "operator in/3" = 52
 "operator in/4" = 26
@@ -4077,12 +3982,11 @@ aggregate = 2183
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_79.test"]
-pass = 6508
+pass = 6511
 
 [files."test/random/aggregates/slt_good_79.test".unsupported]
 aggregate = 2216
 "implicit cast real to int" = 61
-"join left" = 3
 "operator in/2" = 198
 "operator in/3" = 47
 "operator in/4" = 24
@@ -4091,12 +3995,11 @@ aggregate = 2216
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_8.test"]
-pass = 6628
+pass = 6629
 
 [files."test/random/aggregates/slt_good_8.test".unsupported]
 aggregate = 2088
 "implicit cast real to int" = 66
-"join left" = 1
 "operator in/2" = 207
 "operator in/3" = 60
 "operator in/4" = 23
@@ -4105,12 +4008,11 @@ aggregate = 2088
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_80.test"]
-pass = 6540
+pass = 6541
 
 [files."test/random/aggregates/slt_good_80.test".unsupported]
-aggregate = 2235
+aggregate = 2236
 "implicit cast real to int" = 69
-"join left" = 2
 "operator in/2" = 181
 "operator in/3" = 38
 "operator in/4" = 26
@@ -4119,12 +4021,11 @@ aggregate = 2235
 "operator in/7" = 3
 
 [files."test/random/aggregates/slt_good_81.test"]
-pass = 6525
+pass = 6527
 
 [files."test/random/aggregates/slt_good_81.test".unsupported]
 aggregate = 2204
 "implicit cast real to int" = 62
-"join left" = 2
 "operator in/2" = 177
 "operator in/3" = 58
 "operator in/4" = 33
@@ -4147,12 +4048,11 @@ aggregate = 2156
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_83.test"]
-pass = 6609
+pass = 6610
 
 [files."test/random/aggregates/slt_good_83.test".unsupported]
 aggregate = 2147
 "implicit cast real to int" = 71
-"join left" = 1
 "operator in/2" = 190
 "operator in/3" = 50
 "operator in/4" = 29
@@ -4161,12 +4061,11 @@ aggregate = 2147
 "operator in/7" = 1
 
 [files."test/random/aggregates/slt_good_84.test"]
-pass = 6698
+pass = 6700
 
 [files."test/random/aggregates/slt_good_84.test".unsupported]
-aggregate = 2080
+aggregate = 2081
 "implicit cast real to int" = 82
-"join left" = 3
 "operator in/2" = 183
 "operator in/3" = 54
 "operator in/4" = 18
@@ -4189,12 +4088,11 @@ aggregate = 2333
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_86.test"]
-pass = 6537
+pass = 6539
 
 [files."test/random/aggregates/slt_good_86.test".unsupported]
 aggregate = 2166
 "implicit cast real to int" = 78
-"join left" = 2
 "operator in/12" = 1
 "operator in/2" = 203
 "operator in/3" = 48
@@ -4205,24 +4103,22 @@ aggregate = 2166
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_87.test"]
-pass = 6533
+pass = 6535
 
 [files."test/random/aggregates/slt_good_87.test".unsupported]
 aggregate = 2200
 "implicit cast real to int" = 77
-"join left" = 2
 "operator in/2" = 200
 "operator in/3" = 64
 "operator in/4" = 23
 "operator in/5" = 9
 
 [files."test/random/aggregates/slt_good_88.test"]
-pass = 6589
+pass = 6590
 
 [files."test/random/aggregates/slt_good_88.test".unsupported]
 aggregate = 2163
 "implicit cast real to int" = 68
-"join left" = 1
 "operator in/11" = 1
 "operator in/2" = 199
 "operator in/3" = 54
@@ -4232,12 +4128,11 @@ aggregate = 2163
 "operator in/7" = 2
 
 [files."test/random/aggregates/slt_good_89.test"]
-pass = 6579
+pass = 6580
 
 [files."test/random/aggregates/slt_good_89.test".unsupported]
 aggregate = 2247
 "implicit cast real to int" = 65
-"join left" = 1
 "operator in/2" = 185
 "operator in/3" = 48
 "operator in/4" = 17
@@ -4246,12 +4141,11 @@ aggregate = 2247
 "operator in/7" = 4
 
 [files."test/random/aggregates/slt_good_9.test"]
-pass = 6572
+pass = 6574
 
 [files."test/random/aggregates/slt_good_9.test".unsupported]
 aggregate = 2113
 "implicit cast real to int" = 82
-"join left" = 2
 "operator in/2" = 220
 "operator in/3" = 67
 "operator in/4" = 20
@@ -4261,12 +4155,11 @@ aggregate = 2113
 "operator in/8" = 2
 
 [files."test/random/aggregates/slt_good_90.test"]
-pass = 6615
+pass = 6617
 
 [files."test/random/aggregates/slt_good_90.test".unsupported]
 aggregate = 2138
 "implicit cast real to int" = 61
-"join left" = 2
 "operator in/2" = 176
 "operator in/3" = 51
 "operator in/4" = 33
@@ -4290,12 +4183,11 @@ aggregate = 2142
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_92.test"]
-pass = 6570
+pass = 6572
 
 [files."test/random/aggregates/slt_good_92.test".unsupported]
 aggregate = 2135
 "implicit cast real to int" = 76
-"join left" = 2
 "operator in/2" = 210
 "operator in/3" = 44
 "operator in/4" = 12
@@ -4330,12 +4222,11 @@ aggregate = 2169
 "operator in/6" = 5
 
 [files."test/random/aggregates/slt_good_95.test"]
-pass = 6630
+pass = 6631
 
 [files."test/random/aggregates/slt_good_95.test".unsupported]
 aggregate = 2151
 "implicit cast real to int" = 68
-"join left" = 1
 "operator in/2" = 184
 "operator in/3" = 57
 "operator in/4" = 27
@@ -4345,12 +4236,11 @@ aggregate = 2151
 "operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_96.test"]
-pass = 6468
+pass = 6469
 
 [files."test/random/aggregates/slt_good_96.test".unsupported]
 aggregate = 2291
 "implicit cast real to int" = 73
-"join left" = 1
 "operator in/2" = 170
 "operator in/3" = 46
 "operator in/4" = 25
@@ -4358,12 +4248,11 @@ aggregate = 2291
 "operator in/6" = 3
 
 [files."test/random/aggregates/slt_good_97.test"]
-pass = 6558
+pass = 6559
 
 [files."test/random/aggregates/slt_good_97.test".unsupported]
 aggregate = 2167
 "implicit cast real to int" = 80
-"join left" = 1
 "operator in/2" = 198
 "operator in/3" = 58
 "operator in/4" = 18
@@ -4373,12 +4262,11 @@ aggregate = 2167
 "operator in/9" = 1
 
 [files."test/random/aggregates/slt_good_98.test"]
-pass = 6561
+pass = 6563
 
 [files."test/random/aggregates/slt_good_98.test".unsupported]
 aggregate = 2112
 "implicit cast real to int" = 77
-"join left" = 2
 "operator in/2" = 229
 "operator in/3" = 61
 "operator in/4" = 19
@@ -4390,9 +4278,8 @@ aggregate = 2112
 pass = 6587
 
 [files."test/random/aggregates/slt_good_99.test".unsupported]
-aggregate = 2138
+aggregate = 2139
 "implicit cast real to int" = 51
-"join left" = 1
 "operator in/2" = 196
 "operator in/3" = 65
 "operator in/4" = 20
@@ -6305,24 +6192,22 @@ exists = 492
 "scalar subquery" = 1300
 
 [files."test/select4.test"]
-pass = 1282
+pass = 1323
 resource_limit = 40
 
 [files."test/select4.test".unsupported]
-"except distinct" = 562
-"intersect distinct" = 48
-"operator in/10" = 4
-"operator in/11" = 3
-"operator in/12" = 3
-"operator in/14" = 1
-"operator in/15" = 4
-"operator in/4" = 207
-"operator in/5" = 232
-"operator in/6" = 282
-"operator in/7" = 281
-"operator in/8" = 298
-"operator in/9" = 264
-"union distinct" = 346
+"operator in/10" = 75
+"operator in/11" = 85
+"operator in/12" = 78
+"operator in/13" = 81
+"operator in/14" = 79
+"operator in/15" = 82
+"operator in/4" = 299
+"operator in/5" = 297
+"operator in/6" = 369
+"operator in/7" = 349
+"operator in/8" = 358
+"operator in/9" = 342
 
 [files."test/select5.test"]
 pass = 740

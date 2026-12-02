@@ -32,13 +32,37 @@ def Plan.rowBound (size : String → Nat) {Γ : Ctx D} : {s : Schema D} → Plan
   | _, .filter p _ => Plan.rowBound size p
   | _, .project p _ => Plan.rowBound size p
   | _, .distinct p => Plan.rowBound size p
-  | _, .join _ l r _ =>
+  | _, .join .inner l r _ =>
     let (a, ma) := Plan.rowBound size l
     let (b, mb) := Plan.rowBound size r
     (a * b, max (a * b) (max ma mb))
-  | _, .setOp _ _ l r =>
+  | _, .join .left l r _ =>
+    let (a, ma) := Plan.rowBound size l
+    let (b, mb) := Plan.rowBound size r
+    let out := a * max b 1
+    (out, max out (max ma mb))
+  | _, .join .full l r _ =>
+    let (a, ma) := Plan.rowBound size l
+    let (b, mb) := Plan.rowBound size r
+    let out := max (a * b) (a + b)
+    (out, max out (max ma mb))
+  | _, .setOp .union _ l r =>
     let (a, ma) := Plan.rowBound size l
     let (b, mb) := Plan.rowBound size r
     (a + b, max (a + b) (max ma mb))
+  | _, .setOp .intersect _ l r =>
+    let (a, ma) := Plan.rowBound size l
+    let (b, mb) := Plan.rowBound size r
+    let out := min a b
+    (out, max out (max ma mb))
+  | _, .setOp .except _ l r =>
+    let (a, ma) := Plan.rowBound size l
+    let (_, mb) := Plan.rowBound size r
+    (a, max a (max ma mb))
+  | _, .limit p _ fetch offset =>
+    let (n, m) := Plan.rowBound size p
+    let after := n - offset
+    let out := match fetch with | some k => min k after | none => after
+    (out, max out m)
 
 end Sqlemma.Runner

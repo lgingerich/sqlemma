@@ -308,6 +308,57 @@ def key2 : Expr P [.row (IT ++ IT)] .int := .var (.here (.there (.there .here)))
 #guard run (.setOp .union false (.scan tT) (.scan tT)) = run (.distinct (.scan tT))
 #guard run (.setOp .union true (.scan tE) (.values (.cons (.cons boom (.cons (txt "x") .nil)) .nil))) = none
 
+-- `join left` and `join full`: NULL padding for unmatched rows, NULL keys never match, errors fail
+def smallL : Plan P [] [.int] :=
+  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 2) .nil) (.cons (.cons (null .int) .nil) .nil)))
+def smallR : Plan P [] [.int] :=
+  .values (.cons (.cons (int 2) .nil) (.cons (.cons (int 2) .nil) (.cons (.cons (int 3) .nil)
+    (.cons (.cons (null .int) .nil) .nil))))
+def jKey0 : Expr P [.row [.int, .int]] .int := c0
+def jKey1 : Expr P [.row [.int, .int]] .int := c1
+
+#guard run (.join .left smallL smallR (.eq jKey0 jKey1)) = some [
+  ["2", "2"], ["2", "2"], ["1", "NULL"], ["NULL", "NULL"]]
+#guard run (.join .full smallL smallR (.eq jKey0 jKey1)) = some [
+  ["2", "2"], ["2", "2"], ["1", "NULL"], ["NULL", "NULL"], ["NULL", "3"], ["NULL", "NULL"]]
+#guard run (.join .left smallL (.values (.nil : Rows P [] [.int])) boomB) = some [
+  ["1", "NULL"], ["2", "NULL"], ["NULL", "NULL"]]
+#guard run (.join .full (.values (.nil : Rows P [] [.int])) smallR boomB) = some [
+  ["NULL", "2"], ["NULL", "2"], ["NULL", "3"], ["NULL", "NULL"]]
+#guard run (.join .left (.values (.nil : Rows P [] [.int])) smallR boomB) = some []
+#guard run (.join .left smallL smallR (.eq (call2 .div (int 1) (call2 .sub jKey0 (int 2))) (int 1))) = none
+#guard run (.join .full smallL smallR (.eq (call2 .div (int 1) (call2 .sub jKey0 (int 2))) (int 1))) = none
+
+-- `setOp intersect` and `setOp except`: `ALL` uses min/monus multiplicities; `DISTINCT` deduplicates
+-- (note `EXCEPT DISTINCT` removes any key present at all on the right, even with lower multiplicity)
+def bagA : Plan P [] [.int] :=
+  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 1) .nil) (.cons (.cons (int 1) .nil)
+    (.cons (.cons (int 2) .nil) (.cons (.cons (null .int) .nil) (.cons (.cons (null .int) .nil) .nil))))))
+def bagB : Plan P [] [.int] :=
+  .values (.cons (.cons (int 1) .nil) (.cons (.cons (int 3) .nil) (.cons (.cons (null .int) .nil) .nil)))
+def errOne : Plan P [] [.int] := .values (.cons (.cons boom .nil) .nil)
+
+#guard run (.setOp .intersect true bagA bagB) = some [["1"], ["NULL"]]
+#guard run (.setOp .intersect false bagA bagB) = some [["1"], ["NULL"]]
+#guard run (.setOp .except true bagA bagB) = some [["1"], ["1"], ["2"], ["NULL"]]
+#guard run (.setOp .except false bagA bagB) = some [["2"]]
+#guard run (.setOp .intersect true (.values (.nil : Rows P [] [.int])) errOne) = none
+#guard run (.setOp .except true (.values (.nil : Rows P [] [.int])) errOne) = none
+-- Non-injective `.real` keys: `-0.0` and `+0.0` share a key class in `INTERSECT`/`EXCEPT`
+def realNeg : Plan P [] [.real] := .values (.cons (.cons (real (-0.0)) .nil) .nil)
+def realPos : Plan P [] [.real] := .values (.cons (.cons (real 0.0) .nil) .nil)
+#guard (run (.setOp .intersect false realNeg realPos)).map List.length = some 1
+#guard run (.setOp .except false realNeg realPos) = some []
+
+-- inner `limit`: sorts, skips offset, takes fetch; errors propagate even on empty slice
+#guard run (.limit (.scan tT) [⟨.int, .here, false, false⟩] (some 2) 1)
+  = some [["1", "a"], ["2", "NULL"]]
+#guard run (.limit (.scan tT) [⟨.int, .here, true, true⟩] (some 2) 0)
+  = some [["NULL", "c"], ["NULL", "c"]]
+#guard run (.limit (.scan tT) [] (some 0) 0) = some []
+#guard run (.limit (.scan tE) [] (some 5) 0) = some []
+#guard run (.limit errOne [] (some 0) 0) = none
+
 /-! ## Queries -/
 
 def q (order : List (SortKey IT)) (fetch : Option Nat) (offset : Nat) : Query P [.int, .text] where
@@ -494,6 +545,22 @@ def scanT0 : Plan P [] IT := .filter scanT (.not (.isNull c0))
 #guard notNulls (.setOp .union false scanT0 scanT0) = [true, false]
 #guard notNulls (.setOp .union true scanT0 scanT) = [false, false]
 #guard notNulls (.setOp .union true scanT0 (.scan tE)) = [false, false]
+-- `left` and `full` outer joins: padded side loses `notNull`; `left` keeps the left side's `notNull`
+#guard notNulls (.join .left scanT0 scanT0 (.eq key0 key2)) = [true, false, false, false]
+#guard notNulls (.join .full scanT0 scanT0 (.eq key0 key2)) = [false, false, false, false]
+-- `intersect` (either side's `notNull`), `except` (left side's `notNull`), `limit` (preserves `notNull`)
+#guard notNulls (.setOp .intersect true scanT0 scanT) = [true, false]
+#guard notNulls (.setOp .intersect false scanT scanT0) = [true, false]
+#guard notNulls (.setOp .except true scanT0 scanT) = [true, false]
+#guard notNulls (.setOp .except false scanT scanT0) = [false, false]
+#guard notNulls (.limit scanT0 [⟨.int, .here, false, false⟩] (some 1) 0) = [true, false]
+-- `Plan.errorFree` on M2.2 constructors
+#guard (Plan.join .left scanT scanT (.eq key0 key2)).errorFree = true
+#guard (Plan.join .full scanT scanT boomB).errorFree = false
+#guard (Plan.setOp .intersect false scanT scanT).errorFree = true
+#guard (Plan.setOp .except true scanT (.filter scanT boomB)).errorFree = false
+#guard (Plan.limit scanT [⟨.int, .here, false, false⟩] (some 2) 1).errorFree = true
+#guard (Plan.limit (.filter scanT boomB) [] (some 0) 0).errorFree = false
 -- Every `true` above holds of what `exec` returns.
 #guard notNullsHold scanT0
 #guard notNullsHold (.filter scanT (.and (.eq c0 (int 1)) (.not (.isNull c1))))

@@ -113,18 +113,22 @@ impl RawExpr {
     }
 }
 
-/// The join kinds of Core's `JoinKind`.
+/// The join kinds of `JoinKind`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JoinKind {
     Inner,
+    Left,
+    Full,
 }
 
-/// The set operations of Core's `SetOp`.
+/// The set operations of `SetOp`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SetOpKind {
     Union,
+    Intersect,
+    Except,
 }
 
 /// A positional, untyped plan.
@@ -156,6 +160,12 @@ pub enum RawPlan {
         all: bool,
         left: Box<RawPlan>,
         right: Box<RawPlan>,
+    },
+    Limit {
+        input: Box<RawPlan>,
+        order: Vec<SortKey>,
+        fetch: Option<u64>,
+        offset: u64,
     },
 }
 

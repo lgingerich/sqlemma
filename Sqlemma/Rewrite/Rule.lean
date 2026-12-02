@@ -137,5 +137,6 @@ def Plan.rewriteExpr (r : ExprRule D) : Rule D
   | _, _, .distinct _ => none
   | _, _, .join k l r' c => (Expr.rewriteFirst r c).map fun (c', g) => (.join k l r' c', g)
   | _, _, .setOp _ _ _ _ => none
+  | _, _, .limit _ _ _ _ => none
 
 end Sqlemma

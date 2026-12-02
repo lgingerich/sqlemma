@@ -239,7 +239,7 @@ theorem project_id {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D} (p : Pl
 /-- Pushing a projection into both inputs of a `UNION ALL`,
 `π[es](l ∪ r) → π[es](l) ∪ π[es](r)`, is unconditionally an equivalence (`Equiv`):
 both sides evaluate `es` on every row of both inputs (`SPEC.md` §6.5). -/
-theorem project_push_union {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
+theorem project_push_union [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
     (l r : Plan D Γ s) (es : Exprs D (.row s :: Γ) s') :
     Equiv C (.project (.setOp .union true l r) es)
       (.setOp .union true (.project l es) (.project r es)) := by
@@ -308,7 +308,7 @@ theorem projectPrune_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
   · cases h
 
 /-- Soundness of `projectPushUnion`. -/
-theorem projectPushUnion_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+theorem projectPushUnion_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} {g : Guarantee} (h : projectPushUnion p = some (q, g)) :
     Rel g C p q := by
   unfold projectPushUnion at h
@@ -362,7 +362,7 @@ example [LawfulDialect D] (t : Table D) {a : D.Ty} (e : Expr D [.row t.schema] a
     (Exprs.deterministic_core [] _)
 
 /-- Concrete example: `project_push_union` on a base table and a filter of it. -/
-example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) {s' : Schema D}
+example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) {s' : Schema D}
     (es : Exprs D [.row t.schema] s') :
     Equiv [] (.project (.setOp .union true (.scan t) (.filter (.scan t) e)) es)
       (.setOp .union true (.project (.scan t) es) (.project (.filter (.scan t) e) es)) :=

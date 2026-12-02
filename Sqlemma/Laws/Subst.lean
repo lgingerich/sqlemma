@@ -110,8 +110,22 @@ theorem eval_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
     congr 1; funext bl br; congr 1; funext xy
     exact congrArg (Outcomes.map truthOf) (evalE_rename M (h.lift_row xy) c)
+  | _, .join .left l r c => by
+    simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_rename M (h.lift_row (Row.append x y)) c)
+  | _, .join .full l r c => by
+    simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_rename M (h.lift_row (Row.append x y)) c)
   | _, .setOp .union _ l r => by
     simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
+  | _, .setOp .intersect _ l r => by
+    simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
+  | _, .setOp .except _ l r => by
+    simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
+  | _, .limit p _ _ _ => by
+    simp only [Plan.rename, eval, eval_rename M h p]
 
 /-- Evaluating renamed `VALUES` rows under an agreeing valuation gives the same
 outcomes. -/
@@ -290,8 +304,22 @@ theorem eval_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
     simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
     congr 1; funext bl br; congr 1; funext xy
     exact congrArg (Outcomes.map truthOf) (evalE_subst M (h.lift_row xy) c)
+  | _, .join .left l r c => by
+    simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_subst M (h.lift_row (Row.append x y)) c)
+  | _, .join .full l r c => by
+    simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_subst M (h.lift_row (Row.append x y)) c)
   | _, .setOp .union _ l r => by
     simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
+  | _, .setOp .intersect _ l r => by
+    simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
+  | _, .setOp .except _ l r => by
+    simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
+  | _, .limit p _ _ _ => by
+    simp only [Plan.subst, eval, eval_subst M h p]
 
 /-- Evaluating substituted `VALUES` rows under an agreeing valuation gives the
 same outcomes. -/

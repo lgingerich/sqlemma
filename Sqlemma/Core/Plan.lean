@@ -29,10 +29,13 @@ structure Table (D : Dialect) where
 structure DB (D : Dialect) where
   rows : (t : Table D) → List (Row D t.schema)
 
-/-- The kind of a join. Core has `inner` only; the other kinds of `SPEC.md` §4.2
-arrive with M2 and M3. -/
+/-- The kind of a join. Core (M1) has `inner`; M2 adds `left` and `full`
+(`RIGHT OUTER JOIN` is desugared as `left` with swapped inputs under `project`);
+the semi/anti/mark/single kinds of `SPEC.md` §4.2 arrive with M3. -/
 inductive JoinKind where
   | inner
+  | left
+  | full
   deriving DecidableEq, Repr
 
 /-- The output schema of a join of kind `k` with inputs of schemas `a` and `b`.
@@ -40,11 +43,13 @@ Defined as `abbrev` so nested joins reduce `JoinKind.out` at `implicit`
 transparency during rewriting and proof automation. -/
 abbrev JoinKind.out (k : JoinKind) (D : Dialect) (a b : Schema D) : Schema D :=
   match k with
-  | .inner => a ++ b
+  | .inner | .left | .full => a ++ b
 
-/-- A set operation. Core has `union` only; `intersect` and `except` arrive with M2. -/
+/-- A set operation (`SPEC.md` §4.2). -/
 inductive SetOp where
   | union
+  | intersect
+  | except
   deriving DecidableEq, Repr
 
 /-- A sort key: a column, its direction, and where its `NULL`s go. `nullsFirst` is
@@ -74,6 +79,25 @@ def sliceRows {α : Type} (offset : Nat) (fetch : Option Nat) (xs : List α) : L
   match fetch with
   | none => window
   | some n => window.take n
+
+/-- Assemble the output rows of a `LEFT` (`includeRight = false`) or `FULL`
+(`includeRight = true`) outer join from row lists `ls`, `rs` and the Boolean
+match matrix `grid` (one row per element of `ls`, one entry per element of
+`rs`). Shared between `exec` and `eval`. -/
+def outerJoinRows {a b : Schema D} (includeRight : Bool)
+    (ls : List (Row D a)) (rs : List (Row D b)) (grid : List (List Bool)) :
+    List (Row D (a ++ b)) :=
+  let matched := (ls.zip grid).flatMap fun (x, row) =>
+    (rs.zip row).filterMap fun (y, m) => if m then some (Row.append x y) else none
+  let unmatchedL := (ls.zip grid).filterMap fun (x, row) =>
+    if row.any id then none else some (Row.append x (Row.nulls b))
+  let unmatchedR :=
+    if includeRight then
+      let matchedR := grid.foldl (List.zipWith (· || ·)) (rs.map fun _ => false)
+      (rs.zip matchedR).filterMap fun (y, m) =>
+        if m then none else some (Row.append (Row.nulls a) y)
+    else []
+  matched ++ unmatchedL ++ unmatchedR
 
 mutual
 
@@ -124,6 +148,9 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type where
       Expr D (.row (a ++ b) :: Γ) D.boolTy → Plan D Γ (k.out D a b)
   /-- A set operation; `all` keeps duplicates. -/
   | setOp {Γ : Ctx D} {s : Schema D} : SetOp → (all : Bool) → Plan D Γ s → Plan D Γ s → Plan D Γ s
+  /-- An inner ordering and row window (`ORDER BY` / `LIMIT` / `OFFSET`). -/
+  | limit {Γ : Ctx D} {s : Schema D} :
+      Plan D Γ s → List (SortKey s) → Option Nat → Nat → Plan D Γ s
 
 /-- The rows of a `values` plan. -/
 inductive Rows (D : Dialect) : Ctx D → Schema D → Type where

@@ -98,8 +98,9 @@ def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .filter p e => p.errorFree && e.errorFree
   | _, .project p es => p.errorFree && es.errorFree
   | _, .distinct p => p.errorFree
-  | _, .join .inner l r c => l.errorFree && r.errorFree && c.errorFree
-  | _, .setOp .union _ l r => l.errorFree && r.errorFree
+  | _, .join _ l r c => l.errorFree && r.errorFree && c.errorFree
+  | _, .setOp _ _ l r => l.errorFree && r.errorFree
+  | _, .limit p _ _ _ => p.errorFree
 
 /-- Whether every row of a `values` plan is guaranteed never to raise a runtime error. -/
 def Rows.errorFree {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
@@ -299,10 +300,24 @@ def Plan.notNullCols {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → ColSet s
       (match i.split with
         | .inl ca => nl.contains ca
         | .inr cb => nr.contains cb) || c.nullRejects i
+  | _, .join .left (a := a) (b := b) l _ _ =>
+    let nl := l.notNullCols
+    .ofFn (a ++ b) fun i =>
+      match i.split with
+      | .inl ca => nl.contains ca
+      | .inr _ => false
+  | _, .join .full (a := a) (b := b) _ _ _ =>
+    .ofFn (a ++ b) fun _ => false
   | s, .setOp .union _ l r =>
     let nl := l.notNullCols
     let nr := r.notNullCols
     .ofFn s fun i => nl.contains i && nr.contains i
+  | s, .setOp .intersect _ l r =>
+    let nl := l.notNullCols
+    let nr := r.notNullCols
+    .ofFn s fun i => nl.contains i || nr.contains i
+  | _, .setOp .except _ l _ => l.notNullCols
+  | _, .limit p _ _ _ => p.notNullCols
 
 /-- The columns that are non-`NULL` in every row of a `values` plan: all of them
 when there is no row. -/
@@ -371,7 +386,11 @@ def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .filter p _ => p.deterministic
   | _, .project p _ => p.deterministic
   | s, .distinct p => s.all D.keyIsId && p.deterministic
-  | _, .join .inner l r _ => l.deterministic && r.deterministic
+  | _, .join _ l r _ => l.deterministic && r.deterministic
   | s, .setOp .union all l r => (all || s.all D.keyIsId) && l.deterministic && r.deterministic
+  | s, .setOp .intersect _ l r => s.all D.keyIsId && l.deterministic && r.deterministic
+  | s, .setOp .except _ l r => s.all D.keyIsId && l.deterministic && r.deterministic
+  | _, .limit p _ fetch offset =>
+    (fetch == some 0 || (offset == 0 && fetch.isNone)) && p.deterministic
 
 end Sqlemma

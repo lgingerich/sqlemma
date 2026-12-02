@@ -313,8 +313,8 @@ theorem distinct_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s
   fun M hM ρ => Outcomes.Rel.bind (hp M hM ρ) (fun _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Plan.join` in both input plans and its join condition. -/
-theorem join_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
-    (k : JoinKind) {l₁ l₂ : Plan D Γ a} {r₁ r₂ : Plan D Γ b}
+theorem join_congr [LawfulDialect D] {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} (k : JoinKind) {l₁ l₂ : Plan D Γ a} {r₁ r₂ : Plan D Γ b}
     {c₁ c₂ : Expr D (.row (a ++ b) :: Γ) D.boolTy}
     (hl : Rel g C l₁ l₂) (hr : Rel g C r₁ r₂) (hc : Expr.Rel g C c₁ c₂) :
     Rel g C (.join k l₁ r₁ c₁) (.join k l₂ r₂ c₂) := by
@@ -328,10 +328,28 @@ theorem join_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {a b :
             obtain ⟨x, hx⟩ := evalE_nonempty M (.row xy ρ) c₁
             exact ⟨x.map truthOf, x, hx, rfl⟩)
           (fun xy => Outcomes.Rel.map truthOf (hc M hM (.row xy ρ)))
+  | left =>
+    intro M hM ρ
+    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
+      (hl M hM ρ) (hr M hM ρ) fun bl br =>
+        Outcomes.Rel.evalOuterJoin false bl br
+          (fun x y => by
+            obtain ⟨v, hv⟩ := evalE_nonempty M (.row (Row.append x y) ρ) c₁
+            exact ⟨v.map truthOf, v, hv, rfl⟩)
+          (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
+  | full =>
+    intro M hM ρ
+    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
+      (hl M hM ρ) (hr M hM ρ) fun bl br =>
+        Outcomes.Rel.evalOuterJoin true bl br
+          (fun x y => by
+            obtain ⟨v, hv⟩ := evalE_nonempty M (.row (Row.append x y) ρ) c₁
+            exact ⟨v.map truthOf, v, hv, rfl⟩)
+          (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
 
 /-- Congruence of `Plan.setOp` in both input plans. -/
-theorem setOp_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    (op : SetOp) (all : Bool) {l₁ l₂ r₁ r₂ : Plan D Γ s}
+theorem setOp_congr [LawfulDialect D] {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} (op : SetOp) (all : Bool) {l₁ l₂ r₁ r₂ : Plan D Γ s}
     (hl : Rel g C l₁ l₂) (hr : Rel g C r₁ r₂) :
     Rel g C (.setOp op all l₁ r₁) (.setOp op all l₂ r₂) := by
   cases op with
@@ -339,6 +357,21 @@ theorem setOp_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : 
     intro M hM ρ
     exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
       (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+  | intersect =>
+    intro M hM ρ
+    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
+      (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+  | except =>
+    intro M hM ρ
+    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
+      (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+
+/-- Congruence of `Plan.limit` in its input plan. -/
+theorem limit_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    {p₁ p₂ : Plan D Γ s} (keys : List (SortKey s)) (fetch : Option Nat) (offset : Nat)
+    (hp : Rel g C p₁ p₂) :
+    Rel g C (.limit p₁ keys fetch offset) (.limit p₂ keys fetch offset) :=
+  fun M hM ρ => Outcomes.Rel.bind (hp M hM ρ) (fun _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Query` in its underlying plan. -/
 theorem query_congr {g : Guarantee} {C : List (Constraint D)} {full out : Schema D}

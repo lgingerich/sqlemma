@@ -144,7 +144,7 @@ theorem filter_true [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s 
 
 /-- Both sides of `filter_false`, related by `g` when either `g` removes errors or
 `p` cannot fail: the filter is empty unless `p` fails, and then it fails too. -/
-private theorem filter_false_rel {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D Γ}
+private theorem filter_false_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D Γ}
     (p : Plan D Γ s) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true) {g : Guarantee}
     (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ .error () ∉ eval M ρ p)) :
     Outcomes.Rel g (eval M ρ (.filter p (.lit v))) (eval M ρ (.values .nil)) := by
@@ -156,7 +156,7 @@ private theorem filter_false_rel {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ :
 /-- Replacing a filter on a literal that is not `TRUE` (`FALSE` or `NULL`) by the
 empty `values`, `σ[FALSE](p) → ∅`, is an equivalence (`Equiv`) when `p` is
 semantically error-free (`SPEC.md` §6.5). -/
-theorem filter_false_equiv {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+theorem filter_false_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
     (hp : Plan.ErrorFree C p) :
     Equiv C (.filter p (.lit v)) (.values .nil) :=
@@ -165,7 +165,7 @@ theorem filter_false_equiv {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
 /-- Replacing a filter on a literal that is not `TRUE` (`FALSE` or `NULL`) by the
 empty `values`, `σ[FALSE](p) → ∅`, is unconditionally an error-removing
 refinement (`RefinesRemoveErr`): `p` is no longer evaluated (`SPEC.md` §6.5). -/
-theorem filter_false {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+theorem filter_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true) :
     RefinesRemoveErr C (.filter p (.lit v)) (.values .nil) :=
   fun _ _ _ => filter_false_rel p v hv (Or.inl rfl)
@@ -175,7 +175,7 @@ theorem filter_false {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
 /-- Pushing a filter into both inputs of a `UNION ALL`,
 `σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)`, is unconditionally an equivalence (`Equiv`):
 both sides evaluate `e` on every row of both inputs (`SPEC.md` §6.5). -/
-theorem filter_push_union {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+theorem filter_push_union [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (l r : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy) :
     Equiv C (.filter (.setOp .union true l r) e) (.setOp .union true (.filter l e) (.filter r e)) := by
   intro M _ ρ
@@ -252,7 +252,7 @@ theorem filterFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
   · cases h
 
 /-- Soundness of `filterPushUnion`. -/
-theorem filterPushUnion_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+theorem filterPushUnion_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} {g : Guarantee} (h : filterPushUnion p = some (q, g)) :
     Rel g C p q := by
   unfold filterPushUnion at h
@@ -317,7 +317,7 @@ example [LawfulDialect D] {s : Schema D} (p : Plan D [] s) :
   filter_false p (some (D.ofBool false)) (by rw [truthOf_ofBool]; exact nofun)
 
 /-- Concrete example: `filter_push_union` on a base table and a filter of it. -/
-example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
+example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
     Equiv []
       (.filter (.setOp .union true (.scan t) (.filter (.scan t) (.not e))) e)
       (.setOp .union true (.filter (.scan t) e) (.filter (.filter (.scan t) (.not e)) e)) :=

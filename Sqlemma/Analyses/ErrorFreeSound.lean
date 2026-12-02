@@ -4,6 +4,7 @@ public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.Lawful
+public import Sqlemma.Core.OuterJoin
 
 /-!
 # Soundness of `errorFree`, and determinism of Core expressions
@@ -119,6 +120,16 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
     exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1) (eval_errorFree M ρ r h.1.2)
       fun _ _ _ _ => error_not_mem_evalBagFilter fun xy =>
         Outcomes.error_not_mem_map (evalE_errorFree M (.row xy ρ) c h.2)
+  | _, .join .left l r c, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1) (eval_errorFree M ρ r h.1.2)
+      fun bl br _ _ => error_not_mem_evalOuterJoin false bl br fun x y =>
+        Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
+  | _, .join .full l r c, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1) (eval_errorFree M ρ r h.1.2)
+      fun bl br _ _ => error_not_mem_evalOuterJoin true bl br fun x y =>
+        Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
   | _, .setOp .union all l r, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h
     refine Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1) (eval_errorFree M ρ r h.2)
@@ -126,6 +137,16 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
     cases all with
     | true => exact Outcomes.error_not_mem_pure _
     | false => exact error_not_mem_distinctOutcomes _
+  | _, .setOp .intersect _ l r, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1) (eval_errorFree M ρ r h.2)
+      fun _ _ _ _ ⟨_, _, heq⟩ => by cases heq
+  | _, .setOp .except _ l r, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1) (eval_errorFree M ρ r h.2)
+      fun _ _ _ _ ⟨_, _, heq⟩ => by cases heq
+  | _, .limit p _ _ _, h =>
+    Outcomes.error_not_mem_bind (eval_errorFree M ρ p h) fun _ _ ⟨_, _, _, heq⟩ => by cases heq
 
 /-- If `rs.errorFree = true`, then `evalRows M ρ rs` never contains `.error ()`. -/
 theorem evalRows_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :

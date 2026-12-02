@@ -50,6 +50,9 @@ def join (kind : String) (l r on : Json) : Json :=
   json% {"join": {"kind": $(kind), "left": $(l), "right": $(r), "on": $(on)}}
 def setOp (op : String) (all : Bool) (l r : Json) : Json :=
   json% {"setOp": {"op": $(op), "all": $(all), "left": $(l), "right": $(r)}}
+def limit (p : Json) (order : List Json := []) (fetch : Option Nat := none) (offset : Nat := 0) :
+    Json :=
+  json% {"limit": {"input": $(p), "order": $(order), "fetch": $(fetch), "offset": $(offset)}}
 /-- `SELECT es` with no `FROM`. -/
 def select (es : List Json) : Json := project (values 0 [[]]) es
 
@@ -157,10 +160,23 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
 #guard answer r#"{"op":"reset","tables":["t"]}"# = malformed "unknown field `tables` in request `reset`"
 #guard answer (Json.mkObj [("op", "query"), ("query", rawQuery (scan "t") 0), ("maxRows", (7 : Nat))]).compress
   = malformed "unknown field `maxRows` in request `query`"
-#guard answer (query (join "left" (scan "t") (scan "t") (bool true)) 0)
-  = malformed "unknown join kind `left`"
-#guard answer (query (setOp "intersect" true (scan "t") (scan "t")) 0)
-  = malformed "unknown set operation `intersect`"
+#guard parseRequest (query (join "left" (scan "t") (scan "t") (bool true)) 0)
+  matches .ok (.query ⟨.join .left (.scan "t") (.scan "t") _, [], none, 0, 0⟩)
+#guard parseRequest (query (join "full" (scan "t") (scan "t") (bool true)) 0)
+  matches .ok (.query ⟨.join .full (.scan "t") (.scan "t") _, [], none, 0, 0⟩)
+#guard parseRequest (query (setOp "intersect" true (scan "t") (scan "t")) 0)
+  matches .ok (.query ⟨.setOp .intersect true (.scan "t") (.scan "t"), [], none, 0, 0⟩)
+#guard parseRequest (query (setOp "except" false (scan "t") (scan "t")) 0)
+  matches .ok (.query ⟨.setOp .except false (.scan "t") (.scan "t"), [], none, 0, 0⟩)
+#guard parseRequest (query (limit (scan "t") [key 0 true false] (some 2) 1) 1)
+  matches .ok (.query ⟨.limit (.scan "t") [⟨0, true, false⟩] (some 2) 1, [], none, 0, 1⟩)
+#guard answer (query (Json.mkObj [("limit", json% {"input": $(scan "t"), "order": [], "fetch": null,
+    "offset": 0, "ties": true})]) 0)
+  = malformed "unknown field `ties` in `limit`"
+#guard answer (query (join "semi" (scan "t") (scan "t") (bool true)) 0)
+  = malformed "unknown join kind `semi`"
+#guard answer (query (setOp "minus" true (scan "t") (scan "t")) 0)
+  = malformed "unknown set operation `minus`"
 #guard answer r#"{"op":"vacuum"}"# = malformed "unknown op `vacuum`"
 #guard answer "{\"op\":\"reset\"" = malformed "offset 13: unexpected end of input"
 #guard answer "not json" = malformed "offset 0: expected: null"
@@ -171,7 +187,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":3}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":4}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -336,10 +352,29 @@ changes with any message shape, on both sides. -/
   = r#"{"rows":{"rows":[[1,"a"],[null,"b"],[3,null]],"types":["int","text"]}}"#
 #guard withT (query (setOp "union" true (select [int 7, txt "z"]) (scan "t")) 1)
   = r#"{"rows":{"rows":[[7],[1],[null],[3],[1]],"types":["int"]}}"#
--- `all = false` is elaborated as sent: `exec` defines the `DISTINCT` union, which the
--- front end does not send in M1 (`SPEC.md` §2, staging rule).
+-- Outer joins (`LEFT`, `FULL`), `INTERSECT` / `EXCEPT` (`ALL` and `DISTINCT`), and inner `LIMIT`.
+#guard withT (query (project (join "left" (scan "t") (values 1 [[int 3]]) (bin "eq" (col 0) (col 2)))
+    [col 0, col 2]) 2)
+  = r#"{"rows":{"rows":[[3,3],[1,null],[null,null],[1,null]],"types":["int","int"]}}"#
+#guard withT (query (project (join "full" (values 1 [[int 1], [int 2]]) (values 1 [[int 2], [int 3]])
+    (bin "eq" (col 0) (col 1))) [col 0, col 1]) 2)
+  = r#"{"rows":{"rows":[[2,2],[1,null],[null,3]],"types":["int","int"]}}"#
 #guard withT (query (setOp "union" false (select [int 1, txt "a"]) (scan "t")) 2)
   = r#"{"rows":{"rows":[[1,"a"],[null,"b"],[3,null]],"types":["int","text"]}}"#
+#guard withT (query (setOp "intersect" true (values 1 [[int 1], [int 1], [int 1]])
+    (project (scan "t") [col 0])) 1)
+  = r#"{"rows":{"rows":[[1],[1]],"types":["int"]}}"#
+#guard withT (query (setOp "intersect" false (values 1 [[int 1], [int 1], [int 1]])
+    (project (scan "t") [col 0])) 1)
+  = r#"{"rows":{"rows":[[1]],"types":["int"]}}"#
+#guard withT (query (setOp "except" true (values 1 [[int 1], [int 1], [int 1], [int 9]])
+    (project (scan "t") [col 0])) 1)
+  = r#"{"rows":{"rows":[[1],[9]],"types":["int"]}}"#
+#guard withT (query (setOp "except" false (values 1 [[int 1], [int 1], [int 1], [int 9], [int 9]])
+    (project (scan "t") [col 0])) 1)
+  = r#"{"rows":{"rows":[[9]],"types":["int"]}}"#
+#guard withT (query (limit (scan "t") [key 0 false false] (some 2) 1) 1)
+  = r#"{"rows":{"rows":[[1],[3]],"types":["int"]}}"#
 -- Ordering on a column that is not returned, with `NULLS LAST`, offset and fetch.
 #guard withT (query (project (scan "t") [col 1, col 0]) 1 [key 1 true false] (some 2) 1)
   = r#"{"rows":{"rows":[["a"],["a"]],"types":["text"]}}"#

@@ -195,6 +195,11 @@ abbrev nil : Row D [] := HList.nil
 /-- The concatenation of two rows, as produced by a join. -/
 abbrev append {a b : Schema D} (x : Row D a) (y : Row D b) : Row D (a ++ b) := HList.append x y
 
+/-- The row of `NULL`s for schema `s` (used for outer-join padding). -/
+def nulls : (s : Schema D) → Row D s
+  | [] => .nil
+  | _ :: s => .cons none (nulls s)
+
 /-- Whether any column of the row is `NULL`. -/
 def hasNull : {s : Schema D} → Row D s → Bool
   | [], .nil => false

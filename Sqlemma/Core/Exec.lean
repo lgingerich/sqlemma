@@ -40,6 +40,30 @@ conformance corpus makes it too slow, the upgrade is to hash or sort by key when
 the dialect provides one. -/
 def dedupKey {s : Schema D} (rows : List (Row D s)) : List (Row D s) := dedupKeyFrom [] rows
 
+/-- Remove the first row in `rs` that is key-equal to `x`, returning the
+remaining rows if one was found. -/
+def removeFirstKey {s : Schema D} (x : Row D s) : List (Row D s) → Option (List (Row D s))
+  | [] => none
+  | y :: ys =>
+    if Row.keyEq x y then some ys
+    else (removeFirstKey x ys).map (y :: ·)
+
+/-- `INTERSECT ALL`: keep `min m n` rows per key class from `ls` against `rs`. -/
+def intersectAll {s : Schema D} : List (Row D s) → List (Row D s) → List (Row D s)
+  | [], _ => []
+  | x :: xs, rs =>
+    match removeFirstKey x rs with
+    | some rs' => x :: intersectAll xs rs'
+    | none => intersectAll xs rs
+
+/-- `EXCEPT ALL`: keep `m - n` rows per key class from `ls` not matched in `rs`. -/
+def exceptAll {s : Schema D} : List (Row D s) → List (Row D s) → List (Row D s)
+  | [], _ => []
+  | x :: xs, rs =>
+    match removeFirstKey x rs with
+    | some rs' => exceptAll xs rs'
+    | none => x :: exceptAll xs rs
+
 mutual
 
 /-- Evaluate an expression under a valuation of its context. -/
@@ -112,10 +136,36 @@ def exec (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     pairs.filterMapM fun xy => do
       let v ← execE env db (.row xy ρ) c
       pure (if truthOf v = some true then some xy else none)
+  | _, .join .left l r c => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    let grid ← ls.mapM fun x => rs.mapM fun y => do
+      let v ← execE env db (.row (Row.append x y) ρ) c
+      pure (truthOf v == some true)
+    pure (outerJoinRows false ls rs grid)
+  | _, .join .full l r c => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    let grid ← ls.mapM fun x => rs.mapM fun y => do
+      let v ← execE env db (.row (Row.append x y) ρ) c
+      pure (truthOf v == some true)
+    pure (outerJoinRows true ls rs grid)
   | _, .setOp .union all l r => do
     let ls ← exec env db ρ l
     let rs ← exec env db ρ r
     pure (if all then ls ++ rs else dedupKey (ls ++ rs))
+  | _, .setOp .intersect all l r => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    pure (if all then intersectAll ls rs else dedupKey (ls.filter fun x => rs.any (Row.keyEq x ·)))
+  | _, .setOp .except all l r => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    pure (if all then exceptAll ls rs else dedupKey (ls.filter fun x => !rs.any (Row.keyEq x ·)))
+  | _, .limit p keys fetch offset => do
+    let rows ← exec env db ρ p
+    let sorted := rows.mergeSort fun x y => cmpRows keys x y != .gt
+    pure (sliceRows offset fetch sorted)
 
 /-- Evaluate the rows of a `values` plan. -/
 def execRows (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :

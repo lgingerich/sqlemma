@@ -3,6 +3,7 @@ module
 public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.BagFilter
+public import Sqlemma.Core.OuterJoin
 public import Sqlemma.Core.Truth
 
 /-!
@@ -318,6 +319,19 @@ theorem evalEs_get (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     cases Outcomes.ok_mem_pure.mp h
     exact evalEs_get M ρ es c hxs'
 
+private theorem Row.get_ne_none_of_key_eq : {s : Schema D} → {x y : Row D s} →
+    Row.key x = Row.key y → ∀ {t : D.Ty} (i : Col s t), x.get i ≠ none → y.get i ≠ none
+  | _ :: _, .cons vx _, .cons vy _, h, _, .here, hx => by
+    have hval := (HList.cons.inj h).1
+    intro hnull
+    change vy = none at hnull
+    rw [hnull] at hval
+    cases vx with
+    | none => exact hx rfl
+    | some _ => cases hval
+  | _ :: _, .cons _ xs, .cons _ ys, h, _, .there i, hx =>
+    Row.get_ne_none_of_key_eq (HList.cons.inj h).2 i hx
+
 mutual
 
 /-- No row a plan returns is `NULL` at a column of `p.notNullCols`. -/
@@ -368,6 +382,26 @@ theorem eval_notNullCols [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valu
         exact eval_notNullCols M ρ r' br hbr y hy t cb h
     · obtain ⟨v, hv, hvt⟩ := Outcomes.ok_mem_map.mp htrue
       exact fun hnull => evalE_nullRejects M ρ h hnull hv hvt.symm
+  | _, .join .left l _ _, b, hb, r, hr, t, i, h => by
+    obtain ⟨bl, br, hbl, _, hb⟩ := Outcomes.ok_mem_both.mp hb
+    obtain ⟨ls, rs, hls, _, hmap⟩ := hb
+    obtain ⟨grid, _, hgrid⟩ := Outcomes.ok_mem_map.mp hmap
+    subst hgrid
+    simp only [Plan.notNullCols, ColSet.contains_ofFn] at h
+    cases hs : i.split with
+    | inr cb => rw [hs] at h; cases h
+    | inl ca =>
+      rw [hs] at h
+      obtain ⟨x, hx, hrow⟩ := mem_outerJoinRows_left (Multiset.mem_coe.mp hr)
+      have hxbl : x ∈ bl := hls ▸ Multiset.mem_coe.mpr hx
+      rw [← Col.eq_inl_of_split i hs]
+      rcases hrow with ⟨y, _, rfl⟩ | rfl
+      · rw [Row.get_append_inl]
+        exact eval_notNullCols M ρ l bl hbl x hxbl t ca h
+      · rw [Row.get_append_inl]
+        exact eval_notNullCols M ρ l bl hbl x hxbl t ca h
+  | _, .join .full _ _ _, _, _, _, _, _, _, h => by
+    simp only [Plan.notNullCols, ColSet.contains_ofFn, Bool.false_eq_true] at h
   | _, .setOp .union all l r', b, hb, r, hr, t, i, h => by
     obtain ⟨bl, br, hbl, hbr, hb⟩ := Outcomes.ok_mem_both.mp hb
     simp only [Plan.notNullCols, ColSet.contains_ofFn, Bool.and_eq_true] at h
@@ -383,6 +417,45 @@ theorem eval_notNullCols [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valu
     rcases Multiset.mem_add.mp hmem with hm | hm
     · exact eval_notNullCols M ρ l bl hbl r hm t i h.1
     · exact eval_notNullCols M ρ r' br hbr r hm t i h.2
+  | _, .setOp .intersect all l r', b, hb, r, hr, t, i, h => by
+    obtain ⟨bl, br, hbl, hbr, hmem⟩ := Outcomes.ok_mem_both.mp hb
+    obtain ⟨out, hrep, hout⟩ := hmem
+    cases hout
+    simp only [Plan.notNullCols, ColSet.contains_ofFn, Bool.or_eq_true] at h
+    have hcnt : 0 < (b.map Row.key).count (Row.key r) :=
+      Multiset.count_pos.mpr (Multiset.mem_map.mpr ⟨r, hr, rfl⟩)
+    have hspec := hrep.2 (Row.key r)
+    rw [hspec] at hcnt
+    have hboth : 0 < (bl.map Row.key).count (Row.key r) ∧ 0 < (br.map Row.key).count (Row.key r) := by
+      cases all with
+      | true =>
+        simp only [↓reduceIte] at hcnt
+        omega
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte] at hcnt
+        split at hcnt
+        · rename_i hpos; exact hpos
+        · omega
+    rcases h with hl | hr'
+    · obtain ⟨x, hx, hkx⟩ := Multiset.mem_map.mp (Multiset.count_pos.mp hboth.1)
+      exact Row.get_ne_none_of_key_eq hkx i (eval_notNullCols M ρ l bl hbl x hx t i hl)
+    · obtain ⟨y, hy, hky⟩ := Multiset.mem_map.mp (Multiset.count_pos.mp hboth.2)
+      exact Row.get_ne_none_of_key_eq hky i (eval_notNullCols M ρ r' br hbr y hy t i hr')
+  | _, .setOp .except _ l _, b, hb, r, hr, t, i, h => by
+    obtain ⟨bl, _, hbl, _, hmem⟩ := Outcomes.ok_mem_both.mp hb
+    obtain ⟨out, hrep, hout⟩ := hmem
+    cases hout
+    exact eval_notNullCols M ρ l bl hbl r (hrep.1 r hr) t i h
+  | _, .limit p _ fetch offset, b, hb, r, hr, t, i, h => by
+    obtain ⟨b₀, hb₀, hmem⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨xs, hxs, _, hout⟩ := hmem
+    cases hout
+    have hrxs : r ∈ xs := by
+      have hmem : r ∈ sliceRows offset fetch xs := Multiset.mem_coe.mp hr
+      cases fetch with
+      | none => exact List.mem_of_mem_drop hmem
+      | some n => exact List.mem_of_mem_drop (List.mem_of_mem_take hmem)
+    exact eval_notNullCols M ρ p b₀ hb₀ r (hxs ▸ Multiset.mem_coe.mpr hrxs) t i h
 
 /-- No row of a `values` plan is `NULL` at a column of `rs.notNullCols`. -/
 theorem evalRows_notNullCols [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :

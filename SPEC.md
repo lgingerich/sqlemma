@@ -348,7 +348,7 @@ On a query with a constant subexpression that can fail, PostgreSQL is therefore 
 | `project p es` | One output row per input row |
 | `distinct p` | One member of each key class of `p` |
 | `join inner/left/full` | Pairs on which the condition is `TRUE`; unmatched rows padded with `NULL` on the outer sides |
-| `setOp` | Per key class with multiplicities `m`, `n`: `UNION ALL` gives `m + n`; `INTERSECT ALL` gives `min m n`; `EXCEPT ALL` gives `m − n` floored at zero; the `DISTINCT` forms give at most one |
+| `setOp` | Per key class with multiplicities `m`, `n`: `UNION ALL` gives `m + n` (distinct: `1` if `m + n > 0`); `INTERSECT ALL` gives `min m n` with representatives from `bl + br` (distinct: `1` if `m > 0 ∧ n > 0`); `EXCEPT ALL` gives `m − n` floored at zero with representatives from `bl` (distinct: `1` if `m > 0 ∧ n = 0`, never keeping a key present on the right) |
 | `aggregate p g aggs` | For `keys`: one row per non-empty key class. For `scalar`: exactly one row. Each call filters, projects its arguments, deduplicates by key if `distinct`, takes any permutation consistent with its sort keys, and applies `evalAgg` |
 | `limit p keys fetch offset` | Any ordering of `p` consistent with `keys`; drop `offset` rows, keep `fetch` |
 | `join semi` / `anti` | Left rows with some / no right row making the condition `TRUE` |
@@ -616,6 +616,7 @@ sqlemma/
 │   │   ├── OutcomesRel.lean    -- Outcomes.Rel preorder and congruence     proof
 │   │   ├── Bag.lean            -- evalBagMap and distinctOutcomes algebra  proof
 │   │   ├── BagFilter.lean      -- evalBagFilter algebra                    proof
+│   │   ├── OuterJoin.lean      -- outer-join, set-op and limit combinators proof
 │   │   └── ExecSound.lean      -- agreement, totality                      proof
 │   ├── Dialects/
 │   │   ├── Postgres.lean       -- the first instance (PostgreSQL)          compute

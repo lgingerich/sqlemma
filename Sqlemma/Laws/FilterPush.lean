@@ -405,7 +405,7 @@ private theorem proj_right_mem {a b : Schema D} (bl : Bag D a) (br' : Bag D b) (
 `σ[e'](l ⋈[c] r) → σ[e](l) ⋈[c] r` where `e'` is `e` read on the left columns,
 is an equivalence (`Equiv`) when `e` is semantically error-free and
 deterministic and `c` is semantically error-free (`SPEC.md` §6.5). -/
-theorem filter_push_join_left_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+theorem filter_push_join_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
     (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (e : Expr D (.row a :: Γ) D.boolTy) (he : Expr.ErrorFree C e)
     (he_det : Expr.Deterministic C e) (hc : Expr.ErrorFree C c) :
@@ -441,7 +441,7 @@ error-free: `c` is evaluated only on the pairs whose left row `e` keeps
 (`SPEC.md` §6.5). Without it this is not a law: the pushed filter evaluates `e`
 on left rows that have no pair, for instance when `r` is empty
 (`Tests/Filter.lean`). -/
-theorem filter_push_join_left {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+theorem filter_push_join_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
     (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (e : Expr D (.row a :: Γ) D.boolTy) (he : Expr.ErrorFree C e) :
     RefinesRemoveErr C (.filter (.join .inner l r c) (e.rename (Ren.mapHead Col.inl)))
@@ -473,7 +473,7 @@ theorem filter_push_join_left {C : List (Constraint D)} {Γ : Ctx D} {a b : Sche
 `σ[e'](l ⋈[c] r) → l ⋈[c] σ[e](r)` where `e'` is `e` read on the right columns,
 is an equivalence (`Equiv`) when `e` is semantically error-free and
 deterministic and `c` is semantically error-free (`SPEC.md` §6.5). -/
-theorem filter_push_join_right_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+theorem filter_push_join_right_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
     (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (e : Expr D (.row b :: Γ) D.boolTy) (he : Expr.ErrorFree C e)
     (he_det : Expr.Deterministic C e) (hc : Expr.ErrorFree C c) :
@@ -506,7 +506,7 @@ theorem filter_push_join_right_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b
 is an error-removing refinement (`RefinesRemoveErr`) when `e` is semantically
 error-free: `c` is evaluated only on the pairs whose right row `e` keeps
 (`SPEC.md` §6.5). -/
-theorem filter_push_join_right {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+theorem filter_push_join_right [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
     (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (e : Expr D (.row b :: Γ) D.boolTy) (he : Expr.ErrorFree C e) :
     RefinesRemoveErr C (.filter (.join .inner l r c) (e.rename (Ren.mapHead Col.inr)))
@@ -571,11 +571,18 @@ theorem filterPushProject_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
 theorem filterIntoJoin_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterIntoJoin p = some (q, g)) :
     Rel g C p q := by
-  unfold filterIntoJoin at h
-  split at h
-  · obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact filter_into_join _ _ _ _ (Expr.errorFree_sound he)
-  · cases h
+  cases p with
+  | filter p₀ e =>
+    cases p₀ with
+    | join k l r c =>
+      cases k with
+      | inner =>
+        simp only [filterIntoJoin] at h
+        obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        exact filter_into_join _ _ _ _ (Expr.errorFree_sound he)
+      | _ => simp only [filterIntoJoin, reduceCtorEq] at h
+    | _ => simp only [filterIntoJoin, reduceCtorEq] at h
+  | _ => simp only [filterIntoJoin, reduceCtorEq] at h
 
 /-- Soundness of `filterPushJoinLeft`. The rule reads the predicate on the left
 columns with `renameOpt`, which the renaming back to the join's columns inverts
@@ -583,43 +590,57 @@ columns with `renameOpt`, which the renaming back to the join's columns inverts
 theorem filterPushJoinLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterPushJoinLeft p = some (q, g)) :
     Rel g C p q := by
-  unfold filterPushJoinLeft at h
-  split at h
-  · rename_i a b l r c e
-    split at h
-    · rename_i e' hren
-      obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-      rw [← Expr.rename_renameOpt
-        (PRen.mapHead_rightInv fun col _ hc => Col.inl_of_dropRight col hc) e hren]
-      by_cases hc : c.errorFree = true
-      · simp only [hc]
-        exact filter_push_join_left_equiv l r c e' (Expr.errorFree_sound he)
-          (Expr.deterministic_core C _) (Expr.errorFree_sound hc)
-      · simp only [hc]
-        exact filter_push_join_left l r c e' (Expr.errorFree_sound he)
-    · cases h
-  · cases h
+  cases p with
+  | filter p₀ e =>
+    cases p₀ with
+    | join k l r c =>
+      cases k with
+      | inner =>
+        simp only [filterPushJoinLeft] at h
+        cases hren : e.renameOpt (PRen.mapHead Col.dropRight) with
+        | none => simp only [hren, reduceCtorEq] at h
+        | some e' =>
+          simp only [hren] at h
+          obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+          rw [← Expr.rename_renameOpt
+            (PRen.mapHead_rightInv fun col _ hc => Col.inl_of_dropRight col hc) e hren]
+          by_cases hc : c.errorFree = true
+          · simp only [hc]
+            exact filter_push_join_left_equiv l r c e' (Expr.errorFree_sound he)
+              (Expr.deterministic_core C _) (Expr.errorFree_sound hc)
+          · simp only [hc]
+            exact filter_push_join_left l r c e' (Expr.errorFree_sound he)
+      | _ => simp only [filterPushJoinLeft, reduceCtorEq] at h
+    | _ => simp only [filterPushJoinLeft, reduceCtorEq] at h
+  | _ => simp only [filterPushJoinLeft, reduceCtorEq] at h
 
 /-- Soundness of `filterPushJoinRight`. -/
 theorem filterPushJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterPushJoinRight p = some (q, g)) :
     Rel g C p q := by
-  unfold filterPushJoinRight at h
-  split at h
-  · rename_i a b l r c e
-    split at h
-    · rename_i e' hren
-      obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-      rw [← Expr.rename_renameOpt
-        (PRen.mapHead_rightInv fun col _ hc => Col.inr_of_dropLeft col hc) e hren]
-      by_cases hc : c.errorFree = true
-      · simp only [hc]
-        exact filter_push_join_right_equiv l r c e' (Expr.errorFree_sound he)
-          (Expr.deterministic_core C _) (Expr.errorFree_sound hc)
-      · simp only [hc]
-        exact filter_push_join_right l r c e' (Expr.errorFree_sound he)
-    · cases h
-  · cases h
+  cases p with
+  | filter p₀ e =>
+    cases p₀ with
+    | join k l r c =>
+      cases k with
+      | inner =>
+        simp only [filterPushJoinRight] at h
+        cases hren : e.renameOpt (PRen.mapHead Col.dropLeft) with
+        | none => simp only [hren, reduceCtorEq] at h
+        | some e' =>
+          simp only [hren] at h
+          obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+          rw [← Expr.rename_renameOpt
+            (PRen.mapHead_rightInv fun col _ hc => Col.inr_of_dropLeft col hc) e hren]
+          by_cases hc : c.errorFree = true
+          · simp only [hc]
+            exact filter_push_join_right_equiv l r c e' (Expr.errorFree_sound he)
+              (Expr.deterministic_core C _) (Expr.errorFree_sound hc)
+          · simp only [hc]
+            exact filter_push_join_right l r c e' (Expr.errorFree_sound he)
+      | _ => simp only [filterPushJoinRight, reduceCtorEq] at h
+    | _ => simp only [filterPushJoinRight, reduceCtorEq] at h
+  | _ => simp only [filterPushJoinRight, reduceCtorEq] at h
 
 /-! ## Non-vacuity examples -/
 

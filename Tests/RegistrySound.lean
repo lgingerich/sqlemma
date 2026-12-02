@@ -62,7 +62,7 @@ private theorem ruleEntry_probes_sound {C : List (Constraint D)} {e : RuleEntry 
     · rcases List.mem_singleton.mp htail with rfl
       exact probeSound_ofRuleOn hr
 
-private theorem ruleEntry_expr_sound {C : List (Constraint D)} {name : String}
+private theorem ruleEntry_expr_sound [LawfulDialect D] {C : List (Constraint D)} {name : String}
     {gs : List Guarantee} {r : ExprRule D} {lhs : List (PredicateBuilder D)}
     (hr : ∀ {Γ : Ctx D} {t : D.Ty} {e e' : Expr D Γ t} {g : Guarantee},
       r e = some (e', g) → Expr.Rel g C e e') :
@@ -80,7 +80,7 @@ private theorem probeSound_ofLaw {C : List (Constraint D)} {name : String} {g : 
   cases heq
   exact hp p a' b' hmem
 
-private theorem probeSound_ofPredicateLaw {C : List (Constraint D)} {name : String} {g : Guarantee}
+private theorem probeSound_ofPredicateLaw [LawfulDialect D] {C : List (Constraint D)} {name : String} {g : Guarantee}
     {f : {Γ : Ctx D} → Expr D Γ D.boolTy → List (Expr D Γ D.boolTy × Expr D Γ D.boolTy)}
     (hf : ∀ {Γ : Ctx D} (e x y : Expr D Γ D.boolTy), (x, y) ∈ f e → Expr.Rel g C x y) :
     ProbeSound C (Probe.ofPredicateLaw name g f) := by
@@ -99,7 +99,7 @@ private theorem probeSound_ofPredicateLaw {C : List (Constraint D)} {name : Stri
     obtain ⟨⟨x, y⟩, hxy, hpair⟩ := hmem
     cases hpair
     exact join_congr k (Rel.refl g C l) (Rel.refl g C r) (hf c x y hxy)
-  | scan _ | values _ | project _ _ | distinct _ | setOp _ _ _ _ =>
+  | scan _ | values _ | project _ _ | distinct _ | setOp _ _ _ _ | limit _ _ _ _ =>
     cases hmem
 
 /-- Every probe in `Sqlemma.Runner.rules` is sound. -/
@@ -188,7 +188,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         List.mem_singleton] at h
       cases h
       exact filter_partition p₀ e
-    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ => cases h
+    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
     cases p with
     | filter p₀ e =>
@@ -200,7 +200,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         simp only [List.mem_singleton] at h
         cases h
         exact filter_partition_refines p₀ e (Expr.errorFree_sound hne)
-    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ => cases h
+    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
     cases p with
     | filter p₀ e =>
@@ -214,7 +214,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         cases h
         exact filter_partition_equiv p₀ e (Expr.errorFree_sound hne.1)
           (Expr.deterministic_core C _) (Plan.deterministic_sound hne.2)
-    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ => cases h
+    | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ => cases h
 
 /-- Every probe in `Sqlemma.Runner.probes` satisfies the guarantee it claims. -/
 theorem registry_probes_sound [LawfulDialect D] {C : List (Constraint D)} :

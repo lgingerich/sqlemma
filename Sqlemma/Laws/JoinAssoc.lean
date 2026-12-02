@@ -191,7 +191,7 @@ private theorem join_assoc_bags_eq {M : Model D} {Γ : Ctx D} {a b d : Schema D}
 deterministic, `c₂` cannot fail, and either `g` removes errors or `c₁` cannot fail
 either: on each three bags the sides agree unless `c₁` fails on a pair of the
 inner join, which makes the original fail. -/
-private theorem join_assoc_right_rel {M : Model D} {Γ : Ctx D} {a b d : Schema D}
+private theorem join_assoc_right_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {a b d : Schema D}
     {ρ : Valuation D Γ} (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy) (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
     (hc₂ : ∀ yz, .error () ∉ evalE M (.row yz ρ) c₂)
@@ -225,7 +225,7 @@ private theorem join_assoc_right_rel {M : Model D} {Γ : Ctx D} {a b d : Schema 
 /-- Both sides of `join_assoc_left`, related by `g` when both conditions are
 deterministic, `c₁` cannot fail, and either `g` removes errors or `c₂` cannot fail
 either: `join_assoc_bags_eq` read back through `Cols.assocLeft`. -/
-private theorem join_assoc_left_rel {M : Model D} {Γ : Ctx D} {a b d : Schema D}
+private theorem join_assoc_left_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {a b d : Schema D}
     {ρ : Valuation D Γ} (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy) (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
     (hc₁ : ∀ xy, .error () ∉ evalE M (.row xy ρ) c₁)
@@ -263,7 +263,7 @@ private theorem join_assoc_left_rel {M : Model D} {Γ : Ctx D} {a b d : Schema D
 /-- Right-associating `(p ⋈[c₁] q) ⋈[c₂] r` into `π[assocRight](p ⋈[c₁'] (q ⋈[c₂] r))`
 is an equivalence (`Equiv`) when both join conditions are deterministic and
 error-free (`SPEC.md` §6.5). -/
-theorem join_assoc_right_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
+theorem join_assoc_right_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
     (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
@@ -282,7 +282,7 @@ theorem join_assoc_right_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b d : S
 is an error-removing refinement (`RefinesRemoveErr`) when both join conditions
 are deterministic and `c₂` (the condition moving inward) is error-free
 (`SPEC.md` §6.5). -/
-theorem join_assoc_right {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
+theorem join_assoc_right [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
     (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
@@ -299,7 +299,7 @@ theorem join_assoc_right {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema 
 /-- Left-associating `p ⋈[c₁] (q ⋈[c₂] r)` into `π[assocLeft]((p ⋈[c₁] q) ⋈[c₂'] r)`
 is an equivalence (`Equiv`) when both join conditions are deterministic and
 error-free (`SPEC.md` §6.5). -/
-theorem join_assoc_left_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
+theorem join_assoc_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
     (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
@@ -318,7 +318,7 @@ theorem join_assoc_left_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b d : Sc
 is an error-removing refinement (`RefinesRemoveErr`) when both join conditions
 are deterministic and `c₁` (the condition moving inward) is error-free
 (`SPEC.md` §6.5). -/
-theorem join_assoc_left {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
+theorem join_assoc_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
     (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
@@ -366,7 +366,9 @@ theorem joinAssocRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
             · simp only [hc₁]
               exact join_assoc_right p₀ q₀ r c₁ c₂' (Expr.errorFree_sound herr)
                 (Expr.deterministic_core C c₁) (Expr.deterministic_core C c₂')
+        | _ => simp only [joinAssocRight, reduceCtorEq] at h
       | _ => simp only [joinAssocRight, reduceCtorEq] at h
+    | _ => simp only [joinAssocRight, reduceCtorEq] at h
   | _ => simp only [joinAssocRight, reduceCtorEq] at h
 
 /-- Soundness of `joinAssocLeft`. -/
@@ -397,7 +399,9 @@ theorem joinAssocLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
             · simp only [hc₂]
               exact join_assoc_left l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr)
                 (Expr.deterministic_core C c₁') (Expr.deterministic_core C c₂)
+        | _ => simp only [joinAssocLeft, reduceCtorEq] at h
       | _ => simp only [joinAssocLeft, reduceCtorEq] at h
+    | _ => simp only [joinAssocLeft, reduceCtorEq] at h
   | _ => simp only [joinAssocLeft, reduceCtorEq] at h
 
 /-! ## Non-vacuity examples -/

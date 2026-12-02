@@ -307,6 +307,26 @@ private theorem evalBagMap_subsingleton {α β : Type} (b : Multiset α)
   rw [← Multiset.coe_toList b, evalBagMap_ofList]
   exact subsingleton_map (evalListMap_subsingleton hsub b.toList)
 
+private theorem intersectOutcomes_subsingleton [LawfulDialect D] {s : Schema D}
+    (hs : s.all D.keyIsId = true) (all : Bool) (bl br : Bag D s) :
+    (intersectOutcomes all bl br).Subsingleton := by
+  rintro _ ⟨out₁, h₁, rfl⟩ _ ⟨out₂, h₂, rfl⟩
+  congr 1
+  have hkeys : out₁.map Row.key = out₂.map Row.key := by
+    refine Multiset.ext.mpr fun k => ?_
+    rw [h₁.2 k, h₂.2 k]
+  exact Multiset.map_injective (fun _ _ h => Row.eq_of_key_eq hs h) hkeys
+
+private theorem exceptOutcomes_subsingleton [LawfulDialect D] {s : Schema D}
+    (hs : s.all D.keyIsId = true) (all : Bool) (bl br : Bag D s) :
+    (exceptOutcomes all bl br).Subsingleton := by
+  rintro _ ⟨out₁, h₁, rfl⟩ _ ⟨out₂, h₂, rfl⟩
+  congr 1
+  have hkeys : out₁.map Row.key = out₂.map Row.key := by
+    refine Multiset.ext.mpr fun k => ?_
+    rw [h₁.2 k, h₂.2 k]
+  exact Multiset.map_injective (fun _ _ h => Row.eq_of_key_eq hs h) hkeys
+
 /-- If `p.deterministic = true`, then `eval M ρ p` has at most one outcome. -/
 theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) : {s : Schema D} → (p : Plan D Γ s) → p.deterministic = true →
@@ -330,6 +350,20 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
       (eval_subsingleton_of_deterministic M ρ r h.2)
       fun _ _ => evalBagFilter_subsingleton _ fun xy =>
         subsingleton_map (evalE_subsingleton M (.row xy ρ) c)
+  | _, .join .left l r c, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_both
+      (eval_subsingleton_of_deterministic M ρ l h.1)
+      (eval_subsingleton_of_deterministic M ρ r h.2)
+      fun bl br => evalOuterJoin_subsingleton false bl br fun x y =>
+        subsingleton_map (evalE_subsingleton M (.row (Row.append x y) ρ) c)
+  | _, .join .full l r c, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_both
+      (eval_subsingleton_of_deterministic M ρ l h.1)
+      (eval_subsingleton_of_deterministic M ρ r h.2)
+      fun bl br => evalOuterJoin_subsingleton true bl br fun x y =>
+        subsingleton_map (evalE_subsingleton M (.row (Row.append x y) ρ) c)
   | _, .setOp .union all l r, h => by
     simp only [Plan.deterministic, Bool.and_eq_true, Bool.or_eq_true] at h
     refine Outcomes.subsingleton_both
@@ -341,6 +375,30 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
     | false =>
       have hs := h.1.1.resolve_left (by decide)
       exact distinctOutcomes_subsingleton hs (bl + br)
+  | _, .setOp .intersect all l r, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_both
+      (eval_subsingleton_of_deterministic M ρ l h.1.2)
+      (eval_subsingleton_of_deterministic M ρ r h.2)
+      fun bl br => intersectOutcomes_subsingleton h.1.1 all bl br
+  | _, .setOp .except all l r, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_both
+      (eval_subsingleton_of_deterministic M ρ l h.1.2)
+      (eval_subsingleton_of_deterministic M ρ r h.2)
+      fun bl br => exceptOutcomes_subsingleton h.1.1 all bl br
+  | _, .limit p keys fetch offset, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true, Bool.or_eq_true] at h
+    refine Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.2) fun b => ?_
+    rintro _ ⟨xs₁, hxs₁, _, rfl⟩ _ ⟨xs₂, hxs₂, _, rfl⟩
+    rcases h.1 with hf | ⟨ho, hf⟩
+    · have hf0 : fetch = some 0 := by simpa only [beq_iff_eq] using hf
+      subst hf0
+      simp only [sliceRows, List.take_zero]
+    · have ho0 : offset = 0 := by simpa only [beq_iff_eq] using ho
+      have hfn : fetch = none := Option.isNone_iff_eq_none.mp hf
+      subst ho0; subst hfn
+      simp only [sliceRows, List.drop_zero, hxs₁, hxs₂]
 
 /-- Soundness of `Plan.deterministic`: a statically deterministic plan satisfies
 `Plan.Deterministic C p` under any constraints `C` (`SPEC.md` §7). -/

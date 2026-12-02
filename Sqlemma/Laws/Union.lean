@@ -39,7 +39,7 @@ theorem union_comm {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D} (l r : 
 /-- Reassociating a `UNION ALL`, `(a ∪ b) ∪ c → a ∪ (b ∪ c)`, is unconditionally an
 equivalence (`Equiv`): every input is evaluated either way, and bag addition
 associates (`SPEC.md` §6.5). -/
-theorem union_assoc {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D} (a b c : Plan D Γ s) :
+theorem union_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D} (a b c : Plan D Γ s) :
     Equiv C (.setOp .union true (.setOp .union true a b) c)
       (.setOp .union true a (.setOp .union true b c)) := by
   intro M _ ρ
@@ -75,7 +75,7 @@ theorem unionComm_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
   · cases h
 
 /-- Soundness of `unionAssoc`. -/
-theorem unionAssoc_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+theorem unionAssoc_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} {g : Guarantee} (h : unionAssoc p = some (q, g)) :
     Rel g C p q := by
   unfold unionAssoc at h
@@ -102,7 +102,7 @@ example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
   union_comm (.scan t) (.filter (.scan t) e)
 
 /-- Concrete example: `union_assoc` on any three closed plans of one schema. -/
-example {s : Schema D} (t₁ t₂ t₃ : Plan D [] s) :
+example [LawfulDialect D] {s : Schema D} (t₁ t₂ t₃ : Plan D [] s) :
     Equiv [] (.setOp .union true (.setOp .union true t₁ t₂) t₃)
       (.setOp .union true t₁ (.setOp .union true t₂ t₃)) :=
   union_assoc t₁ t₂ t₃

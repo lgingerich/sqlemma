@@ -363,6 +363,12 @@ theorem get_append_inr : {a b : Schema D} → {t : D.Ty} →
   | [], _, _, .nil, _, _ => rfl
   | _ :: _, _, _, .cons _ xs, y, c => get_append_inr xs y c
 
+/-- Every column of `Row.nulls s` is `NULL`. -/
+theorem get_nulls : {s : Schema D} → {t : D.Ty} → (c : Col s t) →
+    (Row.nulls s).get c = none
+  | _ :: _, _, .here => rfl
+  | _ :: _, _, .there c => get_nulls c
+
 /-- Looking up a swapped column in `y ++ x` agrees with looking up the original
 column in `x ++ y`. -/
 theorem get_append_swap {a b : Schema D} {t : D.Ty} (x : Row D a) (y : Row D b)

@@ -80,7 +80,7 @@ private theorem eval_join_lit (M : Model D) {Γ : Ctx D} {a b : Schema D} (ρ : 
 /-- Both sides of `join_false`, related by `g` when either `g` removes errors or
 neither input can fail: the join is empty unless an input fails, and then it
 fails too. -/
-private theorem join_false_rel {M : Model D} {Γ : Ctx D} {a b : Schema D} {ρ : Valuation D Γ}
+private theorem join_false_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {a b : Schema D} {ρ : Valuation D Γ}
     (l : Plan D Γ a) (r : Plan D Γ b) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
     {g : Guarantee}
     (hg : g = .refinesRemoveErr ∨
@@ -98,7 +98,7 @@ private theorem join_false_rel {M : Model D} {Γ : Ctx D} {a b : Schema D} {ρ :
 /-- Replacing an inner join on a literal that is not `TRUE` (`FALSE` or `NULL`) by
 the empty `values`, `l ⋈[FALSE] r → ∅`, is an equivalence (`Equiv`) when both
 inputs are semantically error-free (`SPEC.md` §6.5). -/
-theorem join_false_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+theorem join_false_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
     (l : Plan D Γ a) (r : Plan D Γ b) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
     (hl : Plan.ErrorFree C l) (hr : Plan.ErrorFree C r) :
     Equiv C (.join .inner l r (.lit v)) (.values .nil) :=
@@ -108,7 +108,7 @@ theorem join_false_equiv {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
 the empty `values`, `l ⋈[FALSE] r → ∅`, is unconditionally an error-removing
 refinement (`RefinesRemoveErr`): neither input is evaluated any more
 (`SPEC.md` §6.5). -/
-theorem join_false {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
+theorem join_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
     (l : Plan D Γ a) (r : Plan D Γ b) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true) :
     RefinesRemoveErr C (.join .inner l r (.lit v)) (.values .nil) :=
   fun _ _ _ => join_false_rel l r v hv (Or.inl rfl)
@@ -142,27 +142,35 @@ theorem join_cond_split [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
 theorem joinComm_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} {g : Guarantee} (h : joinComm p = some (q, g)) :
     Rel g C p q := by
-  unfold joinComm at h
-  split at h
-  · cases h; exact join_comm _ _ _
-  · cases h
+  cases p with
+  | join k l r c =>
+    cases k with
+    | inner =>
+      simp only [joinComm, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact join_comm l r c
+    | _ => simp only [joinComm, reduceCtorEq] at h
+  | _ => simp only [joinComm, reduceCtorEq] at h
 
 /-- Soundness of `joinFalse`. -/
 theorem joinFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} {g : Guarantee} (h : joinFalse p = some (q, g)) :
     Rel g C p q := by
-  unfold joinFalse at h
-  split at h
-  · rename_i l r c
-    obtain ⟨hc, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit hc
-    by_cases hlr : (l.errorFree && r.errorFree) = true
-    · simp only [hlr]
-      simp only [Bool.and_eq_true] at hlr
-      exact join_false_equiv l r v hv (Plan.errorFree_sound hlr.1) (Plan.errorFree_sound hlr.2)
-    · simp only [hlr]
-      exact join_false l r v hv
-  · cases h
+  cases p with
+  | join k l r c =>
+    cases k with
+    | inner =>
+      simp only [joinFalse] at h
+      obtain ⟨hc, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit hc
+      by_cases hlr : (l.errorFree && r.errorFree) = true
+      · simp only [hlr]
+        simp only [Bool.and_eq_true] at hlr
+        exact join_false_equiv l r v hv (Plan.errorFree_sound hlr.1) (Plan.errorFree_sound hlr.2)
+      · simp only [hlr]
+        exact join_false l r v hv
+    | _ => simp only [joinFalse, reduceCtorEq] at h
+  | _ => simp only [joinFalse, reduceCtorEq] at h
 
 /-- Soundness of `joinCondSplit`. The rule matches a conjunction inside a join,
 whose schema index is a compound term (`SPEC.md` §4.3), so `split` cannot case
@@ -182,6 +190,7 @@ theorem joinCondSplit_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
         · simp only [he]; exact join_cond_split_equiv l r c e (Expr.errorFree_sound he)
         · simp only [he]; exact join_cond_split l r c e
       | _ => simp only [joinCondSplit, reduceCtorEq] at h
+    | _ => simp only [joinCondSplit, reduceCtorEq] at h
   | _ => simp only [joinCondSplit, reduceCtorEq] at h
 
 /-! ## Non-vacuity examples -/

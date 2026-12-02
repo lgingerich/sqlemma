@@ -66,6 +66,12 @@ inductive RawExpr where
   | coalesce (a b : RawExpr)
   | isNull (a : RawExpr)
 
+/-- A sort key: a column of the plan's schema, its direction and where `NULL`s go. -/
+structure RawSortKey where
+  col : Nat
+  desc : Bool
+  nullsFirst : Bool
+
 /-- A plan with positional columns. -/
 inductive RawPlan where
   | scan (table : String)
@@ -77,12 +83,8 @@ inductive RawPlan where
   /-- A join; `on` indexes the concatenated row, left columns first. -/
   | join (kind : JoinKind) (left right : RawPlan) (on : RawExpr)
   | setOp (op : SetOp) (all : Bool) (left right : RawPlan)
-
-/-- A sort key: a column of the plan's schema, its direction and where `NULL`s go. -/
-structure RawSortKey where
-  col : Nat
-  desc : Bool
-  nullsFirst : Bool
+  /-- Inner `ORDER BY` / `LIMIT` / `OFFSET` inside a subquery or derived table. -/
+  | limit (input : RawPlan) (order : List RawSortKey) (fetch : Option Nat) (offset : Nat)
 
 /-- A query: a plan, an ordering on its columns, a window, and the number of
 leading columns of the plan's schema that are returned, after sorting. The
@@ -134,12 +136,22 @@ def nats (j : Json) : M (List Nat) := do (← elems j).mapM (·.getNat?)
 /-- A join kind by its wire name. -/
 def joinKind : String → M JoinKind
   | "inner" => pure .inner
+  | "left" => pure .left
+  | "full" => pure .full
   | k => throw s!"unknown join kind `{k}`"
 
 /-- A set operation by its wire name. -/
 def setOp : String → M SetOp
   | "union" => pure .union
+  | "intersect" => pure .intersect
+  | "except" => pure .except
   | op => throw s!"unknown set operation `{op}`"
+
+/-- Decode a sort key. -/
+def sortKey (j : Json) : M RawSortKey := do
+  onlyFields "a sort key" j ["col", "desc", "nullsFirst"]
+  return { col := ← natField j "col", desc := ← boolField j "desc",
+           nullsFirst := ← boolField j "nullsFirst" }
 
 /-- Decode an expression; `fuel` bounds the nesting depth. -/
 def expr : Nat → Json → M RawExpr
@@ -205,13 +217,15 @@ def plan : Nat → Json → M RawPlan
       onlyFields "`setOp`" v ["op", "all", "left", "right"]
       return .setOp (← setOp (← strField v "op")) (← boolField v "all") (← sub (← field v "left"))
         (← sub (← field v "right"))
+    | "limit" =>
+      onlyFields "`limit`" v ["input", "order", "fetch", "offset"]
+      let fetch ← match ← field v "fetch" with
+        | .null => pure none
+        | n => some <$> n.getNat?
+      return .limit (← sub (← field v "input"))
+        (← (← elems (← field v "order")).mapM sortKey)
+        fetch (← natField v "offset")
     | _ => throw s!"unknown plan `{k}`"
-
-/-- Decode a sort key. -/
-def sortKey (j : Json) : M RawSortKey := do
-  onlyFields "a sort key" j ["col", "desc", "nullsFirst"]
-  return { col := ← natField j "col", desc := ← boolField j "desc",
-           nullsFirst := ← boolField j "nullsFirst" }
 
 /-- Decode a query; `fuel` bounds the nesting depth of its plan. -/
 def query (fuel : Nat) (j : Json) : M RawQuery := do

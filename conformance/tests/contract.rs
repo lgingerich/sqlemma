@@ -495,3 +495,133 @@ fn falsify_requests_report_every_probe() {
         Err(EngineError::Unsupported("function abs/1".into()))
     );
 }
+
+#[test]
+fn outer_joins_wire_contract() {
+    let mut runner = runner_with_t();
+    let c = RawExpr::col;
+    let right_vals = RawPlan::Values {
+        arity: 1,
+        rows: vec![vec![int(1)], vec![int(3)]],
+    };
+    let left_join = RawPlan::Join {
+        kind: JoinKind::Left,
+        left: bx(scan_t()),
+        right: bx(right_vals.clone()),
+        on: RawExpr::Eq(bx(c(0)), bx(c(3))),
+    };
+    let asc0 = vec![SortKey {
+        col: 0,
+        desc: false,
+        nulls_first: false,
+    }];
+    assert_eq!(
+        runner.query(&RawQuery {
+            plan: left_join,
+            order: asc0.clone(),
+            fetch: None,
+            offset: 0,
+            width: 4,
+        }),
+        Ok(result(
+            &[TypeName::Int, TypeName::Text, TypeName::Bool, TypeName::Int],
+            vec![
+                vec![
+                    Value::Int(1),
+                    Value::Text("a".into()),
+                    Value::Bool(true),
+                    Value::Int(1),
+                ],
+                vec![Value::Int(2), Value::Null, Value::Null, Value::Null],
+            ]
+        ))
+    );
+    let full_join = RawPlan::Join {
+        kind: JoinKind::Full,
+        left: bx(scan_t()),
+        right: bx(right_vals),
+        on: RawExpr::Eq(bx(c(0)), bx(c(3))),
+    };
+    assert_eq!(
+        runner.query(&RawQuery {
+            plan: full_join,
+            order: asc0,
+            fetch: None,
+            offset: 0,
+            width: 4,
+        }),
+        Ok(result(
+            &[TypeName::Int, TypeName::Text, TypeName::Bool, TypeName::Int],
+            vec![
+                vec![
+                    Value::Int(1),
+                    Value::Text("a".into()),
+                    Value::Bool(true),
+                    Value::Int(1),
+                ],
+                vec![Value::Int(2), Value::Null, Value::Null, Value::Null],
+                vec![Value::Null, Value::Null, Value::Null, Value::Int(3)],
+            ]
+        ))
+    );
+}
+
+#[test]
+fn set_ops_and_inner_limit_wire_contract() {
+    let mut runner = runner_with_t();
+    let a = RawPlan::Values {
+        arity: 1,
+        rows: vec![vec![int(1)], vec![int(1)], vec![int(2)]],
+    };
+    let b = RawPlan::Values {
+        arity: 1,
+        rows: vec![vec![int(1)], vec![int(3)]],
+    };
+    let inter_all = RawPlan::SetOp {
+        op: SetOpKind::Intersect,
+        all: true,
+        left: bx(a.clone()),
+        right: bx(b.clone()),
+    };
+    assert_eq!(
+        runner.query(&query(inter_all, 1)),
+        Ok(result(&[TypeName::Int], vec![vec![Value::Int(1)]]))
+    );
+    let exc_all = RawPlan::SetOp {
+        op: SetOpKind::Except,
+        all: true,
+        left: bx(a),
+        right: bx(b),
+    };
+    assert_eq!(
+        runner.query(&RawQuery {
+            plan: exc_all,
+            order: vec![SortKey {
+                col: 0,
+                desc: false,
+                nulls_first: false,
+            }],
+            fetch: None,
+            offset: 0,
+            width: 1,
+        }),
+        Ok(result(
+            &[TypeName::Int],
+            vec![vec![Value::Int(1)], vec![Value::Int(2)]]
+        ))
+    );
+    let inner_lim = RawPlan::Limit {
+        input: bx(scan_t()),
+        order: vec![SortKey {
+            col: 0,
+            desc: true,
+            nulls_first: true,
+        }],
+        fetch: Some(1),
+        offset: 0,
+    };
+    assert_eq!(
+        runner.query(&query(inner_lim, 1)),
+        Ok(result(&[TypeName::Int], vec![vec![Value::Int(2)]]))
+    );
+}

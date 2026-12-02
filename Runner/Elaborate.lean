@@ -367,6 +367,12 @@ def elabPlan (tables : String → Option (Schema D)) (Γ : Ctx D) (expected : Li
       let ⟨sl, l⟩ ← elabPlan tables Γ (sr.map some) left
       let c ← commonSchema fe sl sr
       return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
+  | .limit input order fetch offset => do
+    let ⟨s, p⟩ ← elabPlan tables Γ expected input
+    let keys ← order.mapM fun k => match colAt s k.col with
+      | some ⟨ty, col⟩ => pure ({ ty, col, desc := k.desc, nullsFirst := k.nullsFirst } : SortKey s)
+      | none => throw (.fail s!"sort column {k.col} is out of range")
+    return ⟨s, .limit p keys fetch offset⟩
 
 /-- The columns of `s` at the given positions. -/
 def colsAt (s : Schema D) : List Nat → ElabM (Σ out, Cols s out)

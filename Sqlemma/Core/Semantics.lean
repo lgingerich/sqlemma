@@ -95,6 +95,38 @@ of `b`. -/
 def distinctOutcomes {s : Schema D} (b : Bag D s) : Outcomes (Bag D s) :=
   { r | ∃ out, IsDistinctRep b out ∧ r = .ok out }
 
+/-- `out` is a valid `INTERSECT` (`all = false`) or `INTERSECT ALL` (`all = true`)
+result of bags `bl` and `br` (`SPEC.md` §5.1, §6.4): every row comes from `bl` or
+`br`, and each grouping key `k` appears `min m n` times (`all = true`) or once
+when both bags contain `k` (`all = false`). -/
+def IsIntersectRep {s : Schema D} (all : Bool) (bl br out : Bag D s) : Prop :=
+  (∀ r ∈ out, r ∈ bl + br) ∧
+  ∀ k : RowKey D s,
+    (out.map Row.key).count k =
+      let m := (bl.map Row.key).count k
+      let n := (br.map Row.key).count k
+      if all then min m n else if m > 0 ∧ n > 0 then 1 else 0
+
+/-- `out` is a valid `EXCEPT` (`all = false`) or `EXCEPT ALL` (`all = true`)
+result of bags `bl` and `br` (`SPEC.md` §5.1, §6.4): every row comes from `bl`,
+and each grouping key `k` appears `m - n` times (`all = true`) or once when `bl`
+contains `k` and `br` does not (`all = false`). -/
+def IsExceptRep {s : Schema D} (all : Bool) (bl br out : Bag D s) : Prop :=
+  (∀ r ∈ out, r ∈ bl) ∧
+  ∀ k : RowKey D s,
+    (out.map Row.key).count k =
+      let m := (bl.map Row.key).count k
+      let n := (br.map Row.key).count k
+      if all then m - n else if m > 0 ∧ n = 0 then 1 else 0
+
+/-- All valid outcomes of `INTERSECT [ALL]` on bags `bl` and `br`. -/
+def intersectOutcomes {s : Schema D} (all : Bool) (bl br : Bag D s) : Outcomes (Bag D s) :=
+  { r | ∃ out, IsIntersectRep all bl br out ∧ r = .ok out }
+
+/-- All valid outcomes of `EXCEPT [ALL]` on bags `bl` and `br`. -/
+def exceptOutcomes {s : Schema D} (all : Bool) (bl br : Bag D s) : Outcomes (Bag D s) :=
+  { r | ∃ out, IsExceptRep all bl br out ∧ r = .ok out }
+
 /-- Evaluate `f` on every element of a list, collecting the outputs or failing if
 any element fails. -/
 def evalListMap {α β : Type} : List α → (α → Outcomes β) → Outcomes (List β)
@@ -124,6 +156,34 @@ def evalBagFilter {α : Type} (b : Multiset α) (p : α → Outcomes (Option Boo
     Outcomes (Multiset α) :=
   { r | ∃ xs : List α, (xs : Multiset α) = b ∧
       r ∈ (evalListFilter xs p).map Multiset.ofList }
+
+/-- Evaluate the join predicate `p` on every `(x, y)` pair of `ls × rs` into a
+Boolean match matrix (one row per element of `ls`, one entry per element of
+`rs`), failing if any pair fails. -/
+def evalPairMatrix {α β : Type} (ls : List α) (rs : List β)
+    (p : α → β → Outcomes (Option Bool)) : Outcomes (List (List Bool)) :=
+  evalListMap ls fun x => evalListMap rs fun y => (p x y).map (· == some true)
+
+/-- Evaluate a `LEFT` (`includeRight = false`) or `FULL` (`includeRight = true`)
+outer join over bags `bl` and `br` (`SPEC.md` §6.3, §6.4): evaluate `p` on every
+pair of `bl × br`, failing if any pair fails, and assemble matched pairs together
+with `NULL`-padded unmatched rows. (The outcome set is independent of the chosen
+list presentations `ls` and `rs`.) -/
+def evalOuterJoin {a b : Schema D} (includeRight : Bool) (bl : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool)) : Outcomes (Bag D (a ++ b)) :=
+  { r | ∃ (ls : List (Row D a)) (rs : List (Row D b)),
+      (ls : Bag D a) = bl ∧ (rs : Bag D b) = br ∧
+      r ∈ (evalPairMatrix ls rs p).map fun grid =>
+        (outerJoinRows includeRight ls rs grid : Bag D (a ++ b)) }
+
+/-- All valid outcomes of ordering bag `b` consistently with `keys`, dropping
+`offset` rows, and keeping at most `fetch` rows (`SPEC.md` §6.4). -/
+def limitOutcomes {s : Schema D} (keys : List (SortKey s)) (fetch : Option Nat)
+    (offset : Nat) (b : Bag D s) : Outcomes (Bag D s) :=
+  { r | ∃ xs : List (Row D s),
+      (xs : Bag D s) = b ∧
+      xs.Pairwise (fun x y => cmpRows keys x y ≠ .gt) ∧
+      r = .ok (sliceRows offset fetch xs : Bag D s) }
 
 mutual
 
@@ -186,10 +246,22 @@ def eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       evalBagFilter ((bl.product br).map fun xy => Row.append xy.1 xy.2) fun xy =>
         (evalE M (.row xy ρ) c).map truthOf
+  | _, .join .left l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalOuterJoin false bl br fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .join .full l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalOuterJoin true bl br fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf
   | _, .setOp .union all l r =>
     Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       if all then Outcomes.pure (bl + br)
       else distinctOutcomes (bl + br)
+  | _, .setOp .intersect all l r =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) (intersectOutcomes all)
+  | _, .setOp .except all l r =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) (exceptOutcomes all)
+  | _, .limit p keys fetch offset =>
+    (eval M ρ p).bind (limitOutcomes keys fetch offset)
 
 /-- Evaluate the rows of a `values` plan into a bag, evaluating every row
 symmetrically. -/

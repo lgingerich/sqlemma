@@ -1,50 +1,29 @@
 import Lean
-import Sqlemma.Core.Dialect
-import Sqlemma.Core.Ctx
-import Sqlemma.Core.Plan
-import Sqlemma.Core.Subst
-import Sqlemma.Core.Exec
-import Sqlemma.Core.Lawful
-import Sqlemma.Core.Semantics
-import Sqlemma.Core.ExecSound
-import Sqlemma.Dialects.Postgres
-import Sqlemma.Dialects.PostgresLawful
-import Sqlemma.Analyses.Static
-import Sqlemma.Analyses.Sound
-import Sqlemma.Rewrite.Rule
-import Sqlemma.Rewrite.Filter
-import Sqlemma.Rewrite.Join
-import Sqlemma.Rewrite.Boolean
-import Sqlemma.Laws.Congruence
-import Sqlemma.Laws.Outcomes
-import Sqlemma.Laws.Eval
-import Sqlemma.Laws.Filter
-import Sqlemma.Laws.Join
-import Sqlemma.Laws.Rule
-import Sqlemma.Laws.Boolean
-import Sqlemma.Laws.Subst
-import Sqlemma.Laws.FilterPush
-import Sqlemma.Rewrite.Project
-import Sqlemma.Laws.Project
-import Sqlemma.Rewrite.Union
-import Sqlemma.Laws.Union
-import Sqlemma.Rewrite.Distinct
-import Sqlemma.Laws.Distinct
+import SqlemmaRuntime
+import SqlemmaProofs
 
 /-!
 # Axiom check
 
 Every declaration of the `Sqlemma` modules may depend only on `propext`,
 `Quot.sound` and `Classical.choice` (`SPEC.md` §13). This rejects `sorry`
-(`sorryAx`), `native_decide` (`Lean.ofReduceBool`) and any declared axiom.
+(`sorryAx`), `native_decide` (`Lean.ofReduceBool`), `decide +native` (the
+auxiliary axiom it declares) and any declared axiom.
+
+The modules are imported through the two layer umbrellas, so every module of
+either layer is checked; `lake test` separately checks that every file under
+`Sqlemma/` is in one umbrella. An axiom check cannot see a declaration that was
+added without kernel checking (`debug.skipKernelTC`); the scan in `Tests/Main.lean`
+rejects the commands and options that can add one.
 
 The check runs while this file is compiled, so `lake test` fails if it fails.
 -/
 
 open Lean Elab Command
 
-/-- Fail if any declaration from a module under `Sqlemma` depends on an axiom
-other than `propext`, `Quot.sound` and `Classical.choice`. -/
+/-- Fail if any declaration from a module under `Sqlemma` (or from an umbrella,
+which should hold none) depends on an axiom other than `propext`, `Quot.sound`
+and `Classical.choice`. -/
 elab "#check_sqlemma_axioms" : command => do
   let env ← getEnv
   let allowed : List Name := [``propext, ``Quot.sound, ``Classical.choice]
@@ -53,7 +32,8 @@ elab "#check_sqlemma_axioms" : command => do
   for (n, _) in env.constants.map₁.toList do
     let some idx := env.getModuleIdxFor? n | continue
     let some mod := env.header.moduleNames[idx.toNat]? | continue
-    unless (`Sqlemma).isPrefixOf mod do continue
+    unless (`Sqlemma).isPrefixOf mod || mod == `SqlemmaRuntime || mod == `SqlemmaProofs do
+      continue
     checked := checked + 1
     for ax in ← liftCoreM (collectAxioms n) do
       unless allowed.contains ax do bad := bad.push (n, ax)

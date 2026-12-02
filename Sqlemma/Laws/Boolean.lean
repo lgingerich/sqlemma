@@ -790,6 +790,15 @@ example (t : Table D) (a : Expr D [.row t.schema] D.boolTy) :
     (by simp only [Plan.rewriteExpr, Expr.rewriteFirst, andTrue, Expr.boolLit?,
       LawfulDialect.toBool_ofBool, ↓reduceIte, Option.orElse, Option.map])
 
+/-- Concrete example: the lift of `notNot` fires below the root, inside the second
+conjunct of a filter predicate on a base table (neither the conjunction nor its
+first conjunct, a literal, matches), and `Plan.rewriteExpr_sound` relates the
+result at `Equiv`. -/
+example (t : Table D) (b : Expr D [.row t.schema] D.boolTy) :
+    Equiv [] (.filter (.scan t) (.and (.lit (some (D.ofBool true))) (.not (.not b))))
+      (.filter (.scan t) (.and (.lit (some (D.ofBool true))) b)) :=
+  Plan.rewriteExpr_sound (r := notNot) (fun _ _ h => notNot_sound h) rfl
+
 end Examples
 
 end Sqlemma

@@ -28,6 +28,21 @@ conformance corpus (`testdata/sqllogictest`):
 * **Default `NULL` ordering:** `NULL` sorts as larger than any non-null value
   (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`), set explicitly on every
   `SortKey` by the conformance front end.
+
+Two known gaps from PostgreSQL (`SPEC.md` §5, §6.3):
+
+* **`INTEGER` is evaluated as `int8` (deliberate simplification).** Core has one
+  integer type, and the conformance front end gives it to `INTEGER`/`INT` columns
+  and int4-range literals, which PostgreSQL types `int4` and checks against ±2³¹
+  (`integer out of range`, SQLSTATE 22003; PostgreSQL manual §8.1.1, §4.1.2.6).
+  Where PostgreSQL's int4 arithmetic overflows, `exec` returns the 64-bit result.
+  The upgrade is an `int4` type in M2, which PostgreSQL's aggregates need as well
+  (`sum(int4)` is `bigint`, `avg(int4)` is `numeric`).
+* **Plan-time constant folding is not modelled.** PostgreSQL evaluates constant
+  subexpressions when it plans a query (manual §4.2.14, §9.18.1), so it fails on
+  `SELECT COALESCE(x, 1/0) FROM u` with no `NULL` in `x`, or on `SELECT 1/0 FROM e`
+  with `e` empty, where `exec` returns rows; `exec` evaluates an expression only
+  where `SPEC.md` §6.3 does.
 -/
 
 @[expose] public section

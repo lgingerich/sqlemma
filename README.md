@@ -38,4 +38,4 @@ cd conformance
 cargo run --release -- check
 ```
 
-`lake build --wfail` builds the compute layer (`SqlemmaRuntime`, Mathlib-free), the proof layer (`SqlemmaProofs`), and the runner (`sqlemma-run`). `lake test` runs the `#guard` tests, checks that every `Sqlemma` declaration uses only Lean's standard axioms (`propext`, `Quot.sound`, `Classical.choice`), and scans for proof escape hatches. `cargo run --release -- check` runs the smoke set of SQL tests against the committed baseline.
+`lake build --wfail` builds the compute layer (`SqlemmaRuntime`, Mathlib-free), the proof layer (`SqlemmaProofs`), and the runner (`sqlemma-run`). The umbrella files `SqlemmaRuntime.lean` and `SqlemmaProofs.lean` are the lists of each layer's modules; a new module under `Sqlemma/` goes into exactly one of them. `lake test` runs the `#guard` tests, checks that every `Sqlemma` declaration uses only Lean's standard axioms (`propext`, `Quot.sound`, `Classical.choice`), and scans the sources: layers and imports (no Mathlib or proof module in compute code), proof escape hatches, and metaprograms. `cargo run --release -- check` runs the smoke set of SQL tests against the committed baseline.

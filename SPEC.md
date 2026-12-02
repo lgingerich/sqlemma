@@ -79,7 +79,7 @@ Features arrive in stages. Each stage is complete — semantics, executable eval
 | 3 | **One context of tagged bindings**: each entry is a row frame or a relation variable | One renaming and substitution infrastructure covers correlation and shared subplans |
 | 4 | **Every rule preserves the output schema**: `Plan D Γ s → Option (Plan D Γ s)` | Congruence stays simple; a rule can be applied at any node without touching its ancestors |
 | 5 | **Scalar functions are deterministic functions of their arguments and a statement environment** | Expression semantics is a function |
-| 6 | **Errors are a single indistinguishable outcome**; `AND`/`OR` are error-strict and symmetric; only `ite` and `coalesce` are lazy | Every engine's evaluation order is then a refinement of the specification |
+| 6 | **Errors are a single indistinguishable outcome**; `AND`/`OR` are error-strict and symmetric; only `ite` and `coalesce` are lazy | Every engine's evaluation order is then a refinement of the specification, except plan-time constant folding (§6.3) |
 | 7 | **Three nested relations**: `Equiv` ⊂ `Refines` ⊂ `RefinesRemoveErr` | Each is transitive and congruent, so rules compose freely |
 | 8 | **Grouping equality is a per-type key function**, separate from value identity and from `=` | Some dialects group values that remain distinguishable (`-0.0`, `numeric` scale, collations) |
 | 9 | **Dialect differences live in the dialect's types and functions, or in explicit IR variants** — the core semantics has no dialect flags | Laws are proved once per IR variant |
@@ -249,6 +249,8 @@ A flag may always be `false`; laws that need a property take it as a checked pre
 
 **The first instance, `Postgres`,** models PostgreSQL as parsed by the `sqlparser` crate's `PostgreSqlDialect`: 64-bit integers (`bigint`/`int8`), text (`C` collation) and Booleans in M1; a real type and the aggregates `count`, `sum`, `avg`, `min`, `max` in M2.
 
+**`INTEGER` is evaluated as `int8` (deliberate simplification).** In M1 the front end gives `INTEGER` and `INT` columns, and integer literals in the int4 range, the 64-bit type (§9.2). PostgreSQL types them `int4` and raises `SQLSTATE 22003` (`integer out of range`) outside ±2³¹ (PostgreSQL manual §8.1.1, §4.1.2.6). While every int4 intermediate value stays in that range the two compute the same values; where PostgreSQL's int4 arithmetic overflows, `exec` returns the 64-bit result instead of the error. After `CREATE TABLE t1(a INTEGER); INSERT INTO t1 VALUES (50000)`, PostgreSQL fails on `SELECT a * a / a FROM t1` and on `SELECT 2147483647 + 1 - 1`; `exec` returns `50000` and `2147483647`. *Ceiling:* the harness can pass a record that PostgreSQL rejects (§9.5). *Upgrade path:* an `int4` type in M2, which PostgreSQL's aggregates need anyway (`sum(int4)` is `bigint`, `avg(int4)` is `numeric`), with `INTEGER`, `INT` and `INT4` mapped to it; until then the names `INT4` and `INT8` are `unsupported`.
+
 **Precedence.** A dialect's semantics comes from **its engine specification and ISO/IEC 9075 (the SQL standard)** first — for `Postgres`, integer overflow (`SQLSTATE 22003`) and division or remainder by zero (`SQLSTATE 22012`) are errors, `/` truncates toward zero, `%` has the sign of the dividend, text compares by code point (`C` collation), and `NULL` sorts largest by default (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`). The conformance corpus (§9) validates this model and settles implementation-defined points where the specification leaves a choice. A dialect's semantics is never bent away from PostgreSQL / ISO SQL to absorb optimizer short-circuiting in a test suite (§6.3, §9.3).
 
 Every rewrite law and the `Dialect` interface remain polymorphic over any `LawfulDialect D`.
@@ -323,7 +325,18 @@ There is one error value.
 - **Joins** evaluate the condition on every pair, including for `semi` and `anti`.
 - **A `depJoin`** evaluates its right side once per left row, so not at all when the left is empty.
 
-This is the most error-prone reading SQL permits. An engine that short-circuits `AND`, stops a semi-join at the first match, or skips dead rows is an error-removing refinement of it. A query that needs a guaranteed guard uses `CASE`.
+This is the most error-prone reading SQL permits at run time. An engine that short-circuits `AND`, stops a semi-join at the first match, or skips dead rows is an error-removing refinement of it. A query that needs a guaranteed guard uses `CASE`.
+
+**Exception: plan-time constant folding.** PostgreSQL evaluates a constant subexpression (one that reads no column) when it plans the query, before any row is read (PostgreSQL manual §4.2.14, §9.18.1). An error there is raised even where `eval` never evaluates the subexpression: in a `CASE` branch or a later `COALESCE` argument that no row reaches, or over an empty input. With `u` holding one row `x = 0` and `e` empty:
+
+| Query | PostgreSQL | `eval` / `exec` |
+|---|---|---|
+| `SELECT CASE WHEN x > 0 THEN 1/0 ELSE 1 END FROM u` | division by zero | `1` |
+| `SELECT COALESCE(x, 1/0) FROM u` | division by zero | `0` |
+| `SELECT 1/0 FROM e` | division by zero | no rows |
+| `SELECT 1 FROM e WHERE 1/0 = 1` | division by zero | no rows |
+
+On a query with a constant subexpression that can fail, PostgreSQL is therefore not a refinement of `eval`: it can fail where `eval` cannot. `eval` keeps the run-time reading above. **Consequence:** a certificate at any relation of §6.5, `Equiv` included, does not promise PostgreSQL's error behaviour on such a query; either side may fail in PostgreSQL at plan time where `eval` gives results.
 
 ### 6.4 Semantics by operator
 
@@ -448,6 +461,7 @@ abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Op
 - For each rule `r`, `Laws/` proves `r p = some q → Rel C p q`.
 - A rule that permutes or reassociates columns wraps its result in a `project` that restores the original schema. Join commutation is `join inner l r c ↦ project (join inner r l c′) swap`.
 - A column-mapped form of each relation (`EquivUpTo ρ`) is used inside proofs and is not part of any rule's interface.
+- **No rule moves a constant subexpression that is not `ErrorFree` out of a lazy position** (a `CASE` branch, a `COALESCE` argument after the first). There `eval` evaluates it only on rows that reach it; moved out, it is evaluated on every row and can fail where the original cannot, which no relation of §6.5 allows. That PostgreSQL may already fail on the original at plan time (§6.3) does not license the move: soundness is against `eval`. This matters for M3, whose decorrelation moves subqueries out of expressions (§8.2) and must leave those in lazy positions in place.
 - **Expression rules.** `abbrev ExprRule (D : Dialect) := ∀ {Γ : Ctx D} {t : D.Ty}, Expr D Γ t → Option (Expr D Γ t)` (in `Rewrite/Rule.lean`). `Expr.rewriteFirst r` (with `Exprs.rewriteFirst` and `Rows.rewriteFirst`) rewrites at the first position, in pre-order (the node, then its operands left to right), where `r` fires. `Plan.rewriteExpr r : Rule D` lifts an expression rule to a plan rule: it applies `rewriteFirst r` to the node's own expressions (the predicate of `filter`, the list of `project`, the condition of `join`, the rows of `values`), never descending into child plans. Expression laws therefore become plan rules through the lift; `Laws/Rule.lean` proves once, by congruence and generically in the relation, that an expression rule sound at `g` gives a plan rule sound at `g` (`Expr.rewriteFirst_sound`, `Plan.rewriteExpr_sound`).
 - **Join condition simplification** is the Boolean rules applied to the condition through `Plan.rewriteExpr`, plus two join rules: `joinFalse` empties a join whose condition is a literal other than `TRUE`, and `joinCondSplit` moves a conjunct of the condition into a filter above the join, from where the filter rules push it below one side.
 - **Laws without a rule until the IR has decidable equality.** A law whose rule would have to compare two subexpressions for syntactic equality (`a AND a → a`, `a OR a → a`, `CASE WHEN c THEN a ELSE a END → a`, `COALESCE(a, a) → a`) is proved, but has no rule: decidable equality on `Expr` needs decidable equality on `D.Op`, a `Dialect` field that arrives when M4's `checkEquiv` needs it. Until then these laws are falsified over the corpus by law probes (§9.4).
@@ -506,6 +520,7 @@ record ──► SQL text ──► AST ──► RawPlan ──► Query D out 
 - Each run validates the records that **apply to PostgreSQL**, following `src/sqllogictest.c`: `skipif postgresql` and `onlyif <other>` records are skipped (and skipped statements do not poison tables, since PostgreSQL itself does not run them); an applicable `halt` ends the file.
 - **Statements.** The runner interprets `CREATE TABLE` (column constraints are ignored), `INSERT` from `VALUES` or a query, and `DROP TABLE`; `CREATE INDEX` and `DROP INDEX` are accepted and do nothing. A record of several statements runs each in order. A `statement error` record is never applied, since PostgreSQL rejected it, and is `unsupported`: the harness cannot check why a statement fails. Every other statement is `unsupported`.
 - **Poisoning.** An applicable statement that is not applied as PostgreSQL applied it (unsupported, resource-limited, failed, or excluded) poisons the tables it may change, or every table when they cannot be determined. A later record of the file that reads or writes a poisoned table is `unsupported`, naming the statement.
+- **Integer types.** `INTEGER`, `INT` and `BIGINT` columns without a display width, and integer literals in the 64-bit range, all get `Postgres`'s 64-bit integer type; `INT4`, `INT8`, `SMALLINT` and display widths are `unsupported`. For `INTEGER`, `INT` and int4-range literals, which PostgreSQL types `int4`, this is the deliberate simplification of §5: a record whose int4 arithmetic overflows in PostgreSQL can pass here.
 - **No implicit casts.** Elaboration inserts none in M1, since `Postgres` has one numeric type and no cast functions: an operand of another type than its position requires (a Boolean where an integer is required, or the reverse), a result column whose type does not match its record's type letter (`I`, `T`, `R`), and a bare `NULL` whose type would escape with no context (`SELECT NULL`, `VALUES (NULL)`) are `unsupported`, never coerced. In strictly internal positions whose result cannot depend on the operand type (`IS [NOT] NULL`, `=`, `IS [NOT] DISTINCT FROM`, and strict dialect comparisons), the elaborator assigns a default type (`D.boolTy`) to untyped-`NULL` operands.
 - **Chained comparisons.** A comparison with an unparenthesized comparison as an operand (`a = b < c`) is `unsupported`: `sqlparser` nests it left to right, engines differ, and ISO SQL's <comparison predicate> admits no such operand.
 - **Operators and functions.** The front end sends SQL operators (`+`, `<`, `||`, `IN (list)`, ...) and SQL function calls as different wire nodes, resolved separately, so a function name written in SQL (`add(1, 2)`) never reaches an operator.
@@ -524,6 +539,7 @@ Every record ends in exactly one status:
 | `fail` | Anything else, including a crash, a timeout, or an elaboration error on a supported construct |
 
 - **No `fail` is ever accepted.** A failing record is a wrong semantics, a wrong front end, a suite quirk, or a record whose expected answer relies on optimizer short-circuiting of a runtime error that §6.3 evaluates strictly (a valid `RefinesRemoveErr` refinement, which belongs in `conformance/exclusions.toml` with a written reason rather than bending the dialect).
+- **Plan-time folding.** A record that expects an error which comes only from PostgreSQL's plan-time constant folding (§6.3) is a `fail` too, since `exec` returns rows; it likewise needs an exclusion with a written reason, never a change to `eval`. No section of `exclusions.toml` covers this case: its section 2 excludes constant divisions by zero that PostgreSQL and `exec` both raise, and its section 3 the reverse of this case, where the planner folds a predicate to `FALSE` and skips a division that `exec` evaluates. The `sqllogictest` corpus cannot yet produce such a record, since a `query` record always expects rows and a `statement error` record is `unsupported` (§9.2); a query that PostgreSQL rejects only at plan time can instead pass.
 - **Resource guard.** `exec` materializes cross products, and the corpus joins up to dozens of tables. Before evaluating, the runner bounds the largest intermediate row count (a scan its table's size, a join the product, a union the sum, other operators their input) and answers `tooLarge` above a limit (2,000,000 rows; `sqlemma-run --max-rows`, which `check --max-rows` passes on). Because the bound is deterministic and `exec` is a reference evaluator rather than a join-reordering optimizer, `tooLarge` is reported under its own `resource limit` status rather than as `fail`, with `baseline.toml` preventing regressions. The harness also restarts a runner whose request outlives a timeout (20 s; `check --timeout`) and replays the file's state; timeouts remain `fail` (counted apart from other fails). A file's statements run once, in order, on one runner; its queries are spread over all runners (`check --jobs`), each of which replays the file's applied changes up to the query's record, so at most `--jobs` queries are evaluated at once.
 - **`conformance/baseline.toml`** records the `pass` count per test file. `check` exits nonzero on any `fail` and on any file below its baseline, and `check --update-baseline` raises counts while refusing accidental drops; lowering a baseline is allowed only with owner approval when tightening a dialect or fixing an overly permissive front end.
 - **The `unsupported` histogram**, by reason, is printed on every run. It is the backlog (§2).
@@ -547,6 +563,7 @@ For every query the pipeline can represent, and every node where a rule fires, t
 
 - **Errors.** The corpus rarely exercises runtime errors, so §6.3 rests on PostgreSQL's specification, the SQL standard and hand-written `#guard` tests.
 - **Implementation-defined choice.** A record fixes one acceptable answer; the harness can only check queries whose outcome is unique.
+- **int4 overflow.** `INTEGER` is evaluated as `int8` (§5), so a record can pass on which PostgreSQL raises `SQLSTATE 22003`; the suites show only that the corpus does not reach that case. A differential run of every `query` record that passes here on the full corpus (2,356,100; the other passing records are statements) against PostgreSQL 18.6 found no disagreement.
 
 ---
 
@@ -565,14 +582,17 @@ Nothing here is designed in detail, and none of it is started before M4 is compl
 
 ## 11. Repository layout
 
-Modules marked *compute* import no Mathlib. Modules marked *proof* may.
+Modules marked *compute* import no Mathlib and no proof module. Modules marked *proof* may. A module's layer is decided by the umbrella that imports it, `SqlemmaRuntime.lean` or `SqlemmaProofs.lean`, which are the only lists of the layers' modules (§13).
 
 ```text
 sqlemma/
 ├── AGENTS.md
 ├── SPEC.md
-├── lakefile.lean               -- libraries `SqlemmaRuntime` (compute), `SqlemmaProofs` (proof, from M1 step 3),
-│                               --   `Runner` and `Tests`; executables `sqlemma-run` and `sqlemma-test` (`lake test`)
+├── lakefile.lean               -- libraries `Sqlemma` (locates every module under `Sqlemma/`), `SqlemmaRuntime`
+│                               --   (compute) and `SqlemmaProofs` (proof), built from the umbrellas, `Runner`
+│                               --   and `Tests`; executables `sqlemma-run` and `sqlemma-test` (`lake test`)
+├── SqlemmaRuntime.lean         -- umbrella: imports every compute module, and nothing else
+├── SqlemmaProofs.lean          -- umbrella: imports every proof module, and nothing else
 ├── lean-toolchain
 ├── Sqlemma/
 │   ├── Core/
@@ -586,7 +606,7 @@ sqlemma/
 │   │   └── ExecSound.lean      -- agreement, totality                      proof
 │   ├── Dialects/
 │   │   ├── Postgres.lean       -- the first instance (PostgreSQL)          compute
-│   │   └── PostgresLawful.lean                                             proof
+│   │   └── PostgresLawful.lean -- lawfulness; examples needing a flag      proof
 │   ├── Analyses/
 │   │   ├── Static.lean         -- the analyses of §7                       compute
 │   │   └── Sound.lean                                                      proof
@@ -640,8 +660,8 @@ sqlemma/
     ├── FilterPush.lean         -- the same for the filter pushdown below `distinct` and `project`
     ├── Project.lean            -- the same for the projection laws and rules
     ├── JoinUnionDistinct.lean  -- the same for the join condition, `UNION ALL` and `distinct` laws
-    ├── AxiomCheck.lean
-    └── Main.lean               -- `lake test`: escape-hatch scan
+    ├── AxiomCheck.lean         -- the axiom check, over both umbrellas
+    └── Main.lean               -- `lake test`: layering and escape-hatch scan
 ```
 
 ---
@@ -699,10 +719,10 @@ Everything in the Subqueries row of §2, and §8.2.
 
 ## 13. CI guardrails
 
-1. **Axioms.** Every theorem depends only on `propext`, `Quot.sound` and `Classical.choice`.
-2. **No escape hatches.** No `sorry`, `admit`, `axiom`, `native_decide`, `@[implemented_by]`, `@[extern]`, `unsafe` or `partial` anywhere under `Sqlemma/`. `lake test` scans `Runner/` too. One loop it cannot see: `Runner/Main.lean` reads requests with core's `repeat`, which core defines with `partial`; it is the runner's only unbounded loop, and each step of it is the total `handleLine`.
+1. **Axioms.** Every theorem depends only on `propext`, `Quot.sound` and `Classical.choice`. `Tests/AxiomCheck.lean` imports both umbrellas (item 4), so it checks every module; this rejects `sorry`, `native_decide` and `decide +native`.
+2. **No escape hatches.** No `sorry`, `admit`, `axiom`, `native_decide`, `decide +native`, `@[implemented_by]`, `@[extern]`, `unsafe`, `partial` or `opaque` anywhere under `Sqlemma/`. No metaprograms or options either, since the axiom check cannot see a theorem the kernel never checked (`set_option debug.skipKernelTC true in run_cmd … addDecl …` proves `False` with no axiom): `lake test` rejects `set_option`, `run_cmd`, `run_elab`, `run_meta`, `run_tac`, `by_elab`, `elab`, `elab_rules`, the elaborator attributes `command_elab`, `term_elab` and `tactic`, `macro`, `macro_rules`, names starting `addDecl`, `addAndCompile`, `skipKernelTC`, `native`, `debug`, and every `#` command (`#eval` runs code, `#exit` hides the rest of a file). It scans `Runner/` by the same rules, word by word in the code, after blanking comments and the text of string and character literals. One loop it cannot see: `Runner/Main.lean` reads requests with core's `repeat`, which core defines with `partial`; it is the runner's only unbounded loop, and each step of it is the total `handleLine`. *Ceiling:* a list of words is not a kernel check, and another way to run code at elaboration could slip past it. *Upgrade path:* replay every `Sqlemma` declaration through the kernel with the toolchain's `leanchecker`, which rejects an unchecked declaration however it was added. It must run one module per process: given several larger modules at once it crashes (SIGSEGV) on Lean 4.36, and one module at a time costs about two minutes for the whole tree.
 3. **Warnings are errors.** `lake build --wfail`.
-4. **Compute modules import no Mathlib.** `SqlemmaRuntime` builds on its own.
+4. **Layers.** `SqlemmaRuntime.lean` and `SqlemmaProofs.lean` are the only lists of the compute and the proof modules: `lakefile.lean` builds the two layers from them and the axiom check imports them. `lake test` checks that every `.lean` file under `Sqlemma/` is imported by exactly one, that every module they import exists, and that they hold nothing but imports. It reads the imports of every compute and `Runner/` module, which may name only core (`Init`, `Std`, `Lean`) and compute modules, and for `Runner/` also `Runner` modules and `SqlemmaRuntime`: so no compute module reaches Mathlib or a proof module, even through another import, and `SqlemmaRuntime` builds on its own. Compute and `Runner/` code also has no `noncomputable`, no `Classical` and no panicking `!` accessor (`get!`, `head!`, `xs[i]!`).
 5. **Semantics validation.** A constructor is added to `Semantics.lean` only together with `#guard` tests for it and with the conformance records that exercise it passing.
 6. **Conformance ratchet.** No record fails; no file's `pass` count is below `baseline.toml`; `exclusions.toml` changes only with review.
 7. **Law coverage.** Every rule in `Rewrite/` has a soundness theorem in `Laws/`; from M4, `catalog_sound` covers the catalog.

@@ -12,7 +12,7 @@ Lean checks proofs, not statements. A green build says nothing about whether a t
 - **Report:** End with what changed and how it was verified. Quote verbatim every definition added to a trusted file and every theorem statement added or changed, so a human can review the statements without reading the proofs.
 
 ## Proof Integrity
-- **No escape hatches, ever:** no `sorry`, `admit`, `axiom`, `native_decide`, `@[implemented_by]`, `@[extern]`, `unsafe`, `partial`, or `opaque` standing in for a definition. Never comment out, delete, `#exit` past, or skip a failing theorem or test to get a green build.
+- **No escape hatches, ever:** no `sorry`, `admit`, `axiom`, `native_decide`, `decide +native`, `set_option debug.skipKernelTC`, `@[implemented_by]`, `@[extern]`, `unsafe`, `partial`, or `opaque` standing in for a definition. Never comment out, delete, `#exit` past, or skip a failing theorem or test to get a green build.
 - **Never bend a statement to fit a proof:** Adding a hypothesis, weakening the relation (`Equiv` to `RefinesRemoveErr`), or narrowing to a fragment is a statement change and needs sign-off.
 - **Never bend the semantics to fit a law:** `eval` and the relations are the specification. A change to them is justified by a conformance record or a cited clause of the SQL standard, never by a proof that would not go through.
 - **Falsify before proving:** Run a candidate law over the conformance corpus (`SPEC.md` §9.4) and over hand-written cases with `NULL`s, duplicates, empty tables and erroring rows before starting the proof.

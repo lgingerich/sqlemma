@@ -2,11 +2,17 @@ module
 
 public import Sqlemma.Core.Lawful
 public import Sqlemma.Dialects.Postgres
+import Sqlemma.Analyses.Sound
+import Sqlemma.Laws.FilterPush
 
 /-!
 # Lawfulness of the `Postgres` dialect
 
-Proves `LawfulDialect Postgres` (`SPEC.md` §5, §12).
+Proves `LawfulDialect Postgres` (`SPEC.md` §5, §12), and instantiates at `Postgres`
+the laws and analyses whose non-vacuity examples need a dialect flag to hold: the
+polymorphic modules that state them import no dialect. The imports of
+`Analyses/Sound.lean` and `Laws/FilterPush.lean` serve only those examples and are
+not re-exported.
 -/
 
 @[expose] public section
@@ -166,5 +172,28 @@ instance : LawfulDialect Postgres where
   opErrorFree_spec := Postgres.opErrorFree_spec
   eqIsKeyEq_spec _ _ _ _ := rfl
   keyIsId_spec _ _ _ _ h := h
+
+/-! ## Non-vacuity examples at `Postgres`
+
+Each needs a flag that a polymorphic dialect need not have; at `Postgres` the flag
+is computed, so the examples discharge it by `rfl`. -/
+
+/-- A base table `t` with one integer column `a`, for the examples. -/
+private abbrev intTable : Table Postgres := ⟨"t", [.int]⟩
+
+/-- The predicate `a = 1` on a row of `intTable`. -/
+private abbrev aIsOne : Expr Postgres [.row [.int]] Postgres.boolTy :=
+  .eq (.var (.here .here)) (.lit (some (1 : Int64)))
+
+/-- Concrete example of `Expr.errorFree_sound`: `a = 1` cannot fail, since `=` at
+`int` is key equality (`eqIsKeyEq`). -/
+example : Expr.ErrorFree [] aIsOne := Expr.errorFree_sound rfl
+
+/-- Concrete example of `filter_distinct_equiv`: `σ[a = 1](δ(t))` and `δ(σ[a = 1](t))`
+are equivalent, since `a = 1` respects keys (`respectsKeys`, from `eqIsKeyEq`) and
+Boolean keys are injective (`keyIsId boolTy`). -/
+example : Equiv (Γ := []) [] (.filter (.distinct (.scan intTable)) aIsOne)
+    (.distinct (.filter (.scan intTable) aIsOne)) :=
+  filter_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
 
 end Sqlemma

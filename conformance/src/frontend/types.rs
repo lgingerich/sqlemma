@@ -8,11 +8,17 @@ use crate::util::variant_name;
 
 /// The canonical type of a column declared with `ty`.
 ///
-/// The integer names are taken as 64-bit integers only without a display width. A character
-/// type with a length limit is `text`: the reference engines that enforce the limit reject a
-/// longer value (SQLite ignores it), so an engine-independent record never stores one. `CHAR(n)`
-/// pads, so it is not `text`. Every floating-point name is `real`; the runner decides whether
-/// the dialect has it.
+/// `INTEGER`, `INT` and `BIGINT` without a display width are all `int`, the 64-bit integer type
+/// of `Postgres`. For `BIGINT` that is PostgreSQL's `int8`. For `INTEGER` and `INT` it is a
+/// deliberate simplification (`SPEC.md` §5), not an equivalence: PostgreSQL types them `int4`
+/// and raises SQLSTATE 22003 outside ±2^31, so where its `int4` arithmetic overflows, `exec`
+/// returns the 64-bit result and a record PostgreSQL rejects can pass. An `int4` type replaces
+/// this in M2; until then `INT4` and `INT8` are `unsupported`.
+///
+/// A character type with a length limit is `text`: the reference engines that enforce the limit
+/// reject a longer value (SQLite ignores it), so an engine-independent record never stores one.
+/// `CHAR(n)` pads, so it is not `text`. Every floating-point name is `real`; the runner decides
+/// whether the dialect has it.
 #[expect(
     clippy::too_many_lines,
     reason = "the exhaustive list of unsupported variants"

@@ -1,0 +1,29 @@
+module
+
+public import Sqlemma.Core.Dialect
+public import Sqlemma.Core.Ctx
+public import Sqlemma.Core.Plan
+public import Sqlemma.Core.Subst
+public import Sqlemma.Core.Exec
+public import Sqlemma.Dialects.Postgres
+public import Sqlemma.Analyses.Static
+public import Sqlemma.Rewrite.Rule
+public import Sqlemma.Rewrite.Filter
+public import Sqlemma.Rewrite.Join
+public import Sqlemma.Rewrite.Boolean
+public import Sqlemma.Rewrite.Project
+public import Sqlemma.Rewrite.Union
+public import Sqlemma.Rewrite.Distinct
+
+/-!
+# The compute layer
+
+Every compute module (`SPEC.md` §11): syntax, the `Postgres` dialect, static
+analyses, rewrite rules and the evaluator. This file is the one list of them:
+`lakefile.lean` builds the layer from it, `Tests/AxiomCheck.lean` imports it, and
+`lake test` assigns each file under `Sqlemma/` to its layer by reading it and
+`SqlemmaProofs.lean` (`SPEC.md` §13).
+
+A compute module imports no Mathlib and no proof module. This file holds nothing
+but imports.
+-/

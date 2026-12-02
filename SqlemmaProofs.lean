@@ -1,0 +1,32 @@
+module
+
+public import Sqlemma.Core.Lawful
+public import Sqlemma.Core.Semantics
+public import Sqlemma.Core.ExecSound
+public import Sqlemma.Dialects.PostgresLawful
+public import Sqlemma.Analyses.Sound
+public import Sqlemma.Laws.Congruence
+public import Sqlemma.Laws.Outcomes
+public import Sqlemma.Laws.Eval
+public import Sqlemma.Laws.Filter
+public import Sqlemma.Laws.Join
+public import Sqlemma.Laws.Rule
+public import Sqlemma.Laws.Boolean
+public import Sqlemma.Laws.Subst
+public import Sqlemma.Laws.FilterPush
+public import Sqlemma.Laws.Project
+public import Sqlemma.Laws.Union
+public import Sqlemma.Laws.Distinct
+
+/-!
+# The proof layer
+
+Every proof module (`SPEC.md` §11): dialect lawfulness, the trusted SQL
+semantics, evaluator agreement and totality, analysis soundness and rewrite-law
+proofs. This file is the one list of them: `lakefile.lean` builds the layer from
+it, `Tests/AxiomCheck.lean` imports it, and `lake test` assigns each file under
+`Sqlemma/` to its layer by reading it and `SqlemmaRuntime.lean` (`SPEC.md` §13).
+
+A proof module may import compute modules and targeted Mathlib modules. This file
+holds nothing but imports.
+-/

@@ -296,12 +296,9 @@ example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
     Refines [] (.filter (.distinct (.scan t)) e) (.distinct (.filter (.scan t) e)) :=
   filter_distinct (.scan t) e
 
-/-- Concrete example: `filter_distinct_equiv` on a base table, at any dialect whose
-Boolean keys are injective (`Postgres` is one). -/
-example [LawfulDialect D] (hb : D.keyIsId D.boolTy = true) (t : Table D) :
-    Equiv (Γ := []) [] (.filter (.distinct (.scan t)) trueIsNull)
-      (.distinct (.filter (.scan t) trueIsNull)) :=
-  filter_distinct_equiv (.scan t) trueIsNull (Expr.respectsKeys_sound rfl) hb
+-- The example of `filter_distinct_equiv` is in `Dialects/PostgresLawful.lean`: its
+-- hypothesis `keyIsId boolTy` holds of a concrete dialect, which this polymorphic
+-- module does not import.
 
 /-- Concrete example: `filter_project` with any projection and predicate. -/
 example (t : Table D) {s' : Schema D} (es : Exprs D [.row t.schema] s')

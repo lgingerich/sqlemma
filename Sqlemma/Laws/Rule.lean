@@ -164,33 +164,8 @@ theorem Plan.rewriteExpr_sound {g : Guarantee} {C : List (Constraint D)} {r : Ex
     exact join_congr k (Rel.refl g C l) (Rel.refl g C r') (Expr.rewriteFirst_sound hr c c' hc)
   | setOp _ _ _ _ => nomatch h
 
-/-! ## Non-vacuity example -/
-
-/-- An expression rule that fires on a double negation and returns it unchanged:
-trivially sound at every guarantee, by reflexivity. -/
-def notNotSelf : ExprRule D
-  | _, _, .not (.not a) => some (.not (.not a))
-  | _, _, _ => none
-
-/-- `notNotSelf` is sound at every guarantee. -/
-theorem notNotSelf_sound {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
-    (e e' : Expr D Γ t) (h : notNotSelf e = some e') : Expr.Rel g C e e' := by
-  cases e with
-  | not a =>
-    cases a with
-    | not b =>
-      cases h
-      exact Expr.Rel.refl g C _
-    | _ => nomatch h
-  | _ => nomatch h
-
-/-- Concrete example: the lift of `notNotSelf` fires inside the second conjunct of
-a filter predicate on a base table (the first conjunct, a literal, does not
-match), and `Plan.rewriteExpr_sound` relates the result to the original at
-`Equiv`. -/
-example (t : Table D) (b : Expr D [.row t.schema] D.boolTy) :
-    Equiv [] (.filter (.scan t) (.and (.lit (some (D.ofBool true))) (.not (.not b))))
-      (.filter (.scan t) (.and (.lit (some (D.ofBool true))) (.not (.not b)))) :=
-  Plan.rewriteExpr_sound (r := notNotSelf) (fun e e' h => notNotSelf_sound e e' h) rfl
+-- The examples of the lift use real rules, whose soundness is proved after this
+-- module: `Laws/Boolean.lean` lifts `andTrue` to a filter predicate's root and
+-- `notNot` into the second conjunct of one.
 
 end Sqlemma

@@ -1081,13 +1081,11 @@ theorem Exprs.respectsKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
     {ts : Schema D} {es : Exprs D Γ ts} (h : es.respectsKeys = true) : Exprs.RespectsKeys C es :=
   fun M _ _ _ hρ => evalEs_respectsKeys M hρ es h
 
-/-! ## Non-vacuity examples -/
+/-! ## Non-vacuity examples
 
-/-- Concrete example: a column equality at an `eqIsKeyEq` type is error-free. -/
-example [LawfulDialect D] (t : D.Ty) (ht : D.eqIsKeyEq t = true) (s : Schema D) :
-    Expr.ErrorFree (D := D) []
-      (.eq (.var (.here .here)) (.lit none) : Expr D [.row (t :: s)] D.boolTy) :=
-  Expr.errorFree_sound (by simp only [Expr.errorFree, ht, Bool.and_self])
+The example of a column equality, which is error-free only at a type with
+`eqIsKeyEq`, is in `Dialects/PostgresLawful.lean`, where a concrete dialect
+discharges the flag. -/
 
 /-- Concrete example: every Core expression is deterministic. -/
 example (s : Schema D) :

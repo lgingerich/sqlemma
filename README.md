@@ -10,7 +10,7 @@ The design (the plan language, the semantics, what is proved, and what is only t
 
 ## Where the project is
 
-In Milestone 1: the typed plan language, executable evaluator, conformance harness, trusted SQL semantics (`Core/Semantics.lean`), dialect lawfulness (`LawfulDialect Postgres`), agreement and totality proofs (`Core/ExecSound.lean`), and full Core congruence (`Laws/Congruence.lean`) are in place. Verified static analyses and the first Core rewrite laws come next in Milestone 1. A verified normalizer is a later milestone.
+In Milestone 1: the typed plan language, executable evaluator, conformance harness, trusted SQL semantics (`Core/Semantics.lean`), dialect lawfulness (`LawfulDialect Postgres`), agreement and totality proofs (`Core/ExecSound.lean`), and full Core congruence (`Laws/Congruence.lean`) are in place. The verified static analyses (`Analyses/`) and the Core rewrite laws and rules (`Laws/`, `Rewrite/`: Boolean, filter, project, join, union and distinct) are in place too, each rule falsified over the conformance corpus (`SPEC.md` §9.4), which completes Milestone 1. A verified normalizer is a later milestone.
 
 The dialect is `Postgres`: PostgreSQL, parsed with the `sqlparser` crate's `PostgreSqlDialect`. These counts are from the PostgreSQL-applicable records of the SQLite [sqllogictest](https://www.sqlite.org/sqllogictest/doc/trunk/about.wiki) corpus:
 

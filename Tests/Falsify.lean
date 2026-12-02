@@ -210,7 +210,8 @@ def ternaryPairs : {s : Schema P} → Plan P [] s → List (Plan P [] s × Plan 
       (.filter p (.isNull e)))]
   | _, _ => []
 
-def ternary : Probe P := { name := "ternary", relation := .equiv, pairs := ternaryPairs }
+def ternary : Probe P :=
+  { name := "ternary", relation := .equiv, pairs := fun p => (ternaryPairs p).map (⟨_, ·⟩) }
 
 #guard tallies (check [some 1, none, some 2, some 1] [ternary] (.filter scanA isOne))
   = [("ternary", 1, 0, 0)]
@@ -257,7 +258,7 @@ Of the filter law probes, `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) apply at ea
 of the six nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the
 union, the pushdown below `distinct` (the predicate respects keys) and the
 partition at the filter, and the join probes at both joins, on the first column
-of each input. -/
+of each input. The identity projection applies at each of the six nodes. -/
 def registryCounts : List (String × Nat) :=
   [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1),
     ("filterPushJoinLeft", 1), ("filterPushJoinLeftEquiv", 1),
@@ -270,7 +271,7 @@ def registryCounts : List (String × Nat) :=
     ("filter_false_equiv", 12), ("filter_union", 2), ("filter_join", 8), ("filter_join_left", 4),
     ("filter_join_left_equiv", 4), ("filter_join_right", 4), ("filter_join_right_equiv", 4),
     ("filter_distinct", 1), ("filter_distinct_equiv", 1),
-    ("filter_partition", 1), ("filter_partition_refines", 1)]
+    ("filter_partition", 1), ("filter_partition_refines", 1), ("project_id", 6)]
 
 -- Every registered probe is listed, in registry order (`Tests/Runner.lean`); each that
 -- fires here holds, and every other makes no comparison.

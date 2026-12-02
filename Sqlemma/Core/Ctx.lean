@@ -266,6 +266,19 @@ def assocLeft (a b c : Schema D) : Cols ((a ++ b) ++ c) (a ++ (b ++ c)) :=
     ((id a).map fun col => Col.inl (Col.inl col))
     (append ((id b).map fun col => Col.inl (Col.inr col)) ((id c).map Col.inr))
 
+/-- Whether a selection contains a column: some entry is the same position
+(`Col.sameAs`), so the comparison needs no equality between types. -/
+def contains {s : Schema D} : {ts : Schema D} → Cols s ts → {t : D.Ty} → Col s t → Bool
+  | [], .nil, _, _ => false
+  | _ :: _, .cons d ds, _, c => d.sameAs c || contains ds c
+
+/-- Whether two selections pick the same positions in the same order. Stated
+across types, as `Col.sameAs` is: equal answers then force equal types. -/
+def sameAs {s : Schema D} : {ts us : Schema D} → Cols s ts → Cols s us → Bool
+  | [], [], .nil, .nil => true
+  | _ :: _, _ :: _, .cons c cs, .cons d ds => c.sameAs d && sameAs cs ds
+  | _, _, _, _ => false
+
 end Cols
 
 namespace Row

@@ -382,7 +382,10 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | Push a filter below one side of an inner join | Needs the filter `ErrorFree`; then `Equiv` if the join condition is too, else `RefinesRemoveErr` (proved) |
 | Ternary partition: `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P)` into `P` | `RefinesRemoveErr`; `Refines` if `ErrorFree e`; `Equiv` if also `P` is deterministic, since the left side evaluates `P` three times (proved) |
 | Join association | Needs the condition that moves inward `ErrorFree`; then as above |
-| Prune an unused projected expression | `Equiv` if it is `ErrorFree`, else `RefinesRemoveErr` |
+| Prune an unused projected expression: `π[cs](π[es](P))` into `π[es.select cs](P)` for a column list `cs` | `Equiv` if every expression `cs` drops is `ErrorFree`, else `RefinesRemoveErr` (proved) |
+| Fuse `π[es₂](π[es₁](P))` into `π[es₂[es₁]](P)` (each inner column read as its expression) | `Equiv` if `ErrorFree es₁`, else `RefinesRemoveErr`: the fused form skips inner expressions the outer list does not read, or reads only lazily; relies on Core expressions being deterministic (proved) |
+| Drop an identity projection `π[c₀, …, cₙ](P)` | `Equiv` (proved) |
+| Push a projection through `UNION ALL` into both inputs | `Equiv` (proved) |
 | Replace `σ[false](P)` or `σ[NULL](P)` by an empty `values` | `Equiv` if `P` is `ErrorFree`, else `RefinesRemoveErr` (proved) |
 | Remove `distinct` over a unique key | `Equiv` |
 | Outer join to inner join under a null-rejecting filter | `Equiv` |
@@ -528,7 +531,7 @@ For every query the pipeline can represent, and every node where a rule fires, t
 
 **Implementation** (`Runner/Falsify.lean`, `conformance/src/falsify.rs`):
 
-- **Probes.** A probe has a name, a relation tag (`equiv`, `refines`, `refinesRemoveErr`; the tooling's own, not `Guarantee`), and, at a node `p`, plans to compare with `p` itself (`rewrites`) and general (original, rewritten) pairs (`pairs`). `Probe.ofRule` and `Probe.ofExprRule` (through `Plan.rewriteExpr`) fill `rewrites`; a law that is not a rule, such as the ternary partition, fills `pairs`. `Probe.ofPredicateLaw` instantiates an expression law at the predicate `e` of every `filter` and `join` (for instance `e AND e` against `e`), so a law without a rule (§8.1), or one whose rule the corpus never fires, is still checked on the corpus's data. `Probe.ofRuleAt` does the same for a plan rule: it builds the rule's left-hand side from each node (`σ[true](p)`, stacked filters, a filter over `UNION ALL` or over an inner join filtered on one input's columns) and compares it with what the rule makes of it. The ternary partition is a law probe at every `filter p e`, not a rule probe, because it has no rule (§8.1). The registry `probes` lists every rule with the relation its soundness theorem proves; adding a rule or law is one line.
+- **Probes.** A probe has a name, a relation tag (`equiv`, `refines`, `refinesRemoveErr`; the tooling's own, not `Guarantee`), and, at a node `p`, plans to compare with `p` itself (`rewrites`) and general (original, rewritten) pairs (`pairs`), which may have another schema than `p`. `Probe.ofRule` and `Probe.ofExprRule` (through `Plan.rewriteExpr`) fill `rewrites`; a law that is not a rule, such as the ternary partition, fills `pairs`. `Probe.ofPredicateLaw` instantiates an expression law at the predicate `e` of every `filter` and `join` (for instance `e AND e` against `e`), so a law without a rule (§8.1), or one whose rule the corpus never fires, is still checked on the corpus's data. `Probe.ofRuleAt` does the same for a plan rule: it builds the rule's left-hand side from each node (`σ[true](p)`, stacked filters, a filter over `UNION ALL` or over an inner join filtered on one input's columns) and compares it with what the rule makes of it; `Probe.ofRuleAtAny` allows left-hand sides of another schema, such as the outer projections over a `project` node (identity, a dropped, a kept and a duplicated column, and a lazy non-column list) that the fusion and pruning rules are run on. The ternary partition is a law probe at every `filter p e`, not a rule probe, because it has no rule (§8.1). The registry `probes` lists every rule with the relation its soundness theorem proves; adding a rule or law is one line.
 - **Local comparison.** Every node of the query's plan, the root included, is visited in pre-order. In M1 each node of a closed query lives in context `[]`, so it is evaluated on its own with `exec` and the empty valuation, and the comparison is made at the node, so a parent operator cannot mask a difference. A node is evaluated at most once, only if some probe compares something with it.
 - **Verdict.** For outcomes `a` (original) and `b` (rewritten): both errors hold; `a` an error and `b` a result holds only for `refinesRemoveErr`; `a` a result and `b` an error is a violation; two results must be equal as bags (rendered rows, sorted, `O(n log n)`).
 - **Ceiling.** `exec` resolves choice deterministically, so `refines` and `equiv` demand equal bags. That is exact when `gkey` is injective (`Postgres` in M1); with a non-injective `gkey` it can report a violation that is not one. The upgrade is the verified result checker of §10.
@@ -587,7 +590,8 @@ sqlemma/
 │   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
 │   │                           --   Outcomes.lean and Eval.lean: lemmas shared by the laws;
 │   │                           --   Subst.lean: semantic substitution; FilterPush.lean: the filter
-│   │                           --   laws below `distinct` and `project` (split from Filter.lean by size)
+│   │                           --   laws below `distinct` and `project` (split from Filter.lean by size);
+│   │                           --   Project.lean: identity, fusion, pruning, through `UNION ALL`
 │   ├── Catalog.lean            -- M4                                       compute
 │   ├── Normalize.lean          -- M4                                       compute
 │   └── NormalizeSound.lean     -- M4                                       proof
@@ -629,6 +633,7 @@ sqlemma/
     ├── Boolean.lean            -- #guard tests of the Boolean laws and rules, and pinned non-laws
     ├── Filter.lean             -- #guard tests of the filter laws and rules, and pinned non-laws
     ├── FilterPush.lean         -- the same for the filter pushdown below `distinct` and `project`
+    ├── Project.lean            -- the same for the projection laws and rules
     ├── AxiomCheck.lean
     └── Main.lean               -- `lake test`: escape-hatch scan
 ```

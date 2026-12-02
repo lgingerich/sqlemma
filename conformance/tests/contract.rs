@@ -345,7 +345,7 @@ fn the_resource_guard_answers_too_large() {
 }
 
 /// Every registered probe with its relation, in the runner's registry order.
-const PROBES: [(&str, Relation); 74] = [
+const PROBES: [(&str, Relation); 84] = [
     ("filterSplit", Relation::RefinesRemoveErr),
     ("filterSplitEquiv", Relation::Equiv),
     ("filterMerge", Relation::Equiv),
@@ -369,6 +369,11 @@ const PROBES: [(&str, Relation); 74] = [
     ("joinAssocRightEquiv", Relation::Equiv),
     ("joinAssocLeft", Relation::RefinesRemoveErr),
     ("joinAssocLeftEquiv", Relation::Equiv),
+    ("projectId", Relation::Equiv),
+    ("projectFuse", Relation::RefinesRemoveErr),
+    ("projectFuseEquiv", Relation::Equiv),
+    ("projectPruneEquiv", Relation::Equiv),
+    ("projectPushUnion", Relation::Equiv),
     ("andComm", Relation::Equiv),
     ("orComm", Relation::Equiv),
     ("andAssoc", Relation::Equiv),
@@ -420,6 +425,11 @@ const PROBES: [(&str, Relation); 74] = [
     ("filter_project_equiv", Relation::Equiv),
     ("filter_partition", Relation::RefinesRemoveErr),
     ("filter_partition_refines", Relation::Refines),
+    ("project_id", Relation::Equiv),
+    ("project_fuse", Relation::RefinesRemoveErr),
+    ("project_fuse_equiv", Relation::Equiv),
+    ("project_prune_equiv", Relation::Equiv),
+    ("project_union", Relation::Equiv),
 ];
 
 /// The report of a falsification in which no probe found a violation: every registered probe
@@ -502,7 +512,8 @@ fn falsify_requests_report_every_probe() {
     // The filter law probes: `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) at each of the six
     // nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the union, the
     // pushdown below `distinct` (the predicate respects keys) and the partition at the
-    // filter, and the join probes at both joins, two predicates per input.
+    // filter, and the join probes at both joins, two predicates per input. The identity
+    // projection applies at each of the six nodes.
     let mut counts = vec![
         ("filterSplit", 1, 0),
         ("filterSplitEquiv", 1, 0),
@@ -528,6 +539,7 @@ fn falsify_requests_report_every_probe() {
         ("filter_distinct_equiv", 1, 0),
         ("filter_partition", 1, 0),
         ("filter_partition_refines", 1, 0),
+        ("project_id", 6, 0),
     ];
     counts.extend(LAW_PAIRS.iter().map(|&(name, k)| (name, 3 * k, 0)));
     assert_eq!(runner.falsify(&query, 100), Ok(falsified(&counts)));
@@ -558,6 +570,7 @@ fn falsify_requests_report_every_probe() {
         ("filter_distinct_equiv", 0, 1),
         ("filter_partition", 0, 1),
         ("filter_partition_refines", 0, 1),
+        ("project_id", 4, 2),
     ];
     counts.extend(LAW_PAIRS.iter().map(|&(name, k)| (name, k, 2 * k)));
     assert_eq!(runner.falsify(&query, 7), Ok(falsified(&counts)));

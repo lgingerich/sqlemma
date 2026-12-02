@@ -24,6 +24,8 @@ import Sqlemma.Laws.Rule
 import Sqlemma.Laws.Boolean
 import Sqlemma.Laws.Subst
 import Sqlemma.Laws.FilterPush
+import Sqlemma.Rewrite.Project
+import Sqlemma.Laws.Project
 
 /-!
 # Axiom check

@@ -69,6 +69,29 @@ theorem ofExprs (M : Model D) {Γ : Ctx D} {s s' : Schema D} {es : Exprs D (.row
 
 end SubAgrees
 
+/-- The row of `NULL`s: the value a total reading of a projection takes where the
+projection fails, which no law observes. -/
+private def nullRow : (s : Schema D) → Row D s
+  | [] => .nil
+  | _ :: s => .cons none (nullRow s)
+
+/-- Every Core expression list over a row frame reads as a deterministic function
+`G` of the row (`evalEs_subsingleton`), with `k` its value wherever it succeeds:
+a projection, and so each copy `Sub.ofExprs` makes of it, returns one row or
+fails. -/
+theorem exists_det_evalEs (M : Model D) {Γ : Ctx D} {s s' : Schema D} (ρ : Valuation D Γ)
+    (es : Exprs D (.row s :: Γ) s') :
+    ∃ (G : Row D s → Except Unit (Row D s')) (k : Row D s → Row D s'),
+      (∀ r, evalEs M (.row r ρ) es = {G r}) ∧ ∀ r, G r ≠ .error () → G r = .ok (k r) := by
+  obtain ⟨G, hG⟩ : ∃ G : Row D s → Except Unit (Row D s'),
+      ∀ r, evalEs M (.row r ρ) es = {G r} :=
+    Classical.axiomOfChoice fun r => outcomes_eq_singleton_of_nonempty_subsingleton
+      (evalEs_nonempty M (.row r ρ) es) (evalEs_subsingleton M (.row r ρ) es)
+  refine ⟨G, fun r => match G r with | .ok r' => r' | .error _ => nullRow s', hG, fun r hr => ?_⟩
+  cases hGr : G r with
+  | error u => cases u; exact absurd hGr hr
+  | ok r' => simp only [hGr]
+
 mutual
 
 /-- Evaluating a substituted expression under an agreeing valuation gives the

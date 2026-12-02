@@ -27,6 +27,15 @@ def Exprs.ofCols {Γ : Ctx D} {s : Schema D} :
   | [], .nil => .nil
   | _ :: _, .cons c cs => .cons (.var (.here c)) (ofCols cs)
 
+/-- Read a list of expressions as a column selection of the current row frame:
+`some cs` exactly when every expression is a column of the head frame, and then
+`Exprs.ofCols cs` is the list (`Exprs.ofCols_of_asCols`, `Laws/Project.lean`). -/
+def Exprs.asCols {Γ : Ctx D} {s : Schema D} :
+    {ts : Schema D} → Exprs D (.row s :: Γ) ts → Option (Cols s ts)
+  | _, .nil => some .nil
+  | _, .cons (.var (.here c)) es => (asCols es).map (.cons c)
+  | _, .cons _ _ => none
+
 /-! ## Renaming -/
 
 mutual

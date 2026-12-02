@@ -137,6 +137,14 @@ def Exprs.get {Γ : Ctx D} : {ts : Schema D} → {t : D.Ty} → Exprs D Γ ts �
   | _, _, .cons e _, .here => e
   | _, _, .cons _ es, .there c => es.get c
 
+/-- The expressions of a list at a selection of its columns, in the selection's
+order: a column selected twice gives its expression twice, and an unselected
+column's expression is dropped. -/
+def Exprs.select {Γ : Ctx D} {ts : Schema D} (es : Exprs D Γ ts) :
+    {us : Schema D} → Cols ts us → Exprs D Γ us
+  | [], .nil => .nil
+  | _ :: _, .cons c cs => .cons (es.get c) (es.select cs)
+
 /-- A query: a closed plan, an ordering, a window, and the columns returned.
 `full` is the schema the ordering sees; `output` selects the result columns after
 sorting, so a query can order by a column it does not return. -/

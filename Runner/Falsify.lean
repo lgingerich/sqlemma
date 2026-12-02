@@ -3,6 +3,7 @@ import Sqlemma.Core.Exec
 import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
+import Sqlemma.Rewrite.Project
 
 /-!
 # Rule falsification
@@ -66,12 +67,14 @@ itself, and `pairs p` are (original, rewritten) pairs of other plans to compare.
 A rule fills `rewrites` (`Probe.ofRule`), so the node is evaluated once however
 many rules fire there. A law that is not a rule fills `pairs`: at `filter p e`,
 for instance, the ternary partition law compares `p` with the `UNION ALL` of its
-rows where `e` is true, false and `NULL`. -/
+rows where `e` is true, false and `NULL`. A pair may have another schema than
+the node: an outer projection built over a `project` node, for the projection
+fusion and pruning probes, selects other columns. -/
 structure Probe (D : Dialect) where
   name : String
   relation : Relation
   rewrites : {s : Schema D} → Plan D [] s → List (Plan D [] s) := fun _ => []
-  pairs : {s : Schema D} → Plan D [] s → List (Plan D [] s × Plan D [] s) := fun _ => []
+  pairs : {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u × Plan D [] u) := fun _ => []
 
 /-- The probe of a plan rule: at a node `p` where `r p = some q`, compare `p`
 with `q`. -/
@@ -102,17 +105,23 @@ def Probe.ofPredicateLaw (name : String) (relation : Relation)
     Probe D where
   name := name
   relation := relation
-  pairs := predicatePairs f
+  pairs p := (predicatePairs f p).map (⟨_, ·⟩)
 
 /-- The probe of a rule whose left-hand side the corpus rarely contains: at each
-node `p`, `inst p` builds plans from `p` (and its predicate) on which `r` is
-meant to fire, and every such plan is compared with what `r` makes of it. The
-rule itself, not a restatement of its law, is then checked on the corpus's data. -/
-def Probe.ofRuleAt (name : String) (relation : Relation) (r : Rule D)
-    (inst : {s : Schema D} → Plan D [] s → List (Plan D [] s)) : Probe D where
+node `p`, `inst p` builds plans from `p` (and its predicate), of any schema, on
+which `r` is meant to fire, and every such plan is compared with what `r` makes
+of it. The rule itself, not a restatement of its law, is then checked on the
+corpus's data. -/
+def Probe.ofRuleAtAny (name : String) (relation : Relation) (r : Rule D)
+    (inst : {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u)) : Probe D where
   name := name
   relation := relation
-  pairs p := (inst p).filterMap fun q => (r q).map (q, ·)
+  pairs p := (inst p).filterMap fun ⟨_, q⟩ => (r q).map fun q' => ⟨_, q, q'⟩
+
+/-- `Probe.ofRuleAtAny` with left-hand sides of the node's own schema. -/
+def Probe.ofRuleAt (name : String) (relation : Relation) (r : Rule D)
+    (inst : {s : Schema D} → Plan D [] s → List (Plan D [] s)) : Probe D :=
+  Probe.ofRuleAtAny name relation r fun p => (inst p).map (⟨_, ·⟩)
 
 /-- Two predicates to stack from a corpus predicate `e`, for the filter
 commutation probes: the two conjuncts of `e` in both orders when `e` is a
@@ -189,11 +198,35 @@ def filteredProjects : {s : Schema D} → Plan D [] s → List (Plan D [] s)
 against `p` (the rewritten); none at any other node. With `errorFreeOnly`, only
 where `e` is statically error-free, the hypothesis of `filter_partition_refines`. -/
 def partitionPairs (errorFreeOnly : Bool) :
-    {s : Schema D} → Plan D [] s → List (Plan D [] s × Plan D [] s)
+    {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u × Plan D [] u)
   | _, .filter p e =>
     if errorFreeOnly && !e.errorFree then []
-    else [(.setOp .union true (.setOp .union true (.filter p e) (.filter p (.not e)))
-      (.filter p (.isNull e)), p)]
+    else [⟨_, .setOp .union true (.setOp .union true (.filter p e) (.filter p (.not e)))
+      (.filter p (.isNull e)), p⟩]
+  | _, _ => []
+
+/-- Outer expression lists over a row of schema `s`, each with its own output
+schema, to stack above a `project` node for the fusion and pruning probes: the
+column lists `c₀, …, cₙ` (the identity), `c₁, …, cₙ` (the first column dropped),
+`c₀` (only the first kept) and `c₀, c₀, …, cₙ` (the first duplicated), and the
+non-column list `c₀ IS NULL, COALESCE(c₀, c₀)`, which reads `c₀` once in a lazy
+position. A projected expression that can fail is then dropped, kept, read twice
+or read lazily. -/
+def outerLists : (s : Schema D) → List (Σ u, Exprs D [.row s] u)
+  | [] => [⟨_, Exprs.ofCols (Cols.id [])⟩]
+  | t :: s =>
+    let c : Expr D [.row (t :: s)] t := .var (.here .here)
+    [⟨_, Exprs.ofCols (Cols.id (t :: s))⟩,
+      ⟨_, Exprs.ofCols ((Cols.id s).map .there)⟩,
+      ⟨_, Exprs.ofCols (.cons .here .nil)⟩,
+      ⟨_, Exprs.ofCols (.cons .here (Cols.id (t :: s)))⟩,
+      ⟨_, .cons (.isNull c) (.cons (.coalesce c c) .nil)⟩]
+
+/-- At `project p es`, the projection under each list of `outerLists`: the
+left-hand sides of projection fusion and pruning, from the corpus's own
+projections and data. -/
+def stackedProjects : {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u)
+  | _, .project p es => (outerLists _).map fun ⟨_, es₂⟩ => ⟨_, .project (.project p es) es₂⟩
   | _, _ => []
 
 /-- Every registered probe, each with the relation its soundness theorem proves
@@ -209,7 +242,12 @@ from `e`, so that every Boolean law is checked on corpus data.
 The filter rules the smoke set never fires (commutation, `σ[TRUE]`, `σ[FALSE]`,
 through `UNION ALL`, below `distinct` and below `project`) are also run on
 left-hand sides built from each corpus node (`Probe.ofRuleAt`). The ternary partition, a law with no rule (`SPEC.md` §8.1),
-is a law probe at every `filter p e`. -/
+is a law probe at every `filter p e`.
+
+The projection rules are run the same way: the identity projection over every
+node, the outer lists of `outerLists` over every `project` node for fusion and
+pruning (`Probe.ofRuleAtAny`, since an outer list changes the schema), and every
+`project p es` rebuilt over `p ∪ p` for the push through `UNION ALL`. -/
 def probes : List (Probe D) :=
   [ .ofRule "filterSplit" .refinesRemoveErr filterSplit
   , .ofRule "filterSplitEquiv" .equiv filterSplitEquiv
@@ -234,6 +272,11 @@ def probes : List (Probe D) :=
   , .ofRule "joinAssocRightEquiv" .equiv joinAssocRightEquiv
   , .ofRule "joinAssocLeft" .refinesRemoveErr joinAssocLeft
   , .ofRule "joinAssocLeftEquiv" .equiv joinAssocLeftEquiv
+  , .ofRule "projectId" .equiv projectId
+  , .ofRule "projectFuse" .refinesRemoveErr projectFuse
+  , .ofRule "projectFuseEquiv" .equiv projectFuseEquiv
+  , .ofRule "projectPruneEquiv" .equiv projectPruneEquiv
+  , .ofRule "projectPushUnion" .equiv projectPushUnion
   , .ofExprRule "andComm" .equiv andComm
   , .ofExprRule "orComm" .equiv orComm
   , .ofExprRule "andAssoc" .equiv andAssoc
@@ -294,6 +337,13 @@ def probes : List (Probe D) :=
   , .ofRuleAt "filter_project_equiv" .equiv filterPushProjectEquiv filteredProjects
   , { name := "filter_partition", relation := .refinesRemoveErr, pairs := partitionPairs false }
   , { name := "filter_partition_refines", relation := .refines, pairs := partitionPairs true }
+  , .ofRuleAt "project_id" .equiv projectId fun p => [.project p (Exprs.ofCols (Cols.id _))]
+  , .ofRuleAtAny "project_fuse" .refinesRemoveErr projectFuse stackedProjects
+  , .ofRuleAtAny "project_fuse_equiv" .equiv projectFuseEquiv stackedProjects
+  , .ofRuleAtAny "project_prune_equiv" .equiv projectPruneEquiv stackedProjects
+  , .ofRuleAt "project_union" .equiv projectPushUnion fun
+      | .project p es => [.project (.setOp .union true p p) es]
+      | _ => []
   ]
 where
   /-- The Boolean literal `b`. -/
@@ -453,16 +503,20 @@ def falsify (render : {s : Schema D} → Row D s → List Json) (env : D.Env) (d
     let within {s : Schema D} (q : Plan D [] s) : Bool := (Plan.rowBound size q).2 ≤ maxRows
     let here := Thunk.mk fun _ => evalOf p
     for (pr, k) in probes.zipIdx do
-      let comparisons := (pr.rewrites p).map (fun b => (none, b)) ++
-        (pr.pairs p).map fun (a, b) => (some a, b)
-      for (a?, b) in comparisons do
-        unless (match a? with | none => within p | some a => within a) && within b do
+      -- Each comparison: whether both sides are within the limit, and how to evaluate
+      -- them. A pair's sides may have another schema than the node, so they are kept as
+      -- their bounds and evaluations rather than as plans.
+      let comparisons : List (Bool × (Unit → Outcome) × (Unit → Outcome)) :=
+        (pr.rewrites p).map (fun b =>
+          (within p && within b, fun (_ : Unit) => here.get, fun (_ : Unit) => evalOf b)) ++
+        (pr.pairs p).map fun ⟨_, a, b⟩ =>
+          (within a && within b, fun (_ : Unit) => evalOf a, fun (_ : Unit) => evalOf b)
+      for (ok, evalA, evalB) in comparisons do
+        unless ok do
           tallies := tallies.modify k fun t => { t with skipped := t.skipped + 1 }
           continue
-        let ra := match a? with
-          | none => here.get
-          | some a => evalOf a
-        let rb := evalOf b
+        let ra := evalA ()
+        let rb := evalB ()
         let held := pr.relation.holds ra rb
         tallies := tallies.modify k fun t =>
           { t with checked := t.checked + 1, violated := t.violated + (if held then 0 else 1) }

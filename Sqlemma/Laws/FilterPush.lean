@@ -144,12 +144,6 @@ theorem filter_distinct_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : 
 
 /-! ## Below `project` -/
 
-/-- The row of `NULL`s: the value a total reading of a projection takes where the
-projection fails, which no law observes. -/
-private def nullRow : (s : Schema D) → Row D s
-  | [] => .nil
-  | _ :: s => .cons none (nullRow s)
-
 /-- On one bag `b` on which a deterministic projection `G` (with values `k`) cannot
 fail, projecting and then filtering by `f` is filtering by `h` and then
 projecting, when `h` is `f` after `k` wherever `G` succeeds. -/
@@ -181,20 +175,9 @@ private theorem filter_project_rel {M : Model D} {Γ : Ctx D} {s s' : Schema D}
     (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ r, .error () ∉ evalEs M (.row r ρ) es)) :
     Outcomes.Rel g (eval M ρ (.filter (.project p es) e))
       (eval M ρ (.project (.filter p (e.subst (Sub.ofExprs es))) es)) := by
-  obtain ⟨G, hG⟩ : ∃ G : Row D s → Except Unit (Row D s'),
-      ∀ r, evalEs M (.row r ρ) es = {G r} :=
-    Classical.axiomOfChoice fun r => outcomes_eq_singleton_of_nonempty_subsingleton
-      (evalEs_nonempty M (.row r ρ) es) (evalEs_subsingleton M (.row r ρ) es)
+  obtain ⟨G, k, hG, hk⟩ := exists_det_evalEs M ρ es
   obtain ⟨f, hf⟩ := exists_det_truthOf M ρ e
   obtain ⟨h, hh⟩ := exists_det_truthOf M ρ (e.subst (Sub.ofExprs es))
-  let k : Row D s → Row D s' := fun r =>
-    match G r with
-    | .ok r' => r'
-    | .error _ => nullRow s'
-  have hk : ∀ r, G r ≠ .error () → G r = .ok (k r) := fun r hr => by
-    cases hGr : G r with
-    | error u => cases u; exact absurd hGr hr
-    | ok r' => simp only [k, hGr]
   -- Where `es` succeeds, the pushed predicate reads the projected row (`evalE_subst`).
   have hhk : ∀ r, G r ≠ .error () → h r = f (k r) := fun r hr => by
     have hmem : .ok (k r) ∈ evalEs M (.row r ρ) es := by rw [hG r, hk r hr]; rfl

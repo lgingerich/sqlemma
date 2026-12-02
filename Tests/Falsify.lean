@@ -255,8 +255,9 @@ predicate and at both join conditions. The filter's predicate reads the left
 input only, so it moves into the outer join's condition or below its left side.
 Of the filter law probes, `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) apply at each
 of the six nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the
-union and the partition at the filter, and the join probes at both joins, on the
-first column of each input. -/
+union, the pushdown below `distinct` (the predicate respects keys) and the
+partition at the filter, and the join probes at both joins, on the first column
+of each input. -/
 def registryCounts : List (String × Nat) :=
   [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1),
     ("filterPushJoinLeft", 1), ("filterPushJoinLeftEquiv", 1),
@@ -268,6 +269,7 @@ def registryCounts : List (String × Nat) :=
     ("filter_comm", 4), ("filter_comm_equiv", 4), ("filter_true", 6), ("filter_false", 12),
     ("filter_false_equiv", 12), ("filter_union", 2), ("filter_join", 8), ("filter_join_left", 4),
     ("filter_join_left_equiv", 4), ("filter_join_right", 4), ("filter_join_right_equiv", 4),
+    ("filter_distinct", 1), ("filter_distinct_equiv", 1),
     ("filter_partition", 1), ("filter_partition_refines", 1)]
 
 -- Every registered probe is listed, in registry order (`Tests/Runner.lean`); each that

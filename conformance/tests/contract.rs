@@ -345,7 +345,7 @@ fn the_resource_guard_answers_too_large() {
 }
 
 /// Every registered probe with its relation, in the runner's registry order.
-const PROBES: [(&str, Relation); 66] = [
+const PROBES: [(&str, Relation); 74] = [
     ("filterSplit", Relation::RefinesRemoveErr),
     ("filterSplitEquiv", Relation::Equiv),
     ("filterMerge", Relation::Equiv),
@@ -360,6 +360,10 @@ const PROBES: [(&str, Relation); 66] = [
     ("filterPushJoinLeftEquiv", Relation::Equiv),
     ("filterPushJoinRight", Relation::RefinesRemoveErr),
     ("filterPushJoinRightEquiv", Relation::Equiv),
+    ("filterPushDistinct", Relation::Refines),
+    ("filterPushDistinctEquiv", Relation::Equiv),
+    ("filterPushProject", Relation::RefinesRemoveErr),
+    ("filterPushProjectEquiv", Relation::Equiv),
     ("joinComm", Relation::Equiv),
     ("joinAssocRight", Relation::RefinesRemoveErr),
     ("joinAssocRightEquiv", Relation::Equiv),
@@ -410,6 +414,10 @@ const PROBES: [(&str, Relation); 66] = [
     ("filter_join_left_equiv", Relation::Equiv),
     ("filter_join_right", Relation::RefinesRemoveErr),
     ("filter_join_right_equiv", Relation::Equiv),
+    ("filter_distinct", Relation::Refines),
+    ("filter_distinct_equiv", Relation::Equiv),
+    ("filter_project", Relation::RefinesRemoveErr),
+    ("filter_project_equiv", Relation::Equiv),
     ("filter_partition", Relation::RefinesRemoveErr),
     ("filter_partition_refines", Relation::Refines),
 ];
@@ -492,8 +500,9 @@ fn falsify_requests_report_every_probe() {
     // Every predicate is error-free, so each law probe instantiates its law, `Equiv` forms
     // included, at the filter's predicate and both join conditions; the conjunction commutes.
     // The filter law probes: `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) at each of the six
-    // nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the union and the
-    // partition at the filter, and the join probes at both joins, two predicates per input.
+    // nodes, commutation (two conjunct orders, two with `IS NOT NULL`), the union, the
+    // pushdown below `distinct` (the predicate respects keys) and the partition at the
+    // filter, and the join probes at both joins, two predicates per input.
     let mut counts = vec![
         ("filterSplit", 1, 0),
         ("filterSplitEquiv", 1, 0),
@@ -515,6 +524,8 @@ fn falsify_requests_report_every_probe() {
         ("filter_join_left_equiv", 4, 0),
         ("filter_join_right", 4, 0),
         ("filter_join_right_equiv", 4, 0),
+        ("filter_distinct", 1, 0),
+        ("filter_distinct_equiv", 1, 0),
         ("filter_partition", 1, 0),
         ("filter_partition_refines", 1, 0),
     ];
@@ -543,6 +554,8 @@ fn falsify_requests_report_every_probe() {
         ("filter_join_left_equiv", 2, 2),
         ("filter_join_right", 2, 2),
         ("filter_join_right_equiv", 2, 2),
+        ("filter_distinct", 0, 1),
+        ("filter_distinct_equiv", 0, 1),
         ("filter_partition", 0, 1),
         ("filter_partition_refines", 0, 1),
     ];

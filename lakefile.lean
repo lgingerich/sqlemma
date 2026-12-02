@@ -36,7 +36,7 @@ lean_lib SqlemmaProofs where
     `Sqlemma.Dialects.PostgresLawful,
     `Sqlemma.Analyses.Sound,
     `Sqlemma.Laws.Congruence, `Sqlemma.Laws.Outcomes, `Sqlemma.Laws.Eval, `Sqlemma.Laws.Filter, `Sqlemma.Laws.Join,
-    `Sqlemma.Laws.Rule, `Sqlemma.Laws.Boolean]
+    `Sqlemma.Laws.Rule, `Sqlemma.Laws.Boolean, `Sqlemma.Laws.Subst, `Sqlemma.Laws.FilterPush]
   leanOptions := sqlemmaOptions
 
 /-- The Lean side of the conformance harness (`SPEC.md` §9.2, §9.4): raw plans and

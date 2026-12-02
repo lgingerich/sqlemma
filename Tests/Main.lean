@@ -3,11 +3,13 @@ import Tests.Runner
 import Tests.Falsify
 import Tests.Boolean
 import Tests.Filter
+import Tests.FilterPush
 
 /-!
 # `lake test`
 
-Importing `Tests.Guards`, `Tests.Runner`, `Tests.Falsify`, `Tests.Boolean` and `Tests.Filter`
+Importing `Tests.Guards`, `Tests.Runner`, `Tests.Falsify`, `Tests.Boolean`, `Tests.Filter`
+and `Tests.FilterPush`
 makes Lake build them first, which runs every `#guard`. This executable then
 scans the sources under `Sqlemma/` and `Runner/` for escape hatches (`SPEC.md`
 §13, `AGENTS.md`).

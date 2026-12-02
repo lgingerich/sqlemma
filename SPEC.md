@@ -115,7 +115,7 @@ inductive RelVar : Ctx D → Schema D → Type      -- a reference to a bound re
 - The right side of a `depJoin` lives in `.row a :: Γ`, where `a` is the left schema.
 - Statement parameters, when they arrive, are the outermost row frame.
 
-**Renaming and substitution.** `Ren Γ Γ'` maps variables to variables and relation variables to relation variables. `Sub Γ Γ'` maps variables to expressions and relation variables to relation variables. Both act on the whole mutual family, with proved identity and composition laws. `strengthen : Plan D (b :: Γ) s → Option (Plan D Γ s)` succeeds when a plan does not mention the head binding. `Ren` is defined with the contexts; `Sub`, the actions on the mutual family and `strengthen` follow the syntax, in `Core/Subst.lean`.
+**Renaming and substitution.** `Ren Γ Γ'` maps variables to variables and relation variables to relation variables. `Sub Γ Γ'` maps variables to expressions and relation variables to relation variables. Both act on the whole mutual family, with proved identity and composition laws. `strengthen : Plan D (b :: Γ) s → Option (Plan D Γ s)` succeeds when a plan does not mention the head binding. `Ren` is defined with the contexts; `Sub`, the actions on the mutual family and `strengthen` follow the syntax, in `Core/Subst.lean`. `Sub.ofExprs es` reads an expression over the output row of `project p es` as one over its input row (column `c` becomes `es.get c`); a filter pushed below a `project` is substituted by it. Its semantic counterpart (`SubAgrees`, `evalE_subst` and the rest of the family) is in `Laws/Subst.lean`.
 
 ### 4.2 The mutual family
 
@@ -376,6 +376,8 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | Commute `σ[b](σ[a](P))` into `σ[a](σ[b](P))` | Needs `ErrorFree b` (the predicate that moves inward); then `Equiv` if `ErrorFree a`, else `RefinesRemoveErr` (proved) |
 | Drop `σ[true](P)` | `Equiv` (proved) |
 | Push a filter through `UNION ALL` into both inputs | `Equiv` (proved) |
+| Push a filter below `distinct` | `Refines`; `Equiv` if the filter respects keys and `keyIsId boolTy` (proved) |
+| Push a filter below a `project` (the predicate reads each projected column as its expression) | `RefinesRemoveErr`; `Equiv` if the projected expressions are `ErrorFree` (proved) |
 | Move a filter into an inner join's condition | `Equiv` if the filter is `ErrorFree`; otherwise not a law (proved) |
 | Push a filter below one side of an inner join | Needs the filter `ErrorFree`; then `Equiv` if the join condition is too, else `RefinesRemoveErr` (proved) |
 | Ternary partition: `(σ[e](P) ∪ σ[¬e](P)) ∪ σ[e IS NULL](P)` into `P` | `RefinesRemoveErr`; `Refines` if `ErrorFree e`; `Equiv` if also `P` is deterministic, since the left side evaluates `P` three times (proved) |
@@ -422,6 +424,7 @@ Each analysis is a computable function with a soundness theorem against `eval`. 
 - **Property and analysis.** Each analysis comes with a semantic property over `eval` (`Plan.ErrorFree`, `Plan.NotNull`, `Expr.NullRejects`, `Expr.RespectsKeys`) and a theorem that the analysis implies it. Laws take the property as a hypothesis; rules check the analysis.
 - **Conservative.** `true` is a guarantee and `false` means "not shown". Each analysis documents what it gives up and how that could be recovered.
 - **Only dialect flags.** The analyses know a dialect through `opStrict`, `opErrorFree`, `eqIsKeyEq` and `keyIsId` alone. So in M1 a function is never known to be non-`NULL` on non-`NULL` arguments, a function respects keys only where its argument types have injective keys, and `AND`, `OR`, `NOT` and `CASE` respect keys only where `keyIsId boolTy` holds. Flags that would lift these are added to `Dialect` when a law needs them.
+- **`respectsKeys` gives key-equal results, not equal ones.** A law that needs equal truth values on key-equal rows (a filter pushed below `distinct`) also takes `keyIsId boolTy`.
 - **`notNull` without constraints.** A `scan` has no non-`NULL` column until M2 brings `NOT NULL` constraints.
 - **`notNull` and `nullRejects` share one abstract interpretation** of an expression's possible truth values (`NULL`, `TRUE`, `FALSE`) from what is known about its variables.
 
@@ -582,7 +585,9 @@ sqlemma/
 │   │   └── Sound.lean                                                      proof
 │   ├── Rewrite/                -- one file per operator family; Rule.lean: Rule, ExprRule, the lift   compute
 │   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
-│   │                           --   Outcomes.lean and Eval.lean: lemmas shared by the laws
+│   │                           --   Outcomes.lean and Eval.lean: lemmas shared by the laws;
+│   │                           --   Subst.lean: semantic substitution; FilterPush.lean: the filter
+│   │                           --   laws below `distinct` and `project` (split from Filter.lean by size)
 │   ├── Catalog.lean            -- M4                                       compute
 │   ├── Normalize.lean          -- M4                                       compute
 │   └── NormalizeSound.lean     -- M4                                       proof
@@ -623,6 +628,7 @@ sqlemma/
     ├── Falsify.lean            -- #guard tests that the falsification checker finds false rules
     ├── Boolean.lean            -- #guard tests of the Boolean laws and rules, and pinned non-laws
     ├── Filter.lean             -- #guard tests of the filter laws and rules, and pinned non-laws
+    ├── FilterPush.lean         -- the same for the filter pushdown below `distinct` and `project`
     ├── AxiomCheck.lean
     └── Main.lean               -- `lake test`: escape-hatch scan
 ```

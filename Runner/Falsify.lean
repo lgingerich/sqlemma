@@ -161,6 +161,29 @@ def filteredJoins (left : Bool) : {s : Schema D} → Plan D [] s → List (Plan 
         .filter (.join .inner l r c) (e.rename (Ren.mapHead (Col.inr (a := a))))
   | _, _ => []
 
+/-- At `filter p e`, the same filter over `distinct p`: the left-hand side of the
+filter pushdown below `distinct`, from the corpus's own filters and data. -/
+def filteredDistincts : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, .filter p e => [.filter (.distinct p) e]
+  | _, _ => []
+
+/-- Predicates over a row of schema `s`, to stack above a `project`: `c₀ IS NULL`,
+`NOT c₀ IS NULL`, `c₀ = c₀` and `c₀ IS NOT DISTINCT FROM c₀` on its first column.
+Pushed below the `project`, each reads the first projected expression, so an
+expression that can fail is evaluated on the rows the filter sees. -/
+def projectedPredicates : (s : Schema D) → List (Expr D [.row s] D.boolTy)
+  | [] => []
+  | _ :: _ =>
+    let c := Expr.var (.here .here)
+    [.isNull c, .not (.isNull c), .eq c c, .notDistinct c c]
+
+/-- At `project p es`, the projection filtered by each predicate of
+`projectedPredicates`: the left-hand side of the filter pushdown below `project`,
+from the corpus's own projections and data. -/
+def filteredProjects : {s : Schema D} → Plan D [] s → List (Plan D [] s)
+  | _, .project p es => (projectedPredicates _).map (.filter (.project p es))
+  | _, _ => []
+
 /-- The ternary partition law at a node `filter p e` (`filter_partition`): the
 `UNION ALL` of `p`'s rows where `e` is true, false and `NULL` (the original)
 against `p` (the rewritten); none at any other node. With `errorFreeOnly`, only
@@ -184,8 +207,8 @@ the smoke set never fires (units, zeros, `NOT (a OR b)`, `CASE` on a literal,
 from `e`, so that every Boolean law is checked on corpus data.
 
 The filter rules the smoke set never fires (commutation, `σ[TRUE]`, `σ[FALSE]`,
-through `UNION ALL`) are also run on left-hand sides built from each corpus node
-(`Probe.ofRuleAt`). The ternary partition, a law with no rule (`SPEC.md` §8.1),
+through `UNION ALL`, below `distinct` and below `project`) are also run on
+left-hand sides built from each corpus node (`Probe.ofRuleAt`). The ternary partition, a law with no rule (`SPEC.md` §8.1),
 is a law probe at every `filter p e`. -/
 def probes : List (Probe D) :=
   [ .ofRule "filterSplit" .refinesRemoveErr filterSplit
@@ -202,6 +225,10 @@ def probes : List (Probe D) :=
   , .ofRule "filterPushJoinLeftEquiv" .equiv filterPushJoinLeftEquiv
   , .ofRule "filterPushJoinRight" .refinesRemoveErr filterPushJoinRight
   , .ofRule "filterPushJoinRightEquiv" .equiv filterPushJoinRightEquiv
+  , .ofRule "filterPushDistinct" .refines filterPushDistinct
+  , .ofRule "filterPushDistinctEquiv" .equiv filterPushDistinctEquiv
+  , .ofRule "filterPushProject" .refinesRemoveErr filterPushProject
+  , .ofRule "filterPushProjectEquiv" .equiv filterPushProjectEquiv
   , .ofRule "joinComm" .equiv joinComm
   , .ofRule "joinAssocRight" .refinesRemoveErr joinAssocRight
   , .ofRule "joinAssocRightEquiv" .equiv joinAssocRightEquiv
@@ -261,6 +288,10 @@ def probes : List (Probe D) :=
   , .ofRuleAt "filter_join_left_equiv" .equiv filterPushJoinLeftEquiv (filteredJoins true)
   , .ofRuleAt "filter_join_right" .refinesRemoveErr filterPushJoinRight (filteredJoins false)
   , .ofRuleAt "filter_join_right_equiv" .equiv filterPushJoinRightEquiv (filteredJoins false)
+  , .ofRuleAt "filter_distinct" .refines filterPushDistinct filteredDistincts
+  , .ofRuleAt "filter_distinct_equiv" .equiv filterPushDistinctEquiv filteredDistincts
+  , .ofRuleAt "filter_project" .refinesRemoveErr filterPushProject filteredProjects
+  , .ofRuleAt "filter_project_equiv" .equiv filterPushProjectEquiv filteredProjects
   , { name := "filter_partition", relation := .refinesRemoveErr, pairs := partitionPairs false }
   , { name := "filter_partition_refines", relation := .refines, pairs := partitionPairs true }
   ]

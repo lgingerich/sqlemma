@@ -10,10 +10,12 @@ public import Sqlemma.Rewrite.Rule
 
 Computable rewrite rules for `Plan.filter` (`SPEC.md` §6.5, §8.1, §12): split,
 merge, commutation, literal predicates, through `UNION ALL`, into an inner
-join's condition and below one side of it. Each conditional rule checks the
-static `errorFree` analysis, and a rule that is `Equiv` only under a side
-condition comes in two forms (`SPEC.md` §6.5). The ternary partition is a law
-without a rule (`Laws/Filter.lean`). Soundness proofs live in `Laws/Filter.lean`.
+join's condition and below one side of it, below `distinct` and below `project`.
+Each conditional rule checks a static analysis (`errorFree`, `respectsKeys`), and
+a rule that is `Equiv` only under a side condition comes in two forms
+(`SPEC.md` §6.5). The ternary partition is a law without a rule
+(`Laws/Filter.lean`). Soundness proofs live in `Laws/Filter.lean` and, for the
+`distinct` and `project` rules, `Laws/FilterPush.lean`.
 -/
 
 @[expose] public section
@@ -150,6 +152,38 @@ def filterPushJoinRightEquiv : Rule D
     | some e' =>
       if e'.errorFree && c.errorFree then some (.join .inner l (.filter r e') c) else none
     | none => none
+  | _, _, _ => none
+
+/-! ## Below `distinct` and `project` -/
+
+/-- Push a filter below `distinct`: `σ[e](δ(p)) → δ(σ[e](p))`. Unconditionally
+sound at `Refines` (`filterPushDistinct_sound`): every result of the rewrite is a
+result of the original under some choice of representatives. -/
+def filterPushDistinct : Rule D
+  | _, _, .filter (.distinct p) e => some (.distinct (.filter p e))
+  | _, _, _ => none
+
+/-- `filterPushDistinct` when `e` statically respects keys and Boolean grouping keys
+are injective, so that `e` has the same truth value on every row of a key class.
+Sound at `Equiv` (`filterPushDistinctEquiv_sound`). -/
+def filterPushDistinctEquiv : Rule D
+  | _, _, .filter (.distinct p) e =>
+    if e.respectsKeys && D.keyIsId D.boolTy then some (.distinct (.filter p e)) else none
+  | _, _, _ => none
+
+/-- Push a filter below a `project`: `σ[e](π[es](p)) → π[es](σ[e[es]](p))`, where
+`e[es]` reads each projected column as its expression (`Sub.ofExprs`). Sound at
+`RefinesRemoveErr` (`filterPushProject_sound`): `es` is no longer evaluated on the
+rows the filter rejects. -/
+def filterPushProject : Rule D
+  | _, _, .filter (.project p es) e => some (.project (.filter p (e.subst (Sub.ofExprs es))) es)
+  | _, _, _ => none
+
+/-- `filterPushProject` when `es` is statically error-free. Sound at `Equiv`
+(`filterPushProjectEquiv_sound`). -/
+def filterPushProjectEquiv : Rule D
+  | _, _, .filter (.project p es) e =>
+    if es.errorFree then some (.project (.filter p (e.subst (Sub.ofExprs es))) es) else none
   | _, _, _ => none
 
 end Sqlemma

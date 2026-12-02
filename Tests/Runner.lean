@@ -338,6 +338,8 @@ def registry : List (String × String) :=
     ("filterPushUnion", "equiv"), ("filterIntoJoin", "equiv"),
     ("filterPushJoinLeft", "refinesRemoveErr"), ("filterPushJoinLeftEquiv", "equiv"),
     ("filterPushJoinRight", "refinesRemoveErr"), ("filterPushJoinRightEquiv", "equiv"),
+    ("filterPushDistinct", "refines"), ("filterPushDistinctEquiv", "equiv"),
+    ("filterPushProject", "refinesRemoveErr"), ("filterPushProjectEquiv", "equiv"),
     ("joinComm", "equiv"), ("joinAssocRight", "refinesRemoveErr"),
     ("joinAssocRightEquiv", "equiv"), ("joinAssocLeft", "refinesRemoveErr"),
     ("joinAssocLeftEquiv", "equiv"),
@@ -358,6 +360,8 @@ def registry : List (String × String) :=
     ("filter_union", "equiv"), ("filter_join", "equiv"),
     ("filter_join_left", "refinesRemoveErr"), ("filter_join_left_equiv", "equiv"),
     ("filter_join_right", "refinesRemoveErr"), ("filter_join_right_equiv", "equiv"),
+    ("filter_distinct", "refines"), ("filter_distinct_equiv", "equiv"),
+    ("filter_project", "refinesRemoveErr"), ("filter_project_equiv", "equiv"),
     ("filter_partition", "refinesRemoveErr"), ("filter_partition_refines", "refines")]
 
 /-- The response to falsifying a query on which every registered probe, in
@@ -379,8 +383,9 @@ the filter splits, the error-free filter moves into the join, the join commutes,
 the conjunction commutes, and each law probe instantiates its law at both
 predicates (the filter's and the join's). Of the filter law probes, `σ[TRUE]`
 and `σ[FALSE]` (or `σ[NULL]`) apply at each of the four nodes, commutation,
-the union and the partition at the filter, and the join probes at the join, on
-the first column of each input. -/
+the union, the pushdown below `distinct` (the filter's predicate respects keys)
+and the partition at the filter, and the join probes at the join, on the first
+column of each input. -/
 def splitJoinCounts : List (String × Nat) :=
   [("filterSplit", 1), ("filterSplitEquiv", 1), ("filterIntoJoin", 1), ("joinComm", 1),
     ("andComm", 1),
@@ -391,6 +396,7 @@ def splitJoinCounts : List (String × Nat) :=
     ("filter_comm", 4), ("filter_comm_equiv", 4), ("filter_true", 4), ("filter_false", 8),
     ("filter_false_equiv", 8), ("filter_union", 2), ("filter_join", 4), ("filter_join_left", 2),
     ("filter_join_left_equiv", 2), ("filter_join_right", 2), ("filter_join_right_equiv", 2),
+    ("filter_distinct", 1), ("filter_distinct_equiv", 1),
     ("filter_partition", 1), ("filter_partition_refines", 1)]
 
 /-- The probes that apply at every node, whose comparisons at the two scans of
@@ -416,9 +422,11 @@ def everyNode : List String := ["filter_true", "filter_false", "filter_false_equ
   = unsupported "function abs/1"
 -- A query that fails is falsified too: `σ[TRUE]` and `σ[FALSE]` (or `σ[NULL]`) apply at
 -- the projection and at the `values` under it, the `Equiv` form of `σ[FALSE]` at the
--- error-free `values` only.
+-- error-free `values` only; the pushdown below `project` at the projection, with its
+-- four predicates, but not its `Equiv` form, since `1 / 0` can fail.
 #guard answer (falsifyReq (select [op "div" [int 1, int 0]]) 1 100) =
-  falsified [("filter_true", 2, 0), ("filter_false", 4, 0), ("filter_false_equiv", 2, 0)]
+  falsified [("filter_true", 2, 0), ("filter_false", 4, 0), ("filter_false_equiv", 2, 0),
+    ("filter_project", 4, 0)]
 #guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0}}"#
   = malformed "property not found: maxRows"
 

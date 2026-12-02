@@ -465,6 +465,20 @@ theorem Rows.subst_comp {Γ₁ Γ₂ Γ₃ : Ctx D} {σ₂ : Sub Γ₂ Γ₃} {�
 
 end
 
+/-! ## Substituting a projection -/
+
+/-- Read an expression over the output row of `project p es` as one over its input
+row: column `c` of the head frame becomes `es.get c`, every outer variable and
+relation variable stays itself. `e.subst (Sub.ofExprs es)` is the predicate a
+filter pushed below that `project` evaluates (`SPEC.md` §4.1). -/
+def Sub.ofExprs {Γ : Ctx D} {s s' : Schema D} (es : Exprs D (.row s :: Γ) s') :
+    Sub (.row s' :: Γ) (.row s :: Γ) where
+  var
+    | .here c => es.get c
+    | .there v => .var (.there v)
+  rel
+    | .there r => .there r
+
 /-! ## Partial renaming and strengthening -/
 
 mutual

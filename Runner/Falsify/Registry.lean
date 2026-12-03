@@ -1,22 +1,29 @@
 import Runner.Falsify.Inputs
+import Sqlemma.Rewrite.Aggregate
 import Sqlemma.Rewrite.Boolean
+import Sqlemma.Rewrite.Distinct
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
+import Sqlemma.Rewrite.JoinElim
+import Sqlemma.Rewrite.Limit
+import Sqlemma.Rewrite.OuterJoin
 import Sqlemma.Rewrite.Project
+import Sqlemma.Rewrite.SetOp
 import Sqlemma.Rewrite.Union
-import Sqlemma.Rewrite.Distinct
 
 /-!
 # Rule falsification: the registry
 
-Every rule of `Rewrite/` and every law with no rule (`SPEC.md` §8.1), each
-paired with the guarantees it certifies, as the probes `conformance falsify`
-runs over the corpus (`SPEC.md` §9.4). A rule is one `RuleEntry`, which stands
-for its probes: the rule at the corpus's own nodes, named by the rule's
-identifier, and, when the corpus rarely contains its left-hand side, the rule on
-left-hand sides built from each node (`Runner/Falsify/Inputs.lean`), named by
-the identifier and `@lhs`. A law with no rule is a probe of its own, named by
-its theorem. So every probe name is the identifier of what it checks.
+Every rule of `Rewrite/` (that can fire without schema constraints; `innerJoinElimFK`
+requires a foreign-key constraint and is tested directly in `Tests/`) and every
+deterministic law with no rule (`SPEC.md` §8.1), each paired with the guarantees
+it certifies, as the probes `conformance falsify` runs over the corpus
+(`SPEC.md` §9.4). A rule is one `RuleEntry`, which stands for its probes: the
+rule at the corpus's own nodes, named by the rule's identifier, and, when the
+corpus rarely contains its left-hand side, the rule on left-hand sides built
+from each node (`Runner/Falsify/Inputs.lean`), named by the identifier and `@lhs`.
+A law with no rule is a probe of its own, named by its theorem. So every probe
+name is the identifier of what it checks.
 
 Adding a rule is one entry in `rules`, adding a law with no rule one probe in
 `laws`; nothing else derives from them by hand. `Tests/RegistrySound.lean`
@@ -60,21 +67,19 @@ def RuleEntry.probes (e : RuleEntry D) : List (Probe D) :=
     if e.lhs.isEmpty then []
     else [Probe.ofRuleOn (e.name ++ "@lhs") e.guarantees e.rule fun p => e.lhs.flatMap (· p)]
 
-/-- Every rule of `Rewrite/`, with the guarantees it pre-seeds in falsify
-reports. `filterPushDistinct` pre-seeds `[.equiv]` because `Postgres` has
-injective grouping keys (`keyIsId = true` for all Core types); on a dialect with
-non-injective grouping keys, any `.refines` emission is still checked and tallied
-dynamically.
+/-- Every registered rule of `Rewrite/`, with the guarantees it pre-seeds in
+falsify reports. `filterPushDistinct` pre-seeds `[.equiv]`; on a dialect or
+column type with non-injective grouping keys (such as `Postgres`'s `.real`), any
+`.refines` emission is still checked and tallied dynamically.
+
+Constraint-parameterized rules (`leftJoinElimUnique`, `distinctUnique`,
+`aggKeysNoCalls`, `aggUniqueSimplify`) are registered at `C = []`, where they
+fire on plans whose uniqueness comes from `distinct`, `limit 1`, `aggregate`, or
+`values ≤ 1`; `innerJoinElimFK` requires a base-table foreign key in `C` and is
+tested directly with explicit constraints in `Tests/`.
 
 The rules whose left-hand side the smoke set rarely or never contains are also
-run on left-hand sides built from each corpus node: the filter rules
-(commutation, `σ[TRUE]`, `σ[FALSE]`, through `UNION ALL`, into and below a join,
-below `distinct` and `project`), the projection rules (the identity over every
-node, fusion and pruning under the outer lists of `outerLists`, the push through
-`UNION ALL`), the join condition rules, the `UNION ALL` and `distinct` rules, and
-the Boolean rules for units, zeros, `NOT (a OR b)`, `CASE` on a literal and
-`COALESCE` with `NULL` and its association, each from every `filter` and `join`
-predicate. -/
+run on left-hand sides built from each corpus node (`Runner/Falsify/Inputs.lean`). -/
 def rules : List (RuleEntry D) :=
   [ .plan "filterSplit" [.equiv, .refinesRemoveErr] filterSplit
   , .plan "filterMerge" [.equiv] filterMerge
@@ -92,11 +97,31 @@ def rules : List (RuleEntry D) :=
   , .plan "joinAssocLeft" [.equiv, .refinesRemoveErr] joinAssocLeft
   , .plan "joinFalse" [.equiv, .refinesRemoveErr] joinFalse [rejectingJoins]
   , .plan "joinCondSplit" [.equiv, .refinesRemoveErr] joinCondSplit [conjoinedJoins]
+  , .plan "leftJoinToInner" [.equiv, .refinesRemoveErr] leftJoinToInner [filteredOuterJoins .left]
+  , .plan "fullJoinToLeft" [.equiv, .refinesRemoveErr] fullJoinToLeft [filteredOuterJoins .full]
+  , .plan "leftJoinElimUnique" [.equiv, .refinesRemoveErr] (leftJoinElimUnique []) [eliminableLeftJoins]
   , .plan "unionComm" [.equiv] unionComm [unionsOf]
   , .plan "unionAssoc" [.equiv] unionAssoc [leftNestedUnions]
   , .plan "unionEmpty" [.equiv] unionEmpty [unionsOf]
+  , .plan "unionDistinctComm" [.equiv] unionDistinctComm [setOpsOf .union false]
+  , .plan "unionDistinctAssoc" [.equiv] unionDistinctAssoc [leftNestedSetOps .union false]
+  , .plan "unionDistinctEmpty" [.equiv] unionDistinctEmpty [setOpEmptyOf .union false]
+  , .plan "intersectComm" [.equiv] intersectComm [setOpsOf .intersect true, setOpsOf .intersect false]
+  , .plan "intersectAssoc" [.equiv] intersectAssoc [leftNestedSetOps .intersect true, leftNestedSetOps .intersect false]
+  , .plan "intersectEmpty" [.equiv, .refinesRemoveErr] intersectEmpty [setOpEmptyOf .intersect true, setOpEmptyOf .intersect false]
+  , .plan "exceptEmptyRight" [.equiv, .refines] exceptEmptyRight [exceptRightEmptyOf]
+  , .plan "exceptEmptyLeft" [.equiv, .refinesRemoveErr] exceptEmptyLeft [exceptLeftEmptyOf]
   , .plan "distinctIdem" [.equiv] distinctIdem [doubleDistincts]
   , .plan "distinctValues" [.equiv] distinctValues [distinctOverValues]
+  , .plan "distinctUnique" [.equiv] (distinctUnique []) [distinctOverUnique]
+  , .plan "filterPushAggregate" [.equiv, .refinesRemoveErr] filterPushAggregate [filteredAggregates]
+  , .plan "aggKeysNoCalls" [.equiv] (aggKeysNoCalls []) [keyOnlyAggregates]
+  , .plan "aggUniqueSimplify" [.equiv] (aggUniqueSimplify []) [uniqueAggregates]
+  , .plan "aggDupInsensitiveDrop" [.equiv] aggDupInsensitiveDrop [distinctAggregates]
+  , .plan "limitZero" [.equiv, .refinesRemoveErr] limitZero [zeroLimits]
+  , .plan "limitNoneZero" [.equiv] limitNoneZero [vacuousLimits]
+  , .plan "limitProject" [.equiv, .refinesRemoveErr] limitProject [limitedProjects]
+  , .plan "limitPushUnionAll" [.equiv] limitPushUnionAll [limitedUnions]
   , .plan "projectId" [.equiv] projectId [identityProjects]
   , .plan "projectFuse" [.equiv, .refinesRemoveErr] projectFuse [stackedProjects]
   , .plan "projectPrune" [.equiv, .refinesRemoveErr] projectPrune [stackedProjects]
@@ -120,13 +145,7 @@ def rules : List (RuleEntry D) :=
   ]
 
 /-- The laws with no rule (`SPEC.md` §8.1), each named by its theorem with the
-guarantee it proves. The idempotence laws are instantiated at each corpus
-predicate `e` (`e AND e`, `e OR e`, `COALESCE(e, e)` and
-`CASE WHEN e THEN e ELSE e END` against `e`), the `Equiv` form of the last only
-where `e` is statically error-free, its hypothesis. The ternary partition is
-instantiated at every `filter p e`: unconditionally at `RefinesRemoveErr`, where
-`e` is statically error-free at `Refines`, and where `e` is statically error-free
-and `p` is statically deterministic at `Equiv`. -/
+guarantee it proves. -/
 def laws : List (Probe D) :=
   [ .ofPredicateLaw "and_self" .equiv fun e => [(.and e e, e)]
   , .ofPredicateLaw "or_self" .equiv fun e => [(.or e e, e)]
@@ -136,6 +155,18 @@ def laws : List (Probe D) :=
   , .ofLaw "filter_partition" .refinesRemoveErr (partitionPairs false false)
   , .ofLaw "filter_partition_refines" .refines (partitionPairs true false)
   , .ofLaw "filter_partition_equiv" .equiv (partitionPairs true true)
+  , .ofLaw "union_distinct_self" .refines fun p => [⟨_, .setOp .union false p p, .distinct p⟩]
+  , .ofLaw "union_distinct_self_equiv" .equiv fun p =>
+      if p.deterministic then [⟨_, .setOp .union false p p, .distinct p⟩] else []
+  , .ofLaw "intersect_distinct_self" .refines fun p => [⟨_, .setOp .intersect false p p, .distinct p⟩]
+  , .ofLaw "intersect_distinct_self_equiv" .equiv fun p =>
+      if p.deterministic then [⟨_, .setOp .intersect false p p, .distinct p⟩] else []
+  , .ofLaw "except_self" .refinesRemoveErr fun p =>
+      [⟨_, .setOp .except true p p, .values .nil⟩, ⟨_, .setOp .except false p p, .values .nil⟩]
+  , .ofLaw "except_self_equiv" .equiv fun p =>
+      if p.errorFree && p.deterministic then
+        [⟨_, .setOp .except true p p, .values .nil⟩, ⟨_, .setOp .except false p p, .values .nil⟩]
+      else []
   ]
 
 /-- Every registered probe: the probes of every rule entry, then the laws. -/

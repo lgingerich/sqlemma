@@ -1,0 +1,164 @@
+module
+
+public import Sqlemma.Analyses.Static
+public import Sqlemma.Analyses.Unique
+public import Sqlemma.Core.Subst
+public import Sqlemma.Rewrite.Rule
+
+/-!
+# Join elimination rewrite rules
+
+Computable rewrite rules that eliminate a redundant right input of a join when
+the outer projection reads only the left input (`SPEC.md` §6.5, §8.1, §12):
+
+* `leftJoinElimUnique C`: `π[es](l ⟕[c] r) → π[es'](l)` when `es` reads only
+  left columns and `c` contains equi-join conjuncts equating a unique key of `r`
+  (under `C`, at `eqIsKeyEq` types) to left columns. Every left row matches at
+  most one right row, so `LEFT JOIN` produces exactly one row per left row.
+  Certifies `.equiv` when `r` and `c` are statically error-free, and
+  `.refinesRemoveErr` otherwise.
+* `innerJoinElimFK C`: `π[es](child ⋈[c] parent) → π[es'](child)` when `C` has
+  `.foreignKey child parent childCols parentCols`, `parentCols` is a unique key
+  of `parent`, every column of `childCols` is `NOT NULL` under `C`, every key
+  type satisfies `D.eqIsKeyEq`, `c` is the exact equi-join on
+  `childCols = parentCols`, and `es` reads only `child` columns. Every child row
+  matches exactly one parent row, certifying `.equiv`.
+
+Soundness proofs live in `Laws/JoinElim.lean`.
+-/
+
+@[expose] public section
+
+namespace Sqlemma
+
+variable {D : Dialect}
+
+/-- Extract the column reference when an expression is `.var (.here c)`. -/
+def Expr.asHeadCol? {Γ : Ctx D} {s : Schema D} {t : D.Ty} :
+    Expr D (.row s :: Γ) t → Option (Col s t)
+  | .var (.here c) => some c
+  | _ => none
+
+/-- Extract the variable when an expression is `.var v`. -/
+def Expr.asVar? {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Option (Var Γ t)
+  | .var v => some v
+  | _ => none
+
+/-- Generic helper for `extractEquiRightCols` with unconstrained context and type
+indices (`SPEC.md` §4.3). -/
+def extractEquiRightColsAux {Γ : Ctx D} {a b : Schema D}
+    (splitVar : {t : D.Ty} → Var Γ t → Option (Sum (Col a t) (Col b t))) :
+    {t : D.Ty} → Expr D Γ t → Σ ks, Cols b ks
+  | _, .and c₁ c₂ =>
+    let r₁ := extractEquiRightColsAux splitVar c₁
+    let r₂ := extractEquiRightColsAux splitVar c₂
+    ⟨r₁.1 ++ r₂.1, r₁.2.append r₂.2⟩
+  | _, .eq (t := t) e₁ e₂ =>
+    if D.eqIsKeyEq t then
+      match e₁.asVar?, e₂.asVar? with
+      | some v₁, some v₂ =>
+        match splitVar v₁, splitVar v₂ with
+        | some (.inl _), some (.inr cb) => ⟨[t], .cons cb .nil⟩
+        | some (.inr cb), some (.inl _) => ⟨[t], .cons cb .nil⟩
+        | _, _ => ⟨[], .nil⟩
+      | _, _ => ⟨[], .nil⟩
+    else ⟨[], .nil⟩
+  | _, _ => ⟨[], .nil⟩
+
+/-- Split a variable in `.row (a ++ b) :: Γ` into left/right head columns, or
+`none` for outer variables. -/
+def splitHeadJoinVar {Γ : Ctx D} {a b : Schema D} {t : D.Ty} :
+    Var (.row (a ++ b) :: Γ) t → Option (Sum (Col a t) (Col b t))
+  | .here c => some c.split
+  | .there _ => none
+
+/-- Collect every right column `cb : Col b t` equated to some left column
+`ca : Col a t` via `.eq` (in either operand order) at a type with `D.eqIsKeyEq t = true`
+among the top-level `.and` conjuncts of `c`. Returns the collected right columns
+as a `Cols b ks` selection. -/
+def extractEquiRightCols {Γ : Ctx D} {a b : Schema D}
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) : Σ ks, Cols b ks :=
+  extractEquiRightColsAux splitHeadJoinVar c
+
+/-- Check whether `e` is a single equality between `Col.inl ca` and `Col.inr cb`
+(in either order) at a type with `D.eqIsKeyEq t = true`. -/
+def isEquiPair {Γ : Ctx D} {a b : Schema D} {t : D.Ty}
+    (ca : Col a t) (cb : Col b t) : Expr D (.row (a ++ b) :: Γ) D.boolTy → Bool
+  | .eq (t := t') e₁ e₂ =>
+    if h : t' = t then
+      match e₁.asHeadCol?, e₂.asHeadCol? with
+      | some c₁, some c₂ =>
+        D.eqIsKeyEq t &&
+        ((c₁.sameAs (Col.inl (b := b) (h ▸ ca)) && c₂.sameAs (Col.inr (a := a) (h ▸ cb))) ||
+         (c₁.sameAs (Col.inr (a := a) (h ▸ cb)) && c₂.sameAs (Col.inl (b := b) (h ▸ ca))))
+      | _, _ => false
+    else false
+  | _ => false
+
+/-- Check whether `c` is the exact right-nested conjunction matching each pair
+`(ca, cb)` in `(childCols, parentCols)` via `isEquiPair`, with `TRUE` for `.nil`.
+Also accepts a single equality directly for a 1-column key. -/
+def matchesExactFKCond {Γ : Ctx D} {a b : Schema D} :
+    {ks : Schema D} → Cols a ks → Cols b ks → Expr D (.row (a ++ b) :: Γ) D.boolTy → Bool
+  | _, .nil, .nil, e => e.boolLit? == some true
+  | _, .cons ca cas, .cons cb cbs, e =>
+    match cas, cbs with
+    | .nil, .nil =>
+      isEquiPair ca cb e ||
+      match e with
+      | .and e₁ e₂ => isEquiPair ca cb e₁ && (e₂.boolLit? == some true)
+      | _ => false
+    | .cons _ _, .cons _ _ =>
+      match e with
+      | .and e₁ e₂ => isEquiPair ca cb e₁ && matchesExactFKCond cas cbs e₂
+      | _ => false
+
+/-- Eliminate a `LEFT OUTER JOIN` under a projection that reads only left columns,
+when the join condition equates a unique key of the right input (under `C`, at
+`eqIsKeyEq` types) to left columns: `π[es](l ⟕[c] r) → π[es'](l)`. Certifies
+`.equiv` when `r` and `c` are statically error-free, and `.refinesRemoveErr`
+otherwise (`leftJoinElimUnique_sound`). -/
+def leftJoinElimUnique (C : List (Constraint D)) : Rule D
+  | _, _, .project (.join .left (a := a) (b := b) l r c) es =>
+    match es.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
+    | none => none
+    | some es' =>
+      let rCols := extractEquiRightCols c
+      if r.uniqueKeys C rCols.2 then
+        some (.project l es', if r.errorFree && c.errorFree then .equiv else .refinesRemoveErr)
+      else none
+  | _, _, _ => none
+
+/-- Check whether `C` has a foreign key from `child` to `parent` that matches
+condition `c`, with `parentCols` unique on `parent` and `childCols` non-`NULL`
+on `child`. -/
+def hasEliminableFK {Γ : Ctx D} (C : List (Constraint D)) (child parent : Table D)
+    (c : Expr D (.row (child.schema ++ parent.schema) :: Γ) D.boolTy) : Bool :=
+  C.any fun
+    | .foreignKey ch pa chCols paCols =>
+      if hch : ch = child then
+        if hpa : pa = parent then
+          let chCols' := hch ▸ chCols
+          let paCols' := hpa ▸ paCols
+          Constraint.tableHasUnique C parent paCols' &&
+            chCols'.allP (Constraint.tableColNotNull C child) &&
+            matchesExactFKCond chCols' paCols' c
+        else false
+      else false
+    | _ => false
+
+/-- Eliminate an inner join of base tables `child ⋈[c] parent` under a projection
+reading only `child` columns when `C` contains a matching `NOT NULL` foreign key
+from `child` to a unique key of `parent`: `π[es](child ⋈[c] parent) → π[es'](child)`.
+Certifies `.equiv` (`innerJoinElimFK_sound`). -/
+def innerJoinElimFK (C : List (Constraint D)) : Rule D
+  | _, _, .project (.join .inner (.scan child) (.scan parent) c) es =>
+    match es.renameOpt (PRen.mapHead (Col.dropRight (a := child.schema) (b := parent.schema))) with
+    | none => none
+    | some es' =>
+      if hasEliminableFK C child parent c then
+        some (.project (.scan child) es', .equiv)
+      else none
+  | _, _, _ => none
+
+end Sqlemma

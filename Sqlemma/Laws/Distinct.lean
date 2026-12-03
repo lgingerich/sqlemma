@@ -1,5 +1,6 @@
 module
 
+public import Sqlemma.Analyses.UniqueSound
 public import Sqlemma.Laws.Eval
 public import Sqlemma.Rewrite.Distinct
 
@@ -14,17 +15,14 @@ representative of a filtered bag extends to one of the bag
 holds alike on key-equal rows represents the filtered bag
 (`IsDistinctRep.filter`).
 
-Proves the `DISTINCT` laws of `SPEC.md` §12 step 6 and the soundness of the rules
+Proves the `DISTINCT` laws of `SPEC.md` §12 and the soundness of the rules
 of `Rewrite/Distinct.lean` (`SPEC.md` §6.5, §8.1): idempotence
-(`distinct_idem`) and `DISTINCT` over a `values` of zero rows or one row
-(`distinct_values_nil`, `distinct_values_single`), each an unconditional
-equivalence.
+(`distinct_idem`), `DISTINCT` over a `values` of zero rows or one row
+(`distinct_values_nil`, `distinct_values_single`), and `DISTINCT` elimination
+over a unique key (`distinct_unique`, `distinctUnique_sound`).
 
-All three rest on one fact: a bag whose rows have pairwise distinct grouping keys
-is its own only `DISTINCT` representative (`isDistinctRep_iff_eq`). A
-representative has distinct keys by definition, so `distinct_idem` holds for every
-dialect, including one whose grouping keys are not injective, where `distinct`
-has several outcomes: the second `distinct` keeps whichever the first chose.
+All rest on `isDistinctRep_iff_eq` (`Core/Bag.lean`): a bag whose rows have
+pairwise distinct grouping keys is its own only `DISTINCT` representative.
 -/
 
 @[expose] public section
@@ -96,31 +94,6 @@ theorem IsDistinctRep.filter {s : Schema D} {b out : Bag D s} (h : IsDistinctRep
     have hPy : P y := (hP y (h.1 y hy) r hrb hky).mpr hPr
     exact Multiset.mem_map.mpr ⟨y, Multiset.mem_filter.mpr ⟨hy, hPy⟩, hky⟩
 
-/-- A bag whose rows have pairwise distinct grouping keys is its own only
-`DISTINCT` representative: a representative is a sub-bag of it without repeated
-keys (so at most as large), and represents each of its keys (so at least as
-large). -/
-theorem isDistinctRep_iff_eq {s : Schema D} {b out : Bag D s} (hb : (b.map Row.key).Nodup) :
-    IsDistinctRep b out ↔ out = b := by
-  constructor
-  · rintro ⟨hsub, hnd, hcov⟩
-    refine Multiset.eq_of_le_of_card_le
-      ((Multiset.le_iff_subset (Multiset.Nodup.of_map _ hnd)).mpr hsub) ?_
-    have hkeys : b.map Row.key ≤ out.map Row.key := (Multiset.le_iff_subset hb).mpr fun k hk => by
-      obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
-      exact hcov r hr
-    simpa only [Multiset.card_map] using Multiset.card_le_card hkeys
-  · rintro rfl
-    exact ⟨fun _ h => h, hb, fun r hr => Multiset.mem_map_of_mem _ hr⟩
-
-/-- `DISTINCT` of a bag whose rows have pairwise distinct grouping keys has one
-outcome, the bag itself. -/
-theorem distinctOutcomes_of_nodup {s : Schema D} {b : Bag D s} (hb : (b.map Row.key).Nodup) :
-    distinctOutcomes b = Outcomes.pure b := by
-  ext r
-  simp only [distinctOutcomes, isDistinctRep_iff_eq hb, Outcomes.pure, Set.mem_singleton_iff,
-    Set.mem_ofPred_eq, exists_eq_left]
-
 /-! ## Laws -/
 
 /-- Dropping a `distinct` directly over another, `δ(δ(p)) → δ(p)`, is
@@ -160,6 +133,18 @@ theorem distinct_values_single {C : List (Constraint D)} {Γ : Ctx D} {s : Schem
   simp only [Outcomes.Rel, eval, evalRows, Outcomes.both_pure_right, Outcomes.bind_assoc,
     Outcomes.bind_pure, h1]
 
+/-- Dropping a `distinct` over a plan whose full row is a unique key under `C`,
+`δ(p) → p`, is an equivalence (`Equiv`) for every dialect (`SPEC.md` §6.5). -/
+theorem distinct_unique {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (hu : p.UniqueKeys C (Cols.id s)) :
+    Equiv C (.distinct p) p := by
+  intro M hM ρ
+  simp only [Outcomes.Rel, eval]
+  refine (Outcomes.bind_eq_self fun b hb => ?_).symm
+  have hnd : (b.map Row.key).Nodup := by
+    simpa only [Row.select_id] using hu M hM ρ b hb
+  exact distinctOutcomes_of_nodup hnd
+
 /-! ## Rule soundness -/
 
 /-- Soundness of `distinctIdem`. -/
@@ -179,6 +164,20 @@ theorem distinctValues_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema 
   split at h
   · cases h; exact distinct_values_nil
   · cases h; exact distinct_values_single _
+  · cases h
+
+/-- Soundness of `distinctUnique`. -/
+theorem distinctUnique_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : distinctUnique C p = some (q, g)) :
+    Rel g C p q := by
+  unfold distinctUnique at h
+  split at h
+  · split at h
+    · rename_i hu
+      cases h
+      exact distinct_unique _ (Plan.uniqueKeys_sound hu)
+    · cases h
   · cases h
 
 /-! ## Non-vacuity examples -/

@@ -14,7 +14,8 @@ Facts about `evalBagMap`, `evalListMap` and `distinctOutcomes`
   `evalBagMap` (`Outcomes.Rel.evalBagMap`);
 * which rows a result holds and when it can fail
   (`exists_of_ok_mem_evalBagMap`, `error_not_mem_evalBagMap`,
-  `evalBagMap_eq_err_of_mem`, `error_not_mem_distinctOutcomes`);
+  `evalBagMap_eq_err_of_mem`, `error_not_mem_distinctOutcomes`,
+  `isDistinctRep_iff_eq`, `distinctOutcomes_of_nodup`);
 * identities: a pure map (`evalBagMap_pure`), mapping a mapped bag
   (`evalBagMap_map`), congruence on bag elements (`evalBagMap_congr`), a sum of
   bags (`evalBagMap_add`), and a deterministic (singleton) function
@@ -189,6 +190,31 @@ theorem error_not_mem_distinctOutcomes {s : Schema D} (b : Bag D s) :
     .error () ∉ distinctOutcomes b := by
   rintro ⟨_, _, h⟩
   cases h
+
+/-- A bag whose rows have pairwise distinct grouping keys is its own only
+`DISTINCT` representative: a representative is a sub-bag of it without repeated
+keys (so at most as large), and represents each of its keys (so at least as
+large). -/
+theorem isDistinctRep_iff_eq {s : Schema D} {b out : Bag D s} (hb : (b.map Row.key).Nodup) :
+    IsDistinctRep b out ↔ out = b := by
+  constructor
+  · rintro ⟨hsub, hnd, hcov⟩
+    refine Multiset.eq_of_le_of_card_le
+      ((Multiset.le_iff_subset (Multiset.Nodup.of_map _ hnd)).mpr hsub) ?_
+    have hkeys : b.map Row.key ≤ out.map Row.key := (Multiset.le_iff_subset hb).mpr fun k hk => by
+      obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+      exact hcov r hr
+    simpa only [Multiset.card_map] using Multiset.card_le_card hkeys
+  · rintro rfl
+    exact ⟨fun _ h => h, hb, fun r hr => Multiset.mem_map_of_mem _ hr⟩
+
+/-- `DISTINCT` of a bag whose rows have pairwise distinct grouping keys has one
+outcome, the bag itself. -/
+theorem distinctOutcomes_of_nodup {s : Schema D} {b : Bag D s} (hb : (b.map Row.key).Nodup) :
+    distinctOutcomes b = Outcomes.pure b := by
+  ext r
+  simp only [distinctOutcomes, isDistinctRep_iff_eq hb, Outcomes.pure, Set.mem_singleton_iff,
+    Set.mem_ofPred_eq, exists_eq_left]
 
 /-! ## Identities -/
 

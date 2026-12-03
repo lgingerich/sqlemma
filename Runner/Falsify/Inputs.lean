@@ -185,7 +185,7 @@ def projectedUnions : LhsBuilder D
   | _, .project p es => [⟨_, .project (.setOp .union true p p) es⟩]
   | _, _ => []
 
-/-! ## Joins -/
+/-! ## Joins and outer joins -/
 
 /-- At an inner join `l ⋈[c] r`, the same join on `FALSE` and on `NULL`: the
 left-hand sides of `joinFalse`, from the corpus's own joins and data. -/
@@ -212,7 +212,69 @@ def conjoinedJoins : LhsBuilder D
       [⟨_, .join .inner l r (.and c e)⟩, ⟨_, .join .inner l r (.and e c)⟩]
   | _, _ => []
 
-/-! ## `UNION ALL` and `distinct` -/
+/-- Build null-rejecting filters over a `LEFT JOIN` on right column `0`. -/
+def leftOuterPreds {a : Schema D} : {b : Schema D} → Plan D [] a → Plan D [] b →
+    Expr D [.row (a ++ b)] D.boolTy → List (Σ u, Plan D [] u)
+  | [], _, _, _ => []
+  | _ :: b', l, r, c =>
+    let cr : Expr D [.row (a ++ (_ :: b'))] _ := .var (.here (Col.inr (a := a) .here))
+    let base : List (Expr D [.row (a ++ (_ :: b'))] D.boolTy) := [.not (.isNull cr), .eq cr cr]
+    let extra : List (Expr D [.row (a ++ (_ :: b'))] D.boolTy) := match l with
+      | .filter _ le => [.and (.not (.isNull cr)) (le.rename (Ren.mapHead (Col.inl (b := _ :: b'))))]
+      | _ => []
+    (base ++ extra).map fun e => ⟨_, .filter (.join .left l r c) e⟩
+
+/-- Build null-rejecting filters over a `FULL JOIN` on left column `0`. -/
+def fullOuterPreds {b : Schema D} : {a : Schema D} → Plan D [] a → Plan D [] b →
+    Expr D [.row (a ++ b)] D.boolTy → List (Σ u, Plan D [] u)
+  | [], _, _, _ => []
+  | _ :: a', l, r, c =>
+    let cl : Expr D [.row ((_ :: a') ++ b)] _ := .var (.here (Col.inl (b := b) .here))
+    let base : List (Expr D [.row ((_ :: a') ++ b)] D.boolTy) := [.not (.isNull cl), .eq cl cl]
+    let extra : List (Expr D [.row ((_ :: a') ++ b)] D.boolTy) := match r with
+      | .filter _ re => [.and (.not (.isNull cl)) (re.rename (Ren.mapHead (Col.inr (a := _ :: a'))))]
+      | _ => []
+    (base ++ extra).map fun e => ⟨_, .filter (.join .full l r c) e⟩
+
+/-- At any join `l ⋈[c] r`, build a `LEFT` or `FULL` outer join filtered by a
+predicate rejecting `NULL` on the right (for `left`) or left (for `full`), plus
+a conjunction with the other side's own filter predicate when present (exercising
+error-bearing predicates too). -/
+def filteredOuterJoins (kind : JoinKind) : LhsBuilder D
+  | _, .join _ l r c =>
+    match kind with
+    | .left => leftOuterPreds l r c
+    | .full => fullOuterPreds l r c
+    | .inner => []
+  | _, _ => []
+
+/-- Build an equi-join elimination LHS for a 1-column plan `p`: `π[l](p ⟕[l.0 = r.0] δ(p))`. -/
+def singleColEquiLeftJoin : {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u)
+  | [t], p =>
+    let eq0 : Expr D [.row ([t] ++ [t])] D.boolTy :=
+      .eq (.var (.here (Col.inl (b := [t]) .here))) (.var (.here (Col.inr (a := [t]) .here)))
+    let projLeft : Exprs D [.row ([t] ++ [t])] [t] :=
+      Exprs.ofCols ((Cols.id [t]).map (Col.inl (b := [t])))
+    [⟨_, .project (.join .left p (.distinct (.limit p [] (some 4) 0)) eq0) projLeft⟩]
+  | _, _ => []
+
+/-- Left-hand sides for `leftJoinElimUnique []`: at any plan `p`, a left join
+with a 1-row `limit` on `TRUE` projected onto left columns (and for 1-column
+plans, a left join with `distinct p` on `l.0 = r.0`), plus at any join `l ⋈[c] r`,
+a left join with `limit r [] (some 1) 0` on `c` projected onto `l`. -/
+def eliminableLeftJoins : LhsBuilder D
+  | s, p =>
+    let projLeft {a b : Schema D} : Exprs D [.row (a ++ b)] a :=
+      Exprs.ofCols ((Cols.id a).map (Col.inl (b := b)))
+    let oneRow := ⟨_, .project (.join .left p (.limit p [] (some 1) 0) (truthLit true)) projLeft⟩
+    let equi := singleColEquiLeftJoin p
+    let fromJoin : List (Σ u, Plan D [] u) := match p with
+      | .join _ l r c =>
+        [⟨_, .project (.join .left l (.limit r [] (some 1) 0) c) projLeft⟩]
+      | _ => []
+    oneRow :: equi ++ fromJoin
+
+/-! ## Set operations and `distinct` -/
 
 /-- At any node `p`, `UNION ALL`s built from it: `p ∪ ∅`, `∅ ∪ p`, `p ∪ p`, and,
 at `filter q e`, `p ∪ q`, so that the two inputs differ. The left-hand sides of
@@ -239,6 +301,48 @@ def leftNestedUnions : LhsBuilder D
       | _ => []
     (.setOp .union true (.setOp .union true p (.values .nil)) p :: own).map (⟨_, ·⟩)
 
+/-- Cap a node to at most 8 rows via `limit` while preserving its schema, errors,
+`NULL`s and duplicates, so quadratic set-op / aggregate `@lhs` builders stay fast on
+100- and 1000-row corpus tables. -/
+def capRows {s : Schema D} (p : Plan D [] s) : Plan D [] s :=
+  .limit p [] (some 8) 0
+
+/-- At any node `p`, `setOp op all` with itself and (at a filter) with its input. -/
+def setOpsOf (op : SetOp) (all : Bool) : LhsBuilder D
+  | _, p =>
+    let p' := capRows p
+    let own : List (Plan D [] _) := match p with
+      | .filter q _ => [.setOp op all p' (capRows q)]
+      | _ => []
+    (.setOp op all p' p' :: own).map (⟨_, ·⟩)
+
+/-- At any node `p`, left-nested `setOp op all` of three inputs. -/
+def leftNestedSetOps (op : SetOp) (all : Bool) : LhsBuilder D
+  | _, p =>
+    let p' := capRows p
+    let own : List (Plan D [] _) := match p with
+      | .filter q _ => [.setOp op all (.setOp op all p' (capRows q)) p']
+      | _ => []
+    (.setOp op all (.setOp op all p' (.values .nil)) p' :: own).map (⟨_, ·⟩)
+
+/-- At any node `p`, `setOp op all` with an empty `values` on either side. -/
+def setOpEmptyOf (op : SetOp) (all : Bool) : LhsBuilder D
+  | _, p =>
+    let p' := capRows p
+    [⟨_, .setOp op all p' (.values .nil)⟩, ⟨_, .setOp op all (.values .nil) p'⟩]
+
+/-- At any node `p`, `EXCEPT ALL` and `EXCEPT DISTINCT` with an empty right input. -/
+def exceptRightEmptyOf : LhsBuilder D
+  | _, p =>
+    let p' := capRows p
+    [⟨_, .setOp .except true p' (.values .nil)⟩, ⟨_, .setOp .except false p' (.values .nil)⟩]
+
+/-- At any node `p`, `EXCEPT ALL` and `EXCEPT DISTINCT` with an empty left input. -/
+def exceptLeftEmptyOf : LhsBuilder D
+  | _, p =>
+    let p' := capRows p
+    [⟨_, .setOp .except true (.values .nil) p'⟩, ⟨_, .setOp .except false (.values .nil) p'⟩]
+
 /-- At any node `p`, `δ(δ(p))`. -/
 def doubleDistincts : LhsBuilder D
   | _, p => [⟨_, .distinct (.distinct p)⟩]
@@ -248,5 +352,98 @@ row. -/
 def distinctOverValues : LhsBuilder D
   | _, .values rs => [⟨_, .distinct (.values rs)⟩]
   | _, _ => []
+
+/-- At any node `p`, `distinct` over a plan with a unique key (`limit 1`, or `p`
+itself when `p` is already `distinct`, `aggregate`, or `UNION DISTINCT`). -/
+def distinctOverUnique : LhsBuilder D
+  | _, p =>
+    let own : List (Plan D [] _) := match p with
+      | .distinct _ => [.distinct p]
+      | .aggregate _ _ _ => [.distinct p]
+      | .setOp .union false _ _ => [.distinct p]
+      | _ => []
+    (.distinct (.limit p [] (some 1) 0) :: own).map (⟨_, ·⟩)
+
+/-! ## Aggregates -/
+
+/-- Mark every aggregate call in `aggs` as `DISTINCT`. -/
+def markDistinct {s : Schema D} : {as : Schema D} → AggCalls D s as → AggCalls D s as
+  | _, .nil => .nil
+  | _, .cons c cs => .cons { c with distinct := true } (markDistinct cs)
+
+/-- Build filters over a grouped aggregate on its first grouping key `k₀`. -/
+def aggKeyFilters {s as : Schema D} (p : Plan D [] s) (aggs : AggCalls D s as) :
+    {ks : Schema D} → Cols s ks → List (Σ u, Plan D [] u)
+  | [], _ => []
+  | _ :: ks', cols =>
+    let k0 : Expr D [.row ((_ :: ks') ++ as)] _ := .var (.here (Col.inl (b := as) .here))
+    [.isNull k0, .not (.isNull k0), .eq k0 k0].map fun e =>
+      ⟨_, .filter (.aggregate p (.keys cols) aggs) e⟩
+
+/-- At a grouped `aggregate p (.keys cols) aggs`, filters on the first grouping
+key: `k₀ IS NULL`, `k₀ IS NOT NULL`, `k₀ = k₀`. -/
+def filteredAggregates : LhsBuilder D
+  | _, .aggregate p (.keys cols) aggs => aggKeyFilters p aggs cols
+  | _, _ => []
+
+/-- At any node `p`, a key-only grouped aggregate over a 1-row `limit` of `p`
+(and over `distinct p`). -/
+def keyOnlyAggregates : LhsBuilder D
+  | s, p =>
+    [⟨_, .aggregate (.limit p [] (some 1) 0) (.keys (Cols.id s)) .nil⟩,
+      ⟨_, .aggregate (.distinct (capRows p)) (.keys (Cols.id s)) .nil⟩]
+
+/-- At any `aggregate p _ aggs`, group by all input columns over `limit p [] (some 1) 0`
+(and over `distinct p`) with all calls marked `DISTINCT`, exercising
+`aggUniqueSimplify []` on every corpus aggregate call. -/
+def uniqueAggregates : LhsBuilder D
+  | _, .aggregate (s := s) p _ aggs =>
+    [⟨_, .aggregate (.limit p [] (some 1) 0) (.keys (Cols.id s)) (markDistinct aggs)⟩,
+      ⟨_, .aggregate (.distinct p) (.keys (Cols.id s)) (markDistinct aggs)⟩]
+  | _, _ => []
+
+/-- At any `aggregate p g aggs`, mark all calls `DISTINCT`, exercising
+`aggDupInsensitiveDrop` on corpus `MIN`/`MAX` calls. -/
+def distinctAggregates : LhsBuilder D
+  | _, .aggregate p g aggs => [⟨_, .aggregate p g (markDistinct aggs)⟩]
+  | _, _ => []
+
+/-! ## Limits -/
+
+/-- The sort key on column 0 (`ASC NULLS LAST`), if the schema is non-empty. -/
+def firstSortKey : (s : Schema D) → List (SortKey s)
+  | [] => []
+  | t :: _ => [{ ty := t, col := .here, desc := false, nullsFirst := false }]
+
+/-- At any node `p`, `LIMIT 0` with offset 0 and offset 2. -/
+def zeroLimits : LhsBuilder D
+  | _, p => [⟨_, .limit p [] (some 0) 0⟩, ⟨_, .limit p [] (some 0) 2⟩]
+
+/-- At any node `p`, vacuous `LIMIT NONE OFFSET 0` (unsorted and sorted on `c₀`). -/
+def vacuousLimits : LhsBuilder D
+  | s, p =>
+    let sorted : List (Plan D [] s) := match firstSortKey s with
+      | [] => []
+      | ks => [.limit p ks none 0]
+    (.limit p [] none 0 :: sorted).map (⟨_, ·⟩)
+
+/-- At `project p es`, inner `limit`s over it (unsorted and sorted on `c₀`). -/
+def limitedProjects : LhsBuilder D
+  | ts, .project p es =>
+    let sorted : List (Plan D [] ts) := match firstSortKey ts with
+      | [] => []
+      | ks => [.limit (.project p es) ks (some 2) 1]
+    (.limit (.project p es) [] (some 2) 1 :: sorted).map (⟨_, ·⟩)
+  | _, _ => []
+
+/-- At any node `p`, `LIMIT 2 OFFSET 1` over `UNION ALL` (sorted on `c₀` when
+non-empty). -/
+def limitedUnions : LhsBuilder D
+  | s, p =>
+    let ks := firstSortKey s
+    let own : List (Plan D [] s) := match p with
+      | .filter q _ => [.limit (.setOp .union true p q) ks (some 2) 1]
+      | _ => []
+    (.limit (.setOp .union true p p) ks (some 2) 1 :: own).map (⟨_, ·⟩)
 
 end Sqlemma.Runner

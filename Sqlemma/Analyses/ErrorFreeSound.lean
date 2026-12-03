@@ -199,6 +199,12 @@ theorem Exprs.errorFree_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     {ts : Schema D} {es : Exprs D Γ ts} (h : es.errorFree = true) : Exprs.ErrorFree C es :=
   fun M _ ρ => evalEs_errorFree M ρ es h
 
+/-- Soundness of `AggCalls.errorFree`: an aggregate call list that is
+statically error-free satisfies `AggCalls.ErrorFree` (`SPEC.md` §7). -/
+theorem AggCalls.errorFree_sound [LawfulDialect D] {s as : Schema D}
+    {aggs : AggCalls D s as} (h : aggs.errorFree = true) : AggCalls.ErrorFree aggs :=
+  fun env grp => evalAggCalls_errorFree env aggs grp h
+
 /-- Soundness of `Plan.errorFree`: no evaluation of a statically error-free plan
 yields `.error ()`, under any constraints `C` (`SPEC.md` §7). -/
 theorem Plan.errorFree_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}

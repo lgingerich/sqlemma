@@ -7,6 +7,7 @@ import Tests.Filter
 import Tests.FilterPush
 import Tests.Project
 import Tests.JoinUnionDistinct
+import Tests.M2Rewrite
 
 /-!
 # `lake test`

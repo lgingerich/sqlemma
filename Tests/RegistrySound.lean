@@ -29,6 +29,11 @@ def ProbeSound (C : List (Constraint D)) (pr : Probe D) : Prop :=
   (∀ {s u : Schema D} (p : Plan D [] s) (a b : Plan D [] u) (g : Guarantee),
     ⟨u, a, b, g⟩ ∈ pr.pairs p → Rel g C a b)
 
+/-- A relation proved under no constraints (`[]`) holds under any constraints `C`. -/
+private theorem rel_of_empty {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    {g : Guarantee} {p q : Plan D Γ s} (h : Rel g [] p q) : Rel g C p q :=
+  fun M _ ρ => h M (fun _ hc => nomatch hc) ρ
+
 private theorem probeSound_ofRule {C : List (Constraint D)} {name : String}
     {gs : List Guarantee} {r : Rule D}
     (hr : ∀ {s : Schema D} {p q : Plan D [] s} {g : Guarantee},
@@ -109,7 +114,9 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   simp only [rules, List.mem_cons, List.not_mem_nil, or_false] at he
   rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl
   · exact ruleEntry_probes_sound filterSplit_sound
   · exact ruleEntry_probes_sound filterMerge_sound
   · exact ruleEntry_probes_sound filterComm_sound
@@ -126,11 +133,31 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_probes_sound joinAssocLeft_sound
   · exact ruleEntry_probes_sound joinFalse_sound
   · exact ruleEntry_probes_sound joinCondSplit_sound
+  · exact ruleEntry_probes_sound leftJoinToInner_sound
+  · exact ruleEntry_probes_sound fullJoinToLeft_sound
+  · exact ruleEntry_probes_sound fun h => rel_of_empty (leftJoinElimUnique_sound h)
   · exact ruleEntry_probes_sound unionComm_sound
   · exact ruleEntry_probes_sound unionAssoc_sound
   · exact ruleEntry_probes_sound unionEmpty_sound
+  · exact ruleEntry_probes_sound unionDistinctComm_sound
+  · exact ruleEntry_probes_sound unionDistinctAssoc_sound
+  · exact ruleEntry_probes_sound unionDistinctEmpty_sound
+  · exact ruleEntry_probes_sound intersectComm_sound
+  · exact ruleEntry_probes_sound intersectAssoc_sound
+  · exact ruleEntry_probes_sound intersectEmpty_sound
+  · exact ruleEntry_probes_sound exceptEmptyRight_sound
+  · exact ruleEntry_probes_sound exceptEmptyLeft_sound
   · exact ruleEntry_probes_sound distinctIdem_sound
   · exact ruleEntry_probes_sound distinctValues_sound
+  · exact ruleEntry_probes_sound fun h => rel_of_empty (distinctUnique_sound h)
+  · exact ruleEntry_probes_sound filterPushAggregate_sound
+  · exact ruleEntry_probes_sound fun h => rel_of_empty (aggKeysNoCalls_sound h)
+  · exact ruleEntry_probes_sound fun h => rel_of_empty (aggUniqueSimplify_sound h)
+  · exact ruleEntry_probes_sound aggDupInsensitiveDrop_sound
+  · exact ruleEntry_probes_sound limitZero_sound
+  · exact ruleEntry_probes_sound limitNoneZero_sound
+  · exact ruleEntry_probes_sound limitProject_sound
+  · exact ruleEntry_probes_sound limitPushUnionAll_sound
   · exact ruleEntry_probes_sound projectId_sound
   · exact ruleEntry_probes_sound projectFuse_sound
   · exact ruleEntry_probes_sound projectPrune_sound
@@ -157,7 +184,8 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
     ∀ pr ∈ laws (D := D), ProbeSound C pr := by
   intro pr hpr
   simp only [laws, List.mem_cons, List.not_mem_nil, or_false] at hpr
-  rcases hpr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  rcases hpr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl
   · refine probeSound_ofPredicateLaw fun _ _ _ h => ?_
     simp only [List.mem_singleton, Prod.mk.injEq] at h
     obtain ⟨rfl, rfl⟩ := h
@@ -215,6 +243,46 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         exact filter_partition_equiv p₀ e (Expr.errorFree_sound hne.1)
           (Expr.deterministic_core C _) (Plan.deterministic_sound hne.2)
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _ => cases h
+  · refine probeSound_ofLaw fun p a b h => ?_
+    simp only [List.mem_singleton] at h
+    cases h
+    exact union_distinct_self p
+  · refine probeSound_ofLaw fun p a b h => ?_
+    split at h
+    · rename_i hdet
+      simp only [List.mem_singleton] at h
+      cases h
+      exact union_distinct_self_equiv p (Plan.deterministic_sound hdet)
+    · cases h
+  · refine probeSound_ofLaw fun p a b h => ?_
+    simp only [List.mem_singleton] at h
+    cases h
+    exact intersect_distinct_self p
+  · refine probeSound_ofLaw fun p a b h => ?_
+    split at h
+    · rename_i hdet
+      simp only [List.mem_singleton] at h
+      cases h
+      exact intersect_distinct_self_equiv p (Plan.deterministic_sound hdet)
+    · cases h
+  · refine probeSound_ofLaw fun p a b h => ?_
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+    rcases h with h | h
+    · cases h; exact except_self true p
+    · cases h; exact except_self false p
+  · refine probeSound_ofLaw fun p a b h => ?_
+    split at h
+    · rename_i hcond
+      simp only [Bool.and_eq_true] at hcond
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at h
+      rcases h with h | h
+      · cases h
+        exact except_self_equiv true p (Plan.errorFree_sound hcond.1)
+          (Plan.deterministic_sound hcond.2)
+      · cases h
+        exact except_self_equiv false p (Plan.errorFree_sound hcond.1)
+          (Plan.deterministic_sound hcond.2)
+    · cases h
 
 /-- Every probe in `Sqlemma.Runner.probes` satisfies the guarantee it claims. -/
 theorem registry_probes_sound [LawfulDialect D] {C : List (Constraint D)} :

@@ -410,12 +410,24 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | Replace `l ⋈[false] r` or `l ⋈[NULL] r` by an empty `values` | `Equiv` if `l` and `r` are `ErrorFree`, else `RefinesRemoveErr` (proved) |
 | Split a conjunct off an inner join's condition: `l ⋈[c ∧ e] r` into `σ[e](l ⋈[c] r)` | `Equiv` if `ErrorFree e`, else `RefinesRemoveErr` (proved) |
 | `UNION ALL` commutativity, associativity, and dropping an empty `values` input on either side; `δ(δ(P))` into `δ(P)`, for any dialect; `δ` over a `values` of zero rows or one row | `Equiv` (proved) |
-| Remove `distinct` over a unique key | `Equiv` |
-| Outer join to inner join under a null-rejecting filter | `Equiv` |
+| Remove `distinct` over a unique key | `Equiv` (proved, `Laws/Distinct.lean`) |
+| Outer join to inner (`LEFT → INNER`) or left (`FULL → LEFT`) under a null-rejecting filter | `Equiv` if the filter is `ErrorFree`, else `RefinesRemoveErr` (proved, `Laws/OuterJoin.lean`) |
+| Eliminate a `LEFT JOIN` over a unique / at-most-one-row right side when output reads only left columns | `Equiv` if the right side and condition are `ErrorFree`, else `RefinesRemoveErr` (proved, `Laws/JoinElim.lean`) |
+| Eliminate an `INNER JOIN` over a `NOT NULL` foreign key targeting a unique key when output reads only left columns | `Equiv` given `eqIsKeyEq` on the key types (proved, `Laws/JoinElim.lean`) |
+| Push a grouping-key filter below `aggregate` | Needs `RespectsKeys` and `keyIsId boolTy`; `Equiv` if `aggs` is `ErrorFree`, else `RefinesRemoveErr` (proved, `Laws/Aggregate.lean`) |
+| Eliminate key-only `aggregate` (`γ[cols; []](P) → π[cols](P)`) or drop call `DISTINCT`/`ORDER BY` over a unique key; drop `DISTINCT`/`ORDER BY` on `aggDupInsensitive` calls with injective argument keys | `Equiv` (proved, `Laws/Aggregate.lean`) |
+| `UNION DISTINCT` / `INTERSECT` commutativity, associativity, empty identity (`UNION DISTINCT`); `EXCEPT DISTINCT` empty right (`→ distinct`) | `Equiv` (proved, `Laws/SetOp.lean`) |
+| `INTERSECT` empty annihilator; `EXCEPT` empty left annihilator | `Equiv` if the remaining side is `ErrorFree`, else `RefinesRemoveErr` (proved, `Laws/SetOp.lean`) |
+| `EXCEPT ALL` empty right (`P \ ∅ → P`) | `Equiv` if every output column has `keyIsId`, else `Refines` (proved, `Laws/SetOp.lean`) |
+| `UNION DISTINCT` / `INTERSECT DISTINCT` self-idempotence (`P ∪_d P`, `P ∩_d P → δ(P)`) | `Refines`; `Equiv` if `Plan.Deterministic P` (proved, `Laws/SetOp.lean`) |
+| `EXCEPT` (`ALL` or `DISTINCT`) self-cancellation (`P \ P → ∅`) | `RefinesRemoveErr`; `Equiv` if `ErrorFree P` and `Deterministic P` (proved, `Laws/SetOp.lean`) |
+| Drop `limit` with `fetch = some 0` | `Equiv` if input is `ErrorFree`, else `RefinesRemoveErr` (proved, `Laws/Limit.lean`) |
+| Drop vacuous `limit` (`fetch = none`, `offset = 0`); push `LIMIT n OFFSET k` into `UNION ALL` as `LIMIT (n + k) OFFSET 0` | `Equiv` (proved, `Laws/Limit.lean`) |
+| Push `limit` below `project` when every sort key pulls through a column projection | `RefinesRemoveErr` given `Exprs.Deterministic`; `Equiv` if also `Exprs.ErrorFree` (proved, `Laws/Limit.lean`) |
+| Add a tie-breaking key to a `limit` | `Refines` (proved, `Laws/Limit.lean`) |
 | Subquery expression to `depJoin` (outside lazy positions) | `Equiv` |
 | `depJoin` with an uncorrelated right side to `join` | `Equiv` if the right side is `ErrorFree` |
 | `single` join to `left` join | `Equiv` given at most one match per row, else `RefinesRemoveErr` |
-| Add a tie-breaking key to a `limit` | `Refines` |
 
 Rewrites marked "not a law" would introduce errors the original could not raise. A relation that permits them is listed in §10.
 
@@ -646,9 +658,14 @@ sqlemma/
 │   │                           --   below `distinct` and `project`); FilterPartition.lean: the
 │   │                           --   ternary partition; Join.lean: commutation, condition
 │   │                           --   simplification; JoinAssoc.lean: association (both split by size);
+│   │                           --   OuterJoin.lean: `LEFT → INNER`, `FULL → LEFT`; JoinElim.lean:
+│   │                           --   unique `LEFT JOIN` and FK `INNER JOIN` elimination;
 │   │                           --   Project.lean: identity, fusion, pruning, through `UNION ALL`;
-│   │                           --   Union.lean: `UNION ALL`; Distinct.lean: `DISTINCT` representatives,
-│   │                           --   idempotence, over `values`
+│   │                           --   Union.lean: `UNION ALL`; SetOp.lean: `UNION DISTINCT`, `INTERSECT`,
+│   │                           --   `EXCEPT`; Distinct.lean: `DISTINCT` representatives, idempotence,
+│   │                           --   over `values`, over unique keys; Aggregate.lean: filter pushdown,
+│   │                           --   key-only/unique-key/dup-insensitive simplification; Limit.lean:
+│   │                           --   zero/vacuous, through `project`, into `UNION ALL`, tie-breaking
 │   ├── Catalog.lean            -- M4                                       compute
 │   ├── Normalize.lean          -- M4                                       compute
 │   └── NormalizeSound.lean     -- M4                                       proof
@@ -707,6 +724,7 @@ sqlemma/
     ├── FilterPush.lean         -- the same for the filter pushdown below `distinct` and `project`
     ├── Project.lean            -- the same for the projection laws and rules
     ├── JoinUnionDistinct.lean  -- the same for the join, `UNION ALL` and `distinct` laws and rules
+    ├── M2Rewrite.lean          -- #guard tests for M2 rewrite rules (outer joins, join elim, set ops, aggregates, limits)
     ├── AxiomCheck.lean         -- the axiom check, over both umbrellas
     └── Main.lean               -- `sqlemma-test`: layering and escape-hatch scan
 ```

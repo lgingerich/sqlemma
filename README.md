@@ -10,20 +10,20 @@ The design (the plan language, the semantics, what is proved, and what is only t
 
 ## Where the project is
 
-In Milestone 1: the typed plan language, executable evaluator, conformance harness, trusted SQL semantics (`Core/Semantics.lean`), dialect lawfulness (`LawfulDialect Postgres`), agreement and totality proofs (`Core/ExecSound.lean`), and full Core congruence (`Laws/Congruence.lean`) are in place. The verified static analyses (`Analyses/`) and the Core rewrite laws and rules (`Laws/`, `Rewrite/`: Boolean, filter, project, join, union and distinct) are in place too, each rule falsified over the conformance corpus (`SPEC.md` §9.4), which completes Milestone 1. A verified normalizer is a later milestone.
+Milestones 1 (Core) and 2 (Extended) are complete: the typed plan language (including `LEFT`/`FULL` outer joins, `UNION`/`INTERSECT`/`EXCEPT` in both `ALL` and `DISTINCT` forms, `aggregate`, and inner `limit`), executable evaluator, conformance harness, `sqltest` SQL:2016 feature coverage report, trusted SQL semantics (`Core/Semantics.lean`), schema constraints (`Core/Constraint.lean` and `M ⊨ C`), dialect lawfulness (`LawfulDialect Postgres` with 32-bit `int4`, 64-bit `int`, `real`, casts, and `count`/`sum`/`avg`/`min`/`max`), agreement and totality proofs (`Core/ExecSound.lean`), full congruence (`Laws/Congruence.lean`), verified static analyses (`errorFree`, `notNull`/`notNullWith`, `nullRejects`, `respectsKeys`, `deterministic`, `atMostOneRow`, `uniqueKeys`, `funcDeps`), and 62 unified rewrite rules + 14 law-only probes (`Rewrite/`, `Laws/`) are all in place, mechanically proved sound (`Tests/RegistrySound.lean`), and falsified over the conformance corpus (`SPEC.md` §9.4). Subqueries/decorrelation (M3) and the verified normalizer (M4) are later milestones.
 
 The dialect is `Postgres`: PostgreSQL, parsed with the `sqlparser` crate's `PostgreSqlDialect`. These counts are from the PostgreSQL-applicable records of the SQLite [sqllogictest](https://www.sqlite.org/sqllogictest/doc/trunk/about.wiki) corpus:
 
 | result | smoke (19 files) | full (622 files) | meaning |
 |---|---:|---:|---|
-| pass | 51,073 | 2,377,286 | the evaluator matches the expected result |
-| unsupported | 40,190 | 3,297,126 | the query uses SQL this stage does not cover |
+| pass | 81,725 | 4,852,311 | the evaluator matches the expected result |
+| unsupported | 9,537 | 821,882 | the query uses SQL this stage does not cover |
 | resource limit | 0 | 736 | exceeds the evaluator's row guard |
-| excluded | 0 | 32 | documented exclusion in `conformance/exclusions.toml` |
+| excluded | 1 | 251 | documented exclusion in `conformance/exclusions.toml` |
 | other engine | 26,385 | 1,745,458 | skipped by `skipif postgresql` or `onlyif <other>` |
 | fail | 0 | 0 | a wrong answer |
 
-`cargo run --release -- check` runs the smoke set; `--full` runs all 622 files.
+`cargo run --release -- check` runs the smoke set; `--full` runs all 622 files. `cargo run --release -- sqltest` reports SQL:2016 standard-feature coverage on `testdata/sqltest` (47 full, 12 partial of 134 features; 313/743 cases accepted, 0 fail).
 
 ## Build
 

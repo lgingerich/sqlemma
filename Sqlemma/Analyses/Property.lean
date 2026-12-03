@@ -41,6 +41,12 @@ def Exprs.ErrorFree (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
     (es : Exprs D Γ ts) : Prop :=
   ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .error () ∉ evalEs M ρ es
 
+/-- Semantic error-freedom of an aggregate call list: for every dialect
+environment and every group bag, `aggs` never produces `.error ()`
+(`SPEC.md` §7). -/
+def AggCalls.ErrorFree {s as : Schema D} (aggs : AggCalls D s as) : Prop :=
+  ∀ (env : D.Env) (grp : Bag D s), .error () ∉ evalAggCalls env aggs grp
+
 /-- Semantic error-freedom of a plan under constraints `C`: for every model
 `M ⊨ C` and valuation `ρ`, no evaluation of `p` yields `.error ()`
 (`SPEC.md` §7). -/

@@ -294,11 +294,40 @@ def registered : List (String × Guarantee) :=
   , ("joinFalse@lhs", .equiv), ("joinFalse@lhs", .refinesRemoveErr)
   , ("joinCondSplit", .equiv), ("joinCondSplit", .refinesRemoveErr)
   , ("joinCondSplit@lhs", .equiv), ("joinCondSplit@lhs", .refinesRemoveErr)
+  , ("leftJoinToInner", .equiv), ("leftJoinToInner", .refinesRemoveErr)
+  , ("leftJoinToInner@lhs", .equiv), ("leftJoinToInner@lhs", .refinesRemoveErr)
+  , ("fullJoinToLeft", .equiv), ("fullJoinToLeft", .refinesRemoveErr)
+  , ("fullJoinToLeft@lhs", .equiv), ("fullJoinToLeft@lhs", .refinesRemoveErr)
+  , ("leftJoinElimUnique", .equiv), ("leftJoinElimUnique", .refinesRemoveErr)
+  , ("leftJoinElimUnique@lhs", .equiv), ("leftJoinElimUnique@lhs", .refinesRemoveErr)
   , ("unionComm", .equiv), ("unionComm@lhs", .equiv)
   , ("unionAssoc", .equiv), ("unionAssoc@lhs", .equiv)
   , ("unionEmpty", .equiv), ("unionEmpty@lhs", .equiv)
+  , ("unionDistinctComm", .equiv), ("unionDistinctComm@lhs", .equiv)
+  , ("unionDistinctAssoc", .equiv), ("unionDistinctAssoc@lhs", .equiv)
+  , ("unionDistinctEmpty", .equiv), ("unionDistinctEmpty@lhs", .equiv)
+  , ("intersectComm", .equiv), ("intersectComm@lhs", .equiv)
+  , ("intersectAssoc", .equiv), ("intersectAssoc@lhs", .equiv)
+  , ("intersectEmpty", .equiv), ("intersectEmpty", .refinesRemoveErr)
+  , ("intersectEmpty@lhs", .equiv), ("intersectEmpty@lhs", .refinesRemoveErr)
+  , ("exceptEmptyRight", .equiv), ("exceptEmptyRight", .refines)
+  , ("exceptEmptyRight@lhs", .equiv), ("exceptEmptyRight@lhs", .refines)
+  , ("exceptEmptyLeft", .equiv), ("exceptEmptyLeft", .refinesRemoveErr)
+  , ("exceptEmptyLeft@lhs", .equiv), ("exceptEmptyLeft@lhs", .refinesRemoveErr)
   , ("distinctIdem", .equiv), ("distinctIdem@lhs", .equiv)
   , ("distinctValues", .equiv), ("distinctValues@lhs", .equiv)
+  , ("distinctUnique", .equiv), ("distinctUnique@lhs", .equiv)
+  , ("filterPushAggregate", .equiv), ("filterPushAggregate", .refinesRemoveErr)
+  , ("filterPushAggregate@lhs", .equiv), ("filterPushAggregate@lhs", .refinesRemoveErr)
+  , ("aggKeysNoCalls", .equiv), ("aggKeysNoCalls@lhs", .equiv)
+  , ("aggUniqueSimplify", .equiv), ("aggUniqueSimplify@lhs", .equiv)
+  , ("aggDupInsensitiveDrop", .equiv), ("aggDupInsensitiveDrop@lhs", .equiv)
+  , ("limitZero", .equiv), ("limitZero", .refinesRemoveErr)
+  , ("limitZero@lhs", .equiv), ("limitZero@lhs", .refinesRemoveErr)
+  , ("limitNoneZero", .equiv), ("limitNoneZero@lhs", .equiv)
+  , ("limitProject", .equiv), ("limitProject", .refinesRemoveErr)
+  , ("limitProject@lhs", .equiv), ("limitProject@lhs", .refinesRemoveErr)
+  , ("limitPushUnionAll", .equiv), ("limitPushUnionAll@lhs", .equiv)
   , ("projectId", .equiv), ("projectId@lhs", .equiv)
   , ("projectFuse", .equiv), ("projectFuse", .refinesRemoveErr)
   , ("projectFuse@lhs", .equiv), ("projectFuse@lhs", .refinesRemoveErr)
@@ -330,7 +359,13 @@ def registered : List (String × Guarantee) :=
   , ("ite_self_equiv", .equiv)
   , ("filter_partition", .refinesRemoveErr)
   , ("filter_partition_refines", .refines)
-  , ("filter_partition_equiv", .equiv) ]
+  , ("filter_partition_equiv", .equiv)
+  , ("union_distinct_self", .refines)
+  , ("union_distinct_self_equiv", .equiv)
+  , ("intersect_distinct_self", .refines)
+  , ("intersect_distinct_self_equiv", .equiv)
+  , ("except_self", .refinesRemoveErr)
+  , ("except_self_equiv", .equiv) ]
 
 #guard registry.flatMap (fun pr => pr.guarantees.map (pr.name, ·)) = registered
 -- `(name, guarantee)` pairs are unique: a report's tallies are merged by `(name, relation)`.
@@ -343,6 +378,11 @@ def notNull0 : Expr P [.row I1] .bool := .not (.isNull c0)
 
 /-- `VALUES (1)`. -/
 def oneRow : Plan P [] I1 := .values (.cons (.cons (int 1) .nil) .nil)
+
+/-- `VALUES (0.0::float8), (-0.0::float8)`: a `.real` plan with non-injective `gkey`. -/
+def realValues : Plan P [] [.real] :=
+  .values (.cons (.cons (.lit (some (0.0 : Float))) .nil)
+    (.cons (.cons (.lit (some (-0.0 : Float))) .nil) .nil))
 
 /-- `SELECT 1 / 0`: a projection whose one expression always fails. -/
 def failingProject : Plan P [] [.int] :=
@@ -370,7 +410,8 @@ def booleanForms : Σ ts, Exprs P [.row I1] ts :=
 /-- Plans on which, together, every registered `(probe, guarantee)` pair compares
 something: the rules fire at their own nodes (at both `.equiv` and
 `.refinesRemoveErr` for error-sensitive rules), and the input builders and law
-probes at the filters, joins, projections and `values` among them. -/
+probes at the filters, joins, projections, aggregates, limits, set operations
+and `values` among them. -/
 def witnesses : List (Σ s, Plan P [] s) :=
   [ -- Stacked filters: merge and commutation (`.equiv` and `.refinesRemoveErr`).
     ⟨_, .filter (.filter scanA isOne) notNull0⟩
@@ -392,6 +433,15 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .filter selfJoin (.isNull c1)⟩
   , ⟨_, .filter failingJoin (.isNull c0)⟩
   , ⟨_, .filter failingJoin (.isNull c1)⟩
+    -- Outer join simplification (safe & failing predicates) and `@lhs` with filtered inputs.
+  , ⟨_, .filter (.join .left scanA scanA (bool true)) (.eq c1 (int 1))⟩
+  , ⟨_, .filter (.join .left scanA scanA (bool true)) (.and (.not (.isNull c1)) (.eq (call2 .div (int 1) c0) (int 1)))⟩
+  , ⟨_, .filter (.join .full scanA scanA (bool true)) (.eq c0 (int 1))⟩
+  , ⟨_, .filter (.join .full scanA scanA (bool true)) (.and (.not (.isNull c0)) (.eq (call2 .div (int 1) c1) (int 1)))⟩
+  , ⟨_, .join .inner (.filter scanA invIsOne) (.filter scanA invIsOne) (bool true)⟩
+    -- Left join elimination over unique right side (safe & failing).
+  , ⟨_, .project (.join .left scanA (.distinct scanA) (.eq c0 c1)) (.cons c0 .nil)⟩
+  , ⟨_, .project (.join .left scanA (.distinct failingProject) (.eq c0 c1)) (.cons c0 .nil)⟩
     -- Joins nested on the left and on the right: association (`.equiv` and `.refinesRemoveErr`).
   , ⟨_, .join .inner selfJoin scanA (bool true)⟩
   , ⟨_, .join .inner scanA selfJoin (bool true)⟩
@@ -402,11 +452,38 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .join .inner failingProject scanA (bool false)⟩
   , ⟨_, .join .inner scanA scanA (.and (bool true) (.isNull c0))⟩
   , ⟨_, .join .inner scanA scanA (.and (bool true) (.eq (call2 .div (int 1) c0) (int 1)))⟩
-    -- `UNION ALL` nested on the left, with an empty input.
+    -- `UNION ALL`, `UNION DISTINCT`, `INTERSECT`, `EXCEPT` (safe, failing, and `.real`).
   , ⟨_, .setOp .union true (.setOp .union true scanA scanA) (.values .nil)⟩
-    -- `distinct` over `distinct`, and over a one-row `values`.
+  , ⟨_, .setOp .union false (.setOp .union false scanA scanA) (.values .nil)⟩
+  , ⟨_, .setOp .intersect true (.setOp .intersect true scanA scanA) (.values .nil)⟩
+  , ⟨_, .setOp .intersect false failingProject (.values .nil)⟩
+  , ⟨_, .setOp .except true scanA (.values .nil)⟩
+  , ⟨_, .setOp .except true realValues (.values .nil)⟩
+  , ⟨_, .setOp .except true (.values .nil) scanA⟩
+  , ⟨_, .setOp .except true (.values .nil) failingProject⟩
+    -- `distinct` over `distinct`, over a one-row `values`, and over `limit 1`.
   , ⟨_, .distinct (.distinct scanA)⟩
   , ⟨_, .distinct oneRow⟩
+  , ⟨_, .distinct (.limit scanA [] (some 1) 0)⟩
+    -- Aggregates: filter pushdown (error-free `count` & fallible `sum`), key-only over unique,
+    -- unique-key `DISTINCT` drop, and duplicate-insensitive `MIN(DISTINCT ...)`.
+  , ⟨_, .filter (.aggregate scanA (.keys (.cons .here .nil))
+      (.cons ⟨[.int], .count .int, .cons .here .nil, false, none, []⟩ .nil)) (.eq c0 (int 1))⟩
+  , ⟨_, .filter (.aggregate scanA (.keys (.cons .here .nil))
+      (.cons ⟨[.int], .sum8, .cons .here .nil, false, none, []⟩ .nil)) (.eq c0 (int 1))⟩
+  , ⟨_, .aggregate (.distinct scanA) (.keys (.cons .here .nil)) .nil⟩
+  , ⟨_, .aggregate (.distinct scanA) (.keys (.cons .here .nil))
+      (.cons ⟨[.int], .count .int, .cons .here .nil, true, none, []⟩ .nil)⟩
+  , ⟨_, .aggregate scanA .scalar
+      (.cons ⟨[.int], .min .int, .cons .here .nil, true, none, []⟩ .nil)⟩
+    -- Limits: zero (safe & failing), vacuous, push through project (safe & failing), push into `UNION ALL`.
+  , ⟨_, .limit scanA [] (some 0) 0⟩
+  , ⟨_, .limit failingProject [] (some 0) 0⟩
+  , ⟨_, .limit scanA [] none 0⟩
+  , ⟨_, .limit (.project scanA (.cons c0 .nil)) [⟨.int, .here, false, false⟩] (some 2) 0⟩
+  , ⟨_, .limit (.project scanA (.cons c0 (.cons (call2 .div (int 1) c0) .nil)))
+      [⟨.int, .here, false, false⟩] (some 2) 0⟩
+  , ⟨_, .limit (.setOp .union true scanA scanA) [⟨.int, .here, false, false⟩] (some 2) 1⟩
     -- Stacked projections (safe and dropping a failing column), and a projection over `UNION ALL`.
   , ⟨_, .project (.project scanA (.cons c0 (.cons c0 .nil))) (.cons c0 .nil)⟩
   , ⟨_, .project (.project scanA (.cons c0 (.cons (call2 .div (int 1) c0) .nil))) (.cons c0 .nil)⟩

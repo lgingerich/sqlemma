@@ -1,14 +1,15 @@
 module
 
+public import Sqlemma.Analyses.Unique
 public import Sqlemma.Rewrite.Rule
 
 /-!
 # `DISTINCT` rewrite rules
 
 Computable rewrite rules for `Plan.distinct` (`SPEC.md` §6.5, §8.1, §12):
-idempotence and `DISTINCT` over a `values` of at most one row, which has no
-duplicates to remove. Removing `distinct` over a unique key needs the key analyses
-of M2.
+idempotence, `DISTINCT` over a `values` of at most one row, and dropping
+`DISTINCT` over any plan whose full row is already a unique key under
+constraints `C`.
 
 Soundness proofs live in `Laws/Distinct.lean`.
 -/
@@ -32,6 +33,14 @@ def distinctIdem : Rule D
 def distinctValues : Rule D
   | _, _, .distinct (.values .nil) => some (.values .nil, .equiv)
   | _, _, .distinct (.values (.cons es .nil)) => some (.values (.cons es .nil), .equiv)
+  | _, _, _ => none
+
+/-- Drop a `distinct` over a plan whose columns already form a unique key under
+constraints `C`: `δ(p) → p` when `p.uniqueKeys C (Cols.id s) = true`. Certifies
+`.equiv` (`distinctUnique_sound`). -/
+def distinctUnique (C : List (Constraint D)) : Rule D
+  | _, s, .distinct p =>
+    if p.uniqueKeys C (Cols.id s) then some (p, .equiv) else none
   | _, _, _ => none
 
 end Sqlemma

@@ -1,12 +1,12 @@
 module
 
+public import Sqlemma.Analyses.KeysSound
 public import Sqlemma.Analyses.NullSound
 public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Unique
 public import Sqlemma.Core.Bag
 public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.OuterJoin
-public import Sqlemma.Laws.Distinct
 
 /-!
 # Soundness of `atMostOneRow`, `uniqueKeys` and `funcDeps`

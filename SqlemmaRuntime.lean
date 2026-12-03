@@ -13,10 +13,15 @@ public import Sqlemma.Analyses.Unique
 public import Sqlemma.Rewrite.Rule
 public import Sqlemma.Rewrite.Filter
 public import Sqlemma.Rewrite.Join
+public import Sqlemma.Rewrite.OuterJoin
+public import Sqlemma.Rewrite.JoinElim
 public import Sqlemma.Rewrite.Boolean
 public import Sqlemma.Rewrite.Project
 public import Sqlemma.Rewrite.Union
+public import Sqlemma.Rewrite.SetOp
 public import Sqlemma.Rewrite.Distinct
+public import Sqlemma.Rewrite.Aggregate
+public import Sqlemma.Rewrite.Limit
 
 /-!
 # The compute layer

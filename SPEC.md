@@ -533,11 +533,13 @@ The proofs say that rules preserve `eval`. Conformance testing is what says `eva
 |---|---|---|---|
 | **SQLite `sqllogictest` corpus** | Millions of queries with expected results, written to compare engines against each other; records that hold for only some engines are marked `skipif` / `onlyif` | Primary: validates the semantics, measures coverage, falsifies candidate laws | M1 |
 | **`sqltest`** | Statements for each feature of the SQL:2016 standard (`testdata/sqltest`, `elliotchance/sqltest`), by feature ID; checks acceptance, not results | A coverage map of the front end by standard feature (`conformance sqltest`, never touches `baseline.toml`) | M2 |
-| **TPC-H and TPC-DS** | Realistic analytical queries, with reference answers | Coverage; end-to-end decorrelation targets | M3 |
+| **TPC-H and TPC-DS** | Realistic analytical queries: TPC-H's 22 and TPC-DS's 99 (103 files: 14, 23, 24 and 39 in two parts), with each benchmark's `CREATE TABLE` script (`testdata/lingo-db`, `lingo-db/lingo-db` at `640ba16`, `resources/sql/tpch` and `resources/sql/tpcds`) | A coverage map of the front end on analytical queries (`conformance tpc`, never touches `baseline.toml`, loads no data, compares no answers): per benchmark, how many queries are representable, and the `unsupported` reasons of the rest | M3 |
 | **SQLancer's oracles** | Metamorphic identities such as ternary logic partitioning | Proved here as laws | M1 on |
 | **PostgreSQL regression suite; DuckDB's test suite** | Engine-specific expected results | Additional dialect validation | §10 |
 
 Suites are pinned by commit under `testdata/` as submodules and are never edited.
+
+**The TPC source.** TPC's own kits (`dbgen`, `dsdgen`) are under the TPC end-user licence and generate queries from templates; the copies most engines carry sit inside repositories of hundreds of MB (DuckDB about 610 MB, with its TPC directories under the TPC licence; DataFusion about 283 MB), and the small licensed repositories cover one benchmark without a `CREATE TABLE` script, which the front end needs to resolve columns (`trinodb/tpch`, Apache-2.0, TPC-H only; `cloudera/impala-tpcds-kit`, Apache-2.0, TPC-DS rewritten for Impala); the other small copies have no licence. `lingo-db/lingo-db` (MIT licence, about 62 MB of history, 22 MB checked out; the existing `sqllogictest` submodule is 337 MB) holds both benchmarks' queries as plain SQL, one file each, next to an `initialize.sql` with standard `CREATE TABLE` statements, and is maintained (pinned at `640ba16eb87fb839c2a52cf454cdead866637934`, 3 December 2026). The query text is TPC's (specification query substitutions); it is read, never redistributed or edited. `conformance tpc` (`conformance/src/tpc.rs`) runs, per benchmark, the `CREATE TABLE` statements of `initialize.sql` (its `COPY` and `SET` statements, which load data and set an engine option, are skipped and counted), poisons a table whose `CREATE TABLE` is not representable with the reason (so a query reading it is `unsupported` with that reason), then runs each query file through the front end and evaluates it on the empty tables, as `sqltest` does. A query is *representable* when every statement translates and evaluates. A `fail` is a finding; the command exits nonzero on one.
 ### 9.2 Pipeline
 
 ```text
@@ -722,7 +724,7 @@ sqlemma/
 │   ├── Handler.lean            -- table state and the step from a request to a response
 │   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
 ├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison
-│   ├── src/main.rs             -- `check`, `falsify` and `sqltest`: CLI, runner start, baseline file
+│   ├── src/main.rs             -- `check`, `falsify`, `sqltest` and `tpc`: CLI, runner start, baseline file
 │   ├── src/selection.rs        -- which files a run reads: named, the smoke set, the corpus
 │   ├── src/suite.rs            -- the crate's own reader of SQLite `sqllogictest` files,
 │   │                           --   following the corpus's `src/sqllogictest.c`
@@ -736,6 +738,7 @@ sqlemma/
 │   ├── src/check.rs            -- `check` (§9.3): the query mode, its report and verdict
 │   ├── src/falsify.rs          -- `falsify` (§9.4): the query mode, its tallies, report and verdict
 │   ├── src/sqltest.rs          -- `sqltest` (§9.1): SQL:2016 standard-feature coverage report
+│   ├── src/tpc.rs              -- `tpc` (§9.1): TPC-H and TPC-DS front-end coverage report
 │   ├── src/schedule.rs         -- spreads files and query jobs over workers
 │   ├── src/status.rs           -- record statuses and fail kinds
 │   ├── src/result.rs           -- each file's statuses, fails and exclusions
@@ -751,7 +754,8 @@ sqlemma/
 │   └── smoke.txt
 ├── testdata/                   -- pinned suites (submodules)
 │   ├── sqllogictest/           -- the SQLite corpus
-│   └── sqltest/                -- SQL:2016 standard-feature suite (`elliotchance/sqltest`)
+│   ├── sqltest/                -- SQL:2016 standard-feature suite (`elliotchance/sqltest`)
+│   └── lingo-db/               -- TPC-H and TPC-DS queries and `CREATE TABLE` scripts (`lingo-db/lingo-db`)
 └── Tests/
     ├── Guards.lean             -- #guard tests of exec and of each analysis; helpers every test shares
     ├── Runner.lean             -- #guard tests of decoding, elaboration and the handler

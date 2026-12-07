@@ -2,7 +2,8 @@
 //! results against `baseline.toml`. `conformance falsify`: runs the same files and sends every
 //! query `check` would evaluate as a `falsify` request instead (`SPEC.md` §9.4).
 //! `conformance sqltest`: runs the pinned SQL:2016 `sqltest` suite and prints a per-feature
-//! front-end coverage report (`SPEC.md` §9.1).
+//! front-end coverage report (`SPEC.md` §9.1). `conformance tpc`: runs the pinned TPC-H and
+//! TPC-DS queries over their empty tables and prints how many each front end represents (§9.1).
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,6 +23,7 @@ use conformance::schedule::{Options, run_files};
 use conformance::selection::{corpus_files, normalize, smoke_files};
 use conformance::sqltest;
 use conformance::suite::read_file;
+use conformance::tpc;
 
 /// The crate's directory, where the baseline, exclusions and smoke list live.
 const CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");
@@ -31,6 +33,9 @@ const SUITE_ROOT: &str = "../testdata/sqllogictest";
 
 /// The SQL:2016 `sqltest` suite root, relative to `CRATE_DIR`.
 const SQLTEST_ROOT: &str = "../testdata/sqltest";
+
+/// The TPC-H and TPC-DS source root (`lingo-db`), relative to `CRATE_DIR`.
+const TPC_ROOT: &str = "../testdata/lingo-db";
 
 /// Query records per unit of work. A unit costs at most one replay of its file's statements,
 /// which for the corpus's largest files is about a thousand inserts, so units are kept large
@@ -97,16 +102,49 @@ enum Command {
     /// Run the pinned SQL:2016 `sqltest` suite and print a per-feature coverage report.
     /// Never reads or writes `baseline.toml`.
     Sqltest {
-        /// The runner executable.
-        #[arg(long, default_value_os_t = default_program())]
-        runner: PathBuf,
-        /// Seconds a request may take before the runner is restarted.
-        #[arg(long, default_value_t = 20)]
-        timeout: u64,
-        /// The runner's bound on intermediate row counts (`sqlemma-run --max-rows`).
-        #[arg(long)]
-        max_rows: Option<u64>,
+        #[command(flatten)]
+        engine: EngineArgs,
     },
+    /// Run the pinned TPC-H and TPC-DS queries over their empty tables and print how many are
+    /// representable, with the `unsupported` reasons of the rest. Loads no data, compares no
+    /// answers, never reads or writes `baseline.toml`; exits nonzero on a fail.
+    Tpc {
+        #[command(flatten)]
+        engine: EngineArgs,
+    },
+}
+
+/// The runner of a coverage report (`sqltest`, `tpc`).
+#[derive(Args)]
+struct EngineArgs {
+    /// The runner executable.
+    #[arg(long, default_value_os_t = default_program())]
+    runner: PathBuf,
+    /// Seconds a request may take before the runner is restarted.
+    #[arg(long, default_value_t = 20)]
+    timeout: u64,
+    /// The runner's bound on intermediate row counts (`sqlemma-run --max-rows`).
+    #[arg(long)]
+    max_rows: Option<u64>,
+}
+
+impl EngineArgs {
+    /// The runner, started, so that a missing or stale runner is one error before the report.
+    fn start(&self) -> Result<Runner> {
+        if !self.runner.is_file() {
+            bail!(
+                "no runner at {}: build it with `lake build sqlemma-run`",
+                self.runner.display()
+            );
+        }
+        let mut engine = Runner::new(
+            self.runner.clone(),
+            Duration::from_secs(self.timeout),
+            self.max_rows,
+        );
+        engine.start()?;
+        Ok(engine)
+    }
 }
 
 fn main() -> Result<ExitCode> {
@@ -130,35 +168,39 @@ fn main() -> Result<ExitCode> {
             print_wall_time(started);
             Ok(exit_code(falsify::passed(&runs)))
         }
-        Command::Sqltest {
-            runner,
-            timeout,
-            max_rows,
-        } => run_sqltest(&runner, timeout, max_rows),
+        Command::Sqltest { engine } => run_sqltest(&engine),
+        Command::Tpc { engine } => run_tpc(&engine),
     }
 }
 
 /// `sqltest`: loads the pinned SQL:2016 standard suite and prints a per-feature coverage report.
-fn run_sqltest(runner_path: &Path, timeout: u64, max_rows: Option<u64>) -> Result<ExitCode> {
+fn run_sqltest(args: &EngineArgs) -> Result<ExitCode> {
     let started = Instant::now();
-    if !runner_path.is_file() {
-        bail!(
-            "no runner at {}: build it with `lake build sqlemma-run`",
-            runner_path.display()
-        );
-    }
     let suite_root = Path::new(CRATE_DIR).join(SQLTEST_ROOT);
     let (descriptions, cases) = sqltest::load_suite(&suite_root)?;
-    let mut engine = Runner::new(
-        runner_path.to_path_buf(),
-        Duration::from_secs(timeout),
-        max_rows,
-    );
-    engine.start()?;
+    let mut engine = args.start()?;
     let report = sqltest::run_suite(descriptions, &cases, &mut engine);
     print!("{}", sqltest::render(&report));
     print_wall_time(started);
     Ok(ExitCode::SUCCESS)
+}
+
+/// `tpc`: loads each pinned TPC benchmark and prints its front-end coverage report.
+fn run_tpc(args: &EngineArgs) -> Result<ExitCode> {
+    let started = Instant::now();
+    let root = Path::new(CRATE_DIR).join(TPC_ROOT);
+    let workloads = tpc::BENCHMARKS
+        .iter()
+        .map(|(name, dir)| tpc::load(name, &root.join(dir)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut engine = args.start()?;
+    let reports: Vec<_> = workloads
+        .iter()
+        .map(|w| tpc::run_benchmark(w, &mut engine))
+        .collect();
+    print!("{}", tpc::render(&reports, "testdata/lingo-db"));
+    print_wall_time(started);
+    Ok(exit_code(reports.iter().all(|r| r.fails() == 0)))
 }
 
 /// `check`: the run, its report, and the baseline ratchet.

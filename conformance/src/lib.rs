@@ -23,4 +23,5 @@ pub mod status;
 pub mod suite;
 #[cfg(test)]
 mod testing;
+pub mod tpc;
 pub mod util;

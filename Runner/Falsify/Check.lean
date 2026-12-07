@@ -132,7 +132,12 @@ def Probe.ofPredicateLaw (name : String) (g : Guarantee)
 
 /-- Every node of a plan, in pre-order: the plan itself first, then the nodes of
 its children from left to right. A node's position in this list is its index in
-the report. -/
+the report.
+
+It does not enter the subqueries of a node's expressions. Their plans live in a
+context with the enclosing row frame, so they are not closed and cannot be
+evaluated on their own under the empty valuation; a subquery that does not
+correlate is still checked as part of the node that holds it. -/
 def Plan.nodes {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List (Σ s, Plan D Γ s)
   | _, .scan t => [⟨_, .scan t⟩]
   | _, .values rs => [⟨_, .values rs⟩]

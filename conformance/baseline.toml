@@ -8,14 +8,14 @@
 pass = 27
 
 [files."test/evidence/in1.test".unsupported]
-"implicit cast bool to int" = 29
-"in subquery" = 76
+"implicit cast bool to int" = 101
+"implicit cast int4 to text" = 2
+"literal HexStringLiteral" = 2
 
 [files."test/evidence/in2.test"]
-pass = 40
+pass = 41
 
 [files."test/evidence/in2.test".unsupported]
-"in subquery" = 1
 "statement expected to fail" = 4
 
 [files."test/evidence/slt_lang_aggfunc.test"]
@@ -89,394 +89,204 @@ pass = 5
 "table changed by unsupported statement Update" = 9
 
 [files."test/index/between/1/slt_good_0.test"]
-pass = 8422
-
-[files."test/index/between/1/slt_good_0.test".unsupported]
-"in subquery" = 1600
+pass = 10022
 
 [files."test/index/between/10/slt_good_0.test"]
-pass = 8723
-
-[files."test/index/between/10/slt_good_0.test".unsupported]
-"in subquery" = 1310
+pass = 10033
 
 [files."test/index/between/10/slt_good_1.test"]
-pass = 8629
-
-[files."test/index/between/10/slt_good_1.test".unsupported]
-"in subquery" = 1400
+pass = 10029
 
 [files."test/index/between/10/slt_good_2.test"]
-pass = 8622
-
-[files."test/index/between/10/slt_good_2.test".unsupported]
-"in subquery" = 1410
+pass = 10032
 
 [files."test/index/between/10/slt_good_3.test"]
-pass = 8562
-
-[files."test/index/between/10/slt_good_3.test".unsupported]
-"in subquery" = 1470
+pass = 10032
 
 [files."test/index/between/10/slt_good_4.test"]
-pass = 8702
-
-[files."test/index/between/10/slt_good_4.test".unsupported]
-"in subquery" = 1330
+pass = 10032
 
 [files."test/index/between/10/slt_good_5.test"]
-pass = 8681
-
-[files."test/index/between/10/slt_good_5.test".unsupported]
-"in subquery" = 1350
+pass = 10031
 
 [files."test/index/between/100/slt_good_0.test"]
-pass = 8683
-
-[files."test/index/between/100/slt_good_0.test".unsupported]
-"in subquery" = 1440
+pass = 10123
 
 [files."test/index/between/100/slt_good_1.test"]
-pass = 8665
-
-[files."test/index/between/100/slt_good_1.test".unsupported]
-"in subquery" = 1460
+pass = 10125
 
 [files."test/index/between/100/slt_good_2.test"]
-pass = 8711
-
-[files."test/index/between/100/slt_good_2.test".unsupported]
-"in subquery" = 1410
+pass = 10121
 
 [files."test/index/between/100/slt_good_3.test"]
-pass = 8771
-
-[files."test/index/between/100/slt_good_3.test".unsupported]
-"in subquery" = 1350
+pass = 10121
 
 [files."test/index/between/100/slt_good_4.test"]
-pass = 8615
-
-[files."test/index/between/100/slt_good_4.test".unsupported]
-"in subquery" = 1510
+pass = 10105
+resource_limit = 20
 
 [files."test/index/between/1000/slt_good_0.test"]
-pass = 3391
-
-[files."test/index/between/1000/slt_good_0.test".unsupported]
-"in subquery" = 401
+pass = 3751
+resource_limit = 41
 
 [files."test/index/commute/10/slt_good_0.test"]
-pass = 9634
-
-[files."test/index/commute/10/slt_good_0.test".unsupported]
-"in subquery" = 400
+pass = 10034
 
 [files."test/index/commute/10/slt_good_1.test"]
-pass = 9590
-
-[files."test/index/commute/10/slt_good_1.test".unsupported]
-"in subquery" = 440
+pass = 10030
 
 [files."test/index/commute/10/slt_good_10.test"]
-pass = 4161
-
-[files."test/index/commute/10/slt_good_10.test".unsupported]
-"in subquery" = 100
+pass = 4261
 
 [files."test/index/commute/10/slt_good_11.test"]
-pass = 9642
-
-[files."test/index/commute/10/slt_good_11.test".unsupported]
-"in subquery" = 390
+pass = 10032
 
 [files."test/index/commute/10/slt_good_12.test"]
-pass = 9371
-
-[files."test/index/commute/10/slt_good_12.test".unsupported]
-"in subquery" = 660
+pass = 10031
 
 [files."test/index/commute/10/slt_good_13.test"]
-pass = 9352
-
-[files."test/index/commute/10/slt_good_13.test".unsupported]
-"in subquery" = 680
+pass = 10032
 
 [files."test/index/commute/10/slt_good_14.test"]
-pass = 9412
-
-[files."test/index/commute/10/slt_good_14.test".unsupported]
-"in subquery" = 620
+pass = 10032
 
 [files."test/index/commute/10/slt_good_15.test"]
-pass = 9470
-
-[files."test/index/commute/10/slt_good_15.test".unsupported]
-"in subquery" = 560
+pass = 10030
 
 [files."test/index/commute/10/slt_good_16.test"]
-pass = 9492
-
-[files."test/index/commute/10/slt_good_16.test".unsupported]
-"in subquery" = 540
+pass = 10032
 
 [files."test/index/commute/10/slt_good_17.test"]
-pass = 9511
-
-[files."test/index/commute/10/slt_good_17.test".unsupported]
-"in subquery" = 520
+pass = 10031
 
 [files."test/index/commute/10/slt_good_18.test"]
-pass = 9654
-
-[files."test/index/commute/10/slt_good_18.test".unsupported]
-"in subquery" = 380
+pass = 10034
 
 [files."test/index/commute/10/slt_good_19.test"]
-pass = 9541
-
-[files."test/index/commute/10/slt_good_19.test".unsupported]
-"in subquery" = 490
+pass = 10031
 
 [files."test/index/commute/10/slt_good_2.test"]
-pass = 9587
-
-[files."test/index/commute/10/slt_good_2.test".unsupported]
-"in subquery" = 450
+pass = 10037
 
 [files."test/index/commute/10/slt_good_20.test"]
-pass = 9532
-
-[files."test/index/commute/10/slt_good_20.test".unsupported]
-"in subquery" = 500
+pass = 10032
 
 [files."test/index/commute/10/slt_good_21.test"]
-pass = 9570
-
-[files."test/index/commute/10/slt_good_21.test".unsupported]
-"in subquery" = 460
+pass = 10030
 
 [files."test/index/commute/10/slt_good_22.test"]
-pass = 9493
-
-[files."test/index/commute/10/slt_good_22.test".unsupported]
-"in subquery" = 540
+pass = 10033
 
 [files."test/index/commute/10/slt_good_23.test"]
-pass = 9513
-
-[files."test/index/commute/10/slt_good_23.test".unsupported]
-"in subquery" = 520
+pass = 10033
 
 [files."test/index/commute/10/slt_good_24.test"]
-pass = 9553
-
-[files."test/index/commute/10/slt_good_24.test".unsupported]
-"in subquery" = 480
+pass = 10033
 
 [files."test/index/commute/10/slt_good_25.test"]
-pass = 9410
-
-[files."test/index/commute/10/slt_good_25.test".unsupported]
-"in subquery" = 620
+pass = 10030
 
 [files."test/index/commute/10/slt_good_26.test"]
-pass = 9521
-
-[files."test/index/commute/10/slt_good_26.test".unsupported]
-"in subquery" = 510
+pass = 10031
 
 [files."test/index/commute/10/slt_good_27.test"]
-pass = 9433
-
-[files."test/index/commute/10/slt_good_27.test".unsupported]
-"in subquery" = 600
+pass = 10033
 
 [files."test/index/commute/10/slt_good_28.test"]
-pass = 9463
-
-[files."test/index/commute/10/slt_good_28.test".unsupported]
-"in subquery" = 570
+pass = 10033
 
 [files."test/index/commute/10/slt_good_29.test"]
-pass = 9412
-
-[files."test/index/commute/10/slt_good_29.test".unsupported]
-"in subquery" = 620
+pass = 10032
 
 [files."test/index/commute/10/slt_good_3.test"]
-pass = 9702
-
-[files."test/index/commute/10/slt_good_3.test".unsupported]
-"in subquery" = 330
+pass = 10032
 
 [files."test/index/commute/10/slt_good_30.test"]
-pass = 9522
-
-[files."test/index/commute/10/slt_good_30.test".unsupported]
-"in subquery" = 510
+pass = 10032
 
 [files."test/index/commute/10/slt_good_31.test"]
-pass = 9523
-
-[files."test/index/commute/10/slt_good_31.test".unsupported]
-"in subquery" = 510
+pass = 10033
 
 [files."test/index/commute/10/slt_good_32.test"]
-pass = 9272
-
-[files."test/index/commute/10/slt_good_32.test".unsupported]
-"in subquery" = 760
+pass = 10032
 
 [files."test/index/commute/10/slt_good_33.test"]
-pass = 9414
-
-[files."test/index/commute/10/slt_good_33.test".unsupported]
-"in subquery" = 620
+pass = 10034
 
 [files."test/index/commute/10/slt_good_34.test"]
-pass = 9412
-
-[files."test/index/commute/10/slt_good_34.test".unsupported]
-"in subquery" = 620
+pass = 10032
 
 [files."test/index/commute/10/slt_good_4.test"]
-pass = 9600
-
-[files."test/index/commute/10/slt_good_4.test".unsupported]
-"in subquery" = 430
+pass = 10030
 
 [files."test/index/commute/10/slt_good_5.test"]
-pass = 9592
-
-[files."test/index/commute/10/slt_good_5.test".unsupported]
-"in subquery" = 440
+pass = 10032
 
 [files."test/index/commute/10/slt_good_6.test"]
-pass = 9566
-
-[files."test/index/commute/10/slt_good_6.test".unsupported]
-"in subquery" = 470
+pass = 10036
 
 [files."test/index/commute/10/slt_good_7.test"]
-pass = 9644
-
-[files."test/index/commute/10/slt_good_7.test".unsupported]
-"in subquery" = 390
+pass = 10034
 
 [files."test/index/commute/10/slt_good_8.test"]
-pass = 9482
-
-[files."test/index/commute/10/slt_good_8.test".unsupported]
-"in subquery" = 550
+pass = 10032
 
 [files."test/index/commute/10/slt_good_9.test"]
-pass = 9524
-
-[files."test/index/commute/10/slt_good_9.test".unsupported]
-"in subquery" = 510
+pass = 10034
 
 [files."test/index/commute/100/slt_good_0.test"]
-pass = 9692
-
-[files."test/index/commute/100/slt_good_0.test".unsupported]
-"in subquery" = 430
+pass = 10122
 
 [files."test/index/commute/100/slt_good_1.test"]
-pass = 9890
-
-[files."test/index/commute/100/slt_good_1.test".unsupported]
-"in subquery" = 230
+pass = 10120
 
 [files."test/index/commute/100/slt_good_10.test"]
-pass = 9664
-
-[files."test/index/commute/100/slt_good_10.test".unsupported]
-"in subquery" = 460
+pass = 10124
 
 [files."test/index/commute/100/slt_good_11.test"]
-pass = 9823
-
-[files."test/index/commute/100/slt_good_11.test".unsupported]
-"in subquery" = 300
+pass = 10123
 
 [files."test/index/commute/100/slt_good_12.test"]
-pass = 9713
-
-[files."test/index/commute/100/slt_good_12.test".unsupported]
-"in subquery" = 410
+pass = 10123
 
 [files."test/index/commute/100/slt_good_2.test"]
-pass = 9713
-
-[files."test/index/commute/100/slt_good_2.test".unsupported]
-"in subquery" = 410
+pass = 10123
 
 [files."test/index/commute/100/slt_good_3.test"]
-pass = 9801
-
-[files."test/index/commute/100/slt_good_3.test".unsupported]
-"in subquery" = 320
+pass = 10121
 
 [files."test/index/commute/100/slt_good_4.test"]
-pass = 9644
-
-[files."test/index/commute/100/slt_good_4.test".unsupported]
-"in subquery" = 480
+pass = 10124
 
 [files."test/index/commute/100/slt_good_5.test"]
-pass = 9841
-
-[files."test/index/commute/100/slt_good_5.test".unsupported]
-"in subquery" = 280
+pass = 10121
 
 [files."test/index/commute/100/slt_good_6.test"]
-pass = 9782
-
-[files."test/index/commute/100/slt_good_6.test".unsupported]
-"in subquery" = 340
+pass = 10122
 
 [files."test/index/commute/100/slt_good_7.test"]
-pass = 9763
-
-[files."test/index/commute/100/slt_good_7.test".unsupported]
-"in subquery" = 360
+pass = 10123
 
 [files."test/index/commute/100/slt_good_8.test"]
-pass = 9662
-
-[files."test/index/commute/100/slt_good_8.test".unsupported]
-"in subquery" = 460
+pass = 10122
 
 [files."test/index/commute/100/slt_good_9.test"]
-pass = 9733
-
-[files."test/index/commute/100/slt_good_9.test".unsupported]
-"in subquery" = 390
+pass = 10123
 
 [files."test/index/commute/1000/slt_good_0.test"]
-pass = 4591
-
-[files."test/index/commute/1000/slt_good_0.test".unsupported]
-"in subquery" = 150
+pass = 4741
 
 [files."test/index/commute/1000/slt_good_1.test"]
-pass = 10263
-
-[files."test/index/commute/1000/slt_good_1.test".unsupported]
-"in subquery" = 320
+pass = 10563
+resource_limit = 20
 
 [files."test/index/commute/1000/slt_good_2.test"]
-pass = 10681
-
-[files."test/index/commute/1000/slt_good_2.test".unsupported]
-"in subquery" = 340
+pass = 10981
+resource_limit = 40
 
 [files."test/index/commute/1000/slt_good_3.test"]
-pass = 10605
-
-[files."test/index/commute/1000/slt_good_3.test".unsupported]
-"in subquery" = 420
+pass = 11015
+resource_limit = 10
 
 [files."test/index/delete/1/slt_good_0.test"]
 pass = 23
@@ -577,559 +387,286 @@ pass = 10020
 "table changed by unsupported statement Delete" = 10227
 
 [files."test/index/in/10/slt_good_0.test"]
-pass = 8520
-
-[files."test/index/in/10/slt_good_0.test".unsupported]
-"in subquery" = 1515
+pass = 10035
 
 [files."test/index/in/10/slt_good_1.test"]
-pass = 8596
-
-[files."test/index/in/10/slt_good_1.test".unsupported]
-"in subquery" = 1440
+pass = 10036
 
 [files."test/index/in/10/slt_good_2.test"]
-pass = 8580
-
-[files."test/index/in/10/slt_good_2.test".unsupported]
-"in subquery" = 1455
+pass = 10035
 
 [files."test/index/in/10/slt_good_3.test"]
-pass = 8672
-
-[files."test/index/in/10/slt_good_3.test".unsupported]
-"in subquery" = 1365
+pass = 10037
 
 [files."test/index/in/10/slt_good_4.test"]
-pass = 8673
-
-[files."test/index/in/10/slt_good_4.test".unsupported]
-"in subquery" = 1365
+pass = 10038
 
 [files."test/index/in/10/slt_good_5.test"]
-pass = 8508
-
-[files."test/index/in/10/slt_good_5.test".unsupported]
-"in subquery" = 1530
+pass = 10038
 
 [files."test/index/in/100/slt_good_0.test"]
-pass = 8973
-
-[files."test/index/in/100/slt_good_0.test".unsupported]
-"in subquery" = 1155
+pass = 10128
 
 [files."test/index/in/100/slt_good_1.test"]
-pass = 8822
-
-[files."test/index/in/100/slt_good_1.test".unsupported]
-"in subquery" = 1305
+pass = 10127
 
 [files."test/index/in/100/slt_good_2.test"]
-pass = 8568
-
-[files."test/index/in/100/slt_good_2.test".unsupported]
-"in subquery" = 1560
+pass = 10128
 
 [files."test/index/in/100/slt_good_3.test"]
-pass = 8866
-
-[files."test/index/in/100/slt_good_3.test".unsupported]
-"in subquery" = 1260
+pass = 10126
 
 [files."test/index/in/100/slt_good_4.test"]
-pass = 8687
-
-[files."test/index/in/100/slt_good_4.test".unsupported]
-"in subquery" = 1440
+pass = 10127
 
 [files."test/index/in/1000/slt_good_0.test"]
-pass = 9603
-
-[files."test/index/in/1000/slt_good_0.test".unsupported]
-"in subquery" = 1425
+pass = 10923
+resource_limit = 105
 
 [files."test/index/in/1000/slt_good_1.test"]
-pass = 9704
-
-[files."test/index/in/1000/slt_good_1.test".unsupported]
-"in subquery" = 1320
+pass = 10979
+resource_limit = 45
 
 [files."test/index/orderby/10/slt_good_0.test"]
-pass = 9693
-
-[files."test/index/orderby/10/slt_good_0.test".unsupported]
-"in subquery" = 360
+pass = 10053
 
 [files."test/index/orderby/10/slt_good_1.test"]
-pass = 9754
-
-[files."test/index/orderby/10/slt_good_1.test".unsupported]
-"in subquery" = 300
+pass = 10054
 
 [files."test/index/orderby/10/slt_good_10.test"]
-pass = 9511
-
-[files."test/index/orderby/10/slt_good_10.test".unsupported]
-"in subquery" = 540
+pass = 10051
 
 [files."test/index/orderby/10/slt_good_11.test"]
-pass = 9693
-
-[files."test/index/orderby/10/slt_good_11.test".unsupported]
-"in subquery" = 360
+pass = 10053
 
 [files."test/index/orderby/10/slt_good_12.test"]
-pass = 9633
-
-[files."test/index/orderby/10/slt_good_12.test".unsupported]
-"in subquery" = 420
+pass = 10053
 
 [files."test/index/orderby/10/slt_good_13.test"]
-pass = 9571
-
-[files."test/index/orderby/10/slt_good_13.test".unsupported]
-"in subquery" = 480
+pass = 10051
 
 [files."test/index/orderby/10/slt_good_14.test"]
-pass = 9693
-
-[files."test/index/orderby/10/slt_good_14.test".unsupported]
-"in subquery" = 360
+pass = 10053
 
 [files."test/index/orderby/10/slt_good_15.test"]
-pass = 9632
-
-[files."test/index/orderby/10/slt_good_15.test".unsupported]
-"in subquery" = 420
+pass = 10052
 
 [files."test/index/orderby/10/slt_good_16.test"]
-pass = 9630
-
-[files."test/index/orderby/10/slt_good_16.test".unsupported]
-"in subquery" = 420
+pass = 10050
 
 [files."test/index/orderby/10/slt_good_17.test"]
-pass = 9394
-
-[files."test/index/orderby/10/slt_good_17.test".unsupported]
-"in subquery" = 660
+pass = 10054
 
 [files."test/index/orderby/10/slt_good_18.test"]
-pass = 9693
-
-[files."test/index/orderby/10/slt_good_18.test".unsupported]
-"in subquery" = 360
+pass = 10053
 
 [files."test/index/orderby/10/slt_good_19.test"]
-pass = 9692
-
-[files."test/index/orderby/10/slt_good_19.test".unsupported]
-"in subquery" = 360
+pass = 10052
 
 [files."test/index/orderby/10/slt_good_2.test"]
-pass = 9871
-
-[files."test/index/orderby/10/slt_good_2.test".unsupported]
-"in subquery" = 180
+pass = 10051
 
 [files."test/index/orderby/10/slt_good_20.test"]
-pass = 9752
-
-[files."test/index/orderby/10/slt_good_20.test".unsupported]
-"in subquery" = 300
+pass = 10052
 
 [files."test/index/orderby/10/slt_good_21.test"]
-pass = 9453
-
-[files."test/index/orderby/10/slt_good_21.test".unsupported]
-"in subquery" = 600
+pass = 10053
 
 [files."test/index/orderby/10/slt_good_22.test"]
-pass = 9632
-
-[files."test/index/orderby/10/slt_good_22.test".unsupported]
-"in subquery" = 420
+pass = 10052
 
 [files."test/index/orderby/10/slt_good_23.test"]
-pass = 9933
-
-[files."test/index/orderby/10/slt_good_23.test".unsupported]
-"in subquery" = 120
+pass = 10053
 
 [files."test/index/orderby/10/slt_good_24.test"]
-pass = 9871
-
-[files."test/index/orderby/10/slt_good_24.test".unsupported]
-"in subquery" = 180
+pass = 10051
 
 [files."test/index/orderby/10/slt_good_25.test"]
-pass = 9813
-
-[files."test/index/orderby/10/slt_good_25.test".unsupported]
-"in subquery" = 240
+pass = 10053
 
 [files."test/index/orderby/10/slt_good_3.test"]
-pass = 9871
-
-[files."test/index/orderby/10/slt_good_3.test".unsupported]
-"in subquery" = 180
+pass = 10051
 
 [files."test/index/orderby/10/slt_good_4.test"]
-pass = 9812
-
-[files."test/index/orderby/10/slt_good_4.test".unsupported]
-"in subquery" = 240
+pass = 10052
 
 [files."test/index/orderby/10/slt_good_5.test"]
-pass = 9811
-
-[files."test/index/orderby/10/slt_good_5.test".unsupported]
-"in subquery" = 240
+pass = 10051
 
 [files."test/index/orderby/10/slt_good_6.test"]
-pass = 9688
-
-[files."test/index/orderby/10/slt_good_6.test".unsupported]
-"in subquery" = 360
+pass = 10048
 
 [files."test/index/orderby/10/slt_good_7.test"]
-pass = 9752
-
-[files."test/index/orderby/10/slt_good_7.test".unsupported]
-"in subquery" = 300
+pass = 10052
 
 [files."test/index/orderby/10/slt_good_8.test"]
-pass = 9691
-
-[files."test/index/orderby/10/slt_good_8.test".unsupported]
-"in subquery" = 360
+pass = 10051
 
 [files."test/index/orderby/10/slt_good_9.test"]
-pass = 9750
-
-[files."test/index/orderby/10/slt_good_9.test".unsupported]
-"in subquery" = 300
+pass = 10050
 
 [files."test/index/orderby/100/slt_good_0.test"]
-pass = 9841
-
-[files."test/index/orderby/100/slt_good_0.test".unsupported]
-"in subquery" = 300
+pass = 10141
 
 [files."test/index/orderby/100/slt_good_1.test"]
-pass = 10020
-
-[files."test/index/orderby/100/slt_good_1.test".unsupported]
-"in subquery" = 120
+pass = 10140
 
 [files."test/index/orderby/100/slt_good_2.test"]
-pass = 9722
-
-[files."test/index/orderby/100/slt_good_2.test".unsupported]
-"in subquery" = 420
+pass = 10142
 
 [files."test/index/orderby/100/slt_good_3.test"]
-pass = 9900
-
-[files."test/index/orderby/100/slt_good_3.test".unsupported]
-"in subquery" = 240
+pass = 10140
 
 [files."test/index/orderby/1000/slt_good_0.test"]
-pass = 10623
-
-[files."test/index/orderby/1000/slt_good_0.test".unsupported]
-"in subquery" = 420
+pass = 10983
+resource_limit = 60
 
 [files."test/index/orderby_nosort/10/slt_good_0.test"]
-pass = 9753
-
-[files."test/index/orderby_nosort/10/slt_good_0.test".unsupported]
-"in subquery" = 300
+pass = 10053
 
 [files."test/index/orderby_nosort/10/slt_good_1.test"]
-pass = 9631
-
-[files."test/index/orderby_nosort/10/slt_good_1.test".unsupported]
-"in subquery" = 420
+pass = 10051
 
 [files."test/index/orderby_nosort/10/slt_good_10.test"]
-pass = 9211
-
-[files."test/index/orderby_nosort/10/slt_good_10.test".unsupported]
-"in subquery" = 840
+pass = 10051
 
 [files."test/index/orderby_nosort/10/slt_good_11.test"]
-pass = 9572
-
-[files."test/index/orderby_nosort/10/slt_good_11.test".unsupported]
-"in subquery" = 480
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_12.test"]
-pass = 9571
-
-[files."test/index/orderby_nosort/10/slt_good_12.test".unsupported]
-"in subquery" = 480
+pass = 10051
 
 [files."test/index/orderby_nosort/10/slt_good_13.test"]
-pass = 9633
-
-[files."test/index/orderby_nosort/10/slt_good_13.test".unsupported]
-"in subquery" = 420
+pass = 10053
 
 [files."test/index/orderby_nosort/10/slt_good_14.test"]
 pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_15.test"]
-pass = 9574
-
-[files."test/index/orderby_nosort/10/slt_good_15.test".unsupported]
-"in subquery" = 480
+pass = 10054
 
 [files."test/index/orderby_nosort/10/slt_good_16.test"]
-pass = 9813
-
-[files."test/index/orderby_nosort/10/slt_good_16.test".unsupported]
-"in subquery" = 240
+pass = 10053
 
 [files."test/index/orderby_nosort/10/slt_good_17.test"]
-pass = 9990
-
-[files."test/index/orderby_nosort/10/slt_good_17.test".unsupported]
-"in subquery" = 60
+pass = 10050
 
 [files."test/index/orderby_nosort/10/slt_good_18.test"]
-pass = 9630
-
-[files."test/index/orderby_nosort/10/slt_good_18.test".unsupported]
-"in subquery" = 420
+pass = 10050
 
 [files."test/index/orderby_nosort/10/slt_good_19.test"]
-pass = 9633
-
-[files."test/index/orderby_nosort/10/slt_good_19.test".unsupported]
-"in subquery" = 420
+pass = 10053
 
 [files."test/index/orderby_nosort/10/slt_good_2.test"]
-pass = 9812
-
-[files."test/index/orderby_nosort/10/slt_good_2.test".unsupported]
-"in subquery" = 240
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_20.test"]
-pass = 9753
-
-[files."test/index/orderby_nosort/10/slt_good_20.test".unsupported]
-"in subquery" = 300
+pass = 10053
 
 [files."test/index/orderby_nosort/10/slt_good_21.test"]
-pass = 9752
-
-[files."test/index/orderby_nosort/10/slt_good_21.test".unsupported]
-"in subquery" = 300
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_22.test"]
-pass = 9634
-
-[files."test/index/orderby_nosort/10/slt_good_22.test".unsupported]
-"in subquery" = 420
+pass = 10054
 
 [files."test/index/orderby_nosort/10/slt_good_23.test"]
-pass = 9511
-
-[files."test/index/orderby_nosort/10/slt_good_23.test".unsupported]
-"in subquery" = 540
+pass = 10051
 
 [files."test/index/orderby_nosort/10/slt_good_24.test"]
-pass = 9634
-
-[files."test/index/orderby_nosort/10/slt_good_24.test".unsupported]
-"in subquery" = 420
+pass = 10054
 
 [files."test/index/orderby_nosort/10/slt_good_25.test"]
-pass = 9752
-
-[files."test/index/orderby_nosort/10/slt_good_25.test".unsupported]
-"in subquery" = 300
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_26.test"]
-pass = 9573
-
-[files."test/index/orderby_nosort/10/slt_good_26.test".unsupported]
-"in subquery" = 480
+pass = 10053
 
 [files."test/index/orderby_nosort/10/slt_good_27.test"]
-pass = 9751
-
-[files."test/index/orderby_nosort/10/slt_good_27.test".unsupported]
-"in subquery" = 300
+pass = 10051
 
 [files."test/index/orderby_nosort/10/slt_good_28.test"]
-pass = 9692
-
-[files."test/index/orderby_nosort/10/slt_good_28.test".unsupported]
-"in subquery" = 360
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_29.test"]
-pass = 9750
-
-[files."test/index/orderby_nosort/10/slt_good_29.test".unsupported]
-"in subquery" = 300
+pass = 10050
 
 [files."test/index/orderby_nosort/10/slt_good_3.test"]
-pass = 9751
-
-[files."test/index/orderby_nosort/10/slt_good_3.test".unsupported]
-"in subquery" = 300
+pass = 10051
 
 [files."test/index/orderby_nosort/10/slt_good_30.test"]
-pass = 9272
-
-[files."test/index/orderby_nosort/10/slt_good_30.test".unsupported]
-"in subquery" = 780
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_31.test"]
-pass = 9872
-
-[files."test/index/orderby_nosort/10/slt_good_31.test".unsupported]
-"in subquery" = 180
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_32.test"]
-pass = 9752
-
-[files."test/index/orderby_nosort/10/slt_good_32.test".unsupported]
-"in subquery" = 300
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_33.test"]
-pass = 9450
-
-[files."test/index/orderby_nosort/10/slt_good_33.test".unsupported]
-"in subquery" = 600
+pass = 10050
 
 [files."test/index/orderby_nosort/10/slt_good_34.test"]
-pass = 9572
-
-[files."test/index/orderby_nosort/10/slt_good_34.test".unsupported]
-"in subquery" = 480
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_35.test"]
-pass = 9629
-
-[files."test/index/orderby_nosort/10/slt_good_35.test".unsupported]
-"in subquery" = 420
+pass = 10049
 
 [files."test/index/orderby_nosort/10/slt_good_36.test"]
-pass = 9692
-
-[files."test/index/orderby_nosort/10/slt_good_36.test".unsupported]
-"in subquery" = 360
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_37.test"]
-pass = 9812
-
-[files."test/index/orderby_nosort/10/slt_good_37.test".unsupported]
-"in subquery" = 240
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_38.test"]
-pass = 9812
-
-[files."test/index/orderby_nosort/10/slt_good_38.test".unsupported]
-"in subquery" = 240
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_39.test"]
-pass = 9572
-
-[files."test/index/orderby_nosort/10/slt_good_39.test".unsupported]
-"in subquery" = 480
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_4.test"]
-pass = 9393
-
-[files."test/index/orderby_nosort/10/slt_good_4.test".unsupported]
-"in subquery" = 660
+pass = 10053
 
 [files."test/index/orderby_nosort/10/slt_good_5.test"]
-pass = 9572
-
-[files."test/index/orderby_nosort/10/slt_good_5.test".unsupported]
-"in subquery" = 480
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_6.test"]
-pass = 9933
-
-[files."test/index/orderby_nosort/10/slt_good_6.test".unsupported]
-"in subquery" = 120
+pass = 10053
 
 [files."test/index/orderby_nosort/10/slt_good_7.test"]
-pass = 9812
-
-[files."test/index/orderby_nosort/10/slt_good_7.test".unsupported]
-"in subquery" = 240
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_8.test"]
-pass = 9574
-
-[files."test/index/orderby_nosort/10/slt_good_8.test".unsupported]
-"in subquery" = 480
+pass = 10054
 
 [files."test/index/orderby_nosort/10/slt_good_9.test"]
-pass = 9695
-
-[files."test/index/orderby_nosort/10/slt_good_9.test".unsupported]
-"in subquery" = 360
+pass = 10055
 
 [files."test/index/orderby_nosort/100/slt_good_0.test"]
-pass = 9189
-
-[files."test/index/orderby_nosort/100/slt_good_0.test".unsupported]
-"in subquery" = 960
+pass = 10149
 
 [files."test/index/orderby_nosort/100/slt_good_1.test"]
-pass = 9781
-
-[files."test/index/orderby_nosort/100/slt_good_1.test".unsupported]
-"in subquery" = 360
+pass = 10141
 
 [files."test/index/orderby_nosort/100/slt_good_2.test"]
-pass = 9782
-
-[files."test/index/orderby_nosort/100/slt_good_2.test".unsupported]
-"in subquery" = 360
+pass = 10142
 
 [files."test/index/orderby_nosort/100/slt_good_3.test"]
-pass = 9783
-
-[files."test/index/orderby_nosort/100/slt_good_3.test".unsupported]
-"in subquery" = 360
+pass = 10143
 
 [files."test/index/orderby_nosort/100/slt_good_4.test"]
-pass = 9901
-
-[files."test/index/orderby_nosort/100/slt_good_4.test".unsupported]
-"in subquery" = 240
+pass = 10141
 
 [files."test/index/orderby_nosort/100/slt_good_5.test"]
-pass = 9902
-
-[files."test/index/orderby_nosort/100/slt_good_5.test".unsupported]
-"in subquery" = 240
+pass = 10142
 
 [files."test/index/orderby_nosort/100/slt_good_6.test"]
-pass = 9844
-
-[files."test/index/orderby_nosort/100/slt_good_6.test".unsupported]
-"in subquery" = 300
+pass = 10144
 
 [files."test/index/orderby_nosort/1000/slt_good_0.test"]
-pass = 10500
-
-[files."test/index/orderby_nosort/1000/slt_good_0.test".unsupported]
-"in subquery" = 540
+pass = 11040
 
 [files."test/index/orderby_nosort/1000/slt_good_1.test"]
-pass = 10803
-
-[files."test/index/orderby_nosort/1000/slt_good_1.test".unsupported]
-"in subquery" = 240
+pass = 11043
 
 [files."test/index/random/10/slt_good_0.test"]
 pass = 3747
@@ -1307,66 +844,58 @@ pass = 2427
 "implicit cast text to int" = 185
 
 [files."test/index/view/10/slt_good_1.test"]
-pass = 3140
+pass = 3230
 
 [files."test/index/view/10/slt_good_1.test".unsupported]
-"in subquery" = 90
 "statement CreateView" = 1065
 view = 2840
 
 [files."test/index/view/10/slt_good_2.test"]
-pass = 3258
+pass = 3318
 
 [files."test/index/view/10/slt_good_2.test".unsupported]
-"in subquery" = 60
 "statement CreateView" = 1095
 view = 2920
 
 [files."test/index/view/10/slt_good_3.test"]
-pass = 2929
+pass = 3049
 
 [files."test/index/view/10/slt_good_3.test".unsupported]
-"in subquery" = 120
 "statement CreateView" = 1005
 view = 2680
 
 [files."test/index/view/10/slt_good_4.test"]
-pass = 3381
+pass = 3411
 
 [files."test/index/view/10/slt_good_4.test".unsupported]
-"in subquery" = 30
 "statement CreateView" = 1125
 view = 3000
 
 [files."test/index/view/10/slt_good_5.test"]
-pass = 3247
+pass = 3277
 
 [files."test/index/view/10/slt_good_5.test".unsupported]
-"in subquery" = 30
 "statement CreateView" = 1080
 view = 2880
 
 [files."test/index/view/10/slt_good_6.test"]
-pass = 2720
+pass = 2780
 
 [files."test/index/view/10/slt_good_6.test".unsupported]
-"in subquery" = 60
 "statement CreateView" = 915
 view = 2440
 
 [files."test/index/view/10/slt_good_7.test"]
-pass = 3111
+pass = 3141
 
 [files."test/index/view/10/slt_good_7.test".unsupported]
-"in subquery" = 30
 "statement CreateView" = 1035
 view = 2760
 
 [files."test/index/view/100/slt_good_0.test"]
-pass = 3456
+pass = 3546
 
 [files."test/index/view/100/slt_good_0.test".unsupported]
-"in subquery" = 90
 "statement CreateView" = 1140
 view = 3040
 
@@ -1378,42 +907,37 @@ pass = 3272
 view = 2800
 
 [files."test/index/view/100/slt_good_2.test"]
-pass = 3303
+pass = 3363
 
 [files."test/index/view/100/slt_good_2.test".unsupported]
-"in subquery" = 60
 "statement CreateView" = 1080
 view = 2880
 
 [files."test/index/view/100/slt_good_3.test"]
-pass = 2822
+pass = 2912
 
 [files."test/index/view/100/slt_good_3.test".unsupported]
-"in subquery" = 90
 "statement CreateView" = 930
 view = 2480
 
 [files."test/index/view/100/slt_good_4.test"]
-pass = 3153
+pass = 3183
 
 [files."test/index/view/100/slt_good_4.test".unsupported]
-"in subquery" = 30
 "statement CreateView" = 1020
 view = 2720
 
 [files."test/index/view/100/slt_good_5.test"]
-pass = 3332
+pass = 3362
 
 [files."test/index/view/100/slt_good_5.test".unsupported]
-"in subquery" = 30
 "statement CreateView" = 1080
 view = 2880
 
 [files."test/index/view/1000/slt_good_0.test"]
-pass = 3573
+pass = 3633
 
 [files."test/index/view/1000/slt_good_0.test".unsupported]
-"in subquery" = 60
 "statement CreateView" = 870
 view = 2320
 
@@ -3765,28 +3289,22 @@ pass = 8861
 "implicit cast real to int" = 116
 
 [files."test/select1.test"]
-pass = 345
+pass = 701
 
 [files."test/select1.test".unsupported]
-exists = 117
-"function abs/1" = 161
-"scalar subquery" = 408
+"function abs/1" = 330
 
 [files."test/select2.test"]
-pass = 344
+pass = 704
 
 [files."test/select2.test".unsupported]
-exists = 100
-"function abs/1" = 156
-"scalar subquery" = 431
+"function abs/1" = 327
 
 [files."test/select3.test"]
-pass = 1039
+pass = 2261
 
 [files."test/select3.test".unsupported]
-exists = 492
-"function abs/1" = 520
-"scalar subquery" = 1300
+"function abs/1" = 1090
 
 [files."test/select4.test"]
 pass = 2874

@@ -37,6 +37,22 @@ inductive Comparison where
   | eq
   | notDistinct
 
+/-- A sort key: a column of the plan's schema, its direction and where `NULL`s go. -/
+structure RawSortKey where
+  col : Nat
+  desc : Bool
+  nullsFirst : Bool
+
+/-- An untyped aggregate call over positional columns of the aggregate's input plan. -/
+structure RawAggCall where
+  op : String
+  args : List Nat
+  distinct : Bool
+  filter : Option Nat
+  order : List RawSortKey
+
+mutual
+
 /-- A scalar expression with positional column references and no types. A
 literal keeps its canonical type name and its JSON value, which the dialect's
 front end decodes.
@@ -44,9 +60,14 @@ front end decodes.
 Operators and SQL functions are separate nodes, resolved separately, so that no
 function name written in SQL can reach an operator. The binary forms of `Expr`
 are grouped by how they are typed, so that the elaborator has one case per
-typing rule. -/
+typing rule.
+
+A column reference counts row frames outward (`Ctx`): inside a plan node's
+expressions, frame `0` is the node's input row and frame `d + 1` is frame `d` of
+the expression that holds the subquery; the rows of `values` add no frame; a
+quantifier's predicate adds one, its subquery's row. -/
 inductive RawExpr where
-  /-- Column `index` of the row frame `depth` frames out (always 0 in Core). -/
+  /-- Column `index` of the row frame `depth` frames out. -/
   | col (depth index : Nat)
   /-- A literal of the named canonical type. -/
   | lit (ty : String) (value : Json)
@@ -68,39 +89,11 @@ inductive RawExpr where
   /-- `x IN (a, b, ...)`, a derived form of `SPEC.md` §4.2: the elaborator expands it
   into `=` and `or`, typing the list as PostgreSQL does (`Runner/Elaborate.lean`). -/
   | inList (x : RawExpr) (items : List RawExpr)
-
-mutual
-/-- Whether `e` reads a column of the row frame `depth` frames out. PostgreSQL's
-`IN (list)` treats an item that reads the current row (`depth = 0`) apart from the
-others (`transformAExprIn`, `contain_vars_of_level`). -/
-def RawExpr.readsFrame (depth : Nat) : RawExpr → Bool
-  | .col d _ => d == depth
-  | .lit _ _ | .null => false
-  | .op _ args | .call _ args => RawExpr.readsFrameList depth args
-  | .cast a _ | .not a | .isNull a => a.readsFrame depth
-  | .conn _ a b | .cmp _ a b | .coalesce a b => a.readsFrame depth || b.readsFrame depth
-  | .ite c a b => c.readsFrame depth || a.readsFrame depth || b.readsFrame depth
-  | .inList x items => x.readsFrame depth || RawExpr.readsFrameList depth items
-
-/-- Whether some expression of a list reads the row frame `depth` frames out. -/
-def RawExpr.readsFrameList (depth : Nat) : List RawExpr → Bool
-  | [] => false
-  | e :: es => e.readsFrame depth || RawExpr.readsFrameList depth es
-end
-
-/-- A sort key: a column of the plan's schema, its direction and where `NULL`s go. -/
-structure RawSortKey where
-  col : Nat
-  desc : Bool
-  nullsFirst : Bool
-
-/-- An untyped aggregate call over positional columns of the aggregate's input plan. -/
-structure RawAggCall where
-  op : String
-  args : List Nat
-  distinct : Bool
-  filter : Option Nat
-  order : List RawSortKey
+  /-- A scalar subquery of one column (`Expr.scalar`). -/
+  | scalar (mode : ScalarMode) (plan : RawPlan)
+  /-- A quantified subquery (`Expr.quant`): `pred` is read in a new row frame, the
+  subquery's row. -/
+  | quant (q : Quant) (plan : RawPlan) (pred : RawExpr)
 
 /-- A plan with positional columns. -/
 inductive RawPlan where
@@ -117,6 +110,49 @@ inductive RawPlan where
   | limit (input : RawPlan) (order : List RawSortKey) (fetch : Option Nat) (offset : Nat)
   /-- Grouping and aggregation: `group = none` for scalar aggregation, `some cols` for `GROUP BY`. -/
   | aggregate (input : RawPlan) (group : Option (List Nat)) (calls : List RawAggCall)
+
+end
+
+mutual
+
+/-- Whether `e` reads a column of the row frame `depth` frames out, inside a
+subquery too. PostgreSQL's `IN (list)` treats an item that reads the current row
+(`depth = 0`) apart from the others (`transformAExprIn`, `contain_vars_of_level`,
+which also looks into sublinks). -/
+def RawExpr.readsFrame (depth : Nat) : RawExpr → Bool
+  | .col d _ => d == depth
+  | .lit _ _ | .null => false
+  | .op _ args | .call _ args => RawExpr.readsFrameList depth args
+  | .cast a _ | .not a | .isNull a => a.readsFrame depth
+  | .conn _ a b | .cmp _ a b | .coalesce a b => a.readsFrame depth || b.readsFrame depth
+  | .ite c a b => c.readsFrame depth || a.readsFrame depth || b.readsFrame depth
+  | .inList x items => x.readsFrame depth || RawExpr.readsFrameList depth items
+  | .scalar _ p => p.readsFrame depth
+  | .quant _ p e => p.readsFrame depth || e.readsFrame (depth + 1)
+
+/-- Whether some expression of a list reads the row frame `depth` frames out. -/
+def RawExpr.readsFrameList (depth : Nat) : List RawExpr → Bool
+  | [] => false
+  | e :: es => e.readsFrame depth || RawExpr.readsFrameList depth es
+
+/-- Whether some row of `values` reads the row frame `depth` frames out. -/
+def RawExpr.readsFrameRows (depth : Nat) : List (List RawExpr) → Bool
+  | [] => false
+  | r :: rs => RawExpr.readsFrameList depth r || RawExpr.readsFrameRows depth rs
+
+/-- Whether a plan, seen from the expression that holds it, reads that
+expression's row frame `depth` frames out: a node's own expressions see it one
+frame further out, behind the node's input row, and `values` rows add no frame. -/
+def RawPlan.readsFrame (depth : Nat) : RawPlan → Bool
+  | .scan _ => false
+  | .values _ rows => RawExpr.readsFrameRows depth rows
+  | .filter p e => p.readsFrame depth || e.readsFrame (depth + 1)
+  | .project p es => p.readsFrame depth || RawExpr.readsFrameList (depth + 1) es
+  | .distinct p | .limit p _ _ _ | .aggregate p _ _ => p.readsFrame depth
+  | .join _ l r c => l.readsFrame depth || r.readsFrame depth || c.readsFrame (depth + 1)
+  | .setOp _ _ l r => l.readsFrame depth || r.readsFrame depth
+
+end
 
 /-- A query: a plan, an ordering on its columns, a window, and the number of
 leading columns of the plan's schema that are returned, after sorting. The
@@ -195,6 +231,20 @@ def aggCall (j : Json) : M RawAggCall := do
            distinct := ← boolField j "distinct", filter := filt,
            order := ← (← elems (← field j "order")).mapM sortKey }
 
+/-- A scalar subquery's mode by its wire name. -/
+def scalarMode : String → M ScalarMode
+  | "errorOnMany" => pure .errorOnMany
+  | "anyRow" => pure .anyRow
+  | m => throw s!"unknown scalar subquery mode `{m}`"
+
+/-- A quantifier by its wire name. -/
+def quant : String → M Quant
+  | "any" => pure .any
+  | "all" => pure .all
+  | q => throw s!"unknown quantifier `{q}`"
+
+mutual
+
 /-- Decode an expression; `fuel` bounds the nesting depth. -/
 def expr : Nat → Json → M RawExpr
   | 0, _ => throw "expression nested too deeply"
@@ -223,6 +273,13 @@ def expr : Nat → Json → M RawExpr
       return .inList (← sub (← field v "expr")) (← (← elems (← field v "list")).mapM sub)
     | "not" => return .not (← sub v)
     | "isNull" => return .isNull (← sub v)
+    | "scalar" =>
+      onlyFields "`scalar`" v ["mode", "plan"]
+      return .scalar (← scalarMode (← strField v "mode")) (← plan fuel (← field v "plan"))
+    | "quant" =>
+      onlyFields "`quant`" v ["quant", "plan", "pred"]
+      return .quant (← quant (← strField v "quant")) (← plan fuel (← field v "plan"))
+        (← sub (← field v "pred"))
     | _ =>
       -- The remaining forms take an array of operands of a fixed length.
       match k, ← (← elems v).mapM sub with
@@ -278,6 +335,8 @@ def plan : Nat → Json → M RawPlan
       let calls ← (← elems (← field v "calls")).mapM aggCall
       return .aggregate (← sub (← field v "input")) group calls
     | _ => throw s!"unknown plan `{k}`"
+
+end
 
 /-- Decode a query; `fuel` bounds the nesting depth of its plan. -/
 def query (fuel : Nat) (j : Json) : M RawQuery := do

@@ -140,11 +140,13 @@ def filteredProjects : LhsBuilder D
 `UNION ALL` of `p`'s rows where `e` is true, false and `NULL` (the original)
 against `p` (the rewritten); none at any other node.
 * `requireErrorFree`: require `e.errorFree` (`filter_partition_refines`);
-* `requireDet`: also require `p.deterministic` (`filter_partition_equiv`). -/
+* `requireDet`: also require `e.deterministic` and `p.deterministic`
+  (`filter_partition_equiv`). -/
 def partitionPairs (requireErrorFree requireDet : Bool) :
     {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u × Plan D [] u)
   | _, .filter p e =>
-    if (requireErrorFree && !e.errorFree) || (requireDet && !p.deterministic) then []
+    if (requireErrorFree && !e.errorFree) || (requireDet && !(e.deterministic && p.deterministic))
+    then []
     else [⟨_, .setOp .union true (.setOp .union true (.filter p e) (.filter p (.not e)))
       (.filter p (.isNull e)), p⟩]
   | _, _ => []

@@ -190,8 +190,7 @@ theorem and_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     (ha : Expr.Rel g C a₁ a₂) (hb : Expr.Rel g C b₁ b₂) :
     Expr.Rel g C (.and a₁ b₁) (.and a₂ b₂) :=
   fun M hM ρ =>
-    Outcomes.Rel.both (evalE_nonempty M ρ a₁) (evalE_nonempty M ρ b₁)
-      (ha M hM ρ) (hb M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    Outcomes.Rel.both (ha M hM ρ) (hb M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Expr.or` in both operands. -/
 theorem or_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
@@ -199,8 +198,7 @@ theorem or_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     (ha : Expr.Rel g C a₁ a₂) (hb : Expr.Rel g C b₁ b₂) :
     Expr.Rel g C (.or a₁ b₁) (.or a₂ b₂) :=
   fun M hM ρ =>
-    Outcomes.Rel.both (evalE_nonempty M ρ a₁) (evalE_nonempty M ρ b₁)
-      (ha M hM ρ) (hb M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    Outcomes.Rel.both (ha M hM ρ) (hb M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Expr.not` in its operand. -/
 theorem not_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
@@ -242,8 +240,7 @@ theorem eq_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {t : D.T
     (ha : Expr.Rel g C a₁ a₂) (hb : Expr.Rel g C b₁ b₂) :
     Expr.Rel g C (.eq a₁ b₁) (.eq a₂ b₂) :=
   fun M hM ρ =>
-    Outcomes.Rel.both (evalE_nonempty M ρ a₁) (evalE_nonempty M ρ b₁)
-      (ha M hM ρ) (hb M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    Outcomes.Rel.both (ha M hM ρ) (hb M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Expr.notDistinct` in both operands. -/
 theorem notDistinct_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
@@ -251,8 +248,22 @@ theorem notDistinct_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     (ha : Expr.Rel g C a₁ a₂) (hb : Expr.Rel g C b₁ b₂) :
     Expr.Rel g C (.notDistinct a₁ b₁) (.notDistinct a₂ b₂) :=
   fun M hM ρ =>
-    Outcomes.Rel.both (evalE_nonempty M ρ a₁) (evalE_nonempty M ρ b₁)
-      (ha M hM ρ) (hb M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    Outcomes.Rel.both (ha M hM ρ) (hb M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+
+/-- Congruence of `Expr.scalar` in its subquery. -/
+theorem scalar_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    (m : ScalarMode) {q₁ q₂ : Plan D Γ [t]} (hq : Rel g C q₁ q₂) :
+    Expr.Rel g C (.scalar m q₁) (.scalar m q₂) :=
+  fun M hM ρ => Outcomes.Rel.bind (hq M hM ρ) (fun _ => Outcomes.Rel.refl g _)
+
+/-- Congruence of `Expr.quant` in its subquery and its predicate. -/
+theorem quant_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    (k : Quant) {q₁ q₂ : Plan D Γ s} {e₁ e₂ : Expr D (.row s :: Γ) D.boolTy}
+    (hq : Rel g C q₁ q₂) (he : Expr.Rel g C e₁ e₂) :
+    Expr.Rel g C (.quant k q₁ e₁) (.quant k q₂ e₂) :=
+  fun M hM ρ => Outcomes.Rel.bind (hq M hM ρ) fun b =>
+    Outcomes.Rel.map ofTruth
+      (Outcomes.Rel.evalQuant k b fun r => Outcomes.Rel.map truthOf (he M hM (.row r ρ)))
 
 /-! ## Congruence for `Exprs` and `Rows` -/
 
@@ -262,8 +273,7 @@ theorem exprs_cons_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     (he : Expr.Rel g C e₁ e₂) (hes : Exprs.Rel g C es₁ es₂) :
     Exprs.Rel g C (.cons e₁ es₁) (.cons e₂ es₂) :=
   fun M hM ρ =>
-    Outcomes.Rel.both (evalE_nonempty M ρ e₁) (evalEs_nonempty M ρ es₁)
-      (he M hM ρ) (hes M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    Outcomes.Rel.both (he M hM ρ) (hes M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Rows.cons` in its head row and tail rows. -/
 theorem rows_cons_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
@@ -271,8 +281,7 @@ theorem rows_cons_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     (hes : Exprs.Rel g C es₁ es₂) (hrs : Rows.Rel g C rs₁ rs₂) :
     Rows.Rel g C (.cons es₁ rs₁) (.cons es₂ rs₂) :=
   fun M hM ρ =>
-    Outcomes.Rel.both (evalEs_nonempty M ρ es₁) (evalRows_nonempty M ρ rs₁)
-      (hes M hM ρ) (hrs M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    Outcomes.Rel.both (hes M hM ρ) (hrs M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
 
 /-! ## Congruence for every Core `Plan` constructor and `Query` -/
 
@@ -289,11 +298,7 @@ theorem filter_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s :
     Rel g C (.filter p₁ e₁) (.filter p₂ e₂) :=
   fun M hM ρ =>
     Outcomes.Rel.bind (hp M hM ρ) fun b =>
-      Outcomes.Rel.evalBagFilter b
-        (fun r => by
-          obtain ⟨x, hx⟩ := evalE_nonempty M (.row r ρ) e₁
-          exact ⟨x.map truthOf, x, hx, rfl⟩)
-        (fun r => Outcomes.Rel.map truthOf (he M hM (.row r ρ)))
+      Outcomes.Rel.evalBagFilter b (fun r => Outcomes.Rel.map truthOf (he M hM (.row r ρ)))
 
 /-- Congruence of `Plan.project` in its input plan and projection expressions. -/
 theorem project_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
@@ -302,9 +307,7 @@ theorem project_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s 
     Rel g C (.project p₁ es₁) (.project p₂ es₂) :=
   fun M hM ρ =>
     Outcomes.Rel.bind (hp M hM ρ) fun b =>
-      Outcomes.Rel.evalBagMap b
-        (fun r => evalEs_nonempty M (.row r ρ) es₁)
-        (fun r => hes M hM (.row r ρ))
+      Outcomes.Rel.evalBagMap b (fun r => hes M hM (.row r ρ))
 
 /-- Congruence of `Plan.distinct` in its input plan. -/
 theorem distinct_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
@@ -313,7 +316,7 @@ theorem distinct_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s
   fun M hM ρ => Outcomes.Rel.bind (hp M hM ρ) (fun _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Plan.join` in both input plans and its join condition. -/
-theorem join_congr [LawfulDialect D] {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+theorem join_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     {a b : Schema D} (k : JoinKind) {l₁ l₂ : Plan D Γ a} {r₁ r₂ : Plan D Γ b}
     {c₁ c₂ : Expr D (.row (a ++ b) :: Γ) D.boolTy}
     (hl : Rel g C l₁ l₂) (hr : Rel g C r₁ r₂) (hc : Expr.Rel g C c₁ c₂) :
@@ -321,50 +324,35 @@ theorem join_congr [LawfulDialect D] {g : Guarantee} {C : List (Constraint D)} {
   cases k with
   | inner =>
     intro M hM ρ
-    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
-      (hl M hM ρ) (hr M hM ρ) fun bl br =>
-        Outcomes.Rel.evalBagFilter ((bl.product br).map fun xy => Row.append xy.1 xy.2)
-          (fun xy => by
-            obtain ⟨x, hx⟩ := evalE_nonempty M (.row xy ρ) c₁
-            exact ⟨x.map truthOf, x, hx, rfl⟩)
-          (fun xy => Outcomes.Rel.map truthOf (hc M hM (.row xy ρ)))
+    exact Outcomes.Rel.both (hl M hM ρ) (hr M hM ρ) fun bl br =>
+      Outcomes.Rel.evalBagFilter ((bl.product br).map fun xy => Row.append xy.1 xy.2)
+        (fun xy => Outcomes.Rel.map truthOf (hc M hM (.row xy ρ)))
   | left =>
     intro M hM ρ
-    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
-      (hl M hM ρ) (hr M hM ρ) fun bl br =>
-        Outcomes.Rel.evalOuterJoin false bl br
-          (fun x y => by
-            obtain ⟨v, hv⟩ := evalE_nonempty M (.row (Row.append x y) ρ) c₁
-            exact ⟨v.map truthOf, v, hv, rfl⟩)
-          (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
+    exact Outcomes.Rel.both (hl M hM ρ) (hr M hM ρ) fun bl br =>
+      Outcomes.Rel.evalOuterJoin false bl br
+        (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
   | full =>
     intro M hM ρ
-    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
-      (hl M hM ρ) (hr M hM ρ) fun bl br =>
-        Outcomes.Rel.evalOuterJoin true bl br
-          (fun x y => by
-            obtain ⟨v, hv⟩ := evalE_nonempty M (.row (Row.append x y) ρ) c₁
-            exact ⟨v.map truthOf, v, hv, rfl⟩)
-          (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
+    exact Outcomes.Rel.both (hl M hM ρ) (hr M hM ρ) fun bl br =>
+      Outcomes.Rel.evalOuterJoin true bl br
+        (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
 
 /-- Congruence of `Plan.setOp` in both input plans. -/
-theorem setOp_congr [LawfulDialect D] {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+theorem setOp_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} (op : SetOp) (all : Bool) {l₁ l₂ r₁ r₂ : Plan D Γ s}
     (hl : Rel g C l₁ l₂) (hr : Rel g C r₁ r₂) :
     Rel g C (.setOp op all l₁ r₁) (.setOp op all l₂ r₂) := by
   cases op with
   | union =>
     intro M hM ρ
-    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
-      (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    exact Outcomes.Rel.both (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
   | intersect =>
     intro M hM ρ
-    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
-      (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    exact Outcomes.Rel.both (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
   | except =>
     intro M hM ρ
-    exact Outcomes.Rel.both (eval_nonempty M ρ l₁) (eval_nonempty M ρ r₁)
-      (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+    exact Outcomes.Rel.both (hl M hM ρ) (hr M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Plan.limit` in its input plan. -/
 theorem limit_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}

@@ -27,6 +27,14 @@ which a position that can supply a type recovers from with `typed?`; a dialect's
 overload resolution raises it too, for an operator it cannot resolve without a
 typed argument (`Postgres`'s arithmetic).
 
+Expressions and plans are elaborated together, in one mutual block, because an
+expression may hold a subquery (`SPEC.md` §6.4) and a plan's nodes hold
+expressions. Each is elaborated in a context `Γ` of row frames: a plan node's
+expressions see its input row at depth 0 and `Γ` further out, a quantifier's
+predicate sees the subquery's row at depth 0, and `VALUES` rows see `Γ` itself. A
+scalar subquery's plan must have exactly one column; it is elaborated with the
+scalar's expected type, which types a bare `NULL` in it.
+
 The dialect-specific parts (type names, literals, implicit widening and explicit
 casts, overload resolution, value rendering) are a `FrontEnd` record, so this
 module works for every dialect.
@@ -243,100 +251,10 @@ def inList {Γ : Ctx D} (x : Option D.Ty → ElabM (Σ t, Expr D Γ t))
   | [] => throw (.fail "IN with an empty list")
   | c :: cs => pure (cs.foldl .or c)
 
-mutual
-
-/-- Elaborate an expression in context `Γ`, inferring its type. `expected` is the
-type the context requires, if it is known; it types a bare `NULL` and is passed to
-the branches of `ite` and `coalesce` when both are untyped `NULL`s, but the result
-is not checked against it. -/
-def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t)
-  | .col d i, _ => match varAt Γ d i with
-    | some ⟨t, v⟩ => pure ⟨t, .var v⟩
-    | none => throw (.fail s!"column {d}.{i} is out of range")
-  | .lit ty v, _ => do
-    let t ← fe.ty ty
-    return ⟨t, .lit (some (← fe.lit t v))⟩
-  | .null, some t => pure ⟨t, .lit none⟩
-  | .null, none => throw .untypedNull
-  | .op name args, _ => do
-    let es ← elabArgs Γ args
-    let ⟨ts, ret, op⟩ ← fe.resolveOp name (es.map typeOf?)
-    return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
-  | .call fn args, _ => do
-    let es ← elabArgs Γ args
-    let ⟨ts, ret, op⟩ ← fe.resolveFn fn (es.map typeOf?)
-    return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
-  | .cast inner tyName, _ => do
-    let target ← fe.ty tyName
-    match ← typed? (elabExpr Γ inner none) with
-    | some e => return ⟨target, ← castExpr fe target e⟩
-    | none => return ⟨target, ← castExpr fe target (← elabExpr Γ inner (some target))⟩
-  | .conn c a b, _ => do
-    let a ← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))
-    let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
-    pure ⟨D.boolTy, c.build a b⟩
-  | .cmp c a b, _ => do
-    pure ⟨D.boolTy, ← cmpPair fe c (elabExpr Γ a ·) (elabExpr Γ b ·)⟩
-  | .inList x items, _ => do
-    pure ⟨D.boolTy, ← inList fe (elabExpr Γ x ·) (inItems Γ items)⟩
-  | .not a, _ => do
-    pure ⟨D.boolTy, .not (← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy)))⟩
-  | .ite c a b, expected => do
-    let c ← coerce fe D.boolTy (← elabExpr Γ c (some D.boolTy))
-    let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
-    pure ⟨t, .ite c a b⟩
-  | .coalesce a b, expected => do
-    let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
-    pure ⟨t, .coalesce a b⟩
-  | .isNull a, _ => do
-    let ⟨_, a⟩ ← match ← typed? (elabExpr Γ a none) with
-      | some v => pure v
-      | none => elabExpr Γ a (some D.boolTy)
-    pure ⟨D.boolTy, .isNull a⟩
-
-/-- Elaborate the arguments of an operator or a function. An untyped-`NULL`
-argument stays `none` until overload resolution gives it a type. -/
-def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (Σ t, Expr D Γ t)))
-  | [] => pure []
-  | e :: es => do
-    let x ← typed? (elabExpr Γ e none)
-    return x :: (← elabArgs Γ es)
-
-/-- The items of `IN (list)` for `inList`: each item's elaborator, and whether it
-reads the current row. -/
-def inItems (Γ : Ctx D) : List RawExpr → List (Bool × (Option D.Ty → ElabM (Σ t, Expr D Γ t)))
-  | [] => []
-  | e :: es => (e.readsFrame 0, (elabExpr Γ e ·)) :: inItems Γ es
-
-/-- Fit the arguments of an operator or a function to its resolved parameter
-types, elaborating any untyped-`NULL` argument at its resolved type. -/
-def fitArgs (Γ : Ctx D) : List RawExpr → (ts : List D.Ty) →
-    List (Option (Σ t, Expr D Γ t)) → ElabM (Exprs D Γ ts)
-  | [], [], [] => pure .nil
-  | raw :: raws, t :: ts, none :: es => do
-    let e ← coerce fe t (← elabExpr Γ raw (some t))
-    return .cons e (← fitArgs Γ raws ts es)
-  | _ :: raws, t :: ts, some e :: es =>
-    return .cons (← coerce fe t e) (← fitArgs Γ raws ts es)
-  | _, ts, es => throw (.fail s!"expected {ts.length} expressions, got {es.length}")
-
-end
-
-/-- Elaborate an expression that must have type `t`. -/
-def checkExpr (Γ : Ctx D) (e : RawExpr) (t : D.Ty) : ElabM (Expr D Γ t) := do
-  coerce fe t (← elabExpr fe Γ e (some t))
-
 /-- Expressions of known types as an `Exprs` with their list of types. -/
 def toExprs {Γ : Ctx D} : List (Σ t, Expr D Γ t) → (Σ ts, Exprs D Γ ts)
   | [] => ⟨[], .nil⟩
   | ⟨_, e⟩ :: es => let ⟨_, es⟩ := toExprs es; ⟨_, .cons e es⟩
-
-/-- The rows of a `values` plan, each fitted to the schema `s`. -/
-def toRows {Γ : Ctx D} (s : Schema D) : List (List RawExpr) →
-    List (List (Option (Σ t, Expr D Γ t))) → ElabM (Rows D Γ s)
-  | [], [] => pure .nil
-  | raw :: raws, r :: rs => return .cons (← fitArgs fe Γ raw s r) (← toRows s raws rs)
-  | _, _ => throw (.fail "row count mismatch in VALUES")
 
 /-- Combine the inferred types of column `i` across `rows` via `commonType`. -/
 def commonColType {Γ : Ctx D} (rows : List (List (Option (Σ t, Expr D Γ t)))) (i : Nat) :
@@ -459,55 +377,169 @@ def aggInputExpected (group : Option (List Nat)) (calls : List RawAggCall)
             if calls.any fun c => c.op == "count" && c.args == [idx] then some D.boolTy
             else none
 
+variable (tables : String → Option (Schema D))
+
+mutual
+
+/-- Elaborate an expression in context `Γ`, inferring its type, given the tables'
+schemas (for its subqueries). `expected` is the type the context requires, if it
+is known; it types a bare `NULL` and is passed to the branches of `ite` and
+`coalesce` when both are untyped `NULL`s, and to the column of a scalar subquery,
+but the result is not checked against it. -/
+def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t)
+  | .col d i, _ => match varAt Γ d i with
+    | some ⟨t, v⟩ => pure ⟨t, .var v⟩
+    | none => throw (.fail s!"column {d}.{i} is out of range")
+  | .lit ty v, _ => do
+    let t ← fe.ty ty
+    return ⟨t, .lit (some (← fe.lit t v))⟩
+  | .null, some t => pure ⟨t, .lit none⟩
+  | .null, none => throw .untypedNull
+  | .op name args, _ => do
+    let es ← elabArgs Γ args
+    let ⟨ts, ret, op⟩ ← fe.resolveOp name (es.map typeOf?)
+    return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
+  | .call fn args, _ => do
+    let es ← elabArgs Γ args
+    let ⟨ts, ret, op⟩ ← fe.resolveFn fn (es.map typeOf?)
+    return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
+  | .cast inner tyName, _ => do
+    let target ← fe.ty tyName
+    match ← typed? (elabExpr Γ inner none) with
+    | some e => return ⟨target, ← castExpr fe target e⟩
+    | none => return ⟨target, ← castExpr fe target (← elabExpr Γ inner (some target))⟩
+  | .conn c a b, _ => do
+    let a ← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))
+    let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
+    pure ⟨D.boolTy, c.build a b⟩
+  | .cmp c a b, _ => do
+    pure ⟨D.boolTy, ← cmpPair fe c (elabExpr Γ a ·) (elabExpr Γ b ·)⟩
+  | .inList x items, _ => do
+    pure ⟨D.boolTy, ← inList fe (elabExpr Γ x ·) (inItems Γ items)⟩
+  | .not a, _ => do
+    pure ⟨D.boolTy, .not (← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy)))⟩
+  | .ite c a b, expected => do
+    let c ← coerce fe D.boolTy (← elabExpr Γ c (some D.boolTy))
+    let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
+    pure ⟨t, .ite c a b⟩
+  | .coalesce a b, expected => do
+    let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
+    pure ⟨t, .coalesce a b⟩
+  | .isNull a, _ => do
+    let ⟨_, a⟩ ← match ← typed? (elabExpr Γ a none) with
+      | some v => pure v
+      | none => elabExpr Γ a (some D.boolTy)
+    pure ⟨D.boolTy, .isNull a⟩
+  | .scalar mode q, expected => do
+    let ⟨s, p⟩ ← elabPlan Γ [expected] q
+    match s, p with
+    | [t], p => pure ⟨t, .scalar mode p⟩
+    | s, _ => throw (.fail s!"a scalar subquery returns {s.length} columns")
+  | .quant k q pred, _ => do
+    let ⟨s, p⟩ ← elabPlan Γ [] q
+    let e ← coerce fe D.boolTy (← elabExpr (.row s :: Γ) pred (some D.boolTy))
+    pure ⟨D.boolTy, .quant k p e⟩
+
+/-- Elaborate the arguments of an operator or a function. An untyped-`NULL`
+argument stays `none` until overload resolution gives it a type. -/
+def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (Σ t, Expr D Γ t)))
+  | [] => pure []
+  | e :: es => do
+    let x ← typed? (elabExpr Γ e none)
+    return x :: (← elabArgs Γ es)
+
+/-- The items of `IN (list)` for `inList`: each item's elaborator, and whether it
+reads the current row. -/
+def inItems (Γ : Ctx D) : List RawExpr → List (Bool × (Option D.Ty → ElabM (Σ t, Expr D Γ t)))
+  | [] => []
+  | e :: es => (e.readsFrame 0, (elabExpr Γ e ·)) :: inItems Γ es
+
+/-- Fit the arguments of an operator or a function to its resolved parameter
+types, elaborating any untyped-`NULL` argument at its resolved type. -/
+def fitArgs (Γ : Ctx D) : List RawExpr → (ts : List D.Ty) →
+    List (Option (Σ t, Expr D Γ t)) → ElabM (Exprs D Γ ts)
+  | [], [], [] => pure .nil
+  | raw :: raws, t :: ts, none :: es => do
+    let e ← coerce fe t (← elabExpr Γ raw (some t))
+    return .cons e (← fitArgs Γ raws ts es)
+  | _ :: raws, t :: ts, some e :: es =>
+    return .cons (← coerce fe t e) (← fitArgs Γ raws ts es)
+  | _, ts, es => throw (.fail s!"expected {ts.length} expressions, got {es.length}")
+
+/-- Elaborate the arguments of each row of a `values` plan of arity `arity`. -/
+def elabRowArgs (Γ : Ctx D) (arity : Nat) :
+    List (List RawExpr) → ElabM (List (List (Option (Σ t, Expr D Γ t))))
+  | [] => pure []
+  | r :: rs => do
+    unless r.length = arity do
+      throw (.fail s!"a row of {r.length} values in VALUES of arity {arity}")
+    let x ← elabArgs Γ r
+    return x :: (← elabRowArgs Γ arity rs)
+
+/-- The rows of a `values` plan, each fitted to the schema `s`. -/
+def toRows (Γ : Ctx D) (s : Schema D) : List (List RawExpr) →
+    List (List (Option (Σ t, Expr D Γ t))) → ElabM (Rows D Γ s)
+  | [], [] => pure .nil
+  | raw :: raws, r :: rs => return .cons (← fitArgs Γ raw s r) (← toRows Γ s raws rs)
+  | _, _ => throw (.fail "row count mismatch in VALUES")
+
+/-- Elaborate projection expressions, the one at position `i` first, with the
+expected types of `elabPlan`. -/
+def elabProjection (Γ : Ctx D) (expected : List (Option D.Ty)) (i : Nat) :
+    List RawExpr → ElabM (List (Σ t, Expr D Γ t))
+  | [] => pure []
+  | e :: es => do
+    let x ← elabExpr Γ e expected[i]?.join
+    return x :: (← elabProjection Γ expected (i + 1) es)
+
 /-- Elaborate a plan in context `Γ`, given the tables' schemas. `expected` holds an
 expected type for some output columns, by position; it types bare `NULL`s in
 `values` and `project`, and passes through operators that keep the schema. -/
-def elabPlan (tables : String → Option (Schema D)) (Γ : Ctx D) (expected : List (Option D.Ty)) :
+def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) :
     RawPlan → ElabM (Σ s, Plan D Γ s)
   | .scan name => match tables name with
     | some s => pure ⟨s, .scan ⟨name, s⟩⟩
     | none => throw (.fail s!"unknown table {name}")
   | .values arity rawRows => do
-    let rows ← rawRows.mapM fun r => do
-      unless r.length = arity do throw (.fail s!"a row of {r.length} values in VALUES of arity {arity}")
-      elabArgs fe Γ r
+    let rows ← elabRowArgs Γ arity rawRows
     let s ← valuesSchema fe expected rows arity
-    return ⟨s, .values (← toRows fe s rawRows rows)⟩
+    return ⟨s, .values (← toRows Γ s rawRows rows)⟩
   | .filter input pred => do
-    let ⟨s, p⟩ ← elabPlan tables Γ expected input
-    return ⟨s, .filter p (← checkExpr fe (.row s :: Γ) pred D.boolTy)⟩
+    let ⟨s, p⟩ ← elabPlan Γ expected input
+    let e ← coerce fe D.boolTy (← elabExpr (.row s :: Γ) pred (some D.boolTy))
+    return ⟨s, .filter p e⟩
   | .project input exprs => do
-    let ⟨s, p⟩ ← elabPlan tables Γ [] input
-    let es ← exprs.zipIdx.mapM fun (e, i) => elabExpr fe (.row s :: Γ) e expected[i]?.join
-    let ⟨_, es⟩ := toExprs es
+    let ⟨s, p⟩ ← elabPlan Γ [] input
+    let ⟨_, es⟩ := toExprs (← elabProjection (.row s :: Γ) expected 0 exprs)
     return ⟨_, .project p es⟩
   | .distinct input => do
-    let ⟨s, p⟩ ← elabPlan tables Γ expected input
+    let ⟨s, p⟩ ← elabPlan Γ expected input
     return ⟨s, .distinct p⟩
   | .join kind left right on => do
-    let ⟨a, l⟩ ← elabPlan tables Γ expected left
-    let ⟨b, r⟩ ← elabPlan tables Γ (expected.drop a.length) right
-    return ⟨_, .join kind l r (← checkExpr fe (.row (a ++ b) :: Γ) on D.boolTy)⟩
+    let ⟨a, l⟩ ← elabPlan Γ expected left
+    let ⟨b, r⟩ ← elabPlan Γ (expected.drop a.length) right
+    let c ← coerce fe D.boolTy (← elabExpr (.row (a ++ b) :: Γ) on (some D.boolTy))
+    return ⟨_, .join kind l r c⟩
   | .setOp op all left right => do
-    match ← typed? (elabPlan tables Γ expected left) with
+    match ← typed? (elabPlan Γ expected left) with
     | some ⟨sl, l⟩ =>
-      let ⟨sr, r⟩ ← match ← typed? (elabPlan tables Γ expected right) with
+      let ⟨sr, r⟩ ← match ← typed? (elabPlan Γ expected right) with
         | some v => pure v
-        | none => elabPlan tables Γ (sl.map some) right
+        | none => elabPlan Γ (sl.map some) right
       let c ← commonSchema fe sl sr
       return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
     | none =>
-      let ⟨sr, r⟩ ← elabPlan tables Γ expected right
-      let ⟨sl, l⟩ ← elabPlan tables Γ (sr.map some) left
+      let ⟨sr, r⟩ ← elabPlan Γ expected right
+      let ⟨sl, l⟩ ← elabPlan Γ (sr.map some) left
       let c ← commonSchema fe sl sr
       return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
   | .limit input order fetch offset => do
-    let ⟨s, p⟩ ← elabPlan tables Γ expected input
+    let ⟨s, p⟩ ← elabPlan Γ expected input
     let keys ← order.mapM (elabSortKey s)
     return ⟨s, .limit p keys fetch offset⟩
   | .aggregate input group calls => do
     let inExpected := aggInputExpected (D := D) group calls expected
-    let ⟨s, p⟩ ← elabPlan tables Γ inExpected input
+    let ⟨s, p⟩ ← elabPlan Γ inExpected input
     let ⟨as, aggs⟩ ← elabAggCalls fe s calls
     match group with
     | none => pure ⟨[] ++ as, .aggregate p .scalar aggs⟩
@@ -515,10 +547,11 @@ def elabPlan (tables : String → Option (Schema D)) (Γ : Ctx D) (expected : Li
       let ⟨ks, cols⟩ ← colsAt s gs
       pure ⟨ks ++ as, .aggregate p (.keys cols) aggs⟩
 
+end
+
 /-- Elaborate a query. `expected` holds expected types for columns of the plan's
 schema, by position, as for `elabPlan`. -/
-def elabQuery (tables : String → Option (Schema D)) (expected : List (Option D.Ty))
-    (q : RawQuery) : ElabM (Σ out, Query D out) := do
+def elabQuery (expected : List (Option D.Ty)) (q : RawQuery) : ElabM (Σ out, Query D out) := do
   let ⟨full, plan⟩ ← elabPlan fe tables [] expected q.plan
   let order ← q.order.mapM fun k => match colAt full k.col with
     | some ⟨ty, col⟩ => pure ({ ty, col, desc := k.desc, nullsFirst := k.nullsFirst } : SortKey full)

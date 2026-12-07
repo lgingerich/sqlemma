@@ -7,6 +7,8 @@ use sqlparser::ast::{
     TableAliasColumnDef, TableFactor, TableWithJoins, Values, WildcardAdditionalOptions,
 };
 
+use std::rc::Rc;
+
 use super::agg::AggBuilder;
 use super::expr::{contains_aggregate, expr, integer_constant, is_non_integer_constant};
 use super::scope::{Expanded, Scope};
@@ -23,7 +25,7 @@ struct Body {
 /// A translated query expression before its projection is fixed: a `SELECT` keeps its parts,
 /// so that the root can sort by expressions it does not return.
 enum Translated {
-    Select(SelectParts),
+    Select(Box<SelectParts>),
     Other(Body),
 }
 
@@ -77,17 +79,25 @@ fn clauses(q: &Query) -> Result<Clauses<'_>> {
     })
 }
 
+/// What a query level is translated in: the catalog, and the scope of the enclosing query level
+/// when the query is a subquery of an expression (`None` at the root and in statements).
+struct Env<'a> {
+    cat: &'a Catalog,
+    outer: Option<Rc<Scope>>,
+}
+
 /// Translates a query at the root, where `ORDER BY`, `LIMIT` and `OFFSET` are allowed.
 pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
+    let env = &Env { cat, outer: None };
     let c = clauses(q)?;
     let (fetch, offset) = window(c.limit_clause, c.fetch)?;
     let items = order_items(c.order_by)?;
     let mut order = Vec::with_capacity(items.len());
-    let (plan, width) = match translate(cat, c.body)? {
+    let (plan, width) = match translate(env, c.body)? {
         Translated::Select(mut parts) => {
             let mut extra = Vec::new();
             for (e, options) in items {
-                order.push(sort_key(parts.sort_column(e, &mut extra)?, options)?);
+                order.push(sort_key(parts.sort_column(cat, e, &mut extra)?, options)?);
             }
             let width = parts.exprs.len();
             (parts.finish(extra), width)
@@ -114,19 +124,22 @@ pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
 }
 
 /// Translates a query below the root (a derived table or a parenthesized set operand).
-fn subquery(cat: &Catalog, q: &Query) -> Result<Body> {
+fn subquery(env: &Env<'_>, q: &Query) -> Result<Body> {
     let c = clauses(q)?;
     let (fetch, offset) = window(c.limit_clause, c.fetch)?;
     let items = order_items(c.order_by)?;
     if items.is_empty() && fetch.is_none() && offset == 0 {
-        return Ok(translate(cat, c.body)?.finish());
+        return Ok(translate(env, c.body)?.finish());
     }
     let mut order = Vec::with_capacity(items.len());
-    let (plan, names, has_extra) = match translate(cat, c.body)? {
+    let (plan, names, has_extra) = match translate(env, c.body)? {
         Translated::Select(mut parts) => {
             let mut extra = Vec::new();
             for (e, options) in items {
-                order.push(sort_key(parts.sort_column(e, &mut extra)?, options)?);
+                order.push(sort_key(
+                    parts.sort_column(env.cat, e, &mut extra)?,
+                    options,
+                )?);
             }
             let names = parts.names.clone();
             let has_extra = !extra.is_empty();
@@ -160,10 +173,28 @@ fn subquery(cat: &Catalog, q: &Query) -> Result<Body> {
     Ok(Body { plan, names })
 }
 
-fn translate(cat: &Catalog, s: &SetExpr) -> Result<Translated> {
+/// Translates a subquery of an expression whose query level `outer` names, with its arity. Its
+/// plan's node expressions read that level's row one frame out (`SPEC.md` §6.4).
+pub(crate) fn expression_subquery(
+    cat: &Catalog,
+    outer: Rc<Scope>,
+    q: &Query,
+) -> Result<(RawPlan, usize)> {
+    let body = subquery(
+        &Env {
+            cat,
+            outer: Some(outer),
+        },
+        q,
+    )?;
+    let arity = body.names.len();
+    Ok((body.plan, arity))
+}
+
+fn translate(env: &Env<'_>, s: &SetExpr) -> Result<Translated> {
     match s {
-        SetExpr::Select(select) => Ok(Translated::Select(select_parts(cat, select)?)),
-        SetExpr::Query(q) => Ok(Translated::Other(subquery(cat, q)?)),
+        SetExpr::Select(select) => Ok(Translated::Select(Box::new(select_parts(env, select)?))),
+        SetExpr::Query(q) => Ok(Translated::Other(subquery(env, q)?)),
         SetExpr::SetOperation {
             left,
             op,
@@ -171,8 +202,8 @@ fn translate(cat: &Catalog, s: &SetExpr) -> Result<Translated> {
             right,
         } => {
             let (kind, all) = set_operation(*op, *set_quantifier)?;
-            let left = translate(cat, left)?.finish();
-            let right = translate(cat, right)?.finish();
+            let left = translate(env, left)?.finish();
+            let right = translate(env, right)?.finish();
             if left.names.len() != right.names.len() {
                 return fail("set operation sides differ in arity");
             }
@@ -187,7 +218,7 @@ fn translate(cat: &Catalog, s: &SetExpr) -> Result<Translated> {
             }))
         }
         SetExpr::Values(values) => {
-            let (plan, arity) = values_plan(values)?;
+            let (plan, arity) = values_plan(env, values)?;
             Ok(Translated::Other(Body {
                 plan,
                 names: vec![None; arity],
@@ -219,8 +250,10 @@ fn set_operation(op: SetOperator, quantifier: SetQuantifier) -> Result<(SetOpKin
     Ok((kind, all))
 }
 
-/// A `VALUES` list as a plan, with its arity.
-fn values_plan(values: &Values) -> Result<(RawPlan, usize)> {
+/// A `VALUES` list as a plan, with its arity. Its rows are evaluated in the plan's own context,
+/// with no row of their own (`SPEC.md` §4.3): in a subquery of an expression, depth 0 is the
+/// enclosing level's row, so the rows resolve names in that level's scope directly.
+fn values_plan(env: &Env<'_>, values: &Values) -> Result<(RawPlan, usize)> {
     let Values {
         explicit_row,
         value_keyword,
@@ -229,7 +262,10 @@ fn values_plan(values: &Values) -> Result<(RawPlan, usize)> {
     refuse(*explicit_row, "values ROW")?;
     refuse(*value_keyword, "values VALUE")?;
     let arity = rows.first().map_or(0, |row| row.content.len());
-    let empty = Scope::default();
+    let context = env
+        .outer
+        .as_deref()
+        .map_or_else(Scope::default, Clone::clone);
     let mut raw = Vec::with_capacity(rows.len());
     for row in rows {
         if row.content.len() != arity {
@@ -238,7 +274,7 @@ fn values_plan(values: &Values) -> Result<(RawPlan, usize)> {
         raw.push(
             row.content
                 .iter()
-                .map(|e| expr(&empty, e))
+                .map(|e| expr(env.cat, &context, e))
                 .collect::<Result<Vec<_>>>()?,
         );
     }
@@ -285,7 +321,7 @@ impl SelectParts {
 
     /// The column of the full schema an `ORDER BY` expression sorts by: an ordinal, an output
     /// column name, a select-list expression, or else a new column appended to `extra`.
-    fn sort_column(&mut self, e: &Expr, extra: &mut Vec<RawExpr>) -> Result<usize> {
+    fn sort_column(&mut self, cat: &Catalog, e: &Expr, extra: &mut Vec<RawExpr>) -> Result<usize> {
         let width = self.exprs.len();
         // Output columns of one name are the same column if they compute the same expression.
         let same = |i: usize, j: usize| self.exprs.get(i) == self.exprs.get(j);
@@ -293,8 +329,8 @@ impl SelectParts {
             return Ok(col);
         }
         let raw = match &mut self.body {
-            SelectBody::Plain { scope, .. } => expr(scope, e)?,
-            SelectBody::Aggregated(agg) => agg.translate_post_expr(e)?,
+            SelectBody::Plain { scope, .. } => expr(cat, scope, e)?,
+            SelectBody::Aggregated(agg) => agg.translate_post_expr(cat, e)?,
         };
         if let Some(i) = self.exprs.iter().position(|x| *x == raw) {
             return Ok(i);
@@ -559,14 +595,19 @@ fn expand_projection<'a>(
 /// Resolve one `GROUP BY` item against `scope` and expanded `SELECT` items (supporting PostgreSQL
 /// ordinals and fallback to explicit `SELECT` aliases when an unqualified identifier is not in
 /// `FROM`).
-fn resolve_group_item(scope: &Scope, items: &[ExpandedItem<'_>], ge: &Expr) -> Result<RawExpr> {
+fn resolve_group_item(
+    cat: &Catalog,
+    scope: &Scope,
+    items: &[ExpandedItem<'_>],
+    ge: &Expr,
+) -> Result<RawExpr> {
     if let Some(k) = integer_constant(ge) {
         let idx = match usize::try_from(k) {
             Ok(k) if (1..=items.len()).contains(&k) => k - 1,
             _ => return fail(format!("group by ordinal {k} out of range")),
         };
         return match items.get(idx) {
-            Some(ExpandedItem::Expr(e, _, _)) => expr(scope, e),
+            Some(ExpandedItem::Expr(e, _, _)) => expr(cat, scope, e),
             Some(ExpandedItem::Col(pos, _)) => Ok(RawExpr::col(*pos)),
             None => fail(format!("group by ordinal {k} out of range")),
         };
@@ -581,7 +622,7 @@ fn resolve_group_item(scope: &Scope, items: &[ExpandedItem<'_>], ge: &Expr) -> R
             if let ExpandedItem::Expr(e, Some(alias), true) = item
                 && *alias == name
             {
-                let raw = expr(scope, e)?;
+                let raw = expr(cat, scope, e)?;
                 if let Some(prev) = &matched {
                     if *prev != raw {
                         return fail(format!("ambiguous group by column {name}"));
@@ -595,10 +636,10 @@ fn resolve_group_item(scope: &Scope, items: &[ExpandedItem<'_>], ge: &Expr) -> R
             return Ok(raw);
         }
     }
-    expr(scope, ge)
+    expr(cat, scope, ge)
 }
 
-fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
+fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
     refuse_select_clauses(select)?;
     let Select {
         distinct,
@@ -614,11 +655,11 @@ fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
         Some(Distinct::Distinct) => true,
         Some(Distinct::On(_)) => return unsupported("distinct on"),
     };
-    let (mut input, scope) = from_clause(cat, from)?;
+    let (mut input, scope) = from_clause(env, from)?;
     if let Some(pred) = selection {
         input = RawPlan::Filter {
             input: Box::new(input),
-            pred: expr(&scope, pred)?,
+            pred: expr(env.cat, &scope, pred)?,
         };
     }
     let items = expand_projection(projection, !from.is_empty(), &scope)?;
@@ -638,7 +679,7 @@ fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
         for item in items {
             match item {
                 ExpandedItem::Expr(e, name, _) => {
-                    exprs.push(expr(&scope, e)?);
+                    exprs.push(expr(env.cat, &scope, e)?);
                     names.push(name);
                 }
                 ExpandedItem::Col(pos, name) => {
@@ -659,7 +700,7 @@ fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
     } else {
         let mut resolved = Vec::with_capacity(group_ast.len());
         for ge in group_ast {
-            resolved.push(resolve_group_item(&scope, &items, ge)?);
+            resolved.push(resolve_group_item(env.cat, &scope, &items, ge)?);
         }
         Some(resolved)
     };
@@ -669,7 +710,7 @@ fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
     for item in items {
         match item {
             ExpandedItem::Expr(e, name, _) => {
-                exprs.push(agg.translate_post_expr(e)?);
+                exprs.push(agg.translate_post_expr(env.cat, e)?);
                 names.push(name);
             }
             ExpandedItem::Col(pos, name) => {
@@ -684,7 +725,7 @@ fn select_parts(cat: &Catalog, select: &Select) -> Result<SelectParts> {
         }
     }
     if let Some(pred) = having {
-        agg.set_having(pred)?;
+        agg.set_having(env.cat, pred)?;
     }
     Ok(SelectParts {
         body: SelectBody::Aggregated(agg),
@@ -729,10 +770,10 @@ fn plain_wildcard(options: &WildcardAdditionalOptions) -> Result<()> {
 /// `FROM a, b, ...`: comma joins are inner joins on `TRUE`. Without `FROM`, one empty row. Two
 /// items of one name (a table name or an alias), whether joined by a comma or a `JOIN`, are
 /// refused by [`Scope::concat`].
-fn from_clause(cat: &Catalog, from: &[TableWithJoins]) -> Result<(RawPlan, Scope)> {
+fn from_clause(env: &Env<'_>, from: &[TableWithJoins]) -> Result<(RawPlan, Scope)> {
     let mut acc: Option<(RawPlan, Scope)> = None;
     for item in from {
-        let (plan, scope) = table_with_joins(cat, item)?;
+        let (plan, scope) = table_with_joins(env, item)?;
         acc = Some(match acc {
             None => (plan, scope),
             Some((left, left_scope)) => (cross(left, plan), left_scope.concat(scope)?),
@@ -744,7 +785,7 @@ fn from_clause(cat: &Catalog, from: &[TableWithJoins]) -> Result<(RawPlan, Scope
                 arity: 0,
                 rows: vec![Vec::new()],
             },
-            Scope::default(),
+            Scope::empty(env.outer.clone()),
         )
     }))
 }
@@ -758,9 +799,9 @@ fn cross(left: RawPlan, right: RawPlan) -> RawPlan {
     }
 }
 
-fn join_on(scope: &Scope, constraint: &JoinConstraint) -> Result<RawExpr> {
+fn join_on(cat: &Catalog, scope: &Scope, constraint: &JoinConstraint) -> Result<RawExpr> {
     match constraint {
-        JoinConstraint::On(e) => expr(scope, e),
+        JoinConstraint::On(e) => expr(cat, scope, e),
         JoinConstraint::Using(_) | JoinConstraint::UsingAlias(..) => unsupported("join USING"),
         JoinConstraint::Natural => unsupported("natural join"),
         JoinConstraint::None => unsupported("join without condition"),
@@ -770,6 +811,7 @@ fn join_on(scope: &Scope, constraint: &JoinConstraint) -> Result<RawExpr> {
 /// Desugars `left RIGHT [OUTER] JOIN right ON constraint` as `LEFT JOIN` with swapped
 /// inputs under a column-reordering projection (`SPEC.md` §4.2).
 fn right_outer_join(
+    cat: &Catalog,
     left: RawPlan,
     left_scope: Scope,
     right: RawPlan,
@@ -779,7 +821,7 @@ fn right_outer_join(
     let left_width = left_scope.len();
     let right_width = right_scope.len();
     let swapped_scope = right_scope.clone().concat(left_scope.clone())?;
-    let on = join_on(&swapped_scope, constraint)?;
+    let on = join_on(cat, &swapped_scope, constraint)?;
     let scope_after = left_scope.concat(right_scope)?;
     let joined = RawPlan::Join {
         kind: JoinKind::Left,
@@ -800,8 +842,8 @@ fn right_outer_join(
     ))
 }
 
-fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Scope)> {
-    let (mut plan, mut scope) = factor(cat, &item.relation)?;
+fn table_with_joins(env: &Env<'_>, item: &TableWithJoins) -> Result<(RawPlan, Scope)> {
+    let (mut plan, mut scope) = factor(env, &item.relation)?;
     for Join {
         relation,
         global,
@@ -809,10 +851,11 @@ fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Sc
     } in &item.joins
     {
         refuse(*global, "join GLOBAL")?;
-        let (right, right_scope) = factor(cat, relation)?;
+        let (right, right_scope) = factor(env, relation)?;
         let (kind, constraint_on) = match join_operator {
             JoinOperator::Right(constraint) | JoinOperator::RightOuter(constraint) => {
-                (plan, scope) = right_outer_join(plan, scope, right, right_scope, constraint)?;
+                (plan, scope) =
+                    right_outer_join(env.cat, plan, scope, right, right_scope, constraint)?;
                 continue;
             }
             JoinOperator::Join(c) | JoinOperator::Inner(c) => (JoinKind::Inner, Some(c)),
@@ -841,7 +884,7 @@ fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Sc
         };
         let scope_after = scope.concat(right_scope)?;
         let on = match constraint_on {
-            Some(c) => join_on(&scope_after, c)?,
+            Some(c) => join_on(env.cat, &scope_after, c)?,
             None => RawExpr::Lit(Literal::Bool(true)),
         };
         plan = RawPlan::Join {
@@ -855,7 +898,7 @@ fn table_with_joins(cat: &Catalog, item: &TableWithJoins) -> Result<(RawPlan, Sc
     Ok((plan, scope))
 }
 
-fn factor(cat: &Catalog, f: &TableFactor) -> Result<(RawPlan, Scope)> {
+fn factor(env: &Env<'_>, f: &TableFactor) -> Result<(RawPlan, Scope)> {
     match f {
         TableFactor::Table {
             name,
@@ -883,13 +926,17 @@ fn factor(cat: &Catalog, f: &TableFactor) -> Result<(RawPlan, Scope)> {
                 "table reference options",
             )?;
             let table = object_name(name)?;
-            let columns = cat
+            let columns = env
+                .cat
                 .table(&table)?
                 .iter()
                 .map(|c| Some(c.name.clone()))
                 .collect();
             let (qualifier, columns) = aliased(alias.as_ref(), Some(table.clone()), columns)?;
-            Ok((RawPlan::Scan(table), Scope::single(qualifier, columns)))
+            Ok((
+                RawPlan::Scan(table),
+                Scope::single(qualifier, columns).with_outer(env.outer.clone()),
+            ))
         }
         TableFactor::Derived {
             lateral,
@@ -899,16 +946,19 @@ fn factor(cat: &Catalog, f: &TableFactor) -> Result<(RawPlan, Scope)> {
         } => {
             refuse(*lateral, "lateral")?;
             refuse(sample.is_some(), "table sample")?;
-            let body = subquery(cat, q)?;
+            let body = subquery(env, q)?;
             let (qualifier, columns) = aliased(alias.as_ref(), None, body.names)?;
-            Ok((body.plan, Scope::single(qualifier, columns)))
+            Ok((
+                body.plan,
+                Scope::single(qualifier, columns).with_outer(env.outer.clone()),
+            ))
         }
         TableFactor::NestedJoin {
             table_with_joins: inner,
             alias,
         } => {
             refuse(alias.is_some(), "aliased parenthesized join")?;
-            table_with_joins(cat, inner)
+            table_with_joins(env, inner)
         }
         TableFactor::TableFunction { .. }
         | TableFactor::Function { .. }

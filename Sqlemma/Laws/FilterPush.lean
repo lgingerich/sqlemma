@@ -148,7 +148,7 @@ under some choice of representatives (`SPEC.md` §5.1, §6.5). It is not an
 equivalence when `gkey` is not injective and `e` tells apart key-equal rows: the
 original may keep a representative `e` rejects, where the rewrite keeps one `e`
 accepts (`Tests/FilterPush.lean`). -/
-theorem filter_push_distinct {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+theorem filter_push_distinct [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy) :
     Refines C (.filter (.distinct p) e) (.distinct (.filter p e)) := by
   intro M _ ρ
@@ -205,7 +205,7 @@ private theorem filter_push_project_bag {α β : Type} (b : Multiset α) (G : α
 
 /-- Both sides of `filter_push_project`, related by `g` when `es` is deterministic
 and either `g` removes errors or `es` cannot fail. -/
-private theorem filter_push_project_rel {M : Model D} {Γ : Ctx D} {s s' : Schema D}
+private theorem filter_push_project_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {s s' : Schema D}
     {ρ : Valuation D Γ} (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) s')
     (e : Expr D (.row s' :: Γ) D.boolTy)
     (hes_det : ∀ r, (evalEs M (.row r ρ) es).Subsingleton) {g : Guarantee}
@@ -230,7 +230,7 @@ where `e[es]` is `e.subst (Sub.ofExprs es)`, is an error-removing refinement
 the projected row; the rewrite evaluates `es` only on the rows the filter keeps
 (`SPEC.md` §6.5). Determinism of `es` is needed because the rewrite copies `es`
 into the predicate. -/
-theorem filter_push_project {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
+theorem filter_push_project [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
     (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) s') (e : Expr D (.row s' :: Γ) D.boolTy)
     (hes_det : Exprs.Deterministic C es) :
     RefinesRemoveErr C (.filter (.project p es) e)
@@ -242,7 +242,7 @@ an equivalence (`Equiv`) when the projected expressions `es` are semantically
 error-free and deterministic (`SPEC.md` §6.5). Without error-freedom this is not
 an equivalence: an `es` that fails on a row the filter rejects makes the original
 fail and not the rewrite (`Tests/FilterPush.lean`). -/
-theorem filter_push_project_equiv {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
+theorem filter_push_project_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
     (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) s') (e : Expr D (.row s' :: Γ) D.boolTy)
     (hes : Exprs.ErrorFree C es) (hes_det : Exprs.Deterministic C es) :
     Equiv C (.filter (.project p es) e) (.project (.filter p (e.subst (Sub.ofExprs es))) es) :=
@@ -424,8 +424,7 @@ theorem filter_push_join_left_equiv [LawfulDialect D] {C : List (Constraint D)} 
       (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
       fun _ => ⟨_, rfl⟩]
   rw [eval, eval_join_inner, Outcomes.bind_both]
-  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl .equiv _) (Outcomes.Rel.refl .equiv _) fun bl br => ?_
+  refine Outcomes.Rel.both (Outcomes.Rel.refl .equiv _) (Outcomes.Rel.refl .equiv _) fun bl br => ?_
   simp only [Outcomes.Rel, Outcomes.both_pure_right, hfe, hfe']
   exact (filter_push_join_bag_equiv bl (fun bl' => (bl'.product br).map fun xy => Row.append xy.1 xy.2)
     (pairs_left_add br) (fun xy => xy.split.1) (proj_left_mem br)
@@ -459,8 +458,7 @@ theorem filter_push_join_left [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
       fun _ => ⟨_, rfl⟩]
   rw [eval, eval_join_inner, Outcomes.bind_both]
-  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl .refinesRemoveErr _) (Outcomes.Rel.refl .refinesRemoveErr _) fun bl br => ?_
+  refine Outcomes.Rel.both (Outcomes.Rel.refl .refinesRemoveErr _) (Outcomes.Rel.refl .refinesRemoveErr _) fun bl br => ?_
   simp only [Outcomes.both_pure_right, he']
   exact filter_push_join_bag_removeErr bl (fun bl' => (bl'.product br).map fun xy => Row.append xy.1 xy.2)
     (pairs_left_add br) (fun xy => xy.split.1) (proj_left_mem br)
@@ -491,8 +489,7 @@ theorem filter_push_join_right_equiv [LawfulDialect D] {C : List (Constraint D)}
     Outcomes.both_bind_bind _ (eval_nonempty M ρ r) (fun _ => ⟨_, rfl⟩)
       fun br => evalBagFilter_nonempty br fun y => evalE_map_truthOf_nonempty M (.row y ρ) e]
   rw [eval, eval_join_inner, Outcomes.bind_both]
-  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl .equiv _) (Outcomes.Rel.refl .equiv _) fun bl br => ?_
+  refine Outcomes.Rel.both (Outcomes.Rel.refl .equiv _) (Outcomes.Rel.refl .equiv _) fun bl br => ?_
   simp only [Outcomes.Rel, Outcomes.both_pure_left, hfe, hfe']
   exact (filter_push_join_bag_equiv br (fun br' => (bl.product br').map fun xy => Row.append xy.1 xy.2)
     (pairs_right_add bl) (fun xy => xy.split.2) (proj_right_mem bl)
@@ -523,8 +520,7 @@ theorem filter_push_join_right [LawfulDialect D] {C : List (Constraint D)} {Γ :
     Outcomes.both_bind_bind _ (eval_nonempty M ρ r) (fun _ => ⟨_, rfl⟩)
       fun br => evalBagFilter_nonempty br fun y => evalE_map_truthOf_nonempty M (.row y ρ) e]
   rw [eval, eval_join_inner, Outcomes.bind_both]
-  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl .refinesRemoveErr _) (Outcomes.Rel.refl .refinesRemoveErr _) fun bl br => ?_
+  refine Outcomes.Rel.both (Outcomes.Rel.refl .refinesRemoveErr _) (Outcomes.Rel.refl .refinesRemoveErr _) fun bl br => ?_
   simp only [Outcomes.both_pure_left, he']
   exact filter_push_join_bag_removeErr br (fun br' => (bl.product br').map fun xy => Row.append xy.1 xy.2)
     (pairs_right_add bl) (fun xy => xy.split.2) (proj_right_mem bl)
@@ -558,13 +554,13 @@ theorem filterPushProject_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
   unfold filterPushProject at h
   split at h
   · rename_i p₀ es e
-    cases h
+    obtain ⟨hdet, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    have hd := Exprs.deterministic_sound (C := C) hdet
     by_cases hes : es.errorFree = true
     · simp only [hes]
-      exact filter_push_project_equiv p₀ es e (Exprs.errorFree_sound hes)
-        (Exprs.deterministic_core C _)
+      exact filter_push_project_equiv p₀ es e (Exprs.errorFree_sound hes) hd
     · simp only [hes]
-      exact filter_push_project p₀ es e (Exprs.deterministic_core C _)
+      exact filter_push_project p₀ es e hd
   · cases h
 
 /-- Soundness of `filterIntoJoin`. -/
@@ -604,10 +600,11 @@ theorem filterPushJoinLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
           obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
           rw [← Expr.rename_renameOpt
             (PRen.mapHead_rightInv fun col _ hc => Col.inl_of_dropRight col hc) e hren]
-          by_cases hc : c.errorFree = true
+          by_cases hc : (c.errorFree && e'.deterministic) = true
           · simp only [hc]
+            simp only [Bool.and_eq_true] at hc
             exact filter_push_join_left_equiv l r c e' (Expr.errorFree_sound he)
-              (Expr.deterministic_core C _) (Expr.errorFree_sound hc)
+              (Expr.deterministic_sound hc.2) (Expr.errorFree_sound hc.1)
           · simp only [hc]
             exact filter_push_join_left l r c e' (Expr.errorFree_sound he)
       | _ => simp only [filterPushJoinLeft, reduceCtorEq] at h
@@ -632,10 +629,11 @@ theorem filterPushJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} {�
           obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
           rw [← Expr.rename_renameOpt
             (PRen.mapHead_rightInv fun col _ hc => Col.inr_of_dropLeft col hc) e hren]
-          by_cases hc : c.errorFree = true
+          by_cases hc : (c.errorFree && e'.deterministic) = true
           · simp only [hc]
+            simp only [Bool.and_eq_true] at hc
             exact filter_push_join_right_equiv l r c e' (Expr.errorFree_sound he)
-              (Expr.deterministic_core C _) (Expr.errorFree_sound hc)
+              (Expr.deterministic_sound hc.2) (Expr.errorFree_sound hc.1)
           · simp only [hc]
             exact filter_push_join_right l r c e' (Expr.errorFree_sound he)
       | _ => simp only [filterPushJoinRight, reduceCtorEq] at h
@@ -647,7 +645,7 @@ theorem filterPushJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} {�
 open Examples
 
 /-- Concrete example: `filter_push_distinct` on a base table with any predicate. -/
-example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
+example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
     Refines [] (.filter (.distinct (.scan t)) e) (.distinct (.filter (.scan t) e)) :=
   filter_push_distinct (.scan t) e
 
@@ -655,12 +653,13 @@ example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
 -- hypothesis `keyIsId boolTy` holds of a concrete dialect, which this polymorphic
 -- module does not import.
 
-/-- Concrete example: `filter_push_project` with any projection and predicate. -/
-example (t : Table D) {s' : Schema D} (es : Exprs D [.row t.schema] s')
-    (e : Expr D [.row s'] D.boolTy) :
+/-- Concrete example: `filter_push_project` with any projection the analysis finds
+deterministic, and any predicate. -/
+example [LawfulDialect D] (t : Table D) {s' : Schema D} (es : Exprs D [.row t.schema] s')
+    (hes : es.deterministic = true) (e : Expr D [.row s'] D.boolTy) :
     RefinesRemoveErr [] (.filter (.project (.scan t) es) e)
       (.project (.filter (.scan t) (e.subst (Sub.ofExprs es))) es) :=
-  filter_push_project (.scan t) es e (Exprs.deterministic_core [] _)
+  filter_push_project (.scan t) es e (Exprs.deterministic_sound hes)
 
 /-- Concrete example: `filter_push_project_equiv` over a projection of `TRUE IS NULL`,
 which cannot fail. -/
@@ -669,7 +668,7 @@ example [LawfulDialect D] (t : Table D) (e : Expr D [.row [D.boolTy]] D.boolTy) 
       (.project (.filter (.scan t) (e.subst (Sub.ofExprs (.cons trueIsNull .nil))))
         (.cons trueIsNull .nil)) :=
   filter_push_project_equiv (.scan t) (.cons trueIsNull .nil) e
-    (Exprs.errorFree_sound rfl) (Exprs.deterministic_core [] _)
+    (Exprs.errorFree_sound rfl) (Exprs.deterministic_sound rfl)
 
 /-- Concrete example: `filter_into_join` on two base tables with `TRUE IS NULL`. -/
 example [LawfulDialect D] (t₁ t₂ : Table D)
@@ -686,7 +685,7 @@ example [LawfulDialect D] (t₁ t₂ : Table D) :
         (trueIsNull.rename (Ren.mapHead Col.inl)))
       (.join .inner (.filter (.scan t₁) trueIsNull) (.scan t₂) (.lit (some (D.ofBool true)))) :=
   filter_push_join_left_equiv (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true))) trueIsNull
-    (Expr.errorFree_sound rfl) (Expr.deterministic_core [] _) (Expr.errorFree_sound rfl)
+    (Expr.errorFree_sound rfl) (Expr.deterministic_sound rfl) (Expr.errorFree_sound rfl)
 
 /-- Concrete example: `filter_push_join_left` applies with an arbitrary join condition. -/
 example [LawfulDialect D] (t₁ t₂ : Table D)
@@ -704,7 +703,7 @@ example [LawfulDialect D] (t₁ t₂ : Table D) :
         (trueIsNull.rename (Ren.mapHead Col.inr)))
       (.join .inner (.scan t₁) (.filter (.scan t₂) trueIsNull) (.lit (some (D.ofBool true)))) :=
   filter_push_join_right_equiv (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true))) trueIsNull
-    (Expr.errorFree_sound rfl) (Expr.deterministic_core [] _) (Expr.errorFree_sound rfl)
+    (Expr.errorFree_sound rfl) (Expr.deterministic_sound rfl) (Expr.errorFree_sound rfl)
 
 /-- Concrete example: `filter_push_join_right` applies with an arbitrary join condition. -/
 example [LawfulDialect D] (t₁ t₂ : Table D)

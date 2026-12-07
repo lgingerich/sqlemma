@@ -131,8 +131,7 @@ theorem join_cond_split [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     RefinesRemoveErr C (.join .inner l r (.and c e)) (.filter (.join .inner l r c) e) := by
   intro M _ ρ
   simp only [eval, Outcomes.bind_both, evalE_and_map_truthOf]
-  exact Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun _ _ =>
+  exact Outcomes.Rel.both (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun _ _ =>
       evalBagFilter_and_removeErr _ (fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c)
         (fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) e)
 

@@ -101,24 +101,22 @@ namespace Outcomes.Rel
 
 variable {α β : Type}
 
-/-- `evalListMap` preserves `Outcomes.Rel g` when the original mapper is total. -/
+/-- `evalListMap` preserves `Outcomes.Rel g`. -/
 theorem evalListMap {g : Guarantee} {f₁ f₂ : α → Outcomes β}
-    (hne : ∀ x, (f₁ x).Nonempty) (hf : ∀ x, Outcomes.Rel g (f₁ x) (f₂ x)) :
+    (hf : ∀ x, Outcomes.Rel g (f₁ x) (f₂ x)) :
     ∀ xs : List α, Outcomes.Rel g (Sqlemma.evalListMap xs f₁) (Sqlemma.evalListMap xs f₂)
   | [] => refl g _
-  | x :: xs =>
-    both (hne x) (evalListMap_nonempty hne xs) (hf x) (evalListMap hne hf xs)
-      (fun _ _ => refl g _)
+  | x :: xs => both (hf x) (evalListMap hf xs) (fun _ _ => refl g _)
 
-/-- `evalBagMap` preserves `Outcomes.Rel g` when the original mapper is total. -/
+/-- `evalBagMap` preserves `Outcomes.Rel g`. -/
 theorem evalBagMap {g : Guarantee} (b : Multiset α) {f₁ f₂ : α → Outcomes β}
-    (hne : ∀ x, (f₁ x).Nonempty) (hf : ∀ x, Outcomes.Rel g (f₁ x) (f₂ x)) :
+    (hf : ∀ x, Outcomes.Rel g (f₁ x) (f₂ x)) :
     Outcomes.Rel g (Sqlemma.evalBagMap b f₁) (Sqlemma.evalBagMap b f₂) := by
   refine Quotient.inductionOn b fun xs => ?_
   change Outcomes.Rel g (Sqlemma.evalBagMap (xs : Multiset α) f₁)
     (Sqlemma.evalBagMap (xs : Multiset α) f₂)
   rw [evalBagMap_ofList, evalBagMap_ofList]
-  exact map Multiset.ofList (evalListMap hne hf xs)
+  exact map Multiset.ofList (evalListMap hf xs)
 
 end Outcomes.Rel
 
@@ -342,5 +340,61 @@ theorem evalBagMap_singleton {α β : Type} (b : Multiset α) (g : α → Except
   split
   · exact Outcomes.map_err _
   · exact Outcomes.map_pure _ _
+
+/-! ## Quantified subqueries -/
+
+/-- `Quant.truth` does not depend on the order of the truth values: Kleene `OR`
+and `AND` are commutative and associative. -/
+theorem Quant.truth_perm (k : Quant) {ts ts' : List (Option Bool)} (h : ts.Perm ts') :
+    k.truth ts = k.truth ts' := by
+  cases k with
+  | any =>
+    exact h.foldr_eq' (fun x _ y _ z => by
+      rw [← kleeneOr_assoc, kleeneOr_comm y x, kleeneOr_assoc]) _
+  | all =>
+    exact h.foldr_eq' (fun x _ y _ z => by
+      rw [← kleeneAnd_assoc, kleeneAnd_comm y x, kleeneAnd_assoc]) _
+
+/-- On a bag presented as a list, `evalQuant` evaluates the predicate along that
+list: the outcome set does not depend on the presentation. -/
+theorem evalQuant_ofList {α : Type} (k : Quant) (xs : List α) (p : α → Outcomes (Option Bool)) :
+    evalQuant k (xs : Multiset α) p = (evalListMap xs p).map k.truth := by
+  ext r
+  constructor
+  · rintro ⟨ys, hys, o, ho, rfl⟩
+    have hbag : o.map Multiset.ofList ∈ (evalListMap xs p).map Multiset.ofList := by
+      rw [← evalBagMap_ofList, ← hys, evalBagMap_ofList]
+      exact ⟨o, ho, rfl⟩
+    obtain ⟨o', ho', heq⟩ := hbag
+    refine ⟨o', ho', ?_⟩
+    cases o with
+    | error u => cases o' with
+      | error => rfl
+      | ok _ => cases heq
+    | ok ts => cases o' with
+      | error => cases heq
+      | ok ts' =>
+        have hperm : ts.Perm ts' := Multiset.coe_eq_coe.mp (Except.ok.inj heq)
+        exact congrArg Except.ok (k.truth_perm hperm)
+  · intro hr
+    exact ⟨xs, rfl, hr⟩
+
+/-- A quantifier over a predicate that cannot fail cannot fail. -/
+theorem error_not_mem_evalQuant {α : Type} (k : Quant) (b : Multiset α)
+    {p : α → Outcomes (Option Bool)} (hp : ∀ x, .error () ∉ p x) : .error () ∉ evalQuant k b p := by
+  rintro ⟨xs, _, o, ho, heq⟩
+  cases o with
+  | error u => cases u; exact error_not_mem_evalListMap hp xs ho
+  | ok _ => cases heq
+
+/-- `evalQuant` preserves `Outcomes.Rel g` in its predicate. -/
+theorem Outcomes.Rel.evalQuant {α : Type} {g : Guarantee} (k : Quant) (b : Multiset α)
+    {p₁ p₂ : α → Outcomes (Option Bool)} (hp : ∀ x, Outcomes.Rel g (p₁ x) (p₂ x)) :
+    Outcomes.Rel g (Sqlemma.evalQuant k b p₁) (Sqlemma.evalQuant k b p₂) := by
+  refine Quotient.inductionOn b fun xs => ?_
+  change Outcomes.Rel g (Sqlemma.evalQuant k (xs : Multiset α) p₁)
+    (Sqlemma.evalQuant k (xs : Multiset α) p₂)
+  rw [evalQuant_ofList, evalQuant_ofList]
+  exact map k.truth (evalListMap hp xs)
 
 end Sqlemma

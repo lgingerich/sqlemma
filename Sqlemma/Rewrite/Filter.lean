@@ -97,14 +97,16 @@ def filterIntoJoin : Rule D
 /-- Push a filter that reads only the left input below an inner join:
 `σ[e](l ⋈[c] r) → σ[e'](l) ⋈[c] r`, where `e'` is `e` over the left schema,
 when `e'` is statically error-free. Certifies `.equiv` when `c` is statically
-error-free too, and `.refinesRemoveErr` otherwise (`filterPushJoinLeft_sound`):
-`c` is now evaluated only on the pairs whose left row `e'` keeps. -/
+error-free too and `e'` statically deterministic, and `.refinesRemoveErr`
+otherwise (`filterPushJoinLeft_sound`): `c` is now evaluated only on the pairs
+whose left row `e'` keeps. -/
 def filterPushJoinLeft : Rule D
   | _, _, .filter (.join .inner (a := a) (b := b) l r c) e =>
     match e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
     | some e' =>
       if e'.errorFree then
-        some (.join .inner (.filter l e') r c, if c.errorFree then .equiv else .refinesRemoveErr)
+        some (.join .inner (.filter l e') r c,
+          if c.errorFree && e'.deterministic then .equiv else .refinesRemoveErr)
       else none
     | none => none
   | _, _, _ => none
@@ -112,13 +114,15 @@ def filterPushJoinLeft : Rule D
 /-- Push a filter that reads only the right input below an inner join:
 `σ[e](l ⋈[c] r) → l ⋈[c] σ[e'](r)`, where `e'` is `e` over the right schema,
 when `e'` is statically error-free. Certifies `.equiv` when `c` is statically
-error-free too, and `.refinesRemoveErr` otherwise (`filterPushJoinRight_sound`). -/
+error-free too and `e'` statically deterministic, and `.refinesRemoveErr`
+otherwise (`filterPushJoinRight_sound`). -/
 def filterPushJoinRight : Rule D
   | _, _, .filter (.join .inner (a := a) (b := b) l r c) e =>
     match e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b))) with
     | some e' =>
       if e'.errorFree then
-        some (.join .inner l (.filter r e') c, if c.errorFree then .equiv else .refinesRemoveErr)
+        some (.join .inner l (.filter r e') c,
+          if c.errorFree && e'.deterministic then .equiv else .refinesRemoveErr)
       else none
     | none => none
   | _, _, _ => none
@@ -138,11 +142,14 @@ def filterPushDistinct : Rule D
 `e[es]` reads each projected column as its expression (`Sub.ofExprs`). Certifies
 `.equiv` when `es` is statically error-free, and `.refinesRemoveErr` otherwise
 (`filterPushProject_sound`): `es` is no longer evaluated on the rows the filter
-rejects. -/
+rejects. Fires only when `es` is statically deterministic, since the rewrite
+copies it into the predicate. -/
 def filterPushProject : Rule D
   | _, _, .filter (.project p es) e =>
-    some (.project (.filter p (e.subst (Sub.ofExprs es))) es,
-      if es.errorFree then .equiv else .refinesRemoveErr)
+    if es.deterministic then
+      some (.project (.filter p (e.subst (Sub.ofExprs es))) es,
+        if es.errorFree then .equiv else .refinesRemoveErr)
+    else none
   | _, _, _ => none
 
 end Sqlemma

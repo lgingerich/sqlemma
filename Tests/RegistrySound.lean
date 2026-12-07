@@ -237,11 +237,11 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
       · cases h
       · rename_i hne
         simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.eq_false_iff, ne_eq,
-          not_not] at hne
+          not_not, Bool.and_eq_true] at hne
         simp only [List.mem_singleton] at h
         cases h
         exact filter_partition_equiv p₀ e (Expr.errorFree_sound hne.1)
-          (Expr.deterministic_core C _) (Plan.deterministic_sound hne.2)
+          (Expr.deterministic_sound hne.2.1) (Plan.deterministic_sound hne.2.2)
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
     simp only [List.mem_singleton] at h

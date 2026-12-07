@@ -601,7 +601,7 @@ private theorem select_of_extractCols (M : Model D) {Γ : Ctx D} (ρ : Valuation
           simp only [Row.select, hval, select_of_extractCols M ρ hrow cs hrest]
       | there _ => cases h
     | lit _ | call _ _ | and _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _
-      | isNull _ | eq _ _ | notDistinct _ _ =>
+      | isNull _ | eq _ _ | notDistinct _ _ | scalar _ _ | quant _ _ _ =>
       rw [hget] at h; cases h
 
 /-- `evalBagMap` over `Exprs` whose `extractCols cols = some origs` maps `b` to a bag
@@ -1248,7 +1248,7 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
             exact Plan.funcDepCol_sound hproj M hM ρ b₀ hb₀ x₁ hx₁ x₂ hx₂ hkey
         | there _ => cases hproj
       | call _ _ | and _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _
-        | isNull _ | eq _ _ | notDistinct _ _ =>
+        | isNull _ | eq _ _ | notDistinct _ _ | scalar _ _ | quant _ _ _ =>
         rw [hget] at hproj; cases hproj
   | _, _, _, .join .inner l r _, lhs, col, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
     simp only [Plan.funcDepCol, Bool.or_eq_true] at h

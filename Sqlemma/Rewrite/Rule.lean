@@ -102,6 +102,12 @@ def Expr.rewriteFirst (r : ExprRule D) : {Γ : Ctx D} → {t : D.Ty} → Expr D 
     (r (.notDistinct a b)).orElse fun _ =>
       ((Expr.rewriteFirst r a).map fun (a', g) => (.notDistinct a' b, g)).orElse fun _ =>
         (Expr.rewriteFirst r b).map fun (b', g) => (.notDistinct a b', g)
+  -- A subquery is a plan, which an expression rule does not rewrite: plan rules
+  -- reach it when a driver visits the subquery's nodes. A quantifier's predicate
+  -- is an expression, so the search continues into it.
+  | _, _, .scalar m q => r (.scalar m q)
+  | _, _, .quant k q e =>
+    (r (.quant k q e)).orElse fun _ => (Expr.rewriteFirst r e).map fun (e', g) => (.quant k q e', g)
 
 /-- Rewrite the first expression of a list, from the left, in which `r` fires
 (`Expr.rewriteFirst`). `none` if `r` fires in none of them. -/

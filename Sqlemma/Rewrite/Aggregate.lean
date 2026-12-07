@@ -74,8 +74,10 @@ def AggCalls.dropDupInsensitive {s : Schema D} :
     .cons c' cs.dropDupInsensitive
 
 /-- Push a filter over a grouped aggregate down into its input when the filter
-reads only grouping-key columns, respects grouping keys, and Boolean keys are
-injective: `σ[e](γ[cols; aggs](p)) → γ[cols; aggs](σ[e'](p))`. Certifies
+reads only grouping-key columns, respects grouping keys, is deterministic, and
+Boolean keys are injective: `σ[e](γ[cols; aggs](p)) → γ[cols; aggs](σ[e'](p))`.
+Determinism matters because the rewrite evaluates `e` once per input row instead
+of once per group. Certifies
 `.equiv` when `aggs` is statically error-free, and `.refinesRemoveErr` otherwise
 (`filterPushAggregate_sound`). -/
 def filterPushAggregate : Rule D
@@ -84,8 +86,10 @@ def filterPushAggregate : Rule D
       match e.renameOpt (PRen.mapHead (Col.dropRight (a := ks) (b := as))) with
       | some eKeys =>
         let e' := eKeys.rename (Ren.mapHead fun c => cols.get c)
-        some (.aggregate (.filter p e') (.keys cols) aggs,
-          if aggs.errorFree then .equiv else .refinesRemoveErr)
+        if eKeys.deterministic then
+          some (.aggregate (.filter p e') (.keys cols) aggs,
+            if aggs.errorFree then .equiv else .refinesRemoveErr)
+        else none
       | none => none
     else none
   | _, _, _ => none

@@ -1,16 +1,19 @@
 //! Scalar expressions: `sqlparser` expressions to positional [`RawExpr`]s.
 
+use std::rc::Rc;
+
 use sqlparser::ast::{
     BinaryOperator, CaseWhen, CastKind, DuplicateTreatment, Expr, Function, FunctionArg,
-    FunctionArgExpr, FunctionArgumentClause, FunctionArguments, InTarget, ObjectNamePart,
+    FunctionArgExpr, FunctionArgumentClause, FunctionArguments, InTarget, ObjectNamePart, Query,
     UnaryOperator, Value,
 };
 
-use super::agg::{AggBuilder, is_aggregate_call, is_aggregate_name};
+use super::agg::{AggBuilder, is_aggregate_call, is_aggregate_name, outer_aggregate};
+use super::query;
 use super::scope::Scope;
 use super::types::column_type;
-use super::{Result, fail, ident_name, refuse, unsupported};
-use crate::raw::{Literal, Operator, RawExpr};
+use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
+use crate::raw::{Literal, Operator, Quant, RawExpr, RawPlan, ScalarMode};
 use crate::util::variant_name;
 
 /// Translation context for scalar expressions: plain row-level expressions, or post-aggregation
@@ -75,6 +78,8 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
         | Expr::BinaryOp {
             left: a, right: b, ..
         } => contains_aggregate(a) || contains_aggregate(b),
+        // The subquery's own aggregates are its own.
+        Expr::AnyOp { left, .. } | Expr::AllOp { left, .. } => contains_aggregate(left),
         Expr::Between {
             expr: a, low, high, ..
         } => contains_aggregate(a) || contains_aggregate(low) || contains_aggregate(high),
@@ -112,8 +117,6 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
         | Expr::ILike { .. }
         | Expr::SimilarTo { .. }
         | Expr::RLike { .. }
-        | Expr::AnyOp { .. }
-        | Expr::AllOp { .. }
         | Expr::Convert { .. }
         | Expr::AtTimeZone { .. }
         | Expr::Extract { .. }
@@ -149,9 +152,10 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
     }
 }
 
-/// Translates `e`, whose columns are resolved in `scope`.
-pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
-    expr_in(scope, &mut ExprMode::Plain, e)
+/// Translates `e`, whose columns are resolved in `scope` and its enclosing query levels; `cat`
+/// names the tables of its subqueries.
+pub(crate) fn expr(cat: &Catalog, scope: &Scope, e: &Expr) -> Result<RawExpr> {
+    expr_in(cat, scope, &mut ExprMode::Plain, e)
 }
 
 /// Translates `e` in `mode`, resolving base columns in `scope`.
@@ -159,49 +163,56 @@ pub(crate) fn expr(scope: &Scope, e: &Expr) -> Result<RawExpr> {
     clippy::too_many_lines,
     reason = "the exhaustive list of unsupported variants"
 )]
-pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Result<RawExpr> {
+pub(crate) fn expr_in(
+    cat: &Catalog,
+    scope: &Scope,
+    mode: &mut ExprMode<'_>,
+    e: &Expr,
+) -> Result<RawExpr> {
     if let ExprMode::PostAgg(agg) = mode {
         if let Expr::Function(f) = e
             && is_aggregate_call(f)
         {
-            return agg.translate_agg_call(scope, f);
+            return agg.translate_agg_call(cat, scope, f);
         }
         if !contains_aggregate(e)
-            && let Ok(raw) = expr(scope, e)
+            && let Ok(raw) = expr(cat, scope, e)
             && let Some(gidx) = agg.find_group_expr(&raw)
         {
             return Ok(RawExpr::col(gidx));
         }
         if matches!(e, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
             // Validate column existence first so unknown columns still report unknown-column fail.
-            let _ = expr(scope, e)?;
+            // A column of an enclosing query level is a constant of this one's groups.
+            let raw = expr(cat, scope, e)?;
+            if matches!(raw, RawExpr::Col { depth: 1.., .. }) {
+                return Ok(raw);
+            }
             return fail(
                 "column must appear in the GROUP BY clause or be used in an aggregate function",
             );
         }
     }
     match e {
-        Expr::Identifier(ident) => Ok(RawExpr::col(scope.resolve(None, &ident_name(ident))?)),
+        Expr::Identifier(ident) => scope.resolve_column(None, &ident_name(ident)),
         Expr::CompoundIdentifier(parts) => match parts.as_slice() {
-            [table, column] => Ok(RawExpr::col(
-                scope.resolve(Some(&ident_name(table)), &ident_name(column))?,
-            )),
+            [table, column] => scope.resolve_column(Some(&ident_name(table)), &ident_name(column)),
             _ => unsupported("qualified column name"),
         },
-        Expr::Nested(inner) => expr_in(scope, mode, inner),
+        Expr::Nested(inner) => expr_in(cat, scope, mode, inner),
         Expr::Value(value) => literal(&value.value),
-        Expr::IsNull(a) => Ok(RawExpr::IsNull(Box::new(expr_in(scope, mode, a)?))),
+        Expr::IsNull(a) => Ok(RawExpr::IsNull(Box::new(expr_in(cat, scope, mode, a)?))),
         Expr::IsNotNull(a) => Ok(RawExpr::Not(Box::new(RawExpr::IsNull(Box::new(expr_in(
-            scope, mode, a,
+            cat, scope, mode, a,
         )?))))),
         Expr::IsNotDistinctFrom(a, b) => {
-            let a = Box::new(expr_in(scope, mode, a)?);
-            let b = Box::new(expr_in(scope, mode, b)?);
+            let a = Box::new(expr_in(cat, scope, mode, a)?);
+            let b = Box::new(expr_in(cat, scope, mode, b)?);
             Ok(RawExpr::NotDistinct(a, b))
         }
         Expr::IsDistinctFrom(a, b) => {
-            let a = Box::new(expr_in(scope, mode, a)?);
-            let b = Box::new(expr_in(scope, mode, b)?);
+            let a = Box::new(expr_in(cat, scope, mode, a)?);
+            let b = Box::new(expr_in(cat, scope, mode, b)?);
             Ok(RawExpr::Not(Box::new(RawExpr::NotDistinct(a, b))))
         }
         Expr::BinaryOp { left, op, right } => {
@@ -211,12 +222,15 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
             if op.is_comparison() && (is_comparison(left) || is_comparison(right)) {
                 return unsupported("chained comparison");
             }
-            let l = expr_in(scope, mode, left)?;
-            let r = expr_in(scope, mode, right)?;
+            let l = expr_in(cat, scope, mode, left)?;
+            let r = expr_in(cat, scope, mode, right)?;
             Ok(op.apply(l, r))
         }
         Expr::UnaryOp { op, expr: a } => match op {
-            UnaryOperator::Plus => Ok(RawExpr::op(Operator::Pos, vec![expr_in(scope, mode, a)?])),
+            UnaryOperator::Plus => Ok(RawExpr::op(
+                Operator::Pos,
+                vec![expr_in(cat, scope, mode, a)?],
+            )),
             UnaryOperator::Minus => {
                 // PostgreSQL's grammar folds `-2147483648` into `int4` `i32::MIN` and
                 // `-9223372036854775808` into `int8` `i64::MIN` (`doNegate` in `gram.y`),
@@ -231,9 +245,12 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
                         return Ok(RawExpr::Lit(Literal::Int(i64::MIN)));
                     }
                 }
-                Ok(RawExpr::op(Operator::Neg, vec![expr_in(scope, mode, a)?]))
+                Ok(RawExpr::op(
+                    Operator::Neg,
+                    vec![expr_in(cat, scope, mode, a)?],
+                ))
             }
-            UnaryOperator::Not => Ok(RawExpr::Not(Box::new(expr_in(scope, mode, a)?))),
+            UnaryOperator::Not => Ok(RawExpr::Not(Box::new(expr_in(cat, scope, mode, a)?))),
             UnaryOperator::AtDashAt
             | UnaryOperator::BangNot
             | UnaryOperator::BitwiseNot
@@ -265,7 +282,7 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
             let (ty, max_chars) = column_type(data_type)?;
             refuse(max_chars.is_some(), "cast with length limit")?;
             Ok(RawExpr::Cast {
-                expr: Box::new(expr_in(scope, mode, inner)?),
+                expr: Box::new(expr_in(cat, scope, mode, inner)?),
                 ty,
             })
         }
@@ -276,9 +293,9 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
             high,
         } => {
             // `a BETWEEN l AND h` is `a >= l AND a <= h` (ISO 9075-2, 8.3).
-            let a = expr_in(scope, mode, a)?;
-            let l = expr_in(scope, mode, low)?;
-            let h = expr_in(scope, mode, high)?;
+            let a = expr_in(cat, scope, mode, a)?;
+            let l = expr_in(cat, scope, mode, low)?;
+            let h = expr_in(cat, scope, mode, high)?;
             let between = RawExpr::And(
                 Box::new(RawExpr::op(Operator::Ge, vec![a.clone(), l])),
                 Box::new(RawExpr::op(Operator::Le, vec![a, h])),
@@ -298,14 +315,23 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
                     if list.is_empty() {
                         return fail("IN with an empty list");
                     }
-                    let x = Box::new(expr_in(scope, mode, a)?);
+                    let x = Box::new(expr_in(cat, scope, mode, a)?);
                     let list = list
                         .iter()
-                        .map(|item| expr_in(scope, mode, item))
+                        .map(|item| expr_in(cat, scope, mode, item))
                         .collect::<Result<Vec<_>>>()?;
                     Ok(negate_if(*negated, RawExpr::InList { expr: x, list }))
                 }
-                InTarget::Subquery(_) => unsupported("in subquery"),
+                InTarget::Subquery(q) => {
+                    // `x IN (q)` is `x = ANY (q)` (ISO 9075-2, 8.4 <in predicate>), and
+                    // `x NOT IN (q)` is `NOT (x IN (q))`.
+                    let x = expr_in(cat, scope, mode, a)?;
+                    let plan = one_column(cat, scope, mode, q)?;
+                    Ok(negate_if(
+                        *negated,
+                        quantified(Quant::Any, Binary::Eq, &x, plan),
+                    ))
+                }
                 InTarget::Unnest(_) | InTarget::Table { .. } => {
                     unsupported(format!("in {}", variant_name(target)))
                 }
@@ -318,15 +344,46 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
             case_token: _,
             end_token: _,
         } => case(
+            cat,
             scope,
             mode,
             operand.as_deref(),
             conditions,
             else_result.as_deref(),
         ),
-        Expr::Function(f) => function(scope, mode, f),
-        Expr::Exists { .. } => unsupported("exists"),
-        Expr::Subquery(_) => unsupported("scalar subquery"),
+        Expr::Function(f) => function(cat, scope, mode, f),
+        Expr::Exists { subquery, negated } => {
+            // `EXISTS (q)` is `TRUE` iff `q` has a row (ISO 9075-2, 8.10 <exists predicate>):
+            // the `any` of `TRUE` over its rows, whatever its columns.
+            let (plan, _) = subquery_plan(cat, scope, mode, subquery)?;
+            let exists = RawExpr::Quant {
+                quant: Quant::Any,
+                plan: Box::new(plan),
+                pred: Box::new(RawExpr::Lit(Literal::Bool(true))),
+            };
+            Ok(negate_if(*negated, exists))
+        }
+        Expr::Subquery(q) => {
+            // A scalar subquery with more than one row is a runtime error (ISO 9075-2, 7.15
+            // <subquery>, general rule 3; PostgreSQL "more than one row returned by a subquery
+            // used as an expression").
+            let plan = one_column(cat, scope, mode, q)?;
+            Ok(RawExpr::Scalar {
+                mode: ScalarMode::ErrorOnMany,
+                plan: Box::new(plan),
+            })
+        }
+        Expr::AnyOp {
+            left,
+            compare_op,
+            right,
+            is_some: _,
+        } => quantified_comparison(cat, scope, mode, Quant::Any, left, compare_op, right),
+        Expr::AllOp {
+            left,
+            compare_op,
+            right,
+        } => quantified_comparison(cat, scope, mode, Quant::All, left, compare_op, right),
         Expr::CompoundFieldAccess { .. }
         | Expr::JsonAccess { .. }
         | Expr::IsFalse(..)
@@ -341,8 +398,6 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
         | Expr::ILike { .. }
         | Expr::SimilarTo { .. }
         | Expr::RLike { .. }
-        | Expr::AnyOp { .. }
-        | Expr::AllOp { .. }
         | Expr::Convert { .. }
         | Expr::AtTimeZone { .. }
         | Expr::Extract { .. }
@@ -373,6 +428,70 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
         | Expr::Lambda(..)
         | Expr::MemberOf(..) => unsupported(format!("expression {}", variant_name(e))),
     }
+}
+
+/// The query level a subquery of an expression over `scope` in `mode` encloses: the `FROM` row,
+/// or after aggregation the `Aggregate`'s output row, in which only grouping keys can be read.
+fn enclosing(scope: &Scope, mode: &ExprMode<'_>) -> Rc<Scope> {
+    Rc::new(match mode {
+        ExprMode::Plain => scope.clone(),
+        ExprMode::PostAgg(agg) => agg.output_scope(),
+    })
+}
+
+/// A subquery of an expression, with its arity.
+fn subquery_plan(
+    cat: &Catalog,
+    scope: &Scope,
+    mode: &ExprMode<'_>,
+    q: &Query,
+) -> Result<(RawPlan, usize)> {
+    query::expression_subquery(cat, enclosing(scope, mode), q)
+}
+
+/// A subquery of an expression that must return one column.
+fn one_column(cat: &Catalog, scope: &Scope, mode: &ExprMode<'_>, q: &Query) -> Result<RawPlan> {
+    match subquery_plan(cat, scope, mode, q)? {
+        (plan, 1) => Ok(plan),
+        (_, n) => fail(format!("subquery returns {n} columns")),
+    }
+}
+
+/// `x op ANY (q)` or `x op ALL (q)` over a one-column `q`: the quantifier of `x op y` over the
+/// rows `y` of `q`. In the predicate the subquery's row is depth 0, so `x` moves one frame in.
+fn quantified(quant: Quant, op: Binary, x: &RawExpr, plan: RawPlan) -> RawExpr {
+    RawExpr::Quant {
+        quant,
+        plan: Box::new(plan),
+        pred: Box::new(op.apply(x.shifted(0), RawExpr::col(0))),
+    }
+}
+
+/// `left op ANY (q)` or `left op ALL (q)` (ISO 9075-2, 8.9 <quantified comparison predicate>).
+/// Only a subquery is a quantified comparison's right side in ISO SQL; PostgreSQL's array form
+/// is outside the stage.
+fn quantified_comparison(
+    cat: &Catalog,
+    scope: &Scope,
+    mode: &mut ExprMode<'_>,
+    quant: Quant,
+    left: &Expr,
+    compare_op: &BinaryOperator,
+    right: &Expr,
+) -> Result<RawExpr> {
+    let op = binary(compare_op)?;
+    if !op.is_comparison() {
+        return unsupported(format!("quantified operator {}", variant_name(compare_op)));
+    }
+    if is_comparison(left) {
+        return unsupported("chained comparison");
+    }
+    let Expr::Subquery(q) = right else {
+        return unsupported("quantified comparison with an array");
+    };
+    let x = expr_in(cat, scope, mode, left)?;
+    let plan = one_column(cat, scope, mode, q)?;
+    Ok(quantified(quant, op, &x, plan))
 }
 
 fn negate_if(negated: bool, e: RawExpr) -> RawExpr {
@@ -647,33 +766,39 @@ fn binary(op: &BinaryOperator) -> Result<Binary> {
 /// `CASE` as nested `ite`, innermost last; a missing `ELSE` is `NULL`. The simple form
 /// `CASE x WHEN v THEN r` compares with `x = v` (ISO 9075-2, 6.12).
 fn case(
+    cat: &Catalog,
     scope: &Scope,
     mode: &mut ExprMode<'_>,
     operand: Option<&Expr>,
     conditions: &[CaseWhen],
     else_result: Option<&Expr>,
 ) -> Result<RawExpr> {
-    let operand = operand.map(|o| expr_in(scope, mode, o)).transpose()?;
+    let operand = operand.map(|o| expr_in(cat, scope, mode, o)).transpose()?;
     let mut acc = match else_result {
-        Some(e) => expr_in(scope, mode, e)?,
+        Some(e) => expr_in(cat, scope, mode, e)?,
         None => RawExpr::Null(()),
     };
     for when in conditions.iter().rev() {
-        let test = expr_in(scope, mode, &when.condition)?;
+        let test = expr_in(cat, scope, mode, &when.condition)?;
         let test = match &operand {
             Some(o) => RawExpr::Eq(Box::new(o.clone()), Box::new(test)),
             None => test,
         };
         acc = RawExpr::Ite(
             Box::new(test),
-            Box::new(expr_in(scope, mode, &when.result)?),
+            Box::new(expr_in(cat, scope, mode, &when.result)?),
             Box::new(acc),
         );
     }
     Ok(acc)
 }
 
-fn function(scope: &Scope, mode: &mut ExprMode<'_>, f: &Function) -> Result<RawExpr> {
+fn function(
+    cat: &Catalog,
+    scope: &Scope,
+    mode: &mut ExprMode<'_>,
+    f: &Function,
+) -> Result<RawExpr> {
     let Function {
         name,
         uses_odbc_syntax,
@@ -695,6 +820,11 @@ fn function(scope: &Scope, mode: &mut ExprMode<'_>, f: &Function) -> Result<RawE
         FunctionArguments::Subquery(_) => return unsupported("subquery"),
     };
     if is_aggregate_name(&name, list.args.len()) {
+        // An aggregate of a subquery over columns of an enclosing level only is that level's
+        // aggregate, which may be allowed where this one is not (PostgreSQL manual §4.2.7).
+        if outer_aggregate(cat, scope, f) {
+            return unsupported("outer aggregate");
+        }
         return match name.as_str() {
             "count" | "sum" | "avg" | "min" | "max" => {
                 fail("aggregate functions are not allowed here")
@@ -720,7 +850,9 @@ fn function(scope: &Scope, mode: &mut ExprMode<'_>, f: &Function) -> Result<RawE
     let mut raw = Vec::with_capacity(list.args.len());
     for arg in &list.args {
         match arg {
-            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => raw.push(expr_in(scope, mode, e)?),
+            FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => {
+                raw.push(expr_in(cat, scope, mode, e)?);
+            }
             FunctionArg::Unnamed(
                 FunctionArgExpr::Wildcard
                 | FunctionArgExpr::QualifiedWildcard(_)

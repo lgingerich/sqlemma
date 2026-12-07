@@ -41,7 +41,8 @@ def joinComm : Rule D
 
 /-- Right-associate an inner join `(p ⋈[c₁] q) ⋈[c₂] r` into
 `π[assocRight](p ⋈[c₁'] (q ⋈[c₂'] r))` when `c₂` does not reference `p`'s
-columns and is statically error-free. Certifies `.equiv` when `c₁` is statically
+columns and is statically error-free, and both conditions are statically
+deterministic. Certifies `.equiv` when `c₁` is statically
 error-free too, and `.refinesRemoveErr` otherwise (`joinAssocRight_sound`),
 since `c₁` moves outward and may be evaluated on fewer pairs when `r` or
 `q ⋈[c₂'] r` is empty. -/
@@ -49,7 +50,7 @@ def joinAssocRight : Rule D
   | _, _, .join .inner (.join .inner (a := a) (b := b) p q c₁) (b := d) r c₂ =>
     match c₂.renameOpt (PRen.mapHead Col.dropLeftAssoc) with
     | some c₂' =>
-      if c₂'.errorFree then
+      if c₂'.errorFree && c₁.deterministic && c₂'.deterministic then
         some (.project
           (.join .inner p (.join .inner q r c₂') (c₁.rename (Ren.mapHead Col.inlAssoc)))
           (Exprs.ofCols (Cols.assocRight a b d)),
@@ -60,7 +61,8 @@ def joinAssocRight : Rule D
 
 /-- Left-associate an inner join `p ⋈[c₁] (q ⋈[c₂] r)` into
 `π[assocLeft]((p ⋈[c₁'] q) ⋈[c₂'] r)` when `c₁` does not reference `r`'s
-columns and is statically error-free. Certifies `.equiv` when `c₂` is statically
+columns and is statically error-free, and both conditions are statically
+deterministic. Certifies `.equiv` when `c₂` is statically
 error-free too, and `.refinesRemoveErr` otherwise (`joinAssocLeft_sound`), since
 `c₂` moves outward and may be evaluated on fewer pairs when `p` or `p ⋈[c₁'] q`
 is empty. -/
@@ -68,7 +70,7 @@ def joinAssocLeft : Rule D
   | _, _, .join .inner (a := a) p (.join .inner (a := b) (b := d) q r c₂) c₁ =>
     match c₁.renameOpt (PRen.mapHead Col.dropRightAssoc) with
     | some c₁' =>
-      if c₁'.errorFree then
+      if c₁'.errorFree && c₁'.deterministic && c₂.deterministic then
         some (.project
           (.join .inner (.join .inner p q c₁') r (c₂.rename (Ren.mapHead Col.inrAssoc)))
           (Exprs.ofCols (Cols.assocLeft a b d)),

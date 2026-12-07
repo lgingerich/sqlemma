@@ -4,7 +4,7 @@ Machine-checked semantic properties and SQL rewrite laws proved against the trus
 
 Most laws that are `Equiv` under a side condition and `RefinesRemoveErr` without it (`SPEC.md` §6.5) are proved once: a private `_rel` lemma generic in the relation (for the Boolean laws, an equation that holds under the condition) carries the proof, and both forms are one-line corollaries. They meet in `Outcomes.Rel.of_eq_of_err` (`Core/OutcomesRel.lean`): the two sides agree unless a failure condition holds, and that condition makes the original fail.
 
-Every law that relies on expression determinism states `Expr.Deterministic` or `Exprs.Deterministic` explicitly; no law relies silently on `evalE_subsingleton` or `evalEs_subsingleton`.
+Every law that relies on expression determinism states `Expr.Deterministic` or `Exprs.Deterministic` explicitly, and its rule checks the `deterministic` analysis (`Analyses/KeysSound.lean`): since M3 an expression with a subquery need not be deterministic (`scalar .anyRow`).
 
 Each rule in `Rewrite/` returns `Option (Plan × Guarantee)` (or `Option (Expr × Guarantee)`), and its `_sound` theorem here has the uniform shape `r p = some (q, g) → Rel g C p q` (or `RelE g C e e'`).
 

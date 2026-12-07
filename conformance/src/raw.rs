@@ -103,6 +103,38 @@ pub enum RawExpr {
         expr: Box<RawExpr>,
         list: Vec<RawExpr>,
     },
+    /// A scalar subquery over a one-column plan (`SPEC.md` §6.4). The plan's node expressions
+    /// see the row of this expression one frame further out.
+    Scalar {
+        mode: ScalarMode,
+        plan: Box<RawPlan>,
+    },
+    /// A quantified predicate: the Kleene `or` (`any`) or `and` (`all`) of `pred` over the rows
+    /// of `plan`. `pred` is evaluated with the subquery's row at depth 0, so the row of this
+    /// expression is at depth 1 there.
+    Quant {
+        quant: Quant,
+        plan: Box<RawPlan>,
+        pred: Box<RawExpr>,
+    },
+}
+
+/// What a scalar subquery does with more than one row (`ScalarMode` in Core).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ScalarMode {
+    /// The SQL runtime error, as ISO SQL and PostgreSQL require.
+    ErrorOnMany,
+    /// Any one of the rows.
+    AnyRow,
+}
+
+/// The quantifiers of `Quant` in Core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Quant {
+    Any,
+    All,
 }
 
 impl RawExpr {
@@ -114,6 +146,120 @@ impl RawExpr {
     /// An operator applied to arguments.
     pub fn op(name: Operator, args: Vec<RawExpr>) -> RawExpr {
         RawExpr::Op { name, args }
+    }
+
+    /// The expression moved one frame inward: every column of depth `cutoff` or more reads one
+    /// frame further out, so the expression means the same under one more frame (de Bruijn
+    /// shifting). Columns below `cutoff` are bound inside the expression.
+    #[must_use]
+    pub fn shifted(&self, cutoff: usize) -> RawExpr {
+        let mut e = self.clone();
+        e.shift(cutoff);
+        e
+    }
+
+    fn shift(&mut self, cutoff: usize) {
+        self.walk_mut(cutoff, &mut |depth, frames| {
+            if *depth >= frames {
+                *depth += 1;
+            }
+        });
+    }
+
+    /// Whether the expression reads a column of the frame at depth `frames` (its own row when
+    /// `frames` is 0), and whether it reads a column further out.
+    #[must_use]
+    pub fn reads(&self, frames: usize) -> (bool, bool) {
+        let (mut here, mut outer) = (false, false);
+        let mut e = self.clone();
+        e.walk_mut(frames, &mut |depth, frames| {
+            if *depth == frames {
+                here = true;
+            } else if *depth > frames {
+                outer = true;
+            }
+        });
+        (here, outer)
+    }
+
+    /// Calls `f` on the depth of every column, with the number of frames between the column's
+    /// position and the frame that was at depth `frames` here.
+    fn walk_mut(&mut self, frames: usize, f: &mut impl FnMut(&mut usize, usize)) {
+        match self {
+            RawExpr::Col { depth, .. } => f(depth, frames),
+            RawExpr::Lit(_) | RawExpr::Null(()) => {}
+            RawExpr::Op { args, .. } | RawExpr::Call { args, .. } => {
+                for a in args {
+                    a.walk_mut(frames, f);
+                }
+            }
+            RawExpr::Cast { expr: a, .. } | RawExpr::Not(a) | RawExpr::IsNull(a) => {
+                a.walk_mut(frames, f);
+            }
+            RawExpr::And(a, b)
+            | RawExpr::Or(a, b)
+            | RawExpr::Coalesce(a, b)
+            | RawExpr::Eq(a, b)
+            | RawExpr::NotDistinct(a, b) => {
+                a.walk_mut(frames, f);
+                b.walk_mut(frames, f);
+            }
+            RawExpr::Ite(a, b, c) => {
+                a.walk_mut(frames, f);
+                b.walk_mut(frames, f);
+                c.walk_mut(frames, f);
+            }
+            RawExpr::InList { expr, list } => {
+                expr.walk_mut(frames, f);
+                for a in list {
+                    a.walk_mut(frames, f);
+                }
+            }
+            RawExpr::Scalar { plan, .. } => plan.walk_mut(frames, f),
+            RawExpr::Quant { plan, pred, .. } => {
+                plan.walk_mut(frames, f);
+                pred.walk_mut(frames + 1, f);
+            }
+        }
+    }
+}
+
+impl RawPlan {
+    /// [`RawExpr::walk_mut`] over the plan's expressions: a node's expressions see its input
+    /// row as one more frame, and `VALUES` rows see none (`SPEC.md` §4.3).
+    fn walk_mut(&mut self, frames: usize, f: &mut impl FnMut(&mut usize, usize)) {
+        match self {
+            RawPlan::Scan(_) => {}
+            RawPlan::Values { rows, .. } => {
+                for e in rows.iter_mut().flatten() {
+                    e.walk_mut(frames, f);
+                }
+            }
+            RawPlan::Filter { input, pred } => {
+                input.walk_mut(frames, f);
+                pred.walk_mut(frames + 1, f);
+            }
+            RawPlan::Project { input, exprs } => {
+                input.walk_mut(frames, f);
+                for e in exprs {
+                    e.walk_mut(frames + 1, f);
+                }
+            }
+            RawPlan::Join {
+                left, right, on, ..
+            } => {
+                left.walk_mut(frames, f);
+                right.walk_mut(frames, f);
+                on.walk_mut(frames + 1, f);
+            }
+            RawPlan::SetOp { left, right, .. } => {
+                left.walk_mut(frames, f);
+                right.walk_mut(frames, f);
+            }
+            RawPlan::Distinct(input)
+            | RawPlan::Limit { input, .. }
+            | RawPlan::Aggregate { input, .. } => input.walk_mut(frames, f),
+        }
     }
 }
 
@@ -236,6 +382,45 @@ impl RawQuery {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn col(depth: usize, index: usize) -> RawExpr {
+        RawExpr::Col { depth, index }
+    }
+
+    /// Shifting moves free columns only: inside a subquery's node expressions and a quantifier's
+    /// predicate one more frame is bound, and `VALUES` rows bind none.
+    #[test]
+    fn shifting_moves_free_columns_only() {
+        let eq = |a, b| RawExpr::Eq(Box::new(a), Box::new(b));
+        // `c3 AND ALL (SELECT * FROM t WHERE c0 = <filter>  UNION ALL VALUES (<row>)) <pred>`,
+        // with the subquery's own columns at depth 0 inside it.
+        let e = |outer: usize, filter: usize, row: usize, pred: usize| {
+            RawExpr::And(
+                Box::new(col(outer, 3)),
+                Box::new(RawExpr::Quant {
+                    quant: Quant::All,
+                    plan: Box::new(RawPlan::SetOp {
+                        op: SetOpKind::Union,
+                        all: true,
+                        left: Box::new(RawPlan::Filter {
+                            input: Box::new(RawPlan::Scan("t".into())),
+                            pred: eq(col(0, 0), col(filter, 1)),
+                        }),
+                        right: Box::new(RawPlan::Values {
+                            arity: 1,
+                            rows: vec![vec![col(row, 4)]],
+                        }),
+                    }),
+                    pred: Box::new(eq(col(0, 0), col(pred, 2))),
+                }),
+            )
+        };
+        assert_eq!(e(0, 1, 0, 1).shifted(0), e(1, 2, 1, 2));
+        // Every free column reads the frame at depth 0, and after the shift none does.
+        assert_eq!(e(0, 1, 0, 1).reads(0), (true, false));
+        assert_eq!(e(1, 2, 1, 2).reads(0), (false, true));
+        assert_eq!(e(0, 2, 0, 1).reads(0), (true, true));
+    }
 
     #[test]
     fn type_names_display_as_on_the_wire() {

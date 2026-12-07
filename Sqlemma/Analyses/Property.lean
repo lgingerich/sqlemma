@@ -13,8 +13,9 @@ how a property is established.
 * Error-freedom: `Expr.ErrorFree`, `Exprs.ErrorFree`, `Plan.ErrorFree`
   (the `errorFree` analysis; `Analyses/ErrorFreeSound.lean`).
 * Determinism: `Expr.Deterministic`, `Exprs.Deterministic`, `Plan.Deterministic`.
-  Every Core expression is deterministic (`Expr.deterministic_core`); the
-  `deterministic` analysis on plans arrives with M2.
+  An expression with a subquery need not be (`scalar .anyRow`), so determinism
+  is the `deterministic` analysis on expressions and plans
+  (`Analyses/KeysSound.lean`).
 * `NULL`: `Expr.NotNull`, `Plan.NotNull`, `Expr.NullRejects` (the `notNull` and
   `nullRejects` analyses; `Analyses/NullSound.lean`).
 * Key equality: `Valuation.KeyEq`, `Outcomes.AgreeUpTo`, `Expr.RespectsKeys`,

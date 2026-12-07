@@ -1,5 +1,6 @@
 module
 
+public import Sqlemma.Core.ExecHoist
 public import Sqlemma.Laws.Eval
 
 /-!
@@ -27,37 +28,9 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-! ## Semantic renaming -/
+/-! ## Semantic renaming
 
-/-- Valuation `v'` agrees with valuation `v` along renaming `ρ`: looking up
-`ρ.var x` in `v'` returns the same value as looking up `x` in `v`. -/
-structure RenAgrees {Γ Γ' : Ctx D} (ρ : Ren Γ Γ') (v : Valuation D Γ) (v' : Valuation D Γ') :
-    Prop where
-  var : ∀ {t : D.Ty} (x : Var Γ t), v'.lookup (ρ.var x) = v.lookup x
-
-namespace RenAgrees
-
-/-- Extending both valuations with the same row preserves agreement under `Ren.lift`. -/
-theorem lift_row {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'} {v : Valuation D Γ} {v' : Valuation D Γ'}
-    (h : RenAgrees ρ v v') {s : Schema D} (r : Row D s) :
-    RenAgrees (ρ.lift (.row s)) (.row r v) (.row r v') where
-  var x := by
-    cases x with
-    | here _ => rfl
-    | there x => exact h.var x
-
-/-- Mapping the head row frame with `Ren.mapHead f` agrees whenever `r'` reads
-the same column values through `f` as `r`. -/
-theorem mapHead {s s' : Schema D} {Γ : Ctx D} (f : {t : D.Ty} → Col s t → Col s' t)
-    {r : Row D s} {r' : Row D s'} (v : Valuation D Γ)
-    (h : ∀ {t : D.Ty} (c : Col s t), r'.get (f c) = r.get c) :
-    RenAgrees (Ren.mapHead (Γ := Γ) f) (.row r v) (.row r' v) where
-  var x := by
-    cases x with
-    | here c => exact h c
-    | there _ => rfl
-
-end RenAgrees
+`RenAgrees` is defined with `exec_rename` (`Core/ExecHoist.lean`). -/
 
 mutual
 
@@ -80,6 +53,11 @@ theorem evalE_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
   | _, .eq a b => by simp only [Expr.rename, evalE, evalE_rename M h a, evalE_rename M h b]
   | _, .notDistinct a b => by
     simp only [Expr.rename, evalE, evalE_rename M h a, evalE_rename M h b]
+  | _, .scalar _ q => by simp only [Expr.rename, evalE, eval_rename M h q]
+  | _, .quant _ q e => by
+    simp only [Expr.rename, evalE, eval_rename M h q]
+    congr 1; funext b; congr 2; funext r
+    exact congrArg (Outcomes.map truthOf) (evalE_rename M (h.lift_row r) e)
 
 /-- Evaluating a renamed expression list under an agreeing valuation gives the
 same outcomes. -/
@@ -243,7 +221,7 @@ private def nullRow : (s : Schema D) → Row D s
 /-- A deterministic expression list over a row frame reads as a function `G` of
 the row, with `k` its value wherever it succeeds: a projection, and so each copy
 `Sub.ofExprs` makes of it, returns one row or fails. -/
-theorem exists_det_evalEs (M : Model D) {Γ : Ctx D} {s s' : Schema D} (ρ : Valuation D Γ)
+theorem exists_det_evalEs [LawfulDialect D] (M : Model D) {Γ : Ctx D} {s s' : Schema D} (ρ : Valuation D Γ)
     (es : Exprs D (.row s :: Γ) s')
     (hdet : ∀ r, (evalEs M (.row r ρ) es).Subsingleton) :
     ∃ (G : Row D s → Except Unit (Row D s')) (k : Row D s → Row D s'),
@@ -278,6 +256,11 @@ theorem evalE_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
   | _, .eq a b => by simp only [Expr.subst, evalE, evalE_subst M h a, evalE_subst M h b]
   | _, .notDistinct a b => by
     simp only [Expr.subst, evalE, evalE_subst M h a, evalE_subst M h b]
+  | _, .scalar _ q => by simp only [Expr.subst, evalE, eval_subst M h q]
+  | _, .quant _ q e => by
+    simp only [Expr.subst, evalE, eval_subst M h q]
+    congr 1; funext b; congr 2; funext r
+    exact congrArg (Outcomes.map truthOf) (evalE_subst M (h.lift_row r) e)
 
 /-- Evaluating a substituted expression list under an agreeing valuation gives
 the same outcomes. -/

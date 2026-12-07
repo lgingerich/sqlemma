@@ -106,6 +106,40 @@ def outerJoinRows {a b : Schema D} (includeRight : Bool)
     else []
   matched ++ unmatchedL ++ unmatchedR
 
+/-- What a scalar subquery returns when it has more than one row (`SPEC.md` §4.2,
+§5.2): an error (`errorOnMany`, ISO SQL and PostgreSQL), or any one of the rows
+(`anyRow`). -/
+inductive ScalarMode where
+  | errorOnMany
+  | anyRow
+  deriving DecidableEq, Repr
+
+/-- The quantifier of a quantified subquery predicate (`SPEC.md` §4.2): `any` is
+Kleene `OR` over the subquery's rows, `all` Kleene `AND`. -/
+inductive Quant where
+  | any
+  | all
+  deriving DecidableEq, Repr
+
+/-- The truth value of `quant k q e` given the truth values `ts` of `e` on the rows
+of `q` (`SPEC.md` §6.4): for `any`, the Kleene `OR` of `ts`, which is `FALSE` when
+`ts` is empty; for `all`, the Kleene `AND`, which is `TRUE` when `ts` is empty.
+Shared by `exec` and `eval`. -/
+def Quant.truth : Quant → List (Option Bool) → Option Bool
+  | .any, ts => ts.foldr kleeneOr (some false)
+  | .all, ts => ts.foldr kleeneAnd (some true)
+
+/-- The value of a scalar subquery whose rows are `rows` (`SPEC.md` §6.4): `NULL`
+for no row, the row's value for one, and for more an error (`errorOnMany`) or the
+first row's value (`anyRow`). `eval` applies it to every list presentation of the
+subquery's bag, so under `anyRow` every row's value is an outcome. Shared by `exec`
+and `eval`. -/
+def ScalarMode.ofRows {t : D.Ty} : ScalarMode → List (Row D [t]) → Except Unit (Option (D.Val t))
+  | _, [] => pure none
+  | _, [.cons v .nil] => pure v
+  | .errorOnMany, _ :: _ :: _ => throw ()
+  | .anyRow, .cons v .nil :: _ :: _ => pure v
+
 /-- Grouping specification of an aggregate plan (`SPEC.md` §4.2).
 * `scalar`: no grouping keys; always emits one output row (even on empty input).
 * `keys cols`: group by `cols`; emits one output row per non-empty key class. -/
@@ -153,6 +187,12 @@ inductive Expr (D : Dialect) : Ctx D → D.Ty → Type where
   | eq {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Expr D Γ t → Expr D Γ D.boolTy
   /-- `a IS NOT DISTINCT FROM b`: grouping equality. -/
   | notDistinct {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Expr D Γ t → Expr D Γ D.boolTy
+  /-- A scalar subquery: the value of the one column of the plan's one row. -/
+  | scalar {Γ : Ctx D} {t : D.Ty} : ScalarMode → Plan D Γ [t] → Expr D Γ t
+  /-- A quantified subquery predicate: the predicate, over the subquery's row
+  and the enclosing context, combined over every row by the quantifier. -/
+  | quant {Γ : Ctx D} {s : Schema D} :
+      Quant → Plan D Γ s → Expr D (.row s :: Γ) D.boolTy → Expr D Γ D.boolTy
 
 /-- A list of expressions with types `ts`. -/
 inductive Exprs (D : Dialect) : Ctx D → Schema D → Type where

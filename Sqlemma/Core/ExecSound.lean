@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Core.Exec
+public import Sqlemma.Core.ExecHoist
 public import Sqlemma.Core.Lawful
 public import Sqlemma.Core.OuterJoin
 public import Sqlemma.Core.Semantics
@@ -510,85 +511,13 @@ private theorem product_map_append {a b : Schema D} (ls : List (Row D a)) (rs : 
     simp only [List.flatMap_cons, List.map_append, List.map_map, ih]
     rfl
 
-mutual
+/-! ## Row ordering, agreement, and totality
 
-/-- Every expression result computed by `execE` is in `evalE`. -/
-theorem execE_mem_evalE (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
-    {t : D.Ty} → (e : Expr D Γ t) → execE M.env M.db ρ e ∈ evalE M ρ e
-  | _, .var _ => rfl
-  | _, .lit _ => rfl
-  | _, .call f es =>
-    except_bind_mem_outcomes_bind (execEs_mem_evalEs M ρ es) (fun _ => rfl)
-  | _, .and a b =>
-    except_both_mem_outcomes_both (execE_mem_evalE M ρ a) (execE_mem_evalE M ρ b)
-      (fun _ _ => rfl)
-  | _, .or a b =>
-    except_both_mem_outcomes_both (execE_mem_evalE M ρ a) (execE_mem_evalE M ρ b)
-      (fun _ _ => rfl)
-  | _, .not a =>
-    except_bind_mem_outcomes_bind (execE_mem_evalE M ρ a) (fun _ => rfl)
-  | _, .ite c a b =>
-    except_bind_mem_outcomes_bind (execE_mem_evalE M ρ c) fun x => by
-      by_cases hx : truthOf x = some true
-      · simp only [hx, ↓reduceIte]; exact execE_mem_evalE M ρ a
-      · simp only [hx, ↓reduceIte]; exact execE_mem_evalE M ρ b
-  | _, .coalesce a b =>
-    except_bind_mem_outcomes_bind (execE_mem_evalE M ρ a) fun x => by
-      cases x with
-      | some _ => rfl
-      | none => exact execE_mem_evalE M ρ b
-  | _, .isNull a =>
-    except_bind_mem_outcomes_bind (execE_mem_evalE M ρ a) (fun _ => rfl)
-  | _, .eq (t := t) a b =>
-    except_both_mem_outcomes_both (execE_mem_evalE M ρ a) (execE_mem_evalE M ρ b) fun x y => by
-      cases x <;> cases y
-      · rfl
-      · rfl
-      · rfl
-      · rename_i vx vy
-        simp only [Outcomes.ofExcept, Set.mem_singleton_iff]
-        cases D.evalEq t vx vy <;> rfl
-  | _, .notDistinct a b =>
-    except_both_mem_outcomes_both (execE_mem_evalE M ρ a) (execE_mem_evalE M ρ b)
-      (fun _ _ => rfl)
-
-/-- Every row computed by `execEs` is in `evalEs`. -/
-theorem execEs_mem_evalEs (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
-    {ts : Schema D} → (es : Exprs D Γ ts) → execEs M.env M.db ρ es ∈ evalEs M ρ es
-  | _, .nil => rfl
-  | _, .cons e es =>
-    except_both_mem_outcomes_both (execE_mem_evalE M ρ e) (execEs_mem_evalEs M ρ es)
-      (fun _ _ => rfl)
-
-end
-
-/-- Every `VALUES` row bag computed by `execRows`, read as a bag, is in `evalRows`. -/
-theorem execRows_mem_evalRows (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
-    {s : Schema D} → (rs : Rows D Γ s) →
-    (execRows M.env M.db ρ rs).map Multiset.ofList ∈ evalRows M ρ rs
-  | _, .nil => rfl
-  | _, .cons es rs => by
-    simp only [execRows, evalRows, except_map_bind]
-    exact exec_both_mem (rx := id) (ry := Multiset.ofList)
-      (by rw [Except.map_id]; exact execEs_mem_evalEs M ρ es) (execRows_mem_evalRows M ρ rs)
-      fun _ _ => rfl
-
-/-- `evalE` is total: it always has at least one outcome (`SPEC.md` §6.1). -/
-theorem evalE_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {t : D.Ty}
-    (e : Expr D Γ t) : (evalE M ρ e).Nonempty :=
-  ⟨execE M.env M.db ρ e, execE_mem_evalE M ρ e⟩
-
-/-- `evalEs` is total: it always has at least one outcome. -/
-theorem evalEs_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {ts : Schema D}
-    (es : Exprs D Γ ts) : (evalEs M ρ es).Nonempty :=
-  ⟨execEs M.env M.db ρ es, execEs_mem_evalEs M ρ es⟩
-
-/-- `evalRows` is total: it always has at least one outcome. -/
-theorem evalRows_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Schema D}
-    (rs : Rows D Γ s) : (evalRows M ρ rs).Nonempty :=
-  ⟨(execRows M.env M.db ρ rs).map Multiset.ofList, execRows_mem_evalRows M ρ rs⟩
-
-/-! ## Row ordering, plan agreement, and totality -/
+Expressions hold subqueries (`scalar`, `quant`), so expression agreement and plan
+agreement are one mutual induction, and plan agreement needs a lawful dialect for
+`limit`'s ordering. So `evalE` is total only for a lawful dialect: with a `cmp`
+that answers `.gt` both ways, no list of two rows is sorted, a `limit` over two
+rows has no outcome, and neither has a `scalar` subquery over that `limit`. -/
 
 section QueryOrder
 
@@ -853,8 +782,86 @@ private theorem execGroupKeys_mem_evalGroupKeys (env : D.Env) {s ks as : Schema 
   refine ⟨_, hcalls, ?_⟩
   cases execAggCalls env aggs (rows.filter fun r => Row.key (r.select cols) == Row.key kv) <;> rfl
 
+end QueryOrder
+
+/- The instance is a binder of each theorem rather than a section variable: the
+unused-section-variable linter does not see that a mutual block's members use
+it through each other. -/
+mutual
+
+/-- Every expression result computed by `execE` is in `evalE`. -/
+theorem execE_mem_evalE [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {t : D.Ty} → (e : Expr D Γ t) → execE M.env M.db ρ e ∈ evalE M ρ e
+  | _, .var _ => rfl
+  | _, .lit _ => rfl
+  | _, .call f es =>
+    except_bind_mem_outcomes_bind (execEs_mem_evalEs M ρ es) (fun _ => rfl)
+  | _, .and a b =>
+    except_both_mem_outcomes_both (execE_mem_evalE M ρ a) (execE_mem_evalE M ρ b)
+      (fun _ _ => rfl)
+  | _, .or a b =>
+    except_both_mem_outcomes_both (execE_mem_evalE M ρ a) (execE_mem_evalE M ρ b)
+      (fun _ _ => rfl)
+  | _, .not a =>
+    except_bind_mem_outcomes_bind (execE_mem_evalE M ρ a) (fun _ => rfl)
+  | _, .ite c a b =>
+    except_bind_mem_outcomes_bind (execE_mem_evalE M ρ c) fun x => by
+      by_cases hx : truthOf x = some true
+      · simp only [hx, ↓reduceIte]; exact execE_mem_evalE M ρ a
+      · simp only [hx, ↓reduceIte]; exact execE_mem_evalE M ρ b
+  | _, .coalesce a b =>
+    except_bind_mem_outcomes_bind (execE_mem_evalE M ρ a) fun x => by
+      cases x with
+      | some _ => rfl
+      | none => exact execE_mem_evalE M ρ b
+  | _, .isNull a =>
+    except_bind_mem_outcomes_bind (execE_mem_evalE M ρ a) (fun _ => rfl)
+  | _, .eq (t := t) a b =>
+    except_both_mem_outcomes_both (execE_mem_evalE M ρ a) (execE_mem_evalE M ρ b) fun x y => by
+      cases x <;> cases y
+      · rfl
+      · rfl
+      · rfl
+      · rename_i vx vy
+        simp only [Outcomes.ofExcept, Set.mem_singleton_iff]
+        cases D.evalEq t vx vy <;> rfl
+  | _, .notDistinct a b =>
+    except_both_mem_outcomes_both (execE_mem_evalE M ρ a) (execE_mem_evalE M ρ b)
+      (fun _ _ => rfl)
+  | _, .scalar m q =>
+    exec_bind_mem (exec_mem_eval M ρ q) fun rows => ⟨rows, rfl, rfl⟩
+  | _, .quant k q e => by
+    simp only [execE, evalE]
+    refine exec_bind_mem (exec_mem_eval M ρ q) fun rows => ?_
+    have hts := list_mapM_mem_evalListMap
+      (fun r => do pure (truthOf (← execE M.env M.db (.row r ρ) e)))
+      (fun r => (evalE M (.row r ρ) e).map truthOf)
+      (fun r => ⟨_, execE_mem_evalE M (.row r ρ) e, by cases execE M.env M.db (.row r ρ) e <;> rfl⟩)
+      rows
+    refine ⟨_, ⟨rows, rfl, _, hts, rfl⟩, ?_⟩
+    cases rows.mapM (fun r => do pure (truthOf (← execE M.env M.db (.row r ρ) e))) <;> rfl
+
+/-- Every row computed by `execEs` is in `evalEs`. -/
+theorem execEs_mem_evalEs [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {ts : Schema D} → (es : Exprs D Γ ts) → execEs M.env M.db ρ es ∈ evalEs M ρ es
+  | _, .nil => rfl
+  | _, .cons e es =>
+    except_both_mem_outcomes_both (execE_mem_evalE M ρ e) (execEs_mem_evalEs M ρ es)
+      (fun _ _ => rfl)
+
+/-- Every `VALUES` row bag computed by `execRows`, read as a bag, is in `evalRows`. -/
+theorem execRows_mem_evalRows [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {s : Schema D} → (rs : Rows D Γ s) →
+    (execRows M.env M.db ρ rs).map Multiset.ofList ∈ evalRows M ρ rs
+  | _, .nil => rfl
+  | _, .cons es rs => by
+    simp only [execRows, evalRows, except_map_bind]
+    exact exec_both_mem (rx := id) (ry := Multiset.ofList)
+      (by rw [Except.map_id]; exact execEs_mem_evalEs M ρ es) (execRows_mem_evalRows M ρ rs)
+      fun _ _ => rfl
+
 /-- Every plan result computed by `exec`, read as a bag, is in `eval` (`SPEC.md` §6.6). -/
-theorem exec_mem_eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+theorem exec_mem_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     {s : Schema D} → (p : Plan D Γ s) →
     (exec M.env M.db ρ p).map Multiset.ofList ∈ eval M ρ p
   | _, .scan _ => rfl
@@ -961,6 +968,28 @@ theorem exec_mem_eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     exact exec_bind_mem (exec_mem_eval M ρ p) fun rows =>
       execGroupKeys_mem_evalGroupKeys M.env cols aggs rows
 
+end
+
+section Totality
+
+variable [LawfulDialect D]
+
+/-- `evalE` is total for any lawful dialect: it always has at least one outcome
+(`SPEC.md` §6.1). -/
+theorem evalE_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {t : D.Ty}
+    (e : Expr D Γ t) : (evalE M ρ e).Nonempty :=
+  ⟨execE M.env M.db ρ e, execE_mem_evalE M ρ e⟩
+
+/-- `evalEs` is total for any lawful dialect: it always has at least one outcome. -/
+theorem evalEs_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {ts : Schema D}
+    (es : Exprs D Γ ts) : (evalEs M ρ es).Nonempty :=
+  ⟨execEs M.env M.db ρ es, execEs_mem_evalEs M ρ es⟩
+
+/-- `evalRows` is total for any lawful dialect: it always has at least one outcome. -/
+theorem evalRows_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Schema D}
+    (rs : Rows D Γ s) : (evalRows M ρ rs).Nonempty :=
+  ⟨(execRows M.env M.db ρ rs).map Multiset.ofList, execRows_mem_evalRows M ρ rs⟩
+
 /-- `eval` is total for any lawful dialect: it always has at least one outcome (`SPEC.md` §6.1). -/
 theorem eval_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Schema D}
     (p : Plan D Γ s) : (eval M ρ p).Nonempty :=
@@ -969,7 +998,7 @@ theorem eval_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Sche
 /-- Every query result computed by `execQ` is in `evalQ` (`SPEC.md` §6.6). -/
 theorem execQ_mem_evalQ (M : Model D) {out : Schema D} (q : Query D out) :
     execQ M.env M.db q ∈ evalQ M q := by
-  simp only [execQ, evalQ]
+  simp only [execQ, evalQ, exec_hoist]
   refine exec_bind_mem (exec_mem_eval M .nil q.plan) fun rows => ?_
   let le : Row D q.full → Row D q.full → Bool := fun x y => cmpRows q.order x y != .gt
   refine ⟨rows.mergeSort le, ?_, ?_, rfl⟩
@@ -991,6 +1020,6 @@ theorem evalQ_nonempty (M : Model D) {out : Schema D} (q : Query D out) :
     (evalQ M q).Nonempty :=
   ⟨execQ M.env M.db q, execQ_mem_evalQ M q⟩
 
-end QueryOrder
+end Totality
 
 end Sqlemma

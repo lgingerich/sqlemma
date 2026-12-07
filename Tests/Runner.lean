@@ -192,7 +192,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":6}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":7}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -359,6 +359,49 @@ def inList (x : Json) (items : List Json) : Json := json% {"inList": {"expr": $(
 #guard answer (query (select [json% {"inList": {"expr": $(int 1), "list": [], "neg": true}}]) 1)
   = malformed "unknown field `neg` in `inList`"
 
+/-! ## Subqueries -/
+
+def colAt (depth i : Nat) : Json := json% {"col": {"depth": $(depth), "index": $(i)}}
+def scalarQ (p : Json) (mode : String := "errorOnMany") : Json :=
+  json% {"scalar": {"mode": $(mode), "plan": $(p)}}
+def quantQ (q : String) (p pred : Json) : Json :=
+  json% {"quant": {"quant": $(q), "plan": $(p), "pred": $(pred)}}
+
+#guard parseRequest (query (select [quantQ "any" (scan "t") (bool true)]) 1)
+  matches .ok (.query ⟨.project _ [.quant .any (.scan "t") (.lit "bool" _)], [], none, 0, 1⟩)
+-- A scalar subquery: `NULL` on no row, its value on one, an error on two.
+#guard answer (query (select [scalarQ (select [int4 7]), scalarQ (filter (select [int 1]) (bool false))]) 2)
+  = r#"{"rows":{"rows":[[7,null]],"types":["int4","int"]}}"#
+#guard answer (query (select [scalarQ (values 1 [[int 1], [int 1]])]) 1) = r#"{"error":null}"#
+-- The expected type reaches a `NULL` the subquery selects.
+#guard withT (insert "t" [0] (select [scalarQ (select [nul])]) 1) = ok
+-- `EXISTS`, `1 IN (2, NULL)`, `1 NOT IN (2, NULL)` and `1 < ALL (empty)`.
+#guard answer (query (select [quantQ "any" (values 1 [[cast nul "int"]]) (bool true),
+    quantQ "any" (values 1 [[int 2], [nul]]) (bin "eq" (int 1) (colAt 0 0)),
+    un "not" (quantQ "any" (values 1 [[int 2], [nul]]) (bin "eq" (int 1) (colAt 0 0))),
+    quantQ "all" (filter (select [int 1]) (bool false)) (op "lt" [int 1, colAt 0 0])]) 4)
+  = r#"{"rows":{"rows":[[true,null,null,true]],"types":["bool","bool","bool","bool"]}}"#
+-- Correlation: depth 1 inside the subquery's filter is the row of `t`.
+#guard withT (query (project (scan "t")
+    [scalarQ (filter (values 1 [[int 1], [int 3]]) (bin "eq" (colAt 0 0) (colAt 1 0)))]) 1)
+  = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
+#guard withT (query (filter (scan "t") (quantQ "any" (values 1 [[int 3]])
+    (bin "eq" (colAt 1 0) (colAt 0 0)))) 1)
+  = r#"{"rows":{"rows":[[3]],"types":["int"]}}"#
+-- The comparison of `IN (subquery)` is typed like any `=`: at the common type.
+#guard answer (query (select [quantQ "any" (select [real "1.0"]) (bin "eq" (int4 1) (colAt 0 0))]) 1)
+  = r#"{"rows":{"rows":[[true]],"types":["bool"]}}"#
+#guard answer (query (select [scalarQ (select [int 1, int 2])]) 1)
+  = fail "a scalar subquery returns 2 columns"
+#guard answer (query (select [quantQ "some" (scan "t") (bool true)]) 1)
+  = malformed "unknown quantifier `some`"
+#guard answer (query (select [scalarQ (select [int 1]) "first"]) 1)
+  = malformed "unknown scalar subquery mode `first`"
+#guard answer (query (select [json% {"scalar": {"mode": "anyRow", "plan": $(scan "t"), "x": 1}}]) 1)
+  = malformed "unknown field `x` in `scalar`"
+#guard answer (query (select [json% {"quant": {"quant": "any", "plan": $(scan "t")}}]) 1)
+  = malformed "property not found: pred"
+
 /-! ## `fail`: ill-formed plans on supported constructs -/
 
 #guard answer (query (scan "nope") 0) = fail "unknown table nope"
@@ -508,6 +551,12 @@ def selfJoin : String :=
 -- An unsupported query reports its reason, not the bound.
 #guard last (setup ++ [query (join "inner" (scan "t") (scan "t") (call "abs" [int 1])) 1])
     (maxRows := 1) = unsupported "function abs/1"
+-- A subquery is evaluated once per row: a filter over `t` whose predicate scans `t`
+-- reads 4 × 4 rows.
+#guard last (setup ++ [query (filter (scan "t") (quantQ "any" (scan "t") (bool true))) 1])
+    (maxRows := 15) = r#"{"tooLarge":16}"#
+#guard last (setup ++ [query (filter (scan "t") (quantQ "any" (scan "t") (bool true))) 1])
+    (maxRows := 16) = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 
 /-! ## Falsification requests
 

@@ -121,10 +121,13 @@ theorem bind {g : Guarantee} {o₁ o₂ : Outcomes α} {f₁ f₂ : α → Outco
       have hne_f : .error () ∉ f₁ a := fun herr => hne (Or.inr ⟨a, ha₁, herr⟩)
       exact Or.inr ⟨a, ha₁, hf a hne_f hr⟩
 
-/-- `Outcomes.both` preserves `Outcomes.Rel g` when the original operands are nonempty. -/
+/-- `Outcomes.both` preserves `Outcomes.Rel g` in both operands and the combiner.
+
+No operand needs to be nonempty: when an original operand has no outcome, the
+original pair has none either, and so (having no error) it bounds the rewritten
+operand to no outcome as well. -/
 theorem both {g : Guarantee} {ox₁ ox₂ : Outcomes α} {oy₁ oy₂ : Outcomes β}
     {f₁ f₂ : α → β → Outcomes γ}
-    (hox_ne : ox₁.Nonempty) (hoy_ne : oy₁.Nonempty)
     (hox : Outcomes.Rel g ox₁ ox₂) (hoy : Outcomes.Rel g oy₁ oy₂)
     (hf : ∀ a b, Outcomes.Rel g (f₁ a b) (f₂ a b)) :
     Outcomes.Rel g (Outcomes.both ox₁ oy₁ f₁) (Outcomes.both ox₂ oy₂ f₂) := by
@@ -146,17 +149,15 @@ theorem both {g : Guarantee} {ox₁ ox₂ : Outcomes α} {oy₁ oy₂ : Outcomes
     · exact hf _ _ hm
   | refinesRemoveErr =>
     intro hne
-    have hne_x : .error () ∉ ox₁ := by
-      intro herr
-      obtain ⟨ry, hry⟩ := hoy_ne
-      exact hne ⟨.error (), herr, ry, hry, rfl⟩
-    have hne_y : .error () ∉ oy₁ := by
-      intro herr
-      obtain ⟨rx, hrx⟩ := hox_ne
-      exact hne ⟨rx, hrx, .error (), herr, by cases rx <;> rfl⟩
-    have hxsub := hox hne_x
-    have hysub := hoy hne_y
     rintro r ⟨rx, hrx, ry, hry, hm⟩
+    -- An original error on one side would pair with any original outcome on the other.
+    have hne_x : ∀ ry' ∈ oy₁, .error () ∉ ox₁ :=
+      fun ry' hry' herr => hne ⟨.error (), herr, ry', hry', rfl⟩
+    have hne_y : ∀ rx' ∈ ox₁, .error () ∉ oy₁ :=
+      fun rx' hrx' herr => hne ⟨rx', hrx', .error (), herr, by cases rx' <;> rfl⟩
+    -- If `ox₁` had an error, `oy₁` would be empty and error-free, so `ry` could not exist.
+    have hxsub := hox fun herr => hne_x ry (hoy (fun hey => hne_x _ hey herr) hry) herr
+    have hysub := hoy (hne_y rx (hxsub hrx))
     refine ⟨rx, hxsub hrx, ry, hysub hry, ?_⟩
     cases rx with
     | error u => cases u; exact hm

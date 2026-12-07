@@ -235,6 +235,21 @@ def evalGroupKeys (env : D.Env) {s ks as : Schema D}
       let grp := b.filter fun r => Row.key (r.select cols) == Row.key kv
       Outcomes.map (Row.append kv) (evalAggCalls env aggs grp)
 
+/-- All outcomes of a scalar subquery in mode `m` whose plan returned the bag `b`
+(`SPEC.md` §6.4): `ScalarMode.ofRows` on every list presentation of `b`. So no row
+gives `NULL`, one row its value, and more rows an error (`errorOnMany`) or the
+value of any of them (`anyRow`). -/
+def scalarOutcomes {t : D.Ty} (m : ScalarMode) (b : Bag D [t]) : Outcomes (Option (D.Val t)) :=
+  { r | ∃ xs : List (Row D [t]), (xs : Bag D [t]) = b ∧ r = m.ofRows xs }
+
+/-- All outcomes of `quant k` over the bag `b` of a subquery's rows, with `p` the
+predicate on one row (`SPEC.md` §6.3, §6.4): evaluate `p` on every row of any list
+presentation of `b`, failing if any evaluation fails, and combine the truth values
+with `Quant.truth` (Kleene `OR` for `any`, Kleene `AND` for `all`). -/
+def evalQuant {α : Type} (k : Quant) (b : Multiset α) (p : α → Outcomes (Option Bool)) :
+    Outcomes (Option Bool) :=
+  { r | ∃ xs : List α, (xs : Multiset α) = b ∧ r ∈ (evalListMap xs p).map k.truth }
+
 mutual
 
 /-- Evaluate a scalar expression under a model and valuation (`SPEC.md` §6.1, §6.3). -/
@@ -270,6 +285,10 @@ def evalE (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
   | _, .notDistinct (t := t) a b =>
     Outcomes.both (evalE M ρ a) (evalE M ρ b) fun x y =>
       Outcomes.pure (some (D.ofBool (Row.keyEqVal t x y)))
+  | _, .scalar m q => (eval M ρ q).bind (scalarOutcomes m)
+  | _, .quant k q e =>
+    (eval M ρ q).bind fun b =>
+      (evalQuant k b fun r => (evalE M (.row r ρ) e).map truthOf).map ofTruth
 
 /-- Evaluate a list of scalar expressions into a row, evaluating every expression
 symmetrically (`SPEC.md` §6.3). -/

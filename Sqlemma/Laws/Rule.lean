@@ -151,6 +151,12 @@ theorem Expr.rewriteFirst_sound {C : List (Constraint D)} {r : ExprRule D}
       exact notDistinct_congr (Expr.rewriteFirst_sound hr a a' g ha) (Expr.Rel.refl g C b)
     · obtain ⟨⟨b', _⟩, hb, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
       exact notDistinct_congr (Expr.Rel.refl g C a) (Expr.rewriteFirst_sound hr b b' g hb)
+  | _, _, .scalar _ _, _, _, h => hr _ _ _ h
+  | _, _, .quant k q e, _, g, h => by
+    rcases orElse_eq_some h with h | h
+    · exact hr _ _ _ h
+    · obtain ⟨⟨e', _⟩, he, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+      exact quant_congr k (Rel.refl g C q) (Expr.rewriteFirst_sound hr e e' g he)
 
 /-- If the expression rule `r` is sound under constraints `C`, then rewriting
 the first expression of a list in which `r` fires gives a list related to the

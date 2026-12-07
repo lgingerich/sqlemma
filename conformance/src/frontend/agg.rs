@@ -8,8 +8,39 @@ use sqlparser::ast::{
 use super::expr::{ExprMode, expr, expr_in};
 use super::query::sort_key;
 use super::scope::Scope;
-use super::{Result, fail, ident_name, refuse, unsupported};
+use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
 use crate::raw::{AggOp, RawAggCall, RawExpr, RawPlan, SortKey};
+
+/// Whether the aggregate call `f`, written in a query level whose row `scope` names, belongs to
+/// an enclosing level: its arguments and `FILTER` read columns of enclosing levels and none of
+/// this one (PostgreSQL manual §4.2.7; ISO 9075-2, 6.9 <set function specification>, syntax
+/// rule 6). Such an aggregate is outside the stage. An argument that does not translate is
+/// left to the caller to report.
+pub(crate) fn outer_aggregate(cat: &Catalog, scope: &Scope, f: &Function) -> bool {
+    let FunctionArguments::List(list) = &f.args else {
+        return false;
+    };
+    let args = list.args.iter().filter_map(|a| match a {
+        FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) => Some(e),
+        FunctionArg::Unnamed(
+            FunctionArgExpr::Wildcard
+            | FunctionArgExpr::QualifiedWildcard(_)
+            | FunctionArgExpr::WildcardWithOptions(_),
+        )
+        | FunctionArg::Named { .. }
+        | FunctionArg::ExprNamed { .. } => None,
+    });
+    let (mut here, mut outer) = (false, false);
+    for e in args.chain(f.filter.as_deref()) {
+        let Ok(raw) = expr(cat, scope, e) else {
+            return false;
+        };
+        let (h, o) = raw.reads(0);
+        here |= h;
+        outer |= o;
+    }
+    outer && !here
+}
 
 /// Whether a SQL function call is an aggregate function (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, or
 /// an unsupported aggregate such as `TOTAL`, `GROUP_CONCAT`, `STRING_AGG`).
@@ -87,16 +118,30 @@ impl AggBuilder {
     }
 
     /// Translate a post-aggregation expression (in `SELECT`, `HAVING`, or `ORDER BY`).
-    pub(crate) fn translate_post_expr(&mut self, e: &Expr) -> Result<RawExpr> {
+    pub(crate) fn translate_post_expr(&mut self, cat: &Catalog, e: &Expr) -> Result<RawExpr> {
         let scope = self.base_scope.clone();
         let mut mode = ExprMode::PostAgg(self);
-        expr_in(&scope, &mut mode, e)
+        expr_in(cat, &scope, &mut mode, e)
     }
 
     /// Translate and attach a `HAVING` predicate.
-    pub(crate) fn set_having(&mut self, pred: &Expr) -> Result<()> {
-        self.having = Some(self.translate_post_expr(pred)?);
+    pub(crate) fn set_having(&mut self, cat: &Catalog, pred: &Expr) -> Result<()> {
+        self.having = Some(self.translate_post_expr(cat, pred)?);
         Ok(())
+    }
+
+    /// The scope of the `Aggregate`'s output row, as a subquery of a post-aggregation
+    /// expression sees it: a `FROM` column is readable only as a grouping key of its own.
+    pub(crate) fn output_scope(&self) -> Scope {
+        let mut group = vec![None; self.base_scope.len()];
+        for (key, g) in self.group_exprs.iter().enumerate() {
+            if let RawExpr::Col { depth: 0, index } = g
+                && let Some(slot @ None) = group.get_mut(*index)
+            {
+                *slot = Some(key);
+            }
+        }
+        self.base_scope.clone().grouped(group)
     }
 
     /// Add (or reuse) an expression in the pre-aggregation projection and return its column index.
@@ -122,7 +167,15 @@ impl AggBuilder {
 
     /// Translate one aggregate function call `f` against `scope` and return its column reference
     /// in the `Aggregate` output schema.
-    pub(crate) fn translate_agg_call(&mut self, scope: &Scope, f: &Function) -> Result<RawExpr> {
+    pub(crate) fn translate_agg_call(
+        &mut self,
+        cat: &Catalog,
+        scope: &Scope,
+        f: &Function,
+    ) -> Result<RawExpr> {
+        if outer_aggregate(cat, scope, f) {
+            return unsupported("outer aggregate");
+        }
         let Function {
             name,
             uses_odbc_syntax,
@@ -158,7 +211,7 @@ impl AggBuilder {
                 FunctionArgumentClause::OrderBy(items) => {
                     for item in items {
                         refuse(item.with_fill.is_some(), "order by WITH FILL")?;
-                        let raw = expr(scope, &item.expr)?;
+                        let raw = expr(cat, scope, &item.expr)?;
                         let col = self.add_pre_expr(raw);
                         order.push(sort_key(col, &item.options)?);
                     }
@@ -178,11 +231,11 @@ impl AggBuilder {
         let filter_col = match filter {
             None => None,
             Some(flt) => {
-                let raw = expr(scope, flt)?;
+                let raw = expr(cat, scope, flt)?;
                 Some(self.add_pre_expr(raw))
             }
         };
-        let (op, arg_cols) = self.translate_agg_args(scope, &name, &list.args, distinct)?;
+        let (op, arg_cols) = self.translate_agg_args(cat, scope, &name, &list.args, distinct)?;
         let col = self.add_call(RawAggCall {
             op,
             args: arg_cols,
@@ -195,6 +248,7 @@ impl AggBuilder {
 
     fn translate_agg_args(
         &mut self,
+        cat: &Catalog,
         scope: &Scope,
         name: &str,
         args: &[FunctionArg],
@@ -203,7 +257,7 @@ impl AggBuilder {
         let single_expr = |builder: &mut Self| -> Result<Vec<usize>> {
             match args {
                 [FunctionArg::Unnamed(FunctionArgExpr::Expr(a))] => {
-                    let raw = expr(scope, a)?;
+                    let raw = expr(cat, scope, a)?;
                     Ok(vec![builder.add_pre_expr(raw)])
                 }
                 [

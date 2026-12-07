@@ -22,7 +22,11 @@ The Core (M1) analyses:
 * `Expr.nullRejects e i`: `e` is not `TRUE` when column `i` is `NULL`.
 * `Expr.respectsKeys`, `Exprs.respectsKeys`: key-equal inputs give key-equal
   results.
-* `Plan.deterministic`: every evaluation has at most one outcome.
+* `Expr.deterministic`, `Exprs.deterministic`, `Plan.deterministic`: every
+  evaluation has at most one outcome.
+
+Expressions hold subqueries (`scalar`, `quant`), so an analysis that must look
+into them is one mutual recursion over expressions and plans.
 
 `notNull` and `nullRejects` share one abstract interpretation, `Expr.truthSet`,
 which computes the truth values an expression may take from what is known about
@@ -41,6 +45,15 @@ variable {D : Dialect}
 
 /-! ## Error-freedom -/
 
+/-- Whether an aggregate call can never raise an error. -/
+def AggCall.errorFree {s : Schema D} {r : D.Ty} (c : AggCall D s r) : Bool :=
+  D.aggErrorFree c.op
+
+/-- Whether every aggregate call in a list can never raise an error. -/
+def AggCalls.errorFree {s : Schema D} : {as : Schema D} → AggCalls D s as → Bool
+  | _, .nil => true
+  | _, .cons c cs => c.errorFree && cs.errorFree
+
 mutual
 
 /-- Whether an expression is guaranteed never to raise a runtime error
@@ -50,7 +63,12 @@ Conservative simplifications (each is sound and can be tightened later):
 * `ite` and `coalesce` require all subexpressions to be error-free, rather than
   ignoring dead branches or checking `notNull` on the first argument of `coalesce`.
 * `eq` requires `D.eqIsKeyEq t = true`, since `LawfulDialect` does not currently
-  have a separate error-freedom flag for `evalEq` at non-`eqIsKeyEq` types. -/
+  have a separate error-freedom flag for `evalEq` at non-`eqIsKeyEq` types.
+* `scalar .errorOnMany` is answered `false`: it fails when its subquery returns
+  two rows. The upgrade is to accept it when `Plan.atMostOneRow` holds of the
+  subquery (`Analyses/Unique.lean`), which needs that analysis to take the
+  constraints this one does not.
+* `scalar .anyRow` and `quant` fail only when their subquery or predicate does. -/
 def Expr.errorFree {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .var _ => true
   | _, .lit _ => true
@@ -63,34 +81,14 @@ def Expr.errorFree {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .isNull a => a.errorFree
   | _, .eq (t := t) a b => D.eqIsKeyEq t && a.errorFree && b.errorFree
   | _, .notDistinct a b => a.errorFree && b.errorFree
+  | _, .scalar .errorOnMany _ => false
+  | _, .scalar .anyRow q => q.errorFree
+  | _, .quant _ q e => q.errorFree && e.errorFree
 
 /-- Whether every expression in a list is guaranteed never to raise a runtime error. -/
 def Exprs.errorFree {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
   | _, .nil => true
   | _, .cons e es => e.errorFree && es.errorFree
-
-end
-
-/-- Whether every expression of `es` at a column that `keep` rejects is
-statically error-free: the condition for dropping those expressions without
-dropping an error. Like `Exprs.errorFree`, `true` is a guarantee
-(`Exprs.errorFreeExcept_sound`) and `false` means "not shown". -/
-def Exprs.errorFreeExcept {Γ : Ctx D} :
-    {ts : Schema D} → Exprs D Γ ts → ({t : D.Ty} → Col ts t → Bool) → Bool
-  | _, .nil, _ => true
-  | _, .cons e es, keep =>
-    (keep .here || e.errorFree) && es.errorFreeExcept fun c => keep (.there c)
-
-/-- Whether an aggregate call can never raise an error. -/
-def AggCall.errorFree {s : Schema D} {r : D.Ty} (c : AggCall D s r) : Bool :=
-  D.aggErrorFree c.op
-
-/-- Whether every aggregate call in a list can never raise an error. -/
-def AggCalls.errorFree {s : Schema D} : {as : Schema D} → AggCalls D s as → Bool
-  | _, .nil => true
-  | _, .cons c cs => c.errorFree && cs.errorFree
-
-mutual
 
 /-- Whether a plan is guaranteed never to raise a runtime error (`SPEC.md` §7):
 every expression in it is error-free.
@@ -119,6 +117,16 @@ def Rows.errorFree {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
   | _, .cons es rs => es.errorFree && rs.errorFree
 
 end
+
+/-- Whether every expression of `es` at a column that `keep` rejects is
+statically error-free: the condition for dropping those expressions without
+dropping an error. Like `Exprs.errorFree`, `true` is a guarantee
+(`Exprs.errorFreeExcept_sound`) and `false` means "not shown". -/
+def Exprs.errorFreeExcept {Γ : Ctx D} :
+    {ts : Schema D} → Exprs D Γ ts → ({t : D.Ty} → Col ts t → Bool) → Bool
+  | _, .nil, _ => true
+  | _, .cons e es, keep =>
+    (keep .here || e.errorFree) && es.errorFreeExcept fun c => keep (.there c)
 
 /-! ## Truth sets -/
 
@@ -209,7 +217,11 @@ always fails:
 * `notDistinct` is non-`NULL`; its truth value is not tracked.
 * Subexpressions are analysed independently, so `x IS NULL AND x IS NOT NULL`
   may be `TRUE`. The ceiling is what follows from each variable's own truth
-  set. -/
+  set.
+* `scalar` and `quant` are unknown: the analysis does not look into a
+  subquery. So `EXISTS (q)` is not seen to be non-`NULL`, although it always
+  is. The upgrade is to read `quant .any q (lit TRUE)` as non-`NULL`, and a
+  `quant` over a plan whose rows make the predicate non-`NULL` likewise. -/
 def Expr.truthSet {Γ : Ctx D} (known : {t : D.Ty} → Var Γ t → TruthSet) :
     {t : D.Ty} → Expr D Γ t → TruthSet
   | _, .var v => known v
@@ -223,6 +235,8 @@ def Expr.truthSet {Γ : Ctx D} (known : {t : D.Ty} → Var Γ t → TruthSet) :
   | _, .isNull a => (a.truthSet known).isNull
   | _, .eq (t := t) a b => .eq (D.eqIsKeyEq t) (a.truthSet known) (b.truthSet known)
   | _, .notDistinct _ _ => .notNull
+  | _, .scalar _ _ => .any
+  | _, .quant _ _ _ => .any
 
 /-- Whether some expression of a list must be `NULL` whenever the list
 evaluates, given what is `known` about each variable. -/
@@ -381,7 +395,11 @@ reasons from two dialect flags only:
   so that key-equal conditions have the same truth value. `LawfulDialect` does
   not promise that `TRUE` and `FALSE` have different keys; if it did, these
   checks could go.
-* `eq` requires `D.eqIsKeyEq` or `D.keyIsId` at the operand type. -/
+* `eq` requires `D.eqIsKeyEq` or `D.keyIsId` at the operand type.
+* `scalar` and `quant` are answered `false`: a subquery may use the outer row
+  in a way that does not respect keys. The upgrade is a plan-level analysis of
+  key respect over the outer frames, checking every expression of the subquery
+  as this one does. -/
 def Expr.respectsKeys {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .var _ => true
   | _, .lit _ => true
@@ -394,6 +412,8 @@ def Expr.respectsKeys {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .isNull a => a.respectsKeys
   | _, .eq (t := t) a b => (D.eqIsKeyEq t || D.keyIsId t) && a.respectsKeys && b.respectsKeys
   | _, .notDistinct a b => a.respectsKeys && b.respectsKeys
+  | _, .scalar _ _ => false
+  | _, .quant _ _ _ => false
 
 /-- Whether every expression in a list gives key-equal results on key-equal inputs. -/
 def Exprs.respectsKeys {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
@@ -413,17 +433,48 @@ def AggCalls.deterministic {s : Schema D} : {as : Schema D} → AggCalls D s as 
   | _, .nil => true
   | _, .cons c cs => c.deterministic && cs.deterministic
 
-/-- Whether a plan is guaranteed to have at most one outcome (`SPEC.md` §7).
-In Core every expression is deterministic, so a plan can have several outcomes
-only at `distinct` or `UNION` without `ALL` over a schema that contains a type
-whose grouping key is not injective (`D.keyIsId t = false`). -/
+mutual
+
+/-- Whether an expression is guaranteed to have at most one outcome
+(`SPEC.md` §7). Every expression without a subquery has one. `scalar .anyRow`
+returns the value of any row of its subquery, so it is answered `false`; the
+upgrade is to accept it when `Plan.atMostOneRow` holds of the subquery.
+`scalar .errorOnMany` and `quant` have one outcome when their subquery and
+predicate do: the value of a one-row bag, an error, and a Kleene `OR` or `AND`
+do not depend on the order of the rows. -/
+def Expr.deterministic {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
+  | _, .var _ => true
+  | _, .lit _ => true
+  | _, .call _ es => es.deterministic
+  | _, .and a b => a.deterministic && b.deterministic
+  | _, .or a b => a.deterministic && b.deterministic
+  | _, .not a => a.deterministic
+  | _, .ite c a b => c.deterministic && a.deterministic && b.deterministic
+  | _, .coalesce a b => a.deterministic && b.deterministic
+  | _, .isNull a => a.deterministic
+  | _, .eq a b => a.deterministic && b.deterministic
+  | _, .notDistinct a b => a.deterministic && b.deterministic
+  | _, .scalar .errorOnMany q => q.deterministic
+  | _, .scalar .anyRow _ => false
+  | _, .quant _ q e => q.deterministic && e.deterministic
+
+/-- Whether every expression in a list is guaranteed to have at most one outcome. -/
+def Exprs.deterministic {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
+  | _, .nil => true
+  | _, .cons e es => e.deterministic && es.deterministic
+
+/-- Whether a plan is guaranteed to have at most one outcome (`SPEC.md` §7): its
+expressions are deterministic, and it has no `distinct` or `UNION` without
+`ALL` over a schema that contains a type whose grouping key is not injective
+(`D.keyIsId t = false`), no order-dependent `limit`, and no aggregate whose
+result depends on the order of its input. -/
 def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .scan _ => true
-  | _, .values _ => true
-  | _, .filter p _ => p.deterministic
-  | _, .project p _ => p.deterministic
+  | _, .values rs => rs.deterministic
+  | _, .filter p e => p.deterministic && e.deterministic
+  | _, .project p es => p.deterministic && es.deterministic
   | s, .distinct p => s.all D.keyIsId && p.deterministic
-  | _, .join _ l r _ => l.deterministic && r.deterministic
+  | _, .join _ l r c => l.deterministic && r.deterministic && c.deterministic
   | s, .setOp .union all l r => (all || s.all D.keyIsId) && l.deterministic && r.deterministic
   | s, .setOp .intersect _ l r => s.all D.keyIsId && l.deterministic && r.deterministic
   | s, .setOp .except _ l r => s.all D.keyIsId && l.deterministic && r.deterministic
@@ -434,5 +485,12 @@ def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
       match g with
       | .scalar => true
       | .keys _ => ks.all D.keyIsId
+
+/-- Whether every row of a `values` plan is guaranteed to have at most one outcome. -/
+def Rows.deterministic {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
+  | _, .nil => true
+  | _, .cons es rs => es.deterministic && rs.deterministic
+
+end
 
 end Sqlemma

@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use conformance::protocol::{Change, FalsifyReport, Relation, ResultSet, Value};
 use conformance::raw::{
-    AggOp, JoinKind, Literal, Operator, RawAggCall, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey,
-    TypeName,
+    AggOp, JoinKind, Literal, Operator, Quant, RawAggCall, RawExpr, RawPlan, RawQuery, ScalarMode,
+    SetOpKind, SortKey, TypeName,
 };
 use conformance::runner::{Engine, EngineError, Runner, default_program};
 
@@ -116,7 +116,7 @@ fn expression_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
     let num = Value::Int;
     let truth = Value::Bool;
     let txt = |s: &str| Value::Text(s.into());
-    vec![
+    let mut cases = vec![
         (op(Operator::Pos, vec![c(0)]), Int, [num(1), num(2)]),
         (op(Operator::Neg, vec![c(0)]), Int, [num(-1), num(-2)]),
         (op(Operator::Add, vec![c(0), int(1)]), Int, [num(2), num(3)]),
@@ -193,6 +193,68 @@ fn expression_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
             },
             Bool,
             [Null, truth(true)],
+        ),
+    ];
+    cases.extend(subquery_cases());
+    cases
+}
+
+/// The subquery expressions over `t`, as `expression_cases`. Correlated: inside a node of the
+/// subquery's plan, and in a quantifier's predicate, `t`'s row is depth 1; a `VALUES` row reads
+/// it at depth 0.
+fn subquery_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
+    use TypeName::{Bool, Int, Text};
+    use Value::Null;
+    let c = RawExpr::col;
+    let num = Value::Int;
+    let truth = Value::Bool;
+    let txt = |s: &str| Value::Text(s.into());
+    vec![
+        (
+            RawExpr::Scalar {
+                mode: ScalarMode::ErrorOnMany,
+                plan: bx(RawPlan::Project {
+                    input: bx(RawPlan::Filter {
+                        input: bx(scan_t()),
+                        pred: RawExpr::Eq(bx(c(0)), bx(RawExpr::Col { depth: 1, index: 0 })),
+                    }),
+                    exprs: vec![c(1)],
+                }),
+            },
+            Text,
+            [txt("a"), Null],
+        ),
+        (
+            RawExpr::Scalar {
+                mode: ScalarMode::AnyRow,
+                plan: bx(RawPlan::Values {
+                    arity: 1,
+                    rows: vec![vec![c(0)]],
+                }),
+            },
+            Int,
+            [num(1), num(2)],
+        ),
+        (
+            RawExpr::Quant {
+                quant: Quant::All,
+                plan: bx(scan_t()),
+                pred: bx(op(
+                    Operator::Ge,
+                    vec![RawExpr::Col { depth: 1, index: 0 }, c(0)],
+                )),
+            },
+            Bool,
+            [truth(false), truth(true)],
+        ),
+        (
+            RawExpr::Quant {
+                quant: Quant::Any,
+                plan: bx(scan_t()),
+                pred: bx(c(2)),
+            },
+            Bool,
+            [truth(true), truth(true)],
         ),
     ]
 }

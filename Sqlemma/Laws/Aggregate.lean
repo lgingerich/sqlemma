@@ -980,13 +980,17 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
             | ok outK => exact ⟨.ok outK, hmap_ok, .ok outD, hod, rfl⟩
 
 /-- Pushing a filter on grouping keys below `Plan.aggregate` is unconditionally
-`RefinesRemoveErr` when the filter respects keys and Boolean grouping keys are
-injective. -/
+`RefinesRemoveErr` when the filter respects keys and is deterministic, and
+Boolean grouping keys are injective. Determinism is needed: the original
+evaluates the filter once per group and the rewrite once per input row, so a
+filter that may answer differently on two rows of one group (a subquery that
+returns any of its rows) can split a group, and its aggregate then has a value
+no original outcome has. -/
 theorem filter_push_aggregate [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s ks as : Schema D} (p : Plan D Γ s) (cols : Cols s ks) (aggs : AggCalls D s as)
     (eKeys : Expr D (.row ks :: Γ) D.boolTy)
     (hrk : Expr.RespectsKeys C (eKeys.rename (Ren.mapHead (Col.inl (b := as)))))
-    (hb : D.keyIsId D.boolTy = true) :
+    (hdet : Expr.Deterministic C eKeys) (hb : D.keyIsId D.boolTy = true) :
     RefinesRemoveErr C
       (.filter (.aggregate p (.keys cols) aggs) (eKeys.rename (Ren.mapHead (Col.inl (b := as)))))
       (.aggregate (.filter p (eKeys.rename (Ren.mapHead fun c => cols.get c))) (.keys cols) aggs) := by
@@ -996,12 +1000,7 @@ theorem filter_push_aggregate [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       ∀ kv, (evalE M (.row kv ρ) eKeys).map truthOf = {f kv} :=
     Classical.axiomOfChoice fun kv => outcomes_eq_singleton_of_nonempty_subsingleton
       (evalE_map_truthOf_nonempty M (.row kv ρ) eKeys)
-      (by
-        have hdet := Expr.deterministic_core (C := C) eKeys M hM (.row kv ρ)
-        intro x hx y hy
-        obtain ⟨a, ha, rfl⟩ := hx
-        obtain ⟨b, hb', rfl⟩ := hy
-        rw [hdet ha hb'])
+      (evalE_map_truthOf_subsingleton M (.row kv ρ) (hdet M hM (.row kv ρ)))
   have hf_key : ∀ kv₁ kv₂, Row.key kv₁ = Row.key kv₂ → f kv₁ = f kv₂ := fun kv₁ kv₂ hkv => by
     have h := evalE_eKeys_map_truthOf_eq_of_key_eq hM ρ eKeys hrk hb hkv
     rw [hf kv₁, hf kv₂] at h
@@ -1023,7 +1022,8 @@ theorem filter_push_aggregate_equiv [LawfulDialect D] {C : List (Constraint D)} 
     {s ks as : Schema D} (p : Plan D Γ s) (cols : Cols s ks) (aggs : AggCalls D s as)
     (eKeys : Expr D (.row ks :: Γ) D.boolTy)
     (hrk : Expr.RespectsKeys C (eKeys.rename (Ren.mapHead (Col.inl (b := as)))))
-    (hb : D.keyIsId D.boolTy = true) (hef : aggs.ErrorFree) :
+    (hdet : Expr.Deterministic C eKeys) (hb : D.keyIsId D.boolTy = true)
+    (hef : aggs.ErrorFree) :
     Equiv C
       (.filter (.aggregate p (.keys cols) aggs) (eKeys.rename (Ren.mapHead (Col.inl (b := as)))))
       (.aggregate (.filter p (eKeys.rename (Ren.mapHead fun c => cols.get c))) (.keys cols) aggs) := by
@@ -1033,12 +1033,7 @@ theorem filter_push_aggregate_equiv [LawfulDialect D] {C : List (Constraint D)} 
       ∀ kv, (evalE M (.row kv ρ) eKeys).map truthOf = {f kv} :=
     Classical.axiomOfChoice fun kv => outcomes_eq_singleton_of_nonempty_subsingleton
       (evalE_map_truthOf_nonempty M (.row kv ρ) eKeys)
-      (by
-        have hdet := Expr.deterministic_core (C := C) eKeys M hM (.row kv ρ)
-        intro x hx y hy
-        obtain ⟨a, ha, rfl⟩ := hx
-        obtain ⟨b, hb', rfl⟩ := hy
-        rw [hdet ha hb'])
+      (evalE_map_truthOf_subsingleton M (.row kv ρ) (hdet M hM (.row kv ρ)))
   have hf_key : ∀ kv₁ kv₂, Row.key kv₁ = Row.key kv₂ → f kv₁ = f kv₂ := fun kv₁ kv₂ hkv => by
     have h := evalE_eKeys_map_truthOf_eq_of_key_eq hM ρ eKeys hrk hb hkv
     rw [hf kv₁, hf kv₂] at h
@@ -1076,8 +1071,11 @@ theorem filterPushAggregate_sound [LawfulDialect D] {C : List (Constraint D)} {�
           cases hren : e.renameOpt (PRen.mapHead Col.dropRight) with
           | none => simp only [hren] at h; cases h
           | some eKeys =>
-            simp only [hren, Option.some.injEq, Prod.mk.injEq] at h
+            simp only [hren] at h
+            obtain ⟨hdet, h⟩ := Option.ite_none_right_eq_some.mp h
+            simp only [Option.some.injEq, Prod.mk.injEq] at h
             obtain ⟨rfl, rfl⟩ := h
+            have hd := Expr.deterministic_sound (C := C) hdet
             rw [Bool.and_eq_true] at hcond
             have he : eKeys.rename (Ren.mapHead (Col.inl (b := as'))) = e :=
               Expr.rename_renameOpt pren_dropRight_rightInv' e hren
@@ -1087,11 +1085,11 @@ theorem filterPushAggregate_sound [LawfulDialect D] {C : List (Constraint D)} {�
             cases hef : aggs.errorFree with
             | true =>
               simp only [↓reduceIte]
-              exact filter_push_aggregate_equiv p'' cols aggs eKeys hrk hcond.2
+              exact filter_push_aggregate_equiv p'' cols aggs eKeys hrk hd hcond.2
                 (AggCalls.errorFree_sound hef)
             | false =>
               simp only [Bool.false_eq_true, ↓reduceIte]
-              exact filter_push_aggregate p'' cols aggs eKeys hrk hcond.2
+              exact filter_push_aggregate p'' cols aggs eKeys hrk hd hcond.2
     | _ => cases h
   | _ => cases h
 

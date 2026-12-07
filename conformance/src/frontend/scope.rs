@@ -1,7 +1,11 @@
 //! Name resolution: the relations a `FROM` clause brings into scope and the positions of their
-//! columns in the concatenated row.
+//! columns in the concatenated row, and the scopes of the enclosing query levels that a
+//! correlated subquery reads.
 
-use super::{Name, Result, fail};
+use std::rc::Rc;
+
+use super::{Name, Reject, Result, fail};
+use crate::raw::RawExpr;
 
 /// One relation in a `FROM` clause.
 #[derive(Clone, Debug)]
@@ -18,6 +22,21 @@ struct Rel {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Scope {
     rels: Vec<Rel>,
+    /// Set when the row this scope names is an `Aggregate`'s output rather than the `FROM` row:
+    /// the group key column of each `FROM` position that is a grouping key on its own. A
+    /// correlated subquery in a `SELECT` list, `HAVING` or `ORDER BY` of an aggregated query
+    /// sees the query's row this way.
+    grouped: Option<Rc<[Option<usize>]>>,
+    /// The scope of the enclosing query level, whose row is one frame further out: a name not
+    /// found here is looked up there (ISO 9075-2, 6.6 <identifier chain>).
+    outer: Option<Rc<Scope>>,
+}
+
+/// The columns of one scope that a name matches, and whether its qualifier names a relation
+/// of the scope.
+struct Lookup {
+    found: Vec<usize>,
+    qualifier_seen: bool,
 }
 
 /// The columns brought in by `*` or `t.*`: their positions and names.
@@ -38,7 +57,31 @@ impl Scope {
     pub(crate) fn single(qualifier: Option<Name>, columns: Vec<Option<Name>>) -> Scope {
         Scope {
             rels: vec![Rel { qualifier, columns }],
+            grouped: None,
+            outer: None,
         }
+    }
+
+    /// An empty scope (no `FROM` row) under `outer`.
+    pub(crate) fn empty(outer: Option<Rc<Scope>>) -> Scope {
+        Scope {
+            rels: Vec::new(),
+            grouped: None,
+            outer,
+        }
+    }
+
+    /// The scope with `outer` as its enclosing query level.
+    pub(crate) fn with_outer(mut self, outer: Option<Rc<Scope>>) -> Scope {
+        self.outer = outer;
+        self
+    }
+
+    /// The scope as an `Aggregate`'s output row sees it: position `p` of the `FROM` row is group
+    /// key column `group[p]`, and a position that is not a grouping key cannot be read.
+    pub(crate) fn grouped(mut self, group: Vec<Option<usize>>) -> Scope {
+        self.grouped = Some(group.into());
+        self
     }
 
     /// The scope of a join: `self`'s columns, then `right`'s. PostgreSQL rejects a `FROM` clause
@@ -67,8 +110,8 @@ impl Scope {
         })
     }
 
-    /// The position of column `column`, qualified by `qualifier` if given.
-    pub(crate) fn resolve(&self, qualifier: Option<&str>, column: &str) -> Result<usize> {
+    /// The columns of this scope alone that the name matches.
+    fn lookup(&self, qualifier: Option<&str>, column: &str) -> Lookup {
         let mut found = Vec::new();
         let mut qualifier_seen = false;
         for (start, rel) in self.positioned() {
@@ -84,18 +127,66 @@ impl Scope {
                     .map(|(position, _)| position),
             );
         }
-        let shown = || match qualifier {
-            Some(q) => format!("{q}.{column}"),
-            None => column.to_owned(),
-        };
-        match found.as_slice() {
-            [position] => Ok(*position),
-            [] if qualifier.is_some() && !qualifier_seen => {
-                fail(format!("unknown table in {}", shown()))
-            }
-            [] => fail(format!("unknown column {}", shown())),
-            _ => fail(format!("ambiguous column {}", shown())),
+        Lookup {
+            found,
+            qualifier_seen,
         }
+    }
+
+    /// The position of column `column` in this scope's own row, qualified by `qualifier` if
+    /// given; enclosing query levels are not searched.
+    pub(crate) fn resolve(&self, qualifier: Option<&str>, column: &str) -> Result<usize> {
+        let lookup = self.lookup(qualifier, column);
+        match lookup.found.as_slice() {
+            [position] => Ok(*position),
+            _ => Err(not_found(qualifier, column, &lookup)),
+        }
+    }
+
+    /// The column a name denotes, searching this scope and then each enclosing query level
+    /// outward; the column's depth is the number of levels crossed. As in PostgreSQL
+    /// (`colNameToVar`, `refnameNamespaceItem`), the innermost level with a match wins, a name
+    /// two columns of one level match is ambiguous there, and a qualifier that names a relation
+    /// of a level stops the search at that level even if the relation lacks the column.
+    pub(crate) fn resolve_column(&self, qualifier: Option<&str>, column: &str) -> Result<RawExpr> {
+        let mut scope = self;
+        let mut depth = 0;
+        loop {
+            let lookup = scope.lookup(qualifier, column);
+            match (lookup.found.as_slice(), &scope.outer) {
+                ([position], _) => return scope.column(depth, *position, qualifier, column),
+                ([], Some(outer)) if qualifier.is_none() || !lookup.qualifier_seen => {
+                    scope = outer;
+                    depth += 1;
+                }
+                _ => return Err(not_found(qualifier, column, &lookup)),
+            }
+        }
+    }
+
+    /// Position `position` of this scope's row, read from `depth` frames inward.
+    fn column(
+        &self,
+        depth: usize,
+        position: usize,
+        qualifier: Option<&str>,
+        column: &str,
+    ) -> Result<RawExpr> {
+        let index = match &self.grouped {
+            None => position,
+            Some(group) => match group.get(position) {
+                Some(Some(key)) => *key,
+                _ => {
+                    // PostgreSQL: "subquery uses ungrouped column ... from outer query"
+                    // (`check_ungrouped_columns_walker`).
+                    return fail(format!(
+                        "subquery uses ungrouped column {} from outer query",
+                        shown(qualifier, column)
+                    ));
+                }
+            },
+        };
+        Ok(RawExpr::Col { depth, index })
     }
 
     /// The total number of columns in scope.
@@ -120,6 +211,23 @@ impl Scope {
             None => fail(format!("unknown table {qualifier}")),
         }
     }
+}
+
+fn shown(qualifier: Option<&str>, column: &str) -> String {
+    match qualifier {
+        Some(q) => format!("{q}.{column}"),
+        None => column.to_owned(),
+    }
+}
+
+/// Why a name matched no column of a scope, or several.
+fn not_found(qualifier: Option<&str>, column: &str, lookup: &Lookup) -> Reject {
+    let shown = shown(qualifier, column);
+    Reject::Fail(match lookup.found.as_slice() {
+        [] if qualifier.is_some() && !lookup.qualifier_seen => format!("unknown table in {shown}"),
+        [] => format!("unknown column {shown}"),
+        _ => format!("ambiguous column {shown}"),
+    })
 }
 
 #[cfg(test)]

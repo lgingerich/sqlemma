@@ -7,19 +7,13 @@ public import Sqlemma.Core.Lawful
 public import Sqlemma.Core.OuterJoin
 
 /-!
-# Soundness of `errorFree`, and determinism of Core expressions
+# Soundness of `errorFree`
 
 The `errorFree` analysis of `Analyses/Static.lean` implies the semantic
 properties of `Analyses/Property.lean` (`SPEC.md` §7): `Expr.errorFree_sound`,
 `Exprs.errorFree_sound`, `Plan.errorFree_sound`, and `Exprs.errorFreeExcept_sound`
-for the check projection pruning uses.
-
-Also here: every Core expression and expression list is deterministic
-(`Expr.deterministic_core`, `Exprs.deterministic_core`). That has no analysis
-until the M2 `deterministic` analysis on plans; its proof is the same induction
-as the one for errors, with `Outcomes.subsingleton_bind` and
-`Outcomes.subsingleton_both` in place of `Outcomes.error_not_mem_bind` and
-`Outcomes.error_not_mem_both`.
+for the check projection pruning uses. Expressions hold subqueries, so the
+proof is one induction over expressions and plans.
 -/
 
 @[expose] public section
@@ -29,6 +23,32 @@ namespace Sqlemma
 variable {D : Dialect}
 
 /-! ## Soundness of `errorFree` -/
+
+private theorem evalAggCall_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D} {r : D.Ty}
+    (c : AggCall D s r) (grp : Bag D s) (h : c.errorFree = true) :
+    .error () ∉ evalAggCall env c grp := by
+  rintro ⟨xs, _, heq⟩
+  exact LawfulDialect.aggErrorFree_spec c.op h env xs heq.symm
+
+private theorem evalAggCalls_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D} :
+    {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
+    aggs.errorFree = true → .error () ∉ evalAggCalls env aggs grp
+  | _, .nil, _, _ => Outcomes.error_not_mem_pure _
+  | _, .cons c cs, grp, h => by
+    simp only [AggCalls.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both
+      (evalAggCall_errorFree env c grp h.1)
+      (evalAggCalls_errorFree env cs grp h.2)
+      (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
+
+/-- A scalar subquery in `anyRow` mode never fails on its own. -/
+private theorem error_not_mem_scalarOutcomes_anyRow {t : D.Ty} (b : Bag D [t]) :
+    .error () ∉ scalarOutcomes .anyRow b := by
+  rintro ⟨xs, _, heq⟩
+  match xs, heq with
+  | [], h => cases h
+  | [.cons _ .nil], h => cases h
+  | .cons _ .nil :: _ :: _, h => cases h
 
 mutual
 
@@ -84,6 +104,14 @@ theorem evalE_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valua
     simp only [Expr.errorFree, Bool.and_eq_true] at h
     exact Outcomes.error_not_mem_both (evalE_errorFree M ρ a h.1) (evalE_errorFree M ρ b h.2)
       (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
+  | _, .scalar .anyRow q, h =>
+    Outcomes.error_not_mem_bind (eval_errorFree M ρ q h) fun b _ =>
+      error_not_mem_scalarOutcomes_anyRow b
+  | _, .quant k q e, h => by
+    simp only [Expr.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_bind (eval_errorFree M ρ q h.1) fun b _ =>
+      Outcomes.error_not_mem_map (error_not_mem_evalQuant k b fun r =>
+        Outcomes.error_not_mem_map (evalE_errorFree M (.row r ρ) e h.2))
 
 /-- If `es.errorFree = true`, then `evalEs M ρ es` never contains `.error ()`. -/
 theorem evalEs_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
@@ -93,27 +121,6 @@ theorem evalEs_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valu
     simp only [Exprs.errorFree, Bool.and_eq_true] at h
     exact Outcomes.error_not_mem_both (evalE_errorFree M ρ e h.1) (evalEs_errorFree M ρ es h.2)
       (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
-
-end
-
-private theorem evalAggCall_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D} {r : D.Ty}
-    (c : AggCall D s r) (grp : Bag D s) (h : c.errorFree = true) :
-    .error () ∉ evalAggCall env c grp := by
-  rintro ⟨xs, _, heq⟩
-  exact LawfulDialect.aggErrorFree_spec c.op h env xs heq.symm
-
-private theorem evalAggCalls_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D} :
-    {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
-    aggs.errorFree = true → .error () ∉ evalAggCalls env aggs grp
-  | _, .nil, _, _ => Outcomes.error_not_mem_pure _
-  | _, .cons c cs, grp, h => by
-    simp only [AggCalls.errorFree, Bool.and_eq_true] at h
-    exact Outcomes.error_not_mem_both
-      (evalAggCall_errorFree env c grp h.1)
-      (evalAggCalls_errorFree env cs grp h.2)
-      (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
-
-mutual
 
 /-- If `p.errorFree = true`, then `eval M ρ p` never contains `.error ()`. -/
 theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
@@ -233,74 +240,18 @@ theorem Exprs.errorFreeExcept_sound [LawfulDialect D] {C : List (Constraint D)} 
     Expr.ErrorFree C (es.get c) :=
   Expr.errorFree_sound (Exprs.errorFree_get_of_errorFreeExcept es h c hc)
 
-/-! ## Determinism of Core expressions -/
-
-mutual
-
-/-- Every Core (M1) scalar expression has at most one outcome under `evalE`. -/
-theorem evalE_subsingleton (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
-    {t : D.Ty} → (e : Expr D Γ t) → (evalE M ρ e).Subsingleton
-  | _, .var _ => Set.subsingleton_singleton
-  | _, .lit _ => Set.subsingleton_singleton
-  | _, .call _ es =>
-    Outcomes.subsingleton_bind (evalEs_subsingleton M ρ es) (fun _ => Set.subsingleton_singleton)
-  | _, .and a b =>
-    Outcomes.subsingleton_both (evalE_subsingleton M ρ a) (evalE_subsingleton M ρ b)
-      (fun _ _ => Set.subsingleton_singleton)
-  | _, .or a b =>
-    Outcomes.subsingleton_both (evalE_subsingleton M ρ a) (evalE_subsingleton M ρ b)
-      (fun _ _ => Set.subsingleton_singleton)
-  | _, .not a =>
-    Outcomes.subsingleton_bind (evalE_subsingleton M ρ a) (fun _ => Set.subsingleton_singleton)
-  | _, .ite c a b =>
-    Outcomes.subsingleton_bind (evalE_subsingleton M ρ c) fun x => by
-      by_cases hx : truthOf x = some true
-      · simp only [hx, ↓reduceIte]; exact evalE_subsingleton M ρ a
-      · simp only [hx, ↓reduceIte]; exact evalE_subsingleton M ρ b
-  | _, .coalesce a b =>
-    Outcomes.subsingleton_bind (evalE_subsingleton M ρ a) fun x => by
-      cases x with
-      | some _ => exact Set.subsingleton_singleton
-      | none => exact evalE_subsingleton M ρ b
-  | _, .isNull a =>
-    Outcomes.subsingleton_bind (evalE_subsingleton M ρ a) (fun _ => Set.subsingleton_singleton)
-  | _, .eq a b =>
-    Outcomes.subsingleton_both (evalE_subsingleton M ρ a) (evalE_subsingleton M ρ b) fun x y => by
-      cases x <;> cases y <;> exact Set.subsingleton_singleton
-  | _, .notDistinct a b =>
-    Outcomes.subsingleton_both (evalE_subsingleton M ρ a) (evalE_subsingleton M ρ b)
-      (fun _ _ => Set.subsingleton_singleton)
-
-/-- Every Core (M1) expression list has at most one outcome under `evalEs`. -/
-theorem evalEs_subsingleton (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
-    {ts : Schema D} → (es : Exprs D Γ ts) → (evalEs M ρ es).Subsingleton
-  | _, .nil => Set.subsingleton_singleton
-  | _, .cons e es =>
-    Outcomes.subsingleton_both (evalE_subsingleton M ρ e) (evalEs_subsingleton M ρ es)
-      (fun _ _ => Set.subsingleton_singleton)
-
-end
-
-/-- Every Core (M1) expression is semantically deterministic under any constraints `C`. -/
-theorem Expr.deterministic_core (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty}
-    (e : Expr D Γ t) : Expr.Deterministic C e :=
-  fun M _ ρ => evalE_subsingleton M ρ e
-
-/-- Every Core (M1) expression list is semantically deterministic under any constraints `C`. -/
-theorem Exprs.deterministic_core (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
-    (es : Exprs D Γ ts) : Exprs.Deterministic C es :=
-  fun M _ ρ => evalEs_subsingleton M ρ es
-
 /-! ## Non-vacuity examples
 
 The example of a column equality, which is error-free only at a type with
 `eqIsKeyEq`, is in `Dialects/PostgresLawful.lean`, where a concrete dialect
 discharges the flag. -/
 
-/-- Concrete example: every Core expression is deterministic. -/
-example (s : Schema D) :
-    Expr.Deterministic (D := D) [] (.lit (some (D.ofBool true)) : Expr D [.row s] D.boolTy) :=
-  Expr.deterministic_core [] _
+/-- Concrete example: `EXISTS (SELECT * FROM t WHERE c IS NULL)` cannot fail. -/
+example [LawfulDialect D] (u : D.Ty) :
+    Expr.ErrorFree (D := D) (Γ := []) []
+      (.quant .any (.filter (.scan ⟨"t", [u]⟩) (.isNull (.var (.here .here))))
+        (.lit (some (D.ofBool true)))) :=
+  Expr.errorFree_sound rfl
 
 /-- Concrete example: a `DISTINCT` over a filter with an `IS NULL` predicate on a
 base table cannot fail. -/

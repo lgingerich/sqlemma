@@ -741,25 +741,18 @@ theorem evalOuterJoin_ofList {a b : Schema D} (includeRight : Bool)
   · intro hr
     exact ⟨ls, rs, rfl, rfl, hr⟩
 
-/-- `evalOuterJoin` preserves `Outcomes.Rel g` when the original predicate is total. -/
+/-- `evalOuterJoin` preserves `Outcomes.Rel g`. -/
 theorem Outcomes.Rel.evalOuterJoin {g : Guarantee} {a b : Schema D} (includeRight : Bool)
     (bl : Bag D a) (br : Bag D b) {p₁ p₂ : Row D a → Row D b → Outcomes (Option Bool)}
-    (hne : ∀ x y, (p₁ x y).Nonempty) (hp : ∀ x y, Outcomes.Rel g (p₁ x y) (p₂ x y)) :
+    (hp : ∀ x y, Outcomes.Rel g (p₁ x y) (p₂ x y)) :
     Outcomes.Rel g (Sqlemma.evalOuterJoin includeRight bl br p₁)
       (Sqlemma.evalOuterJoin includeRight bl br p₂) := by
   refine Quotient.inductionOn₂ bl br fun ls rs => ?_
   change Outcomes.Rel g (Sqlemma.evalOuterJoin includeRight (ls : Bag D a) (rs : Bag D b) p₁)
     (Sqlemma.evalOuterJoin includeRight (ls : Bag D a) (rs : Bag D b) p₂)
   rw [evalOuterJoin_ofList, evalOuterJoin_ofList]
-  refine Outcomes.Rel.map _ (Outcomes.Rel.evalListMap
-    (fun x => evalListMap_nonempty' (fun y => by
-      obtain ⟨v, hv⟩ := hne x y
-      exact ⟨v.map (· == some true), v, hv, rfl⟩) rs)
-    (fun x => Outcomes.Rel.evalListMap
-      (fun y => by
-        obtain ⟨v, hv⟩ := hne x y
-        exact ⟨v.map (· == some true), v, hv, rfl⟩)
-      (fun y => Outcomes.Rel.map _ (hp x y)) rs) ls)
+  exact Outcomes.Rel.map _ (Outcomes.Rel.evalListMap
+    (fun x => Outcomes.Rel.evalListMap (fun y => Outcomes.Rel.map _ (hp x y)) rs) ls)
 
 /-- An outer join with an error-free condition cannot fail. -/
 theorem error_not_mem_evalOuterJoin {a b : Schema D} (includeRight : Bool)

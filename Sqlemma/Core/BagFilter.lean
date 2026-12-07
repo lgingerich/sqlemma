@@ -108,24 +108,22 @@ namespace Outcomes.Rel
 
 variable {α : Type}
 
-/-- `evalListFilter` preserves `Outcomes.Rel g` when the original predicate is total. -/
+/-- `evalListFilter` preserves `Outcomes.Rel g`. -/
 theorem evalListFilter {g : Guarantee} {p₁ p₂ : α → Outcomes (Option Bool)}
-    (hne : ∀ x, (p₁ x).Nonempty) (hp : ∀ x, Outcomes.Rel g (p₁ x) (p₂ x)) :
+    (hp : ∀ x, Outcomes.Rel g (p₁ x) (p₂ x)) :
     ∀ xs : List α, Outcomes.Rel g (Sqlemma.evalListFilter xs p₁) (Sqlemma.evalListFilter xs p₂)
   | [] => refl g _
-  | x :: xs =>
-    both (hne x) (evalListFilter_nonempty hne xs) (hp x) (evalListFilter hne hp xs)
-      (fun _ _ => refl g _)
+  | x :: xs => both (hp x) (evalListFilter hp xs) (fun _ _ => refl g _)
 
-/-- `evalBagFilter` preserves `Outcomes.Rel g` when the original predicate is total. -/
+/-- `evalBagFilter` preserves `Outcomes.Rel g`. -/
 theorem evalBagFilter {g : Guarantee} (b : Multiset α) {p₁ p₂ : α → Outcomes (Option Bool)}
-    (hne : ∀ x, (p₁ x).Nonempty) (hp : ∀ x, Outcomes.Rel g (p₁ x) (p₂ x)) :
+    (hp : ∀ x, Outcomes.Rel g (p₁ x) (p₂ x)) :
     Outcomes.Rel g (Sqlemma.evalBagFilter b p₁) (Sqlemma.evalBagFilter b p₂) := by
   refine Quotient.inductionOn b fun xs => ?_
   change Outcomes.Rel g (Sqlemma.evalBagFilter (xs : Multiset α) p₁)
     (Sqlemma.evalBagFilter (xs : Multiset α) p₂)
   rw [evalBagFilter_ofList, evalBagFilter_ofList]
-  exact map Multiset.ofList (evalListFilter hne hp xs)
+  exact map Multiset.ofList (evalListFilter hp xs)
 
 end Outcomes.Rel
 

@@ -78,18 +78,6 @@ private theorem evalListMap_nonempty {α β : Type} {f : α → Outcomes β} :
   | [], _ => ⟨.ok [], rfl⟩
   | a :: xs, hf => Outcomes.both_nonempty (hf a) (evalListMap_nonempty xs hf) (fun _ _ => ⟨_, rfl⟩)
 
-private theorem exists_target_of_ok_mem_evalListMap' {α β : Type} {f : α → Outcomes β} :
-    ∀ {xs : List α} {ys : List β}, .ok ys ∈ evalListMap xs f →
-      ∀ x ∈ xs, ∃ y ∈ ys, .ok y ∈ f x
-  | [], _, _, _, hx => nomatch hx
-  | a :: xs, ys, h, x, hx => by
-    obtain ⟨b, bs, hb, hbs, hc⟩ := Outcomes.ok_mem_both.mp h
-    cases Outcomes.ok_mem_pure.mp hc
-    rcases List.mem_cons.mp hx with rfl | hx'
-    · exact ⟨b, List.mem_cons_self, hb⟩
-    · obtain ⟨y, hy, hxy⟩ := exists_target_of_ok_mem_evalListMap' hbs x hx'
-      exact ⟨y, List.mem_cons_of_mem _ hy, hxy⟩
-
 private theorem sliceRows_some_zero {α : Type} (offset : Nat) (xs : List α) :
     sliceRows offset (some 0) xs = [] := by
   simp only [sliceRows, List.take_zero]
@@ -325,6 +313,8 @@ private theorem pullThroughExprs_cmpVal {M : Model D} {Γ : Ctx D} {ρ : Valuati
   | isNull _ => cases hp
   | eq _ _ => cases hp
   | notDistinct _ _ => cases hp
+  | scalar _ _ => cases hp
+  | quant _ _ _ => cases hp
 
 private theorem pullSortKeys_cmpRows {M : Model D} {Γ : Ctx D} {ρ : Valuation D Γ}
     {s ts : Schema D} (es : Exprs D (.row s :: Γ) ts) :
@@ -395,8 +385,150 @@ private theorem lift_sorted_map {α β : Type} {Rα : α → α → Prop} {Rβ :
       have hkz : k z ∈ ys := by rw [← hxs'_map]; exact List.mem_map_of_mem hz
       exact hcmp x hxb z (hsub z hzb') (hpw.1 (k z) hkz)
 
+/-- A list of values is an outcome of `evalListMap xs f` exactly when it pairs up
+with `xs`, each value an outcome of `f` on its element. -/
+private theorem ok_mem_evalListMap_iff {α β : Type} {f : α → Outcomes β} :
+    ∀ (xs : List α) (ys : List β), .ok ys ∈ evalListMap xs f ↔
+      ∃ ps : List (α × β), ps.map Prod.fst = xs ∧ ps.map Prod.snd = ys ∧
+        ∀ p ∈ ps, .ok p.2 ∈ f p.1
+  | [], ys => by
+    simp only [evalListMap, Outcomes.ok_mem_pure]
+    constructor
+    · rintro rfl; exact ⟨[], rfl, rfl, fun _ h => nomatch h⟩
+    · rintro ⟨ps, h1, rfl, _⟩
+      rw [List.map_eq_nil_iff.mp h1]; rfl
+  | x :: xs, ys => by
+    simp only [evalListMap, Outcomes.ok_mem_both, Outcomes.ok_mem_pure]
+    constructor
+    · rintro ⟨y, ys', hy, hys', rfl⟩
+      obtain ⟨ps, h1, h2, h3⟩ := (ok_mem_evalListMap_iff xs ys').mp hys'
+      refine ⟨(x, y) :: ps, by rw [List.map_cons, h1], by rw [List.map_cons, h2], ?_⟩
+      intro p hp
+      rcases List.mem_cons.mp hp with rfl | hp
+      · exact hy
+      · exact h3 p hp
+    · rintro ⟨_ | ⟨p, ps⟩, h1, h2, h3⟩
+      · cases h1
+      · simp only [List.map_cons, List.cons.injEq] at h1 h2
+        obtain ⟨rfl, rfl⟩ := h1
+        obtain ⟨rfl, rfl⟩ := h2
+        exact ⟨p.2, ps.map Prod.snd, h3 p List.mem_cons_self,
+          (ok_mem_evalListMap_iff _ _).mpr
+            ⟨ps, rfl, rfl, fun q hq => h3 q (List.mem_cons_of_mem _ hq)⟩, rfl⟩
+
+/-- A bag of values is an outcome of `evalBagMap b f` exactly when it pairs up
+with `b`, each value an outcome of `f` on its element. -/
+private theorem ok_mem_evalBagMap_iff {α β : Type} {f : α → Outcomes β}
+    {b : Multiset α} {c : Multiset β} :
+    .ok c ∈ evalBagMap b f ↔ ∃ ps : List (α × β),
+      ((ps.map Prod.fst : List α) : Multiset α) = b ∧
+      ((ps.map Prod.snd : List β) : Multiset β) = c ∧ ∀ p ∈ ps, .ok p.2 ∈ f p.1 := by
+  constructor
+  · rintro ⟨xs, rfl, h⟩
+    obtain ⟨ys, hys, h⟩ := Outcomes.ok_mem_map.mp h
+    obtain ⟨ps, h1, h2, h3⟩ := (ok_mem_evalListMap_iff xs ys).mp hys
+    exact ⟨ps, by rw [h1], by rw [h2, h], h3⟩
+  · rintro ⟨ps, rfl, rfl, h3⟩
+    exact ⟨ps.map Prod.fst, rfl, Outcomes.ok_mem_map.mpr
+      ⟨ps.map Prod.snd, (ok_mem_evalListMap_iff _ _).mpr ⟨ps, rfl, rfl, h3⟩, rfl⟩⟩
+
+/-- `evalListMap` fails only where its function fails on some element. -/
+private theorem exists_error_of_error_mem_evalListMap {α β : Type} {f : α → Outcomes β} :
+    ∀ xs : List α, .error () ∈ evalListMap xs f → ∃ x ∈ xs, .error () ∈ f x
+  | [], h => absurd h (Outcomes.error_not_mem_pure _)
+  | x :: xs, h => by
+    obtain ⟨rx, hrx, ry, hry, hm⟩ := h
+    cases rx with
+    | error u => cases u; exact ⟨x, List.mem_cons_self, hrx⟩
+    | ok a =>
+      cases ry with
+      | error u =>
+        cases u
+        obtain ⟨x', hx', he⟩ := exists_error_of_error_mem_evalListMap xs hry
+        exact ⟨x', List.mem_cons_of_mem _ hx', he⟩
+      | ok _ => exact absurd hm (Outcomes.error_not_mem_pure _)
+
+/-- `evalListMap` of a function with an outcome everywhere fails wherever the
+function can fail on an element. -/
+private theorem error_mem_evalListMap {α β : Type} {f : α → Outcomes β}
+    (hne : ∀ x, (f x).Nonempty) {x : α} (hx : .error () ∈ f x) :
+    ∀ xs : List α, x ∈ xs → .error () ∈ evalListMap xs f
+  | [], h => nomatch h
+  | a :: as, h => by
+    rcases List.mem_cons.mp h with rfl | h'
+    · exact Outcomes.error_mem_both_left (evalListMap_nonempty as hne) hx
+    · exact Outcomes.error_mem_both_right (hne a) (error_mem_evalListMap hne hx as h')
+
+/-- Values chosen for every element of a list, as pairs in the list's order. -/
+private theorem exists_pairs {α β : Type} {G : α → β → Prop} :
+    ∀ l : List α, (∀ x ∈ l, ∃ y, G x y) →
+      ∃ ps : List (α × β), ps.map Prod.fst = l ∧ ∀ p ∈ ps, G p.1 p.2
+  | [], _ => ⟨[], rfl, fun _ h => nomatch h⟩
+  | x :: l, h => by
+    obtain ⟨y, hy⟩ := h x List.mem_cons_self
+    obtain ⟨ps, h1, h2⟩ := exists_pairs l fun z hz => h z (List.mem_cons_of_mem _ hz)
+    refine ⟨(x, y) :: ps, by rw [List.map_cons, h1], fun p hp => ?_⟩
+    rcases List.mem_cons.mp hp with rfl | hp
+    · exact hy
+    · exact h2 p hp
+
+/-- The window of `A ++ W ++ Z`, where `A` and `W` are as long as the part of a
+list before its window and the window itself and the three as long as the list,
+is `W`. -/
+private theorem sliceRows_append {α β : Type} (offset : Nat) (fetch : Option Nat)
+    (xs : List α) (A W Z : List β) (hA : A.length = (xs.take offset).length)
+    (hW : W.length = (sliceRows offset fetch xs).length)
+    (hlen : A.length + W.length + Z.length = xs.length) :
+    sliceRows offset fetch (A ++ W ++ Z) = W := by
+  cases fetch with
+  | none =>
+    simp only [sliceRows, List.length_drop, List.length_take] at hA hW ⊢
+    rw [List.length_eq_zero_iff.mp (show Z.length = 0 by omega), List.append_nil,
+      List.drop_append, List.drop_eq_nil_of_le (by omega), List.nil_append]
+    by_cases h : offset ≤ xs.length
+    · rw [show offset - A.length = 0 by omega, List.drop_zero]
+    · rw [List.length_eq_zero_iff.mp (show W.length = 0 by omega), List.drop_nil]
+  | some n =>
+    simp only [sliceRows, List.length_drop, List.length_take] at hA hW ⊢
+    rw [List.append_assoc, List.drop_append, List.drop_eq_nil_of_le (by omega), List.nil_append]
+    by_cases h : offset ≤ xs.length
+    · rw [show offset - A.length = 0 by omega, List.drop_zero, List.take_append,
+        List.take_of_length_le (by omega)]
+      by_cases h' : n ≤ xs.length - offset
+      · rw [show n - W.length = 0 by omega, List.take_zero, List.append_nil]
+      · rw [List.length_eq_zero_iff.mp (show Z.length = 0 by omega), List.take_nil,
+          List.append_nil]
+    · rw [List.length_eq_zero_iff.mp (show W.length = 0 by omega),
+        List.length_eq_zero_iff.mp (show Z.length = 0 by omega), List.append_nil, List.drop_nil,
+        List.take_nil]
+
+/-- A list split at the edges of its window. -/
+private theorem take_append_sliceRows_append {α : Type} (offset : Nat) (fetch : Option Nat)
+    (xs : List α) :
+    xs.take offset ++ sliceRows offset fetch xs ++
+      xs.drop (offset + (sliceRows offset fetch xs).length) = xs := by
+  cases fetch with
+  | none =>
+    simp only [sliceRows]
+    have h : xs.drop (offset + (xs.drop offset).length) = [] :=
+      List.drop_eq_nil_of_le (by simp only [List.length_drop]; omega)
+    rw [h, List.append_nil, List.take_append_drop]
+  | some n =>
+    simp only [sliceRows]
+    have h : xs.drop (offset + ((xs.drop offset).take n).length) =
+        (xs.drop offset).drop n := by
+      rw [List.drop_drop, List.length_take]
+      rcases Nat.le_total n (xs.drop offset).length with h | h
+      · rw [Nat.min_eq_left h]
+      · rw [Nat.min_eq_right h,
+          List.drop_eq_nil_of_le (by simp only [List.length_drop] at h ⊢; omega),
+          List.drop_eq_nil_of_le (by simp only [List.length_drop] at h ⊢; omega)]
+    rw [h, List.append_assoc, List.take_append_drop, List.take_append_drop]
+
 /-- On one bag `b`, pushing `limit` below `project es` (when `pullSortKeys es keys = some keys'`)
-satisfies `RefinesRemoveErr` unconditionally, and `Equiv` when `es` is error-free. -/
+satisfies `RefinesRemoveErr`, and `Equiv` when `es` is error-free. No determinism is
+needed: an outcome of either side pairs each row with one value of `es` on it, and
+the sort keys read only columns that `es` copies. -/
 private theorem limit_project_bag [LawfulDialect D] {C : List (Constraint D)}
     {M : Model D} (hM : M ⊨ C) {Γ : Ctx D} (ρ : Valuation D Γ)
     {s ts : Schema D} (es : Exprs D (.row s :: Γ) ts)
@@ -410,123 +542,134 @@ private theorem limit_project_bag [LawfulDialect D] {C : List (Constraint D)}
     Outcomes.Rel .refinesRemoveErr lhs rhs ∧
     (es.ErrorFree C → lhs = rhs) := by
   dsimp only
-  obtain ⟨f, hf⟩ : ∃ f : Row D s → Except Unit (Row D ts),
-      ∀ r, evalEs M (.row r ρ) es = {f r} :=
-    Classical.axiomOfChoice fun r => outcomes_eq_singleton_of_nonempty_subsingleton
-      (evalEs_nonempty M (.row r ρ) es)
-      (Exprs.deterministic_core (C := C) es M hM (.row r ρ))
-  have hf_eq : (fun r => evalEs M (.row r ρ) es) = (fun r => {f r}) := funext hf
-  simp only [hf_eq]
-  by_cases herr : ∃ r ∈ b, f r = .error ()
-  · have hlhs : (evalBagMap b fun r => {f r}).bind (limitOutcomes keys fetch offset) =
-        Outcomes.err := by
-      have hbm : evalBagMap b (fun r => {f r}) = Outcomes.err := by
-        obtain ⟨r₀, hr₀, hfr₀⟩ := herr
-        ext o
-        simp only [Outcomes.err, Set.mem_singleton_iff]
-        constructor
-        · rintro ⟨xs, hxs, ho⟩
-          obtain ⟨ys, hys, rfl⟩ := ho
-          cases ys with
-          | error u => cases u; rfl
-          | ok ys' =>
-            have hmem : r₀ ∈ xs := by rw [← Multiset.mem_coe, hxs]; exact hr₀
-            have hok := exists_target_of_ok_mem_evalListMap' hys r₀ hmem
-            obtain ⟨y, _, hy⟩ := hok
-            rw [Set.mem_singleton_iff, hfr₀] at hy
-            cases hy
-        · rintro rfl
-          refine ⟨b.toList, Multiset.coe_toList b, .error (), ?_, rfl⟩
-          have hmem : r₀ ∈ b.toList := Multiset.mem_toList.mpr hr₀
-          have hne : ∀ x, ({f x} : Outcomes (Row D ts)).Nonempty := fun x => ⟨f x, rfl⟩
-          clear hr₀
-          generalize hl : b.toList = l at hmem
-          clear hl
-          induction l with
-          | nil => cases hmem
-          | cons a as ih =>
-            rcases List.mem_cons.mp hmem with rfl | hmem'
-            · exact Outcomes.error_mem_both_left (evalListMap_nonempty as hne) (by dsimp only; rw [hfr₀]; rfl)
-            · exact Outcomes.error_mem_both_right (hne a) (ih hmem')
-      rw [hbm, Outcomes.bind_err]
-    rw [hlhs]
-    refine ⟨fun h => absurd rfl h, fun hef => ?_⟩
-    obtain ⟨r₀, _, hfr₀⟩ := herr
-    have hmem : .error () ∈ evalEs M (.row r₀ ρ) es := by rw [hf r₀, hfr₀]; rfl
-    exact absurd hmem (hef M hM (.row r₀ ρ))
-  · push Not at herr
-    obtain ⟨k, hk⟩ : ∃ k : Row D s → Row D ts, ∀ r ∈ b, f r = .ok (k r) := by
-      refine ⟨fun r => match f r with | .ok v => v | .error () => Row.nulls ts, fun r hr => ?_⟩
-      cases hfr : f r with
-      | error u => cases u; exact absurd hfr (herr r hr)
-      | ok v => simp only [hfr]
-    have hmap_sub : ∀ b' : Bag D s, (∀ r ∈ b', r ∈ b) →
-        evalBagMap b' (fun r => {f r}) = Outcomes.pure (b'.map k) := by
-      intro b' hsub
-      have hcongr : evalBagMap b' (fun r => {f r}) = evalBagMap b' (fun r => Outcomes.pure (k r)) :=
-        evalBagMap_congr fun r hr => by rw [hk r (hsub r hr)]; rfl
-      rw [hcongr, evalBagMap_pure]
-    have hcmp : ∀ x ∈ b, ∀ y ∈ b, cmpRows keys (k x) (k y) = cmpRows keys' x y := by
-      intro x hx y hy
-      have hox : .ok (k x) ∈ evalEs M (.row x ρ) es := by rw [hf x, hk x hx]; rfl
-      have hoy : .ok (k y) ∈ evalEs M (.row y ρ) es := by rw [hf y, hk y hy]; rfl
-      exact pullSortKeys_cmpRows es keys keys' hp hox hoy
-    have heq : (evalBagMap b fun r => {f r}).bind (limitOutcomes keys fetch offset) =
-        (limitOutcomes keys' fetch offset b).bind fun b' => evalBagMap b' fun r => {f r} := by
-      rw [hmap_sub b (fun _ h => h), Outcomes.bind_pure]
-      ext o
-      constructor
-      · rintro ⟨ys, hbag, hpw, rfl⟩
-        obtain ⟨xs, hxs_bag, hxs_map, hxs_pw⟩ :=
-          lift_sorted_map (Rα := fun x y => cmpRows keys' x y ≠ .gt) k ys b hbag hpw
-            (fun x hx y hy hxy => by rw [← hcmp x hx y hy]; exact hxy)
-        let b' : Bag D s := (sliceRows offset fetch xs : Bag D s)
-        have hb'_sub : ∀ r ∈ b', r ∈ b := fun r hr => by
-          have hr_xs : r ∈ xs := by
-            have hmem : r ∈ sliceRows offset fetch xs := Multiset.mem_coe.mp hr
-            simp only [sliceRows] at hmem
-            cases fetch with
-            | none => exact List.mem_of_mem_drop hmem
-            | some _ => exact List.mem_of_mem_drop (List.mem_of_mem_take hmem)
-          rw [← hxs_bag]
-          exact Multiset.mem_coe.mpr hr_xs
-        refine Or.inr ⟨b', ⟨xs, hxs_bag, hxs_pw, rfl⟩, ?_⟩
-        dsimp only; rw [hmap_sub b' hb'_sub]
-        simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq]
-        change (sliceRows offset fetch ys : Bag D ts) = (sliceRows offset fetch xs : Bag D s).map k
-        rw [← hxs_map, sliceRows_map, ← Multiset.map_coe]
-      · rintro (⟨rfl, herr'⟩ | ⟨b', hb', ho⟩)
-        · exact absurd herr' (error_not_mem_limitOutcomes keys' fetch offset b)
-        · obtain ⟨xs, hxs_bag, hxs_pw, hb'_eq⟩ := hb'
-          cases hb'_eq
-          have hb'_sub : ∀ r ∈ (sliceRows offset fetch xs : Bag D s), r ∈ b := fun r hr => by
-            have hmem : r ∈ sliceRows offset fetch xs := Multiset.mem_coe.mp hr
-            have hr_xs : r ∈ xs := by
-              simp only [sliceRows] at hmem
-              cases fetch with
-              | none => exact List.mem_of_mem_drop hmem
-              | some _ => exact List.mem_of_mem_drop (List.mem_of_mem_take hmem)
-            rw [← hxs_bag]
-            exact Multiset.mem_coe.mpr hr_xs
-          dsimp only at ho
-          rw [hmap_sub _ hb'_sub] at ho
-          simp only [Outcomes.pure, Set.mem_singleton_iff] at ho
-          subst ho
-          refine ⟨xs.map k, ?_, ?_, ?_⟩
-          · rw [← Multiset.map_coe, hxs_bag]
-          · rw [List.pairwise_map]
-            have hxs_mem : ∀ x ∈ xs, x ∈ b := fun x hx => by
-              rw [← hxs_bag]; exact Multiset.mem_coe.mpr hx
-            clear hp hmap_sub hb'_sub hxs_bag
-            induction xs with
-            | nil => exact List.Pairwise.nil
-            | cons a as ih =>
-              rw [List.pairwise_cons] at hxs_pw ⊢
-              refine ⟨fun y hy => ?_, ih hxs_pw.2 (fun x hx => hxs_mem x (List.mem_cons_of_mem _ hx))⟩
-              rw [hcmp a (hxs_mem a List.mem_cons_self) y (hxs_mem y (List.mem_cons_of_mem _ hy))]
-              exact hxs_pw.1 y hy
-          · rw [sliceRows_map, ← Multiset.map_coe]
-    exact ⟨fun _ => heq.symm.subset, fun _ => heq⟩
+  have hne : ∀ r, (evalEs M (.row r ρ) es).Nonempty := fun r => evalEs_nonempty M _ es
+  -- The sort keys compare the values of `es` as they compare the rows.
+  have hcmp : ∀ p q : Row D s × Row D ts, .ok p.2 ∈ evalEs M (.row p.1 ρ) es →
+      .ok q.2 ∈ evalEs M (.row q.1 ρ) es → cmpRows keys p.2 q.2 = cmpRows keys' p.1 q.1 :=
+    fun _ _ hp' hq' => pullSortKeys_cmpRows es keys keys' hp hp' hq'
+  -- Every successful outcome of the original is one of the rewrite.
+  have hsub : ∀ c, .ok c ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
+      (limitOutcomes keys fetch offset) → .ok c ∈ (limitOutcomes keys' fetch offset b).bind
+      fun b' => evalBagMap b' fun r => evalEs M (.row r ρ) es := by
+    intro c hc
+    obtain ⟨c₀, hc₀, ys, hys, hpw, hcs⟩ := Outcomes.ok_mem_bind.mp hc
+    cases hcs
+    obtain ⟨ps, hfst, hsnd, hgood⟩ := ok_mem_evalBagMap_iff.mp hc₀
+    obtain ⟨qs, hqs, hqsnd, hqpw⟩ :=
+      lift_sorted_map (Rα := fun p q => cmpRows keys' p.1 q.1 ≠ .gt) Prod.snd ys ps
+        (by rw [hys, ← hsnd, Multiset.map_coe]) hpw
+        (fun p hp' q hq' h => by
+          rwa [← hcmp p q (hgood p (Multiset.mem_coe.mp hp')) (hgood q (Multiset.mem_coe.mp hq'))])
+    have hqgood : ∀ p ∈ qs, .ok p.2 ∈ evalEs M (.row p.1 ρ) es := fun p hp' =>
+      hgood p (Multiset.mem_coe.mp (hqs ▸ Multiset.mem_coe.mpr hp'))
+    refine Outcomes.ok_mem_bind.mpr ⟨(sliceRows offset fetch (qs.map Prod.fst) : Bag D s),
+      ⟨qs.map Prod.fst, ?_, List.pairwise_map.mpr hqpw, rfl⟩, ?_⟩
+    · rw [← hfst, ← Multiset.map_coe, ← Multiset.map_coe, hqs]
+    · refine ok_mem_evalBagMap_iff.mpr ⟨sliceRows offset fetch qs, by rw [sliceRows_map],
+        by rw [← hqsnd, sliceRows_map], fun p hp' => hqgood p ?_⟩
+      simp only [sliceRows] at hp'
+      cases fetch with
+      | none => exact List.mem_of_mem_drop hp'
+      | some _ => exact List.mem_of_mem_drop (List.mem_of_mem_take hp')
+  -- Where `es` cannot fail on `b`, every outcome of the rewrite is one of the original.
+  have hsup : (∀ r ∈ b, .error () ∉ evalEs M (.row r ρ) es) → ∀ o,
+      o ∈ ((limitOutcomes keys' fetch offset b).bind
+        fun b' => evalBagMap b' fun r => evalEs M (.row r ρ) es) →
+      o ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
+        (limitOutcomes keys fetch offset) := by
+    intro hno o ho
+    rcases ho with ⟨_, herr⟩ | ⟨b', ⟨xs, hxs, hpw, hb'⟩, ho⟩
+    · exact absurd herr (error_not_mem_limitOutcomes keys' fetch offset b)
+    cases hb'
+    have hxb : ∀ r ∈ xs, r ∈ b := fun r hr => hxs ▸ Multiset.mem_coe.mpr hr
+    have hslice : ∀ r ∈ sliceRows offset fetch xs, r ∈ xs := fun r hr => by
+      simp only [sliceRows] at hr
+      cases fetch with
+      | none => exact List.mem_of_mem_drop hr
+      | some _ => exact List.mem_of_mem_drop (List.mem_of_mem_take hr)
+    cases o with
+    | error u =>
+      cases u
+      obtain ⟨ys, hys, herr⟩ := ho
+      obtain ⟨r, hr, herr'⟩ := exists_error_of_error_mem_evalListMap ys (by
+        obtain ⟨e, he, he'⟩ := herr
+        cases e with
+        | error u => cases u; exact he
+        | ok _ => cases he')
+      exact absurd herr' (hno r (hxb r (hslice r (Multiset.mem_coe.mp (hys ▸ Multiset.mem_coe.mpr hr)))))
+    | ok c =>
+      obtain ⟨ps, hfst, hsnd, hgood⟩ := ok_mem_evalBagMap_iff.mp ho
+      -- The values of the window, in the window's order.
+      obtain ⟨W, hW, hWfst, -⟩ :=
+        lift_sorted_map (Rα := fun _ _ => True) (Rβ := fun _ _ => True) Prod.fst
+          (sliceRows offset fetch xs) (ps : Multiset (Row D s × Row D ts))
+          (by rw [Multiset.map_coe, hfst])
+          (List.pairwise_of_forall fun _ _ => trivial) (fun _ _ _ _ _ => trivial)
+      -- Values for every row, from which the parts outside the window are taken.
+      obtain ⟨qs₀, hq₀fst, hq₀good⟩ := exists_pairs (G := fun r v =>
+          Except.ok v ∈ evalEs M (.row r ρ) es) xs fun r hr => by
+        obtain ⟨o, ho'⟩ := hne r
+        cases o with
+        | error u => cases u; exact absurd ho' (hno r (hxb r hr))
+        | ok v => exact ⟨v, ho'⟩
+      let n := (sliceRows offset fetch xs).length
+      let qs := qs₀.take offset ++ W ++ qs₀.drop (offset + n)
+      have hqfst : qs.map Prod.fst = xs := by
+        simp only [qs, List.map_append, List.map_take, List.map_drop, hq₀fst, hWfst]
+        exact take_append_sliceRows_append offset fetch xs
+      have hWlen : W.length = n := by
+        change W.length = (sliceRows offset fetch xs).length
+        rw [← hWfst, List.length_map]
+      have hqgood : ∀ p ∈ qs, .ok p.2 ∈ evalEs M (.row p.1 ρ) es := by
+        intro p hp'
+        rcases List.mem_append.mp hp' with hp' | hp'
+        · rcases List.mem_append.mp hp' with hp' | hp'
+          · exact hq₀good p (List.mem_of_mem_take hp')
+          · exact hgood p (Multiset.mem_coe.mp (hW ▸ Multiset.mem_coe.mpr hp'))
+        · exact hq₀good p (List.mem_of_mem_drop hp')
+      have hqslice : sliceRows offset fetch qs = W := by
+        refine sliceRows_append offset fetch xs _ W _ ?_ hWlen ?_
+        · rw [List.length_take, List.length_take, ← hq₀fst, List.length_map]
+        · have h := congrArg List.length hqfst
+          simp only [qs, List.map_append, List.length_append, List.length_map] at h
+          exact h
+      refine Outcomes.ok_mem_bind.mpr ⟨((qs.map Prod.snd : List (Row D ts)) : Bag D ts), ?_, ?_⟩
+      · exact ok_mem_evalBagMap_iff.mpr ⟨qs, by rw [hqfst, hxs], rfl, hqgood⟩
+      · refine ⟨qs.map Prod.snd, rfl, ?_, ?_⟩
+        · rw [List.pairwise_map]
+          have hpw' : qs.Pairwise fun p q => cmpRows keys' p.1 q.1 ≠ .gt := by
+            have h := hqfst ▸ hpw
+            exact List.pairwise_map.mp h
+          exact hpw'.imp_of_mem fun hp' hq' h => by
+            rwa [hcmp _ _ (hqgood _ hp') (hqgood _ hq')]
+        · rw [sliceRows_map, hqslice, ← hsnd, ← Multiset.map_coe, ← Multiset.map_coe, hW]
+  -- The original fails exactly when `es` can fail on a row of `b`.
+  have herr : .error () ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
+      (limitOutcomes keys fetch offset) → ∃ r ∈ b, .error () ∈ evalEs M (.row r ρ) es := by
+    rintro (⟨-, ⟨xs, rfl, e, he, he'⟩⟩ | ⟨c, -, hc⟩)
+    · cases e with
+      | error u =>
+        obtain ⟨r, hr, h⟩ := exists_error_of_error_mem_evalListMap xs he
+        exact ⟨r, Multiset.mem_coe.mpr hr, h⟩
+      | ok _ => cases he'
+    · exact absurd hc (error_not_mem_limitOutcomes keys fetch offset c)
+  have herr' : ∀ r ∈ b, .error () ∈ evalEs M (.row r ρ) es →
+      .error () ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
+        (limitOutcomes keys fetch offset) := by
+    intro r hr h
+    refine Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, .error (),
+      error_mem_evalListMap hne h _ (Multiset.mem_toList.mpr hr), rfl⟩
+  refine ⟨fun hnerr o ho => hsup (fun r hr h => hnerr (herr' r hr h)) o ho, fun hef => ?_⟩
+  ext o
+  constructor
+  · intro ho
+    cases o with
+    | error u =>
+      cases u
+      obtain ⟨r, _, h⟩ := herr ho
+      exact absurd h (hef M hM (.row r ρ))
+    | ok c => exact hsub c ho
+  · exact hsup (fun r _ => hef M hM (.row r ρ)) o
 
 /-- Pushing an inner `limit` below `project es` when `pullSortKeys es keys = some keys'`
 is unconditionally `RefinesRemoveErr`. -/
@@ -572,7 +715,8 @@ theorem limitProject_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
         cases hef : es.errorFree with
         | true =>
           simp only [↓reduceIte]
-          exact limit_project_equiv p'' es keys keys' hp fetch offset (Exprs.errorFree_sound hef)
+          exact limit_project_equiv p'' es keys keys' hp fetch offset
+            (Exprs.errorFree_sound hef)
         | false =>
           simp only [Bool.false_eq_true, ↓reduceIte]
           exact limit_project p'' es keys keys' hp fetch offset

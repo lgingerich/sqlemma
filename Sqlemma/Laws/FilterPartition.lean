@@ -107,19 +107,13 @@ private theorem partition_subset [LawfulDialect D] (M : Model D) {Γ : Ctx D} {s
     partition {r} f ⊆
       eval M ρ (.setOp .union true (.setOp .union true (.filter p e) (.filter p (.not e)))
         (.filter p (.isNull e))) := by
-  have hF : ∀ (q : Expr D (.row s :: Γ) D.boolTy),
-      ((eval M ρ p).bind fun b => evalBagFilter b fun x =>
-        (evalE M (.row x ρ) q).map truthOf).Nonempty := fun q =>
-    Outcomes.bind_nonempty (eval_nonempty M ρ p) fun b =>
-      evalBagFilter_nonempty b fun x => evalE_map_truthOf_nonempty M (.row x ρ) q
   have hbind : ∀ (q : Expr D (.row s :: Γ) D.boolTy) (h : Row D s → Except Unit (Option Bool)),
       (∀ x, h x ∈ (evalE M (.row x ρ) q).map truthOf) →
       Outcomes.Rel .refines
         ((eval M ρ p).bind fun b => evalBagFilter b fun x => (evalE M (.row x ρ) q).map truthOf)
         (({r} : Outcomes (Bag D s)).bind fun b => evalBagFilter b fun x => {h x}) :=
     fun q h hh => Outcomes.Rel.bind (Set.singleton_subset_iff.mpr hr) fun b =>
-      Outcomes.Rel.evalBagFilter b (fun x => evalE_map_truthOf_nonempty M (.row x ρ) q)
-        (fun x => Set.singleton_subset_iff.mpr (hh x))
+      Outcomes.Rel.evalBagFilter b (fun x => Set.singleton_subset_iff.mpr (hh x))
   have hfNot : ∀ x, (f x).map (Option.map (!·)) ∈ (evalE M (.row x ρ) (.not e)).map truthOf := by
     intro x
     rw [evalE_not_map_truthOf]
@@ -131,9 +125,7 @@ private theorem partition_subset [LawfulDialect D] (M : Model D) {Γ : Ctx D} {s
     exact ⟨f x, hf x, rfl⟩
   simp only [eval, ↓reduceIte, partition]
   exact Outcomes.Rel.both
-    (Outcomes.both_nonempty (hF e) (hF (.not e)) fun _ _ => ⟨_, rfl⟩) (hF (.isNull e))
-    (Outcomes.Rel.both (hF e) (hF (.not e)) (hbind e f hf) (hbind (.not e) _ hfNot)
-      fun _ _ => Outcomes.Rel.refl _ _)
+    (Outcomes.Rel.both (hbind e f hf) (hbind (.not e) _ hfNot) fun _ _ => Outcomes.Rel.refl _ _)
     (hbind (.isNull e) _ hfNull) fun _ _ => Outcomes.Rel.refl _ _
 
 /-- The union of the rows of `p` where `e` is true, false and `NULL` is the
@@ -259,6 +251,6 @@ example [LawfulDialect D] (t : Table D) :
         (.filter (.scan t) (.isNull trueIsNull)))
       (.scan t) :=
   filter_partition_equiv (.scan t) trueIsNull (Expr.errorFree_sound rfl)
-    (Expr.deterministic_core [] _) fun _ _ _ => Set.subsingleton_singleton
+    (Expr.deterministic_sound rfl) fun _ _ _ => Set.subsingleton_singleton
 
 end Sqlemma

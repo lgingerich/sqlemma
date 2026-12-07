@@ -289,7 +289,8 @@ private theorem extractEquiRightCols_spec [LawfulDialect D] (M : Model D) {Γ : 
                   simp only [Row.select, Row.key, HList.cons.injEq, and_true]
                   exact evalE_eq_head_key_eq M ρ ht ca cb x y₁ y₂ h₁ h₂
                 | inr _ => simp only [hs₁, hs₂] at hr; subst hr; rfl
-  | var _ | lit _ | call _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _ | isNull _ | notDistinct _ _ =>
+  | var _ | lit _ | call _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _ | isNull _ | notDistinct _ _
+  | scalar _ _ | quant _ _ _ =>
     simp only [extractEquiRightColsAux]; rfl
 
 /-! ## `LEFT JOIN` cardinality collapse under at-most-one match per left row -/
@@ -803,7 +804,8 @@ private theorem matchesExactFKCond_spec [LawfulDialect D] (M : Model D) {Γ : Ct
       refine ⟨v, hv, ?_⟩
       simp only [Row.select, Row.key, HList.cons.injEq, and_true]
       exact hiff
-    | var _ | lit _ | call _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _ | isNull _ | notDistinct _ _ =>
+    | var _ | lit _ | call _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _ | isNull _ | notDistinct _ _
+    | scalar _ _ | quant _ _ _ =>
       simp only [matchesExactFKCond, isEquiPair, Bool.or_self, Bool.false_eq_true] at hc
   | _, .cons ca (.cons ca' cas'), .cons cb (.cons cb' cbs'), .and e₁ e₂, hc, x, hnn, y => by
     simp only [matchesExactFKCond, Bool.and_eq_true] at hc
@@ -844,6 +846,8 @@ private theorem matchesExactFKCond_spec [LawfulDialect D] (M : Model D) {Γ : Ct
   | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .isNull _, hc, _, _, _ => by cases hc
   | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .eq _ _, hc, _, _, _ => by cases hc
   | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .notDistinct _ _, hc, _, _, _ => by cases hc
+  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .scalar _ _, hc, _, _, _ => by cases hc
+  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .quant _ _ _, hc, _, _, _ => by cases hc
 
 /-- For a single `x` matching a unique element `y₀` in `br`, filtering `br.map (Row.append x ·)`
 by a deterministic predicate satisfied iff `y` has `y₀`'s key yields `Outcomes.pure {Row.append x y₀}`. -/

@@ -1,6 +1,6 @@
 module
 
-public import Sqlemma.Core.Plan
+public import Sqlemma.Core.Subst
 
 /-!
 # The executable evaluator
@@ -17,7 +17,10 @@ errors are the same value, stopping at the first one gives the same outcome as
 evaluating everything.
 
 Deterministic choices: `distinct` keeps the first row of each key class, and
-sorting is stable, so ties keep the plan's order.
+sorting is stable, so ties keep the plan's order. A subquery is evaluated once
+per evaluation of the expression holding it, so once per outer row; `scalar` in
+`anyRow` mode returns the first row's value. `execQ` computes a subquery that does
+not read its row once (`Plan.hoist`), which gives the same result.
 -/
 
 @[expose] public section
@@ -138,6 +141,11 @@ def execE (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     let x ← execE env db ρ a
     let y ← execE env db ρ b
     pure (some (D.ofBool (Row.keyEqVal t x y)))
+  | _, .scalar m q => do m.ofRows (← exec env db ρ q)
+  | _, .quant k q e => do
+    let rows ← exec env db ρ q
+    let ts ← rows.mapM fun r => do pure (truthOf (← execE env db (.row r ρ) e))
+    pure (ofTruth (k.truth ts))
 
 /-- Evaluate a list of expressions into a row. -/
 def execEs (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
@@ -220,11 +228,92 @@ def execRows (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
 
 end
 
-/-- Evaluate a query: evaluate the plan, sort it stably by the ordering, drop
-`offset` rows, keep `fetch` rows, and select the output columns. -/
+/-! ## Subqueries that do not read their row
+
+A subquery in an expression of a plan node is evaluated once per row the
+expression is evaluated on (`SPEC.md` §6.3). When it does not read that row, every
+one of those evaluations has the same result, so `execQ` computes it once,
+before evaluating the plan, and puts its rows in its place as literals. This is
+`exec` itself, unchanged in result (`exec_hoist`), only faster: an uncorrelated
+`IN (SELECT …)` over a table of `n` rows in a filter over `n` rows evaluates the
+subquery's predicates `n` times rather than `n²` times.
+
+Deliberate simplification: only the subqueries of the expressions of the
+top-level plan's nodes are computed once; a subquery that reads only frames
+further out, or one nested in another subquery or in a quantifier's predicate,
+is still evaluated each time. A subquery whose evaluation fails is left in place,
+so it fails exactly where it did, and only if it is evaluated. -/
+
+/-- The expressions of a `values` row holding the values of a row, as literals. -/
+def Row.toLits {Γ : Ctx D} : {s : Schema D} → Row D s → Exprs D Γ s
+  | _, .nil => .nil
+  | _, .cons v r => .cons (.lit v) (Row.toLits r)
+
+/-- The rows of a `values` plan holding a list of rows, as literals. -/
+def Rows.ofList {Γ : Ctx D} {s : Schema D} : List (Row D s) → Rows D Γ s
+  | [] => .nil
+  | r :: rs => .cons (Row.toLits r) (Rows.ofList rs)
+
+/-- A subquery of an expression over a row `b`, with its result put in place as a
+`values` plan when it does not read `b` and its evaluation under `ρ` succeeds;
+otherwise the subquery itself. -/
+def Plan.hoistSub (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} {s : Schema D}
+    (ρ : Valuation D Γ) (q : Plan D (b :: Γ) s) : Plan D (b :: Γ) s :=
+  match q.strengthen with
+  | some q' =>
+    match exec env db ρ q' with
+    | .ok rows => .values (Rows.ofList rows)
+    | .error _ => q
+  | none => q
+
+mutual
+
+/-- An expression over a row `b` with each subquery at its top level put through
+`Plan.hoistSub`. A quantifier's predicate is left alone. -/
+def Expr.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} (ρ : Valuation D Γ) :
+    {t : D.Ty} → Expr D (b :: Γ) t → Expr D (b :: Γ) t
+  | _, .var v => .var v
+  | _, .lit c => .lit c
+  | _, .call f es => .call f (Exprs.hoist env db ρ es)
+  | _, .and a c => .and (Expr.hoist env db ρ a) (Expr.hoist env db ρ c)
+  | _, .or a c => .or (Expr.hoist env db ρ a) (Expr.hoist env db ρ c)
+  | _, .not a => .not (Expr.hoist env db ρ a)
+  | _, .ite c a a' => .ite (Expr.hoist env db ρ c) (Expr.hoist env db ρ a) (Expr.hoist env db ρ a')
+  | _, .coalesce a c => .coalesce (Expr.hoist env db ρ a) (Expr.hoist env db ρ c)
+  | _, .isNull a => .isNull (Expr.hoist env db ρ a)
+  | _, .eq a c => .eq (Expr.hoist env db ρ a) (Expr.hoist env db ρ c)
+  | _, .notDistinct a c => .notDistinct (Expr.hoist env db ρ a) (Expr.hoist env db ρ c)
+  | _, .scalar m q => .scalar m (Plan.hoistSub env db ρ q)
+  | _, .quant k q e => .quant k (Plan.hoistSub env db ρ q) e
+
+/-- `Expr.hoist` on each expression of a list. -/
+def Exprs.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} (ρ : Valuation D Γ) :
+    {ts : Schema D} → Exprs D (b :: Γ) ts → Exprs D (b :: Γ) ts
+  | _, .nil => .nil
+  | _, .cons e es => .cons (Expr.hoist env db ρ e) (Exprs.hoist env db ρ es)
+
+end
+
+/-- A plan whose nodes' expressions are put through `Expr.hoist`: their subqueries
+that do not read the node's row are evaluated once, under `ρ`. -/
+def Plan.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {s : Schema D} → Plan D Γ s → Plan D Γ s
+  | _, .scan t => .scan t
+  | _, .values rs => .values rs
+  | _, .filter p e => .filter (Plan.hoist env db ρ p) (Expr.hoist env db ρ e)
+  | _, .project p es => .project (Plan.hoist env db ρ p) (Exprs.hoist env db ρ es)
+  | _, .distinct p => .distinct (Plan.hoist env db ρ p)
+  | _, .join k l r c => .join k (Plan.hoist env db ρ l) (Plan.hoist env db ρ r) (Expr.hoist env db ρ c)
+  | _, .setOp o all l r => .setOp o all (Plan.hoist env db ρ l) (Plan.hoist env db ρ r)
+  | _, .limit p keys fetch offset => .limit (Plan.hoist env db ρ p) keys fetch offset
+  | _, .aggregate p g aggs => .aggregate (Plan.hoist env db ρ p) g aggs
+
+/-- Evaluate a query: evaluate the plan, with its uncorrelated subqueries computed
+once (`Plan.hoist`, which does not change the result), sort it stably by the
+ordering, drop `offset` rows, keep `fetch` rows, and select the output columns. -/
 def execQ {out : Schema D} (env : D.Env) (db : DB D) (q : Query D out) :
     Except Unit (List (Row D out)) := do
-  let rows ← exec env db .nil q.plan
+  let rows ← exec env db .nil (q.plan.hoist env db .nil)
   let sorted := rows.mergeSort fun x y => cmpRows q.order x y != .gt
   let kept := sliceRows q.offset q.fetch sorted
   pure (kept.map fun r => r.select q.output)

@@ -355,17 +355,19 @@ theorem joinAssocRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
           | none => simp only [hren, reduceCtorEq] at h
           | some c₂' =>
             simp only [hren] at h
-            obtain ⟨herr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+            obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+            simp only [Bool.and_eq_true] at hcond
+            obtain ⟨⟨herr, hd₁⟩, hd₂⟩ := hcond
             rw [← Expr.rename_renameOpt
               (PRen.mapHead_rightInv fun col _ hc => Col.inrAssoc_of_dropLeftAssoc col hc) c₂ hren]
             by_cases hc₁ : c₁.errorFree = true
             · simp only [hc₁]
               exact join_assoc_right_equiv p₀ q₀ r c₁ c₂' (Expr.errorFree_sound hc₁)
-                (Expr.errorFree_sound herr) (Expr.deterministic_core C c₁)
-                (Expr.deterministic_core C c₂')
+                (Expr.errorFree_sound herr) (Expr.deterministic_sound hd₁)
+                (Expr.deterministic_sound hd₂)
             · simp only [hc₁]
               exact join_assoc_right p₀ q₀ r c₁ c₂' (Expr.errorFree_sound herr)
-                (Expr.deterministic_core C c₁) (Expr.deterministic_core C c₂')
+                (Expr.deterministic_sound hd₁) (Expr.deterministic_sound hd₂)
         | _ => simp only [joinAssocRight, reduceCtorEq] at h
       | _ => simp only [joinAssocRight, reduceCtorEq] at h
     | _ => simp only [joinAssocRight, reduceCtorEq] at h
@@ -388,17 +390,19 @@ theorem joinAssocLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
           | none => simp only [hren, reduceCtorEq] at h
           | some c₁' =>
             simp only [hren] at h
-            obtain ⟨herr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+            obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+            simp only [Bool.and_eq_true] at hcond
+            obtain ⟨⟨herr, hd₁⟩, hd₂⟩ := hcond
             rw [← Expr.rename_renameOpt
               (PRen.mapHead_rightInv fun col _ hc => Col.inlAssoc_of_dropRightAssoc col hc) c₁ hren]
             by_cases hc₂ : c₂.errorFree = true
             · simp only [hc₂]
               exact join_assoc_left_equiv l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr)
-                (Expr.errorFree_sound hc₂) (Expr.deterministic_core C c₁')
-                (Expr.deterministic_core C c₂)
+                (Expr.errorFree_sound hc₂) (Expr.deterministic_sound hd₁)
+                (Expr.deterministic_sound hd₂)
             · simp only [hc₂]
               exact join_assoc_left l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr)
-                (Expr.deterministic_core C c₁') (Expr.deterministic_core C c₂)
+                (Expr.deterministic_sound hd₁) (Expr.deterministic_sound hd₂)
         | _ => simp only [joinAssocLeft, reduceCtorEq] at h
       | _ => simp only [joinAssocLeft, reduceCtorEq] at h
     | _ => simp only [joinAssocLeft, reduceCtorEq] at h
@@ -423,11 +427,12 @@ example [LawfulDialect D] (t₁ t₂ t₃ : Table D) :
   join_assoc_right_equiv (.scan t₁) (.scan t₂) (.scan t₃)
     (.lit (some (D.ofBool true))) (.lit (some (D.ofBool true)))
     (Expr.errorFree_sound rfl) (Expr.errorFree_sound rfl)
-    (Expr.deterministic_core [] _) (Expr.deterministic_core [] _)
+    (Expr.deterministic_sound rfl) (Expr.deterministic_sound rfl)
 
-/-- Concrete example: `join_assoc_right` applies at `RefinesRemoveErr` with an arbitrary `c₁`. -/
+/-- Concrete example: `join_assoc_right` applies at `RefinesRemoveErr` with any
+`c₁` the analysis finds deterministic, which may fail. -/
 example [LawfulDialect D] (t₁ t₂ t₃ : Table D)
-    (c₁ : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    (c₁ : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) (hc₁ : c₁.deterministic = true) :
     RefinesRemoveErr []
       (.join .inner (.join .inner (.scan t₁) (.scan t₂) c₁) (.scan t₃)
         ((.lit (some (D.ofBool true)) : Expr D [.row (t₂.schema ++ t₃.schema)] D.boolTy).rename
@@ -440,7 +445,7 @@ example [LawfulDialect D] (t₁ t₂ t₃ : Table D)
   join_assoc_right (.scan t₁) (.scan t₂) (.scan t₃)
     c₁ (.lit (some (D.ofBool true)))
     (Expr.errorFree_sound rfl)
-    (Expr.deterministic_core [] _) (Expr.deterministic_core [] _)
+    (Expr.deterministic_sound hc₁) (Expr.deterministic_sound rfl)
 
 /-- Concrete example: `join_assoc_left_equiv` on three base tables with literal conditions. -/
 example [LawfulDialect D] (t₁ t₂ t₃ : Table D) :
@@ -459,11 +464,12 @@ example [LawfulDialect D] (t₁ t₂ t₃ : Table D) :
   join_assoc_left_equiv (.scan t₁) (.scan t₂) (.scan t₃)
     (.lit (some (D.ofBool true))) (.lit (some (D.ofBool true)))
     (Expr.errorFree_sound rfl) (Expr.errorFree_sound rfl)
-    (Expr.deterministic_core [] _) (Expr.deterministic_core [] _)
+    (Expr.deterministic_sound rfl) (Expr.deterministic_sound rfl)
 
-/-- Concrete example: `join_assoc_left` applies at `RefinesRemoveErr` with an arbitrary `c₂`. -/
+/-- Concrete example: `join_assoc_left` applies at `RefinesRemoveErr` with any
+`c₂` the analysis finds deterministic, which may fail. -/
 example [LawfulDialect D] (t₁ t₂ t₃ : Table D)
-    (c₂ : Expr D [.row (t₂.schema ++ t₃.schema)] D.boolTy) :
+    (c₂ : Expr D [.row (t₂.schema ++ t₃.schema)] D.boolTy) (hc₂ : c₂.deterministic = true) :
     RefinesRemoveErr []
       (.join .inner (.scan t₁) (.join .inner (.scan t₂) (.scan t₃) c₂)
         ((.lit (some (D.ofBool true)) : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy).rename
@@ -477,6 +483,6 @@ example [LawfulDialect D] (t₁ t₂ t₃ : Table D)
   join_assoc_left (.scan t₁) (.scan t₂) (.scan t₃)
     (.lit (some (D.ofBool true))) c₂
     (Expr.errorFree_sound rfl)
-    (Expr.deterministic_core [] _) (Expr.deterministic_core [] _)
+    (Expr.deterministic_sound rfl) (Expr.deterministic_sound hc₂)
 
 end Sqlemma

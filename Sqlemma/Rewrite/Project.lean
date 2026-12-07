@@ -44,11 +44,14 @@ def projectId : Rule D
 (`Sub.ofExprs`). Certifies `.equiv` when `es₁` is statically error-free, and
 `.refinesRemoveErr` otherwise (`projectFuse_sound`): an inner expression that
 the outer list does not read, or reads only where `CASE` or `COALESCE` does not
-evaluate it, is no longer evaluated. -/
+evaluate it, is no longer evaluated. Fires only when `es₁` is statically
+deterministic, since the rewrite copies its expressions. -/
 def projectFuse : Rule D
   | _, _, .project (.project p es₁) es₂ =>
-    some (.project p (es₂.subst (Sub.ofExprs es₁)),
-      if es₁.errorFree then .equiv else .refinesRemoveErr)
+    if es₁.deterministic then
+      some (.project p (es₂.subst (Sub.ofExprs es₁)),
+        if es₁.errorFree then .equiv else .refinesRemoveErr)
+    else none
   | _, _, _ => none
 
 /-- Prune an inner projection to the columns an outer column list selects:
@@ -56,13 +59,15 @@ def projectFuse : Rule D
 of `es` that `cs` does not select is statically error-free, and
 `.refinesRemoveErr` otherwise (`projectPrune_sound`). The `.equiv` condition is
 finer than `projectFuse`'s: a selected expression that can fail fails on both
-sides. -/
+sides. Fires only when `es` is statically deterministic (`project_prune`). -/
 def projectPrune : Rule D
   | _, _, .project (.project p es) es₂ =>
     match es₂.asCols with
     | some cs =>
-      some (.project p (es.select cs),
-        if es.errorFreeExcept fun c => cs.contains c then .equiv else .refinesRemoveErr)
+      if es.deterministic then
+        some (.project p (es.select cs),
+          if es.errorFreeExcept fun c => cs.contains c then .equiv else .refinesRemoveErr)
+      else none
     | none => none
   | _, _, _ => none
 

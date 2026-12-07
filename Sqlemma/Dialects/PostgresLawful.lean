@@ -592,4 +592,38 @@ example : Equiv (Γ := []) [] (.filter (.distinct (.scan realTable)) xIsZero)
     (.distinct (.filter (.scan realTable) xIsZero)) :=
   filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
 
+/-! ## Expressions that hold a plan need not be deterministic
+
+Before subqueries, every expression had at most one outcome (the former
+`Expr.deterministic_core`). A subquery that returns any of its rows breaks this,
+so determinism is the analysis `Expr.deterministic` (`Analyses/KeysSound.lean`),
+and every rule that needs it checks it. -/
+
+/-- The rows `(TRUE), (FALSE)`. -/
+private abbrev trueFalse : Plan Postgres [] [Postgres.boolTy] :=
+  .values (.cons (.cons (.lit (some true)) .nil) (.cons (.cons (.lit (some false)) .nil) .nil))
+
+/-- `(SELECT b FROM (VALUES (TRUE), (FALSE)))`, read with `anyRow`. -/
+private abbrev anyOfTrueFalse : Expr Postgres [] Postgres.boolTy := .scalar .anyRow trueFalse
+
+/-- Counterexample to determinism of every expression: `anyOfTrueFalse` returns
+`TRUE` or `FALSE`, as the bag of the two rows can be listed either way first. The
+analysis answers `false` on it. -/
+example : ¬ Expr.Deterministic [] anyOfTrueFalse := by
+  intro h
+  let M : Model Postgres := ⟨⟨fun _ => []⟩, ()⟩
+  have hb := exec_mem_eval M .nil trueFalse
+  let r₁ : Row Postgres [Postgres.boolTy] := .cons (some true) .nil
+  let r₂ : Row Postgres [Postgres.boolTy] := .cons (some false) .nil
+  have hrows : (exec M.env M.db .nil trueFalse).map Multiset.ofList =
+      Except.ok (Multiset.ofList [r₁, r₂]) := rfl
+  rw [hrows] at hb
+  have ht : Except.ok (some true) ∈ evalE M .nil anyOfTrueFalse :=
+    Or.inr ⟨_, hb, [r₁, r₂], rfl, rfl⟩
+  have hf : Except.ok (some false) ∈ evalE M .nil anyOfTrueFalse :=
+    Or.inr ⟨_, hb, [r₂, r₁], Multiset.coe_eq_coe.mpr (List.Perm.swap _ _ []), rfl⟩
+  cases h M (fun _ hc => nomatch hc) .nil ht hf
+
+example : anyOfTrueFalse.deterministic = false := rfl
+
 end Sqlemma

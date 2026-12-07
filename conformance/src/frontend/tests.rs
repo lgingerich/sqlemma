@@ -5,7 +5,8 @@
 use super::*;
 use crate::protocol::Change;
 use crate::raw::{
-    JoinKind, Literal, Operator, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey, TypeName,
+    JoinKind, Literal, Operator, Quant, RawExpr, RawPlan, RawQuery, ScalarMode, SetOpKind, SortKey,
+    TypeName,
 };
 
 /// Columns of the given names, with no length limit.
@@ -726,13 +727,20 @@ fn unsupported_constructs_name_the_construct() {
         ("SELECT string_agg(a, ',') FROM t1", "aggregate"),
         ("SELECT a FROM t1 GROUP BY ROLLUP(a)", "expression Rollup"),
         ("SELECT a FROM t1 GROUP BY ALL", "group by all"),
-        ("SELECT (SELECT 1) FROM t1", "scalar subquery"),
-        ("SELECT a FROM t1 WHERE EXISTS (SELECT 1)", "exists"),
-        (
-            "SELECT a FROM t1 WHERE a IN (SELECT a FROM t2)",
-            "in subquery",
-        ),
         ("WITH w AS (SELECT 1) SELECT * FROM w", "with"),
+        (
+            "SELECT a FROM t1 WHERE EXISTS (WITH w AS (SELECT 1) SELECT * FROM w)",
+            "with",
+        ),
+        ("SELECT * FROM t1, LATERAL (SELECT t1.a) AS l(x)", "lateral"),
+        (
+            "SELECT (SELECT max(t1.a) FROM t2) FROM t1",
+            "outer aggregate",
+        ),
+        (
+            "SELECT a FROM t1 WHERE a = ANY (ARRAY[1, 2])",
+            "quantified comparison with an array",
+        ),
         ("SELECT * FROM t1 JOIN t2 USING (a)", "join USING"),
         ("SELECT * FROM t1 NATURAL JOIN t2", "natural join"),
         (
@@ -1136,4 +1144,179 @@ fn aggregates_group_by_and_having() {
         "aggregate functions are not allowed here"
     );
     assert!(fails("SELECT a FROM t1 GROUP BY 5").contains("out of range"));
+}
+
+fn outer(depth: usize, index: usize) -> RawExpr {
+    RawExpr::Col { depth, index }
+}
+
+#[expect(
+    clippy::unnecessary_box_returns,
+    reason = "builds the boxed inputs of expected plans"
+)]
+fn filter(input: Box<RawPlan>, pred: RawExpr) -> Box<RawPlan> {
+    Box::new(RawPlan::Filter { input, pred })
+}
+
+fn quant(quant: Quant, plan: RawPlan, pred: RawExpr) -> RawExpr {
+    RawExpr::Quant {
+        quant,
+        plan: Box::new(plan),
+        pred: b(pred),
+    }
+}
+
+/// `t2.d` of every row of `t2`.
+fn t2_d() -> RawPlan {
+    project(scan("t2"), vec![c(1)])
+}
+
+#[test]
+fn exists_in_any_all_and_scalar_subqueries() {
+    // `EXISTS` is `any` of `TRUE`; the subquery's `t1.a` is one frame out.
+    assert_eq!(
+        plan_of("SELECT a FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a)"),
+        project(
+            filter(
+                scan("t1"),
+                quant(
+                    Quant::Any,
+                    project(filter(scan("t2"), eq(c(0), outer(1, 0))), vec![int(1)]),
+                    TRUE,
+                ),
+            ),
+            vec![c(0)],
+        )
+    );
+    assert_eq!(
+        expr_of("NOT EXISTS (SELECT a, d FROM t2)"),
+        not(quant(
+            Quant::Any,
+            project(scan("t2"), vec![c(0), c(1)]),
+            TRUE
+        ))
+    );
+    // `x IN (q)` is `x = ANY (q)`: in the predicate the subquery's row is depth 0 and `x`
+    // moves one frame out.
+    let a_in = quant(Quant::Any, t2_d(), eq(outer(1, 0), c(0)));
+    assert_eq!(expr_of("a IN (SELECT d FROM t2)"), a_in);
+    assert_eq!(expr_of("a = ANY (SELECT d FROM t2)"), a_in);
+    assert_eq!(expr_of("a NOT IN (SELECT d FROM t2)"), not(a_in));
+    assert_eq!(
+        expr_of("a < SOME (SELECT d FROM t2)"),
+        quant(
+            Quant::Any,
+            t2_d(),
+            op(Operator::Lt, vec![outer(1, 0), c(0)])
+        )
+    );
+    assert_eq!(
+        expr_of("b + 1 >= ALL (SELECT d FROM t2)"),
+        quant(
+            Quant::All,
+            t2_d(),
+            op(
+                Operator::Ge,
+                vec![op(Operator::Add, vec![outer(1, 1), int(1)]), c(0)]
+            )
+        )
+    );
+    assert_eq!(
+        expr_of("(SELECT d FROM t2 WHERE t2.a = t1.b)"),
+        RawExpr::Scalar {
+            mode: ScalarMode::ErrorOnMany,
+            plan: Box::new(project(
+                filter(scan("t2"), eq(c(0), outer(1, 1))),
+                vec![c(1)]
+            )),
+        }
+    );
+}
+
+#[test]
+fn correlated_names_resolve_outward() {
+    let scalar = |plan| RawExpr::Scalar {
+        mode: ScalarMode::ErrorOnMany,
+        plan: Box::new(plan),
+    };
+    // The innermost level with the name wins: `a` is `t2.a`, `c` is `t1.c`.
+    assert_eq!(
+        expr_of("(SELECT a + c FROM t2)"),
+        scalar(project(
+            scan("t2"),
+            vec![op(Operator::Add, vec![c(0), outer(1, 2)])]
+        ))
+    );
+    // Two levels out.
+    assert_eq!(
+        expr_of("(SELECT (SELECT t1.c FROM t2 AS x) FROM t2)"),
+        scalar(project(
+            scan("t2"),
+            vec![scalar(project(scan("t2"), vec![outer(2, 2)]))]
+        ))
+    );
+    // A `VALUES` row has no row of its own: depth 0 is the enclosing level's row.
+    assert_eq!(
+        expr_of("a IN (VALUES (b), (1))"),
+        quant(
+            Quant::Any,
+            RawPlan::Values {
+                arity: 1,
+                rows: vec![vec![c(1)], vec![int(1)]],
+            },
+            eq(outer(1, 0), c(0)),
+        )
+    );
+    // A derived table of a subquery sees the enclosing level, not its siblings.
+    assert!(query("SELECT (SELECT x FROM (SELECT t1.a AS x) AS s) FROM t1").is_ok());
+    // A qualifier that names a relation of a level stops the search there.
+    assert_eq!(
+        fails("SELECT (SELECT t2.b FROM t2) FROM t1"),
+        "unknown column t2.b"
+    );
+    assert_eq!(
+        fails("SELECT (SELECT z FROM t2) FROM t1"),
+        "unknown column z"
+    );
+    assert_eq!(
+        fails("SELECT (SELECT a FROM t2, t2 AS y) FROM t1"),
+        "ambiguous column a"
+    );
+    assert_eq!(
+        fails("SELECT a FROM t1 WHERE a IN (SELECT a, d FROM t2)"),
+        "subquery returns 2 columns"
+    );
+    assert_eq!(
+        fails("SELECT (SELECT a, d FROM t2) FROM t1"),
+        "subquery returns 2 columns"
+    );
+}
+
+#[test]
+fn subqueries_of_aggregated_queries_read_grouping_keys() {
+    // After aggregation the enclosing row is the `Aggregate`'s: `t1.a` is its key column 0.
+    let RawPlan::Project { exprs, .. } =
+        plan_of("SELECT a FROM t1 GROUP BY a HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.d = t1.a)")
+    else {
+        panic!("not a projection")
+    };
+    assert_eq!(exprs, vec![c(0)]);
+    assert!(
+        fails("SELECT a FROM t1 GROUP BY a HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.d = t1.b)")
+            .contains("ungrouped column t1.b")
+    );
+    assert!(fails("SELECT count(*), (SELECT t1.a) FROM t1").contains("ungrouped column t1.a"));
+    // In `WHERE` the enclosing row is the `FROM` row.
+    assert!(
+        query("SELECT a FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.d = t1.b) GROUP BY a")
+            .is_ok()
+    );
+    // A column of an enclosing level is a constant of the subquery's groups, and an aggregate
+    // that also reads the subquery's own columns is the subquery's.
+    assert!(query("SELECT (SELECT count(*) + t1.a FROM t2) FROM t1").is_ok());
+    assert!(query("SELECT (SELECT sum(d + t1.a) FROM t2) FROM t1").is_ok());
+    assert_eq!(
+        unsupported_reason("SELECT a FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE d = max(t1.b))"),
+        "outer aggregate"
+    );
 }

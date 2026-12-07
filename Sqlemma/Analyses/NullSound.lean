@@ -214,6 +214,8 @@ private theorem evalE_truthSet [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ 
     obtain ⟨xa, xb, _, _, hx⟩ := Outcomes.ok_mem_both.mp hx
     cases Outcomes.ok_mem_pure.mp hx
     exact TruthSet.has_notNull _
+  | _, .scalar _ _, _, _ => TruthSet.has_any _
+  | _, .quant _ _ _, _, _ => TruthSet.has_any _
 
 /-- If `es.anyNull` holds, every row `es` can evaluate to has a `NULL`. -/
 private theorem evalEs_anyNull [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ : Valuation D Γ}

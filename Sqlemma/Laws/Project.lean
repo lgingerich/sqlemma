@@ -48,7 +48,7 @@ private theorem exists_error_mem_get (M : Model D) {Γ : Ctx D} (ρ : Valuation 
       | ok _ => cases hm
 
 /-- A selection from an expression list fails wherever a selected expression fails. -/
-private theorem error_mem_evalEs_select (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ)
+private theorem error_mem_evalEs_select [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ)
     {ts : Schema D} (es : Exprs D Γ ts) {t : D.Ty} {c : Col ts t}
     (he : .error () ∈ evalE M ρ (es.get c)) :
     {us : Schema D} → (cs : Cols ts us) → cs.contains c = true →
@@ -96,7 +96,7 @@ private theorem exists_ok_get_of_ok_mem_select (M : Model D) {Γ : Ctx D} (ρ : 
 
 /-- Both sides of `project_fuse`, related by `g` when `es₁` is deterministic and
 either `g` removes errors or the fused list only fails wherever `es₁` fails. -/
-private theorem project_fuse_rel {M : Model D} {Γ : Ctx D} {s s' s'' : Schema D}
+private theorem project_fuse_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {s s' s'' : Schema D}
     {ρ : Valuation D Γ} (p : Plan D Γ s) (es₁ : Exprs D (.row s :: Γ) s')
     (es₂ : Exprs D (.row s' :: Γ) s'')
     (hes₁_det : ∀ r, (evalEs M (.row r ρ) es₁).Subsingleton) {g : Guarantee}
@@ -138,7 +138,7 @@ on the projected row. The rewrite no longer evaluates an inner expression that
 `es₂` does not read, or reads only where `CASE` or `COALESCE` does not evaluate
 it, so an error of the original can disappear (`SPEC.md` §6.5). Determinism of
 `es₁` is needed because the rewrite copies inner expressions into `es₂`. -/
-theorem project_fuse {C : List (Constraint D)} {Γ : Ctx D} {s s' s'' : Schema D}
+theorem project_fuse [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s s' s'' : Schema D}
     (p : Plan D Γ s) (es₁ : Exprs D (.row s :: Γ) s') (es₂ : Exprs D (.row s' :: Γ) s'')
     (hes₁_det : Exprs.Deterministic C es₁) :
     RefinesRemoveErr C (.project (.project p es₁) es₂)
@@ -150,7 +150,7 @@ equivalence (`Equiv`) when the inner list `es₁` is semantically error-free and
 deterministic (`SPEC.md` §6.5). Without error-freedom this is not an
 equivalence: an inner expression that fails on a row and that `es₂` does not
 read makes the original fail and not the rewrite (`Tests/Project.lean`). -/
-theorem project_fuse_equiv {C : List (Constraint D)} {Γ : Ctx D} {s s' s'' : Schema D}
+theorem project_fuse_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s s' s'' : Schema D}
     (p : Plan D Γ s) (es₁ : Exprs D (.row s :: Γ) s') (es₂ : Exprs D (.row s' :: Γ) s'')
     (hes : Exprs.ErrorFree C es₁) (hes₁_det : Exprs.Deterministic C es₁) :
     Equiv C (.project (.project p es₁) es₂) (.project p (es₂.subst (Sub.ofExprs es₁))) :=
@@ -162,7 +162,7 @@ theorem project_fuse_equiv {C : List (Constraint D)} {Γ : Ctx D} {s s' s'' : Sc
 (`RefinesRemoveErr`) when `es` is deterministic: it is `project_fuse` on a
 column list (`Exprs.ofCols_subst_ofExprs`). An expression of `es` that `cs` does
 not select is no longer evaluated (`SPEC.md` §6.5). -/
-theorem project_prune {C : List (Constraint D)} {Γ : Ctx D} {s ts us : Schema D}
+theorem project_prune [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s ts us : Schema D}
     (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) ts) (cs : Cols ts us)
     (hes_det : Exprs.Deterministic C es) :
     RefinesRemoveErr C (.project (.project p es) (Exprs.ofCols cs)) (.project p (es.select cs)) := by
@@ -177,7 +177,7 @@ fail on both sides. This is finer than `project_fuse_equiv`, which asks it of
 every expression of `es`. Without it this is not an equivalence: a dropped
 expression that fails makes the original fail and not the rewrite
 (`Tests/Project.lean`). -/
-theorem project_prune_equiv {C : List (Constraint D)} {Γ : Ctx D} {s ts us : Schema D}
+theorem project_prune_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s ts us : Schema D}
     (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) ts) (cs : Cols ts us)
     (hdrop : ∀ {t : D.Ty} (c : Col ts t), cs.contains c = false → Expr.ErrorFree C (es.get c))
     (hes_det : Exprs.Deterministic C es) :
@@ -278,13 +278,13 @@ theorem projectFuse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
   unfold projectFuse at h
   split at h
   · rename_i p₀ es₁ es₂
-    cases h
+    obtain ⟨hdet, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    have hd := Exprs.deterministic_sound (C := C) hdet
     by_cases hes : es₁.errorFree = true
     · simp only [hes]
-      exact project_fuse_equiv p₀ es₁ es₂ (Exprs.errorFree_sound hes)
-        (Exprs.deterministic_core C _)
+      exact project_fuse_equiv p₀ es₁ es₂ (Exprs.errorFree_sound hes) hd
     · simp only [hes]
-      exact project_fuse p₀ es₁ es₂ (Exprs.deterministic_core C _)
+      exact project_fuse p₀ es₁ es₂ hd
   · cases h
 
 /-- Soundness of `projectPrune`. -/
@@ -296,14 +296,14 @@ theorem projectPrune_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
   · rename_i p₀ es es₂
     split at h
     · rename_i cs hcs
-      cases h
+      obtain ⟨hdet, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      have hd := Exprs.deterministic_sound (C := C) hdet
       rw [← Exprs.ofCols_of_asCols _ hcs]
       by_cases hef : (es.errorFreeExcept fun c => cs.contains c) = true
       · simp only [hef]
-        exact project_prune_equiv p₀ es cs (fun c hc => Exprs.errorFreeExcept_sound hef c hc)
-          (Exprs.deterministic_core C _)
+        exact project_prune_equiv p₀ es cs (fun c hc => Exprs.errorFreeExcept_sound hef c hc) hd
       · simp only [hef]
-        exact project_prune p₀ es cs (Exprs.deterministic_core C _)
+        exact project_prune p₀ es cs hd
     · cases h
   · cases h
 
@@ -325,12 +325,12 @@ example (t : Table D) : Equiv (Γ := []) [] (.project (.scan t) (Exprs.ofCols (C
     (.scan t) :=
   project_id (.scan t)
 
-/-- Concrete example: `project_fuse` with any two projections of a base table. -/
-example (t : Table D) {s' s'' : Schema D} (es₁ : Exprs D [.row t.schema] s')
-    (es₂ : Exprs D [.row s'] s'') :
-    RefinesRemoveErr [] (.project (.project (.scan t) es₁) es₂)
-      (.project (.scan t) (es₂.subst (Sub.ofExprs es₁))) :=
-  project_fuse (.scan t) es₁ es₂ (Exprs.deterministic_core [] _)
+/-- Concrete example: `project_fuse` with an inner `NOT (TRUE IS NULL)`, which the
+analysis finds deterministic, under any outer projection. -/
+example [LawfulDialect D] (t : Table D) {s'' : Schema D} (es₂ : Exprs D [.row [D.boolTy]] s'') :
+    RefinesRemoveErr [] (.project (.project (.scan t) (.cons (.not trueIsNull) .nil)) es₂)
+      (.project (.scan t) (es₂.subst (Sub.ofExprs (.cons (.not trueIsNull) .nil)))) :=
+  project_fuse (.scan t) _ es₂ (Exprs.deterministic_sound rfl)
 
 /-- Concrete example: `project_fuse_equiv` under an inner `TRUE IS NULL`, which
 cannot fail. -/
@@ -338,17 +338,20 @@ example [LawfulDialect D] (t : Table D) {s'' : Schema D} (es₂ : Exprs D [.row 
     Equiv [] (.project (.project (.scan t) (.cons trueIsNull .nil)) es₂)
       (.project (.scan t) (es₂.subst (Sub.ofExprs (.cons trueIsNull .nil)))) :=
   project_fuse_equiv (.scan t) (.cons trueIsNull .nil) es₂
-    (Exprs.errorFree_sound rfl) (Exprs.deterministic_core [] _)
+    (Exprs.errorFree_sound rfl) (Exprs.deterministic_sound rfl)
 
 /-- Concrete example: `project_prune` keeping the first of two projected columns. -/
-example (t : Table D) {a b : D.Ty} (es : Exprs D [.row t.schema] [a, b]) :
+example [LawfulDialect D] (t : Table D) :
+    let es : Exprs D [.row t.schema] [D.boolTy, D.boolTy] := .cons trueIsNull (.cons trueIsNull .nil)
     RefinesRemoveErr [] (.project (.project (.scan t) es) (Exprs.ofCols (.cons .here .nil)))
       (.project (.scan t) (es.select (.cons .here .nil))) :=
-  project_prune (.scan t) es (.cons .here .nil) (Exprs.deterministic_core [] _)
+  project_prune (.scan t) _ (.cons .here .nil) (Exprs.deterministic_sound rfl)
 
-/-- Concrete example: `project_prune_equiv` keeping any first column and dropping a
-second `TRUE IS NULL`, which cannot fail; the kept expression may fail. -/
-example [LawfulDialect D] (t : Table D) {a : D.Ty} (e : Expr D [.row t.schema] a) :
+/-- Concrete example: `project_prune_equiv` keeping a first column `e` that the
+analysis finds deterministic and dropping a second `TRUE IS NULL`, which cannot
+fail; the kept expression may fail. -/
+example [LawfulDialect D] (t : Table D) {a : D.Ty} (e : Expr D [.row t.schema] a)
+    (he : e.deterministic = true) :
     Equiv [] (.project (.project (.scan t) (.cons e (.cons trueIsNull .nil)))
         (Exprs.ofCols (.cons .here .nil)))
       (.project (.scan t) ((Exprs.cons e (.cons trueIsNull .nil)).select (.cons .here .nil))) :=
@@ -359,7 +362,7 @@ example [LawfulDialect D] (t : Table D) {a : D.Ty} (e : Expr D [.row t.schema] a
       cases c with
       | here => exact Expr.errorFree_sound rfl
       | there c => cases c)
-    (Exprs.deterministic_core [] _)
+    (Exprs.deterministic_sound (by simp [Exprs.deterministic, Expr.deterministic, he]))
 
 /-- Concrete example: `project_push_union` on a base table and a filter of it. -/
 example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) {s' : Schema D}

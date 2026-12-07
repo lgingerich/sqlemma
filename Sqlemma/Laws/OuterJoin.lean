@@ -268,8 +268,7 @@ theorem left_join_to_inner [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
     RefinesRemoveErr C (.filter (.join .left l r c) e) (.filter (.join .inner l r c) e) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_both]
-  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun bl br => ?_
+  refine Outcomes.Rel.both (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun bl br => ?_
   refine Quotient.inductionOn₂ bl br fun ls rs => ?_
   let pc : Row D (a ++ b) → Outcomes (Option Bool) := fun xy => (evalE M (.row xy ρ) c).map truthOf
   let pe : Row D (a ++ b) → Outcomes (Option Bool) := fun xy => (evalE M (.row xy ρ) e).map truthOf
@@ -303,8 +302,7 @@ theorem left_join_to_inner_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ
     Equiv C (.filter (.join .left l r c) e) (.filter (.join .inner l r c) e) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_both]
-  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun bl br => ?_
+  refine Outcomes.Rel.both (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun bl br => ?_
   refine Quotient.inductionOn₂ bl br fun ls rs => ?_
   let pc : Row D (a ++ b) → Outcomes (Option Bool) := fun xy => (evalE M (.row xy ρ) c).map truthOf
   let pe : Row D (a ++ b) → Outcomes (Option Bool) := fun xy => (evalE M (.row xy ρ) e).map truthOf
@@ -340,8 +338,7 @@ theorem full_join_to_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
     RefinesRemoveErr C (.filter (.join .full l r c) e) (.filter (.join .left l r c) e) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_both]
-  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun bl br => ?_
+  refine Outcomes.Rel.both (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun bl br => ?_
   refine Quotient.inductionOn₂ bl br fun ls rs => ?_
   let pc : Row D a → Row D b → Outcomes (Option Bool) := fun x y =>
     (evalE M (.row (Row.append x y) ρ) c).map truthOf
@@ -370,8 +367,7 @@ theorem full_join_to_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ 
     Equiv C (.filter (.join .full l r c) e) (.filter (.join .left l r c) e) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_both]
-  refine Outcomes.Rel.both (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-    (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun bl br => ?_
+  refine Outcomes.Rel.both (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun bl br => ?_
   refine Quotient.inductionOn₂ bl br fun ls rs => ?_
   let pc : Row D a → Row D b → Outcomes (Option Bool) := fun x y =>
     (evalE M (.row (Row.append x y) ρ) c).map truthOf

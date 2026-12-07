@@ -39,7 +39,7 @@ variable {D : Dialect}
 `a IS NULL` evaluates exactly as the literal `FALSE`. The core of
 `Expr.isNull_notNull`, stated per valuation so that a plan-level rule can
 supply what it knows about the current row. -/
-theorem evalE_isNull_eq_false (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {t : D.Ty}
+theorem evalE_isNull_eq_false [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {t : D.Ty}
     {a : Expr D Γ t} (hnull : .ok none ∉ evalE M ρ a) (herr : .error () ∉ evalE M ρ a) :
     evalE M ρ (.isNull a) = evalE M ρ (.lit (some (D.ofBool false))) := by
   simp only [evalE]
@@ -85,7 +85,7 @@ private theorem evalE_true_or [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ :
     kleeneOr_true]
   exact Outcomes.bind_const (evalE_nonempty M ρ a) h
 
-private theorem evalE_ite_self (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {t : D.Ty}
+private theorem evalE_ite_self [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {t : D.Ty}
     {c : Expr D Γ D.boolTy} (a : Expr D Γ t) (h : .error () ∉ evalE M ρ c) :
     evalE M ρ (.ite c a a) = evalE M ρ a := by
   simp only [evalE, ite_self]
@@ -264,14 +264,14 @@ theorem ite_lit {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
   split <;> rfl
 
 /-- `CASE WHEN c THEN a ELSE a END` and `a` are equivalent when `c` cannot fail. -/
-theorem ite_self_equiv {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+theorem ite_self_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (c : Expr D Γ D.boolTy) (a : Expr D Γ t) (hc : ErrorFree C c) :
     Equiv C (.ite c a a) a :=
   fun M hM ρ => (evalE_ite_self M ρ a (hc M hM ρ)).symm
 
 /-- `CASE WHEN c THEN a ELSE a END → a` is an error-removing refinement: `c` is
 no longer evaluated. -/
-theorem ite_self {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+theorem ite_self [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (c : Expr D Γ D.boolTy) (a : Expr D Γ t) :
     RefinesRemoveErr C (.ite c a a) a :=
   fun M _ ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_ite_self M ρ a h).symm)
@@ -339,14 +339,14 @@ theorem coalesce_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
 
 /-- `a IS NULL` and `FALSE` are equivalent when `a` is never `NULL` and cannot
 fail. -/
-theorem isNull_notNull_equiv {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+theorem isNull_notNull_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (a : Expr D Γ t) (ha : NotNull C a) (he : ErrorFree C a) :
     Equiv C (.isNull a) (.lit (some (D.ofBool false))) :=
   fun M hM ρ => (evalE_isNull_eq_false M ρ (ha M hM ρ) (he M hM ρ)).symm
 
 /-- `a IS NULL → FALSE` is an error-removing refinement when `a` is never
 `NULL`: `a` is no longer evaluated. -/
-theorem isNull_notNull {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+theorem isNull_notNull [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     (a : Expr D Γ t) (ha : NotNull C a) :
     RefinesRemoveErr C (.isNull a) (.lit (some (D.ofBool false))) :=
   fun M hM ρ => Outcomes.Rel.of_eq_of_err (fun h => (evalE_isNull_eq_false M ρ (ha M hM ρ) h).symm)

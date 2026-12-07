@@ -69,8 +69,10 @@ theorem eval_project_ofCols (M : Model D) {Γ : Ctx D} {s ts : Schema D}
 
 /-! ## Truth values of a predicate over a row frame -/
 
-/-- The truth values of a Boolean expression form a nonempty outcome set. -/
-theorem evalE_map_truthOf_nonempty (M : Model D) {Γ : Ctx D}
+/-- The truth values of a Boolean expression form a nonempty outcome set. Like
+`evalE_nonempty`, this needs a lawful dialect: an expression may contain a
+subquery whose `limit` sorts with the dialect's comparison. -/
+theorem evalE_map_truthOf_nonempty [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) (e : Expr D Γ D.boolTy) :
     ((evalE M ρ e).map truthOf).Nonempty := by
   obtain ⟨r, hr⟩ := evalE_nonempty M ρ e
@@ -104,7 +106,7 @@ theorem det_ne_error {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D
   | ok _ => cases hxe
 
 /-- A deterministic predicate over a row frame reads as a function of the row. -/
-theorem exists_det_truthOf (M : Model D) {Γ : Ctx D} {s : Schema D} (ρ : Valuation D Γ)
+theorem exists_det_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D} {s : Schema D} (ρ : Valuation D Γ)
     (e : Expr D (.row s :: Γ) D.boolTy)
     (hdet : ∀ r, (evalE M (.row r ρ) e).Subsingleton) :
     ∃ f : Row D s → Except Unit (Option Bool),

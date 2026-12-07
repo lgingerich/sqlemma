@@ -302,6 +302,43 @@ theorem evalBagMap_add {α β : Type} (b₁ b₂ : Multiset α) {f : α → Outc
   congr 1; funext a b
   rw [Outcomes.map_pure, Multiset.coe_add]
 
+/-- Mapping the empty bag returns the empty bag. -/
+theorem evalBagMap_zero {α β : Type} (f : α → Outcomes β) :
+    evalBagMap (0 : Multiset α) f = Outcomes.pure 0 := by
+  rw [← Multiset.coe_nil, evalBagMap_ofList, evalListMap, Outcomes.map_pure, Multiset.coe_nil]
+
+/-- Mapping a bag with one more element maps that element and the rest. -/
+theorem evalBagMap_cons {α β : Type} (x : α) (b : Multiset α) (f : α → Outcomes β) :
+    evalBagMap (x ::ₘ b) f =
+      Outcomes.both (f x) (evalBagMap b f) fun y ys => Outcomes.pure (y ::ₘ ys) := by
+  refine Quotient.inductionOn b fun xs => ?_
+  change evalBagMap (x ::ₘ (xs : Multiset α)) f = Outcomes.both (f x) (evalBagMap (xs : Multiset α) f) _
+  rw [Multiset.cons_coe, evalBagMap_ofList, evalBagMap_ofList, evalListMap, Outcomes.map_both,
+    Outcomes.both_map_right]
+  congr 1; funext y ys
+  rw [Outcomes.map_pure, Multiset.cons_coe]
+
+/-- Mapping a one-element bag maps its element. -/
+theorem evalBagMap_single {α β : Type} (x : α) (f : α → Outcomes β) :
+    evalBagMap ({x} : Multiset α) f = (f x).map fun y => ({y} : Multiset β) := by
+  rw [← Multiset.cons_zero, evalBagMap_cons, evalBagMap_zero, Outcomes.both_pure_right,
+    Outcomes.bind_pure_comp]
+  rfl
+
+/-- Mapping a sum of bags maps each and sums the results, when the mapper is
+total. -/
+theorem evalBagMap_join {α β : Type} (bs : Multiset (Multiset α)) {f : α → Outcomes β}
+    (hf : ∀ x, (f x).Nonempty) :
+    evalBagMap bs.join f = (evalBagMap bs fun b => evalBagMap b f).map Multiset.join := by
+  induction bs using Multiset.induction_on with
+  | empty => rw [Multiset.join_zero, evalBagMap_zero, evalBagMap_zero, Outcomes.map_pure,
+      Multiset.join_zero]
+  | cons b bs ih =>
+    rw [Multiset.join_cons, evalBagMap_add _ _ hf, ih, evalBagMap_cons, Outcomes.map_both,
+      Outcomes.both_map_right]
+    congr 1; funext y ys
+    rw [Outcomes.map_pure, Multiset.join_cons]
+
 /-! ## A deterministic function -/
 
 /-- On a deterministic (singleton) function, `evalListMap` either fails if the

@@ -11,6 +11,7 @@ import Tests.M2Rewrite
 import Tests.Subquery
 import Tests.JoinKinds
 import Tests.Decorrelate
+import Tests.DepJoinPush
 
 /-!
 # `lake test`

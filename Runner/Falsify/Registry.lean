@@ -2,6 +2,7 @@ import Runner.Falsify.Inputs
 import Sqlemma.Rewrite.Aggregate
 import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.DepJoin
+import Sqlemma.Rewrite.DepJoinPush
 import Sqlemma.Rewrite.Distinct
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
@@ -134,6 +135,8 @@ def rules : List (RuleEntry D) :=
   , .plan "singleToLeft" [.equiv, .refinesRemoveErr] (singleToLeft []) [dependentJoins]
   , .plan "antiNAToAnti" [.equiv] antiNAToAnti [dependentJoins]
   , .plan "quantFilterToJoin" [.equiv, .refines] quantFilterToJoin [quantFilters]
+  , .plan "depJoinFilter" [.equiv] depJoinFilter [pushableDepJoins]
+  , .plan "depJoinProject" [.equiv] depJoinProject [pushableDepJoins]
   , .expr "andComm" [.equiv] andComm
   , .expr "orComm" [.equiv] orComm
   , .expr "andAssoc" [.equiv] andAssoc

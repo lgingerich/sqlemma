@@ -437,6 +437,8 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | `depJoin` with an uncorrelated right side to `join`, every kind | Needs the right side `ErrorFree` (a `join` evaluates it even when the left is empty; counterexample in `Tests/Decorrelate.lean`); then `Refines`, since a `depJoin` may resolve the right side's choice differently for each left row; `Equiv` if the right side is also `Plan.Deterministic` (proved, `Laws/DepJoin.lean`) |
 | `single` join (dependent or not) to `left` join | `Equiv` given `Plan.AtMostOneRow` of the right side, else `RefinesRemoveErr` (proved, `Laws/DepJoin.lean`; counterexample at `Equiv`: a left row with two matches) |
 | `antiNA` join (dependent or not) to `anti` join | `Equiv` if the condition is never `NULL` (`Expr.NotNull`) (proved, `Laws/DepJoin.lean`) |
+| A filter at the top of a `depJoin`'s right side into its condition, as `CASE WHEN e THEN c ELSE FALSE END`, every kind | `Equiv` (proved, `Laws/DepJoinPush.lean`). Folding it in as `e AND c` is not a law: it evaluates `c` on the rows `e` drops (counterexample in `Tests/DepJoinPush.lean`) |
+| A column projection at the top of a `depJoin`'s right side above the join (the condition reads each projected column as the column it selects), every kind | `Equiv` (proved, `Laws/DepJoinPush.lean`) |
 
 Rewrites marked "not a law" would introduce errors the original could not raise. A relation that permits them is listed in §10.
 

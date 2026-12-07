@@ -1,0 +1,105 @@
+import Sqlemma.Rewrite.DepJoinPush
+import Tests.Decorrelate
+
+/-!
+# `#guard` tests of the M3.4 pushdown rules
+
+Each rule of `Rewrite/DepJoinPush.lean` (`SPEC.md` §8.2 item 2, §12 M3.4) fires on
+a matching plan with the expected `Guarantee`, and its result has the original's
+rows under `exec` (as a bag), including where both fail; it returns `none` on a
+near miss. The sweeps run every dependent join kind over the left and right inputs
+of `Tests/JoinKinds.lean` (`NULL`s, duplicates, empty inputs, a zero on which
+`1 / y` fails), correlated right sides, and conditions and predicates that can be
+`NULL` or fail.
+
+Then the pinned counterexamples to the forms the rules avoid: folding a right
+side's filter into the condition with `AND`, which evaluates the condition on rows
+the filter drops and so can add an error.
+-/
+
+namespace Sqlemma.Tests.DepJoinPush
+
+open Sqlemma.Tests
+open Sqlemma.Tests.JoinKinds (vals L R E errR eqXY eqXDivY outerX eqRows lefts rights subEq
+  subEqDiv)
+open Sqlemma.Tests.Support (fires same)
+open Sqlemma.Tests.Decorrelate (agrees misses certifies)
+
+/-- Every dependent join kind. -/
+def kinds : List DepKind := [.inner, .left, .semi, .anti, .antiNA, .mark, .mark2, .single]
+
+/-- Conditions over the joined row: `x = y` (`NULL` on a `NULL`), `x = 1 / y` (fails
+on `y = 0`), `TRUE` and `NULL`. -/
+def conds : List (Expr P [.row ([.int] ++ [.int])] .bool) := [eqXY, eqXDivY, bool true, null .bool]
+
+/-- Predicates of a right side's filter over the left row `x` and the right row `y`:
+`y = x`, `x = 1 / y`, `TRUE`, `NULL`, `y IS NULL`. -/
+def rightPreds : List (Expr P [.row [.int], .row [.int]] .bool) :=
+  [.eq c0 outerX, subEqDiv, bool true, null .bool, .isNull c0]
+
+/-! ## `depJoinFilter` -/
+
+-- Every kind, left and right input, predicate and condition: `.equiv`, and the same
+-- rows or the same failure.
+#guard kinds.all fun k => lefts.all fun l => rights.all fun r => rightPreds.all fun e =>
+  conds.all fun c => agrees depJoinFilter (.depJoin k (vals l) (.filter (vals r) e) c) .equiv
+-- A failing right side fails both sides, unless the left input is empty.
+#guard kinds.all fun k => agrees depJoinFilter (.depJoin k L (.filter errR (.eq c0 outerX)) eqXY)
+  .equiv
+#guard run (.depJoin .semi L (.filter errR (.eq c0 outerX)) eqXY) = none
+#guard run (.depJoin .semi E (.filter errR (.eq c0 outerX)) eqXY) = some []
+-- Near misses: a right side that is not a filter, and a filter above the join.
+#guard misses depJoinFilter (.depJoin .semi L R eqXY)
+#guard misses depJoinFilter (.filter (.depJoin .semi L R eqXY) (bool true))
+
+/-- The rejected form: the right side's filter folded into the condition with `AND`,
+which evaluates `c` on every right row. -/
+def foldAnd (k : DepKind) (l : Plan P [] [.int]) (r : Plan P [.row [.int]] [.int])
+    (e : Expr P [.row [.int], .row [.int]] .bool) (c : Expr P [.row ([.int] ++ [.int])] .bool) :
+    Plan P [] (k.toJoin.out P [.int] [.int]) :=
+  .depJoin k l r (.and (e.rename Ren.merge) c)
+
+-- The counterexample: the filter keeps only `y = x`, so `x = 1 / y` never sees the
+-- right row `0` in the original; folded with `AND`, it does and fails. The rule's
+-- `CASE` form agrees with the original.
+#guard run (.depJoin .semi (vals [vi 1]) (.filter (vals [vi 1, vi 0]) (.eq c0 outerX)) eqXDivY) =
+  some [["1"]]
+#guard run (foldAnd .semi (vals [vi 1]) (vals [vi 1, vi 0]) (.eq c0 outerX) eqXDivY) = none
+#guard agrees depJoinFilter
+  (.depJoin .semi (vals [vi 1]) (.filter (vals [vi 1, vi 0]) (.eq c0 outerX)) eqXDivY) .equiv
+
+/-! ## `depJoinProject` -/
+
+/-- A correlated right side of two columns: `(y, x)` for each `y` of `ys`. -/
+def pairRows (ys : List (Option (Postgres.Val .int))) : Plan P [.row [.int]] [.int, .int] :=
+  .project (vals ys) (.cons c0 (.cons outerX .nil))
+
+/-- Column projections of a two-column right side: the first column, the second,
+both swapped, the first twice, and none. -/
+def projections : List (Σ b', Exprs P [.row [.int, .int], .row [.int]] b') :=
+  [⟨_, .cons c0 .nil⟩, ⟨_, .cons c1 .nil⟩, ⟨_, .cons c1 (.cons c0 .nil)⟩,
+    ⟨_, .cons c0 (.cons c0 .nil)⟩, ⟨_, .nil⟩]
+
+/-- Conditions over the left row and a projected right row of any schema: on the
+left column alone (`x = 2`, `1 / x = 1`), `TRUE` and `NULL`; and, for a
+one-column projection, `x = y` and `x = 1 / y`. -/
+def projConds : (b' : Schema P) → List (Expr P [.row ([.int] ++ b')] .bool)
+  | [.int] => [eqXY, eqXDivY, .eq c0 (int 2), bool true, null .bool]
+  | _ => [.eq c0 (int 2), .eq (call2 .div (int 1) c0) (int 1), bool true, null .bool]
+
+-- Every kind, input, projection and condition: `.equiv`, and the same rows.
+#guard kinds.all fun k => lefts.all fun l => rights.all fun r => projections.all fun ⟨b', es⟩ =>
+  (projConds b').all fun c =>
+    agrees depJoinProject (.depJoin k (vals l) (.project (pairRows r) es) c) .equiv
+-- `left` and `single`: an unmatched left row is padded with `NULL`s in both forms.
+#guard run (.depJoin .left (vals [vi 1, vi 5]) (.project (eqRows [vi 1]) (.cons c0 .nil)) eqXY) =
+  some [["1", "1"], ["5", "NULL"]]
+#guard agrees depJoinProject
+  (.depJoin .left (vals [vi 1, vi 5]) (.project (eqRows [vi 1]) (.cons c0 .nil)) eqXY) .equiv
+-- A failing right side fails both.
+#guard agrees depJoinProject (.depJoin .single L (.project errR (.cons c0 .nil)) (bool true)) .equiv
+-- Near misses: a projection that computes, and a right side that is not a projection.
+#guard misses depJoinProject (.depJoin .semi L (.project R (.cons (int 1) .nil)) eqXY)
+#guard misses depJoinProject (.depJoin .semi L R eqXY)
+
+end Sqlemma.Tests.DepJoinPush

@@ -343,6 +343,8 @@ def registered : List (String × Guarantee) :=
   , ("antiNAToAnti", .equiv), ("antiNAToAnti@lhs", .equiv)
   , ("quantFilterToJoin", .equiv), ("quantFilterToJoin", .refines)
   , ("quantFilterToJoin@lhs", .equiv), ("quantFilterToJoin@lhs", .refines)
+  , ("depJoinFilter", .equiv), ("depJoinFilter@lhs", .equiv)
+  , ("depJoinProject", .equiv), ("depJoinProject@lhs", .equiv)
   , ("andComm", .equiv)
   , ("orComm", .equiv)
   , ("andAssoc", .equiv)
@@ -512,7 +514,13 @@ def witnesses : List (Σ s, Plan P [] s) :=
     -- Dependent joins as corpus nodes: `single` over several rows and over `LIMIT 1`, and `antiNA`.
   , ⟨_, .depJoin .single scanA (.scan tA) (bool true)⟩
   , ⟨_, .depJoin .single scanA (.limit (.scan tA) [] (some 1) 0) (bool true)⟩
-  , ⟨_, .depJoin .antiNA scanA (.scan tA) (bool true)⟩ ]
+  , ⟨_, .depJoin .antiNA scanA (.scan tA) (bool true)⟩
+    -- A correlated `EXISTS` over a projected filter, and dependent joins whose right
+    -- side has a filter or a projection at its top: the pushdown rules.
+  , ⟨_, .filter scanA (.quant .any (.project (.filter (.scan tA) outerEqSub) (.cons c0 .nil))
+      (bool true))⟩
+  , ⟨_, .depJoin .semi scanA (.filter (.scan tA) outerEqSub) (bool true)⟩
+  , ⟨_, .depJoin .left scanA (.project (.scan tA) (.cons c0 .nil)) (.eq c0 c1)⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

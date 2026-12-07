@@ -24,6 +24,7 @@ public import Sqlemma.Rewrite.Aggregate
 public import Sqlemma.Rewrite.Limit
 public import Sqlemma.Rewrite.Subquery
 public import Sqlemma.Rewrite.DepJoin
+public import Sqlemma.Rewrite.DepJoinPush
 
 /-!
 # The compute layer

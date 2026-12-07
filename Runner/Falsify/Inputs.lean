@@ -500,4 +500,27 @@ def dependentJoins : LhsBuilder D
     | _ => []
   | _, _ => []
 
+/-- The dependent join of kind `k` of `p` with `q` on `c`, and, when `q` is a
+projection, with the projection's input on `TRUE`: a right side with a
+projection at its top, and one with what a subquery's `SELECT` list sits on (a
+filter for a correlated `WHERE`) at its top. -/
+def depJoinsBelow {s b : Schema D} (p : Plan D [] s) (q : Plan D [.row s] b)
+    (c : Expr D [.row (s ++ b)] D.boolTy) (k : DepKind) : List (Σ u, Plan D [] u) :=
+  ⟨_, .depJoin k p q c⟩ ::
+    match q with
+    | .project q' _ => [⟨_, .depJoin k p q' (truthLit true)⟩]
+    | _ => []
+
+/-- At `filter p e` whose predicate has a subquery over `q` in a strict position,
+the dependent joins of `p` with `q`, and with the input of a projection at `q`'s
+top, of every kind (`depJoinsBelow`): the left-hand sides of the rules that push
+a dependent join down. -/
+def pushableDepJoins : LhsBuilder D
+  | _, .filter p e =>
+    match Expr.extractSub e with
+    | some ⟨_, .quant .any q c, _⟩ => allDepKinds.flatMap (depJoinsBelow p q (c.rename Ren.merge))
+    | some ⟨_, .scalar _ q, _⟩ => allDepKinds.flatMap (depJoinsBelow p q (truthLit true))
+    | _ => []
+  | _, _ => []
+
 end Sqlemma.Runner

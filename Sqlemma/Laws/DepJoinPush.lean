@@ -352,6 +352,303 @@ theorem depJoinProject_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
     | _ => cases h
   | _ => cases h
 
+/-! ## The domain of a dependent join -/
+
+/-- `colsNotDistinct xs ys` over a row `w` is the grouping equality of the rows
+`xs` and `ys` select from `w`. -/
+theorem evalE_colsNotDistinct [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ)
+    {s : Schema D} (w : Row D s) : {ts : Schema D} → (xs ys : Cols s ts) →
+    evalE M (.row w ρ) (Expr.colsNotDistinct xs ys) =
+      Outcomes.pure (some (D.ofBool (Row.keyEq (w.select xs) (w.select ys))))
+  | [], .nil, .nil => rfl
+  | _ :: _, .cons x xs, .cons y ys => by
+    simp only [Expr.colsNotDistinct, evalE, Valuation.lookup, evalE_colsNotDistinct M ρ w xs ys,
+      Outcomes.both_pure_left, Outcomes.bind_pure, truthOf_ofBool, Row.select, Row.keyEq]
+    generalize Row.keyEqVal _ (w.get x) (w.get y) = b₁
+    generalize Row.keyEq (w.select xs) (w.select ys) = b₂
+    cases b₁ <;> cases b₂ <;> rfl
+
+private theorem joinBag_nonempty {a b : Schema D} (k : DepKind) (x : Row D a)
+    (mb : Multiset (Row D b × Option Bool)) : (k.joinBag x mb).Nonempty :=
+  Quotient.inductionOn mb fun _ => ⟨_, rfl⟩
+
+private theorem perLeftRow_nonempty {a b : Schema D} (k : DepKind)
+    {right : Row D a → Outcomes (Bag D b)} {p : Row D a → Row D b → Outcomes (Option Bool)}
+    (hr : ∀ x, (right x).Nonempty) (hp : ∀ x y, (p x y).Nonempty) (x : Row D a) :
+    (perLeftRow k right p x).Nonempty := by
+  rw [perLeftRow_eq_bag]
+  exact Outcomes.bind_nonempty (hr x) fun br =>
+    Outcomes.bind_nonempty (evalBagMap_nonempty br fun y => Outcomes.map_nonempty _ (hp x y))
+      (joinBag_nonempty k x)
+
+/-- A per-left-row join fails, and only fails, when its right side fails for a
+row of the left bag. -/
+private theorem evalPerLeftRow_eq_err {a b : Schema D} (k : DepKind) {bl : Bag D a}
+    {right : Row D a → Outcomes (Bag D b)} {p : Row D a → Row D b → Outcomes (Option Bool)}
+    (hr : ∀ x, (right x).Nonempty) (hp : ∀ x y, (p x y).Nonempty) {x : Row D a} (hx : x ∈ bl)
+    (herr : right x = Outcomes.err) : evalPerLeftRow k bl right p = Outcomes.err := by
+  rw [evalPerLeftRow_eq, evalBagMap_eq_err_of_mem (perLeftRow_nonempty k hr hp) hx
+    (by rw [perLeftRow_eq_bag, herr, Outcomes.bind_err]), Outcomes.map_err]
+
+/-- An `inner` per-left-row join on `TRUE` whose right side has one successful
+outcome per left row pairs each left row with each of its right rows. -/
+private theorem evalPerLeftRow_inner_true {a b : Schema D} (dom : Bag D a)
+    (bb : Row D a → Bag D b) {right : Row D a → Outcomes (Bag D b)}
+    (hr : ∀ d ∈ dom, right d = Outcomes.pure (bb d)) :
+    evalPerLeftRow .inner dom right (fun _ _ => Outcomes.pure (some true)) =
+      Outcomes.pure (dom.map fun d => (bb d).map (Row.append d)).join := by
+  rw [evalPerLeftRow_eq, evalBagMap_congr (f₂ := fun d => Outcomes.pure ((bb d).map (Row.append d)))
+    fun d hd => ?_, evalBagMap_pure, Outcomes.map_pure]
+  rw [perLeftRow_eq_bag, hr d hd, Outcomes.bind_pure]
+  simp only [Outcomes.map_pure, evalBagMap_pure, Outcomes.bind_pure]
+  refine Quotient.inductionOn (bb d) fun ys => ?_
+  change DepKind.inner.joinBag d (Multiset.map _ (↑ys : Multiset (Row D b))) =
+    Outcomes.pure (Multiset.map _ (↑ys : Multiset (Row D b)))
+  rw [Multiset.map_coe, Multiset.map_coe]
+  change Outcomes.ofExcept _ = _
+  simp [DepKind.joinRows, Outcomes.ofExcept, Outcomes.pure, Except.map, pure, Except.pure,
+    List.filter_map, Function.comp_def, List.map_map]
+
+/-- Under `keyIsId`, a `DISTINCT` representative of `bl` holds each row of `bl` once:
+it is that row added to a bag without it. -/
+private theorem domain_eq_cons [LawfulDialect D] {a : Schema D} (hkey : a.all D.keyIsId = true)
+    {bl dom : Bag D a} (hdom : IsDistinctRep bl dom) {x : Row D a} (hx : x ∈ bl) :
+    dom = x ::ₘ dom.erase x ∧ ∀ d ∈ dom.erase x, d ≠ x := by
+  obtain ⟨d, hd, hdx⟩ := Multiset.mem_map.mp (hdom.2.2 x hx)
+  cases Row.eq_of_key_eq hkey hdx
+  refine ⟨(Multiset.cons_erase hd).symm, fun d' hd' hd'x => ?_⟩
+  subst hd'x
+  exact (Multiset.Nodup.notMem_erase (Multiset.Nodup.of_map _ hdom.2.1)) hd'
+
+/-- The condition joining a left row `x` back to a row `d ++ y` of the domain's
+dependent join: `c` over `x ++ y` when `x` is the domain row `d`, `FALSE`
+otherwise. -/
+private theorem evalE_domainCond [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {a b : Schema D} (hkey : a.all D.keyIsId = true) (xs : List (Row D a))
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (x d : Row D a) (y : Row D b) :
+    (evalE M (.row (Row.append x (Row.append d y)) (.rel xs ρ))
+        (depJoinOverDomain.domainCond c)).map truthOf =
+      if x = d then (evalE M (.row (Row.append x y) ρ) c).map truthOf
+      else Outcomes.pure (some false) := by
+  have hx : (Row.append x (Row.append d y)).select ((Cols.id a).map Col.inl) = x :=
+    Row.select_id_inl _ _
+  have hd : (Row.append x (Row.append d y)).select
+      ((Cols.id a).map fun z => Col.inr (Col.inl z)) = d := by
+    rw [Row.select_map_eq d _ (fun z => Col.inr (Col.inl z))
+      (fun z => by rw [Row.get_append_inr, Row.get_append_inl]), Row.select_id]
+  have hy : (Row.append d y).select (Cols.dropDomain a b) = y := by
+    rw [Cols.dropDomain, Row.select_map_eq y _ Col.inr (fun z => Row.get_append_inr d y z),
+      Row.select_id]
+  rw [depJoinOverDomain.domainCond, evalE, evalE_colsNotDistinct, hx, hd, Outcomes.bind_pure,
+    truthOf_ofBool]
+  by_cases hxd : x = d
+  · subst hxd
+    have hkx : Row.keyEq x x = true := (Row.keyEq_iff_key_eq x x).mpr rfl
+    simp only [hkx, ↓reduceIte]
+    rw [evalE_selectRight, hy, evalE_rename M (RenAgrees.lift_row ⟨fun _ => rfl, fun _ => rfl⟩ _) c]
+  · have hkx : Row.keyEq x d = false := by
+      cases h : Row.keyEq x d
+      · rfl
+      · exact absurd (Row.eq_of_key_eq hkey ((Row.keyEq_iff_key_eq x d).mp h)) hxd
+    simp only [hkx, hxd, Option.some.injEq, Bool.false_eq_true, ↓reduceIte]
+    rw [Expr.falseLit, evalE, Outcomes.map_pure, truthOf_ofBool]
+
+/-- Reading pairs through `joinBag` is reading them with the `FALSE` pairs dropped. -/
+private theorem bind_joinBag_filter {a b : Schema D} (k : DepKind) (x : Row D a)
+    (o : Outcomes (Multiset (Row D b × Option Bool))) :
+    o.bind (k.joinBag x) = (o.map fun m => m.filter fun p => p.2 ≠ some false).bind (k.joinBag x) := by
+  rw [Outcomes.bind_map]
+  simp only [DepKind.joinBag_filter_ne_false]
+
+/-- The pairs the domain row `d` contributes to a left row `x` it is not: each of its
+right rows with the condition `FALSE`, all of them dropped. -/
+private theorem domain_pairs_other [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {a b : Schema D} (hkey : a.all D.keyIsId = true) (xs : List (Row D a))
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (bb : Bag D b) {x d : Row D a} (hxd : x ≠ d) :
+    (evalBagMap (bb.map (Row.append d)) fun z =>
+        (((evalE M (.row (Row.append x z) (.rel xs ρ)) (depJoinOverDomain.domainCond c)).map
+          truthOf).map (z, ·)).map fun m => (m.1.select (Cols.dropDomain a b), m.2)).map
+        (fun m => m.filter fun p => p.2 ≠ some false) =
+      Outcomes.pure 0 := by
+  rw [evalBagMap_map]
+  simp only [evalE_domainCond M ρ hkey xs c x d, hxd, ↓reduceIte, Outcomes.map_pure,
+    evalBagMap_pure]
+  refine congrArg Outcomes.pure (Multiset.filter_eq_nil.mpr fun p hp => ?_)
+  obtain ⟨y, _, rfl⟩ := Multiset.mem_map.mp hp
+  exact not_not.mpr rfl
+
+/-- Summing the outcomes of a bag `x` added to `rest`, where every element of `rest`
+has the one outcome `0`, is the outcome of `x`. -/
+private theorem evalBagMap_cons_rest {α β : Type} {x : α} {rest : Multiset α}
+    {T : α → Outcomes (Multiset β)} (h : ∀ d ∈ rest, T d = Outcomes.pure 0) :
+    (evalBagMap (x ::ₘ rest) T).map Multiset.join = T x := by
+  rw [evalBagMap_cons, evalBagMap_congr h, evalBagMap_pure, Outcomes.both_pure_right,
+    Outcomes.bind_pure_comp, Outcomes.map_map]
+  refine (Outcomes.map_congr_mem fun m _ => ?_).trans (Outcomes.map_id _)
+  simp only [Function.comp_apply, Multiset.join, Multiset.map_const', Multiset.sum_cons,
+    Multiset.sum_replicate, nsmul_zero, add_zero, id]
+
+/-- One left row `x`, joined back to the domain's dependent join of the domain
+`dom` (which holds `x` once) with the right rows `bb`, gives what the original
+dependent join gives it, once the domain row is dropped. -/
+private theorem perLeftRow_domain [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (k : DepKind) {a b : Schema D} (hkey : a.all D.keyIsId = true)
+    (xs : List (Row D a)) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (bb : Row D a → Bag D b)
+    {dom : Bag D a} {x : Row D a} (hdom : dom = x ::ₘ dom.erase x)
+    (hne : ∀ d ∈ dom.erase x, d ≠ x) :
+    (perLeftRow k (fun _ => Outcomes.pure (dom.map fun d => (bb d).map (Row.append d)).join)
+        (fun x z => (evalE M (.row (Row.append x z) (.rel xs ρ))
+          (depJoinOverDomain.domainCond c)).map truthOf) x).map
+        (Multiset.map fun z => z.select (k.keepCols (Cols.dropDomain a b))) =
+      perLeftRow k (fun _ => Outcomes.pure (bb x))
+        (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) x := by
+  rw [perLeftRow_eq_bag, perLeftRow_eq_bag, Outcomes.bind_pure, Outcomes.bind_pure,
+    Outcomes.map_bind]
+  simp only [← DepKind.joinBag_map_select]
+  rw [← Outcomes.bind_map, map_evalBagMap, bind_joinBag_filter,
+    bind_joinBag_filter k x (evalBagMap (bb x) _)]
+  congr 1
+  have hG : ∀ z : Row D (a ++ b), (((evalE M (.row (Row.append x z) (.rel xs ρ))
+      (depJoinOverDomain.domainCond c)).map truthOf).map (z, ·) |>.map
+        fun m => (m.1.select (Cols.dropDomain a b), m.2)).Nonempty :=
+    fun z => Outcomes.map_nonempty _ (Outcomes.map_nonempty _ (evalE_map_truthOf_nonempty M _ _))
+  have hjoin : (fun m : Multiset (Multiset (Row D b × Option Bool)) =>
+      m.join.filter fun p => p.2 ≠ some false) =
+      fun m => (m.map fun n => n.filter fun p => p.2 ≠ some false).join :=
+    funext fun m => Multiset.filter_join m _
+  have hcomp : (fun m : Multiset (Multiset (Row D b × Option Bool)) =>
+      (m.map fun n => n.filter fun p => p.2 ≠ some false).join) =
+      Multiset.join ∘ Multiset.map (fun n => n.filter fun p => p.2 ≠ some false) := rfl
+  rw [evalBagMap_join _ hG, Outcomes.map_map, Function.comp_def, hjoin, hcomp, ← Outcomes.map_map,
+    map_evalBagMap, evalBagMap_map, hdom,
+    evalBagMap_cons_rest fun d hd => domain_pairs_other M ρ hkey xs c (bb d) (hne d hd).symm,
+    evalBagMap_map]
+  congr 1
+  refine evalBagMap_congr fun y _ => ?_
+  have hy : (Row.append x y).select (Cols.dropDomain a b) = y := by
+    rw [Cols.dropDomain, Row.select_map_eq y _ Col.inr (fun z => Row.get_append_inr x y z),
+      Row.select_id]
+  simp only [evalE_domainCond M ρ hkey xs c x x, ↓reduceIte, Outcomes.map_map]
+  congr 1
+  funext t
+  simp only [Function.comp_apply, hy]
+
+/-- The body of `depJoinOverDomain`, with the left input bound to the rows `xs`, is
+the original dependent join over those rows. -/
+private theorem eval_domainBody [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (k : DepKind) {a b : Schema D} (r : Plan D (.row a :: Γ) b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (hkey : a.all D.keyIsId = true)
+    (rr : Row D a → Except Unit (Bag D b)) (hrr : ∀ x, eval M (.row x ρ) r = {rr x})
+    (xs : List (Row D a)) :
+    eval M (.rel xs ρ) (.project (.join k.toJoin (.relRef .here) (depJoinOverDomain.domainJoin r)
+        (depJoinOverDomain.domainCond c)) (Exprs.ofCols (DepKind.keepCols (Cols.dropDomain a b) k))) =
+      evalPerLeftRow k (xs : Bag D a) (fun x => eval M (.row x ρ) r) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf := by
+  have hDJ : eval M (.rel xs ρ) (depJoinOverDomain.domainJoin r) =
+      (distinctOutcomes (xs : Bag D a)).bind fun dom =>
+        evalPerLeftRow .inner dom (fun d => {rr d}) fun _ _ => Outcomes.pure (some true) := by
+    simp only [depJoinOverDomain.domainJoin, eval, Valuation.lookupRel, Outcomes.bind_pure]
+    congr 1; funext dom
+    congr 1
+    · funext d; rw [eval_rename M (RenAgrees.lift_row ⟨fun _ => rfl, fun _ => rfl⟩ d) r, hrr]
+    · funext d y; simp only [Expr.trueLit, evalE, Outcomes.map_pure, truthOf_ofBool]
+  have hdne : (distinctOutcomes (xs : Bag D a)).Nonempty := by
+    have h := eval_nonempty M (.rel xs ρ) (.distinct (.relRef (s := a) .here))
+    simp only [eval, Valuation.lookupRel, Outcomes.bind_pure] at h
+    exact h
+  rw [eval_project_ofCols, eval_join_toJoin,
+    show eval M (.rel xs ρ) (.relRef .here) = Outcomes.pure (xs : Bag D a) from rfl,
+    Outcomes.both_pure_left, hDJ, Outcomes.bind_assoc, Outcomes.map_bind]
+  by_cases herr : ∃ x ∈ (xs : Bag D a), rr x = .error ()
+  · -- A failing right side fails both: the original at that row, the rewrite at the
+    -- domain row equal to it.
+    obtain ⟨x, hx, hex⟩ := herr
+    rw [evalPerLeftRow_eq_err k (fun _ => eval_nonempty M _ r)
+      (fun _ _ => evalE_map_truthOf_nonempty M _ c) hx (by rw [hrr, hex]; rfl)]
+    refine (Outcomes.bind_congr_mem (f₂ := fun _ => Outcomes.err) fun dom hdom => ?_).trans
+      (Outcomes.bind_const hdne (error_not_mem_distinctOutcomes _))
+    obtain ⟨out, hrep, hout⟩ := hdom
+    cases hout
+    have hxo : x ∈ dom := by
+      rw [(domain_eq_cons hkey hrep hx).1]; exact Multiset.mem_cons_self x _
+    rw [evalPerLeftRow_eq_err .inner (fun _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩) hxo
+      (by rw [hex]; rfl), Outcomes.bind_err, Outcomes.map_err]
+  · -- Otherwise every left row has one bag of right rows, and each left row is
+    -- joined back to its own domain row only (`perLeftRow_domain`).
+    have hok : ∀ x ∈ (xs : Bag D a), ∃ br, rr x = .ok br := fun x hx => by
+      cases h : rr x with
+      | error u => exact absurd ⟨x, hx, by cases u; exact h⟩ herr
+      | ok br => exact ⟨br, rfl⟩
+    let bb : Row D a → Bag D b := fun x => match rr x with
+      | .ok br => br
+      | .error _ => 0
+    have hbb : ∀ x ∈ (xs : Bag D a), rr x = .ok (bb x) := fun x hx => by
+      obtain ⟨br, hbr⟩ := hok x hx
+      simp only [bb, hbr]
+    refine (Outcomes.bind_congr_mem (f₂ := fun _ => _) fun dom hdom => ?_).trans
+      (Outcomes.bind_const hdne (error_not_mem_distinctOutcomes _))
+    obtain ⟨out, hrep, hout⟩ := hdom
+    cases hout
+    rw [evalPerLeftRow_inner_true dom bb fun d hd => by rw [hbb d (hrep.1 d hd)]; rfl,
+      Outcomes.bind_pure, evalPerLeftRow_eq, evalPerLeftRow_eq, Outcomes.map_map]
+    have hjoin : ((Multiset.map fun z : Row D (k.toJoin.out D a (a ++ b)) =>
+          z.select (k.keepCols (Cols.dropDomain a b))) ∘ Multiset.join) =
+        Multiset.join ∘ Multiset.map (Multiset.map fun z : Row D (k.toJoin.out D a (a ++ b)) =>
+          z.select (k.keepCols (Cols.dropDomain a b))) :=
+      funext fun _ => Multiset.map_join _ _
+    rw [hjoin, ← Outcomes.map_map, map_evalBagMap]
+    congr 1
+    refine evalBagMap_congr fun x hx => ?_
+    obtain ⟨h₁, h₂⟩ := domain_eq_cons hkey hrep hx
+    rw [perLeftRow_domain M ρ k hkey xs c bb h₁ h₂]
+    simp only [perLeftRow, hrr, hbb x hx]
+    rfl
+
+/-- A dependent join of any kind is the dependent join over its domain, joined
+back: `l ⋈dep[c] r` equals `depJoinOverDomain k l r c`, which binds `l` with
+`letRel`, evaluates `r` once per distinct row `d` of `l` (`δ(L) ⋈dep[TRUE] r`), and
+joins each left row `x` to the rows `d ++ y` with `x IS NOT DISTINCT FROM d` on
+`CASE WHEN x IS NOT DISTINCT FROM d THEN c(x, y) ELSE FALSE END`, dropping `d`.
+Needs `keyIsId` on every column of `l` (so the domain row grouping-equal to `x` is
+`x`; counterexample with `0.0` and `-0.0` in `Tests/DepJoinPush.lean`) and `r`
+deterministic (the rewrite shares one evaluation of `r` among the left rows with
+the same values, where the original may choose differently for each). -/
+theorem depJoin_domain [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} (k : DepKind)
+    {a b : Schema D} (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (hkey : a.all D.keyIsId = true)
+    (hdet : Plan.Deterministic C r) :
+    Equiv C (.depJoin k l r c) (depJoinOverDomain k l r c) := by
+  intro M hM ρ
+  obtain ⟨rr, hrr⟩ : ∃ rr : Row D a → Except Unit (Bag D b), ∀ x, eval M (.row x ρ) r = {rr x} :=
+    Classical.axiomOfChoice fun x =>
+      outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M _ r) (hdet M hM _)
+  show ((eval M ρ l).bind fun bl => overLists bl fun xs => eval M (.rel xs ρ) _) =
+    (eval M ρ l).bind fun bl => evalPerLeftRow k bl _ _
+  congr 1; funext bl
+  simp only [eval_domainBody M ρ k r c hkey rr hrr]
+  exact overLists_eq bl fun b => evalPerLeftRow k b (fun x => eval M (.row x ρ) r) fun x y =>
+    (evalE M (.row (Row.append x y) ρ) c).map truthOf
+
+/-- `depJoinDomain C` is sound: `Equiv` (`depJoin_domain`). -/
+theorem depJoinDomain_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : depJoinDomain C p = some (q, g)) : Rel g C p q := by
+  cases p with
+  | depJoin k l r c =>
+    simp only [depJoinDomain] at h
+    split at h
+    · rename_i hc
+      cases h
+      simp only [Bool.and_eq_true] at hc
+      exact depJoin_domain C k l r c hc.1.1.2 (Plan.deterministic_sound hc.1.2)
+    · cases h
+  | _ => cases h
+
+end Sqlemma
+
+namespace Sqlemma
+variable {D : Dialect}
+
 /-! ## Non-vacuity examples -/
 
 /-- `depJoin_filter` on `EXISTS (SELECT * FROM t₂ WHERE e)`, `e` reading the outer
@@ -372,5 +669,12 @@ example [LawfulDialect D] (t₁ : Table D) (u v : D.Ty)
         c)
       (depJoinSelectRight (.scan t₁) (.scan ⟨"t₂", [u, v]⟩) (.cons .here .nil) c .left) :=
   depJoin_project_cols [] .left (.scan t₁) _ _ c
+
+/-- `depJoin_domain` on base tables, `keyIsId` holding on the left table's columns. -/
+example [LawfulDialect D] (t₁ t₂ : Table D) (hkey : t₁.schema.all D.keyIsId = true)
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    Equiv (Γ := []) [] (.depJoin .left (.scan t₁) (.scan t₂) c)
+      (depJoinOverDomain .left (.scan t₁) (.scan t₂) c) :=
+  depJoin_domain [] .left (.scan t₁) (.scan t₂) c hkey (Plan.deterministic_sound rfl)
 
 end Sqlemma

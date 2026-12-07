@@ -137,6 +137,7 @@ def rules : List (RuleEntry D) :=
   , .plan "quantFilterToJoin" [.equiv, .refines] quantFilterToJoin [quantFilters]
   , .plan "depJoinFilter" [.equiv] depJoinFilter [pushableDepJoins]
   , .plan "depJoinProject" [.equiv] depJoinProject [pushableDepJoins]
+  , .plan "depJoinDomain" [.equiv] (depJoinDomain []) [pushableDepJoins]
   , .expr "andComm" [.equiv] andComm
   , .expr "orComm" [.equiv] orComm
   , .expr "andAssoc" [.equiv] andAssoc

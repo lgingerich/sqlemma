@@ -439,6 +439,7 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | `antiNA` join (dependent or not) to `anti` join | `Equiv` if the condition is never `NULL` (`Expr.NotNull`) (proved, `Laws/DepJoin.lean`) |
 | A filter at the top of a `depJoin`'s right side into its condition, as `CASE WHEN e THEN c ELSE FALSE END`, every kind | `Equiv` (proved, `Laws/DepJoinPush.lean`). Folding it in as `e AND c` is not a law: it evaluates `c` on the rows `e` drops (counterexample in `Tests/DepJoinPush.lean`) |
 | A column projection at the top of a `depJoin`'s right side above the join (the condition reads each projected column as the column it selects), every kind | `Equiv` (proved, `Laws/DepJoinPush.lean`) |
+| A `depJoin` of any kind to its domain form: bind the left input `L` with `letRel`, take the dependent join of the domain `δ(L)` with the right side, and join it back to `L` with the same kind on `CASE WHEN x IS NOT DISTINCT FROM d THEN c ELSE FALSE END`, dropping the domain row | Needs `keyIsId` on every column of `L` (counterexample with `0.0` and `-0.0` in `Tests/DepJoinPush.lean`) and the right side `Plan.Deterministic`; then `Equiv` (proved, `Laws/DepJoinPush.lean`). The `letRel` makes `L` evaluated once, so `L` needs no hypothesis |
 
 Rewrites marked "not a law" would introduce errors the original could not raise. A relation that permits them is listed in §10.
 

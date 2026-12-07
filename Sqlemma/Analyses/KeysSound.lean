@@ -70,7 +70,7 @@ private theorem eq_of_map_gkey_eq [LawfulDialect D] {t : D.Ty} (ht : D.keyIsId t
 
 /-- Over a schema whose grouping keys are all injective, rows with the same
 grouping keys are the same row. -/
-private theorem Row.eq_of_key_eq [LawfulDialect D] : {s : Schema D} →
+theorem Row.eq_of_key_eq [LawfulDialect D] : {s : Schema D} →
     s.all D.keyIsId = true → {x y : Row D s} → Row.key x = Row.key y → x = y
   | [], _, .nil, .nil, _ => rfl
   | _ :: _, hs, .cons _ _, .cons _ _, h => by

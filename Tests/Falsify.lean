@@ -345,6 +345,7 @@ def registered : List (String × Guarantee) :=
   , ("quantFilterToJoin@lhs", .equiv), ("quantFilterToJoin@lhs", .refines)
   , ("depJoinFilter", .equiv), ("depJoinFilter@lhs", .equiv)
   , ("depJoinProject", .equiv), ("depJoinProject@lhs", .equiv)
+  , ("depJoinDomain", .equiv), ("depJoinDomain@lhs", .equiv)
   , ("andComm", .equiv)
   , ("orComm", .equiv)
   , ("andAssoc", .equiv)

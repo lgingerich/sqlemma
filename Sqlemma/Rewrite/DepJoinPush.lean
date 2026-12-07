@@ -1,5 +1,7 @@
 module
 
+public import Sqlemma.Analyses.Static
+public import Sqlemma.Analyses.Unique
 public import Sqlemma.Core.Subst
 public import Sqlemma.Rewrite.Rule
 
@@ -109,6 +111,70 @@ join of `l` with `r` on `c` read through `cols` (`depJoinSelectRight`). Certifie
 def depJoinProject : Rule D
   | _, _, .depJoin k l (.project r es) c =>
     es.asCols.map fun cols => (depJoinSelectRight l r cols c k, .equiv)
+  | _, _, _ => none
+
+/-! ## The domain of a dependent join -/
+
+/-- `TRUE`, as a literal. -/
+def Expr.trueLit {Γ : Ctx D} : Expr D Γ D.boolTy := .lit (some (D.ofBool true))
+
+/-- `x IS NOT DISTINCT FROM y` for every pair of columns `x` of `xs` and `y` of
+`ys`, as one conjunction (`TRUE` for none): grouping equality of the two rows
+they select. -/
+def Expr.colsNotDistinct {Γ : Ctx D} {s : Schema D} :
+    {ts : Schema D} → Cols s ts → Cols s ts → Expr D (.row s :: Γ) D.boolTy
+  | [], .nil, .nil => .trueLit
+  | _ :: _, .cons x xs, .cons y ys =>
+    .and (.notDistinct (.var (.here x)) (.var (.here y))) (colsNotDistinct xs ys)
+
+/-- The right columns of `a ++ b`: what a row of the domain joined with the right
+side keeps once the domain row is dropped. -/
+def Cols.dropDomain (a b : Schema D) : Cols (a ++ b) b := (Cols.id b).map Col.inr
+
+/-- The plan `depJoinDomain` rewrites `l ⋈dep[c] r` of kind `k` to, with the left
+input `l` bound by `letRel` and read as `L`:
+`π(L ⋈[CASE WHEN L IS NOT DISTINCT FROM d THEN c ELSE FALSE END] (δ(L) ⋈dep[TRUE] r))`,
+the join of kind `k` of `L` with the dependent join of its distinct rows `d`, the
+domain, with `r`, on grouping equality of the left row with the domain row, and
+then `c`; the `project` drops the domain row (`DepKind.keepCols`). The right side
+is evaluated once per distinct left row instead of once per left row, and the
+dependent join's left input is unique on all its columns. -/
+def depJoinOverDomain {Γ : Ctx D} {a b : Schema D} (k : DepKind) (l : Plan D Γ a)
+    (r : Plan D (.row a :: Γ) b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+    Plan D Γ (k.toJoin.out D a b) :=
+  .letRel l (.project (.join k.toJoin (.relRef .here) (domainJoin r) (domainCond c))
+    (Exprs.ofCols (DepKind.keepCols (Cols.dropDomain a b) k)))
+where
+  /-- The dependent join of the domain `δ(L)`, with `L` the bound left input, with
+  the right side. -/
+  domainJoin {Γ : Ctx D} {a b : Schema D} (r : Plan D (.row a :: Γ) b) :
+      Plan D (.rel a :: Γ) (a ++ b) :=
+    .depJoin .inner (.distinct (.relRef .here)) (r.rename ((Ren.weaken Γ (.rel a)).lift (.row a)))
+      .trueLit
+  /-- The condition joining a left row `x` back to a row `d ++ y` of `domainJoin`:
+  `CASE WHEN x IS NOT DISTINCT FROM d THEN c(x, y) ELSE FALSE END`. -/
+  domainCond {Γ : Ctx D} {a b : Schema D} (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+      Expr D (.row (a ++ (a ++ b)) :: .rel a :: Γ) D.boolTy :=
+    .ite (Expr.colsNotDistinct ((Cols.id a).map Col.inl) ((Cols.id a).map fun x => Col.inr (Col.inl x)))
+      ((c.rename ((Ren.weaken Γ (.rel a)).lift (.row (a ++ b)))).selectRight (Cols.dropDomain a b))
+      .falseLit
+
+/-- Rewrite `l ⋈dep[c] r` of any kind, with `r` reading the left row, to
+`depJoinOverDomain k l r c`: the dependent join over the domain of `l`'s distinct
+rows, joined back to `l`. Fires when every column type of `l` has `keyIsId`
+(grouping equality is equality, so the domain row equal to a left row is that
+row) and `r` is deterministic (each left row with the same values gets the same
+right rows); certifies `.equiv` (`depJoinDomain_sound`). It does not fire when `l`
+is already unique on all its columns, where the domain would be `l` itself.
+*Ceiling:* the domain holds every column of `l`, not only the ones `r` reads, so
+`keyIsId` is required of every column and the domain is no smaller than `δ(l)`.
+*Upgrade path:* the columns `r` reads, through `Plan.renameOpt`. -/
+def depJoinDomain (C : List (Constraint D)) : Rule D
+  | _, _, .depJoin (a := a) k l r c =>
+    if r.strengthen.isNone && a.all D.keyIsId && r.deterministic &&
+        !l.uniqueKeys C (Cols.id a) then
+      some (depJoinOverDomain k l r c, .equiv)
+    else none
   | _, _, _ => none
 
 end Sqlemma

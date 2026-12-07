@@ -102,4 +102,53 @@ def projConds : (b' : Schema P) → List (Expr P [.row ([.int] ++ b')] .bool)
 #guard misses depJoinProject (.depJoin .semi L (.project R (.cons (int 1) .nil)) eqXY)
 #guard misses depJoinProject (.depJoin .semi L R eqXY)
 
+/-! ## `depJoinDomain` -/
+
+/-- Right sides correlated with the left row `x`: the rows equal to `x`; the rows
+`y` with `x = 1 / y` (fails on a row `0`); every row, paired with `x + 1`
+projected away (it fails on no row); and `x` itself, once. -/
+def correlated (ys : List (Option (Postgres.Val .int))) : List (Plan P [.row [.int]] [.int]) :=
+  [eqRows ys, .filter (vals ys) subEqDiv,
+    .project (.project (vals ys) (.cons c0 (.cons (call2 .add outerX (int 1)) .nil))) (.cons c0 .nil),
+    .project (vals [vi 0]) (.cons outerX .nil)]
+
+/-- Left inputs with duplicates (on which the rule fires; an empty or one-row left
+input is unique). -/
+def dupLefts : List (List (Option (Postgres.Val .int))) :=
+  [[vi 1, vi 2, none, vi 2], [vi 2, vi 2], [none, none, vi 0], [vi 0, vi 1, vi 0]]
+
+-- Every kind, left input with duplicates and `NULL`s, correlated right side and
+-- condition: `.equiv`, and the same rows or the same failure.
+#guard kinds.all fun k => dupLefts.all fun l => rights.all fun r => (correlated r).all fun q =>
+  conds.all fun c => agrees (depJoinDomain []) (.depJoin k (vals l) q c) .equiv
+-- Duplicate left rows share one domain row, and each gets its own copy of the right rows.
+#guard run (.depJoin .inner (vals [vi 2, vi 2, none]) (eqRows [vi 2, vi 2]) (bool true)) =
+  some [["2", "2"], ["2", "2"], ["2", "2"], ["2", "2"]]
+#guard agrees (depJoinDomain [])
+  (.depJoin .inner (vals [vi 2, vi 2, none]) (eqRows [vi 2, vi 2]) (bool true)) .equiv
+-- Near misses: an uncorrelated right side (`depJoinToJoin`'s case), a left input already
+-- unique on all its columns, a left column without `keyIsId`, a nondeterministic right side.
+#guard misses (depJoinDomain []) (.depJoin .semi L R eqXY)
+#guard misses (depJoinDomain []) (.depJoin .semi (.distinct L) (eqRows [vi 2]) (bool true))
+#guard misses (depJoinDomain [])
+  (.depJoin .semi (.values (.cons (.cons (real 0.0) .nil) .nil) : Plan P [] [.real])
+    (.project (vals [vi 0]) (.cons (.var (.there (.here .here))) .nil)) (bool true))
+#guard misses (depJoinDomain []) (.depJoin .semi L (.limit (eqRows [vi 2, vi 2]) [] (some 1) 0) (bool true))
+
+/-- `VALUES (0.0), (-0.0)` as `.real`: two values grouping equality does not tell
+apart. -/
+def zeros : Plan P [] [.real] :=
+  .values (.cons (.cons (real 0.0) .nil) (.cons (.cons (real (-0.0)) .nil) .nil))
+
+/-- The right side `SELECT x` over a `.real` left row `x`. -/
+def showX : Plan P [.row [.real]] [.real] :=
+  .project (vals [vi 0]) (.cons (.var (.there (.here .here))) .nil)
+
+-- The counterexample to the rewrite without `keyIsId`: `0.0` and `-0.0` are one domain
+-- row, so one of them is joined with the other's right rows.
+#guard run (.depJoin .inner zeros showX (bool true)) =
+  some [["0.000000", "0.000000"], ["-0.000000", "-0.000000"]]
+#guard run (depJoinOverDomain .inner zeros showX (bool true)) =
+  some [["0.000000", "0.000000"], ["-0.000000", "0.000000"]]
+
 end Sqlemma.Tests.DepJoinPush

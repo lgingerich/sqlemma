@@ -49,9 +49,14 @@ pub fn list(text: &str) -> Result<Vec<String>, SelectionError> {
         .collect()
 }
 
+/// A file list in `smoke.txt` / `falsify.txt` format, read from `path`.
+pub fn list_file(path: &Path) -> Result<Vec<String>, SelectionError> {
+    list(&std::fs::read_to_string(path).map_err(io_error(path))?)
+}
+
 /// The smoke set, listed in the file `path`.
 pub fn smoke_files(path: &Path) -> Result<Vec<String>, SelectionError> {
-    list(&std::fs::read_to_string(path).map_err(io_error(path))?)
+    list_file(path)
 }
 
 /// Every `*.test` file under the `test` directory of the suite root `suite`, sorted.

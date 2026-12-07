@@ -26,7 +26,7 @@ use conformance::protocol::PROTOCOL_VERSION;
 use conformance::result::FileRun;
 use conformance::runner::{Runner, default_program};
 use conformance::schedule::{FileState, Observer, Options, Partial, Progress, run_files};
-use conformance::selection::{corpus_files, normalize, smoke_files};
+use conformance::selection::{corpus_files, list_file, normalize, smoke_files};
 use conformance::sqltest;
 use conformance::suite::read_file;
 use conformance::tpc;
@@ -115,6 +115,11 @@ enum Command {
     Falsify {
         #[command(flatten)]
         run: RunArgs,
+        /// Run the stratified falsification corpus (`falsify.txt`, covering every query family
+        /// without the redundant `/100`, `/1000` and `/10000` index-stress duplicates) instead of
+        /// the smoke set.
+        #[arg(long, conflicts_with_all = ["full", "files"])]
+        stratified: bool,
         /// The bound on the intermediate row count of either side of a comparison; a
         /// comparison over it is skipped and counted as skipped.
         #[arg(long, default_value_t = DEFAULT_FALSIFY_ROWS)]
@@ -243,11 +248,19 @@ fn main() -> Result<ExitCode> {
         } => run_check(&run, update_baseline, allow_reason_shift),
         Command::Falsify {
             run,
+            stratified,
             falsify_rows,
             results,
             time_budget,
             probes,
-        } => run_falsify(&run, falsify_rows, results, time_budget, probes.as_deref()),
+        } => run_falsify(
+            &run,
+            stratified,
+            falsify_rows,
+            results,
+            time_budget,
+            probes.as_deref(),
+        ),
         Command::Sqltest { engine } => run_sqltest(&engine),
         Command::Tpc { engine } => run_tpc(&engine),
     }
@@ -287,7 +300,7 @@ fn run_tpc(args: &EngineArgs) -> Result<ExitCode> {
 fn run_check(run: &RunArgs, update_baseline: bool, allow_reason_shift: bool) -> Result<ExitCode> {
     let started = Instant::now();
     start_runner(&run.runner, run.timeout, run.max_rows)?;
-    let selection = Selection::of(run)?;
+    let selection = Selection::of(run, false)?;
     let exclusions = selection.exclusions()?;
     let suite = suite_root();
     // Larger files first, so the run does not end waiting for one.
@@ -342,6 +355,7 @@ fn run_check(run: &RunArgs, update_baseline: bool, allow_reason_shift: bool) -> 
 /// `falsify`: the run, resumed from and kept in a results file if asked, and its verdict.
 fn run_falsify(
     run: &RunArgs,
+    stratified: bool,
     falsify_rows: u64,
     results: Option<PathBuf>,
     time_budget: Option<Duration>,
@@ -351,7 +365,7 @@ fn run_falsify(
     let deadline = time_budget.map(|b| started + b);
     let registry = start_runner(&run.runner, run.timeout, run.max_rows)?.probe_names()?;
     let filter = probes.map(|p| select_probes(p, &registry)).transpose()?;
-    let selection = Selection::of(run)?;
+    let selection = Selection::of(run, stratified)?;
     let exclusions = selection.exclusions()?;
     let suite = suite_root();
     let path = results
@@ -664,16 +678,17 @@ where
     }
 }
 
-/// The files a run selected: named on the command line, the smoke set, or the whole corpus.
+/// The files a run selected: named on the command line, the smoke set, the stratified
+/// falsification corpus, or the whole corpus.
 struct Selection {
     files: Vec<String>,
-    /// `full`, `smoke` or `files`, for the default results file's name.
+    /// `full`, `stratified`, `smoke` or `files`, for the default results file's name.
     kind: &'static str,
     full: bool,
 }
 
 impl Selection {
-    fn of(run: &RunArgs) -> Result<Selection> {
+    fn of(run: &RunArgs, stratified: bool) -> Result<Selection> {
         let crate_dir = Path::new(CRATE_DIR);
         let (files, kind) = if !run.files.is_empty() {
             let files = run
@@ -684,6 +699,8 @@ impl Selection {
             (files, "files")
         } else if run.full {
             (corpus_files(&suite_root())?, "full")
+        } else if stratified {
+            (list_file(&crate_dir.join("falsify.txt"))?, "stratified")
         } else {
             (smoke_files(&crate_dir.join("smoke.txt"))?, "smoke")
         };
@@ -820,5 +837,32 @@ mod tests {
         assert!(parse_duration("m").is_err());
         assert!(parse_duration("5x").is_err());
         assert!(parse_duration("").is_err());
+    }
+
+    #[test]
+    fn stratified_falsify_list_is_valid_unique_and_covers_smoke() {
+        let crate_dir = Path::new(CRATE_DIR);
+        let smoke = smoke_files(&crate_dir.join("smoke.txt")).unwrap();
+        let stratified = list_file(&crate_dir.join("falsify.txt")).unwrap();
+        let unique: std::collections::BTreeSet<&str> =
+            stratified.iter().map(String::as_str).collect();
+        assert_eq!(
+            unique.len(),
+            stratified.len(),
+            "falsify.txt has duplicate entries"
+        );
+        for file in &smoke {
+            assert!(
+                unique.contains(file.as_str()),
+                "falsify.txt is missing smoke file {file}"
+            );
+        }
+        let suite = suite_root();
+        for file in &stratified {
+            assert!(
+                suite.join(file).is_file(),
+                "falsify.txt names missing file {file}"
+            );
+        }
     }
 }

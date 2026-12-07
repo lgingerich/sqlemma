@@ -77,6 +77,20 @@ theorem weaken {Γ : Ctx D} (v : Valuation D Γ) {s : Schema D} (r : Row D s) :
     RenAgrees (Ren.weaken Γ (.row s)) v (.row r v) :=
   ⟨fun _ => rfl, fun _ => rfl⟩
 
+/-- Two row frames `y` inside `x` agree, along `Ren.merge`, with the one frame of
+their joined row `x ++ y`. -/
+theorem merge {Γ : Ctx D} (v : Valuation D Γ) {a b : Schema D} (x : Row D a) (y : Row D b) :
+    RenAgrees Ren.merge (.row y (.row x v)) (.row (Row.append x y) v) where
+  var w := by
+    rcases w with c | c | w
+    · exact Row.get_append_inr x y c
+    · exact Row.get_append_inl x y c
+    · rfl
+  rel w := by
+    rcases w with w | w
+    rcases w with w | w
+    rfl
+
 end RenAgrees
 
 mutual

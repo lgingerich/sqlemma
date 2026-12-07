@@ -10,13 +10,15 @@ import Tests.JoinUnionDistinct
 import Tests.M2Rewrite
 import Tests.Subquery
 import Tests.JoinKinds
+import Tests.Decorrelate
 
 /-!
 # `lake test`
 
 Importing `Tests.Guards`, `Tests.Runner`, `Tests.Falsify`, `Tests.Boolean`, `Tests.Support`,
 `Tests.Filter`, `Tests.FilterPush`, `Tests.Project`, `Tests.JoinUnionDistinct`,
-`Tests.M2Rewrite`, `Tests.Subquery` and `Tests.JoinKinds` makes Lake build them first, which runs every `#guard`. This executable then
+`Tests.M2Rewrite`, `Tests.Subquery`, `Tests.JoinKinds` and `Tests.Decorrelate` makes Lake
+build them first, which runs every `#guard`. This executable then
 checks the sources under `Sqlemma/` and `Runner/` (`SPEC.md` §11, §13, `AGENTS.md`):
 
 * **Layers.** `SqlemmaRuntime.lean` and `SqlemmaProofs.lean` import every module of

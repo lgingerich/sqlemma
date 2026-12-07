@@ -35,6 +35,9 @@ public import Sqlemma.Laws.SetOp
 public import Sqlemma.Laws.Distinct
 public import Sqlemma.Laws.Aggregate
 public import Sqlemma.Laws.Limit
+public import Sqlemma.Laws.Subquery
+public import Sqlemma.Laws.DepJoin
+public import Sqlemma.Laws.Decorrelate
 
 /-!
 # The proof layer

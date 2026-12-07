@@ -1,0 +1,87 @@
+module
+
+public import Sqlemma.Analyses.Static
+public import Sqlemma.Analyses.Unique
+public import Sqlemma.Core.Subst
+public import Sqlemma.Rewrite.Rule
+public import Sqlemma.Rewrite.Subquery
+
+/-!
+# Dependent joins to joins
+
+Computable rules on the join kinds and dependent joins of M3.2 (`SPEC.md` §6.5,
+§8.2, §12 M3.3). Soundness proofs live in `Laws/DepJoin.lean`.
+
+* `depJoinToJoin`: a dependent join whose right side does not read the left row
+  (`Plan.strengthen` succeeds) becomes a `join` of the same kind. A `join`
+  evaluates its right side once, even over an empty left input, where a
+  dependent join evaluates it not at all, so the rule needs the right side
+  statically error-free; and a dependent join resolves the right side's choice
+  separately for each left row, where a `join` makes one choice for all of them,
+  so it certifies `.refines`, and `.equiv` when the right side is also
+  statically deterministic.
+* `singleToLeft C`: a `single` join (dependent or not) becomes a `left` join.
+  `.equiv` when the right side has at most one row under constraints `C`
+  (`Plan.atMostOneRow`), so that no left row has two matches; otherwise
+  `.refinesRemoveErr`, since the `single` join fails exactly where a left row has
+  two matches and otherwise agrees with `left`.
+* `antiNAToAnti`: an `antiNA` join (dependent or not) on a condition that is never
+  `NULL` (`Expr.notNull`, knowing nothing of the columns) becomes an `anti` join:
+  "`FALSE` on every right row" and "`TRUE` on none" then coincide. Certifies
+  `.equiv`. This is how `NOT EXISTS`, decorrelated to `antiNA` on `TRUE`, reaches
+  `anti`. *Ceiling:* the condition is analysed with no column known to be
+  non-`NULL`, so `NOT IN` over `NOT NULL` keys stays `antiNA`; the upgrade is to
+  pass the columns `Plan.notNullCols` finds on both sides, with a soundness proof
+  that reads them on the rows of each side.
+* `quantFilterToJoin`: `filterQuantToDepJoin` followed by `depJoinToJoin`, the
+  minimal composition that takes `NOT IN (SELECT ...)` to an `antiNA` join.
+-/
+
+@[expose] public section
+
+namespace Sqlemma
+
+variable {D : Dialect}
+
+/-- Rewrite a dependent join whose right side does not read the left row to a
+`join` of the same kind, when the right side is statically error-free. Certifies
+`.equiv` when the right side is also statically deterministic, `.refines`
+otherwise (`depJoinToJoin_sound`). -/
+def depJoinToJoin : Rule D
+  | _, _, .depJoin k l r c =>
+    match r.strengthen with
+    | some r' =>
+      if r'.errorFree then
+        some (.join k.toJoin l r' c, if r'.deterministic then .equiv else .refines)
+      else none
+    | none => none
+  | _, _, _ => none
+
+/-- Rewrite a `single` join, dependent or not, to a `left` join. Certifies `.equiv`
+when the right side has at most one row under constraints `C`, and
+`.refinesRemoveErr` otherwise (`singleToLeft_sound`). -/
+def singleToLeft (C : List (Constraint D)) : Rule D
+  | _, _, .depJoin .single l r c =>
+    some (.depJoin .left l r c, if r.atMostOneRow C then .equiv else .refinesRemoveErr)
+  | _, _, .join .single l r c =>
+    some (.join .left l r c, if r.atMostOneRow C then .equiv else .refinesRemoveErr)
+  | _, _, _ => none
+
+/-- Rewrite an `antiNA` join, dependent or not, to an `anti` join when its
+condition is never `NULL`. Certifies `.equiv` (`antiNAToAnti_sound`). -/
+def antiNAToAnti : Rule D
+  | _, _, .depJoin .antiNA l r c =>
+    if c.notNull (fun _ => false) then some (.depJoin .anti l r c, .equiv) else none
+  | _, _, .join .antiNA l r c =>
+    if c.notNull (fun _ => false) then some (.join .anti l r c, .equiv) else none
+  | _, _, _ => none
+
+/-- `filterQuantToDepJoin`, then `depJoinToJoin` on its result: a filter on a
+quantified subquery that does not read the filtered row becomes a `semi` or
+`antiNA` `join`. The minimal driver of `SPEC.md` §12 target 3 (`NOT IN` to an
+`antiNA` join); the general `decorrelate` driver is M3.4's. Certifies the weaker
+of the two rules' guarantees (`quantFilterToJoin_sound`). -/
+def quantFilterToJoin : Rule D :=
+  Rule.andThen filterQuantToDepJoin depJoinToJoin
+
+end Sqlemma

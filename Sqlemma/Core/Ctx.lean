@@ -432,6 +432,11 @@ theorem select_id : {s : Schema D} → (r : Row D s) → r.select (Cols.id s) = 
     simp only [Cols.id, select, get]
     rw [select_map_eq xs (.cons x xs) .there (fun _ => rfl), select_id xs]
 
+/-- Selecting the left row's columns of an appended row returns the left row. -/
+theorem select_id_inl {a b : Schema D} (x : Row D a) (y : Row D b) :
+    (Row.append x y).select ((Cols.id a).map (Col.inl (b := b))) = x := by
+  rw [select_map_eq x (Row.append x y) Col.inl (fun c => get_append_inl x y c), select_id]
+
 /-- Selecting a concatenated column list produces the concatenation of the
 selected rows. -/
 theorem select_append {s a b : Schema D} (r : Row D s) :
@@ -543,6 +548,20 @@ def mapHead {s s' : Schema D} {Γ : Ctx D} (f : {t : D.Ty} → Col s t → Col s
     | .there v => .there v
   rel
     | .there r => .there r
+
+/-- Read two innermost row frames, a row of schema `b` inside a row of schema `a`,
+as the one frame of their concatenation `a ++ b`: a column of the inner frame
+becomes a right column, a column of the outer one a left column, and outer
+bindings are unchanged. This is how a subquery's predicate, over the subquery's
+row and the row of the operator that holds it, becomes the condition of a
+dependent join over the joined row. -/
+def merge {a b : Schema D} {Γ : Ctx D} : Ren (.row b :: .row a :: Γ) (.row (a ++ b) :: Γ) where
+  var
+    | .here c => .here (Col.inr (a := a) c)
+    | .there (.here c) => .here (Col.inl (b := b) c)
+    | .there (.there v) => .there v
+  rel
+    | .there (.there r) => .there r
 
 /-- Lifting the identity gives the identity. -/
 theorem lift_id (Γ : Ctx D) (b : Binding D) : (Ren.id Γ).lift b = Ren.id (b :: Γ) := by

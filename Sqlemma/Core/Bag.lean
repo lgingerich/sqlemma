@@ -73,18 +73,12 @@ theorem evalBagMap_ofList {α β : Type} (xs : List α) (f : α → Outcomes β)
 
 /-! ## Totality -/
 
-private theorem evalListMap_nonempty {α β : Type} {f : α → Outcomes β}
+/-- `evalListMap` is total whenever the element mapper is total. -/
+theorem evalListMap_nonempty {α β : Type} {f : α → Outcomes β}
     (hf : ∀ x, (f x).Nonempty) : ∀ xs : List α, (evalListMap xs f).Nonempty
   | [] => ⟨.ok [], rfl⟩
-  | x :: xs => by
-    obtain ⟨rx, hrx⟩ := hf x
-    obtain ⟨rxs, hrxs⟩ := evalListMap_nonempty hf xs
-    cases rx with
-    | error u => cases u; exact ⟨.error (), .error (), hrx, rxs, hrxs, rfl⟩
-    | ok a =>
-      cases rxs with
-      | error u => cases u; exact ⟨.error (), .ok a, hrx, .error (), hrxs, rfl⟩
-      | ok bs => exact ⟨.ok (a :: bs), .ok a, hrx, .ok bs, hrxs, rfl⟩
+  | x :: xs =>
+    Outcomes.both_nonempty (hf x) (evalListMap_nonempty hf xs) (fun _ _ => ⟨_, rfl⟩)
 
 /-- `evalBagMap` is total whenever the row mapper is total. -/
 theorem evalBagMap_nonempty {α β : Type} (b : Multiset α) {f : α → Outcomes β}
@@ -232,16 +226,14 @@ theorem distinctOutcomes_of_nodup {s : Schema D} {b : Bag D s} (hb : (b.map Row.
 
 /-! ## Identities -/
 
-private theorem evalListMap_pure {α β : Type} (f : α → β) :
+/-- Mapping a list by an element mapper with exactly one successful outcome is
+the plain map. -/
+theorem evalListMap_pure {α β : Type} (f : α → β) :
     ∀ xs : List α, evalListMap xs (fun x => Outcomes.pure (f x)) = Outcomes.pure (xs.map f)
   | [] => rfl
   | x :: xs => by
-    simp only [evalListMap, evalListMap_pure f xs, List.map_cons]
-    ext r
-    simp only [Outcomes.both, Outcomes.pure, Set.mem_ofPred_eq, Set.mem_singleton_iff]
-    constructor
-    · rintro ⟨_, rfl, _, rfl, rfl⟩; rfl
-    · rintro rfl; exact ⟨.ok (f x), rfl, .ok (xs.map f), rfl, rfl⟩
+    simp only [evalListMap, evalListMap_pure f xs, Outcomes.both_pure_right,
+      Outcomes.bind_pure, List.map_cons]
 
 /-- `evalBagMap` with a pure deterministic function maps the bag directly. -/
 theorem evalBagMap_pure {α β : Type} (b : Multiset α) (f : α → β) :
@@ -412,5 +404,57 @@ theorem Outcomes.Rel.evalQuant {α : Type} {g : Guarantee} (k : Quant) (b : Mult
     (Sqlemma.evalQuant k (xs : Multiset α) p₂)
   rw [evalQuant_ofList, evalQuant_ofList]
   exact map k.truth (evalListMap hp xs)
+
+/-! ## Mapping outcomes and composing maps -/
+
+/-- Mapping the outcomes of every element maps the list of outcomes. -/
+theorem map_evalListMap {α β γ : Type} (f : α → Outcomes β) (k : β → γ) :
+    ∀ xs : List α, (evalListMap xs f).map (List.map k) = evalListMap xs (fun x => (f x).map k)
+  | [] => by simp only [evalListMap, Outcomes.map_pure, List.map_nil]
+  | x :: xs => by
+    simp only [evalListMap, ← map_evalListMap f k xs, Outcomes.map_both,
+      Outcomes.both_map_left, Outcomes.both_map_right, Outcomes.map_pure, List.map_cons]
+
+/-- Mapping the outcomes of every element maps the bag of outcomes. -/
+theorem map_evalBagMap {α β γ : Type} (b : Multiset α) (f : α → Outcomes β) (k : β → γ) :
+    (evalBagMap b f).map (Multiset.map k) = evalBagMap b (fun x => (f x).map k) := by
+  refine Quotient.inductionOn b fun xs => ?_
+  change (evalBagMap (xs : Multiset α) f).map _ = evalBagMap (xs : Multiset α) _
+  rw [evalBagMap_ofList, evalBagMap_ofList, ← map_evalListMap, Outcomes.map_map,
+    Outcomes.map_map]
+  rfl
+
+/-- Mapping a list and then each result is mapping each element by the composite,
+when both maps are total. -/
+theorem evalListMap_bind {α β γ : Type} {f : α → Outcomes β} {g : β → Outcomes γ}
+    (hf : ∀ x, (f x).Nonempty) (hg : ∀ y, (g y).Nonempty) :
+    ∀ xs : List α, (evalListMap xs f).bind (fun ys => evalListMap ys g) =
+      evalListMap xs fun x => (f x).bind g
+  | [] => by simp only [evalListMap, Outcomes.bind_pure]
+  | x :: xs => by
+    simp only [evalListMap, Outcomes.bind_both, Outcomes.bind_pure, ← evalListMap_bind hf hg xs]
+    exact (Outcomes.both_bind_bind _ (evalListMap_nonempty hf xs) hg
+      (evalListMap_nonempty hg)).symm
+
+/-- Mapping a bag and then each result is mapping each element by the composite,
+when both maps are total. -/
+theorem evalBagMap_bind {α β γ : Type} (b : Multiset α) {f : α → Outcomes β}
+    {g : β → Outcomes γ} (hf : ∀ x, (f x).Nonempty) (hg : ∀ y, (g y).Nonempty) :
+    (evalBagMap b f).bind (fun m => evalBagMap m g) = evalBagMap b fun x => (f x).bind g := by
+  refine Quotient.inductionOn b fun xs => ?_
+  change (evalBagMap (xs : Multiset α) f).bind _ = evalBagMap (xs : Multiset α) _
+  rw [evalBagMap_ofList, evalBagMap_ofList, Outcomes.bind_map, ← evalListMap_bind hf hg,
+    Outcomes.map_bind]
+  congr 1; funext ys
+  exact evalBagMap_ofList ys g
+
+/-- Pairing each element with its outcome and keeping the outcomes is the plain
+list of outcomes. -/
+theorem map_snd_evalListMap {α β : Type} (f : α → Outcomes β) (xs : List α) :
+    (evalListMap xs fun x => (f x).map (x, ·)).map (List.map Prod.snd) = evalListMap xs f := by
+  rw [map_evalListMap]
+  congr 1; funext x
+  rw [Outcomes.map_map]
+  exact Outcomes.map_id (f x)
 
 end Sqlemma

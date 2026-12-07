@@ -1,6 +1,7 @@
 import Runner.Falsify.Check
 import Sqlemma.Analyses.Static
 import Sqlemma.Core.Subst
+import Sqlemma.Rewrite.Subquery
 
 /-!
 # Rule falsification: inputs built from corpus nodes
@@ -447,5 +448,56 @@ def limitedUnions : LhsBuilder D
       | .filter q _ => [.limit (.setOp .union true p q) ks (some 2) 1]
       | _ => []
     (.limit (.setOp .union true p p) ks (some 2) 1 :: own).map (⟨_, ·⟩)
+
+/-! ## Subqueries and dependent joins -/
+
+/-- At `filter p e` whose predicate has `quant any q c` in a strict position
+(`Expr.extractSub`, which also returns `quant all q c` as `quant any q (NOT c)`),
+`p` filtered by `quant any q c`, `quant all q c` and their negations: the four
+forms `filterQuantToDepJoin` rewrites. -/
+def quantFilters : LhsBuilder D
+  | _, .filter p e =>
+    match Expr.extractSub e with
+    | some ⟨_, .quant .any q c, _⟩ =>
+      [⟨_, .filter p (.quant .any q c)⟩, ⟨_, .filter p (.not (.quant .any q c))⟩,
+        ⟨_, .filter p (.quant .all q c)⟩, ⟨_, .filter p (.not (.quant .all q c))⟩]
+    | _ => []
+  | _, _ => []
+
+/-- At `filter p e` whose predicate has a subquery in a strict position, `p`
+filtered by `e AND TRUE` and `p` projected to `e`: a subquery under an operator
+of a filter, and one in a `project` list, for `subqueryToDepJoin`. -/
+def subqueryNodes : LhsBuilder D
+  | _, .filter p e =>
+    if (Expr.extractSub e).isSome then
+      [⟨_, .filter p (.and e (truthLit true))⟩, ⟨_, .project p (.cons e .nil)⟩]
+    else []
+  | _, _ => []
+
+/-- Every dependent join kind. -/
+def allDepKinds : List DepKind := [.inner, .left, .semi, .anti, .antiNA, .mark, .mark2, .single]
+
+/-- The dependent join of kind `k` of `p` with `q` on `c`, and, when `q` does not
+read `p`'s row (`Plan.strengthen`), the `join` of the same kind. -/
+def joinsOfKind {s b : Schema D} (p : Plan D [] s) (q : Plan D [.row s] b)
+    (c : Expr D [.row (s ++ b)] D.boolTy) (k : DepKind) : List (Σ u, Plan D [] u) :=
+  ⟨_, .depJoin k p q c⟩ ::
+    match q.strengthen with
+    | some q' => [⟨_, .join k.toJoin p q' c⟩]
+    | none => []
+
+/-- At `filter p e` whose predicate has a subquery over `q` in a strict position,
+the dependent joins of `p` with `q` of every kind, and the joins where `q` does
+not read `p`'s row (`joinsOfKind`): on `TRUE`, and for `quant any q c` also on `c`
+read over the joined row. The left-hand sides of the dependent-join rules. -/
+def dependentJoins : LhsBuilder D
+  | _, .filter p e =>
+    match Expr.extractSub e with
+    | some ⟨_, .quant .any q c, _⟩ =>
+      allDepKinds.flatMap fun k =>
+        joinsOfKind p q (c.rename Ren.merge) k ++ joinsOfKind p q (truthLit true) k
+    | some ⟨_, .scalar _ q, _⟩ => allDepKinds.flatMap (joinsOfKind p q (truthLit true))
+    | _ => []
+  | _, _ => []
 
 end Sqlemma.Runner

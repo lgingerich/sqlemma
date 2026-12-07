@@ -1,6 +1,7 @@
 import Runner.Falsify.Inputs
 import Sqlemma.Rewrite.Aggregate
 import Sqlemma.Rewrite.Boolean
+import Sqlemma.Rewrite.DepJoin
 import Sqlemma.Rewrite.Distinct
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
@@ -9,6 +10,7 @@ import Sqlemma.Rewrite.Limit
 import Sqlemma.Rewrite.OuterJoin
 import Sqlemma.Rewrite.Project
 import Sqlemma.Rewrite.SetOp
+import Sqlemma.Rewrite.Subquery
 import Sqlemma.Rewrite.Union
 
 /-!
@@ -126,6 +128,12 @@ def rules : List (RuleEntry D) :=
   , .plan "projectFuse" [.equiv, .refinesRemoveErr] projectFuse [stackedProjects]
   , .plan "projectPrune" [.equiv, .refinesRemoveErr] projectPrune [stackedProjects]
   , .plan "projectPushUnion" [.equiv] projectPushUnion [projectedUnions]
+  , .plan "filterQuantToDepJoin" [.equiv] filterQuantToDepJoin [quantFilters]
+  , .plan "subqueryToDepJoin" [.equiv] subqueryToDepJoin [subqueryNodes]
+  , .plan "depJoinToJoin" [.equiv, .refines] depJoinToJoin [dependentJoins]
+  , .plan "singleToLeft" [.equiv, .refinesRemoveErr] (singleToLeft []) [dependentJoins]
+  , .plan "antiNAToAnti" [.equiv] antiNAToAnti [dependentJoins]
+  , .plan "quantFilterToJoin" [.equiv, .refines] quantFilterToJoin [quantFilters]
   , .expr "andComm" [.equiv] andComm
   , .expr "orComm" [.equiv] orComm
   , .expr "andAssoc" [.equiv] andAssoc

@@ -149,4 +149,34 @@ def Plan.rewriteExpr (r : ExprRule D) : Rule D
   | _, _, .letRel _ _ => none
   | _, _, .relRef _ => none
 
+/-! ## Composing rules
+
+The minimum needed to chain the decorrelation rules of M3.3 on one plan
+(`SPEC.md` §12, target 3); the general `decorrelate` driver is M3.4's. -/
+
+/-- The weaker of two guarantees: what a rewrite certified at `g₁` followed by one
+certified at `g₂` certifies (`SPEC.md` §6.5: a chain satisfies the weakest
+relation used in it). -/
+def Guarantee.weaker : Guarantee → Guarantee → Guarantee
+  | .equiv, g => g
+  | g, .equiv => g
+  | .refines, .refines => .refines
+  | _, _ => .refinesRemoveErr
+
+/-- Apply `r₁`, then `r₂` to its result, certifying the weaker of their
+guarantees; `r₁`'s result alone when `r₂` does not fire on it. `none` when `r₁`
+does not fire. Sound when both rules are (`Rule.andThen_sound`). -/
+def Rule.andThen (r₁ r₂ : Rule D) : Rule D := fun p =>
+  (r₁ p).map fun (q, g₁) =>
+    match r₂ q with
+    | some (q', g₂) => (q', g₁.weaker g₂)
+    | none => (q, g₁)
+
+/-- Apply `r` to the input of a `project`, keeping its expressions. `none` at any
+other node, or when `r` does not fire. Sound when `r` is
+(`Rule.atProjectInput_sound`). -/
+def Rule.atProjectInput (r : Rule D) : Rule D
+  | _, _, .project p es => (r p).map fun (p', g) => (.project p' es, g)
+  | _, _, _ => none
+
 end Sqlemma

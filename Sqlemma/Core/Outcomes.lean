@@ -584,6 +584,98 @@ theorem subsingleton_both {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β
     | error _ => exact hm₁.trans hm₂.symm
     | ok b => exact hg a b hm₁ hm₂
 
+/-- Pairing a bound outcome set with a nonempty one binds the pairing. -/
+theorem both_bind_left {α β γ δ : Type} (ox : Outcomes α) (f : α → Outcomes β) {oy : Outcomes γ}
+    (g : β → γ → Outcomes δ) (hoy : oy.Nonempty) :
+    Outcomes.both (ox.bind f) oy g = ox.bind fun a => Outcomes.both (f a) oy g := by
+  ext r
+  constructor
+  · rintro ⟨rx, (⟨rfl, hex⟩ | ⟨a, ha, hfa⟩), ry, hry, hm⟩
+    · exact Or.inl ⟨hm, hex⟩
+    · exact Or.inr ⟨a, ha, rx, hfa, ry, hry, hm⟩
+  · rintro (⟨rfl, hex⟩ | ⟨a, ha, rx, hfa, ry, hry, hm⟩)
+    · obtain ⟨ry, hry⟩ := hoy
+      exact ⟨.error (), Or.inl ⟨rfl, hex⟩, ry, hry, rfl⟩
+    · exact ⟨rx, Or.inr ⟨a, ha, hfa⟩, ry, hry, hm⟩
+
+/-- Pairing a nonempty outcome set with a bound one binds the pairing. -/
+theorem both_bind_right {α β γ δ : Type} {ox : Outcomes α} (oy : Outcomes β) (f : β → Outcomes γ)
+    (g : α → γ → Outcomes δ) (hox : ox.Nonempty) :
+    Outcomes.both ox (oy.bind f) g = oy.bind fun b => Outcomes.both ox (f b) g := by
+  rw [both_comm, both_bind_left _ _ _ hox]
+  congr 1; funext b
+  rw [both_comm]
+
+/-- Mapping depends on the function only at successful outcomes. -/
+theorem map_congr_mem {α β : Type} {ox : Outcomes α} {f₁ f₂ : α → β}
+    (h : ∀ a, .ok a ∈ ox → f₁ a = f₂ a) : ox.map f₁ = ox.map f₂ := by
+  ext r
+  constructor
+  · rintro ⟨x, hx, rfl⟩
+    cases x with
+    | error u => exact ⟨.error u, hx, rfl⟩
+    | ok a => exact ⟨.ok a, hx, congrArg Except.ok (h a hx)⟩
+  · rintro ⟨x, hx, rfl⟩
+    cases x with
+    | error u => exact ⟨.error u, hx, rfl⟩
+    | ok a => exact ⟨.ok a, hx, congrArg Except.ok (h a hx).symm⟩
+
+/-- Binding depends on the continuation only at successful outcomes. -/
+theorem bind_congr_mem {α β : Type} {ox : Outcomes α} {f₁ f₂ : α → Outcomes β}
+    (h : ∀ a, .ok a ∈ ox → f₁ a = f₂ a) : ox.bind f₁ = ox.bind f₂ := by
+  ext r
+  constructor
+  · rintro (⟨rfl, he⟩ | ⟨a, ha, hr⟩)
+    · exact Or.inl ⟨rfl, he⟩
+    · exact Or.inr ⟨a, ha, h a ha ▸ hr⟩
+  · rintro (⟨rfl, he⟩ | ⟨a, ha, hr⟩)
+    · exact Or.inl ⟨rfl, he⟩
+    · exact Or.inr ⟨a, ha, (h a ha).symm ▸ hr⟩
+
+/-- Pairing depends on the combiner only at pairs of successful outcomes. -/
+theorem both_congr_mem {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β}
+    {g₁ g₂ : α → β → Outcomes γ} (h : ∀ a b, .ok a ∈ ox → .ok b ∈ oy → g₁ a b = g₂ a b) :
+    Outcomes.both ox oy g₁ = Outcomes.both ox oy g₂ := by
+  ext r
+  constructor
+  · rintro ⟨rx, hrx, ry, hry, hm⟩
+    refine ⟨rx, hrx, ry, hry, ?_⟩
+    cases rx with
+    | error => cases ry <;> exact hm
+    | ok a => cases ry with
+      | error => exact hm
+      | ok b =>
+        change r ∈ g₂ a b
+        exact h a b hrx hry ▸ hm
+  · rintro ⟨rx, hrx, ry, hry, hm⟩
+    refine ⟨rx, hrx, ry, hry, ?_⟩
+    cases rx with
+    | error => cases ry <;> exact hm
+    | ok a => cases ry with
+      | error => exact hm
+      | ok b =>
+        change r ∈ g₁ a b
+        exact (h a b hrx hry).symm ▸ hm
+
+/-- Pairing with a nonempty outcome set that cannot fail is binding both in turn. -/
+theorem both_eq_bind_bind {α β γ : Type} (ox : Outcomes α) {oy : Outcomes β}
+    (g : α → β → Outcomes γ) (hoy : oy.Nonempty) (hne : .error () ∉ oy) :
+    Outcomes.both ox oy g = ox.bind fun a => oy.bind (g a) := by
+  ext r
+  constructor
+  · rintro ⟨rx, hrx, ry, hry, hm⟩
+    cases ry with
+    | error u => cases u; exact absurd hry hne
+    | ok b =>
+      cases rx with
+      | error u => cases u; exact Or.inl ⟨hm, hrx⟩
+      | ok a => exact Or.inr ⟨a, hrx, Or.inr ⟨b, hry, hm⟩⟩
+  · rintro (⟨rfl, hex⟩ | ⟨a, ha, (⟨rfl, hey⟩ | ⟨b, hb, hr⟩)⟩)
+    · obtain ⟨ry, hry⟩ := hoy
+      exact ⟨.error (), hex, ry, hry, rfl⟩
+    · exact absurd hey hne
+    · exact ⟨.ok a, ha, .ok b, hb, hr⟩
+
 end Outcomes
 
 /-- A total, subsingleton outcome set is a singleton `{r}`. -/

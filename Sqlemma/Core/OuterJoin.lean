@@ -1,6 +1,6 @@
 module
 
-public import Sqlemma.Core.Bag
+public import Sqlemma.Core.JoinRows
 
 /-!
 # Outer-join outcome algebra
@@ -53,19 +53,6 @@ private theorem foldl_zipWith_or_cons (row init : List Bool) (grid : List (List 
     simp only [List.foldl_cons] at ih ⊢
     rw [zipWith_or_assoc, zipWith_or_comm row r, ← zipWith_or_assoc]
     exact ih (List.zipWith (· || ·) init r)
-
-private theorem evalListMap_nonempty' {α β : Type} {f : α → Outcomes β}
-    (hf : ∀ x, (f x).Nonempty) : ∀ xs : List α, (evalListMap xs f).Nonempty
-  | [] => ⟨.ok [], rfl⟩
-  | x :: xs => by
-    obtain ⟨rx, hrx⟩ := hf x
-    obtain ⟨rxs, hrxs⟩ := evalListMap_nonempty' hf xs
-    cases rx with
-    | error u => cases u; exact ⟨.error (), .error (), hrx, rxs, hrxs, rfl⟩
-    | ok a =>
-      cases rxs with
-      | error u => cases u; exact ⟨.error (), .ok a, hrx, .error (), hrxs, rfl⟩
-      | ok bs => exact ⟨.ok (a :: bs), .ok a, hrx, .ok bs, hrxs, rfl⟩
 
 /-! ## Row-order permutation invariance (`ls₁.Perm ls₂`) -/
 
@@ -314,13 +301,6 @@ private theorem evalListMap_both {α β γ δ : Type} (f : α → Outcomes β) (
         | exact ⟨.ok _, ⟨.ok _, hrf, .ok _, hrg, rfl⟩, .error (), ⟨.ok _, hrfs, .error (), hrgs, rfl⟩, hm⟩
         | exact ⟨.ok _, ⟨.ok _, hrf, .ok _, hrg, rfl⟩, .ok _, ⟨.ok _, hrfs, .ok _, hrgs, rfl⟩, by
             simpa only [List.zipWith_cons_cons] using hm⟩
-
-private theorem evalListMap_pure {α β : Type} (f : α → β) :
-    ∀ xs : List α, evalListMap xs (fun x => Outcomes.pure (f x)) = Outcomes.pure (xs.map f)
-  | [] => rfl
-  | x :: xs => by
-    simp only [evalListMap, evalListMap_pure f xs, Outcomes.both_pure_right,
-      Outcomes.bind_pure, List.map_cons]
 
 private theorem evalPairMatrix_transpose {α β : Type} (ls : List α)
     (p : α → β → Outcomes (Option Bool)) : ∀ rs : List β,
@@ -796,5 +776,101 @@ theorem mem_outerJoinRows_left {a b : Schema D} {ls : List (Row D a)} {rs : List
       rw [h] at hunm
       cases hunm
       exact ⟨x, hx, Or.inr rfl⟩
+
+/-! ## A `LEFT` join one left row at a time -/
+
+private theorem filterMap_zip_map {a b : Schema D} (x : Row D a) :
+    ∀ (rs : List (Row D b)) (ts : List (Option Bool)),
+      (rs.zip (ts.map (· == some true))).filterMap
+          (fun (y, m) => if m then some (Row.append x y) else none) =
+        ((rs.zip ts).filter (·.2 == some true)).map fun m => Row.append x m.1
+  | [], _ => rfl
+  | _ :: _, [] => rfl
+  | y :: rs, t :: ts => by
+    simp only [List.map_cons, List.zip_cons_cons, List.filterMap_cons, List.filter_cons,
+      filterMap_zip_map x rs ts]
+    cases t == some true <;> rfl
+
+private theorem any_zip_map {b : Schema D} :
+    ∀ (rs : List (Row D b)) (ts : List (Option Bool)), ts.length = rs.length →
+      (ts.map (· == some true)).any id = (rs.zip ts).any (·.2 == some true)
+  | [], [], _ => rfl
+  | _ :: rs, t :: ts, h => by
+    simp only [List.map_cons, List.zip_cons_cons, List.any_cons, id,
+      any_zip_map rs ts (Nat.succ.inj h)]
+  | [], _ :: _, h | _ :: _, [], h => nomatch h
+
+/-- The output of a `LEFT` join for one left row `x` and its pairs `ms` of right
+rows with truth values, as a bag (`DepKind.joinRows`). -/
+private def leftRowBag {a b : Schema D} (x : Row D a) (ms : List (Row D b × Option Bool)) :
+    Bag D (a ++ b) :=
+  match ms.filter (·.2 == some true) with
+  | [] => {Row.append x (Row.nulls b)}
+  | hits => (hits.map fun m => Row.append x m.1 : List _)
+
+private theorem rowContrib_eq {a b : Schema D} (x : Row D a) (rs : List (Row D b))
+    (ts : List (Option Bool)) (h : ts.length = rs.length) :
+    rowContrib x rs (ts.map (· == some true)) = leftRowBag x (rs.zip ts) := by
+  simp only [rowContrib, leftRowBag, filterMap_zip_map, any_zip_map rs ts h]
+  generalize rs.zip ts = ms
+  cases hf : ms.filter (·.2 == some true) with
+  | nil =>
+    have hany : ms.any (·.2 == some true) = false := by
+      rw [List.any_eq_false]
+      intro m hm hmt
+      have : m ∈ ms.filter (·.2 == some true) := List.mem_filter.mpr ⟨hm, hmt⟩
+      rw [hf] at this
+      cases this
+    simp only [List.map_nil, hany, Bool.false_eq_true, ↓reduceIte, Multiset.coe_nil, zero_add]
+  | cons m hits =>
+    have hany : ms.any (·.2 == some true) = true := by
+      rw [List.any_eq_true]
+      have : m ∈ ms.filter (·.2 == some true) := by rw [hf]; exact List.mem_cons_self
+      exact ⟨m, (List.mem_filter.mp this).1, (List.mem_filter.mp this).2⟩
+    simp only [hany, ↓reduceIte, add_zero]
+
+private theorem map_leftState_eq_join {a b : Schema D} (rs : List (Row D b))
+    (F : Row D a → Outcomes (List Bool)) :
+    ∀ ls : List (Row D a), (evalListMap ls F).map (fun grid => (leftState rs ls grid).1) =
+      (evalListMap ls fun x => (F x).map (rowContrib x rs)).map
+        fun (l : List (Bag D (a ++ b))) => Multiset.join (l : Multiset (Bag D (a ++ b)))
+  | [] => by simp only [evalListMap, Outcomes.map_pure]; rfl
+  | x :: ls => by
+    have ih := map_leftState_eq_join rs F ls
+    have hcons : (evalListMap (x :: ls) F).map (fun grid => (leftState rs (x :: ls) grid).1) =
+        Outcomes.both (F x) ((evalListMap ls F).map fun grid => (leftState rs ls grid).1)
+          fun row m => Outcomes.pure (rowContrib x rs row + m) := by
+      simp only [evalListMap, Outcomes.map_both, Outcomes.map_pure, Outcomes.both_map_right]
+      rfl
+    rw [hcons, ih]
+    simp only [evalListMap, Outcomes.map_both, Outcomes.map_pure, Outcomes.both_map_left,
+      Outcomes.both_map_right, ← Multiset.cons_coe, Multiset.join_cons]
+
+/-- A `LEFT` join over a right bag evaluated once (`evalOuterJoin false`) is the
+per-left-row reading of a `left` join (`evalPerLeftRow`). -/
+theorem evalOuterJoin_false_eq {a b : Schema D} (bl : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool)) :
+    evalOuterJoin false bl br p = evalPerLeftRow .left bl (fun _ => Outcomes.pure br) p := by
+  refine Quotient.inductionOn₂ bl br fun ls rs => ?_
+  change evalOuterJoin false (ls : Bag D a) (rs : Bag D b) p =
+    evalPerLeftRow .left (ls : Bag D a) (fun _ => Outcomes.pure (rs : Bag D b)) p
+  rw [evalOuterJoin_ofList, evalPerLeftRow_eq, evalBagMap_ofList]
+  have hgrid : (evalPairMatrix ls rs p).map
+        (fun grid => (outerJoinRows false ls rs grid : Bag D (a ++ b))) =
+      (evalPairMatrix ls rs p).map fun grid => (leftState rs ls grid).1 := by
+    refine Outcomes.map_congr_mem fun grid hg => ?_
+    rw [outerJoinRows_eq_finishLeftState false rs ls grid (length_of_ok_mem_evalListMap hg)]
+    simp only [finishLeftState, Bool.false_eq_true, ↓reduceIte, add_zero]
+  rw [hgrid, evalPairMatrix, map_leftState_eq_join, Outcomes.map_map]
+  congr 2; funext x
+  have hk : ∀ ms : List (Row D b × Option Bool),
+      (DepKind.joinRows .left x ms).map Multiset.ofList = .ok (leftRowBag x ms) := fun ms => by
+    simp only [DepKind.joinRows, leftRowBag]
+    generalize ms.filter (·.2 == some true) = hits
+    cases hits <;> rfl
+  rw [perLeftRow_pure_eq .left rs p x (leftRowBag x) hk, ← map_evalListMap,
+    Outcomes.map_map]
+  exact Outcomes.map_congr_mem fun ts hts =>
+    rowContrib_eq x rs ts (length_of_ok_mem_evalListMap hts)
 
 end Sqlemma

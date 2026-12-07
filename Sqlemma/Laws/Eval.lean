@@ -78,6 +78,22 @@ theorem evalE_map_truthOf_nonempty [LawfulDialect D] (M : Model D) {Γ : Ctx D}
   obtain ⟨r, hr⟩ := evalE_nonempty M ρ e
   exact ⟨r.map truthOf, r, hr, rfl⟩
 
+/-- The truth values of `NOT a` are those of `a`, negated. -/
+theorem evalE_not_map_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (a : Expr D Γ D.boolTy) :
+    (evalE M ρ (.not a)).map truthOf = ((evalE M ρ a).map truthOf).map (Option.map (!·)) := by
+  simp only [evalE, Outcomes.bind_pure_comp, Outcomes.map_map]
+  congr 1; funext x
+  simp only [Function.comp_apply, truthOf_ofTruth]
+
+/-- A Boolean expression's outcomes are read back from its truth values. -/
+theorem evalE_eq_map_ofTruth [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (e : Expr D Γ D.boolTy) :
+    evalE M ρ e = ((evalE M ρ e).map truthOf).map ofTruth := by
+  rw [Outcomes.map_map]
+  have h : (ofTruth ∘ truthOf : Option (D.Val D.boolTy) → _) = id := funext ofTruth_truthOf
+  rw [h, Outcomes.map_id]
+
 /-- The truth values of a deterministic Boolean expression have at most one outcome. -/
 theorem evalE_map_truthOf_subsingleton (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) {e : Expr D Γ D.boolTy} (hsub : (evalE M ρ e).Subsingleton) :

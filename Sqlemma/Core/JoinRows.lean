@@ -1,6 +1,6 @@
 module
 
-public import Sqlemma.Core.Bag
+public import Sqlemma.Core.BagFilter
 
 /-!
 # Per-left-row joins
@@ -307,5 +307,238 @@ theorem le_of_ok_mem_evalPerLeftRow_antiNA {a b : Schema D} {bl : Bag D a}
   split at hout
   · exact .inl hout
   · exact .inr hout
+
+/-! ## Joins read through the truth values of their condition
+
+A `semi`, `antiNA` or `mark` join's output for a left row depends only on the
+list of its condition's truth values over the right rows, so it is a map of
+those truth values' outcomes (`perLeftRow_eq_map`); and those are what a
+quantified subquery combines (`evalQuant_eq_map`). This is how a filter on a
+quantified subquery is read as a dependent join (`Laws/Subquery.lean`). -/
+
+/-- Mapping `overLists` maps each of its branches. -/
+theorem map_overLists {α β γ : Type} (b : Multiset α) (f : List α → Outcomes β) (g : β → γ) :
+    (overLists b f).map g = overLists b fun xs => (f xs).map g := by
+  ext r
+  constructor
+  · rintro ⟨o, ⟨xs, hxs, ho⟩, rfl⟩
+    exact ⟨xs, hxs, o, ho, rfl⟩
+  · rintro ⟨xs, hxs, o, ho, rfl⟩
+    exact ⟨o, ⟨xs, hxs, ho⟩, rfl⟩
+
+/-- A quantifier combines the list of its predicate's truth values over the
+subquery's rows. -/
+theorem evalQuant_eq_map {α : Type} (k : Quant) (b : Multiset α) (p : α → Outcomes (Option Bool)) :
+    evalQuant k b p = (overLists b fun xs => evalListMap xs p).map k.truth := by
+  rw [map_overLists]
+  rfl
+
+/-- One left row's outcomes, for a kind whose output depends only on the truth
+values of the condition (through `Φ`), are `Φ` of the outcomes of that list of
+truth values. -/
+theorem perLeftRow_eq_map {a b : Schema D} (k : DepKind) (right : Row D a → Outcomes (Bag D b))
+    (p : Row D a → Row D b → Outcomes (Option Bool)) (x : Row D a)
+    (Φ : List (Option Bool) → Bag D (k.toJoin.out D a b))
+    (hk : ∀ ms : List (Row D b × Option Bool),
+      (k.joinRows x ms).map Multiset.ofList = .ok (Φ (ms.map (·.2)))) :
+    perLeftRow k right p x =
+      ((right x).bind fun br => overLists br fun ys => evalListMap ys (p x)).map Φ := by
+  simp only [perLeftRow, Outcomes.map_bind, map_overLists]
+  congr 1; funext br; congr 1; funext ys
+  have hpure : ∀ ms : List (Row D b × Option Bool),
+      Outcomes.ofExcept ((k.joinRows x ms).map Multiset.ofList) =
+        Outcomes.pure (Φ (ms.map (·.2))) := fun ms => by
+    rw [hk]; rfl
+  simp only [hpure, Outcomes.bind_pure_comp]
+  rw [← map_snd_evalListMap (p x) ys, Outcomes.map_map]
+  rfl
+
+/-- `ANY` is `TRUE` exactly when some truth value is `TRUE`. -/
+theorem Quant.truth_any_eq_some_true :
+    ∀ ts : List (Option Bool), Quant.truth .any ts = some true ↔ ts.any (· == some true) = true
+  | [] => by decide
+  | t :: ts => by
+    have ih := Quant.truth_any_eq_some_true ts
+    simp only [Quant.truth, List.foldr_cons, List.any_cons, Bool.or_eq_true] at ih ⊢
+    rw [← ih]
+    generalize List.foldr kleeneOr (some false) ts = r
+    rcases t with _ | _ | _ <;> rcases r with _ | _ | _ <;> decide
+
+/-- `ANY` is `FALSE` exactly when every truth value is `FALSE`. -/
+theorem Quant.truth_any_eq_some_false :
+    ∀ ts : List (Option Bool), Quant.truth .any ts = some false ↔ ts.all (· == some false) = true
+  | [] => by decide
+  | t :: ts => by
+    have ih := Quant.truth_any_eq_some_false ts
+    simp only [Quant.truth, List.foldr_cons, List.all_cons, Bool.and_eq_true] at ih ⊢
+    rw [← ih]
+    generalize List.foldr kleeneOr (some false) ts = r
+    rcases t with _ | _ | _ <;> rcases r with _ | _ | _ <;> decide
+
+/-- De Morgan for quantifiers: `ALL` of the truth values is the negation of `ANY`
+of their negations. -/
+theorem Quant.truth_all_eq :
+    ∀ ts : List (Option Bool),
+      Quant.truth .all ts = (Quant.truth .any (ts.map (Option.map (!·)))).map (!·)
+  | [] => rfl
+  | t :: ts => by
+    have ih := Quant.truth_all_eq ts
+    simp only [Quant.truth, List.foldr_cons, List.map_cons] at ih ⊢
+    rw [ih]
+    generalize List.foldr kleeneOr (some false) (List.map (Option.map (!·)) ts) = r
+    rcases t with _ | _ | _ <;> rcases r with _ | _ | _ <;> decide
+
+/-- A `semi` join keeps a left row exactly when its condition's `ANY` over the
+right rows is `TRUE`: it is a filter on that quantifier. -/
+theorem evalPerLeftRow_semi {a b : Schema D} (bl : Bag D a)
+    (right : Row D a → Outcomes (Bag D b)) (p : Row D a → Row D b → Outcomes (Option Bool)) :
+    evalPerLeftRow .semi bl right p =
+      evalBagFilter bl fun x =>
+        ((right x).bind fun br => overLists br fun ys => evalListMap ys (p x)).map
+          (Quant.truth .any) := by
+  rw [evalPerLeftRow_eq, evalBagFilter_eq_join]
+  congr 2; funext x
+  rw [Outcomes.map_map]
+  refine perLeftRow_eq_map .semi right p x _ fun ms => ?_
+  have h := Quant.truth_any_eq_some_true (ms.map (·.2))
+  simp only [List.any_map] at h
+  simp only [DepKind.joinRows, Function.comp_apply]
+  by_cases hm : ms.any (fun m => m.2 == some true) = true
+  · simp only [hm, ↓reduceIte, h.mpr hm]; rfl
+  · simp only [hm, ↓reduceIte, Bool.false_eq_true, mt h.mp hm]; rfl
+
+/-- An `antiNA` join keeps a left row exactly when its condition's `ANY` over the
+right rows is `FALSE`: it is a filter on the negated quantifier. -/
+theorem evalPerLeftRow_antiNA {a b : Schema D} (bl : Bag D a)
+    (right : Row D a → Outcomes (Bag D b)) (p : Row D a → Row D b → Outcomes (Option Bool)) :
+    evalPerLeftRow .antiNA bl right p =
+      evalBagFilter bl fun x =>
+        ((right x).bind fun br => overLists br fun ys => evalListMap ys (p x)).map
+          fun ts => (Quant.truth .any ts).map (!·) := by
+  rw [evalPerLeftRow_eq, evalBagFilter_eq_join]
+  congr 2; funext x
+  rw [Outcomes.map_map]
+  refine perLeftRow_eq_map .antiNA right p x _ fun ms => ?_
+  have h := Quant.truth_any_eq_some_false (ms.map (·.2))
+  simp only [List.all_map] at h
+  have hn : ∀ t : Option Bool, t.map (!·) = some true ↔ t = some false := by
+    intro t; rcases t with _ | _ | _ <;> decide
+  simp only [DepKind.joinRows, Function.comp_apply, hn]
+  by_cases hm : ms.all (fun m => m.2 == some false) = true
+  · simp only [hm, ↓reduceIte, h.mpr hm]; rfl
+  · simp only [hm, ↓reduceIte, Bool.false_eq_true, mt h.mp hm]; rfl
+
+/-- A `mark` join appends to each left row its condition's `ANY` over the right
+rows. -/
+theorem perLeftRow_mark {a b : Schema D} (right : Row D a → Outcomes (Bag D b))
+    (p : Row D a → Row D b → Outcomes (Option Bool)) (x : Row D a) :
+    perLeftRow .mark right p x =
+      ((right x).bind fun br => overLists br fun ys => evalListMap ys (p x)).map
+        fun ts => {Row.append x (.cons (ofTruth (Quant.truth .any ts)) .nil)} :=
+  perLeftRow_eq_map .mark right p x _ fun _ => rfl
+
+/-! ## Joins that evaluate their right side once
+
+A `join` passes the same right bag to every left row. For `inner` and `left`,
+whose `eval` clauses are a filtered product and `evalOuterJoin`, these lemmas show
+that this is the per-left-row reading (`evalPerLeftRow`) too; the `left` case is
+`evalOuterJoin_false_eq` in `Core/OuterJoin.lean`. -/
+
+/-- Pairing each element with its outcome is zipping the list with its outcomes. -/
+theorem map_zip_evalListMap {α β : Type} (f : α → Outcomes β) :
+    ∀ xs : List α, (evalListMap xs f).map xs.zip = evalListMap xs fun x => (f x).map (x, ·)
+  | [] => by simp only [evalListMap, Outcomes.map_pure, List.zip_nil_left]
+  | x :: xs => by
+    simp only [evalListMap, ← map_zip_evalListMap f xs, Outcomes.map_both, Outcomes.both_map_left,
+      Outcomes.both_map_right, Outcomes.map_pure, List.zip_cons_cons]
+
+/-- One left row of a join, as a function of the list of right rows with their
+truth values, when its output never fails. -/
+theorem perLeftRow_pure_eq {a b : Schema D} (k : DepKind) (rs : List (Row D b))
+    (p : Row D a → Row D b → Outcomes (Option Bool)) (x : Row D a)
+    (Φ : List (Row D b × Option Bool) → Bag D (k.toJoin.out D a b))
+    (hk : ∀ ms, (k.joinRows x ms).map Multiset.ofList = .ok (Φ ms)) :
+    perLeftRow k (fun _ => Outcomes.pure (rs : Bag D b)) p x =
+      (evalListMap rs (p x)).map fun ts => Φ (rs.zip ts) := by
+  rw [perLeftRow_eq_bag, Outcomes.bind_pure, evalBagMap_ofList, Outcomes.bind_map]
+  have hpure : ∀ ms : List (Row D b × Option Bool),
+      k.joinBag x (ms : Multiset _) = Outcomes.pure (Φ ms) := fun ms => by
+    change Outcomes.ofExcept _ = _
+    rw [hk]; rfl
+  simp only [hpure, Outcomes.bind_pure_comp]
+  rw [← map_zip_evalListMap, Outcomes.map_map]
+  rfl
+
+private theorem coe_filter_map_eq_join {a b : Schema D} (x : Row D a) :
+    ∀ ms : List (Row D b × Option Bool),
+      (((ms.filter (·.2 == some true)).map fun m => Row.append x m.1 : List _) :
+          Bag D (a ++ b)) =
+        Multiset.join ((ms.map fun m =>
+          if m.2 = some true then ({Row.append x m.1} : Bag D (a ++ b)) else 0 : List _) :
+            Multiset (Bag D (a ++ b)))
+  | [] => rfl
+  | m :: ms => by
+    have ih := coe_filter_map_eq_join x ms
+    by_cases hm : m.2 = some true
+    · simp only [List.filter_cons, hm, beq_self_eq_true, ↓reduceIte, List.map_cons,
+        ← Multiset.cons_coe, Multiset.join_cons, ih, Multiset.singleton_add]
+    · have hm' : (m.2 == some true) = false := by
+        rcases m with ⟨_, _ | _ | _⟩ <;> first | rfl | exact absurd rfl hm
+      simp only [List.filter_cons, hm', hm, Bool.false_eq_true, ↓reduceIte, List.map_cons,
+        ← Multiset.cons_coe, Multiset.join_cons, ih, zero_add]
+
+/-- One left row of an `inner` join over a right bag evaluated once is the filter
+of the row joined with every right row. -/
+theorem perLeftRow_inner {a b : Schema D} (br : Bag D b)
+    (Q : Row D (a ++ b) → Outcomes (Option Bool)) (x : Row D a) :
+    perLeftRow .inner (fun _ => Outcomes.pure br) (fun x y => Q (Row.append x y)) x =
+      evalBagFilter (br.map (Row.append x)) Q := by
+  refine Quotient.inductionOn br fun rs => ?_
+  change perLeftRow .inner (fun _ => Outcomes.pure (rs : Bag D b)) _ x =
+    evalBagFilter ((rs : Bag D b).map (Row.append x)) Q
+  have hR : (evalListMap rs fun y => (Q (Row.append x y)).map fun t =>
+        if t = some true then ({Row.append x y} : Bag D (a ++ b)) else 0) =
+      ((evalListMap rs fun y => Q (Row.append x y)).map rs.zip).map (List.map fun m =>
+        if m.2 = some true then ({Row.append x m.1} : Bag D (a ++ b)) else 0) := by
+    rw [map_zip_evalListMap, map_evalListMap]
+    simp only [Outcomes.map_map]
+    rfl
+  rw [perLeftRow_pure_eq .inner rs _ x _ fun _ => rfl, evalBagFilter_eq_join, evalBagMap_map,
+    evalBagMap_ofList, hR]
+  simp only [Outcomes.map_map]
+  congr 1; funext ts
+  exact coe_filter_map_eq_join x (rs.zip ts)
+
+/-- Filtering a sum of bags indexed by a bag is summing the filters, when the
+predicate is total. -/
+theorem evalBagFilter_bind {α β : Type} (bl : Multiset α) (g : α → Multiset β)
+    {Q : β → Outcomes (Option Bool)} (hQ : ∀ z, (Q z).Nonempty) :
+    evalBagFilter (bl.bind g) Q =
+      (evalBagMap bl fun x => evalBagFilter (g x) Q).map Multiset.join := by
+  refine Quotient.inductionOn bl fun ls => ?_
+  change evalBagFilter ((ls : Multiset α).bind g) Q = (evalBagMap (ls : Multiset α) _).map _
+  rw [evalBagMap_ofList]
+  induction ls with
+  | nil =>
+    rw [Multiset.coe_nil, Multiset.zero_bind, ← Multiset.coe_nil, evalBagFilter_ofList]
+    simp only [evalListFilter, evalListMap, Outcomes.map_pure]
+    rfl
+  | cons x ls ih =>
+    rw [← Multiset.cons_coe, Multiset.cons_bind, evalBagFilter_add _ _ hQ, ih]
+    simp only [evalListMap, Outcomes.map_both, Outcomes.map_map, Outcomes.map_pure,
+      Outcomes.both_map_right, Function.comp_apply, ← Multiset.cons_coe, Multiset.join_cons]
+
+/-- An `inner` join over a right bag evaluated once, read one left row at a time,
+is the filtered product of its `eval` clause. -/
+theorem evalBagFilter_product_eq {a b : Schema D} (bl : Bag D a) (br : Bag D b)
+    {Q : Row D (a ++ b) → Outcomes (Option Bool)} (hQ : ∀ z, (Q z).Nonempty) :
+    evalBagFilter ((bl.product br).map fun xy => Row.append xy.1 xy.2) Q =
+      evalPerLeftRow .inner bl (fun _ => Outcomes.pure br) fun x y => Q (Row.append x y) := by
+  have hprod : ((bl.product br).map fun xy => Row.append xy.1 xy.2) =
+      bl.bind fun x => br.map (Row.append x) := by
+    simp only [Multiset.product, Multiset.map_bind, Multiset.map_map, Function.comp_def]
+  rw [hprod, evalBagFilter_bind _ _ hQ, evalPerLeftRow_eq]
+  congr 2; funext x
+  exact (perLeftRow_inner br Q x).symm
 
 end Sqlemma

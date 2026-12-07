@@ -106,18 +106,6 @@ theorem Row.key_select_filterRight {a b : Schema D} {x₁ x₂ : Row D a} {y₁ 
       rw [← hc, Row.get_append_inr, Row.get_append_inr] at hkey
       exact ⟨hkey.1, Row.key_select_filterRight cs hkey.2⟩
 
-/-- `Row.select` on `cs.map Col.inl` extracts from the left half `kv` of `Row.append kv av`. -/
-private theorem Row.select_map_inl {ks as : Schema D} (kv : Row D ks) (av : Row D as) :
-    {ts : Schema D} → (cs : Cols ks ts) →
-    (Row.append kv av).select (cs.map Col.inl) = kv.select cs
-  | _, .nil => rfl
-  | _, .cons c cs => by
-    simp only [Cols.map, Row.select, Row.get_append_inl, Row.select_map_inl kv av cs]
-
-/-- `Row.select` on `(Cols.id ks).map Col.inl` extracts the left half `kv` of `Row.append kv av`. -/
-private theorem Row.select_id_inl {ks as : Schema D} (kv : Row D ks) (av : Row D as) :
-    (Row.append kv av).select ((Cols.id ks).map Col.inl) = kv := by
-  rw [Row.select_map_inl, Row.select_id]
 
 /-! ## Multiset `Nodup` and cardinality helpers -/
 

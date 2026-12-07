@@ -22,14 +22,6 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-- The truth values of `NOT a` are those of `a`, negated. -/
-private theorem evalE_not_map_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D}
-    (ρ : Valuation D Γ) (a : Expr D Γ D.boolTy) :
-    (evalE M ρ (.not a)).map truthOf = ((evalE M ρ a).map truthOf).map (Option.map (!·)) := by
-  simp only [evalE, Outcomes.bind_pure_comp, Outcomes.map_map]
-  congr 1; funext x
-  simp only [Function.comp_apply, truthOf_ofTruth]
-
 /-- The truth values of `a IS NULL` say whether those of `a` are `NULL`. -/
 private theorem evalE_isNull_map_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) (a : Expr D Γ D.boolTy) :

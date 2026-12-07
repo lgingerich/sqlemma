@@ -22,6 +22,8 @@ public import Sqlemma.Rewrite.SetOp
 public import Sqlemma.Rewrite.Distinct
 public import Sqlemma.Rewrite.Aggregate
 public import Sqlemma.Rewrite.Limit
+public import Sqlemma.Rewrite.Subquery
+public import Sqlemma.Rewrite.DepJoin
 
 /-!
 # The compute layer

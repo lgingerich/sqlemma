@@ -703,3 +703,34 @@ theorem evalBagFilter_bind_ne_error {α β : Type} (b : Multiset α)
     (evalBagFilter b fun x => {f x}).bind k = k (b.filter fun x => isOkTrue (f x) = true) := by
   have hno : ¬ ∃ x ∈ b, f x = .error () := fun ⟨x, _, h⟩ => hf x h
   simp only [evalBagFilter_singleton, hno, ↓reduceIte, Outcomes.bind_pure]
+
+/-! ## A filter as a map -/
+
+private theorem evalListFilter_eq_join {α : Type} (F : α → Outcomes (Option Bool)) :
+    ∀ xs : List α, (evalListFilter xs F).map Multiset.ofList =
+      (evalListMap xs fun x => (F x).map fun t =>
+        if t = some true then ({x} : Multiset α) else 0).map
+        fun (l : List (Multiset α)) => Multiset.join (l : Multiset (Multiset α))
+  | [] => by
+    simp only [evalListFilter, evalListMap, Outcomes.map_pure, Multiset.coe_nil,
+      Multiset.join_zero]
+  | x :: xs => by
+    rw [evalListFilter_cons_bag, evalListFilter_eq_join F xs, Outcomes.both_map_right]
+    simp only [evalListMap, Outcomes.map_both, Outcomes.both_map_left, Outcomes.map_pure]
+    congr 1; funext v l
+    rw [← Multiset.cons_coe, Multiset.join_cons]
+    by_cases hv : v = some true
+    · simp only [hv, ↓reduceIte, Multiset.singleton_add]
+    · simp only [hv, ↓reduceIte, zero_add]
+
+/-- Filtering a bag is mapping each element to itself, once where the predicate
+is `TRUE` and not at all elsewhere, and summing the results. This is how a join
+that keeps or drops each left row (`semi`, `antiNA`) is read as a filter. -/
+theorem evalBagFilter_eq_join {α : Type} (b : Multiset α) (F : α → Outcomes (Option Bool)) :
+    evalBagFilter b F =
+      (evalBagMap b fun x => (F x).map fun t =>
+        if t = some true then ({x} : Multiset α) else 0).map Multiset.join := by
+  refine Quotient.inductionOn b fun xs => ?_
+  change evalBagFilter (xs : Multiset α) F = (evalBagMap (xs : Multiset α) _).map _
+  rw [evalBagFilter_ofList, evalListFilter_eq_join, evalBagMap_ofList, Outcomes.map_map]
+  rfl

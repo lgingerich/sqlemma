@@ -334,6 +334,15 @@ def registered : List (String × Guarantee) :=
   , ("projectPrune", .equiv), ("projectPrune", .refinesRemoveErr)
   , ("projectPrune@lhs", .equiv), ("projectPrune@lhs", .refinesRemoveErr)
   , ("projectPushUnion", .equiv), ("projectPushUnion@lhs", .equiv)
+  , ("filterQuantToDepJoin", .equiv), ("filterQuantToDepJoin@lhs", .equiv)
+  , ("subqueryToDepJoin", .equiv), ("subqueryToDepJoin@lhs", .equiv)
+  , ("depJoinToJoin", .equiv), ("depJoinToJoin", .refines)
+  , ("depJoinToJoin@lhs", .equiv), ("depJoinToJoin@lhs", .refines)
+  , ("singleToLeft", .equiv), ("singleToLeft", .refinesRemoveErr)
+  , ("singleToLeft@lhs", .equiv), ("singleToLeft@lhs", .refinesRemoveErr)
+  , ("antiNAToAnti", .equiv), ("antiNAToAnti@lhs", .equiv)
+  , ("quantFilterToJoin", .equiv), ("quantFilterToJoin", .refines)
+  , ("quantFilterToJoin@lhs", .equiv), ("quantFilterToJoin@lhs", .refines)
   , ("andComm", .equiv)
   , ("orComm", .equiv)
   , ("andAssoc", .equiv)
@@ -406,6 +415,9 @@ def booleanForms : Σ ts, Exprs P [.row I1] ts :=
     .cons (.ite (bool true) isOne notNull0) <| .cons (.coalesce (.lit none) isOne) <|
     .cons (.coalesce (.coalesce isOne notNull0) (bool true)) <| .cons (.coalesce (bool true) isOne) <|
     .cons (.isNull (int 1)) .nil⟩
+
+/-- `a.0 = s.0`, for `s` a subquery's row inside a filter on `a`. -/
+def outerEqSub : Expr P [.row I1, .row I1] .bool := .eq (.var (.there (.here .here))) c0
 
 /-- Plans on which, together, every registered `(probe, guarantee)` pair compares
 something: the rules fire at their own nodes (at both `.equiv` and
@@ -492,7 +504,15 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .project scanA booleanForms.2⟩
   , ⟨_, .filter scanA (.and invIsOne (bool false))⟩
   , ⟨_, .filter scanA (.or invIsOne (bool true))⟩
-  , ⟨_, .filter scanA (.isNull (.coalesce (call2 .div (int 1) c0) (int 1)))⟩ ]
+  , ⟨_, .filter scanA (.isNull (.coalesce (call2 .div (int 1) c0) (int 1)))⟩
+    -- `NOT IN` and `IN` over a deterministic and a nondeterministic (`LIMIT 1`) subquery:
+    -- the quantified-filter rules, and the dependent joins built from them, at both guarantees.
+  , ⟨_, .filter scanA (.not (.quant .any (.scan tA) outerEqSub))⟩
+  , ⟨_, .filter scanA (.quant .any (.limit (.scan tA) [] (some 1) 0) outerEqSub)⟩
+    -- Dependent joins as corpus nodes: `single` over several rows and over `LIMIT 1`, and `antiNA`.
+  , ⟨_, .depJoin .single scanA (.scan tA) (bool true)⟩
+  , ⟨_, .depJoin .single scanA (.limit (.scan tA) [] (some 1) 0) (bool true)⟩
+  , ⟨_, .depJoin .antiNA scanA (.scan tA) (bool true)⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

@@ -230,4 +230,56 @@ theorem Plan.rewriteExpr_sound [LawfulDialect D] {C : List (Constraint D)} {r : 
 -- module: `Laws/Boolean.lean` lifts `andTrue` to a filter predicate's root and
 -- `notNot` into the second conjunct of one.
 
+/-! ## Composing rules -/
+
+/-- A rewrite certified at `g₁` followed by one certified at `g₂` satisfies
+`g₁.weaker g₂`. -/
+theorem Rel.weaker {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D} {g₁ g₂ : Guarantee}
+    {p q r : Plan D Γ s} (h₁ : Rel g₁ C p q) (h₂ : Rel g₂ C q r) :
+    Rel (g₁.weaker g₂) C p r := fun M hM ρ => by
+  have k₁ := h₁ M hM ρ
+  have k₂ := h₂ M hM ρ
+  cases g₁ <;> cases g₂
+  · exact Outcomes.Rel.trans k₁ k₂
+  · exact Outcomes.Rel.trans (Outcomes.Rel.of_equiv _ k₁) k₂
+  · exact Outcomes.Rel.trans (Outcomes.Rel.of_equiv _ k₁) k₂
+  · exact Outcomes.Rel.trans k₁ (Outcomes.Rel.of_equiv _ k₂)
+  · exact Outcomes.Rel.trans k₁ k₂
+  · exact Outcomes.Rel.trans (Outcomes.Rel.to_removeErr k₁) k₂
+  · exact Outcomes.Rel.trans k₁ (Outcomes.Rel.of_equiv _ k₂)
+  · exact Outcomes.Rel.trans k₁ (Outcomes.Rel.to_removeErr k₂)
+  · exact Outcomes.Rel.trans k₁ k₂
+
+/-- `Rule.andThen` is sound when both rules are. -/
+theorem Rule.andThen_sound {C : List (Constraint D)} {r₁ r₂ : Rule D}
+    (h₁ : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r₁ p = some (q, g) → Rel g C p q)
+    (h₂ : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r₂ p = some (q, g) → Rel g C p q)
+    {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : Rule.andThen r₁ r₂ p = some (q, g)) : Rel g C p q := by
+  obtain ⟨⟨q₁, g₁⟩, hq₁, h⟩ := Option.map_eq_some_iff.mp h
+  cases hq₂ : r₂ q₁ with
+  | some r =>
+    obtain ⟨q₂, g₂⟩ := r
+    simp only [hq₂, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact Rel.weaker (h₁ hq₁) (h₂ hq₂)
+  | none =>
+    simp only [hq₂, Prod.mk.injEq] at h
+    obtain ⟨rfl, rfl⟩ := h
+    exact h₁ hq₁
+
+/-- `Rule.atProjectInput` is sound when the rule it applies is. -/
+theorem Rule.atProjectInput_sound {C : List (Constraint D)} {r : Rule D}
+    (hr : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r p = some (q, g) → Rel g C p q)
+    {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : Rule.atProjectInput r p = some (q, g)) : Rel g C p q := by
+  cases p with
+  | project p es =>
+    obtain ⟨⟨p', _⟩, hp, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact project_congr (hr hp) (Exprs.Rel.refl g C es)
+  | _ => nomatch h
+
 end Sqlemma

@@ -73,11 +73,6 @@ private theorem error_not_mem_limitOutcomes {s : Schema D}
   rintro ⟨_, _, _, h⟩
   cases h
 
-private theorem evalListMap_nonempty {α β : Type} {f : α → Outcomes β} :
-    ∀ (xs : List α), (∀ a, (f a).Nonempty) → (evalListMap xs f).Nonempty
-  | [], _ => ⟨.ok [], rfl⟩
-  | a :: xs, hf => Outcomes.both_nonempty (hf a) (evalListMap_nonempty xs hf) (fun _ _ => ⟨_, rfl⟩)
-
 private theorem sliceRows_some_zero {α : Type} (offset : Nat) (xs : List α) :
     sliceRows offset (some 0) xs = [] := by
   simp only [sliceRows, List.take_zero]
@@ -456,7 +451,7 @@ private theorem error_mem_evalListMap {α β : Type} {f : α → Outcomes β}
   | [], h => nomatch h
   | a :: as, h => by
     rcases List.mem_cons.mp h with rfl | h'
-    · exact Outcomes.error_mem_both_left (evalListMap_nonempty as hne) hx
+    · exact Outcomes.error_mem_both_left (evalListMap_nonempty hne as) hx
     · exact Outcomes.error_mem_both_right (hne a) (error_mem_evalListMap hne hx as h')
 
 /-- Values chosen for every element of a list, as pairs in the list's order. -/

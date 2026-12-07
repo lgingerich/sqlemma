@@ -547,4 +547,49 @@ def domainDepJoins : LhsBuilder D
     | _ => []
   | _, _ => []
 
+/-- The six set operations: `UNION`, `INTERSECT` and `EXCEPT`, each `ALL` and not. -/
+def allSetOps : List (SetOp × Bool) :=
+  [(.union, true), (.union, false), (.intersect, true), (.intersect, false), (.except, true),
+    (.except, false)]
+
+/-- Set operations of a subquery's plan `q` with a second branch, since the corpus
+has few correlated set operations of its own: every set operation of `q` with
+itself, with no rows on either side, and with its first row (`LIMIT 1`). -/
+def setOpsWith {Γ : Ctx D} {b : Schema D} (q : Plan D Γ b) : List (Plan D Γ b) :=
+  allSetOps.flatMap fun (op, all) =>
+    [.setOp op all q q, .setOp op all q (.values .nil), .setOp op all (.values .nil) q,
+      .setOp op all q (.limit q [] (some 1) 0)]
+
+/-- The `inner` dependent joins on `TRUE` of `p`'s distinct rows with each set
+operation of `setOpsWith q`. -/
+def setOpDepJoinsOf {s b : Schema D} (p : Plan D [] s) (q : Plan D [.row s] b) :
+    List (Σ u, Plan D [] u) :=
+  (setOpsWith q).map fun r => ⟨_, .depJoin .inner (.distinct p) r (truthLit true)⟩
+
+/-- At `filter p e` or `project p es` with a subquery over `q` in a strict position,
+`setOpDepJoinsOf p q`: the left-hand sides of `depJoinSetOp`, in the shape the
+domain of `depJoinDomain` gives them. -/
+def setOpDepJoins : LhsBuilder D
+  | _, .filter p e =>
+    match Expr.extractSub e with
+    | some ⟨_, .quant .any q _, _⟩ => setOpDepJoinsOf p q
+    | some ⟨_, .scalar _ q, _⟩ => setOpDepJoinsOf p q
+    | _ => []
+  | _, .project p es =>
+    match Exprs.extractSub es with
+    | some ⟨_, .quant .any q _, _⟩ => setOpDepJoinsOf p q
+    | some ⟨_, .scalar _ q, _⟩ => setOpDepJoinsOf p q
+    | _ => []
+  | _, _ => []
+
+/-- At `filter p e` whose predicate has `quant any q c` in a strict position, `p`
+filtered by `quant any r c` for each set operation `r` of `setOpsWith q`: queries of
+the shape of `SPEC.md` §12's target 1, for `decorrelate`. -/
+def setOpQuantFilters : LhsBuilder D
+  | _, .filter p e =>
+    match Expr.extractSub e with
+    | some ⟨_, .quant .any q c, _⟩ => (setOpsWith q).map fun r => ⟨_, .filter p (.quant .any r c)⟩
+    | _ => []
+  | _, _ => []
+
 end Sqlemma.Runner

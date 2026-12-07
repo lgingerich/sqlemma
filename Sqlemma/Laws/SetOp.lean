@@ -169,7 +169,7 @@ private theorem intersectOutcomes_comm {s : Schema D} (all : Bool) (bl br : Bag 
 
 /-- Construct a bag of rows drawn from `src` whose grouping-key counts match
 `target`, provided `target k > 0` implies `k` occurs in `src`. -/
-private theorem exists_bag_with_key_counts {s : Schema D} (src : Bag D s)
+theorem exists_bag_with_key_counts {s : Schema D} (src : Bag D s)
     (target : RowKey D s → Nat)
     (hsrc : ∀ k, target k > 0 → ∃ r ∈ src, Row.key r = k) :
     ∃ extra : Bag D s, (∀ r ∈ extra, r ∈ src) ∧

@@ -198,4 +198,57 @@ def aggLists : List (Σ as, AggCalls P [.int] as) :=
   (.depJoin .inner (.distinct zeros) (.aggregate showX .scalar (.cons aggCountStar .nil)) (bool true))
   .equiv
 
+/-! ## `depJoinSetOp` -/
+
+/-- The six set operations: `UNION`, `INTERSECT` and `EXCEPT`, each `ALL` and not. -/
+def setOps : List (SetOp × Bool) :=
+  [(.union, true), (.union, false), (.intersect, true), (.intersect, false), (.except, true),
+    (.except, false)]
+
+/-- Second operands of a set operation: the correlated right sides, a failing one,
+an empty one, the constant `10`, and constants with a duplicate and a `NULL`. -/
+def setOpSeconds (ys : List (Option (Postgres.Val .int))) : List (Plan P [.row [.int]] [.int]) :=
+  correlated ys ++ [errR, E, vals [vi 10], vals [vi 2, vi 2, none]]
+
+-- Every set operation, distinct left input (with `NULL`s, and empty), correlated right
+-- sides (some failing): `.equiv`, and the same rows or the same failure.
+#guard setOps.all fun (op, all) => (dupLefts ++ lefts).all fun l => rights.all fun r =>
+  (correlated r).all fun q => (setOpSeconds r).all fun q' =>
+    agrees (depJoinSetOp []) (.depJoin .inner (.distinct (vals l)) (.setOp op all q q') (bool true))
+      .equiv
+-- The left row `x` survives `x EXCEPT 10` unless `x` is `10`; a `NULL` row is not
+-- distinct from a `NULL` (set operations compare with `IS NOT DISTINCT FROM`).
+#guard run (.depJoin .inner (.distinct (vals [vi 10, vi 3, none, vi 3]))
+    (.setOp .except false (.project (vals [vi 0]) (.cons outerX .nil)) (vals [vi 10, none]))
+    (bool true)) = some [["3", "3"]]
+#guard agrees (depJoinSetOp [])
+  (.depJoin .inner (.distinct (vals [vi 10, vi 3, none, vi 3]))
+    (.setOp .except false (.project (vals [vi 0]) (.cons outerX .nil)) (vals [vi 10, none]))
+    (bool true)) .equiv
+-- Near misses: a left input with duplicates, a `semi` dependent join, a condition other
+-- than `TRUE`, a left input that is not deterministic, and a right side that is no set
+-- operation.
+#guard misses (depJoinSetOp [])
+  (.depJoin .inner (vals [vi 1, vi 1]) (.setOp .except false (eqRows [vi 1]) (vals [vi 5])) (bool true))
+#guard misses (depJoinSetOp [])
+  (.depJoin .semi (.distinct L) (.setOp .except false (eqRows [vi 1]) (vals [vi 5])) (bool true))
+#guard misses (depJoinSetOp [])
+  (.depJoin .inner (.distinct L) (.setOp .except false (eqRows [vi 1]) (vals [vi 5])) eqXY)
+#guard misses (depJoinSetOp [])
+  (.depJoin .inner (.limit (.distinct L) [] (some 1) 0)
+    (.setOp .except false (eqRows [vi 1]) (vals [vi 5])) (bool true))
+#guard misses (depJoinSetOp []) (.depJoin .inner (.distinct L) (eqRows [vi 1]) (bool true))
+-- Why the left input must be unique: with the left row `1` twice, the distinct `EXCEPT`
+-- and `UNION` of the original keep both copies' rows, the pushed form keeps one.
+#guard run (.depJoin .inner (vals [vi 1, vi 1])
+    (.setOp .except false (eqRows [vi 1, vi 1]) (vals [vi 5])) (bool true)) =
+  some [["1", "1"], ["1", "1"]]
+#guard run (.setOp .except false (.depJoin .inner (vals [vi 1, vi 1]) (eqRows [vi 1, vi 1]) (bool true))
+    (.depJoin .inner (vals [vi 1, vi 1]) (vals [vi 5]) (bool true))) = some [["1", "1"]]
+#guard run (.depJoin .inner (vals [vi 1, vi 1])
+    (.setOp .union false (eqRows [vi 1, vi 1]) (vals [vi 5])) (bool true)) =
+  some [["1", "1"], ["1", "5"], ["1", "1"], ["1", "5"]]
+#guard run (.setOp .union false (.depJoin .inner (vals [vi 1, vi 1]) (eqRows [vi 1, vi 1]) (bool true))
+    (.depJoin .inner (vals [vi 1, vi 1]) (vals [vi 5]) (bool true))) = some [["1", "1"], ["1", "5"]]
+
 end Sqlemma.Tests.DepJoinPush

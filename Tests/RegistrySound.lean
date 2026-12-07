@@ -117,7 +117,7 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact ruleEntry_probes_sound filterSplit_sound
   · exact ruleEntry_probes_sound filterMerge_sound
   · exact ruleEntry_probes_sound filterComm_sound
@@ -173,6 +173,7 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_probes_sound depJoinProject_sound
   · exact ruleEntry_probes_sound fun h => rel_of_empty (depJoinDomain_sound h)
   · exact ruleEntry_probes_sound fun h => rel_of_empty (depJoinAggregate_sound h)
+  · exact ruleEntry_probes_sound fun h => rel_of_empty (depJoinSetOp_sound h)
   · exact ruleEntry_probes_sound fun h => rel_of_empty (decorrelate_sound 20 h)
   · exact ruleEntry_expr_sound andComm_sound
   · exact ruleEntry_expr_sound orComm_sound

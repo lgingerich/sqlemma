@@ -18,8 +18,8 @@ Every step is kept only where it certifies `.equiv` (`Rule.equivOnly`), so the
 driver certifies `.equiv` (`decorrelate_sound`, `Laws/DecorrelateDriver.lean`).
 
 *Ceiling:* atomicity is over the whole plan, not per subquery: one subquery that
-cannot be decorrelated (a `LIMIT` in it, a set operation, a column without
-`keyIsId`) makes `decorrelate` return `none` for the whole plan. *Upgrade path:*
+cannot be decorrelated (a `LIMIT` in it, a set operation over a left input not
+known unique and deterministic, a column without `keyIsId`) makes `decorrelate` return `none` for the whole plan. *Upgrade path:*
 a per-subquery driver that rewrites one subquery's dependent join to completion
 and leaves the others as subqueries.
 
@@ -38,13 +38,13 @@ def subqueryStep : Rule D := Rule.orElse filterQuantToDepJoin subqueryToDepJoin
 
 /-- One step of pushing a dependent join down, at the node itself: to a `join` when
 the right side no longer reads the left row, a `single` kind to `left` and `antiNA`
-to `anti` where exact, through a filter, a column projection or a scalar aggregate
-at the right side's top, and otherwise to the domain form (last, since the other
-rules are cheaper where they fire). -/
+to `anti` where exact, through a filter, a column projection, a scalar aggregate
+or a set operation at the right side's top, and otherwise to the domain form
+(last, since the other rules are cheaper where they fire). -/
 def depJoinPushStep (C : List (Constraint D)) : Rule D :=
   Rule.orElse depJoinToJoin <| Rule.orElse (singleToLeft C) <| Rule.orElse antiNAToAnti <|
-    Rule.orElse depJoinFilter <| Rule.orElse depJoinProject <| Rule.orElse (depJoinAggregate C)
-      (depJoinDomain C)
+    Rule.orElse depJoinFilter <| Rule.orElse depJoinProject <| Rule.orElse (depJoinAggregate C) <|
+      Rule.orElse (depJoinSetOp C) (depJoinDomain C)
 
 /-- One decorrelation step anywhere in the plan, `fuel` levels deep, kept only
 where it certifies `.equiv`. -/

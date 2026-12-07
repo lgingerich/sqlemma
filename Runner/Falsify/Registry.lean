@@ -140,7 +140,8 @@ def rules : List (RuleEntry D) :=
   , .plan "depJoinProject" [.equiv] depJoinProject [pushableDepJoins]
   , .plan "depJoinDomain" [.equiv] (depJoinDomain []) [pushableDepJoins]
   , .plan "depJoinAggregate" [.equiv] (depJoinAggregate []) [domainDepJoins]
-  , .plan "decorrelate" [.equiv] (decorrelate [] 20)
+  , .plan "depJoinSetOp" [.equiv] (depJoinSetOp []) [setOpDepJoins]
+  , .plan "decorrelate" [.equiv] (decorrelate [] 20) [setOpQuantFilters]
   , .expr "andComm" [.equiv] andComm
   , .expr "orComm" [.equiv] orComm
   , .expr "andAssoc" [.equiv] andAssoc

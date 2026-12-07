@@ -5,11 +5,12 @@ import Tests.DepJoinPush
 # `#guard` tests of `decorrelate` and the M3.4 end-to-end targets
 
 `decorrelate` (`Rewrite/Decorrelate.lean`) on target 2, the correlated `COUNT(*)`
-(`Examples.countPlan`), run with its decorrelated plan on a database with `NULL`
-keys and values, duplicate outer rows and outer rows no inner row matches,
-including the key `0` the count bug drops; on M3.3's `NOT IN`; and the near misses
-on which it returns `none`: a plan with no subquery, and target 1, whose `EXCEPT`
-no pushdown rule handles yet, so a dependent join would be left (atomicity).
+(`Examples.countPlan`), and target 1, the `EXISTS` of an `EXCEPT`
+(`Examples.existsExceptPlan`), each run with its decorrelated plan on databases
+with `NULL` keys and values, duplicate outer rows and outer rows no inner row
+matches, including the key `0` the count bug drops and inner values equal to the
+`10` that `EXCEPT` removes; on M3.3's `NOT IN`; and the near misses on which it
+returns `none`: a plan with no subquery, and too little fuel (atomicity).
 -/
 
 namespace Sqlemma.Tests.DecorrelateDriver
@@ -51,14 +52,43 @@ def decorrelatedRun {s : Schema P} (p : Plan P [] s) :
 -- The result has neither a subquery nor a dependent join.
 #guard (decorrelate [] 20 countPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
 
-/-! ## Target 1 and near misses -/
+/-! ## Target 1: `EXISTS` of an `EXCEPT` -/
 
--- `EXISTS (... EXCEPT SELECT 10)`: the set operation would stay in a dependent join, so
--- `decorrelate` declines the whole plan.
-#guard (decorrelate [] 20 existsExceptPlan).isNone
--- Its rows: `1` has `r.v = 10` only, which `EXCEPT` removes; `2` has `20` and `NULL`; `3`
--- has `1`; `0` and `NULL` have none.
+-- Its rows: `1` (twice) has `r.v = 10` only, which `EXCEPT` removes; `2` has `20` and
+-- `NULL`; `3` has `1`; `0` and the `NULL` key have none.
 #guard runT existsExceptPlan = some [["2"], ["3"]]
+#guard decorrelatedRun existsExceptPlan = some (some [["2"], ["3"]], .equiv)
+-- The result has neither a subquery nor a dependent join.
+#guard (decorrelate [] 20 existsExceptPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+
+/-- A second database for target 1, where duplicate outer rows survive: `l` holds
+`2` and `4` twice, `1`, `NULL` twice and `5`; `r` holds `10` and `11` for `4`, `10`
+twice for `1`, `NULL` for `5`, a `NULL` key with `7`, and `20` twice for `2`. -/
+def db₂ : DB P where
+  rows t :=
+    if h : t.name = "l" ∧ t.schema = [.int] then
+      h.2 ▸ ([vi 2, vi 4, vi 2, vi 1, none, vi 4, none, vi 5].map fun x => .cons x .nil :
+        List (Row P [.int]))
+    else if h : t.name = "r" ∧ t.schema = [.int, .int] then
+      h.2 ▸ ([(vi 4, vi 10), (vi 4, vi 11), (vi 1, vi 10), (vi 1, vi 10), (vi 5, none),
+          (none, vi 7), (vi 2, vi 20), (vi 2, vi 20)].map fun (k, v) => .cons k (.cons v .nil) :
+        List (Row P [.int, .int]))
+    else []
+
+/-- Execute on `db₂`, rows sorted. -/
+def runT₂ {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
+  (render (exec () db₂ .nil p)).map fun rows => rows.mergeSort (fun a b => decide (a ≤ b))
+
+-- `2` and `4` are kept with both copies (`4` has `11` beside the removed `10`); `1` has only
+-- `10`s; `5` has a `NULL` value, which is not `10`, so it is kept; `NULL` keys match no row.
+#guard runT₂ existsExceptPlan = some [["2"], ["2"], ["4"], ["4"], ["5"]]
+#guard (decorrelate [] 20 existsExceptPlan).map (fun (q, g) => (runT₂ q, g)) =
+  some (some [["2"], ["2"], ["4"], ["4"], ["5"]], .equiv)
+
+/-! ## Near misses -/
+
+-- Too little fuel for target 1 to finish: `none`, not a half-decorrelated plan.
+#guard (decorrelate [] 8 existsExceptPlan).isNone
 -- No subquery: no step fires.
 #guard (decorrelate [] 20 (.scan tableL : Plan P [] [.int])).isNone
 -- Too little fuel for target 2 to finish: `none`, not a half-decorrelated plan.

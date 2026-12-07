@@ -263,4 +263,25 @@ where
       else none
     | _, .keys _, _, _ => none
 
+/-! ## A set operation on the right side -/
+
+/-- Rewrite `l ⋈dep[TRUE] (r₁ op r₂)`, an `inner` dependent join with a set
+operation of any kind (`UNION`, `INTERSECT`, `EXCEPT`, `ALL` or not), to
+`(l ⋈dep[TRUE] r₁) op (l ⋈dep[TRUE] r₂)`: each branch joined with the left row,
+and the set operation over the joined rows. Fires when `l` is unique on all its
+columns under `C` by grouping key (`Plan.uniqueKeys`; the domain `depJoinDomain`
+builds is) and deterministic (it is evaluated twice); certifies `.equiv`
+(`depJoinSetOp_sound`). The set operation compares rows by grouping key, so
+keeping the left row in each branch separates the left rows: two joined rows
+of different left rows never share a key class. *Ceiling:* only the `inner` kind
+on `TRUE`; the other kinds, and other conditions, reach it through
+`depJoinDomain`, so a left input already unique with another kind is a near
+miss. -/
+def depJoinSetOp (C : List (Constraint D)) : Rule D
+  | _, _, .depJoin (a := a) .inner l (.setOp op all r₁ r₂) c =>
+    if c.boolLit? = some true && l.uniqueKeys C (Cols.id a) && l.deterministic then
+      some (.setOp op all (.depJoin .inner l r₁ .trueLit) (.depJoin .inner l r₂ .trueLit), .equiv)
+    else none
+  | _, _, _ => none
+
 end Sqlemma

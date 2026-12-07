@@ -3,6 +3,7 @@ module
 public import Sqlemma.Dialects.PostgresLawful
 public import Sqlemma.Laws.DepJoin
 public import Sqlemma.Laws.DepJoinAggregate
+public import Sqlemma.Laws.DepJoinSetOp
 public import Sqlemma.Rewrite.Decorrelate
 
 /-!
@@ -25,6 +26,13 @@ rule's, and the end-to-end targets whose plans `Rewrite/Decorrelate.lean` holds.
   a scalar aggregate, so the plan goes through the domain form and
   `depJoinAggregate`, and a left row with no rows of `r` gets `COUNT(*) = 0`, not
   `NULL` (the count bug; `Tests/DecorrelateTargets.lean` runs it).
+* M3.4 target 1: `SELECT k FROM l WHERE EXISTS (SELECT r.v FROM r WHERE r.k = l.k
+  EXCEPT SELECT 10)` (`existsExceptPlan`, in PostgreSQL). The `EXISTS` becomes a
+  `semi` dependent join, the domain form puts `distinct l.k` on its left, which is
+  unique and deterministic, so `depJoinSetOp` pushes the dependent join into both
+  sides of the `EXCEPT`, where the filter and projection rules turn it into joins:
+  `existsExcept_decorrelates`, `existsExcept_decorrelated` (both `rfl`) and
+  `existsExcept_equiv`.
 -/
 
 @[expose] public section
@@ -47,7 +55,7 @@ theorem depJoinPushStep_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
   Rule.orElse_sound depJoinToJoin_sound (Rule.orElse_sound singleToLeft_sound
     (Rule.orElse_sound antiNAToAnti_sound (Rule.orElse_sound depJoinFilter_sound
       (Rule.orElse_sound depJoinProject_sound (Rule.orElse_sound depJoinAggregate_sound
-        depJoinDomain_sound))))) h
+        (Rule.orElse_sound depJoinSetOp_sound depJoinDomain_sound)))))) h
 
 /-- `decorrelate C fuel` is sound: what it returns is related to its input by the
 guarantee it certifies, which is `.equiv` (every step is `Rule.equivOnly`). -/
@@ -102,5 +110,23 @@ theorem count_decorrelated : Plan.decorrelated 30 countJoin = true := rfl
 in every PostgreSQL model. -/
 theorem count_equiv : Equiv [] countPlan countJoin :=
   decorrelate_sound 20 count_decorrelates
+
+/-! ## M3.4 target 1: `EXISTS` of an `EXCEPT` -/
+
+/-- What `decorrelate` makes of `existsExceptPlan`, with fuel `20`. -/
+def existsExceptJoin : Plan Postgres [] [.int] :=
+  ((decorrelate [] 20 existsExceptPlan).map (·.1)).getD existsExceptPlan
+
+/-- `decorrelate` fires on `existsExceptPlan`, certifying `.equiv`. -/
+theorem existsExcept_decorrelates :
+    decorrelate [] 20 existsExceptPlan = some (existsExceptJoin, .equiv) := rfl
+
+/-- The decorrelated plan holds neither a subquery nor a dependent join. -/
+theorem existsExcept_decorrelated : Plan.decorrelated 30 existsExceptJoin = true := rfl
+
+/-- The `EXISTS` of a correlated `EXCEPT` and its decorrelated plan have the same
+outcomes in every PostgreSQL model. -/
+theorem existsExcept_equiv : Equiv [] existsExceptPlan existsExceptJoin :=
+  decorrelate_sound 20 existsExcept_decorrelates
 
 end Sqlemma.Examples

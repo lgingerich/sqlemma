@@ -149,8 +149,8 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type
   | aggregate : Plan D Γ s → Group s ks → AggCalls s as → Plan D Γ (ks ++ as)
   | join : (k : JoinKind) → Plan D Γ a → Plan D Γ b →
       Expr D (.row (a ++ b) :: Γ) D.boolTy → Plan D Γ (k.out D a b)
-  | depJoin : (k : JoinKind) → Plan D Γ a → Plan D (.row a :: Γ) b →
-      Expr D (.row (a ++ b) :: Γ) D.boolTy → Plan D Γ (k.out D a b)
+  | depJoin : (k : DepKind) → Plan D Γ a → Plan D (.row a :: Γ) b →
+      Expr D (.row (a ++ b) :: Γ) D.boolTy → Plan D Γ (k.toJoin.out D a b)
   | setOp : SetOp → (all : Bool) → Plan D Γ s → Plan D Γ s → Plan D Γ s
   | limit : Plan D Γ s → List (SortKey s) → (fetch : Option Nat) → (offset : Nat) → Plan D Γ s
   | letRel : Plan D Γ a → Plan D (.rel a :: Γ) s → Plan D Γ s
@@ -174,7 +174,8 @@ structure Query (D : Dialect) (out : Schema D) where
 - `SortKey s` is a column of `s` with `desc` and `nullsFirst`. Sorting and grouping take **columns, not expressions**; a `project` underneath computes anything more complex.
 - `AggCall s ret` holds an aggregate function, its argument columns, `distinct`, an optional Boolean filter column, and a list of sort keys.
 - `Group s ks` is either `scalar` (no keys; always exactly one output row) or `keys cols` (one row per non-empty group).
-- `JoinKind` grows to `inner | left | full | semi | anti | antiNA | mark | mark2 | single`. `k.out` gives `a ++ b` for `inner`, `left`, `full` and `single`; `a` for `semi`, `anti` and `antiNA`; `a ++ [boolTy]` for the mark kinds. `depJoin` does not admit `full`.
+- `JoinKind` grows to `inner | left | full | semi | anti | antiNA | mark | mark2 | single`. `k.out` gives `a ++ b` for `inner`, `left`, `full` and `single`; `a` for `semi`, `anti` and `antiNA`; `a ++ [boolTy]` for the mark kinds.
+- `DepKind` is `JoinKind` without `full` (`inner | left | semi | anti | antiNA | mark | mark2 | single`), with `DepKind.toJoin : DepKind → JoinKind`. A dependent `full` join is unrepresentable rather than given a meaning: its unmatched right rows would have to exist independently of the left row they were computed for, PostgreSQL rejects it (`FULL JOIN LATERAL` with a reference to the left side: "the combining JOIN type must be INNER or LEFT for a LATERAL reference"), and no suite could validate a semantics invented for it.
 - `SetOp` is `union | intersect | except`. `ScalarMode` is `errorOnMany | anyRow`. `Quant` is `any | all`.
 
 **Derived forms** (helper definitions, not constructors)
@@ -183,7 +184,8 @@ structure Query (D : Dialect) (out : Schema D) where
 |---|---|
 | `CASE WHEN … END` | nested `ite` |
 | `NULLIF`, `BETWEEN` | `ite` and `and` over dialect comparisons |
-| `IN (list)`, `LIKE`, `CAST` | dialect functions |
+| `x IN (a, b, …)` | `or` over `x = a`, `x = b`, … with every operand at the list's common type (PostgreSQL manual §9.25.1: "a shorthand notation for `x = a OR x = b OR …`") |
+| `LIKE`, `CAST` | dialect functions |
 | Cross join | inner `join` on `lit true` |
 | Right outer join | `left` with inputs swapped, under a `project` |
 | `EXISTS (q)` | `quant .any q (lit true)` |
@@ -426,7 +428,7 @@ Each relation implies the next, each is reflexive and transitive, and each is a 
 | Push `limit` below `project` when every sort key pulls through a column projection | `RefinesRemoveErr` given `Exprs.Deterministic`; `Equiv` if also `Exprs.ErrorFree` (proved, `Laws/Limit.lean`) |
 | Add a tie-breaking key to a `limit` | `Refines` (proved, `Laws/Limit.lean`) |
 | Subquery expression to `depJoin` (outside lazy positions) | `Equiv` |
-| `depJoin` with an uncorrelated right side to `join` | `Equiv` if the right side is `ErrorFree` |
+| `depJoin` with an uncorrelated right side to `join` | Needs the right side `ErrorFree` (a `join` evaluates it even when the left is empty); then `Refines`, since a `depJoin` may resolve the right side's choice differently for each left row; `Equiv` if the right side is also `Plan.Deterministic` |
 | `single` join to `left` join | `Equiv` given at most one match per row, else `RefinesRemoveErr` |
 
 Rewrites marked "not a law" would introduce errors the original could not raise. A relation that permits them is listed in §10.
@@ -769,6 +771,22 @@ Everything in the Extended row of §2.
 ### M3 — Subqueries and decorrelation
 
 Everything in the Subqueries row of §2, and §8.2.
+
+**Design decisions for the stage.** Each is a prediction until the step that implements it confirms it; a step that finds one wrong corrects it here in the same change.
+
+- **Per-left-row join semantics.** The six new join kinds and every `depJoin` share one combinator in `Core/Semantics.lean`: for each left row, evaluate the right side (a `join` evaluates it once and reuses the bag; a `depJoin` evaluates it under that row), evaluate the condition on every right row, and hand the left row with the right rows and their truth values to a pure, kind-specific function that returns the output rows or an error (`single`). That function is a list function in the compute layer, shared by `exec` and `eval` as `outerJoinRows` is, and joins the trusted helpers of §1.2. The existing equations of `join` for `inner`, `left` and `full` do not change. A law relating `depJoin inner` or `depJoin left` to the `join` of the same kind therefore crosses two formulations, which checks each against the other.
+- **Expression determinism becomes an analysis.** `Expr.deterministic_core` (every expression is deterministic) is false once an expression can hold a plan: `scalar anyRow` over a two-row `values` has two outcomes, and so does any subquery over a `distinct` with a non-injective `gkey`. It is replaced by a computable `Expr.deterministic` / `Exprs.deterministic` with a soundness theorem, which holds for every subquery-free expression; rules that discharged `Expr.Deterministic` by the old theorem check the analysis instead.
+- **What validates each construct.** `quant` and `scalar errorOnMany` are reached from SQL (`EXISTS`, `IN`, `NOT IN`, `ANY`/`ALL`, scalar subqueries, correlated or not) and are validated by conformance records. The new join kinds, `depJoin`, `letRel` and `relRef` are produced only by decorrelation: their evidence is `#guard` tests and the falsification of every decorrelation rule against the record-validated subquery form it replaces (§9.4). `scalar anyRow` is not PostgreSQL's behaviour and rests on `#guard` tests alone. The front end leaves `LATERAL` and `WITH` `unsupported` in this stage.
+- **Falsification visits closed nodes only.** A node under a binder (inside a subquery, or the right side of a `depJoin`) has no valuation to evaluate it with, so plan probes skip it. *Ceiling:* a rule firing only inside a subquery is not falsified by the corpus. *Upgrade path:* evaluate such a node under the rows its enclosing operator binds.
+- **TPC-H and TPC-DS are a coverage report**, as `sqltest` is: their queries and schemas go through the front end and elaboration and join the `unsupported` histogram, and the report never touches `baseline.toml`. *Ceiling:* no data is loaded and no answer compared, since the queries need `date` and `numeric`. *Upgrade path:* load generated data and compare reference answers once those types exist.
+
+**Steps.** Each is one change that builds, passes `lake test` and the smoke set, and updates this document.
+
+1. **M3.1 — Subquery expressions.** First, on its own: `IN (list)` as the derived form of §4.2 (the largest reason in the histogram, and the files that test `IN (subquery)` mix the two). Then `scalar` and `quant`: IR, renaming and substitution, `eval`, `exec`, agreement and totality, congruence, the analyses (conservative on the new constructors), expression determinism as an analysis, the resource bound (a subquery is evaluated once per outer row), falsification on closed nodes, and the front end on both sides (correlated name resolution in Rust, row frames in `Runner/Elaborate.lean`).
+2. **M3.2 — Join kinds and binders.** `semi`, `anti`, `antiNA`, `mark`, `mark2`, `single`; `DepKind` and `depJoin`; `letRel` and `relRef`: the same list as step 1 without a front end.
+3. **M3.3 — Subqueries to dependent joins** (§8.2 item 1), with the laws of §6.5 that make a `depJoin` a `join`: `quant` in a filter to `semi` / `anti` / `antiNA`; `quant` elsewhere to `mark`; `scalar` to `single`; an uncorrelated `depJoin` to `join`; `single` to `left`. Target 3 below, end to end.
+4. **M3.4 — Pushing dependent joins down** (§8.2 items 2 to 4): through `filter`, `project`, `join`, `distinct` and `values`; the general form with `letRel` and a domain for `aggregate` and the set operations; the atomic `decorrelate`. Targets 1 and 2 below, end to end.
+5. **M3.5 — TPC-H, TPC-DS and exit.** The coverage report; `check --full` and `falsify --full`; `README.md`.
 
 - TPC-H and TPC-DS wired in; their queries join the `unsupported` histogram.
 - End-to-end proofs, and `#guard` tests with `NULL` keys, `NULL` values and duplicate outer rows, for:

@@ -586,7 +586,7 @@ theorem evalListMap_both_join {a b : Schema D} (op : SetOp) (all : Bool)
 
 /-- An `inner` dependent join on `TRUE` pairs each left row with each row of its
 right side, for each left row's own outcome of the right side. -/
-private theorem eval_depJoin_inner_true [LawfulDialect D] (M : Model D) {Γ : Ctx D} {a b : Schema D}
+theorem eval_depJoin_inner_true [LawfulDialect D] (M : Model D) {Γ : Ctx D} {a b : Schema D}
     (ρ : Valuation D Γ) (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b) :
     eval M ρ (.depJoin .inner l r .trueLit) = (eval M ρ l).bind fun bl =>
       (evalBagMap bl fun x => (eval M (.row x ρ) r).map (Multiset.map (Row.append x))).map

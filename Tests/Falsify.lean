@@ -349,6 +349,10 @@ def registered : List (String × Guarantee) :=
   , ("depJoinAggregate", .equiv), ("depJoinAggregate@lhs", .equiv)
   , ("depJoinSetOp", .equiv), ("depJoinSetOp@lhs", .equiv)
   , ("depJoinDistinct", .equiv), ("depJoinDistinct@lhs", .equiv)
+  , ("depJoinProjectExprs", .equiv), ("depJoinProjectExprs@lhs", .equiv)
+  , ("depJoinJoin", .equiv), ("depJoinJoin", .refines)
+  , ("depJoinJoin@lhs", .equiv), ("depJoinJoin@lhs", .refines)
+  , ("depJoinValues", .equiv), ("depJoinValues@lhs", .equiv)
   , ("decorrelate", .equiv), ("decorrelate@lhs", .equiv)
   , ("andComm", .equiv)
   , ("orComm", .equiv)
@@ -540,7 +544,19 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .depJoin .inner (.distinct scanA)
       (.setOp .except false (.filter (.scan tA) outerEqSub) (.values .nil)) (bool true)⟩
     -- And with a correlated `DISTINCT`: the `DISTINCT` rule.
-  , ⟨_, .depJoin .inner (.distinct scanA) (.distinct (.filter (.scan tA) outerEqSub)) (bool true)⟩ ]
+  , ⟨_, .depJoin .inner (.distinct scanA) (.distinct (.filter (.scan tA) outerEqSub)) (bool true)⟩
+    -- `inner` dependent joins with a computing projection, a join with an uncorrelated
+    -- deterministic or nondeterministic (`LIMIT 1`) input, and a one-row `VALUES` reading the
+    -- left row: the inner pushdown rules, the join's at both guarantees.
+  , ⟨_, .depJoin .inner scanA
+      (.project (.scan tA) (.cons (call2 .add c0 (.var (.there (.here .here)))) .nil)) (bool true)⟩
+  , ⟨_, .depJoin .inner scanA (.join .inner (.filter (.scan tA) outerEqSub) (.scan tA) (bool true))
+      (bool true)⟩
+  , ⟨_, .depJoin .inner scanA
+      (.join .inner (.filter (.scan tA) outerEqSub) (.limit (.scan tA) [] (some 1) 0) (bool true))
+      (bool true)⟩
+  , ⟨_, .depJoin .inner scanA (.values (.cons (.cons (call2 .add c0 (int 1)) .nil) .nil))
+      (.eq c0 c1)⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

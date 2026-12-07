@@ -41,6 +41,7 @@ public import Sqlemma.Laws.Decorrelate
 public import Sqlemma.Laws.DepJoinPush
 public import Sqlemma.Laws.DepJoinAggregate
 public import Sqlemma.Laws.DepJoinSetOp
+public import Sqlemma.Laws.DepJoinInner
 
 /-!
 # The proof layer

@@ -281,4 +281,125 @@ def setOpSeconds (ys : List (Option (Postgres.Val .int))) : List (Plan P [.row [
 #guard run (.depJoin .single (vals [vi 1]) (.distinct (eqRows [vi 1, vi 1])) (bool true)) =
   some [["1", "1"]]
 
+/-! ## `depJoinProjectExprs` -/
+
+/-- The left row `x`, read from a projection over a two-column right row. -/
+def outerX₂ {Γ : Ctx P} : Expr P (.row [.int, .int] :: .row [.int] :: Γ) .int :=
+  .var (.there (.here .here))
+
+/-- Computing projections of a two-column right row `(y, x)` under the left row
+`x`: `y + x`; `1 / y` (fails on `y = 0`) with `x`; `CASE WHEN y IS NULL THEN 1 / 0
+ELSE y END` (fails on a `NULL` row only); a literal; and no column. -/
+def computed : List (Σ b', Exprs P [.row [.int, .int], .row [.int]] b') :=
+  [⟨_, .cons (call2 .add c0 outerX₂) .nil⟩,
+    ⟨_, .cons (call2 .div (int 1) c0) (.cons outerX₂ .nil)⟩,
+    ⟨_, .cons (.ite (.isNull c0) boom c0) .nil⟩, ⟨_, .cons (int 7) .nil⟩, ⟨_, .nil⟩]
+
+-- Every input, computing projection and condition (on the left column, on the projected
+-- column where there is one, `TRUE`, `NULL`): `.equiv`, and the same rows or the same
+-- failure; the expressions fail on the right rows they fail on in the original.
+#guard lefts.all fun l => rights.all fun r => computed.all fun ⟨b', es⟩ => (projConds b').all fun c =>
+  agrees depJoinProjectExprs (.depJoin .inner (vals l) (.project (pairRows r) es) c) .equiv
+-- Column projections too (the rule does not need a computing one).
+#guard lefts.all fun l => rights.all fun r => projections.all fun ⟨b', es⟩ =>
+  (projConds b').all fun c =>
+    agrees depJoinProjectExprs (.depJoin .inner (vals l) (.project (pairRows r) es) c) .equiv
+-- `1 / y` fails on the right row `0`, in both forms; over an empty left input neither
+-- evaluates it.
+#guard run (.depJoin .inner (vals [vi 1]) (.project (pairRows [vi 1, vi 0])
+    (.cons (call2 .div (int 1) c0) .nil)) (bool true)) = none
+#guard run (.depJoin .inner (vals []) (.project (pairRows [vi 1, vi 0])
+    (.cons (call2 .div (int 1) c0) .nil)) (bool true)) = some []
+#guard agrees depJoinProjectExprs (.depJoin .inner (vals []) (.project (pairRows [vi 1, vi 0])
+    (.cons (call2 .div (int 1) c0) .nil)) (bool true)) .equiv
+-- A failing right side fails both.
+#guard agrees depJoinProjectExprs (.depJoin .inner L (.project errR (.cons (int 1) .nil)) eqXY) .equiv
+-- Near misses: a kind other than `inner`, and a right side that is not a projection.
+#guard misses depJoinProjectExprs (.depJoin .semi L (.project R (.cons (int 1) .nil)) eqXY)
+#guard misses depJoinProjectExprs (.depJoin .left L (.project R (.cons (int 1) .nil)) eqXY)
+#guard misses depJoinProjectExprs (.depJoin .inner L R eqXY)
+
+/-- The rejected form for `left`: the computing projection lifted above the join, as
+`depJoinProject` lifts a column one, computes it on the `NULL`-padded row too. -/
+def leftLifted : Plan P [] [.int, .int] :=
+  .project (.depJoin .left (vals [vi 5]) (eqRows [vi 1]) (bool true))
+    (.cons c0 (.cons (.coalesce c1 (int 0)) .nil))
+
+-- The counterexample: the unmatched left row `5` is padded with `NULL` in the original,
+-- and gets `COALESCE(NULL, 0) = 0` lifted.
+#guard run (.depJoin .left (vals [vi 5]) (.project (eqRows [vi 1]) (.cons (.coalesce c0 (int 0)) .nil))
+  (bool true)) = some [["5", "NULL"]]
+#guard run leftLifted = some [["5", "0"]]
+
+/-! ## `depJoinJoin` -/
+
+/-- Join conditions over a right row `y₁ ++ y₂` under the left row `x`: `TRUE`,
+`y₁ = y₂`, `x = y₂` (correlated: a `JOIN … ON` reading the outer row), and
+`x = 1 / y₂` (fails on `y₂ = 0`). -/
+def joinConds : List (Expr P [.row ([.int] ++ [.int]), .row [.int]] .bool) :=
+  [bool true, .eq c0 c1, .eq (.var (.there (.here .here))) c1,
+    .eq (.var (.there (.here .here))) (call2 .div (int 1) c1)]
+
+/-- Conditions over the left row and a joined right row `x ++ (y₁ ++ y₂)`: `TRUE`,
+`x = y₂`, `1 / y₁ = 1` and `NULL`. -/
+def joinOuterConds : List (Expr P [.row ([.int] ++ ([.int] ++ [.int]))] .bool) :=
+  [bool true, .eq c0 (.var (.here (.there (.there .here)))),
+    .eq (call2 .div (int 1) c1) (int 1), null .bool]
+
+-- Every left input, correlated first input, uncorrelated second input, join condition and
+-- condition: `.equiv`, and the same rows or the same failure.
+#guard lefts.all fun l => rights.all fun r => (correlated r).all fun q => rights.all fun r₂ =>
+  joinConds.all fun e => joinOuterConds.all fun c =>
+    agrees depJoinJoin (.depJoin .inner (vals l) (.join .inner q (vals r₂) e) c) .equiv
+-- An uncorrelated first input and a correlated second one: the join is commuted, `.equiv`.
+#guard lefts.all fun l => rights.all fun r => (correlated r).all fun q => joinConds.all fun e =>
+  joinOuterConds.all fun c =>
+    agrees depJoinJoin (.depJoin .inner (vals l) (.join .inner (vals r) q e) c) .equiv
+-- A second input that is not deterministic (`LIMIT 1` over ties): `.refines`.
+#guard certifies depJoinJoin
+  (.depJoin .inner L (.join .inner (eqRows [vi 2]) (.limit R [] (some 1) 0) (bool true)) (bool true)) =
+  some .refines
+#guard agrees depJoinJoin
+  (.depJoin .inner L (.join .inner (eqRows [vi 2]) (.limit R [] (some 1) 0) (bool true)) (bool true))
+  .refines
+-- Near misses: a second input that can fail, both inputs correlated, a kind other than
+-- `inner`, and a right side that is no join.
+#guard misses depJoinJoin (.depJoin .inner L (.join .inner (eqRows [vi 2]) errR (bool true)) (bool true))
+#guard misses depJoinJoin
+  (.depJoin .inner L (.join .inner (eqRows [vi 2]) (eqRows [vi 2]) (bool true)) (bool true))
+#guard misses depJoinJoin (.depJoin .semi L (.join .inner (eqRows [vi 2]) R (bool true)) (bool true))
+#guard misses depJoinJoin (.depJoin .inner L (eqRows [vi 2]) (bool true))
+
+-- Why the second input must be error-free: over an empty left input the original never
+-- evaluates the right side, and the join with the second input does.
+#guard run (.depJoin .inner E (.join .inner (eqRows [vi 2]) errR (bool true)) (bool true)) = some []
+#guard run (.project (.join .inner (.depJoin .inner E (eqRows [vi 2]) (bool true)) errR (bool true))
+  (Exprs.ofCols (Cols.assocLeft (D := P) [.int] [.int] [.int]))) = none
+
+/-! ## `depJoinValues` -/
+
+/-- One-row `VALUES` lists reading the left row `x`: `(x + 1)`, `(1 / x)` (fails on
+`x = 0`), `(x, NULL)`, `(1 / 0)` and `()`. -/
+def valueRows : List (Σ b, Exprs P [.row [.int]] b) :=
+  [⟨_, .cons (call2 .add c0 (int 1)) .nil⟩, ⟨_, .cons (call2 .div (int 1) c0) .nil⟩,
+    ⟨_, .cons c0 (.cons (null .int) .nil)⟩, ⟨_, .cons boom .nil⟩, ⟨_, .nil⟩]
+
+/-- Left inputs, with a `0` on which `1 / x` fails. -/
+def valueLefts : List (List (Option (Postgres.Val .int))) := lefts ++ [[vi 1, vi 0, vi 1]]
+
+-- Every left input, one-row `VALUES` and condition: `.equiv`, and the same rows or the
+-- same failure.
+#guard valueLefts.all fun l => valueRows.all fun ⟨b, es⟩ => (projConds b).all fun c =>
+  agrees depJoinValues (.depJoin .inner (vals l) (.values (.cons es .nil)) c) .equiv
+-- `1 / x` fails on the left row `0` in both; over an empty left input neither fails.
+#guard run (.depJoin .inner (vals [vi 1, vi 0]) (.values (.cons (.cons (call2 .div (int 1) c0) .nil) .nil))
+  (bool true)) = none
+#guard agrees depJoinValues (.depJoin .inner (vals [])
+  (.values (.cons (.cons boom .nil) .nil)) (bool true)) .equiv
+-- Near misses: two rows, no row, and a kind other than `inner`.
+#guard misses depJoinValues (.depJoin .inner L
+  (.values (.cons (.cons c0 .nil) (.cons (.cons c0 .nil) .nil))) (bool true))
+#guard misses depJoinValues (.depJoin .inner L (.values .nil : Plan P [.row [.int]] [.int]) (bool true))
+#guard misses depJoinValues (.depJoin .semi L (.values (.cons (.cons c0 .nil) .nil)) (bool true))
+
 end Sqlemma.Tests.DepJoinPush

@@ -4,6 +4,7 @@ public import Sqlemma.Dialects.PostgresLawful
 public import Sqlemma.Laws.DepJoin
 public import Sqlemma.Laws.DepJoinAggregate
 public import Sqlemma.Laws.DepJoinSetOp
+public import Sqlemma.Laws.DepJoinInner
 public import Sqlemma.Rewrite.Decorrelate
 
 /-!
@@ -56,7 +57,10 @@ theorem depJoinPushStep_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     (Rule.orElse_sound antiNAToAnti_sound (Rule.orElse_sound depJoinFilter_sound
       (Rule.orElse_sound depJoinProject_sound (Rule.orElse_sound depJoinAggregate_sound
         (Rule.orElse_sound depJoinSetOp_sound
-          (Rule.orElse_sound depJoinDistinct_sound depJoinDomain_sound))))))) h
+          (Rule.orElse_sound depJoinDistinct_sound
+            (Rule.orElse_sound depJoinProjectExprs_sound
+              (Rule.orElse_sound depJoinJoin_sound
+                (Rule.orElse_sound depJoinValues_sound depJoinDomain_sound)))))))))) h
 
 /-- `decorrelate C fuel` is sound: what it returns is related to its input by the
 guarantee it certifies, which is `.equiv` (every step is `Rule.equivOnly`). -/

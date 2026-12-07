@@ -303,4 +303,95 @@ def depJoinDistinct (C : List (Constraint D)) : Rule D
     else none
   | _, _, _ => none
 
+/-! ## An `inner` dependent join's condition as a filter
+
+An `inner` dependent join keeps the joined rows on which its condition is `TRUE`,
+so its condition can be a filter above the same join on `TRUE`: the condition is
+evaluated on the same joined rows either way. The three rules below push an
+`inner` dependent join on `TRUE` through the operator at the right side's top, and
+put any other condition back as that filter. -/
+
+/-- `σ[c](p)`, or `p` itself when `c` is the literal `TRUE`. -/
+def Plan.filterUnlessTrue {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s)
+    (c : Expr D (.row s :: Γ) D.boolTy) : Plan D Γ s :=
+  if c.boolLit? = some true then p else .filter p c
+
+/-! ## A computing projection on the right side -/
+
+/-- Rewrite `l ⋈dep[c] π[es](r)`, an `inner` dependent join with a projection of
+any expressions at the right side's top, to `σ[c](π[l's columns, es](l ⋈dep[TRUE] r))`
+(no filter when `c` is `TRUE`): the projection computes `es` above the join, on
+each left row joined with each right row, so on exactly the pairs the original
+computes them on, and the condition becomes a filter on the projected rows.
+Certifies `.equiv` (`depJoinProjectExprs_sound`). *Ceiling:* only the `inner`
+kind. For `left` and `single`, the expressions would be computed on the
+`NULL`-padded rows too; for the other kinds the condition would have to read
+them in place of the columns, evaluating them lazily. Those kinds reach it
+through `depJoinDomain`, whose domain join is `inner` on `TRUE`. -/
+def depJoinProjectExprs : Rule D
+  | _, _, .depJoin (a := a) .inner l (.project r es) c =>
+    some ((Plan.project (.depJoin .inner l r .trueLit)
+      (Exprs.prependCols ((Cols.id a).map Col.inl) (es.rename Ren.merge))).filterUnlessTrue c,
+      .equiv)
+  | _, _, _ => none
+
+/-! ## An `inner` join on the right side -/
+
+/-- A join condition over the right row `y₁ ++ y₂` of a dependent join with the
+left row `x`, read over the row `(x ++ y₁) ++ y₂` of the join of the dependent
+join of `x` with `y₁`'s side with `y₂`'s side. -/
+def Expr.assocJoined {Γ : Ctx D} {a b₁ b₂ : Schema D}
+    (e : Expr D (.row (b₁ ++ b₂) :: .row a :: Γ) D.boolTy) :
+    Expr D (.row ((a ++ b₁) ++ b₂) :: Γ) D.boolTy :=
+  (e.rename Ren.merge).rename (Ren.mapHead fun c => (Cols.assocLeft a b₁ b₂).get c)
+
+/-- Rewrite `l ⋈dep[c] (r₁ ⋈[e] r₂)`, an `inner` dependent join with an `inner`
+join at the right side's top:
+
+* when `r₂` does not read the left row (`Plan.strengthen`), to
+  `σ[c](π((l ⋈dep[TRUE] r₁) ⋈[e] r₂))`, the dependent join moved onto `r₁` and the
+  columns put back in order by the `project` (no filter when `c` is `TRUE`). The
+  join evaluates `r₂` once rather than once per left row, so `r₂` must be
+  statically error-free (over an empty left input the original never evaluates
+  it), and the rule certifies `.refines`, or `.equiv` when `r₂` is also
+  statically deterministic (`depJoinJoin_sound`), as `depJoinToJoin` does;
+* when only `r₁` does not read it, to the same dependent join with the right
+  side's join commuted (`π(r₂ ⋈ r₁)`, `join_comm`), `.equiv`: the column
+  projection then moves above the dependent join (`depJoinProject`), and the
+  first case applies.
+
+*Ceiling:* only the `inner` kind (others reach it through `depJoinDomain`), and
+not when both inputs read the left row. -/
+def depJoinJoin : Rule D
+  | _, _, .depJoin (a := a) .inner l (.join (a := b₁) (b := b₂) .inner r₁ r₂ e) c =>
+    match r₂.strengthen with
+    | some r₂' =>
+      if r₂'.errorFree then
+        some ((Plan.project (.join .inner (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined)
+          (Exprs.ofCols (Cols.assocLeft a b₁ b₂))).filterUnlessTrue c,
+          if r₂'.deterministic then .equiv else .refines)
+      else none
+    | none =>
+      match r₁.strengthen with
+      | some _ =>
+        some (.depJoin .inner l (.project (.join .inner r₂ r₁ (e.rename (Ren.mapHead Col.swap)))
+          (Exprs.ofCols (Cols.swap b₁ b₂))) c, .equiv)
+      | none => none
+  | _, _, _ => none
+
+/-! ## `VALUES` on the right side -/
+
+/-- Rewrite `l ⋈dep[c] VALUES (es)`, an `inner` dependent join with a one-row
+`values` (whose expressions may read the left row), to `σ[c](π[l's columns, es](l))`
+(no filter when `c` is `TRUE`): each left row is joined with the one row its
+expressions give, computed by the projection on exactly that left row. Certifies
+`.equiv` (`depJoinValues_sound`). *Ceiling:* one row, and the `inner` kind; other
+kinds reach it through `depJoinDomain`. Several rows would need the left input
+deterministic (`l ⋈dep VALUES (r₁), (r₂)` as the `UNION ALL` of two dependent
+joins evaluates `l` twice). -/
+def depJoinValues : Rule D
+  | _, _, .depJoin (a := a) .inner l (.values (.cons es .nil)) c =>
+    some ((Plan.project l (Exprs.prependCols (Cols.id a) es)).filterUnlessTrue c, .equiv)
+  | _, _, _ => none
+
 end Sqlemma

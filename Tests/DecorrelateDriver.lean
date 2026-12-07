@@ -102,6 +102,62 @@ def existsDistinctPlan : Plan P [] [.int] :=
 #guard (decorrelate [] 20 existsDistinctPlan).map (fun (q, _) => runT₂ q) =
   some (some [["1"], ["2"], ["2"], ["4"], ["4"], ["5"]])
 
+/-! ## A computing projection, a correlated `JOIN … ON` and a correlated `VALUES` -/
+
+/-- `l.k`, read from the subquery's row frame under `l`'s. -/
+def outerK {Γ : Ctx P} {s : Schema P} : Expr P (.row s :: .row [.int] :: Γ) .int :=
+  .var (.there (.here .here))
+
+/-- `SELECT k FROM l WHERE l.k + 10 IN (SELECT r.v + l.k FROM r WHERE r.k = l.k)`: a
+correlated subquery whose `SELECT` list computes with the outer row
+(`depJoinProjectExprs`). -/
+def inComputedPlan : Plan P [] [.int] :=
+  .project
+    (.filter (.scan tableL)
+      (.quant .any
+        (.project Examples.correlatedR (.cons (call2 .add (.var (.here (.there .here))) outerK) .nil))
+        (.eq (call2 .add outerK (int 10)) c0)))
+    (.cons (.var (.here .here)) .nil)
+
+-- `1` (twice) has `r.v = 10`, so `10 + 1 = 1 + 10`; `2` has `20` and `NULL`, `3` has `1`.
+#guard runT inComputedPlan = some [["1"], ["1"]]
+#guard decorrelatedRun inComputedPlan = some (some [["1"], ["1"]], .equiv)
+#guard (decorrelate [] 20 inComputedPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+
+/-- `SELECT k FROM l WHERE EXISTS (SELECT * FROM r AS r₁ JOIN r AS r₂ ON r₁.k = l.k
+AND r₂.k = r₁.v)`: a join whose condition reads the outer row (`depJoinJoin`). -/
+def existsJoinOnPlan : Plan P [] [.int] :=
+  .project
+    (.filter (.scan tableL)
+      (.quant .any
+        (.join .inner (.scan tableR) (.scan tableR)
+          (.and (.eq c0 outerK) (.eq (.var (.here (.there (.there .here)))) c1)))
+        (.lit (some true))))
+    (.cons (.var (.here .here)) .nil)
+
+-- Only `3` has a row `(3, 1)` whose value `1` is a key of `r`.
+#guard runT existsJoinOnPlan = some [["3"]]
+#guard decorrelatedRun existsJoinOnPlan = some (some [["3"]], .equiv)
+#guard (decorrelate [] 20 existsJoinOnPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+-- On `db₂` no value of `r` is a key of `r`: no rows, in both.
+#guard runT₂ existsJoinOnPlan = some []
+#guard (decorrelate [] 20 existsJoinOnPlan).map (fun (q, _) => runT₂ q) = some (some [])
+
+/-- `SELECT k FROM l WHERE EXISTS (SELECT * FROM (VALUES (l.k + 1)) AS v(x) WHERE x = 2)`:
+a `VALUES` row reading the outer row (`depJoinValues`). -/
+def existsValuesPlan : Plan P [] [.int] :=
+  .project
+    (.filter (.scan tableL)
+      (.quant .any
+        (.filter (.values (.cons (.cons (call2 .add c0 (int 1)) .nil) .nil)) (.eq c0 (int 2)))
+        (.lit (some true))))
+    (.cons (.var (.here .here)) .nil)
+
+-- Only `1` (twice) has `1 + 1 = 2`.
+#guard runT existsValuesPlan = some [["1"], ["1"]]
+#guard decorrelatedRun existsValuesPlan = some (some [["1"], ["1"]], .equiv)
+#guard (decorrelate [] 20 existsValuesPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+
 /-! ## Near misses -/
 
 -- Too little fuel for target 1 to finish: `none`, not a half-decorrelated plan.

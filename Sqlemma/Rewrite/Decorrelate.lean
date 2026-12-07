@@ -39,12 +39,15 @@ def subqueryStep : Rule D := Rule.orElse filterQuantToDepJoin subqueryToDepJoin
 /-- One step of pushing a dependent join down, at the node itself: to a `join` when
 the right side no longer reads the left row, a `single` kind to `left` and `antiNA`
 to `anti` where exact, through a filter, a column projection, a scalar aggregate,
-a set operation or a `DISTINCT` at the right side's top, and otherwise to the domain form
-(last, since the other rules are cheaper where they fire). -/
+a set operation, a `DISTINCT`, a computing projection, an `inner` join or a one-row
+`VALUES` at the right side's top, and otherwise to the domain form (last, since the
+other rules are cheaper where they fire). -/
 def depJoinPushStep (C : List (Constraint D)) : Rule D :=
   Rule.orElse depJoinToJoin <| Rule.orElse (singleToLeft C) <| Rule.orElse antiNAToAnti <|
     Rule.orElse depJoinFilter <| Rule.orElse depJoinProject <| Rule.orElse (depJoinAggregate C) <|
-      Rule.orElse (depJoinSetOp C) <| Rule.orElse (depJoinDistinct C) (depJoinDomain C)
+      Rule.orElse (depJoinSetOp C) <| Rule.orElse (depJoinDistinct C) <|
+        Rule.orElse depJoinProjectExprs <| Rule.orElse depJoinJoin <|
+          Rule.orElse depJoinValues (depJoinDomain C)
 
 /-- One decorrelation step anywhere in the plan, `fuel` levels deep, kept only
 where it certifies `.equiv`. -/

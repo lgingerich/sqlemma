@@ -619,4 +619,57 @@ def distinctSubFilters : LhsBuilder D
     | _ => []
   | _, _ => []
 
+/-- A Boolean of a subquery's row and the outer row, at `filter p e` whose
+predicate has a subquery over `q` in a strict position: the quantifier's predicate
+`c` for `quant any q c`, and otherwise the filter's predicate `e`, which reads the
+outer row only. -/
+def subqueryPred {s : Schema D} (e : Expr D [.row s] D.boolTy) :
+    Option (Σ b', Plan D [.row s] b' × Expr D [.row b', .row s] D.boolTy) :=
+  match Expr.extractSub e with
+  | some ⟨_, .quant .any q c, _⟩ => some ⟨_, q, c⟩
+  | some ⟨_, .scalar _ q, _⟩ => some ⟨_, q, e.rename (Ren.weaken [.row s] (.row _))⟩
+  | _ => none
+
+/-- At `filter p e` whose predicate has a subquery over `q` in a strict position,
+with `c` the predicate `subqueryPred` gives: the `inner` dependent joins of `p` with
+the computing projection `π[c](q)`, on `TRUE` and on the computed column; of `p`
+with `q ⋈ p` and `p ⋈ q` (`p` read again, uncorrelated, on the right and on the
+left), on `TRUE` and on `c` read over the join's row (a `JOIN … ON` reading the
+outer row), and with `q ⋈[c] (p LIMIT 1)` (an uncorrelated input that is not
+deterministic, for `depJoinJoin`'s `Refines`); and of `p` with the one-row
+`VALUES (e)`, on `TRUE` and on its column.
+The left-hand sides of `depJoinProjectExprs`, `depJoinJoin` and `depJoinValues`. -/
+def innerDepJoins : LhsBuilder D
+  | _, .filter (s := s) p e =>
+    match subqueryPred e with
+    | some ⟨b, q, c⟩ =>
+      let pUp : Plan D [.row s] s := p.rename (Ren.weaken [] (.row s))
+      let onJoin : Expr D [.row (b ++ s), .row s] D.boolTy := c.rename (Ren.mapHead Col.inl)
+      [⟨_, .depJoin .inner p (.project q (.cons c .nil)) (truthLit true)⟩,
+        ⟨_, .depJoin .inner p (.project q (.cons c .nil)) (.var (.here (Col.inr .here)))⟩,
+        ⟨_, .depJoin .inner p (.join .inner q pUp (truthLit true)) (truthLit true)⟩,
+        ⟨_, .depJoin .inner p (.join .inner q pUp onJoin) (truthLit true)⟩,
+        ⟨_, .depJoin .inner p (.join .inner pUp q (truthLit true)) (truthLit true)⟩,
+        ⟨_, .depJoin .inner p (.join .inner q (.limit pUp [] (some 1) 0) onJoin) (truthLit true)⟩,
+        ⟨_, .depJoin .inner p (.values (.cons (.cons e .nil) .nil)) (truthLit true)⟩,
+        ⟨_, .depJoin .inner p (.values (.cons (.cons e .nil) .nil)) (.var (.here (Col.inr .here)))⟩]
+    | none => []
+  | _, _ => []
+
+/-- At `filter p e` whose predicate has a subquery over `q` in a strict position,
+with `c` the predicate `subqueryPred` gives: `p` filtered by `EXISTS` over `q ⋈[c] p`
+(a correlated `JOIN … ON`), by `TRUE IN (SELECT c FROM q)` (a computing `SELECT`
+list) and by `TRUE IN (VALUES (e))` (a correlated `VALUES`), for `decorrelate`. -/
+def innerSubFilters : LhsBuilder D
+  | _, .filter (s := s) p e =>
+    match subqueryPred e with
+    | some ⟨b, q, c⟩ =>
+      let pUp : Plan D [.row s] s := p.rename (Ren.weaken [] (.row s))
+      let onJoin : Expr D [.row (b ++ s), .row s] D.boolTy := c.rename (Ren.mapHead Col.inl)
+      [⟨_, .filter p (.quant .any (.join .inner q pUp onJoin) (truthLit true))⟩,
+        ⟨_, .filter p (.quant .any (.project q (.cons c .nil)) (.var (.here .here)))⟩,
+        ⟨_, .filter p (.quant .any (.values (.cons (.cons e .nil) .nil)) (.var (.here .here)))⟩]
+    | none => []
+  | _, _ => []
+
 end Sqlemma.Runner

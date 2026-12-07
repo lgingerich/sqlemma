@@ -60,6 +60,37 @@ fn applies_to_engine(conditions: &[Condition]) -> bool {
     })
 }
 
+/// A file's work as counted before it runs, without a runner: its query records and its
+/// statement records that apply to PostgreSQL. A progress estimate and the order of a
+/// falsification run are computed from it; no result depends on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Work {
+    pub queries: u64,
+    pub statements: u64,
+}
+
+impl Work {
+    /// The work of a file's records (an applicable `halt` is not followed: an estimate).
+    pub fn of(records: &[Record]) -> Work {
+        let mut work = Work::default();
+        for record in records.iter().filter(|r| applies_to_engine(&r.conditions)) {
+            match record.kind {
+                RecordKind::Query(_) => work.queries += 1,
+                RecordKind::Statement { .. } => work.statements += 1,
+                RecordKind::HashThreshold(_) | RecordKind::Halt => {}
+            }
+        }
+        work
+    }
+
+    /// A deterministic guess at the cost of falsifying the file, for ordering only: its queries
+    /// times its statements, which are mostly the inserts that size its tables.
+    pub fn cost(self) -> u64 {
+        self.queries
+            .saturating_mul(self.statements.saturating_add(1))
+    }
+}
+
 /// What to do with a record, decided from the record alone.
 enum Disposition {
     SetThreshold(u64),

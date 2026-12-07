@@ -18,6 +18,13 @@ the built `sqlemma-run`.
 whose `N` is not its own (`conformance/src/runner.rs`), so a stale binary is one
 clear error rather than a run of malformed answers. A change to any message shape
 bumps the version on both sides.
+
+**Probe filter (protocol 8).** A `falsify` request carries `probes`: `null` for
+every registered probe, or a list of probe names, in which case only those probes
+are evaluated (`conformance falsify --probes`). A name that is not a registered
+probe is a `fail`, never ignored, so a typo cannot pass as a clean run of nothing.
+`{"op":"probeNames"}` answers `{"probeNames":[…]}`, every registered probe's name
+in registry order, which the harness matches the user's patterns against.
 -/
 
 namespace Sqlemma.Runner
@@ -25,7 +32,7 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 7
+def protocolVersion : Nat := 8
 
 /-- A request to `sqlemma-run`. -/
 inductive Request where
@@ -40,10 +47,13 @@ inductive Request where
   position `columns[i]` of the table, and unlisted positions get `NULL`. -/
   | insert (table : String) (columns : List Nat) (query : RawQuery)
   | query (query : RawQuery)
-  /-- Falsify every registered probe at every node of `query`'s plan
+  /-- Falsify the registered probes at every node of `query`'s plan
   (`Runner/Falsify/Check.lean`), skipping comparisons whose either side's
-  intermediate row bound exceeds `maxRows`. -/
-  | falsify (query : RawQuery) (maxRows : Nat)
+  intermediate row bound exceeds `maxRows`: every probe when `probes` is `none`,
+  else only the probes of those names. -/
+  | falsify (query : RawQuery) (maxRows : Nat) (probes : Option (List String))
+  /-- Ask for the name of every registered probe. -/
+  | probeNames
 
 /-- A response to a request. -/
 inductive Response where
@@ -61,6 +71,8 @@ inductive Response where
   | fail (message : String)
   /-- What falsifying a query found. -/
   | falsified (report : Report)
+  /-- The name of every registered probe, in registry order. -/
+  | probeNames (names : List String)
 
 namespace Decode
 
@@ -85,8 +97,12 @@ def request (fuel : Nat) (j : Json) : M Request := do
     only ["query"]
     return .query (← query fuel (← field j "query"))
   | "falsify" =>
-    only ["query", "maxRows"]
-    return .falsify (← query fuel (← field j "query")) (← natField j "maxRows")
+    only ["query", "maxRows", "probes"]
+    let probes ← match ← field j "probes" with
+      | .null => pure none
+      | names => some <$> (← elems names).mapM (·.getStr?)
+    return .falsify (← query fuel (← field j "query")) (← natField j "maxRows") probes
+  | "probeNames" => only []; pure .probeNames
   | _ => throw s!"unknown op `{op}`"
 
 end Decode
@@ -138,5 +154,6 @@ def Response.toJson : Response → Json
   | .tooLarge bound => Json.mkObj [("tooLarge", .num bound)]
   | .fail message => Json.mkObj [("fail", .str message)]
   | .falsified report => Json.mkObj [("falsified", report.toJson)]
+  | .probeNames names => Json.mkObj [("probeNames", .arr (names.map Json.str).toArray)]
 
 end Sqlemma.Runner

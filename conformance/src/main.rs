@@ -1,25 +1,31 @@
 //! `conformance check`: runs test files of the corpus through `sqlemma-run` and holds the
 //! results against `baseline.toml`. `conformance falsify`: runs the same files and sends every
-//! query `check` would evaluate as a `falsify` request instead (`SPEC.md` §9.4).
+//! query `check` would evaluate as a `falsify` request instead (`SPEC.md` §9.4), optionally
+//! keeping each file's result in a results file so that a run can be stopped and resumed.
 //! `conformance sqltest`: runs the pinned SQL:2016 `sqltest` suite and prints a per-feature
 //! front-end coverage report (`SPEC.md` §9.1). `conformance tpc`: runs the pinned TPC-H and
 //! TPC-DS queries over their empty tables and prints how many each front end represents (§9.1).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use conformance::baseline::Baseline;
 use conformance::check::{self, Check};
-use conformance::exclusions;
-use conformance::falsify::{self, DEFAULT_FALSIFY_ROWS, Falsify};
-use conformance::mode::QueryMode;
+use conformance::checkpoint::{FORMAT, Fingerprint, Results, md5_hex, md5_of_names};
+use conformance::exclusions::{self, Exclusions};
+use conformance::falsify::{self, DEFAULT_FALSIFY_ROWS, Falsified, Falsify, select_probes};
+use conformance::file::Work;
+use conformance::progress::{Earlier, Estimator, Planned, show_duration};
+use conformance::protocol::PROTOCOL_VERSION;
 use conformance::result::FileRun;
 use conformance::runner::{Runner, default_program};
-use conformance::schedule::{Options, run_files};
+use conformance::schedule::{FileState, Observer, Options, Partial, Progress, run_files};
 use conformance::selection::{corpus_files, normalize, smoke_files};
 use conformance::sqltest;
 use conformance::suite::read_file;
@@ -37,10 +43,21 @@ const SQLTEST_ROOT: &str = "../testdata/sqltest";
 /// The TPC-H and TPC-DS source root (`lingo-db`), relative to `CRATE_DIR`.
 const TPC_ROOT: &str = "../testdata/lingo-db";
 
-/// Query records per unit of work. A unit costs at most one replay of its file's statements,
-/// which for the corpus's largest files is about a thousand inserts, so units are kept large
-/// enough for that to be small beside the queries.
+/// Query records per unit of work under `check`. A unit costs at most one replay of its file's
+/// statements, which for the corpus's largest files is about a thousand inserts, so units are
+/// kept large enough for that to be small beside the queries.
 const QUERIES_PER_UNIT: usize = 64;
+
+/// Query records per unit of work under `falsify`, where a query costs far more than under
+/// `check`, so that the last units of a file spread over the workers.
+const FALSIFY_QUERIES_PER_UNIT: usize = 8;
+
+/// How often a run prints its progress (and records its unfinished files).
+const PROGRESS_EVERY: Duration = Duration::from_secs(60);
+
+/// The exit status of a `falsify` run that stopped before every selected file was done (its
+/// time budget was spent) and found nothing wrong so far: neither a pass (0) nor a finding (1).
+const EXIT_UNFINISHED: u8 = 3;
 
 #[derive(Parser)]
 #[command(about = "Conformance harness of sqlemma (SPEC.md §9)")]
@@ -90,7 +107,11 @@ enum Command {
         allow_reason_shift: bool,
     },
     /// Falsify every registered rule and law probe over the queries of test files: the smoke
-    /// set by default. Never reads or writes `baseline.toml`.
+    /// set by default. Never reads or writes `baseline.toml`. Exits 0 when every selected file
+    /// is done and nothing was found, 1 on a violation, a fail other than a timeout or a file
+    /// error (also one recorded by an earlier, resumed run, and also when the run is not
+    /// finished), and 3 when the time budget ran out before every file was done and nothing
+    /// was found so far.
     Falsify {
         #[command(flatten)]
         run: RunArgs,
@@ -98,6 +119,23 @@ enum Command {
         /// comparison over it is skipped and counted as skipped.
         #[arg(long, default_value_t = DEFAULT_FALSIFY_ROWS)]
         falsify_rows: u64,
+        /// Keep each file's result in this results file as the run goes, and continue a run
+        /// it already holds: files it records complete are not run again, and a file it records
+        /// part of runs only its other queries. A results file of other binaries, flags,
+        /// probes or files is refused. Implied by --time-budget, at
+        /// target/falsify/<selection>.jsonl.
+        #[arg(long)]
+        results: Option<PathBuf>,
+        /// Start no query once this much time has passed (`90s`, `30m`, `2h`, `1h30m`): the
+        /// files not done are kept in the results file as far as they got, and the run exits 3
+        /// (or 1 if it found something). Run the same command again to continue.
+        #[arg(long, value_parser = parse_duration)]
+        time_budget: Option<Duration>,
+        /// Run only these probes: comma-separated names or globs (`*`, `?`) of the
+        /// registry's probes, such as `decorrelate*,depJoin*`. The report says it covers only
+        /// them, and its results file can never be combined with an unfiltered run's.
+        #[arg(long)]
+        probes: Option<String>,
     },
     /// Run the pinned SQL:2016 `sqltest` suite and print a per-feature coverage report.
     /// Never reads or writes `baseline.toml`.
@@ -128,23 +166,72 @@ struct EngineArgs {
     max_rows: Option<u64>,
 }
 
-impl EngineArgs {
-    /// The runner, started, so that a missing or stale runner is one error before the report.
-    fn start(&self) -> Result<Runner> {
-        if !self.runner.is_file() {
-            bail!(
-                "no runner at {}: build it with `lake build sqlemma-run`",
-                self.runner.display()
-            );
-        }
-        let mut engine = Runner::new(
+impl RunArgs {
+    /// A worker's runner, started on its first request.
+    fn engine(&self) -> Runner {
+        Runner::new(
             self.runner.clone(),
             Duration::from_secs(self.timeout),
             self.max_rows,
-        );
-        engine.start()?;
-        Ok(engine)
+        )
     }
+}
+
+impl EngineArgs {
+    /// The runner, started, so that a missing or stale runner is one error before the report.
+    fn start(&self) -> Result<Runner> {
+        start_runner(&self.runner, self.timeout, self.max_rows)
+    }
+}
+
+/// A runner of `program`, started, so that a missing, stale or mismatched runner is one error
+/// before a run, not a fail of every record.
+fn start_runner(program: &Path, timeout: u64, max_rows: Option<u64>) -> Result<Runner> {
+    if !program.is_file() {
+        bail!(
+            "no runner at {}: build it with `lake build sqlemma-run`",
+            program.display()
+        );
+    }
+    let mut engine = Runner::new(program.to_owned(), Duration::from_secs(timeout), max_rows);
+    engine.start()?;
+    Ok(engine)
+}
+
+/// A duration such as `90s`, `30m`, `2h` or `1h30m`.
+fn parse_duration(text: &str) -> Result<Duration, String> {
+    let mut seconds: u64 = 0;
+    let mut number = String::new();
+    let mut any = false;
+    for c in text.trim().chars() {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        let unit = match c {
+            'h' => 3600,
+            'm' => 60,
+            's' => 1,
+            _ => {
+                return Err(format!(
+                    "`{text}`: expected a duration such as 90s, 30m or 1h30m"
+                ));
+            }
+        };
+        let n: u64 = number
+            .parse()
+            .map_err(|_| format!("`{text}`: a number must come before `{c}`"))?;
+        seconds = n
+            .checked_mul(unit)
+            .and_then(|s| seconds.checked_add(s))
+            .ok_or_else(|| format!("`{text}` is too long"))?;
+        number.clear();
+        any = true;
+    }
+    if !number.is_empty() || !any {
+        return Err(format!("`{text}`: give a unit, as in 90s, 30m or 1h30m"));
+    }
+    Ok(Duration::from_secs(seconds))
 }
 
 fn main() -> Result<ExitCode> {
@@ -154,20 +241,13 @@ fn main() -> Result<ExitCode> {
             update_baseline,
             allow_reason_shift,
         } => run_check(&run, update_baseline, allow_reason_shift),
-        Command::Falsify { run, falsify_rows } => {
-            let started = Instant::now();
-            let runs = run_mode(
-                &run,
-                &Falsify {
-                    max_rows: falsify_rows,
-                },
-                started,
-            )?;
-            print!("{}", falsify::render(&runs));
-            println!("row limit            {falsify_rows}");
-            print_wall_time(started);
-            Ok(exit_code(falsify::passed(&runs)))
-        }
+        Command::Falsify {
+            run,
+            falsify_rows,
+            results,
+            time_budget,
+            probes,
+        } => run_falsify(&run, falsify_rows, results, time_budget, probes.as_deref()),
         Command::Sqltest { engine } => run_sqltest(&engine),
         Command::Tpc { engine } => run_tpc(&engine),
     }
@@ -206,7 +286,43 @@ fn run_tpc(args: &EngineArgs) -> Result<ExitCode> {
 /// `check`: the run, its report, and the baseline ratchet.
 fn run_check(run: &RunArgs, update_baseline: bool, allow_reason_shift: bool) -> Result<ExitCode> {
     let started = Instant::now();
-    let runs = run_mode(run, &Check, started)?;
+    start_runner(&run.runner, run.timeout, run.max_rows)?;
+    let selection = Selection::of(run)?;
+    let exclusions = selection.exclusions()?;
+    let suite = suite_root();
+    // Larger files first, so the run does not end waiting for one.
+    let mut order = selection.files.clone();
+    order.sort_by_cached_key(|f| {
+        std::cmp::Reverse(std::fs::metadata(suite.join(f)).map_or(0, |m| m.len()))
+    });
+    let planned = plan(&order);
+    let watch = Watch::<()> {
+        started,
+        deadline: None,
+        results: None,
+        recorded: Mutex::new(BTreeMap::new()),
+        estimator: Estimator {
+            run: planned.iter().map(|(p, _)| p.clone()).collect(),
+            earlier: Vec::new(),
+            jobs: run.jobs.max(1),
+        },
+    };
+    let ran = run_files(
+        &order,
+        Vec::new(),
+        &exclusions,
+        |file: &str| read_file(&suite.join(file)),
+        || run.engine(),
+        &Check,
+        &Options {
+            jobs: run.jobs.max(1),
+            queries_per_unit: QUERIES_PER_UNIT,
+            every: Some(PROGRESS_EVERY),
+        },
+        &watch,
+    )?;
+    let mut runs = ran.runs;
+    runs.sort_by(|a, b| a.file.cmp(&b.file));
     let baseline_path = Path::new(CRATE_DIR).join("baseline.toml");
     let baseline = Baseline::load(&baseline_path)?;
     let regressions = baseline.regressions_with(&runs, run.full, allow_reason_shift);
@@ -221,6 +337,454 @@ fn run_check(run: &RunArgs, update_baseline: bool, allow_reason_shift: bool) -> 
         println!("baseline updated");
     }
     Ok(exit_code(check::passed(&runs, &regressions)))
+}
+
+/// `falsify`: the run, resumed from and kept in a results file if asked, and its verdict.
+fn run_falsify(
+    run: &RunArgs,
+    falsify_rows: u64,
+    results: Option<PathBuf>,
+    time_budget: Option<Duration>,
+    probes: Option<&str>,
+) -> Result<ExitCode> {
+    let started = Instant::now();
+    let deadline = time_budget.map(|b| started + b);
+    let registry = start_runner(&run.runner, run.timeout, run.max_rows)?.probe_names()?;
+    let filter = probes.map(|p| select_probes(p, &registry)).transpose()?;
+    let selection = Selection::of(run)?;
+    let exclusions = selection.exclusions()?;
+    let suite = suite_root();
+    let path = results
+        .or_else(|| time_budget.map(|_| default_results_path(&selection, filter.as_deref())));
+    let opened = match &path {
+        Some(path) => {
+            let fingerprint =
+                fingerprint(run, falsify_rows, &registry, filter.as_ref(), &selection)?;
+            Some(open_results(path, &fingerprint)?)
+        }
+        None => None,
+    };
+    let recorded = selected_records(opened.as_ref(), &selection.files);
+    // A file recorded complete is not run again.
+    let to_run: Vec<String> = selection
+        .files
+        .iter()
+        .filter(|f| !recorded.get(*f).is_some_and(|p| p.progress.complete()))
+        .cloned()
+        .collect();
+    let planned = cheap_first(&to_run);
+    let order: Vec<String> = planned.iter().map(|p| p.name.clone()).collect();
+    let earlier = earlier_files(&recorded);
+    let jobs = run.jobs.max(1);
+    let scope = filter
+        .as_ref()
+        .map(|selected| falsify::scope_line(selected, registry.len()));
+    if let Some(path) = &path {
+        let done = earlier.len();
+        let (selected, part) = (selection.files.len(), recorded.len() - done);
+        let path = path.display();
+        eprintln!(
+            "results file {path}: {done} of {selected} files recorded complete, {part} in part"
+        );
+    }
+    eprint!("{}", scope.as_deref().unwrap_or_default());
+    let watch = Watch {
+        started,
+        deadline,
+        results: opened.as_ref(),
+        recorded: Mutex::new(recorded.clone()),
+        estimator: Estimator {
+            run: planned,
+            earlier,
+            jobs,
+        },
+    };
+    let mode = Falsify {
+        max_rows: falsify_rows,
+        probes: filter.clone(),
+    };
+    let resume = order.iter().map(|f| recorded.get(f).cloned()).collect();
+    let ran = run_files(
+        &order,
+        resume,
+        &exclusions,
+        |file: &str| read_file(&suite.join(file)),
+        || run.engine(),
+        &mode,
+        &Options {
+            jobs,
+            queries_per_unit: FALSIFY_QUERIES_PER_UNIT,
+            every: Some(PROGRESS_EVERY),
+        },
+        &watch,
+    )?;
+    // Without a results file, the run's own results; with one, every selected file's last
+    // record, this run's and earlier runs', which is what one uninterrupted run would give.
+    let (complete_runs, partial_runs) = if opened.is_some() {
+        let now = watch.recorded.into_inner();
+        split_recorded(
+            &selection.files,
+            &now.unwrap_or_else(PoisonError::into_inner),
+        )
+    } else {
+        let mut runs = ran.runs;
+        runs.sort_by(|a, b| a.file.cmp(&b.file));
+        (runs, Vec::new())
+    };
+    let report = Report {
+        started,
+        falsify_rows,
+        scope: scope.as_deref(),
+    };
+    if ran.unfinished.is_empty()
+        && partial_runs.is_empty()
+        && complete_runs.len() == selection.files.len()
+    {
+        report.finished(&complete_runs);
+        return Ok(exit_code(falsify::passed(&complete_runs)));
+    }
+    Ok(report.unfinished(
+        &complete_runs,
+        &partial_runs,
+        selection.files.len(),
+        time_budget,
+        path.as_deref(),
+    ))
+}
+
+/// The files ordered cheap first, so that a run stopped early has covered most of the corpus,
+/// and its progress shows the cost of every directory soon: by `Work::cost`, then by name, so
+/// the order is deterministic. The order changes no result.
+fn cheap_first(files: &[String]) -> Vec<Planned> {
+    let counting = Instant::now();
+    let mut planned = plan(files);
+    planned.sort_by(|(a, wa), (b, wb)| wa.cost().cmp(&wb.cost()).then(a.name.cmp(&b.name)));
+    eprintln!(
+        "{} files to run, {} query records, counted in {:.1} s",
+        planned.len(),
+        planned.iter().map(|(p, _)| p.weight).sum::<u64>(),
+        counting.elapsed().as_secs_f64()
+    );
+    planned.into_iter().map(|(p, _)| p).collect()
+}
+
+/// The files recorded complete before this run, for the estimate.
+fn earlier_files(recorded: &BTreeMap<String, Partial<Falsified>>) -> Vec<Earlier> {
+    recorded
+        .iter()
+        .filter(|(_, p)| p.progress.complete())
+        .map(|(f, p)| Earlier {
+            name: f.clone(),
+            weight: read_work(f).queries,
+            seconds: p.progress.seconds,
+        })
+        .collect()
+}
+
+/// Opens a results file, printing what opening it found worth saying.
+fn open_results(path: &Path, fingerprint: &Fingerprint) -> Result<Results<Falsified>> {
+    let opened = Results::<Falsified>::open(path, fingerprint)?;
+    for note in &opened.notes {
+        eprintln!("note: {note}");
+    }
+    Ok(opened)
+}
+
+/// The records of the selected files in a results file, if any.
+fn selected_records(
+    opened: Option<&Results<Falsified>>,
+    files: &[String],
+) -> BTreeMap<String, Partial<Falsified>> {
+    opened.map_or_else(BTreeMap::new, |r| {
+        r.recorded
+            .iter()
+            .filter(|(f, _)| files.contains(f))
+            .map(|(f, p)| (f.clone(), p.clone()))
+            .collect()
+    })
+}
+
+/// A file recorded part of: its result so far, the jobs counted, and its jobs.
+type PartRun = (FileRun<Falsified>, usize, usize);
+
+/// The selected files' recorded results, complete and partial, in file order.
+fn split_recorded(
+    files: &[String],
+    recorded: &BTreeMap<String, Partial<Falsified>>,
+) -> (Vec<FileRun<Falsified>>, Vec<PartRun>) {
+    let mut complete = Vec::new();
+    let mut partial = Vec::new();
+    for file in files {
+        if let Some(p) = recorded.get(file) {
+            let run = FileRun {
+                file: file.clone(),
+                result: p.result.clone(),
+                found: p.found.clone(),
+            };
+            if p.progress.complete() {
+                complete.push(run);
+            } else {
+                partial.push((run, p.progress.counted(), p.progress.jobs));
+            }
+        }
+    }
+    (complete, partial)
+}
+
+/// How a falsification run's report is printed.
+struct Report<'a> {
+    started: Instant,
+    falsify_rows: u64,
+    /// What a filtered run covers (`falsify::scope_line`), printed first and last.
+    scope: Option<&'a str>,
+}
+
+impl Report<'_> {
+    /// The report of a run where every selected file is done.
+    fn finished(&self, runs: &[FileRun<Falsified>]) {
+        if let Some(scope) = self.scope {
+            print!("{scope}");
+        }
+        print!("{}", falsify::render(runs));
+        println!("row limit            {}", self.falsify_rows);
+        if let Some(scope) = self.scope {
+            print!("{scope}");
+        }
+        print_wall_time(self.started);
+    }
+
+    /// The report of a run whose time budget ran out: what is known so far, never as a pass,
+    /// and how to continue. Exits 1 if something was found, else [`EXIT_UNFINISHED`].
+    fn unfinished(
+        &self,
+        complete_runs: &[FileRun<Falsified>],
+        partial_runs: &[PartRun],
+        selected: usize,
+        time_budget: Option<Duration>,
+        path: Option<&Path>,
+    ) -> ExitCode {
+        let falsify_rows = self.falsify_rows;
+        let scope = self.scope;
+        let started = self.started;
+        let mut so_far = complete_runs.to_vec();
+        so_far.extend(partial_runs.iter().map(|(r, _, _)| r.clone()));
+        so_far.sort_by(|a, b| a.file.cmp(&b.file));
+        println!(
+            "falsify NOT FINISHED: the time budget ({}) ran out with {} of {} selected files done; \
+         this is not a verdict",
+            time_budget.map_or_else(|| "none".to_owned(), show_duration),
+            complete_runs.len(),
+            selected
+        );
+        if let Some(scope) = scope {
+            print!("{scope}");
+        }
+        println!("\nwhat the done and partly done files found so far:");
+        print!("{}", falsify::render(&so_far));
+        println!("row limit            {falsify_rows}");
+        if !partial_runs.is_empty() {
+            let shown: Vec<String> = partial_runs
+                .iter()
+                .map(|(r, counted, jobs)| format!("{} ({counted}/{jobs} queries)", r.file))
+                .collect();
+            println!("partly done (kept, resumed next run): {}", shown.join(", "));
+        }
+        let not_started = selected - complete_runs.len() - partial_runs.len();
+        println!("not started: {not_started} files");
+        if let Some(path) = path {
+            println!("results kept in {}", path.display());
+        }
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        println!(
+            "to continue, run the same command again: cargo run --release -- {}",
+            args.join(" ")
+        );
+        print_wall_time(started);
+        if falsify::passed(&so_far) {
+            ExitCode::from(EXIT_UNFINISHED)
+        } else {
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// What a run tells its caller: it stops at the deadline, keeps every file's state in the
+/// results file (and in memory), prints a line per finished file and the progress report.
+struct Watch<'a, F> {
+    started: Instant,
+    deadline: Option<Instant>,
+    results: Option<&'a Results<F>>,
+    /// The last state of every file, recorded before this run or by it.
+    recorded: Mutex<BTreeMap<String, Partial<F>>>,
+    estimator: Estimator,
+}
+
+impl<F> Observer<F> for Watch<'_, F>
+where
+    F: serde::Serialize + serde::de::DeserializeOwned + Clone + PartialEq + Send + Sync,
+{
+    fn stop(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+
+    fn record(&self, state: &FileState<'_, F>) -> Result<(), String> {
+        if let Some(results) = self.results {
+            results.append(state).map_err(|e| e.to_string())?;
+            self.recorded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(
+                    state.file.to_owned(),
+                    Partial {
+                        result: state.result.clone(),
+                        found: state.found.clone(),
+                        progress: state.progress.clone(),
+                    },
+                );
+        }
+        if state.progress.complete() {
+            eprintln!(
+                "[{:>6.1} s] {}",
+                self.started.elapsed().as_secs_f64(),
+                state.file
+            );
+        }
+        Ok(())
+    }
+
+    fn note(&self, message: &str) {
+        eprintln!("note: {message}");
+    }
+
+    fn tick(&self, progress: &Progress) {
+        eprint!(
+            "{}",
+            self.estimator.render(progress.elapsed, &progress.files)
+        );
+    }
+}
+
+/// The files a run selected: named on the command line, the smoke set, or the whole corpus.
+struct Selection {
+    files: Vec<String>,
+    /// `full`, `smoke` or `files`, for the default results file's name.
+    kind: &'static str,
+    full: bool,
+}
+
+impl Selection {
+    fn of(run: &RunArgs) -> Result<Selection> {
+        let crate_dir = Path::new(CRATE_DIR);
+        let (files, kind) = if !run.files.is_empty() {
+            let files = run
+                .files
+                .iter()
+                .map(|f| normalize(f))
+                .collect::<Result<Vec<_>, _>>()?;
+            (files, "files")
+        } else if run.full {
+            (corpus_files(&suite_root())?, "full")
+        } else {
+            (smoke_files(&crate_dir.join("smoke.txt"))?, "smoke")
+        };
+        if files.is_empty() {
+            bail!("no test files to run");
+        }
+        Ok(Selection {
+            files,
+            kind,
+            full: run.full,
+        })
+    }
+
+    /// `exclusions.toml`, checked against the corpus on a full run.
+    fn exclusions(&self) -> Result<Exclusions> {
+        let exclusions = exclusions::load(&exclusions_path())?;
+        if self.full
+            && let Some(file) = exclusions.keys().find(|f| !self.files.contains(f))
+        {
+            bail!("exclusions.toml names {file}, which is not in the corpus");
+        }
+        Ok(exclusions)
+    }
+}
+
+fn suite_root() -> PathBuf {
+    Path::new(CRATE_DIR).join(SUITE_ROOT)
+}
+
+fn exclusions_path() -> PathBuf {
+    Path::new(CRATE_DIR).join("exclusions.toml")
+}
+
+/// The work of a file, counted before the run (`Work::of`); none if it cannot be read, which
+/// the run itself then reports.
+fn read_work(file: &str) -> Work {
+    read_file(&suite_root().join(file)).map_or_else(|_| Work::default(), |r| Work::of(&r))
+}
+
+/// The files, each with its weight for the progress estimate and its work.
+fn plan(files: &[String]) -> Vec<(Planned, Work)> {
+    files
+        .iter()
+        .map(|f| {
+            let work = read_work(f);
+            let planned = Planned {
+                name: f.clone(),
+                weight: work.queries,
+            };
+            (planned, work)
+        })
+        .collect()
+}
+
+/// Where `--time-budget` keeps results when `--results` names no file: one file per selection
+/// and probe filter, under the crate's `target/`.
+fn default_results_path(selection: &Selection, filter: Option<&[String]>) -> PathBuf {
+    let short = |hash: String| hash.chars().take(8).collect::<String>();
+    let mut name = selection.kind.to_owned();
+    if selection.kind == "files" {
+        name.push('-');
+        name.push_str(&short(md5_of_names(&selection.files)));
+    }
+    if let Some(filter) = filter {
+        name.push_str("-probes-");
+        name.push_str(&short(md5_of_names(filter)));
+    }
+    Path::new(CRATE_DIR)
+        .join("target/falsify")
+        .join(format!("{name}.jsonl"))
+}
+
+/// The fingerprint of a falsification run (`crate::checkpoint`).
+fn fingerprint(
+    run: &RunArgs,
+    falsify_rows: u64,
+    registry: &[String],
+    filter: Option<&Vec<String>>,
+    selection: &Selection,
+) -> Result<Fingerprint> {
+    let hash_file = |path: &Path| -> Result<String> {
+        let bytes =
+            std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
+        Ok(md5_hex(&bytes))
+    };
+    let harness = std::env::current_exe().context("cannot find the harness binary")?;
+    Ok(Fingerprint {
+        format: FORMAT,
+        protocol: PROTOCOL_VERSION,
+        runner: hash_file(&run.runner)?,
+        harness: hash_file(&harness)?,
+        registry: md5_of_names(registry),
+        registry_size: registry.len(),
+        probes: filter.cloned(),
+        falsify_rows,
+        max_rows: run.max_rows,
+        timeout: run.timeout,
+        exclusions: hash_file(&exclusions_path())?,
+        selection: md5_of_names(&selection.files),
+        files: selection.files.len(),
+    })
 }
 
 fn exit_code(passed: bool) -> ExitCode {
@@ -238,68 +802,23 @@ fn print_wall_time(started: Instant) {
     );
 }
 
-/// Runs the selected files in `mode`: their results, sorted by file name. The runner is started
-/// once first, so that a missing, stale or mismatched runner is one error before the run, not a
-/// fail of every record.
-fn run_mode<M: QueryMode>(
-    run: &RunArgs,
-    mode: &M,
-    started: Instant,
-) -> Result<Vec<FileRun<M::Found>>> {
-    let crate_dir = Path::new(CRATE_DIR);
-    let suite = crate_dir.join(SUITE_ROOT);
-    if !run.runner.is_file() {
-        bail!(
-            "no runner at {}: build it with `lake build sqlemma-run`",
-            run.runner.display()
-        );
-    }
-    let engine = || {
-        Runner::new(
-            run.runner.clone(),
-            Duration::from_secs(run.timeout),
-            run.max_rows,
-        )
-    };
-    engine().start()?;
-    let files = if !run.files.is_empty() {
-        run.files
-            .iter()
-            .map(|f| normalize(f))
-            .collect::<Result<Vec<_>, _>>()?
-    } else if run.full {
-        corpus_files(&suite)?
-    } else {
-        smoke_files(&crate_dir.join("smoke.txt"))?
-    };
-    if files.is_empty() {
-        bail!("no test files to run");
-    }
-    let exclusions = exclusions::load(&crate_dir.join("exclusions.toml"))?;
-    if run.full
-        && let Some(file) = exclusions.keys().find(|f| !files.contains(f))
-    {
-        bail!("exclusions.toml names {file}, which is not in the corpus");
-    }
-
-    // Larger files first, so the run does not end waiting for one.
-    let mut order = files;
-    order.sort_by_cached_key(|f| {
-        std::cmp::Reverse(std::fs::metadata(suite.join(f)).map_or(0, |m| m.len()))
-    });
-    let progress = |file: &str| eprintln!("[{:>6.1} s] {file}", started.elapsed().as_secs_f64());
-    let options = Options {
-        jobs: run.jobs.max(1),
-        queries_per_unit: QUERIES_PER_UNIT,
-        progress: &progress,
-    };
-    let read = |file: &str| read_file(&suite.join(file));
-    let mut runs = run_files(&order, &exclusions, read, engine, mode, &options)?;
-    runs.sort_by(|a, b| a.file.cmp(&b.file));
-    Ok(runs)
-}
-
 /// Half the available parallelism, at least one.
 fn default_jobs() -> usize {
     thread::available_parallelism().map_or(1, |n| (usize::from(n) / 2).max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn durations_need_a_unit() {
+        assert_eq!(parse_duration("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_duration("5m"), Ok(Duration::from_secs(300)));
+        assert_eq!(parse_duration("1h30m"), Ok(Duration::from_mins(90)));
+        assert!(parse_duration("90").is_err());
+        assert!(parse_duration("m").is_err());
+        assert!(parse_duration("5x").is_err());
+        assert!(parse_duration("").is_err());
+    }
 }

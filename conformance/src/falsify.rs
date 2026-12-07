@@ -9,6 +9,9 @@
 
 use std::fmt::Write as _;
 
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
 use crate::cursor::CursorError;
 use crate::file::QueryJob;
 use crate::mode::QueryMode;
@@ -24,7 +27,8 @@ use crate::status::{FailKind, Status};
 pub const DEFAULT_FALSIFY_ROWS: u64 = 100_000;
 
 /// A violation found on a query record of a file.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Found {
     pub line: u32,
     pub sql: String,
@@ -32,7 +36,8 @@ pub struct Found {
 }
 
 /// What falsification found over some query records.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Falsified {
     /// Query records the runner falsified.
     pub queries: u64,
@@ -77,9 +82,10 @@ impl Falsified {
 }
 
 /// `falsify`: send each query as a `falsify` request, with `max_rows` as the bound on either
-/// side of a comparison.
+/// side of a comparison, running every probe or, if `probes` names some, only those.
 pub struct Falsify {
     pub max_rows: u64,
+    pub probes: Option<Vec<String>>,
 }
 
 impl QueryMode for Falsify {
@@ -87,7 +93,7 @@ impl QueryMode for Falsify {
     type Answer = FalsifyReport;
 
     fn ask<E: Engine>(&self, engine: &mut E, job: &QueryJob) -> Result<FalsifyReport, EngineError> {
-        engine.falsify(&job.query, self.max_rows)
+        engine.falsify(&job.query, self.max_rows, self.probes.as_deref())
     }
 
     /// A report is counted into the file's falsification; a request that did not succeed takes
@@ -105,6 +111,61 @@ impl QueryMode for Falsify {
             Err(e) => result.tally(job.line, &record.sql, &record.expected, Status::from(e)),
         }
     }
+}
+
+/// Why `--probes` was refused.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum ProbeFilterError {
+    #[error("--probes names no pattern; the probes are: {}", .valid.join(", "))]
+    Empty { valid: Vec<String> },
+    #[error("--probes pattern `{pattern}` matches no probe; the probes are: {}", .valid.join(", "))]
+    NoMatch { pattern: String, valid: Vec<String> },
+}
+
+/// Whether `name` matches `pattern`, where `*` matches any run of characters and `?` any one
+/// character; every other character matches itself.
+fn glob_matches(pattern: &[char], name: &[char]) -> bool {
+    match pattern {
+        [] => name.is_empty(),
+        ['*', rest @ ..] => {
+            (0..=name.len()).any(|k| name.get(k..).is_some_and(|n| glob_matches(rest, n)))
+        }
+        ['?', rest @ ..] => matches!(name, [_, n @ ..] if glob_matches(rest, n)),
+        [c, rest @ ..] => matches!(name, [d, n @ ..] if c == d && glob_matches(rest, n)),
+    }
+}
+
+/// The probes `patterns` selects from `names`, the runner's registry (`--probes`): a
+/// comma-separated list of names or globs (`*`, `?`), each of which must match some probe. A
+/// pattern is matched against the whole name, so `decorrelate` selects only that probe, and
+/// `decorrelate*` also `decorrelate@lhs`. The result keeps registry order.
+pub fn select_probes(patterns: &str, names: &[String]) -> Result<Vec<String>, ProbeFilterError> {
+    let valid = || names.to_vec();
+    let patterns: Vec<Vec<char>> = patterns
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| p.chars().collect())
+        .collect();
+    if patterns.is_empty() {
+        return Err(ProbeFilterError::Empty { valid: valid() });
+    }
+    let names_chars: Vec<Vec<char>> = names.iter().map(|n| n.chars().collect()).collect();
+    if let Some(pattern) = patterns
+        .iter()
+        .find(|p| !names_chars.iter().any(|n| glob_matches(p, n)))
+    {
+        return Err(ProbeFilterError::NoMatch {
+            pattern: pattern.iter().collect(),
+            valid: valid(),
+        });
+    }
+    Ok(names
+        .iter()
+        .zip(&names_chars)
+        .filter(|(_, n)| patterns.iter().any(|p| glob_matches(p, n)))
+        .map(|(name, _)| name.clone())
+        .collect())
 }
 
 /// Whether a falsification run passed: no violation, no fail but timeouts, no file error.
@@ -195,6 +256,17 @@ fn render_table(out: &mut String, probes: &[ProbeTally]) {
     }
 }
 
+/// What a filtered run (`--probes`) covers, as its report states it: `selected` of the
+/// registry's `of` probes.
+pub fn scope_line(selected: &[String], of: usize) -> String {
+    format!(
+        "probes               ONLY {} of {of}, selected by --probes: {}\n\
+         this run is not a full falsification: the other probes were not evaluated\n",
+        selected.len(),
+        selected.join(", ")
+    )
+}
+
 /// The report of a falsification run: totals, a table of every probe, every file error, every
 /// violation listed, and every fail.
 pub fn render(runs: &[FileRun<Falsified>]) -> String {
@@ -242,11 +314,17 @@ mod tests {
     use super::*;
     use crate::exclusions::Exclusions;
     use crate::protocol::Relation;
-    use crate::schedule::{Options, run_files};
-    use crate::suite::parse;
-    use crate::testing::Fake;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn falsify(files: &[(&str, &str)]) -> Vec<FileRun<Falsified>> {
+    use crate::checkpoint::{Fingerprint, Results};
+    use crate::schedule::{FileState, Observer, Options, Quiet, run_files};
+    use crate::suite::parse;
+    use crate::testing::{Counting, FAKE_PROBES, Fake};
+
+    fn falsify_with(
+        files: &[(&str, &str)],
+        probes: Option<Vec<String>>,
+    ) -> Vec<FileRun<Falsified>> {
         let names: Vec<String> = files.iter().map(|(n, _)| (*n).to_owned()).collect();
         let read = |name: &str| {
             let text = files.iter().find(|(n, _)| *n == name).map(|(_, t)| *t);
@@ -255,18 +333,106 @@ mod tests {
         let options = Options {
             jobs: 3,
             queries_per_unit: 1,
-            progress: &|_| {},
+            every: None,
         };
-        let mode = Falsify { max_rows: 10 };
+        let mode = Falsify {
+            max_rows: 10,
+            probes,
+        };
         run_files(
             &names,
+            Vec::new(),
             &Exclusions::new(),
             read,
             Fake::default,
             &mode,
             &options,
+            &Quiet,
         )
         .unwrap()
+        .runs
+    }
+
+    fn falsify(files: &[(&str, &str)]) -> Vec<FileRun<Falsified>> {
+        falsify_with(files, None)
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| (*n).to_owned()).collect()
+    }
+
+    #[test]
+    fn probe_patterns_select_by_name_or_glob_and_reject_what_matches_nothing() {
+        let registry = names(&[
+            "joinComm",
+            "decorrelate",
+            "decorrelate@lhs",
+            "depJoinFilter@lhs",
+        ]);
+        assert_eq!(
+            select_probes("decorrelate", &registry).unwrap(),
+            ["decorrelate"]
+        );
+        assert_eq!(
+            select_probes(" depJoin*, decorrelate* ", &registry).unwrap(),
+            ["decorrelate", "decorrelate@lhs", "depJoinFilter@lhs"],
+            "registry order, whatever the order of the patterns"
+        );
+        assert_eq!(
+            select_probes("join?omm,joinComm", &registry).unwrap(),
+            ["joinComm"]
+        );
+        assert_eq!(select_probes("*", &registry).unwrap(), registry);
+        let error = select_probes("joinComm,decorelate", &registry).unwrap_err();
+        assert_eq!(
+            error,
+            ProbeFilterError::NoMatch {
+                pattern: "decorelate".into(),
+                valid: registry.clone()
+            }
+        );
+        assert!(
+            error.to_string().ends_with(
+                "the probes are: joinComm, decorrelate, decorrelate@lhs, depJoinFilter@lhs"
+            ),
+            "{error}"
+        );
+        assert!(matches!(
+            select_probes(" , ", &registry),
+            Err(ProbeFilterError::Empty { .. })
+        ));
+        assert!(
+            select_probes("joincomm", &registry).is_err(),
+            "names are case-sensitive"
+        );
+    }
+
+    /// The filter reaches the engine: only the selected probe is reported, and its violation
+    /// with it; unselected, the violation is not found at all.
+    #[test]
+    fn a_filtered_run_reports_only_the_selected_probes() {
+        let text = format!("{TABLES}query I nosort\nSELECT a FROM wrong\n----\n\n");
+        let all = falsify(&[("a.test", &text)]);
+        let tallies = |runs: &[FileRun<Falsified>]| -> Vec<String> {
+            runs.iter()
+                .flat_map(|r| r.found.probes.iter().map(|t| t.name.clone()))
+                .collect()
+        };
+        assert_eq!(tallies(&all), FAKE_PROBES);
+        let fires = falsify_with(&[("a.test", &text)], Some(names(&["fires"])));
+        assert_eq!(tallies(&fires), ["fires"]);
+        assert!(!passed(&fires));
+        let never = falsify_with(&[("a.test", &text)], Some(names(&["never"])));
+        assert_eq!(tallies(&never), ["never"]);
+        assert!(never.iter().all(|r| r.found.violations.is_empty()));
+        assert!(passed(&never));
+        let unknown = falsify_with(&[("a.test", &text)], Some(names(&["nope"])));
+        let fails: Vec<_> = unknown
+            .iter()
+            .flat_map(|r| r.result.fails.clone())
+            .collect();
+        assert_eq!(fails.len(), 1);
+        assert_eq!(fails[0].reason, "unknown probe nope");
     }
 
     const TABLES: &str = "statement ok\nCREATE TABLE t(a INTEGER)\n\n\
@@ -373,5 +539,147 @@ mod tests {
             "{}",
             render(&results)
         );
+    }
+
+    /// Appends every state to a results file, and stops once `after` queries were falsified.
+    struct Sliced<'r> {
+        results: &'r Results<Falsified>,
+        answered: &'r AtomicUsize,
+        after: usize,
+    }
+
+    impl Observer<Falsified> for Sliced<'_> {
+        fn stop(&self) -> bool {
+            self.answered.load(Ordering::SeqCst) >= self.after
+        }
+        fn record(&self, state: &FileState<'_, Falsified>) -> Result<(), String> {
+            self.results.append(state).map_err(|e| e.to_string())
+        }
+    }
+
+    /// Files with violations, fails, timeouts, skipped comparisons and an unreadable file.
+    fn mixed_corpus() -> Vec<(String, String)> {
+        (0..6)
+            .map(|i| {
+                let mut text = TABLES.to_owned();
+                text.push_str("statement ok\nCREATE TABLE huge(a INTEGER)\n\n");
+                for j in 0..(i * 3 + 2) {
+                    let table = ["t", "wrong", "slow", "huge", "nope", "t", "t"][(i + j) % 7];
+                    let _ = write!(text, "query I nosort\nSELECT a FROM {table}\n----\n\n");
+                }
+                if i == 4 {
+                    text = "bogus\n".to_owned();
+                }
+                (format!("f{i}.test"), text)
+            })
+            .collect()
+    }
+
+    /// A falsification stopped again and again and resumed from its results file each time,
+    /// with a truncated line left by a kill on the way, prints the report one uninterrupted
+    /// run prints, from the results file alone.
+    #[test]
+    fn a_resumed_run_reports_what_one_uninterrupted_run_reports() {
+        let corpus = mixed_corpus();
+        let files: Vec<(&str, &str)> = corpus
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
+        let expected = falsify(&files);
+        assert!(!passed(&expected));
+        let path = std::env::temp_dir().join(format!(
+            "sqlemma-conformance-falsify-resume-{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let fingerprint = Fingerprint {
+            format: crate::checkpoint::FORMAT,
+            protocol: crate::protocol::PROTOCOL_VERSION,
+            runner: "r".into(),
+            harness: "h".into(),
+            registry: "g".into(),
+            registry_size: 2,
+            probes: None,
+            falsify_rows: 10,
+            max_rows: None,
+            timeout: 20,
+            exclusions: "e".into(),
+            selection: "s".into(),
+            files: corpus.len(),
+        };
+        let names: Vec<String> = corpus.iter().map(|(n, _)| n.clone()).collect();
+        let read = |name: &str| {
+            let text = corpus
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, t)| t.as_str());
+            parse(text.unwrap_or_default())
+        };
+        let mode = Falsify {
+            max_rows: 10,
+            probes: None,
+        };
+        let mut slices = 0;
+        let recorded = loop {
+            slices += 1;
+            assert!(slices < 100, "no progress");
+            let results = Results::<Falsified>::open(&path, &fingerprint).unwrap();
+            let complete = |n: &String| {
+                results
+                    .recorded
+                    .get(n)
+                    .is_some_and(|p| p.progress.complete())
+            };
+            let todo: Vec<String> = names.iter().filter(|n| !complete(n)).cloned().collect();
+            if todo.is_empty() {
+                break results.recorded;
+            }
+            let resume = todo
+                .iter()
+                .map(|n| results.recorded.get(n).cloned())
+                .collect();
+            let answered = AtomicUsize::new(0);
+            let observer = Sliced {
+                results: &results,
+                answered: &answered,
+                after: 2,
+            };
+            let options = Options {
+                jobs: 2,
+                queries_per_unit: 2,
+                every: None,
+            };
+            run_files(
+                &todo,
+                resume,
+                &Exclusions::new(),
+                read,
+                || Counting(Fake::default(), &answered),
+                &mode,
+                &options,
+                &observer,
+            )
+            .unwrap();
+            drop(results);
+            if slices == 2 {
+                // A kill while a line was being written.
+                let mut text = std::fs::read_to_string(&path).unwrap();
+                text.push_str("{\"file\":\"f5.te");
+                std::fs::write(&path, text).unwrap();
+            }
+        };
+        assert!(slices > 3, "the run was cut into slices: {slices}");
+        let resumed: Vec<FileRun<Falsified>> = recorded
+            .into_iter()
+            .map(|(file, p)| FileRun {
+                file,
+                result: p.result,
+                found: p.found,
+            })
+            .collect();
+        assert_eq!(resumed, expected);
+        assert_eq!(render(&resumed), render(&expected));
+        assert_eq!(passed(&resumed), passed(&expected));
+        let _ = std::fs::remove_file(&path);
     }
 }

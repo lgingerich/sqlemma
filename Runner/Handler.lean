@@ -127,8 +127,19 @@ def run (maxRows : Nat) (st : State D) {out : Schema D} (q : Query D out) :
   | .ok rows => pure rows
   | .error () => throw .error
 
+/-- The probes a `falsify` request selects: all of `probes` when it names none,
+else those whose name it lists, in registry order. A listed name that is no
+probe's is a `fail`: a filter that silently selected less than it says would read
+as a clean run of probes that never ran. -/
+def selectProbes (probes : List (Probe D)) : Option (List String) → Except Response (List (Probe D))
+  | none => pure probes
+  | some names =>
+    match names.find? fun n => !probes.any (·.name == n) with
+    | some n => throw (.fail s!"unknown probe {n}")
+    | none => pure (probes.filter fun p => names.contains p.name)
+
 /-- One request: the next state and the response, or a response that leaves the
-state unchanged. A `falsify` request runs `probes`. -/
+state unchanged. A `falsify` request runs the probes of `probes` it selects. -/
 def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
     Request → Except Response (State D × Response)
   | .hello => pure (st, .hello protocolVersion)
@@ -159,12 +170,14 @@ def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
     let ⟨out, query⟩ ← elaborate fe st [] q
     let rows ← run fe maxRows st query
     pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)))
-  | .falsify q falsifyMaxRows => do
+  | .falsify q falsifyMaxRows names => do
+    let selected ← selectProbes probes names
     -- Elaborated exactly as `.query` is, so a query that does not elaborate gets the same
     -- answer. The query's own row guard does not apply: each comparison is bounded instead.
     let ⟨_, query⟩ ← elaborate fe st [] q
-    let report := falsify (renderRow fe) fe.env st.db st.size falsifyMaxRows probes query.plan
+    let report := falsify (renderRow fe) fe.env st.db st.size falsifyMaxRows selected query.plan
     pure (st, .falsified report)
+  | .probeNames => pure (st, .probeNames (probes.map (·.name)))
 
 /-- Handle one request: the next state and the response. A request that does not
 succeed leaves the state unchanged. -/

@@ -162,7 +162,12 @@ mod tests {
                 rows: vec![],
             })
         }
-        fn falsify(&mut self, _: &RawQuery, _: u64) -> Result<FalsifyReport, EngineError> {
+        fn falsify(
+            &mut self,
+            _: &RawQuery,
+            _: u64,
+            _: Option<&[String]>,
+        ) -> Result<FalsifyReport, EngineError> {
             self.record("falsify".into()).map(|()| FalsifyReport {
                 probes: vec![],
                 violations: vec![],
@@ -198,7 +203,9 @@ mod tests {
         query(&mut cursor, 1, &[create("c")]).unwrap();
         // Any request is positioned the same way.
         let any = RawQuery::new(RawPlan::Scan("a".into()), 1);
-        cursor.request(0, &log, |e| e.falsify(&any, 10)).unwrap();
+        cursor
+            .request(0, &log, |e| e.falsify(&any, 10, None))
+            .unwrap();
         assert_eq!(
             cursor.engine.sent,
             [

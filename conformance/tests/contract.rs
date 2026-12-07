@@ -588,7 +588,7 @@ fn falsify_requests_report_every_probe() {
     };
     let query = query(plan, 1);
     // Every intermediate result is within 100 rows (the joins have 8), so nothing is skipped.
-    let report = runner.falsify(&query, 100).unwrap();
+    let report = runner.falsify(&query, 100, None).unwrap();
     let keys = probe_keys(&report);
     let mut unique = keys.clone();
     unique.sort_unstable();
@@ -604,7 +604,7 @@ fn falsify_requests_report_every_probe() {
     assert_eq!(report.violations, vec![]);
     // Under a limit of 7, the comparisons at the joins are skipped, never violations; every
     // probe is still reported, in the same order.
-    let limited = runner.falsify(&query, 7).unwrap();
+    let limited = runner.falsify(&query, 7, None).unwrap();
     assert_eq!(probe_keys(&limited), keys);
     assert!(limited.probes.iter().any(|t| t.skipped > 0), "{limited:?}");
     assert!(
@@ -617,7 +617,7 @@ fn falsify_requests_report_every_probe() {
         ..query.clone()
     };
     assert_eq!(
-        runner.falsify(&unknown, 100),
+        runner.falsify(&unknown, 100, None),
         Err(EngineError::Fail("unknown table nope".into()))
     );
     let function = RawQuery {
@@ -628,9 +628,64 @@ fn falsify_requests_report_every_probe() {
         ..query
     };
     assert_eq!(
-        runner.falsify(&function, 100),
+        runner.falsify(&function, 100, None),
         Err(EngineError::Unsupported("function abs/1".into()))
     );
+}
+
+/// `probeNames` lists the registry, whose `(probe, relation)` keys are what an unfiltered
+/// report holds; a request naming some probes reports exactly those, in registry order, and one
+/// naming an unknown probe is a fail (protocol 8, `falsify --probes`).
+#[test]
+fn falsify_requests_run_only_the_probes_they_name() {
+    let mut runner = runner_with_t();
+    let names = runner.probe_names().unwrap();
+    for expected in ["joinComm", "filterSplit", "decorrelate", "decorrelate@lhs"] {
+        assert!(names.iter().any(|n| n == expected), "{expected}: {names:?}");
+    }
+    let mut unique = names.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), names.len(), "probe names are unique");
+    let c = RawExpr::col;
+    let query = query(
+        RawPlan::Filter {
+            input: bx(RawPlan::Join {
+                kind: JoinKind::Inner,
+                left: bx(scan_t()),
+                right: bx(scan_t()),
+                on: RawExpr::Eq(bx(c(0)), bx(c(3))),
+            }),
+            pred: RawExpr::And(
+                bx(op(Operator::Gt, vec![c(0), int(0)])),
+                bx(RawExpr::IsNull(bx(c(1)))),
+            ),
+        },
+        1,
+    );
+    let all = runner.falsify(&query, 100, None).unwrap();
+    let mut reported: Vec<&str> = all.probes.iter().map(|t| t.name.as_str()).collect();
+    reported.dedup();
+    assert_eq!(
+        reported, names,
+        "an unfiltered report covers the registry, in order"
+    );
+    let selected = ["joinComm".to_owned(), "filterSplit".to_owned()];
+    let some = runner.falsify(&query, 100, Some(&selected)).unwrap();
+    let in_all: Vec<_> = all
+        .probes
+        .iter()
+        .filter(|t| selected.contains(&t.name))
+        .cloned()
+        .collect();
+    assert!(in_all.iter().any(|t| t.checked > 0), "{in_all:?}");
+    assert_eq!(some.probes, in_all, "the same tallies, and no other");
+    assert_eq!(
+        runner.falsify(&query, 100, Some(&["joinCom".to_owned()])),
+        Err(EngineError::Fail("unknown probe joinCom".into()))
+    );
+    let none = runner.falsify(&query, 100, Some(&[])).unwrap();
+    assert_eq!(none.probes, vec![]);
 }
 
 #[test]

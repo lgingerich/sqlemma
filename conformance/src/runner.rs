@@ -26,8 +26,14 @@ pub trait Engine {
     /// Evaluates a query.
     fn query(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError>;
     /// Falsifies the registered rule and law probes at every node of a query's plan, skipping
-    /// comparisons whose intermediate row bound exceeds `max_rows` (`SPEC.md` §9.4).
-    fn falsify(&mut self, query: &RawQuery, max_rows: u64) -> Result<FalsifyReport, EngineError>;
+    /// comparisons whose intermediate row bound exceeds `max_rows` (`SPEC.md` §9.4): every
+    /// probe if `probes` is `None`, else only the probes of those names.
+    fn falsify(
+        &mut self,
+        query: &RawQuery,
+        max_rows: u64,
+        probes: Option<&[String]>,
+    ) -> Result<FalsifyReport, EngineError>;
 }
 
 /// Why a request did not succeed: the runner's answer, or a failure to get one.
@@ -76,6 +82,7 @@ impl EngineError {
             Response::Ok(()) => unexpected("ok"),
             Response::Rows(_) => unexpected("rows"),
             Response::Falsified(_) => unexpected("falsified"),
+            Response::ProbeNames(_) => unexpected("probeNames"),
             Response::Unsupported(reason) => EngineError::Unsupported(reason),
             Response::Error(()) => EngineError::RuntimeError,
             Response::TooLarge(_) => EngineError::TooLarge,
@@ -149,7 +156,8 @@ impl Process {
                 | Response::Error(())
                 | Response::TooLarge(_)
                 | Response::Fail(_)
-                | Response::Falsified(_),
+                | Response::Falsified(_)
+                | Response::ProbeNames(_),
             )
             | Err(_) => Err(EngineError::Spawn(format!(
                 "{} does not report a protocol version (it answered {answer}), so it predates \
@@ -223,6 +231,17 @@ impl Runner {
         Ok(())
     }
 
+    /// The name of every probe the runner's registry holds, in registry order: what
+    /// `falsify --probes` patterns are matched against, and part of a results file's
+    /// fingerprint.
+    pub fn probe_names(&mut self) -> Result<Vec<String>, EngineError> {
+        let response = self.send(&Request::ProbeNames)?;
+        let Response::ProbeNames(names) = response else {
+            return Err(self.refused(response));
+        };
+        Ok(names)
+    }
+
     /// Sends one request and reads its response. On any failure to get a response the process
     /// is dropped (killed), and the next request starts a fresh one.
     fn send(&mut self, request: &Request<'_>) -> Result<Response, EngineError> {
@@ -278,8 +297,17 @@ impl Engine for Runner {
         Ok(rows)
     }
 
-    fn falsify(&mut self, query: &RawQuery, max_rows: u64) -> Result<FalsifyReport, EngineError> {
-        let response = self.send(&Request::Falsify { query, max_rows })?;
+    fn falsify(
+        &mut self,
+        query: &RawQuery,
+        max_rows: u64,
+        probes: Option<&[String]>,
+    ) -> Result<FalsifyReport, EngineError> {
+        let response = self.send(&Request::Falsify {
+            query,
+            max_rows,
+            probes,
+        })?;
         let Response::Falsified(report) = response else {
             return Err(self.refused(response));
         };

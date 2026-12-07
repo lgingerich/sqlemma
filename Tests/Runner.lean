@@ -192,7 +192,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":7}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":8}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -566,15 +566,19 @@ with the two probes of `wireProbes`. The Rust tests (`conformance/src/protocol.r
 read this file and decode every `falsified` response pinned below as a raw string,
 so the two sides share each line; keep each one raw string. -/
 
-def falsifyReq (plan : Json) (width : Nat) (maxRows : Nat) : String :=
-  (json% {"op": "falsify", "query": $(rawQuery plan width), "maxRows": $(maxRows)}).compress
+def falsifyReq (plan : Json) (width : Nat) (maxRows : Nat) (probes : Option (List String) := none) :
+    String :=
+  (json% {"op": "falsify", "query": $(rawQuery plan width), "maxRows": $(maxRows),
+          "probes": $(probes)}).compress
 
 /-- A filter on a conjunction over a self-join of `t` (bound 16). -/
 def splitJoin : Json :=
   filter (join "inner" (scan "t") (scan "t") (bool true))
     (bin "and" (bin "eq" (col 0) (int 1)) (un "isNull" (col 3)))
 
-#guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7)
+#guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7 none)
+#guard parseRequest (falsifyReq (scan "t") 2 7 (some ["joinComm"]))
+  matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7 (some ["joinComm"]))
 -- A tally for every probe, in order, including one that never fired; and a violation, with
 -- each side's row count and the rows it has that the other lacks: dropping the filter on
 -- `c₀ = 1` adds the rows `(3, NULL)` and `(NULL, 'b')`.
@@ -600,7 +604,33 @@ def splitJoin : Json :=
 #guard answer (falsifyReq (scan "nope") 0 100) = fail "unknown table nope"
 #guard withT (falsifyReq (project (scan "t") [call "abs" [int 1]]) 1 100)
   = unsupported "function abs/1"
-#guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0}}"#
+#guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0},"probes":null}"#
   = malformed "property not found: maxRows"
+#guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0},"maxRows":1}"#
+  = malformed "property not found: probes"
+#guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0},"maxRows":1,"probes":[1]}"#
+  = malformed "String expected"
+
+/-! ### The probe filter (protocol 8)
+
+A request that names probes runs only those: the query below violates
+`dropFilter`, and with only `joinComm` selected the report has `joinComm`'s
+tally alone and no violation, so `dropFilter` was not evaluated. An empty list
+runs no probe. A name that is no probe's is a `fail`, and `probeNames` lists the
+registered names in order. -/
+
+#guard withT (falsifyReq (filter (scan "t") (bin "eq" (col 0) (int 1))) 2 100 (some ["joinComm"]))
+  = r#"{"falsified":{"probes":[{"checked":0,"name":"joinComm","relation":"equiv","skipped":0,"violated":0}],"violations":[]}}"#
+#guard withT (falsifyReq (filter (scan "t") (bin "eq" (col 0) (int 1))) 2 100 (some ["dropFilter"]))
+  = r#"{"falsified":{"probes":[{"checked":1,"name":"dropFilter","relation":"equiv","skipped":0,"violated":1}],"violations":[{"node":0,"original":{"rows":{"count":2,"sample":[]}},"probe":"dropFilter","relation":"equiv","rewritten":{"rows":{"count":4,"sample":[[3,null],[null,"b"]]}}}]}}"#
+#guard withT (falsifyReq (filter (scan "t") (bin "eq" (col 0) (int 1))) 2 100 (some []))
+  = r#"{"falsified":{"probes":[],"violations":[]}}"#
+-- The order of the names does not matter: the report keeps registry order.
+#guard withT (falsifyReq (scan "t") 2 100 (some ["dropFilter", "joinComm"]))
+  = r#"{"falsified":{"probes":[{"checked":0,"name":"joinComm","relation":"equiv","skipped":0,"violated":0},{"checked":0,"name":"dropFilter","relation":"equiv","skipped":0,"violated":0}],"violations":[]}}"#
+#guard withT (falsifyReq (scan "t") 2 100 (some ["joinComm", "joinComm@lhs"]))
+  = fail "unknown probe joinComm@lhs"
+#guard answer r#"{"op":"probeNames"}"# = r#"{"probeNames":["joinComm","dropFilter"]}"#
+#guard answer r#"{"op":"probeNames","all":true}"# = malformed "unknown field `all` in request `probeNames`"
 
 end Sqlemma.Tests.Runner

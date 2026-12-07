@@ -390,6 +390,13 @@ def registered : List (String × Guarantee) :=
 #guard registry.flatMap (fun pr => pr.guarantees.map (pr.name, ·)) = registered
 -- `(name, guarantee)` pairs are unique: a report's tallies are merged by `(name, relation)`.
 #guard registered.eraseDups.length = registered.length
+-- Probe names are unique: `falsify --probes` selects probes by name (`selectProbes`).
+#guard (registry.map (·.name)).eraseDups.length = registry.length
+-- A filter selects the named probes of the registry, in registry order, and nothing else.
+#guard ((selectProbes registry (some ["decorrelate@lhs", "filterSplit"])).toOption.getD []).map (·.name)
+  = ["filterSplit", "decorrelate@lhs"]
+#guard ((selectProbes registry none).toOption.getD []).length = registry.length
+#guard (selectProbes registry (some ["decorrelate@rhs"])) matches .error (.fail "unknown probe decorrelate@rhs")
 
 /-! ### Every `(probe, guarantee)` fires on some witness, and holds on every one -/
 

@@ -5,7 +5,10 @@ use crate::frontend::Reject;
 use crate::runner::EngineError;
 
 /// Why a record failed, as far as the report counts fails apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "camelCase")]
 pub enum FailKind {
     /// A request outlived the timeout.
     Timeout,

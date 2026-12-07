@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 7;
+pub const PROTOCOL_VERSION: u64 = 8;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -48,21 +48,28 @@ pub enum Request<'a> {
     Query {
         query: &'a RawQuery,
     },
-    /// Falsify every registered rule and law probe at every node of the query's plan
+    /// Falsify the registered rule and law probes at every node of the query's plan
     /// (`SPEC.md` §9.4), skipping a comparison when either side's intermediate row bound
-    /// exceeds `max_rows`.
+    /// exceeds `max_rows`: every probe when `probes` is `None` (`null` on the wire), else only
+    /// the probes of those names, any other name being a `fail`.
     Falsify {
         query: &'a RawQuery,
         #[serde(rename = "maxRows")]
         max_rows: u64,
+        probes: Option<&'a [String]>,
     },
+    /// Ask for the name of every registered probe, in registry order.
+    ProbeNames,
     /// A change, written as [`Change`] writes it: its own `op` names it.
     #[serde(untagged)]
     Change(&'a Change),
 }
 
 /// An IEEE-754 binary64 value on the wire, carrying its exact 64-bit representation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+///
+/// The types of a falsification report also serialize, exactly as the runner writes them, so
+/// that `falsify --results` can keep them (`crate::checkpoint`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealBits {
     pub real: u64,
@@ -70,7 +77,7 @@ pub struct RealBits {
 
 /// A result value. Floating-point values carry their exact IEEE-754 bit pattern as
 /// `{"real": <u64>}` so `-0.0`, `+0.0`, `±Infinity` and `NaN` round-trip losslessly.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
     Null,
@@ -112,7 +119,8 @@ impl fmt::Display for Relation {
 
 /// What one `(probe, relation)` pair did over one query: comparisons made, comparisons skipped
 /// by the row limit, and comparisons that violated the guarantee (a subset of those made).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProbeTally {
     pub name: String,
     pub relation: Relation,
@@ -123,7 +131,7 @@ pub struct ProbeTally {
 
 /// One side of a violation: the runtime error, or the row count and a few rows. When both
 /// sides are results, each side's sample is rows it has and the other lacks.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Outcome {
     Error(()),
@@ -132,7 +140,8 @@ pub enum Outcome {
 
 /// A comparison that violated its probe's relation, at the node of the given pre-order index
 /// of the query's plan (the root is 0).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Violation {
     pub probe: String,
     pub relation: Relation,
@@ -143,7 +152,8 @@ pub struct Violation {
 
 /// What falsifying one query found: a tally for every registered `(probe, relation)` pair, in
 /// registry order, and the first few violations (every violation is counted in the tallies).
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FalsifyReport {
     pub probes: Vec<ProbeTally>,
     pub violations: Vec<Violation>,
@@ -172,6 +182,8 @@ pub enum Response {
     Fail(String),
     /// What a `falsify` request found.
     Falsified(FalsifyReport),
+    /// The name of every registered probe, the answer to [`Request::ProbeNames`].
+    ProbeNames(Vec<String>),
 }
 
 #[cfg(test)]
@@ -191,6 +203,15 @@ mod tests {
         assert!(parse(r#"{"rows":{"types":["int"],"rows":[[1.5]]}}"#).is_err());
         assert!(parse(r#"{"rows":{"types":["real"],"rows":[[{"real":0,"extra":1}]]}}"#).is_err());
         assert!(parse(r#"{"ok":{"types":[],"rows":[]}}"#).is_err());
+    }
+
+    /// A falsification report serializes back to the line the runner wrote, so that a results
+    /// file (`crate::checkpoint`) keeps exactly what was reported.
+    #[test]
+    fn falsify_reports_round_trip() {
+        let line = r#"{"probes":[{"name":"p","relation":"refinesRemoveErr","checked":2,"skipped":1,"violated":1}],"violations":[{"probe":"p","relation":"refinesRemoveErr","node":3,"original":{"rows":{"count":2,"sample":[[null,true,-4,"x",{"real":9221120237041090560}]]}},"rewritten":{"error":null}}]}"#;
+        let report: FalsifyReport = serde_json::from_str(line).unwrap();
+        assert_eq!(serde_json::to_string(&report).unwrap(), line);
     }
 
     #[test]
@@ -219,10 +240,23 @@ mod tests {
         assert_eq!(
             line(Request::Falsify {
                 query: &query,
-                max_rows: 7
+                max_rows: 7,
+                probes: None
             }),
-            format!(r#"{{"op":"falsify","query":{query_line},"maxRows":7}}"#)
+            format!(r#"{{"op":"falsify","query":{query_line},"maxRows":7,"probes":null}}"#)
         );
+        let names = ["joinComm".to_owned(), "decorrelate@lhs".to_owned()];
+        assert_eq!(
+            line(Request::Falsify {
+                query: &query,
+                max_rows: 7,
+                probes: Some(&names)
+            }),
+            format!(
+                r#"{{"op":"falsify","query":{query_line},"maxRows":7,"probes":["joinComm","decorrelate@lhs"]}}"#
+            )
+        );
+        assert_eq!(line(Request::ProbeNames), r#"{"op":"probeNames"}"#);
     }
 
     /// The values pinned as raw strings (`r#"…"#`) in a Lean test file that start with `prefix`,

@@ -403,6 +403,7 @@ mod tests {
             &mut self,
             _query: &RawQuery,
             _max_rows: u64,
+            _probes: Option<&[String]>,
         ) -> Result<FalsifyReport, EngineError> {
             Err(EngineError::Unsupported("unused in test".into()))
         }

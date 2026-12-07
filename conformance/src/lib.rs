@@ -4,6 +4,7 @@
 
 pub mod baseline;
 pub mod check;
+pub mod checkpoint;
 pub mod compare;
 pub mod cursor;
 pub mod exclusions;
@@ -11,6 +12,7 @@ pub mod falsify;
 pub mod file;
 pub mod frontend;
 pub mod mode;
+pub mod progress;
 pub mod protocol;
 pub mod raw;
 pub mod report;

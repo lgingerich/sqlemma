@@ -1,6 +1,7 @@
 //! A stand-in engine for the crate's tests, and a whole file run on one engine.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::check::Check;
 use crate::cursor::Cursor;
@@ -44,12 +45,43 @@ pub fn check_file<E: Engine>(
 ///
 /// A falsification is logged as `falsify t` (or `falsify`) and reports two probes: `never`,
 /// which does not fire, and `fires`, which fires once: skipped on `huge`, violated on `wrong`,
-/// and holding anywhere else. `slow` times out and an unknown table fails, as for a query.
+/// and holding anywhere else. `slow` times out and an unknown table fails, as for a query. A
+/// request naming probes reports only those, and fails on a name that is neither, as the
+/// runner does.
 #[derive(Default)]
 pub struct Fake {
     pub sent: Vec<String>,
     tables: BTreeMap<String, Vec<Value>>,
 }
+
+/// A [`Fake`] that counts, in `.1`, the queries and falsifications all its copies answered, so
+/// that a test can stop a run after some of them.
+pub struct Counting<'c>(pub Fake, pub &'c AtomicUsize);
+
+impl Engine for Counting<'_> {
+    fn reset(&mut self) -> Result<(), EngineError> {
+        self.0.reset()
+    }
+    fn apply(&mut self, change: &Change) -> Result<(), EngineError> {
+        self.0.apply(change)
+    }
+    fn query(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.query(query)
+    }
+    fn falsify(
+        &mut self,
+        query: &RawQuery,
+        max_rows: u64,
+        probes: Option<&[String]>,
+    ) -> Result<FalsifyReport, EngineError> {
+        self.1.fetch_add(1, Ordering::SeqCst);
+        self.0.falsify(query, max_rows, probes)
+    }
+}
+
+/// The probes [`Fake`] knows, in its registry order.
+pub const FAKE_PROBES: [&str; 2] = ["never", "fires"];
 
 /// The table a plan scans, through the operators that keep it.
 fn scanned(plan: &RawPlan) -> Option<&str> {
@@ -137,10 +169,22 @@ impl Engine for Fake {
         })
     }
 
-    fn falsify(&mut self, query: &RawQuery, _: u64) -> Result<FalsifyReport, EngineError> {
+    fn falsify(
+        &mut self,
+        query: &RawQuery,
+        _: u64,
+        probes: Option<&[String]>,
+    ) -> Result<FalsifyReport, EngineError> {
         let table = scanned(&query.plan);
         self.sent
             .push(table.map_or_else(|| "falsify".to_owned(), |t| format!("falsify {t}")));
+        if let Some(name) = probes
+            .into_iter()
+            .flatten()
+            .find(|n| !FAKE_PROBES.contains(&n.as_str()))
+        {
+            return Err(EngineError::Fail(format!("unknown probe {name}")));
+        }
         if let Some(table) = table {
             if table == "slow" {
                 self.tables.clear();
@@ -162,7 +206,8 @@ impl Engine for Fake {
             Some("wrong") => (1, 0, 1),
             Some(_) | None => (1, 0, 0),
         };
-        let violations = if fires.2 > 0 {
+        let selected = |name: &str| probes.is_none_or(|names| names.iter().any(|n| n == name));
+        let violations = if fires.2 > 0 && selected("fires") {
             vec![Violation {
                 probe: "fires".into(),
                 relation: Relation::RefinesRemoveErr,
@@ -176,11 +221,12 @@ impl Engine for Fake {
         } else {
             vec![]
         };
+        let all = [
+            tally("never", Relation::Equiv, (0, 0, 0)),
+            tally("fires", Relation::RefinesRemoveErr, fires),
+        ];
         Ok(FalsifyReport {
-            probes: vec![
-                tally("never", Relation::Equiv, (0, 0, 0)),
-                tally("fires", Relation::RefinesRemoveErr, fires),
-            ],
+            probes: all.into_iter().filter(|t| selected(&t.name)).collect(),
             violations,
         })
     }

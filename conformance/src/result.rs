@@ -1,12 +1,16 @@
 //! What a run found in each test file: the status of every record (`SPEC.md` §9.3), counted, with
-//! every fail and exclusion kept by line.
+//! every fail and exclusion kept by line. Each serializes, so that `falsify --results` can keep
+//! a file's result and read it back unchanged (`crate::checkpoint`).
 
 use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 use crate::status::{FailKind, Status};
 
 /// A record that failed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Failure {
     pub line: u32,
     pub sql: String,
@@ -17,14 +21,16 @@ pub struct Failure {
 }
 
 /// A record listed in `exclusions.toml`, with the reason given there.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Excluded {
     pub line: u32,
     pub reason: String,
 }
 
 /// The statuses of one file's records.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FileResult {
     pub pass: u64,
     /// `unsupported` counts by reason.

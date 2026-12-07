@@ -179,4 +179,72 @@ def Rule.atProjectInput (r : Rule D) : Rule D
   | _, _, .project p es => (r p).map fun (p', g) => (.project p' es, g)
   | _, _, _ => none
 
+/-! ## Drivers
+
+What M3.4's `decorrelate` needs to apply rules anywhere in a plan, repeatedly
+(`SPEC.md` §8.2 items 3 and 4). -/
+
+/-- `r₁`, or `r₂` where `r₁` does not fire. Sound when both are
+(`Rule.orElse_sound`). -/
+def Rule.orElse (r₁ r₂ : Rule D) : Rule D := fun p => (r₁ p).orElse fun _ => r₂ p
+
+/-- `r` where it certifies `.equiv`, and nowhere else. Sound when `r` is
+(`Rule.equivOnly_sound`). -/
+def Rule.equivOnly (r : Rule D) : Rule D := fun p =>
+  match r p with
+  | some (q, .equiv) => some (q, .equiv)
+  | _ => none
+
+/-- Apply `r` to the first input plan of a node, from the left, on which it fires:
+the input of `filter`, `project`, `distinct`, `limit` and `aggregate`, either side
+of a `join`, a set operation and a `depJoin` (its right side included), and the
+bound plan and body of a `letRel`. It never looks inside an expression, so it never
+reaches a subquery. Sound when `r` is (`Rule.below_sound`). -/
+def Rule.below (r : Rule D) : Rule D
+  | _, _, .filter p e => (r p).map fun (p', g) => (.filter p' e, g)
+  | _, _, .project p es => (r p).map fun (p', g) => (.project p' es, g)
+  | _, _, .distinct p => (r p).map fun (p', g) => (.distinct p', g)
+  | _, _, .limit p keys fetch offset => (r p).map fun (p', g) => (.limit p' keys fetch offset, g)
+  | _, _, .aggregate p grp aggs => (r p).map fun (p', g) => (.aggregate p' grp aggs, g)
+  | _, _, .join k l r' c =>
+    ((r l).map fun (l', g) => (.join k l' r' c, g)).orElse fun _ =>
+      (r r').map fun (r'', g) => (.join k l r'' c, g)
+  | _, _, .setOp op all l r' =>
+    ((r l).map fun (l', g) => (.setOp op all l' r', g)).orElse fun _ =>
+      (r r').map fun (r'', g) => (.setOp op all l r'', g)
+  | _, _, .depJoin k l r' c =>
+    ((r l).map fun (l', g) => (.depJoin k l' r' c, g)).orElse fun _ =>
+      (r r').map fun (r'', g) => (.depJoin k l r'' c, g)
+  | _, _, .letRel b body =>
+    ((r b).map fun (b', g) => (.letRel b' body, g)).orElse fun _ =>
+      (r body).map fun (body', g) => (.letRel b body', g)
+  | _, _, _ => none
+
+/-- Apply `r` at the first node, in pre-order, where it fires, descending at most
+`fuel` levels of input plans (`Rule.below`). Sound when `r` is
+(`Rule.anywhere_sound`). -/
+def Rule.anywhere (r : Rule D) : Nat → Rule D
+  | 0 => fun _ => none
+  | fuel + 1 => Rule.orElse r (Rule.below (Rule.anywhere r fuel))
+
+/-- Apply `r` up to `fuel` times in a row, each time to the previous result,
+certifying the weakest guarantee of the steps taken; `none` if `r` does not fire
+at all. Sound when `r` is (`Rule.iterate_sound`). -/
+def Rule.iterate (r : Rule D) : Nat → Rule D
+  | 0 => fun _ => none
+  | fuel + 1 => Rule.andThen r (Rule.iterate r fuel)
+
+/-- Whether a plan holds a `depJoin` among its nodes, looking `fuel` levels of
+input plans deep (`Rule.below`'s positions) and answering `true` where the fuel
+runs out. -/
+def Plan.hasDepJoin {Γ : Ctx D} : Nat → {s : Schema D} → Plan D Γ s → Bool
+  | 0, _, _ => true
+  | _ + 1, _, .scan _ | _ + 1, _, .values _ | _ + 1, _, .relRef _ => false
+  | n + 1, _, .filter p _ | n + 1, _, .project p _ | n + 1, _, .distinct p
+  | n + 1, _, .limit p _ _ _ | n + 1, _, .aggregate p _ _ => Plan.hasDepJoin n p
+  | n + 1, _, .join _ l r _ | n + 1, _, .setOp _ _ l r =>
+    Plan.hasDepJoin n l || Plan.hasDepJoin n r
+  | _ + 1, _, .depJoin _ _ _ _ => true
+  | n + 1, _, .letRel b body => Plan.hasDepJoin n b || Plan.hasDepJoin n body
+
 end Sqlemma

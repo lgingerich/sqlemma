@@ -523,4 +523,28 @@ def pushableDepJoins : LhsBuilder D
     | _ => []
   | _, _ => []
 
+/-- The `inner` dependent joins of `p`'s distinct rows on `TRUE` with `q` and with
+the input of a projection at `q`'s top (a subquery's `SELECT` list sits on its
+aggregate, and `depJoinProject` lifts it out first). -/
+def domainDepJoinsOf {s b : Schema D} (p : Plan D [] s) (q : Plan D [.row s] b) :
+    List (Σ u, Plan D [] u) :=
+  ⟨_, .depJoin .inner (.distinct p) q (truthLit true)⟩ ::
+    match q with
+    | .project q' _ => [⟨_, .depJoin .inner (.distinct p) q' (truthLit true)⟩]
+    | _ => []
+
+/-- At `filter p e` or `project p es` with a scalar subquery over `q` in a strict
+position, `domainDepJoinsOf p q`: the left-hand sides of `depJoinAggregate` when
+`q` is a scalar aggregate, in the shape the domain of `depJoinDomain` gives it. -/
+def domainDepJoins : LhsBuilder D
+  | _, .filter p e =>
+    match Expr.extractSub e with
+    | some ⟨_, .scalar _ q, _⟩ => domainDepJoinsOf p q
+    | _ => []
+  | _, .project p es =>
+    match Exprs.extractSub es with
+    | some ⟨_, .scalar _ q, _⟩ => domainDepJoinsOf p q
+    | _ => []
+  | _, _ => []
+
 end Sqlemma.Runner

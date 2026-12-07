@@ -3,6 +3,7 @@ import Sqlemma.Rewrite.Aggregate
 import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.DepJoin
 import Sqlemma.Rewrite.DepJoinPush
+import Sqlemma.Rewrite.Decorrelate
 import Sqlemma.Rewrite.Distinct
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
@@ -138,6 +139,8 @@ def rules : List (RuleEntry D) :=
   , .plan "depJoinFilter" [.equiv] depJoinFilter [pushableDepJoins]
   , .plan "depJoinProject" [.equiv] depJoinProject [pushableDepJoins]
   , .plan "depJoinDomain" [.equiv] (depJoinDomain []) [pushableDepJoins]
+  , .plan "depJoinAggregate" [.equiv] (depJoinAggregate []) [domainDepJoins]
+  , .plan "decorrelate" [.equiv] (decorrelate [] 20)
   , .expr "andComm" [.equiv] andComm
   , .expr "orComm" [.equiv] orComm
   , .expr "andAssoc" [.equiv] andAssoc

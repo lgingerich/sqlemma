@@ -346,6 +346,8 @@ def registered : List (String × Guarantee) :=
   , ("depJoinFilter", .equiv), ("depJoinFilter@lhs", .equiv)
   , ("depJoinProject", .equiv), ("depJoinProject@lhs", .equiv)
   , ("depJoinDomain", .equiv), ("depJoinDomain@lhs", .equiv)
+  , ("depJoinAggregate", .equiv), ("depJoinAggregate@lhs", .equiv)
+  , ("decorrelate", .equiv)
   , ("andComm", .equiv)
   , ("orComm", .equiv)
   , ("andAssoc", .equiv)
@@ -421,6 +423,11 @@ def booleanForms : Σ ts, Exprs P [.row I1] ts :=
 
 /-- `a.0 = s.0`, for `s` a subquery's row inside a filter on `a`. -/
 def outerEqSub : Expr P [.row I1, .row I1] .bool := .eq (.var (.there (.here .here))) c0
+
+/-- `SELECT count(*) FROM a AS a' WHERE a.0 = a'.0`, correlated with the outer row `a`. -/
+def countCorrelated : Plan P [.row I1] [.int] :=
+  .aggregate (.filter (.scan tA) outerEqSub) .scalar
+    (.cons ⟨[], .countStar, .nil, false, none, []⟩ .nil)
 
 /-- Plans on which, together, every registered `(probe, guarantee)` pair compares
 something: the rules fire at their own nodes (at both `.equiv` and
@@ -521,7 +528,11 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .filter scanA (.quant .any (.project (.filter (.scan tA) outerEqSub) (.cons c0 .nil))
       (bool true))⟩
   , ⟨_, .depJoin .semi scanA (.filter (.scan tA) outerEqSub) (bool true)⟩
-  , ⟨_, .depJoin .left scanA (.project (.scan tA) (.cons c0 .nil)) (.eq c0 c1)⟩ ]
+  , ⟨_, .depJoin .left scanA (.project (.scan tA) (.cons c0 .nil)) (.eq c0 c1)⟩
+    -- A correlated `COUNT(*)` subquery, and the `inner` dependent join of a domain with
+    -- it: the scalar aggregate rule.
+  , ⟨_, .filter scanA (.eq c0 (.scalar .errorOnMany countCorrelated))⟩
+  , ⟨_, .depJoin .inner (.distinct scanA) countCorrelated (bool true)⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

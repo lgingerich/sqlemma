@@ -1320,3 +1320,73 @@ fn subqueries_of_aggregated_queries_read_grouping_keys() {
         "outer aggregate"
     );
 }
+
+/// The plans of the M3.4 end-to-end targets (`SPEC.md` §12), which the Lean side states
+/// as `Examples.countPlan` and `Examples.existsExceptPlan` in `Rewrite/Decorrelate.lean`.
+#[test]
+fn m3_4_target_plans() {
+    use crate::raw::{AggOp, RawAggCall};
+
+    let mut cat = Catalog::default();
+    cat.apply(Edit::CreateTable("l".into(), columns(&["k"])));
+    cat.apply(Edit::CreateTable("r".into(), columns(&["k", "v"])));
+    let plan = |sql: &str| query_of(&cat, &parse_statement(sql).unwrap()).unwrap().plan;
+    let correlated = filter(scan("r"), eq(c(0), outer(1, 0)));
+    // Target 2: `COUNT(*)` over an empty argument projection, under a projection to its
+    // one column, as an `errorOnMany` scalar subquery.
+    assert_eq!(
+        plan("SELECT k FROM l WHERE l.k = (SELECT count(*) FROM r WHERE r.k = l.k)"),
+        project(
+            filter(
+                scan("l"),
+                eq(
+                    c(0),
+                    RawExpr::Scalar {
+                        mode: ScalarMode::ErrorOnMany,
+                        plan: Box::new(project(
+                            Box::new(RawPlan::Aggregate {
+                                input: Box::new(project(correlated.clone(), vec![])),
+                                group: None,
+                                calls: vec![RawAggCall {
+                                    op: AggOp::CountStar,
+                                    args: vec![],
+                                    distinct: false,
+                                    filter: None,
+                                    order: vec![],
+                                }],
+                            }),
+                            vec![c(0)],
+                        )),
+                    },
+                ),
+            ),
+            vec![c(0)],
+        )
+    );
+    // Target 1: `EXISTS` of a distinct `EXCEPT` whose right side is `SELECT 10`.
+    assert_eq!(
+        plan("SELECT k FROM l WHERE EXISTS (SELECT r.v FROM r WHERE r.k = l.k EXCEPT SELECT 10)"),
+        project(
+            filter(
+                scan("l"),
+                quant(
+                    Quant::Any,
+                    RawPlan::SetOp {
+                        op: SetOpKind::Except,
+                        all: false,
+                        left: Box::new(project(correlated, vec![c(1)])),
+                        right: Box::new(project(
+                            Box::new(RawPlan::Values {
+                                arity: 0,
+                                rows: vec![vec![]],
+                            }),
+                            vec![int(10)],
+                        )),
+                    },
+                    TRUE,
+                ),
+            ),
+            vec![c(0)],
+        )
+    );
+}

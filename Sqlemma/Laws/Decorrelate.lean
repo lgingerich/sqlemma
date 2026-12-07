@@ -1,48 +1,76 @@
 module
 
+public import Sqlemma.Dialects.PostgresLawful
 public import Sqlemma.Laws.DepJoin
+public import Sqlemma.Laws.DepJoinAggregate
+public import Sqlemma.Rewrite.Decorrelate
 
 /-!
-# `NOT IN` decorrelated (`SPEC.md` §12 M3.3, target 3)
+# Decorrelation, end to end
 
-`SELECT l.k FROM l WHERE l.k NOT IN (SELECT r.k FROM r)`, as the front end builds
-it (`notInPlan`): a filter on the negation of `quant any` over the subquery, with
-the predicate `l.k = r.k`. Two rules take it to a plan with neither a subquery
-nor a dependent join (`notInJoin`): `filterQuantToDepJoin` makes the filter an
-`antiNA` dependent join, and `depJoinToJoin`, since the subquery does not read
-`l`'s row and is error-free and deterministic, makes that a `join` of the same
-kind (`quantFilterToJoin`, applied below the `project` by `Rule.atProjectInput`).
+Soundness of the `decorrelate` driver (`Rewrite/Decorrelate.lean`; `SPEC.md` §8.2,
+§12 M3.4), by composition of the drivers' soundness (`Laws/Rule.lean`) with each
+rule's, and the end-to-end targets whose plans `Rewrite/Decorrelate.lean` holds.
 
-The rewrite is computed by evaluation (`notIn_decorrelates`, `rfl`) and is an
-equivalence (`notIn_equiv`), for any lawful dialect, any two tables and any key
-columns of one type. `Tests/Decorrelate.lean` runs both plans on `NULL` keys,
-duplicate outer rows and an empty subquery.
+* M3.3 target 3: `SELECT l.k FROM l WHERE l.k NOT IN (SELECT r.k FROM r)`
+  (`notInPlan`). `filterQuantToDepJoin` makes the filter an `antiNA` dependent
+  join, and `depJoinToJoin`, since the subquery does not read `l`'s row and is
+  error-free and deterministic, makes that a `join` (`quantFilterToJoin`, applied
+  below the `project` by `Rule.atProjectInput`): `notIn_decorrelates`, `rfl`, and
+  `notIn_equiv`, for any lawful dialect, any two tables and any key columns.
+* M3.4 target 2: `SELECT k FROM l WHERE l.k = (SELECT count(*) FROM r WHERE r.k =
+  l.k)` (`countPlan`, in PostgreSQL). `decorrelate` computes a plan with neither a
+  subquery nor a dependent join (`count_decorrelates`, `count_decorrelated`, both by
+  `rfl`), and it is an equivalence under any model (`count_equiv`). The subquery is
+  a scalar aggregate, so the plan goes through the domain form and
+  `depJoinAggregate`, and a left row with no rows of `r` gets `COUNT(*) = 0`, not
+  `NULL` (the count bug; `Tests/DecorrelateTargets.lean` runs it).
 -/
 
 @[expose] public section
+
+namespace Sqlemma
+
+variable {D : Dialect}
+
+/-- `subqueryStep` is sound: `Equiv` (`filterQuantToDepJoin_sound`,
+`subqueryToDepJoin_sound`). -/
+theorem subqueryStep_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : subqueryStep p = some (q, g)) : Rel g C p q :=
+  Rule.orElse_sound filterQuantToDepJoin_sound subqueryToDepJoin_sound h
+
+/-- `depJoinPushStep C` is sound: each of its rules is. -/
+theorem depJoinPushStep_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : depJoinPushStep C p = some (q, g)) : Rel g C p q :=
+  Rule.orElse_sound depJoinToJoin_sound (Rule.orElse_sound singleToLeft_sound
+    (Rule.orElse_sound antiNAToAnti_sound (Rule.orElse_sound depJoinFilter_sound
+      (Rule.orElse_sound depJoinProject_sound (Rule.orElse_sound depJoinAggregate_sound
+        depJoinDomain_sound))))) h
+
+/-- `decorrelate C fuel` is sound: what it returns is related to its input by the
+guarantee it certifies, which is `.equiv` (every step is `Rule.equivOnly`). -/
+theorem decorrelate_sound [LawfulDialect D] {C : List (Constraint D)} (fuel : Nat) {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : decorrelate C fuel p = some (q, g)) : Rel g C p q := by
+  unfold decorrelate at h
+  split at h
+  · rename_i q' g' hit
+    split at h
+    · cases h
+    · cases h
+      exact Rule.iterate_sound (Rule.anywhere_sound (Rule.equivOnly_sound
+        (Rule.orElse_sound subqueryStep_sound depJoinPushStep_sound)) fuel) fuel hit
+  · cases h
+
+end Sqlemma
 
 namespace Sqlemma.Examples
 
 variable {D : Dialect}
 
-/-- `SELECT l.k FROM l WHERE l.k NOT IN (SELECT r.k FROM r)` as the front end
-builds it, for key columns `kl` of `l` and `kr` of `r`. -/
-def notInPlan (l r : Table D) {t : D.Ty} (kl : Col l.schema t) (kr : Col r.schema t) :
-    Plan D [] [t] :=
-  .project
-    (.filter (.scan l)
-      (.not (.quant .any (.project (.scan r) (.cons (.var (.here kr)) .nil))
-        (.eq (.var (.there (.here kl))) (.var (.here .here))))))
-    (.cons (.var (.here kl)) .nil)
-
-/-- The same query as an `antiNA` join of `l` with the subquery on `l.k = r.k`:
-no subquery and no dependent join. -/
-def notInJoin (l r : Table D) {t : D.Ty} (kl : Col l.schema t) (kr : Col r.schema t) :
-    Plan D [] [t] :=
-  .project
-    (.join .antiNA (.scan l) (.project (.scan r) (.cons (.var (.here kr)) .nil))
-      (.eq (.var (.here (Col.inl kl))) (.var (.here (Col.inr .here)))))
-    (.cons (.var (.here kl)) .nil)
+/-! ## M3.3 target 3: `NOT IN` -/
 
 /-- The rules compute the decorrelated plan, certifying `.equiv`. -/
 theorem notIn_decorrelates (l r : Table D) {t : D.Ty} (kl : Col l.schema t)
@@ -57,5 +85,22 @@ theorem notIn_equiv [LawfulDialect D] (C : List (Constraint D)) (l r : Table D) 
     (kl : Col l.schema t) (kr : Col r.schema t) :
     Equiv C (notInPlan l r kl kr) (notInJoin l r kl kr) :=
   Rule.atProjectInput_sound (fun h => quantFilterToJoin_sound h) (notIn_decorrelates l r kl kr)
+
+/-! ## M3.4 target 2: a correlated `COUNT(*)` -/
+
+/-- What `decorrelate` makes of `countPlan`, with fuel `20`. -/
+def countJoin : Plan Postgres [] [.int] :=
+  ((decorrelate [] 20 countPlan).map (·.1)).getD countPlan
+
+/-- `decorrelate` fires on `countPlan`, certifying `.equiv`. -/
+theorem count_decorrelates : decorrelate [] 20 countPlan = some (countJoin, .equiv) := rfl
+
+/-- The decorrelated plan holds neither a subquery nor a dependent join. -/
+theorem count_decorrelated : Plan.decorrelated 30 countJoin = true := rfl
+
+/-- The correlated `COUNT(*)` query and its decorrelated plan have the same outcomes
+in every PostgreSQL model. -/
+theorem count_equiv : Equiv [] countPlan countJoin :=
+  decorrelate_sound 20 count_decorrelates
 
 end Sqlemma.Examples

@@ -282,4 +282,124 @@ theorem Rule.atProjectInput_sound {C : List (Constraint D)} {r : Rule D}
     exact project_congr (hr hp) (Exprs.Rel.refl g C es)
   | _ => nomatch h
 
+/-! ## Drivers -/
+
+/-- `Rule.orElse` is sound when both rules are. -/
+theorem Rule.orElse_sound {C : List (Constraint D)} {r₁ r₂ : Rule D}
+    (h₁ : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r₁ p = some (q, g) → Rel g C p q)
+    (h₂ : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r₂ p = some (q, g) → Rel g C p q)
+    {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : Rule.orElse r₁ r₂ p = some (q, g)) : Rel g C p q := by
+  change (r₁ p).orElse (fun _ => r₂ p) = some (q, g) at h
+  cases h₁p : r₁ p with
+  | some res => rw [h₁p] at h; cases h; exact h₁ h₁p
+  | none => rw [h₁p] at h; exact h₂ h
+
+/-- `Rule.equivOnly` is sound when the rule it filters is. -/
+theorem Rule.equivOnly_sound {C : List (Constraint D)} {r : Rule D}
+    (hr : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r p = some (q, g) → Rel g C p q)
+    {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : Rule.equivOnly r p = some (q, g)) : Rel g C p q := by
+  unfold Rule.equivOnly at h
+  split at h
+  · rename_i q' hq
+    cases h
+    exact hr hq
+  · cases h
+
+/-- `Rule.below` is sound when the rule it applies is: each node is a congruence
+in its input plans. -/
+theorem Rule.below_sound {C : List (Constraint D)} {r : Rule D}
+    (hr : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r p = some (q, g) → Rel g C p q)
+    {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : Rule.below r p = some (q, g)) : Rel g C p q := by
+  cases p with
+  | scan _ | values _ | relRef _ => cases h
+  | filter p e =>
+    obtain ⟨⟨p', _⟩, hp, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact filter_congr (hr hp) (Expr.Rel.refl g C e)
+  | project p es =>
+    obtain ⟨⟨p', _⟩, hp, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact project_congr (hr hp) (Exprs.Rel.refl g C es)
+  | distinct p =>
+    obtain ⟨⟨p', _⟩, hp, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact distinct_congr (hr hp)
+  | limit p keys fetch offset =>
+    obtain ⟨⟨p', _⟩, hp, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact limit_congr keys fetch offset (hr hp)
+  | aggregate p grp aggs =>
+    obtain ⟨⟨p', _⟩, hp, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact aggregate_congr grp aggs (hr hp)
+  | join k l r' c =>
+    simp only [Rule.below] at h
+    cases hl : r l with
+    | some res =>
+      rw [hl] at h
+      obtain ⟨l', g'⟩ := res
+      cases h
+      exact join_congr k (hr hl) (Rel.refl _ C r') (Expr.Rel.refl _ C c)
+    | none =>
+      rw [hl] at h
+      obtain ⟨⟨r'', _⟩, hr', ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+      exact join_congr k (Rel.refl _ C l) (hr hr') (Expr.Rel.refl _ C c)
+  | setOp op all l r' =>
+    simp only [Rule.below] at h
+    cases hl : r l with
+    | some res =>
+      rw [hl] at h
+      obtain ⟨l', g'⟩ := res
+      cases h
+      exact setOp_congr op all (hr hl) (Rel.refl _ C r')
+    | none =>
+      rw [hl] at h
+      obtain ⟨⟨r'', _⟩, hr', ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+      exact setOp_congr op all (Rel.refl _ C l) (hr hr')
+  | depJoin k l r' c =>
+    simp only [Rule.below] at h
+    cases hl : r l with
+    | some res =>
+      rw [hl] at h
+      obtain ⟨l', g'⟩ := res
+      cases h
+      exact depJoin_congr k (hr hl) (Rel.refl _ C r') (Expr.Rel.refl _ C c)
+    | none =>
+      rw [hl] at h
+      obtain ⟨⟨r'', _⟩, hr', ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+      exact depJoin_congr k (Rel.refl _ C l) (hr hr') (Expr.Rel.refl _ C c)
+  | letRel b body =>
+    simp only [Rule.below] at h
+    cases hb : r b with
+    | some res =>
+      rw [hb] at h
+      obtain ⟨b', g'⟩ := res
+      cases h
+      exact letRel_congr (hr hb) (Rel.refl _ C body)
+    | none =>
+      rw [hb] at h
+      obtain ⟨⟨body', _⟩, hbody, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+      exact letRel_congr (Rel.refl _ C b) (hr hbody)
+
+/-- `Rule.anywhere` is sound when the rule it applies is. -/
+theorem Rule.anywhere_sound {C : List (Constraint D)} {r : Rule D}
+    (hr : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r p = some (q, g) → Rel g C p q) :
+    ∀ (fuel : Nat) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      Rule.anywhere r fuel p = some (q, g) → Rel g C p q
+  | 0, _, _, _, _, _, h => by cases h
+  | fuel + 1, _, _, _, _, _, h =>
+    Rule.orElse_sound hr (Rule.below_sound (Rule.anywhere_sound hr fuel)) h
+
+/-- `Rule.iterate` is sound when the rule it repeats is. -/
+theorem Rule.iterate_sound {C : List (Constraint D)} {r : Rule D}
+    (hr : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r p = some (q, g) → Rel g C p q) :
+    ∀ (fuel : Nat) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      Rule.iterate r fuel p = some (q, g) → Rel g C p q
+  | 0, _, _, _, _, _, h => by cases h
+  | fuel + 1, _, _, _, _, _, h => Rule.andThen_sound hr (Rule.iterate_sound hr fuel) h
+
 end Sqlemma

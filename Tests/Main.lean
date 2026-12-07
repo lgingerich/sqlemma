@@ -12,13 +12,15 @@ import Tests.Subquery
 import Tests.JoinKinds
 import Tests.Decorrelate
 import Tests.DepJoinPush
+import Tests.DecorrelateDriver
 
 /-!
 # `lake test`
 
 Importing `Tests.Guards`, `Tests.Runner`, `Tests.Falsify`, `Tests.Boolean`, `Tests.Support`,
 `Tests.Filter`, `Tests.FilterPush`, `Tests.Project`, `Tests.JoinUnionDistinct`,
-`Tests.M2Rewrite`, `Tests.Subquery`, `Tests.JoinKinds` and `Tests.Decorrelate` makes Lake
+`Tests.M2Rewrite`, `Tests.Subquery`, `Tests.JoinKinds`, `Tests.Decorrelate`,
+`Tests.DepJoinPush` and `Tests.DecorrelateDriver` makes Lake
 build them first, which runs every `#guard`. This executable then
 checks the sources under `Sqlemma/` and `Runner/` (`SPEC.md` §11, §13, `AGENTS.md`):
 

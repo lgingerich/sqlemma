@@ -163,13 +163,13 @@ private theorem aggArgLists_nonempty [LawfulDialect D] {s : Schema D} {r : D.Ty}
       simpa only [Multiset.map_coe] using dedupKey_isDistinctRep (sorted.map (·.select c.argCols))
 
 /-- `evalAggCall` is nonempty on every group bag. -/
-private theorem evalAggCall_nonempty [LawfulDialect D] (env : D.Env) {s : Schema D} {r : D.Ty}
+theorem evalAggCall_nonempty [LawfulDialect D] (env : D.Env) {s : Schema D} {r : D.Ty}
     (c : AggCall D s r) (grp : Bag D s) : (evalAggCall env c grp).Nonempty := by
   obtain ⟨xs, hxs⟩ := aggArgLists_nonempty c (aggFilterBag c.filter grp)
   exact ⟨D.evalAgg env c.op xs, xs, hxs, rfl⟩
 
 /-- `evalAggCalls` is nonempty on every group bag. -/
-private theorem evalAggCalls_nonempty [LawfulDialect D] (env : D.Env) {s : Schema D} :
+theorem evalAggCalls_nonempty [LawfulDialect D] (env : D.Env) {s : Schema D} :
     {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
     (evalAggCalls env aggs grp).Nonempty
   | _, .nil, _ => ⟨.ok .nil, rfl⟩

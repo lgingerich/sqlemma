@@ -151,4 +151,51 @@ def showX : Plan P [.row [.real]] [.real] :=
 #guard run (depJoinOverDomain .inner zeros showX (bool true)) =
   some [["0.000000", "0.000000"], ["-0.000000", "0.000000"]]
 
+/-! ## `depJoinAggregate` -/
+
+/-- Scalar aggregate call lists over a one-column right side: `COUNT(*)`, `COUNT(y)`
+with `MIN(y)`, `COUNT(DISTINCT y)` with `MAX(y)`, and `SUM(y)`. -/
+def aggLists : List (Σ as, AggCalls P [.int] as) :=
+  [⟨_, .cons aggCountStar .nil⟩, ⟨_, .cons (aggCount0 .here) (.cons (aggMin .here) .nil)⟩,
+    ⟨_, .cons (aggCount0 .here true) (.cons (aggMax .here) .nil)⟩,
+    ⟨_, .cons ⟨[.int], .sum8, .cons .here .nil, false, none, []⟩ .nil⟩]
+
+-- Every distinct left input (with `NULL`s, and empty), correlated right side (some
+-- failing) and call list: `.equiv`, and the same rows or the same failure.
+#guard (dupLefts ++ lefts).all fun l => rights.all fun r => (correlated r).all fun q =>
+  aggLists.all fun ⟨_, aggs⟩ => agrees (depJoinAggregate [])
+    (.depJoin .inner (.distinct (vals l)) (.aggregate q .scalar aggs) (bool true)) .equiv
+-- The count bug: a left row with no rows of the subquery gets `COUNT(*) = 0`, not
+-- `NULL` and not dropped; a `NULL` left row matches no right row and counts 0 too.
+#guard run (.depJoin .inner (.distinct (vals [vi 1, vi 5, none]))
+    (.aggregate (eqRows [vi 1, vi 1]) .scalar (.cons aggCountStar .nil)) (bool true)) =
+  some [["1", "2"], ["5", "0"], ["NULL", "0"]]
+#guard run (aggregateOverDomain (.distinct (vals [vi 1, vi 5, none])) (eqRows [vi 1, vi 1])
+    (.cons aggCountStar .nil)) = some [["1", "2"], ["5", "0"], ["NULL", "0"]]
+-- Near misses: a left input with duplicates (not unique), a `left` dependent join, a
+-- condition other than `TRUE`, and a grouped aggregate.
+#guard misses (depJoinAggregate [])
+  (.depJoin .inner (vals [vi 1, vi 1]) (.aggregate (eqRows [vi 1]) .scalar (.cons aggCountStar .nil))
+    (bool true))
+#guard misses (depJoinAggregate [])
+  (.depJoin .left (.distinct L) (.aggregate (eqRows [vi 1]) .scalar (.cons aggCountStar .nil))
+    (bool true))
+#guard misses (depJoinAggregate [])
+  (.depJoin .inner (.distinct L) (.aggregate (eqRows [vi 1]) .scalar (.cons aggCountStar .nil)) eqXY)
+#guard misses (depJoinAggregate [])
+  (.depJoin .inner (.distinct L) (.aggregate (eqRows [vi 1]) (.keys (.cons .here .nil)) .nil)
+    (bool true))
+-- Why the left input must be unique: over duplicate left rows the grouped form
+-- counts both copies' rows in one group, and gives each copy that doubled count.
+#guard run (.depJoin .inner (vals [vi 1, vi 1])
+    (.aggregate (eqRows [vi 1]) .scalar (.cons aggCountStar .nil)) (bool true)) =
+  some [["1", "1"], ["1", "1"]]
+#guard run (aggregateOverDomain (vals [vi 1, vi 1]) (eqRows [vi 1]) (.cons aggCountStar .nil)) =
+  some [["1", "2"], ["1", "2"]]
+-- No `keyIsId` is needed: a left input unique by grouping key cannot hold both `0.0` and
+-- `-0.0`, so the rule fires on `.real` columns, and `DISTINCT` keeps one of the two.
+#guard agrees (depJoinAggregate [])
+  (.depJoin .inner (.distinct zeros) (.aggregate showX .scalar (.cons aggCountStar .nil)) (bool true))
+  .equiv
+
 end Sqlemma.Tests.DepJoinPush

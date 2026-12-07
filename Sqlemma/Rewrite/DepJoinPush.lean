@@ -177,4 +177,90 @@ def depJoinDomain (C : List (Constraint D)) : Rule D
     else none
   | _, _, _ => none
 
+/-! ## A scalar aggregate on the right side -/
+
+/-- An aggregate call over rows of `b`, read over rows `d ++ y` of `a ++ b` as the
+same call over their right part `y`. -/
+def AggCall.shiftRight (a : Schema D) {b : Schema D} {r : D.Ty} (c : AggCall D b r) :
+    AggCall D (a ++ b) r where
+  args := c.args
+  op := c.op
+  argCols := c.argCols.map Col.inr
+  distinct := c.distinct
+  filter := c.filter.map Col.inr
+  order := c.order.map fun k => ⟨k.ty, Col.inr k.col, k.desc, k.nullsFirst⟩
+
+/-- `AggCall.shiftRight` on every call of a list. -/
+def AggCalls.shiftRight (a : Schema D) {b : Schema D} :
+    {as : Schema D} → AggCalls D b as → AggCalls D (a ++ b) as
+  | _, .nil => .nil
+  | _, .cons c cs => .cons (c.shiftRight a) (shiftRight a cs)
+
+/-- The columns `cs`, as column expressions, followed by the expressions `es`. -/
+def Exprs.prependCols {Γ : Ctx D} {s : Schema D} :
+    {ts us : Schema D} → Cols s ts → Exprs D (.row s :: Γ) us → Exprs D (.row s :: Γ) (ts ++ us)
+  | [], _, .nil, es => es
+  | _ :: _, _, .cons c cs, es => .cons (.var (.here c)) (prependCols cs es)
+
+/-- For each aggregate call of `aggs`, its value in the column `cols` selects, or
+the call's value on no rows (`Dialect.aggOnEmpty`) when the column `flag` is
+`NULL`: `CASE WHEN flag IS NULL THEN aggOnEmpty ELSE col END`. -/
+def AggCalls.orEmpty {Γ : Ctx D} {s b : Schema D} (flag : Col s D.boolTy) :
+    {as : Schema D} → AggCalls D b as → Cols s as → Exprs D (.row s :: Γ) as
+  | [], .nil, .nil => .nil
+  | _ :: _, .cons c cs, .cons col cols =>
+    .cons (.ite (.isNull (.var (.here flag))) (.lit (D.aggOnEmpty c.op)) (.var (.here col)))
+      (orEmpty flag cs cols)
+
+/-- The plan `depJoinAggregate` rewrites `l ⋈dep[TRUE] γ[; aggs](p)` (an `inner`
+dependent join with a scalar aggregate) to, with `l` bound by `letRel` and read as
+`L`: the grouped aggregate `G = γ[L's columns; aggs](L ⋈dep[TRUE] p)` with a `TRUE`
+flag column in front, left-joined back to `L` on grouping equality of the left
+row with the group key, and projected to the left row and, per call, the
+aggregate's value, or the call's value on no rows where the flag is `NULL` (the
+left row had no rows of `p`: the count bug). -/
+def aggregateOverDomain {Γ : Ctx D} {a b as : Schema D} (l : Plan D Γ a)
+    (p : Plan D (.row a :: Γ) b) (aggs : AggCalls D b as) : Plan D Γ (a ++ as) :=
+  .letRel l (.project (.join .left (.relRef .here) (grouped p aggs) rejoinCond)
+    (Exprs.prependCols ((Cols.id a).map Col.inl)
+      (aggs.orEmpty (Col.inr .here) ((Cols.id as).map fun c => Col.inr (Col.there (Col.inr c))))))
+where
+  /-- `G`: the aggregate of `L ⋈dep[TRUE] p` grouped by `L`'s columns, with a
+  `TRUE` flag column in front. -/
+  grouped {Γ : Ctx D} {a b as : Schema D} (p : Plan D (.row a :: Γ) b) (aggs : AggCalls D b as) :
+      Plan D (.rel a :: Γ) (D.boolTy :: (a ++ as)) :=
+    .project
+      (.aggregate (.depJoin .inner (.relRef .here) (p.rename ((Ren.weaken Γ (.rel a)).lift (.row a)))
+        .trueLit) (.keys ((Cols.id a).map Col.inl)) (aggs.shiftRight a))
+      (.cons .trueLit (Exprs.ofCols (Cols.id (a ++ as))))
+  /-- Grouping equality of a left row and the key of a row of `G`. -/
+  rejoinCond {Γ : Ctx D} {a as : Schema D} :
+      Expr D (.row (a ++ (D.boolTy :: (a ++ as))) :: .rel a :: Γ) D.boolTy :=
+    Expr.colsNotDistinct ((Cols.id a).map Col.inl)
+      ((Cols.id a).map fun c => Col.inr (Col.there (Col.inl c)))
+
+/-- Rewrite `l ⋈dep[TRUE] γ[; aggs](p)`, an `inner` dependent join with a scalar
+aggregate, to `aggregateOverDomain l p aggs`: one grouped aggregate of
+`l ⋈dep[TRUE] p` by the rows of `l`, left-joined back to `l`, with the calls' values
+on no rows where a left row has no rows of `p`. Fires when `l` is unique on all
+its columns under `C` by grouping key (`Plan.uniqueKeys`; the domain
+`depJoinDomain` builds is), so the group of a left row is its own rows of `p`;
+certifies `.equiv` (`depJoinAggregate_sound`). *Ceiling:* only
+the `inner` kind; a `left` or `single` dependent join with a scalar aggregate
+reaches it through `depJoinDomain`, whose domain join is `inner`. -/
+def depJoinAggregate (C : List (Constraint D)) : Rule D
+  | _, _, .depJoin .inner l (.aggregate p grp aggs) c => ofGroup C l p grp aggs c
+  | _, _, _ => none
+where
+  /-- `depJoinAggregate` on an `inner` dependent join with an aggregate: it fires on
+  a scalar one only. -/
+  ofGroup (C : List (Constraint D)) {Γ : Ctx D} {a b as : Schema D} (l : Plan D Γ a)
+      (p : Plan D (.row a :: Γ) b) : {ks : Schema D} → Group b ks → AggCalls D b as →
+      Expr D (.row (a ++ (ks ++ as)) :: Γ) D.boolTy → Option (Plan D Γ (a ++ (ks ++ as)) × Guarantee)
+    | _, .scalar, aggs, c =>
+      if c.boolLit? = some true && l.uniqueKeys C (Cols.id a) then
+        some (aggregateOverDomain l p aggs, .equiv)
+      else none
+    | _, .keys _, _, _ => none
+
 end Sqlemma

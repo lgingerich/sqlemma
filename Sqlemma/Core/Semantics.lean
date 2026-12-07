@@ -250,6 +250,31 @@ def evalQuant {α : Type} (k : Quant) (b : Multiset α) (p : α → Outcomes (Op
     Outcomes (Option Bool) :=
   { r | ∃ xs : List α, (xs : Multiset α) = b ∧ r ∈ (evalListMap xs p).map k.truth }
 
+/-- All outcomes of `f` on every list presentation of the bag `b`: a computation
+that reads a bag through a list (a relation variable's rows, a join's right rows)
+may have any of them. -/
+def overLists {α β : Type} (b : Multiset α) (f : List α → Outcomes β) : Outcomes β :=
+  { r | ∃ xs : List α, (xs : Multiset α) = b ∧ r ∈ f xs }
+
+/-- Evaluate a join of kind `k` one left row at a time (`SPEC.md` §6.3, §6.4, §12
+"Per-left-row join semantics"). For each row `x` of `bl`: evaluate the right side
+`right x` to a bag, evaluate the condition `p x y` on every row `y` of it (failing
+if any evaluation fails), and hand `x` with the right rows and their truth values
+to `DepKind.joinRows`, which returns `x`'s output rows or fails. The outcome is the
+sum of every left row's output; it fails if any left row's does.
+
+A `join` passes the bag of its right input, evaluated once, for every `x`; a
+`depJoin` evaluates its right side under `x`, so separately for each left row and
+not at all when `bl` is empty. -/
+def evalPerLeftRow {a b : Schema D} (k : DepKind) (bl : Bag D a)
+    (right : Row D a → Outcomes (Bag D b)) (p : Row D a → Row D b → Outcomes (Option Bool)) :
+    Outcomes (Bag D (k.toJoin.out D a b)) :=
+  (evalBagMap bl fun x =>
+    (right x).bind fun br =>
+      overLists br fun ys =>
+        (evalListMap ys fun y => (p x y).map ((y, ·))).bind fun ms =>
+          Outcomes.ofExcept ((k.joinRows x ms).map Multiset.ofList)).map Multiset.join
+
 mutual
 
 /-- Evaluate a scalar expression under a model and valuation (`SPEC.md` §6.1, §6.3). -/
@@ -321,6 +346,37 @@ def eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
   | _, .join .full l r c =>
     Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       evalOuterJoin true bl br fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .join .semi l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .join .anti l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .join .antiNA l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .antiNA bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .join .mark l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .mark bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .join .mark2 l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .mark2 bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .join .single l r c =>
+    Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .single bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .depJoin k l r c =>
+    (eval M ρ l).bind fun bl =>
+      evalPerLeftRow k bl (fun x => eval M (.row x ρ) r) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+  | _, .letRel b body =>
+    (eval M ρ b).bind fun bb => overLists bb fun xs => eval M (.rel xs ρ) body
+  | _, .relRef v => Outcomes.pure (ρ.lookupRel v : Bag D _)
   | _, .setOp .union all l r =>
     Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       if all then Outcomes.pure (bl + br)

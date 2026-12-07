@@ -8,6 +8,7 @@ public import Sqlemma.Core.OutcomesRel
 public import Sqlemma.Core.Bag
 public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.OuterJoin
+public import Sqlemma.Core.JoinRows
 public import Sqlemma.Core.ExecHoist
 public import Sqlemma.Core.ExecSound
 public import Sqlemma.Dialects.PostgresLawful

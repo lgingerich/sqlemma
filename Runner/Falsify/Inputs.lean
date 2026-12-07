@@ -247,7 +247,7 @@ def filteredOuterJoins (kind : JoinKind) : LhsBuilder D
     match kind with
     | .left => leftOuterPreds l r c
     | .full => fullOuterPreds l r c
-    | .inner => []
+    | .inner | .semi | .anti | .antiNA | .mark | .mark2 | .single => []
   | _, _ => []
 
 /-- Build an equi-join elimination LHS for a 1-column plan `p`: `π[l](p ⟕[l.0 = r.0] δ(p))`. -/

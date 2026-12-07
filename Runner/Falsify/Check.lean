@@ -134,10 +134,11 @@ def Probe.ofPredicateLaw (name : String) (g : Guarantee)
 its children from left to right. A node's position in this list is its index in
 the report.
 
-It does not enter the subqueries of a node's expressions. Their plans live in a
-context with the enclosing row frame, so they are not closed and cannot be
-evaluated on their own under the empty valuation; a subquery that does not
-correlate is still checked as part of the node that holds it. -/
+It does not enter the subqueries of a node's expressions, the right side of a
+`depJoin` or the body of a `letRel`. Their plans live in a context with an
+enclosing row frame or relation variable, so they are not closed and cannot be
+evaluated on their own under the empty valuation; such a plan is still checked
+as part of the node that holds it. -/
 def Plan.nodes {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List (Σ s, Plan D Γ s)
   | _, .scan t => [⟨_, .scan t⟩]
   | _, .values rs => [⟨_, .values rs⟩]
@@ -148,6 +149,9 @@ def Plan.nodes {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List (Σ s, Pla
   | _, .setOp op all l r => ⟨_, .setOp op all l r⟩ :: (Plan.nodes l ++ Plan.nodes r)
   | _, .limit p keys fetch offset => ⟨_, .limit p keys fetch offset⟩ :: Plan.nodes p
   | _, .aggregate p grp aggs => ⟨_, .aggregate p grp aggs⟩ :: Plan.nodes p
+  | _, .depJoin k l r c => ⟨_, .depJoin k l r c⟩ :: Plan.nodes l
+  | _, .letRel b body => ⟨_, .letRel b body⟩ :: Plan.nodes b
+  | _, .relRef v => [⟨_, .relRef v⟩]
 
 /-- A rendered row: its JSON encoding, which is what rows are compared by, and its
 values. -/
@@ -291,7 +295,7 @@ def falsify (render : {s : Schema D} → Row D s → List Json) (env : D.Env) (d
   let mut violations : Array Violation := #[]
   for (⟨_, p⟩, node) in (Plan.nodes plan).zipIdx do
     let evalOf {s : Schema D} (q : Plan D [] s) : Outcome := Outcome.of render (exec env db .nil q)
-    let within {s : Schema D} (q : Plan D [] s) : Bool := (Plan.rowBound size q).2 ≤ maxRows
+    let within {s : Schema D} (q : Plan D [] s) : Bool := (Plan.rowBound size [] q).2 ≤ maxRows
     let here := Thunk.mk fun _ => evalOf p
     for (pr, k) in probes.zipIdx do
       -- Each comparison: whether both sides are within the limit, its guarantee, and

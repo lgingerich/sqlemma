@@ -91,6 +91,9 @@ def Plan.rename {Γ Γ' : Ctx D} (ρ : Ren Γ Γ') : {s : Schema D} → Plan D �
   | _, .setOp o all l r => .setOp o all (l.rename ρ) (r.rename ρ)
   | _, .limit p ks f off => .limit (p.rename ρ) ks f off
   | _, .aggregate p g aggs => .aggregate (p.rename ρ) g aggs
+  | _, .depJoin k l r c => .depJoin k (l.rename ρ) (r.rename (ρ.lift _)) (c.rename (ρ.lift _))
+  | _, .letRel b body => .letRel (b.rename ρ) (body.rename (ρ.lift _))
+  | _, .relRef v => .relRef (ρ.rel v)
 
 /-- Rename the variables of the rows of a `values` plan. -/
 def Rows.rename {Γ Γ' : Ctx D} (ρ : Ren Γ Γ') : {s : Schema D} → Rows D Γ s → Rows D Γ' s
@@ -137,6 +140,11 @@ theorem Plan.rename_id {Γ : Ctx D} : {s : Schema D} → (p : Plan D Γ s) →
   | _, .setOp _ _ l r => by simp only [Plan.rename, Plan.rename_id l, Plan.rename_id r]
   | _, .limit p _ _ _ => by simp only [Plan.rename, Plan.rename_id p]
   | _, .aggregate p _ _ => by simp only [Plan.rename, Plan.rename_id p]
+  | _, .depJoin _ l r c => by
+    simp only [Plan.rename, Plan.rename_id l, Ren.lift_id, Plan.rename_id r, Expr.rename_id c]
+  | _, .letRel b body => by
+    simp only [Plan.rename, Plan.rename_id b, Ren.lift_id, Plan.rename_id body]
+  | _, .relRef _ => rfl
 
 /-- Renaming by the identity changes nothing. -/
 theorem Rows.rename_id {Γ : Ctx D} : {s : Schema D} → (rs : Rows D Γ s) →
@@ -188,6 +196,12 @@ theorem Plan.rename_comp {Γ₁ Γ₂ Γ₃ : Ctx D} {ρ₂ : Ren Γ₂ Γ₃} {
   | _, .setOp _ _ l r => by simp only [Plan.rename, Plan.rename_comp l, Plan.rename_comp r]
   | _, .limit p _ _ _ => by simp only [Plan.rename, Plan.rename_comp p]
   | _, .aggregate p _ _ => by simp only [Plan.rename, Plan.rename_comp p]
+  | _, .depJoin _ l r c => by
+    simp only [Plan.rename, Plan.rename_comp l, Plan.rename_comp r, Expr.rename_comp c,
+      Ren.lift_comp]
+  | _, .letRel b body => by
+    simp only [Plan.rename, Plan.rename_comp b, Plan.rename_comp body, Ren.lift_comp]
+  | _, .relRef _ => rfl
 
 /-- Renaming twice is renaming by the composite. -/
 theorem Rows.rename_comp {Γ₁ Γ₂ Γ₃ : Ctx D} {ρ₂ : Ren Γ₂ Γ₃} {ρ₁ : Ren Γ₁ Γ₂} :
@@ -293,6 +307,9 @@ def Plan.subst {Γ Γ' : Ctx D} (σ : Sub Γ Γ') : {s : Schema D} → Plan D Γ
   | _, .setOp o all l r => .setOp o all (l.subst σ) (r.subst σ)
   | _, .limit p ks f off => .limit (p.subst σ) ks f off
   | _, .aggregate p g aggs => .aggregate (p.subst σ) g aggs
+  | _, .depJoin k l r c => .depJoin k (l.subst σ) (r.subst (σ.lift _)) (c.subst (σ.lift _))
+  | _, .letRel b body => .letRel (b.subst σ) (body.subst (σ.lift _))
+  | _, .relRef v => .relRef (σ.rel v)
 
 /-- Substitute expressions for the variables of the rows of a `values` plan. -/
 def Rows.subst {Γ Γ' : Ctx D} (σ : Sub Γ Γ') : {s : Schema D} → Rows D Γ s → Rows D Γ' s
@@ -337,6 +354,11 @@ theorem Plan.subst_id {Γ : Ctx D} : {s : Schema D} → (p : Plan D Γ s) → p.
   | _, .setOp _ _ l r => by simp only [Plan.subst, Plan.subst_id l, Plan.subst_id r]
   | _, .limit p _ _ _ => by simp only [Plan.subst, Plan.subst_id p]
   | _, .aggregate p _ _ => by simp only [Plan.subst, Plan.subst_id p]
+  | _, .depJoin _ l r c => by
+    simp only [Plan.subst, Plan.subst_id l, Sub.lift_id, Plan.subst_id r, Expr.subst_id c]
+  | _, .letRel b body => by
+    simp only [Plan.subst, Plan.subst_id b, Sub.lift_id, Plan.subst_id body]
+  | _, .relRef _ => rfl
 
 /-- Substituting by the identity changes nothing. -/
 theorem Rows.subst_id {Γ : Ctx D} : {s : Schema D} → (rs : Rows D Γ s) →
@@ -398,6 +420,13 @@ theorem Plan.subst_rename {Γ₁ Γ₂ Γ₃ : Ctx D} {σ : Sub Γ₂ Γ₃} {ρ
     simp only [Plan.rename, Plan.subst, Plan.subst_rename p]
   | _, .aggregate p _ _ => by
     simp only [Plan.rename, Plan.subst, Plan.subst_rename p]
+  | _, .depJoin _ l r c => by
+    simp only [Plan.rename, Plan.subst, Plan.subst_rename l, Plan.subst_rename r,
+      Expr.subst_rename c, Sub.lift_compRen]
+  | _, .letRel b body => by
+    simp only [Plan.rename, Plan.subst, Plan.subst_rename b, Plan.subst_rename body,
+      Sub.lift_compRen]
+  | _, .relRef _ => rfl
 
 /-- A renaming followed by a substitution is one substitution. -/
 theorem Rows.subst_rename {Γ₁ Γ₂ Γ₃ : Ctx D} {σ : Sub Γ₂ Γ₃} {ρ : Ren Γ₁ Γ₂} :
@@ -460,6 +489,13 @@ theorem Plan.rename_subst {Γ₁ Γ₂ Γ₃ : Ctx D} {ρ : Ren Γ₂ Γ₃} {σ
     simp only [Plan.rename, Plan.subst, Plan.rename_subst p]
   | _, .aggregate p _ _ => by
     simp only [Plan.rename, Plan.subst, Plan.rename_subst p]
+  | _, .depJoin _ l r c => by
+    simp only [Plan.rename, Plan.subst, Plan.rename_subst l, Plan.rename_subst r,
+      Expr.rename_subst c, Sub.lift_renComp]
+  | _, .letRel b body => by
+    simp only [Plan.rename, Plan.subst, Plan.rename_subst b, Plan.rename_subst body,
+      Sub.lift_renComp]
+  | _, .relRef _ => rfl
 
 /-- A substitution followed by a renaming is one substitution. -/
 theorem Rows.rename_subst {Γ₁ Γ₂ Γ₃ : Ctx D} {ρ : Ren Γ₂ Γ₃} {σ : Sub Γ₁ Γ₂} :
@@ -526,6 +562,12 @@ theorem Plan.subst_comp {Γ₁ Γ₂ Γ₃ : Ctx D} {σ₂ : Sub Γ₂ Γ₃} {�
   | _, .setOp _ _ l r => by simp only [Plan.subst, Plan.subst_comp l, Plan.subst_comp r]
   | _, .limit p _ _ _ => by simp only [Plan.subst, Plan.subst_comp p]
   | _, .aggregate p _ _ => by simp only [Plan.subst, Plan.subst_comp p]
+  | _, .depJoin _ l r c => by
+    simp only [Plan.subst, Plan.subst_comp l, Plan.subst_comp r, Expr.subst_comp c,
+      Sub.lift_comp]
+  | _, .letRel b body => by
+    simp only [Plan.subst, Plan.subst_comp b, Plan.subst_comp body, Sub.lift_comp]
+  | _, .relRef _ => rfl
 
 /-- Substituting twice is substituting by the composite. -/
 theorem Rows.subst_comp {Γ₁ Γ₂ Γ₃ : Ctx D} {σ₂ : Sub Γ₂ Γ₃} {σ₁ : Sub Γ₁ Γ₂} :
@@ -600,6 +642,11 @@ def Plan.renameOpt {Γ Γ' : Ctx D} (ρ : PRen Γ Γ') :
     (l.renameOpt ρ).bind fun l => (r.renameOpt ρ).map (.setOp o all l)
   | _, .limit p ks f off => (p.renameOpt ρ).map fun p => .limit p ks f off
   | _, .aggregate p g aggs => (p.renameOpt ρ).map fun p => .aggregate p g aggs
+  | _, .depJoin k l r c => (l.renameOpt ρ).bind fun l => (r.renameOpt (ρ.lift _)).bind fun r =>
+      (c.renameOpt (ρ.lift _)).map (.depJoin k l r)
+  | _, .letRel b body =>
+    (b.renameOpt ρ).bind fun b => (body.renameOpt (ρ.lift _)).map (.letRel b)
+  | _, .relRef v => (ρ.rel v).map .relRef
 
 /-- Rename the rows of a `values` plan by a partial renaming. -/
 def Rows.renameOpt {Γ Γ' : Ctx D} (ρ : PRen Γ Γ') :
@@ -686,6 +733,15 @@ theorem Plan.renameOpt_rename {Γ Γ' : Ctx D} {ρ : PRen Γ' Γ} {ι : Ren Γ �
     simp only [Plan.rename, Plan.renameOpt, Plan.renameOpt_rename h p, Option.map_some]
   | _, .aggregate p _ _ => by
     simp only [Plan.rename, Plan.renameOpt, Plan.renameOpt_rename h p, Option.map_some]
+  | _, .depJoin _ l r c => by
+    simp only [Plan.rename, Plan.renameOpt, Plan.renameOpt_rename h l,
+      Plan.renameOpt_rename (h.lift _) r, Expr.renameOpt_rename (h.lift _) c, Option.bind_some,
+      Option.map_some]
+  | _, .letRel b body => by
+    simp only [Plan.rename, Plan.renameOpt, Plan.renameOpt_rename h b,
+      Plan.renameOpt_rename (h.lift _) body, Option.bind_some, Option.map_some]
+  | _, .relRef v => by
+    simp only [Plan.rename, Plan.renameOpt, h.rel v, Option.map_some]
 
 /-- A partial renaming undoes the renaming it is a left inverse of. -/
 theorem Rows.renameOpt_rename {Γ Γ' : Ctx D} {ρ : PRen Γ' Γ} {ι : Ren Γ Γ'} (h : ρ.LeftInv ι) :
@@ -804,6 +860,20 @@ theorem Plan.rename_renameOpt {Γ Γ' : Ctx D} {ρ : PRen Γ' Γ} {ι : Ren Γ �
     simp only [Plan.renameOpt, Option.map_eq_some_iff] at hy
     obtain ⟨p', hp, rfl⟩ := hy
     simp only [Plan.rename, Plan.rename_renameOpt h p hp]
+  | _, .depJoin _ l r c, _, hy => by
+    simp only [Plan.renameOpt, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hy
+    obtain ⟨l', hl, r', hr, c', hc, rfl⟩ := hy
+    simp only [Plan.rename, Plan.rename_renameOpt h l hl, Plan.rename_renameOpt (h.lift _) r hr,
+      Expr.rename_renameOpt (h.lift _) c hc]
+  | _, .letRel b body, _, hy => by
+    simp only [Plan.renameOpt, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hy
+    obtain ⟨b', hb, body', hbody, rfl⟩ := hy
+    simp only [Plan.rename, Plan.rename_renameOpt h b hb,
+      Plan.rename_renameOpt (h.lift _) body hbody]
+  | _, .relRef v, _, hy => by
+    simp only [Plan.renameOpt, Option.map_eq_some_iff] at hy
+    obtain ⟨w, hw, rfl⟩ := hy
+    simp only [Plan.rename, h.rel v w hw]
 termination_by structural _ p => p
 
 /-- Whatever a partial renaming produces, its right inverse maps back. -/

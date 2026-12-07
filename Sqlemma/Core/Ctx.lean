@@ -488,6 +488,12 @@ def Valuation.lookup {t : D.Ty} : {Γ : Ctx D} → Valuation D Γ → Var Γ t �
   | _, .row _ ρ, .there v => lookup ρ v
   | _, .rel _ ρ, .there v => lookup ρ v
 
+/-- The rows a valuation binds to a relation variable. -/
+def Valuation.lookupRel {s : Schema D} : {Γ : Ctx D} → Valuation D Γ → RelVar Γ s → List (Row D s)
+  | _, .rel xs _, .here => xs
+  | _, .row _ ρ, .there v => lookupRel ρ v
+  | _, .rel _ ρ, .there v => lookupRel ρ v
+
 /-- A renaming from `Γ` to `Γ'`: variables to variables and relation variables to
 relation variables, preserving types. -/
 @[ext]

@@ -131,7 +131,7 @@ def Rows.rewriteFirst (r : ExprRule D) : {Γ : Ctx D} → {s : Schema D} → Row
 
 /-- Lift an expression rule to a plan rule: rewrite the first position where `r`
 fires in the node's own expressions (the predicate of `filter`, the list of
-`project`, the condition of `join`, the rows of `values`), forwarding the
+`project`, the condition of `join` and `depJoin`, the rows of `values`), forwarding the
 guarantee `r` returned. It does not descend into child plans, so it is applied at
 each node like any other rule. `none` for a node without expressions, or when `r`
 fires nowhere in them. Sound at the guarantee returned (`Plan.rewriteExpr_sound`). -/
@@ -145,5 +145,8 @@ def Plan.rewriteExpr (r : ExprRule D) : Rule D
   | _, _, .setOp _ _ _ _ => none
   | _, _, .limit _ _ _ _ => none
   | _, _, .aggregate _ _ _ => none
+  | _, _, .depJoin k l r' c => (Expr.rewriteFirst r c).map fun (c', g) => (.depJoin k l r' c', g)
+  | _, _, .letRel _ _ => none
+  | _, _, .relRef _ => none
 
 end Sqlemma

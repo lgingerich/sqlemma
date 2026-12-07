@@ -686,8 +686,7 @@ theorem leftJoinElimUnique_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
             | false =>
               simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
               exact left_join_elim_unique l r c es' huniq
-      | inner => cases h
-      | full => cases h
+      | inner | full | semi | anti | antiNA | mark | mark2 | single => cases h
     | _ => cases h
   | _ => cases h
 
@@ -1100,8 +1099,7 @@ theorem innerJoinElimFK_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
                 | primaryKey _ _ => cases hcn
           | _ => cases h
         | _ => cases h
-      | left => cases h
-      | full => cases h
+      | left | full | semi | anti | antiNA | mark | mark2 | single => cases h
     | _ => cases h
   | _ => cases h
 

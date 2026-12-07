@@ -54,14 +54,6 @@ private theorem foldl_zipWith_or_cons (row init : List Bool) (grid : List (List 
     rw [zipWith_or_assoc, zipWith_or_comm row r, ← zipWith_or_assoc]
     exact ih (List.zipWith (· || ·) init r)
 
-private theorem evalListMap_length {α β : Type} {f : α → Outcomes β} :
-    ∀ {xs : List α} {ys : List β}, .ok ys ∈ evalListMap xs f → ys.length = xs.length
-  | [], ys, h => by cases Outcomes.ok_mem_pure.mp h; rfl
-  | _ :: xs, ys, h => by
-    obtain ⟨y, ys', _, hys', hc⟩ := Outcomes.ok_mem_both.mp h
-    cases Outcomes.ok_mem_pure.mp hc
-    simp only [List.length_cons, evalListMap_length hys']
-
 private theorem evalListMap_nonempty' {α β : Type} {f : α → Outcomes β}
     (hf : ∀ x, (f x).Nonempty) : ∀ xs : List α, (evalListMap xs f).Nonempty
   | [] => ⟨.ok [], rfl⟩
@@ -228,7 +220,7 @@ private theorem evalPairMatrix_outerJoinRows_perm_left {a b : Schema D} (include
       | ok grid =>
         simp only [Except.map]
         exact congrArg Except.ok (outerJoinRows_eq_finishLeftState includeRight rs ls grid
-          (evalListMap_length hx))
+          (length_of_ok_mem_evalListMap hx))
     · rintro ⟨_, ⟨x, hx, rfl⟩, rfl⟩
       refine ⟨x, hx, ?_⟩
       cases x with
@@ -236,7 +228,7 @@ private theorem evalPairMatrix_outerJoinRows_perm_left {a b : Schema D} (include
       | ok grid =>
         simp only [Except.map]
         exact congrArg Except.ok (outerJoinRows_eq_finishLeftState includeRight rs ls grid
-          (evalListMap_length hx)).symm
+          (length_of_ok_mem_evalListMap hx)).symm
   rw [hconv ls₁, hconv ls₂, evalPairMatrix_perm_left rs p h]
 
 /-! ## Column-order permutation invariance (`rs₁.Perm rs₂`) via transpose -/
@@ -355,7 +347,7 @@ private theorem evalPairMatrix_transpose {α β : Type} (ls : List α)
         | ok grid =>
           obtain ⟨_, rfl, rfl⟩ := hm
           have hlen : col.length = grid.length := by
-            rw [evalListMap_length hrx, evalListMap_length hrgrid]
+            rw [length_of_ok_mem_evalListMap hrx, length_of_ok_mem_evalListMap hrgrid]
           simp only [Except.map, transpose_zipWith_cons rs.length col grid hlen]
     · rintro ⟨rx, hrx, rgrid, hrgrid, hm⟩
       refine ⟨rx, hrx, rgrid, hrgrid, ?_⟩
@@ -367,7 +359,7 @@ private theorem evalPairMatrix_transpose {α β : Type} (ls : List α)
         | ok grid =>
           subst hm
           have hlen : col.length = grid.length := by
-            rw [evalListMap_length hrx, evalListMap_length hrgrid]
+            rw [length_of_ok_mem_evalListMap hrx, length_of_ok_mem_evalListMap hrgrid]
           exact ⟨.ok (List.zipWith List.cons col grid), rfl, by
             simp only [Except.map, transpose_zipWith_cons rs.length col grid hlen]⟩
 
@@ -687,7 +679,7 @@ private theorem evalPairMatrix_row_lengths {α β : Type} {p : α → β → Out
     obtain ⟨r₀, g', hr₀, hg', hc⟩ := Outcomes.ok_mem_both.mp h
     cases Outcomes.ok_mem_pure.mp hc
     rcases List.mem_cons.mp hrow with rfl | hrow'
-    · exact evalListMap_length hr₀
+    · exact length_of_ok_mem_evalListMap hr₀
     · exact evalPairMatrix_row_lengths hg' row hrow'
 
 private theorem evalPairMatrix_outerJoinRows_perm_right {a b : Schema D} (includeRight : Bool)
@@ -711,7 +703,7 @@ private theorem evalPairMatrix_outerJoinRows_perm_right {a b : Schema D} (includ
       | ok grid =>
         simp only [Except.map]
         exact congrArg Except.ok (outerJoinRows_eq_finishRightState includeRight ls rs grid
-          (evalListMap_length hx) (evalPairMatrix_row_lengths hx))
+          (length_of_ok_mem_evalListMap hx) (evalPairMatrix_row_lengths hx))
     · rintro ⟨_, ⟨_, ⟨x, hx, rfl⟩, rfl⟩, rfl⟩
       refine ⟨x, hx, ?_⟩
       cases x with
@@ -719,7 +711,7 @@ private theorem evalPairMatrix_outerJoinRows_perm_right {a b : Schema D} (includ
       | ok grid =>
         simp only [Except.map]
         exact congrArg Except.ok (outerJoinRows_eq_finishRightState includeRight ls rs grid
-          (evalListMap_length hx) (evalPairMatrix_row_lengths hx)).symm
+          (length_of_ok_mem_evalListMap hx) (evalPairMatrix_row_lengths hx)).symm
   rw [hconv rs₁, hconv rs₂, evalPairMatrix_perm_rightState includeRight ls p h]
 
 /-! ## Public theorems -/

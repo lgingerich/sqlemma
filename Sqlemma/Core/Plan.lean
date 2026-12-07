@@ -8,10 +8,10 @@ public import Sqlemma.Core.Ctx
 Plans and expressions are indexed by their context and their output schema or
 type, so ill-scoped and ill-typed plans cannot be written (`SPEC.md` §4).
 
-This module holds the Core (M1) subset of the target IR of `SPEC.md` §4.2. Later
-stages add constructors and enumeration members; they never change the shape of
-the ones here. `Expr`, `Exprs`, `Plan` and `Rows` are one mutual block already,
-because subquery expressions (M3) contain plans.
+This module holds the target IR of `SPEC.md` §4.2 as far as the current stage
+has built it (M3.2: every constructor). Stages add constructors and enumeration
+members; they never change the shape of the ones here. `Expr`, `Exprs`, `Plan`
+and `Rows` are one mutual block, because subquery expressions contain plans.
 -/
 
 @[expose] public section
@@ -38,19 +38,56 @@ structure DB (D : Dialect) where
 
 /-- The kind of a join. Core (M1) has `inner`; M2 adds `left` and `full`
 (`RIGHT OUTER JOIN` is desugared as `left` with swapped inputs under `project`);
-the semi/anti/mark/single kinds of `SPEC.md` §4.2 arrive with M3. -/
+M3.2 adds the kinds decorrelation produces (`SPEC.md` §4.2, §6.4): `semi` and
+`anti` keep the left rows with some / no matching right row, `antiNA` (`NOT IN`)
+those whose condition is `FALSE` on every right row, `mark` and `mark2` every left
+row with a flag, and `single` is `left` that fails on a second match. -/
 inductive JoinKind where
   | inner
   | left
   | full
+  | semi
+  | anti
+  | antiNA
+  | mark
+  | mark2
+  | single
   deriving DecidableEq, Repr
 
-/-- The output schema of a join of kind `k` with inputs of schemas `a` and `b`.
+/-- The output schema of a join of kind `k` with inputs of schemas `a` and `b`:
+both inputs' columns, only the left's, or the left's and a Boolean flag.
 Defined as `abbrev` so nested joins reduce `JoinKind.out` at `implicit`
 transparency during rewriting and proof automation. -/
 abbrev JoinKind.out (k : JoinKind) (D : Dialect) (a b : Schema D) : Schema D :=
   match k with
-  | .inner | .left | .full => a ++ b
+  | .inner | .left | .full | .single => a ++ b
+  | .semi | .anti | .antiNA => a
+  | .mark | .mark2 => a ++ [D.boolTy]
+
+/-- The kind of a dependent join (`SPEC.md` §4.2): every `JoinKind` but `full`,
+whose unmatched right rows would have no left row to be computed for. -/
+inductive DepKind where
+  | inner
+  | left
+  | semi
+  | anti
+  | antiNA
+  | mark
+  | mark2
+  | single
+  deriving DecidableEq, Repr
+
+/-- The join kind a dependent join kind stands for. An `abbrev`, as `JoinKind.out`
+is, so that `k.toJoin.out` reduces on a known `k`. -/
+abbrev DepKind.toJoin : DepKind → JoinKind
+  | .inner => .inner
+  | .left => .left
+  | .semi => .semi
+  | .anti => .anti
+  | .antiNA => .antiNA
+  | .mark => .mark
+  | .mark2 => .mark2
+  | .single => .single
 
 /-- A set operation (`SPEC.md` §4.2). -/
 inductive SetOp where
@@ -128,6 +165,42 @@ Shared by `exec` and `eval`. -/
 def Quant.truth : Quant → List (Option Bool) → Option Bool
   | .any, ts => ts.foldr kleeneOr (some false)
   | .all, ts => ts.foldr kleeneAnd (some true)
+
+/-- The rows a join of kind `k` outputs for one left row `x`, given each right row
+`y` paired with the truth value of the join condition on `x ++ y` (`SPEC.md` §6.4,
+§12 "Per-left-row join semantics"):
+
+* `inner`: `x ++ y` for every pair whose condition is `TRUE`;
+* `left`: the same, or `x` padded with `NULL`s when no pair is `TRUE`;
+* `semi`: `x` once if some pair is `TRUE`, else nothing;
+* `anti`: `x` once if no pair is `TRUE`, else nothing;
+* `antiNA`: `x` once if every pair is `FALSE` (so also when there is no right
+  row), else nothing;
+* `mark`: `x` with a flag that is `TRUE` if some pair is `TRUE`, else `NULL` if
+  some pair is `NULL`, else `FALSE`: the Kleene `OR` of the truth values, as
+  `quant any` combines them;
+* `mark2`: `x` with a flag that is `TRUE` if some pair is `TRUE`, else `FALSE`;
+* `single`: `x` padded with `NULL`s when no pair is `TRUE`, `x ++ y` when one is,
+  and an error when more than one is.
+
+The output depends on the pairs only as a bag. Shared by `exec` and `eval`. -/
+def DepKind.joinRows {a b : Schema D} : (k : DepKind) → Row D a → List (Row D b × Option Bool) →
+    Except Unit (List (Row D (k.toJoin.out D a b)))
+  | .inner, x, ms => pure ((ms.filter (·.2 == some true)).map fun m => Row.append x m.1)
+  | .left, x, ms =>
+    match ms.filter (·.2 == some true) with
+    | [] => pure [Row.append x (Row.nulls b)]
+    | hits => pure (hits.map fun m => Row.append x m.1)
+  | .semi, x, ms => pure (if ms.any (·.2 == some true) then [x] else [])
+  | .anti, x, ms => pure (if ms.any (·.2 == some true) then [] else [x])
+  | .antiNA, x, ms => pure (if ms.all (·.2 == some false) then [x] else [])
+  | .mark, x, ms => pure [Row.append x (.cons (ofTruth (Quant.truth .any (ms.map (·.2)))) .nil)]
+  | .mark2, x, ms => pure [Row.append x (.cons (ofTruth (some (ms.any (·.2 == some true)))) .nil)]
+  | .single, x, ms =>
+    match ms.filter (·.2 == some true) with
+    | [] => pure [Row.append x (Row.nulls b)]
+    | [m] => pure [Row.append x m.1]
+    | _ :: _ :: _ => throw ()
 
 /-- The value of a scalar subquery whose rows are `rows` (`SPEC.md` §6.4): `NULL`
 for no row, the row's value for one, and for more an error (`errorOnMany`) or the
@@ -222,6 +295,15 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type where
   /-- Grouping and aggregation (`SPEC.md` §4.2). -/
   | aggregate {Γ : Ctx D} {s ks as : Schema D} :
       Plan D Γ s → Group s ks → AggCalls D s as → Plan D Γ (ks ++ as)
+  /-- A dependent join of kind `k`: the right side is evaluated once per left row,
+  in a context whose innermost frame is that row. -/
+  | depJoin {Γ : Ctx D} {a b : Schema D} (k : DepKind) : Plan D Γ a → Plan D (.row a :: Γ) b →
+      Expr D (.row (a ++ b) :: Γ) D.boolTy → Plan D Γ (k.toJoin.out D a b)
+  /-- Evaluate the first plan once and bind its rows to a relation variable for
+  the second. -/
+  | letRel {Γ : Ctx D} {a s : Schema D} : Plan D Γ a → Plan D (.rel a :: Γ) s → Plan D Γ s
+  /-- The rows bound to a relation variable. -/
+  | relRef {Γ : Ctx D} {s : Schema D} : RelVar Γ s → Plan D Γ s
 
 /-- The rows of a `values` plan. -/
 inductive Rows (D : Dialect) : Ctx D → Schema D → Type where

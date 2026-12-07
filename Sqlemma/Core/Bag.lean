@@ -147,6 +147,22 @@ theorem exists_of_ok_mem_evalBagMap {α β : Type} {b : Multiset α} {b' : Multi
   obtain ⟨x, hx, hxy⟩ := exists_of_ok_mem_evalListMap xs hys y (Multiset.mem_coe.mp hy)
   exact ⟨x, Multiset.mem_coe.mpr hx, hxy⟩
 
+/-- `evalListMap` returns one element per element of its input. -/
+theorem length_of_ok_mem_evalListMap {α β : Type} {f : α → Outcomes β} :
+    ∀ {xs : List α} {ys : List β}, .ok ys ∈ evalListMap xs f → ys.length = xs.length
+  | [], _, h => by cases Outcomes.ok_mem_pure.mp h; rfl
+  | _ :: xs, _, h => by
+    obtain ⟨_, ys', _, hys', hc⟩ := Outcomes.ok_mem_both.mp h
+    cases Outcomes.ok_mem_pure.mp hc
+    simp only [List.length_cons, length_of_ok_mem_evalListMap hys']
+
+/-- `evalBagMap` preserves cardinality. -/
+theorem card_of_ok_mem_evalBagMap {α β : Type} {b : Multiset α} {b' : Multiset β}
+    {f : α → Outcomes β} (h : .ok b' ∈ evalBagMap b f) : b'.card = b.card := by
+  obtain ⟨xs, rfl, h⟩ := h
+  obtain ⟨ys, hys, rfl⟩ := Outcomes.ok_mem_map.mp h
+  simpa only [Multiset.coe_card] using length_of_ok_mem_evalListMap hys
+
 /-- Mapping a list by a function that cannot fail cannot fail. -/
 theorem error_not_mem_evalListMap {α β : Type} {f : α → Outcomes β}
     (hf : ∀ x, .error () ∉ f x) : ∀ xs : List α, .error () ∉ evalListMap xs f

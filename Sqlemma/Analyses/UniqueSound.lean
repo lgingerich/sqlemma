@@ -6,6 +6,7 @@ public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Unique
 public import Sqlemma.Core.Bag
 public import Sqlemma.Core.BagFilter
+public import Sqlemma.Core.JoinRows
 public import Sqlemma.Core.OuterJoin
 
 /-!
@@ -216,26 +217,6 @@ private theorem eval_of_isEmptyValues {Γ : Ctx D} {s : Schema D} {p : Plan D Γ
     | cons _ _ => cases h
   | _ => cases h
 
-/-- Length bound for `evalListMap`. -/
-private theorem length_of_ok_mem_evalListMap' {α β : Type} {f : α → Outcomes β} :
-    ∀ {xs : List α} {ys : List β}, .ok ys ∈ evalListMap xs f → ys.length = xs.length
-  | [], _, h => by cases Outcomes.ok_mem_pure.mp h; rfl
-  | _ :: xs, _, h => by
-    obtain ⟨_, ys', _, hys', hc⟩ := Outcomes.ok_mem_both.mp h
-    cases Outcomes.ok_mem_pure.mp hc
-    simp only [List.length_cons, length_of_ok_mem_evalListMap' hys']
-
-/-- `evalBagMap` preserves cardinality. -/
-private theorem card_of_ok_mem_evalBagMap {α β : Type} {b : Multiset α} {b' : Multiset β}
-    {f : α → Outcomes β} (h : .ok b' ∈ evalBagMap b f) : b'.card = b.card := by
-  induction b using Quotient.inductionOn with
-  | _ xs =>
-    change .ok b' ∈ evalBagMap (xs : Multiset α) f at h
-    rw [evalBagMap_ofList] at h
-    obtain ⟨ys, hys, rfl⟩ := Outcomes.ok_mem_map.mp h
-    change (ys : Multiset β).card = (xs : Multiset α).card
-    simpa only [Multiset.coe_card] using length_of_ok_mem_evalListMap' hys
-
 /-- `evalBagFilter` produces a sub-bag of its input. -/
 private theorem le_of_ok_mem_evalBagFilter {α : Type} {b b' : Multiset α}
     {p : α → Outcomes (Option Bool)} (h : .ok b' ∈ evalBagFilter b p) : b' ≤ b := by
@@ -368,15 +349,6 @@ private theorem card_le_of_isExceptRep {s : Schema D} {all : Bool} {bl br out : 
       · exact Nat.zero_le _
   simpa only [Multiset.card_map] using Multiset.card_le_card hleL
 
-/-- Length bound for `evalListMap`. -/
-private theorem length_of_ok_mem_evalListMap {α β : Type} {f : α → Outcomes β} :
-    ∀ {xs : List α} {ys : List β}, .ok ys ∈ evalListMap xs f → ys.length = xs.length
-  | [], _, h => by cases Outcomes.ok_mem_pure.mp h; rfl
-  | _ :: xs, _, h => by
-    obtain ⟨_, ys', _, hys', hc⟩ := Outcomes.ok_mem_both.mp h
-    cases Outcomes.ok_mem_pure.mp hc
-    simp only [List.length_cons, length_of_ok_mem_evalListMap hys']
-
 /-- Length of `outerJoinRows false ls rs grid` when `ls.length ≤ 1` and `rs.length ≤ 1`. -/
 private theorem outerJoinRows_left_length_le_one {a b : Schema D}
     {ls : List (Row D a)} {rs : List (Row D b)} {grid : List (List Bool)}
@@ -425,6 +397,38 @@ private theorem outerJoinRows_left_length_le_one {a b : Schema D}
             rw [hno]
             simp only [Bool.false_eq_true, ↓reduceIte, List.nil_append, List.length_singleton,
               Nat.le_refl]
+
+/-- `joinRows` outputs at most one row for a left row when its kind does
+(`DepKind.oneRowPerLeft`) or when there is at most one right row. -/
+private theorem DepKind.joinRows_length_le_one {a b : Schema D} {k : DepKind} {x : Row D a}
+    {ms : List (Row D b × Option Bool)} {out : List (Row D (k.toJoin.out D a b))}
+    (hj : k.joinRows x ms = .ok out) (h : k.oneRowPerLeft = true ∨ ms.length ≤ 1) :
+    out.length ≤ 1 := by
+  have hflt := List.length_filter_le (fun m : Row D b × Option Bool => m.2 == some true) ms
+  cases k with
+  | inner =>
+    rw [← Except.ok.inj hj, List.length_map]
+    have := h.resolve_left nofun
+    omega
+  | left =>
+    simp only [DepKind.joinRows] at hj
+    generalize ms.filter (·.2 == some true) = A at hj hflt
+    have := h.resolve_left nofun
+    match A, hj with
+    | [], hj => rw [← Except.ok.inj hj]; rfl
+    | _ :: _, hj =>
+      rw [← Except.ok.inj hj, List.length_map]
+      omega
+  | single =>
+    simp only [DepKind.joinRows] at hj
+    split at hj
+    · rw [← Except.ok.inj hj]; rfl
+    · rw [← Except.ok.inj hj]; rfl
+    · cases hj
+  | semi | anti | antiNA =>
+    have hout := (Except.ok.inj hj).symm
+    split at hout <;> subst hout <;> simp only [List.length_singleton, List.length_nil] <;> omega
+  | mark | mark2 => rw [← Except.ok.inj hj]; rfl
 
 /-! ## Soundness of `Plan.atMostOneRow` -/
 
@@ -488,6 +492,28 @@ theorem Plan.atMostOneRow_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
       exact this
     simpa only [Multiset.coe_card] using outerJoinRows_left_length_le_one hlen hl hr
   | _, .join .full _ _ _, h => by cases h
+  | _, .join .semi l _ _, h | _, .join .anti l _ _, h | _, .join .antiNA l _ _, h
+  | _, .join .mark l _ _, h | _, .join .mark2 l _ _, h
+  | _, .join .single l _ _, h => fun M hM ρ b hb => by
+    simp only [Plan.atMostOneRow] at h
+    obtain ⟨bl, _, hbl, _, hb⟩ := Outcomes.ok_mem_both.mp hb
+    refine card_le_one_of_ok_mem_evalPerLeftRow hb (Plan.atMostOneRow_sound h M hM ρ bl hbl)
+      fun _ _ _ hmi => ?_
+    obtain ⟨_, _, _, _, _, hj, rfl⟩ := exists_of_ok_mem_perLeftRow hmi
+    simpa only [Multiset.coe_card] using DepKind.joinRows_length_le_one hj (.inl rfl)
+  | _, .depJoin k l r _, h => fun M hM ρ b hb => by
+    simp only [Plan.atMostOneRow, Bool.and_eq_true, Bool.or_eq_true] at h
+    obtain ⟨bl, hbl, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    refine card_le_one_of_ok_mem_evalPerLeftRow hb (Plan.atMostOneRow_sound h.1 M hM ρ bl hbl)
+      fun x _ _ hmi => ?_
+    obtain ⟨br, hbr, _, hlen, _, hj, rfl⟩ := exists_of_ok_mem_perLeftRow hmi
+    refine (Multiset.coe_card _).trans_le (DepKind.joinRows_length_le_one hj ?_)
+    exact h.2.imp id fun hr => hlen ▸ Plan.atMostOneRow_sound hr M hM (.row x ρ) br hbr
+  | _, .letRel _ body, h => fun M hM ρ b hb => by
+    simp only [Plan.atMostOneRow] at h
+    obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact Plan.atMostOneRow_sound h M hM (.rel xs ρ) b hb
+  | _, .relRef _, h => by cases h
   | _, .setOp .union all l r, h => fun M hM ρ b hb => by
     simp only [Plan.atMostOneRow, Bool.or_eq_true, Bool.and_eq_true] at h
     obtain ⟨bl, br, hbl, hbr, hout⟩ := Outcomes.ok_mem_both.mp hb
@@ -1013,6 +1039,45 @@ theorem Plan.uniqueKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     rw [← hrs] at hr
     exact nodup_outerJoinRows_left cols hr hlen hl
   | _, _, .join .full _ _ _, _, h => by cases h
+  | _, _, .join .semi l _ _, _, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    obtain ⟨bl, _, hbl, _, hb⟩ := Outcomes.ok_mem_both.mp hb
+    exact Multiset.nodup_of_le (Multiset.map_le_map (le_of_ok_mem_evalPerLeftRow_semi hb))
+      (Plan.uniqueKeys_sound h M hM ρ bl hbl)
+  | _, _, .join .anti l _ _, _, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    obtain ⟨bl, _, hbl, _, hb⟩ := Outcomes.ok_mem_both.mp hb
+    exact Multiset.nodup_of_le (Multiset.map_le_map (le_of_ok_mem_evalPerLeftRow_anti hb))
+      (Plan.uniqueKeys_sound h M hM ρ bl hbl)
+  | _, _, .join .antiNA l _ _, _, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    obtain ⟨bl, _, hbl, _, hb⟩ := Outcomes.ok_mem_both.mp hb
+    exact Multiset.nodup_of_le (Multiset.map_le_map (le_of_ok_mem_evalPerLeftRow_antiNA hb))
+      (Plan.uniqueKeys_sound h M hM ρ bl hbl)
+  | _, _, .depJoin .semi l _ _, _, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    obtain ⟨bl, hbl, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact Multiset.nodup_of_le (Multiset.map_le_map (le_of_ok_mem_evalPerLeftRow_semi hb))
+      (Plan.uniqueKeys_sound h M hM ρ bl hbl)
+  | _, _, .depJoin .anti l _ _, _, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    obtain ⟨bl, hbl, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact Multiset.nodup_of_le (Multiset.map_le_map (le_of_ok_mem_evalPerLeftRow_anti hb))
+      (Plan.uniqueKeys_sound h M hM ρ bl hbl)
+  | _, _, .depJoin .antiNA l _ _, _, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    obtain ⟨bl, hbl, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact Multiset.nodup_of_le (Multiset.map_le_map (le_of_ok_mem_evalPerLeftRow_antiNA hb))
+      (Plan.uniqueKeys_sound h M hM ρ bl hbl)
+  | _, _, .join .mark _ _ _, _, h | _, _, .join .mark2 _ _ _, _, h
+  | _, _, .join .single _ _ _, _, h | _, _, .depJoin .inner _ _ _, _, h
+  | _, _, .depJoin .left _ _ _, _, h | _, _, .depJoin .mark _ _ _, _, h
+  | _, _, .depJoin .mark2 _ _ _, _, h | _, _, .depJoin .single _ _ _, _, h
+  | _, _, .relRef _, _, h => by cases h
+  | _, _, .letRel _ body, _, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact Plan.uniqueKeys_sound h M hM (.rel xs ρ) b hb
   | s, _, .setOp .union false _ _, _, h => fun _ _ _ b hb => by
     obtain ⟨_, _, _, _, out, hrep, hout⟩ := Outcomes.ok_mem_both.mp hb
     cases hout
@@ -1134,8 +1199,66 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
   | _, _, _, .join .full _ _ _, _, _, h => fun M hM ρ b hb _ hr₁ _ hr₂ hkey =>
     funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
-  | _, _, _, .aggregate _ _ _, _, _, h => fun M hM ρ b hb _ hr₁ _ hr₂ hkey =>
-    funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
+  | _, _, _, .aggregate _ _ _, _, _, h | _, _, _, .join .mark _ _ _, _, _, h
+  | _, _, _, .join .mark2 _ _ _, _, _, h | _, _, _, .join .single _ _ _, _, _, h
+  | _, _, _, .depJoin .inner _ _ _, _, _, h | _, _, _, .depJoin .left _ _ _, _, _, h
+  | _, _, _, .depJoin .mark _ _ _, _, _, h | _, _, _, .depJoin .mark2 _ _ _, _, _, h
+  | _, _, _, .depJoin .single _ _ _, _, _, h | _, _, _, .relRef _, _, _, h =>
+    fun M hM ρ b hb _ hr₁ _ hr₂ hkey => funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
+  | _, _, _, .join .semi l _ _, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hl
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · obtain ⟨bl, _, hbl, _, hjoin⟩ := Outcomes.ok_mem_both.mp hb
+      have hle := le_of_ok_mem_evalPerLeftRow_semi hjoin
+      exact Plan.funcDepCol_sound hl M hM ρ bl hbl
+        r₁ (Multiset.mem_of_le hle hr₁) r₂ (Multiset.mem_of_le hle hr₂) hkey
+  | _, _, _, .join .anti l _ _, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hl
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · obtain ⟨bl, _, hbl, _, hjoin⟩ := Outcomes.ok_mem_both.mp hb
+      have hle := le_of_ok_mem_evalPerLeftRow_anti hjoin
+      exact Plan.funcDepCol_sound hl M hM ρ bl hbl
+        r₁ (Multiset.mem_of_le hle hr₁) r₂ (Multiset.mem_of_le hle hr₂) hkey
+  | _, _, _, .join .antiNA l _ _, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hl
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · obtain ⟨bl, _, hbl, _, hjoin⟩ := Outcomes.ok_mem_both.mp hb
+      have hle := le_of_ok_mem_evalPerLeftRow_antiNA hjoin
+      exact Plan.funcDepCol_sound hl M hM ρ bl hbl
+        r₁ (Multiset.mem_of_le hle hr₁) r₂ (Multiset.mem_of_le hle hr₂) hkey
+  | _, _, _, .depJoin .semi l _ _, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hl
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · obtain ⟨bl, hbl, hjoin⟩ := Outcomes.ok_mem_bind.mp hb
+      have hle := le_of_ok_mem_evalPerLeftRow_semi hjoin
+      exact Plan.funcDepCol_sound hl M hM ρ bl hbl
+        r₁ (Multiset.mem_of_le hle hr₁) r₂ (Multiset.mem_of_le hle hr₂) hkey
+  | _, _, _, .depJoin .anti l _ _, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hl
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · obtain ⟨bl, hbl, hjoin⟩ := Outcomes.ok_mem_bind.mp hb
+      have hle := le_of_ok_mem_evalPerLeftRow_anti hjoin
+      exact Plan.funcDepCol_sound hl M hM ρ bl hbl
+        r₁ (Multiset.mem_of_le hle hr₁) r₂ (Multiset.mem_of_le hle hr₂) hkey
+  | _, _, _, .depJoin .antiNA l _ _, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hl
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · obtain ⟨bl, hbl, hjoin⟩ := Outcomes.ok_mem_bind.mp hb
+      have hle := le_of_ok_mem_evalPerLeftRow_antiNA hjoin
+      exact Plan.funcDepCol_sound hl M hM ρ bl hbl
+        r₁ (Multiset.mem_of_le hle hr₁) r₂ (Multiset.mem_of_le hle hr₂) hkey
+  | _, _, _, .letRel _ body, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hbody
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · obtain ⟨_, _, xs, _, hbody'⟩ := Outcomes.ok_mem_bind.mp hb
+      exact Plan.funcDepCol_sound hbody M hM (.rel xs ρ) b hbody' r₁ hr₁ r₂ hr₂ hkey
   | _, _, _, .filter p' e, lhs, col, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
     simp only [Plan.funcDepCol, Bool.or_eq_true] at h
     rcases h with hbase | hp

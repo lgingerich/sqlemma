@@ -42,13 +42,26 @@ def Plan.isEmptyValues {Γ : Ctx D} {s : Schema D} : Plan D Γ s → Bool
   | .values .nil => true
   | _ => false
 
+/-- Whether a join of kind `k`, evaluated one left row at a time, outputs at most
+one row for each left row whatever its right rows are: every kind but `inner` and
+`left` (`DepKind.joinRows`). -/
+def DepKind.oneRowPerLeft : DepKind → Bool
+  | .inner | .left => false
+  | .semi | .anti | .antiNA | .mark | .mark2 | .single => true
+
 /-- Whether a plan is guaranteed to return at most one row under constraints `C`
 (`SPEC.md` §7).
 
 Conservative simplifications:
 * `VALUES` checks only zero-row and one-row literals.
 * `UNION` checks only an empty `.values .nil` input on either side.
-* `FULL OUTER JOIN` returns `false` (unmatched rows from both sides can yield two rows). -/
+* `FULL OUTER JOIN` returns `false` (unmatched rows from both sides can yield two rows).
+* The joins of M3.2 and `depJoin` output at most one row per left row
+  (`DepKind.oneRowPerLeft`), or, for `inner` and `left`, per left and right row;
+  a `depJoin`'s right side must then have at most one row under every left row.
+* `relRef` is answered `false`: the analysis does not look at the bound plan. The
+  upgrade is to carry what is known about each relation variable down from its
+  `letRel`. -/
 def Plan.atMostOneRow (C : List (Constraint D)) {Γ : Ctx D} :
     {s : Schema D} → Plan D Γ s → Bool
   | _, .scan t => Constraint.tableHasEmptyKey C t
@@ -61,6 +74,15 @@ def Plan.atMostOneRow (C : List (Constraint D)) {Γ : Ctx D} :
   | _, .join .inner l r _ => Plan.atMostOneRow C l && Plan.atMostOneRow C r
   | _, .join .left l r _ => Plan.atMostOneRow C l && Plan.atMostOneRow C r
   | _, .join .full _ _ _ => false
+  | _, .join .semi l _ _ => Plan.atMostOneRow C l
+  | _, .join .anti l _ _ => Plan.atMostOneRow C l
+  | _, .join .antiNA l _ _ => Plan.atMostOneRow C l
+  | _, .join .mark l _ _ => Plan.atMostOneRow C l
+  | _, .join .mark2 l _ _ => Plan.atMostOneRow C l
+  | _, .join .single l _ _ => Plan.atMostOneRow C l
+  | _, .depJoin k l r _ => Plan.atMostOneRow C l && (k.oneRowPerLeft || Plan.atMostOneRow C r)
+  | _, .letRel _ body => Plan.atMostOneRow C body
+  | _, .relRef _ => false
   | _, .setOp .union _ l r =>
     (l.isEmptyValues && Plan.atMostOneRow C r) ||
       (r.isEmptyValues && Plan.atMostOneRow C l)
@@ -82,7 +104,13 @@ Conservative simplifications:
   injective expressions.
 * `join` checks only that `cols` contains a unique key of each side (`inner`/`left`),
   not equi-join key transfer across the join condition; `full` returns `false` unless
-  the input is empty/singleton. -/
+  the input is empty/singleton.
+* `semi`, `anti` and `antiNA` joins, dependent or not, output a sub-bag of their
+  left input, so a key of the left input is one of theirs. The other M3.2 kinds
+  and dependent `inner`/`left` answer `false`; the upgrade for `mark`, `mark2` and
+  `single` is that each outputs one row per left row extending it, so a key of the
+  left columns carries over, as `join .left` checks with `Cols.filterLeft`.
+  `relRef` answers `false`, as in `Plan.atMostOneRow`. -/
 def Plan.uniqueKeys (C : List (Constraint D)) {Γ : Ctx D} :
     {s ks : Schema D} → Plan D Γ s → Cols s ks → Bool
   | _, _, .scan t, cols => Constraint.tableHasUnique C t cols
@@ -101,6 +129,22 @@ def Plan.uniqueKeys (C : List (Constraint D)) {Γ : Ctx D} :
   | _, _, .join .left l r _, cols =>
     Plan.uniqueKeys C l cols.filterLeft.2 && Plan.uniqueKeys C r cols.filterRight.2
   | _, _, .join .full _ _ _, _ => false
+  | _, _, .join .semi l _ _, cols => Plan.uniqueKeys C l cols
+  | _, _, .join .anti l _ _, cols => Plan.uniqueKeys C l cols
+  | _, _, .join .antiNA l _ _, cols => Plan.uniqueKeys C l cols
+  | _, _, .join .mark _ _ _, _ => false
+  | _, _, .join .mark2 _ _ _, _ => false
+  | _, _, .join .single _ _ _, _ => false
+  | _, _, .depJoin .semi l _ _, cols => Plan.uniqueKeys C l cols
+  | _, _, .depJoin .anti l _ _, cols => Plan.uniqueKeys C l cols
+  | _, _, .depJoin .antiNA l _ _, cols => Plan.uniqueKeys C l cols
+  | _, _, .depJoin .inner _ _ _, _ => false
+  | _, _, .depJoin .left _ _ _, _ => false
+  | _, _, .depJoin .mark _ _ _, _ => false
+  | _, _, .depJoin .mark2 _ _ _, _ => false
+  | _, _, .depJoin .single _ _ _, _ => false
+  | _, _, .letRel _ body, cols => Plan.uniqueKeys C body cols
+  | _, _, .relRef _, _ => false
   | s, _, .setOp .union false _ _, cols => (Cols.id s).subset cols
   | _, _, .setOp .union true l r, cols =>
     (l.isEmptyValues && Plan.uniqueKeys C r cols) ||
@@ -161,8 +205,36 @@ def Plan.funcDepCol (C : List (Constraint D)) {Γ : Ctx D} :
       | .inr _ => false
   | _, _, _, .join .full l r c, lhs, col =>
     lhs.contains col || Plan.uniqueKeys C (.join .full l r c) lhs
+  | _, _, _, .join .semi l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.join .semi l r c) lhs || Plan.funcDepCol C l lhs col
+  | _, _, _, .join .anti l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.join .anti l r c) lhs || Plan.funcDepCol C l lhs col
+  | _, _, _, .join .antiNA l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.join .antiNA l r c) lhs ||
+      Plan.funcDepCol C l lhs col
+  | _, _, _, .join .mark l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.join .mark l r c) lhs
+  | _, _, _, .join .mark2 l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.join .mark2 l r c) lhs
+  | _, _, _, .join .single l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.join .single l r c) lhs
   | _, _, _, .aggregate p' g aggs, lhs, col =>
     lhs.contains col || Plan.uniqueKeys C (.aggregate p' g aggs) lhs
+  | _, _, _, .depJoin .semi l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.depJoin .semi l r c) lhs ||
+      Plan.funcDepCol C l lhs col
+  | _, _, _, .depJoin .anti l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.depJoin .anti l r c) lhs ||
+      Plan.funcDepCol C l lhs col
+  | _, _, _, .depJoin .antiNA l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.depJoin .antiNA l r c) lhs ||
+      Plan.funcDepCol C l lhs col
+  | _, _, _, .depJoin k l r c, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.depJoin k l r c) lhs
+  | _, _, _, .letRel b body, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.letRel b body) lhs || Plan.funcDepCol C body lhs col
+  | _, _, _, .relRef v, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.relRef v) lhs
 
 /-- Whether functional dependency `lhs → rhs` is guaranteed on plan `p` under
 constraints `C` (`SPEC.md` §7): any two rows agreeing on `lhs` by grouping-key

@@ -121,7 +121,7 @@ of its plan (`Plan.rowBound`) exceeds `maxRows`: its rows, `tooLarge`, or `error
 for the SQL runtime error. -/
 def run (maxRows : Nat) (st : State D) {out : Schema D} (q : Query D out) :
     Except Response (List (Row D out)) := do
-  let (_, bound) := Plan.rowBound st.size q.plan
+  let (_, bound) := Plan.rowBound st.size [] q.plan
   if bound > maxRows then throw (.tooLarge bound)
   match execQ fe.env st.db q with
   | .ok rows => pure rows

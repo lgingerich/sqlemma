@@ -3,6 +3,7 @@ module
 public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.BagFilter
+public import Sqlemma.Core.JoinRows
 public import Sqlemma.Core.Lawful
 public import Sqlemma.Core.OuterJoin
 
@@ -141,19 +142,38 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
       error_not_mem_distinctOutcomes b
   | _, .join .inner l r c, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h
-    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1) (eval_errorFree M ρ r h.1.2)
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1.2) (eval_errorFree M ρ r h.1.2)
       fun _ _ _ _ => error_not_mem_evalBagFilter fun xy =>
         Outcomes.error_not_mem_map (evalE_errorFree M (.row xy ρ) c h.2)
   | _, .join .left l r c, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h
-    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1) (eval_errorFree M ρ r h.1.2)
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1.2) (eval_errorFree M ρ r h.1.2)
       fun bl br _ _ => error_not_mem_evalOuterJoin false bl br fun x y =>
         Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
   | _, .join .full l r c, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h
-    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1) (eval_errorFree M ρ r h.1.2)
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1.2) (eval_errorFree M ρ r h.1.2)
       fun bl br _ _ => error_not_mem_evalOuterJoin true bl br fun x y =>
         Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
+  | _, .join .semi l r c, h | _, .join .anti l r c, h | _, .join .antiNA l r c, h
+  | _, .join .mark l r c, h | _, .join .mark2 l r c, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1.2) (eval_errorFree M ρ r h.1.2)
+      fun bl _ _ _ => error_not_mem_evalPerLeftRow (by decide) bl
+        (fun _ => Outcomes.error_not_mem_pure _) fun x y =>
+          Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
+  | _, .join .single _ _ _, h => by
+    simp only [Plan.errorFree, bne_self_eq_false, Bool.false_and, Bool.false_eq_true] at h
+  | _, .depJoin k l r c, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true, bne_iff_ne] at h
+    exact Outcomes.error_not_mem_bind (eval_errorFree M ρ l h.1.1.2) fun bl _ =>
+      error_not_mem_evalPerLeftRow h.1.1.1 bl (fun x => eval_errorFree M (.row x ρ) r h.1.2)
+        fun x y => Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
+  | _, .letRel b body, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_bind (eval_errorFree M ρ b h.1) fun _ _ =>
+      error_not_mem_overLists fun xs => eval_errorFree M (.rel xs ρ) body h.2
+  | _, .relRef _, _ => Outcomes.error_not_mem_pure _
   | _, .setOp .union all l r, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h
     refine Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1) (eval_errorFree M ρ r h.2)

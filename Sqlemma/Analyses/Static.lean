@@ -91,9 +91,13 @@ def Exprs.errorFree {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
   | _, .cons e es => e.errorFree && es.errorFree
 
 /-- Whether a plan is guaranteed never to raise a runtime error (`SPEC.md` §7):
-every expression in it is error-free.
+every expression in it is error-free, and it has no `single` join, which fails on
+a left row with two matches.
 
-Deliberately conservative: an expression must be error-free on every row of its
+Deliberately conservative: a `single` join is answered `false` even over a right
+side with at most one row; the upgrade is to accept it when `Plan.atMostOneRow`
+holds of the right side, which needs this analysis to take constraints. An
+expression must be error-free on every row of its
 type, not only on the rows its input can produce. So `π[1 / x](σ[x <> 0](p))`
 and a failing filter over an empty input are both answered `false`, although
 neither can fail. The ceiling is plans whose expressions are each
@@ -106,10 +110,13 @@ def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .filter p e => p.errorFree && e.errorFree
   | _, .project p es => p.errorFree && es.errorFree
   | _, .distinct p => p.errorFree
-  | _, .join _ l r c => l.errorFree && r.errorFree && c.errorFree
+  | _, .join k l r c => k != .single && l.errorFree && r.errorFree && c.errorFree
   | _, .setOp _ _ l r => l.errorFree && r.errorFree
   | _, .limit p _ _ _ => p.errorFree
   | _, .aggregate p _ aggs => p.errorFree && aggs.errorFree
+  | _, .depJoin k l r c => k != .single && l.errorFree && r.errorFree && c.errorFree
+  | _, .letRel b body => b.errorFree && body.errorFree
+  | _, .relRef _ => true
 
 /-- Whether every row of a `values` plan is guaranteed never to raise a runtime error. -/
 def Rows.errorFree {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
@@ -294,6 +301,34 @@ def ColSet.vars {Γ : Ctx D} {s : Schema D} (n : ColSet s) :
   | _, .here c => n.contains c
   | _, .there _ => false
 
+/-- The columns guaranteed non-`NULL` in the output of a join of kind `k` that is
+evaluated one left row at a time (`DepKind.joinRows`), given the non-`NULL`
+columns `nl` of its left input. Every output row extends a left row, so every
+left column of `nl` stays non-`NULL`; `mark2`'s flag is never `NULL`.
+
+Deliberately conservative: a right column is never tracked, not even for
+`inner`, whose matched right rows are non-`NULL` wherever the right input is or
+the condition rejects a `NULL`. The upgrade is to pass in the right input's
+columns and the condition, as `Plan.notNullColsWith` does for `join inner`. -/
+def DepKind.notNullCols {a b : Schema D} (nl : ColSet a) :
+    (k : DepKind) → ColSet (k.toJoin.out D a b)
+  | .inner | .left | .single =>
+    .ofFn (a ++ b) fun i =>
+      match i.split with
+      | .inl ca => nl.contains ca
+      | .inr _ => false
+  | .semi | .anti | .antiNA => nl
+  | .mark =>
+    .ofFn (a ++ [D.boolTy]) fun i =>
+      match i.split with
+      | .inl ca => nl.contains ca
+      | .inr _ => false
+  | .mark2 =>
+    .ofFn (a ++ [D.boolTy]) fun i =>
+      match i.split with
+      | .inl ca => nl.contains ca
+      | .inr _ => true
+
 mutual
 
 /-- The columns of a plan that are guaranteed never to be `NULL`, for all
@@ -307,7 +342,10 @@ Deliberately conservative:
   that analysis's ceiling.
 * `project` and `values` use `Expr.notNull`, with its ceiling. The variables of
   outer frames are taken to be possibly `NULL`; the upgrade, needed from M3 for
-  correlated subplans, is to pass in what is known about them. -/
+  correlated subplans, is to pass in what is known about them.
+* The joins of M3.2 and every `depJoin` keep their left input's columns
+  (`DepKind.notNullCols`), with that function's ceiling. `letRel` has its body's
+  columns, and `relRef` none: the analysis does not look at the bound plan. -/
 def Plan.notNullColsWith (C : List (Constraint D)) {Γ : Ctx D} :
     {s : Schema D} → Plan D Γ s → ColSet s
   | _, .scan t => .ofFn t.schema (Constraint.tableColNotNull C t)
@@ -334,6 +372,15 @@ def Plan.notNullColsWith (C : List (Constraint D)) {Γ : Ctx D} :
         | .inr _ => false
   | _, .join .full (a := a) (b := b) _ _ _ =>
     .ofFn (a ++ b) fun _ => false
+  | _, .join .semi (b := b) l _ _ => DepKind.semi.notNullCols (b := b) (l.notNullColsWith C)
+  | _, .join .anti (b := b) l _ _ => DepKind.anti.notNullCols (b := b) (l.notNullColsWith C)
+  | _, .join .antiNA (b := b) l _ _ => DepKind.antiNA.notNullCols (b := b) (l.notNullColsWith C)
+  | _, .join .mark (b := b) l _ _ => DepKind.mark.notNullCols (b := b) (l.notNullColsWith C)
+  | _, .join .mark2 (b := b) l _ _ => DepKind.mark2.notNullCols (b := b) (l.notNullColsWith C)
+  | _, .join .single (b := b) l _ _ => DepKind.single.notNullCols (b := b) (l.notNullColsWith C)
+  | _, .depJoin k (b := b) l _ _ => k.notNullCols (b := b) (l.notNullColsWith C)
+  | _, .letRel _ body => body.notNullColsWith C
+  | s, .relRef _ => .ofFn s fun _ => false
   | s, .setOp .union _ l r =>
     let nl := l.notNullColsWith C
     let nr := r.notNullColsWith C
@@ -467,7 +514,16 @@ def Exprs.deterministic {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Boo
 expressions are deterministic, and it has no `distinct` or `UNION` without
 `ALL` over a schema that contains a type whose grouping key is not injective
 (`D.keyIsId t = false`), no order-dependent `limit`, and no aggregate whose
-result depends on the order of its input. -/
+result depends on the order of its input. A join of any kind, dependent or not,
+is deterministic when its inputs and condition are: its output depends on each
+left row's right rows and truth values only as a bag.
+
+Deliberately conservative: `letRel` is answered `false`. Its body is evaluated
+on every list presentation of the bound bag, and showing that the body's
+outcomes do not depend on the presentation needs a lemma that `eval` reads a
+relation variable only as a bag. The upgrade is that lemma (a renaming
+agreement that compares relation frames as bags), after which `letRel` is
+deterministic when its two plans are. -/
 def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .scan _ => true
   | _, .values rs => rs.deterministic
@@ -485,6 +541,9 @@ def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
       match g with
       | .scalar => true
       | .keys _ => ks.all D.keyIsId
+  | _, .depJoin _ l r c => l.deterministic && r.deterministic && c.deterministic
+  | _, .letRel _ _ => false
+  | _, .relRef _ => true
 
 /-- Whether every row of a `values` plan is guaranteed to have at most one outcome. -/
 def Rows.deterministic {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool

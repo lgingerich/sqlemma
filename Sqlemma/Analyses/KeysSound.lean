@@ -5,6 +5,7 @@ public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.ExecSound
+public import Sqlemma.Core.JoinRows
 public import Sqlemma.Core.Outcomes
 
 /-!
@@ -302,6 +303,20 @@ private theorem evalBagMap_subsingleton {α β : Type} (b : Multiset α)
   rw [← Multiset.coe_toList b, evalBagMap_ofList]
   exact subsingleton_map (evalListMap_subsingleton hsub b.toList)
 
+/-- A per-left-row join whose right side and condition each have at most one
+outcome has at most one outcome: its output reads each left row's pairs only as a
+bag (`perLeftRow_eq_bag`). -/
+private theorem evalPerLeftRow_subsingleton {a b : Schema D} (k : DepKind) (bl : Bag D a)
+    {right : Row D a → Outcomes (Bag D b)} {p : Row D a → Row D b → Outcomes (Option Bool)}
+    (hr : ∀ x, (right x).Subsingleton) (hp : ∀ x y, (p x y).Subsingleton) :
+    (evalPerLeftRow k bl right p).Subsingleton := by
+  rw [evalPerLeftRow_eq]
+  refine subsingleton_map (evalBagMap_subsingleton bl fun x => ?_)
+  rw [perLeftRow_eq_bag]
+  exact Outcomes.subsingleton_bind (hr x) fun br =>
+    Outcomes.subsingleton_bind (evalBagMap_subsingleton br fun y => subsingleton_map (hp x y))
+      fun mb => Quotient.inductionOn mb fun _ => Set.subsingleton_singleton
+
 private theorem intersectOutcomes_subsingleton [LawfulDialect D] {s : Schema D}
     (hs : s.all D.keyIsId = true) (all : Bool) (bl br : Bag D s) :
     (intersectOutcomes all bl br).Subsingleton := by
@@ -492,6 +507,23 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
       (eval_subsingleton_of_deterministic M ρ r h.1.2)
       fun bl br => evalOuterJoin_subsingleton true bl br fun x y =>
         subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2)
+  | _, .join .semi l r c, h | _, .join .anti l r c, h | _, .join .antiNA l r c, h
+  | _, .join .mark l r c, h | _, .join .mark2 l r c, h | _, .join .single l r c, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_both
+      (eval_subsingleton_of_deterministic M ρ l h.1.1)
+      (eval_subsingleton_of_deterministic M ρ r h.1.2)
+      fun bl _ => evalPerLeftRow_subsingleton _ bl (fun _ => Set.subsingleton_singleton)
+        fun x y =>
+          subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2)
+  | _, .depJoin k l r c, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ l h.1.1) fun bl =>
+      evalPerLeftRow_subsingleton k bl
+        (fun x => eval_subsingleton_of_deterministic M (.row x ρ) r h.1.2) fun x y =>
+          subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2)
+  | _, .letRel _ _, h => by cases h
+  | _, .relRef _, _ => Set.subsingleton_singleton
   | _, .setOp .union all l r, h => by
     simp only [Plan.deterministic, Bool.and_eq_true, Bool.or_eq_true] at h
     refine Outcomes.subsingleton_both

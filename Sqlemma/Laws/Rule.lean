@@ -216,6 +216,12 @@ theorem Plan.rewriteExpr_sound [LawfulDialect D] {C : List (Constraint D)} {r : 
   | join k l r' c =>
     obtain ⟨⟨c', _⟩, hc, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
     exact join_congr k (Rel.refl g C l) (Rel.refl g C r') (Expr.rewriteFirst_sound hr c c' g hc)
+  | depJoin k l r' c =>
+    obtain ⟨⟨c', _⟩, hc, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact depJoin_congr k (Rel.refl g C l) (Rel.refl g C r')
+      (Expr.rewriteFirst_sound hr c c' g hc)
+  | letRel _ _ => nomatch h
+  | relRef _ => nomatch h
   | setOp _ _ _ _ => nomatch h
   | limit _ _ _ _ => nomatch h
   | aggregate _ _ _ => nomatch h

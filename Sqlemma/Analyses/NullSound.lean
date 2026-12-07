@@ -3,6 +3,7 @@ module
 public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.BagFilter
+public import Sqlemma.Core.JoinRows
 public import Sqlemma.Core.OuterJoin
 public import Sqlemma.Core.Truth
 
@@ -385,6 +386,80 @@ private theorem Row.get_ne_none_of_key_eq : {s : Schema D} → {x y : Row D s} �
   | _ :: _, .cons _ xs, .cons _ ys, h, _, .there i, hx =>
     Row.get_ne_none_of_key_eq (HList.cons.inj h).2 i hx
 
+/-- A row `x ++ y` is non-`NULL` at a column that is non-`NULL` in its part. -/
+private theorem Row.get_append_ne_none {a b : Schema D} {x : Row D a} {y : Row D b} {t : D.Ty}
+    (i : Col (a ++ b) t) (hl : ∀ ca, i.split = .inl ca → x.get ca ≠ none)
+    (hr : ∀ cb, i.split = .inr cb → y.get cb ≠ none) : (Row.append x y).get i ≠ none := by
+  cases hs : i.split with
+  | inl ca => rw [← Col.eq_inl_of_split i hs, Row.get_append_inl]; exact hl ca hs
+  | inr cb => rw [← Col.eq_inr_of_split i hs, Row.get_append_inr]; exact hr cb hs
+
+/-- Every row `joinRows` outputs for a left row `x` is non-`NULL` at the columns of
+`k.notNullCols nl`, when `x` is at the columns of `nl`. -/
+private theorem DepKind.joinRows_notNullCols {a b : Schema D} (nl : ColSet a) (k : DepKind)
+    {x : Row D a} (hx : ∀ (t : D.Ty) (c : Col a t), nl.contains c = true → x.get c ≠ none)
+    {ms : List (Row D b × Option Bool)} {out : List (Row D (k.toJoin.out D a b))}
+    (hj : k.joinRows x ms = .ok out) {r : Row D (k.toJoin.out D a b)} (hr : r ∈ out)
+    (t : D.Ty) (i : Col (k.toJoin.out D a b) t) (h : (k.notNullCols (b := b) nl).contains i = true) :
+    r.get i ≠ none := by
+  -- An output row that extends `x` by `y`: non-`NULL` at the left columns of `nl`,
+  -- and at the right columns where `hy` says so.
+  have hext : ∀ {b' : Schema D} (y : Row D b') (nr : {t : D.Ty} → Col b' t → Bool),
+      (∀ {u : D.Ty} (cb : Col b' u), nr cb = true → y.get cb ≠ none) → ∀ (i : Col (a ++ b') t),
+      (ColSet.ofFn (a ++ b') fun i => match i.split with
+        | .inl ca => nl.contains ca
+        | .inr cb => nr cb).contains i = true →
+      (Row.append x y).get i ≠ none := by
+    intro b' y nr hy i hi
+    rw [ColSet.contains_ofFn] at hi
+    refine Row.get_append_ne_none i (fun ca hs => ?_) (fun cb hs => ?_)
+    · rw [hs] at hi
+      exact hx _ ca hi
+    · rw [hs] at hi
+      exact hy cb hi
+  cases k with
+  | inner =>
+    obtain ⟨m, _, rfl⟩ := List.mem_map.mp ((Except.ok.inj hj).symm ▸ hr)
+    exact hext m.1 (fun _ => false) (fun _ hc => nomatch hc) i h
+  | left =>
+    simp only [DepKind.joinRows] at hj
+    split at hj
+    · cases List.mem_singleton.mp ((Except.ok.inj hj).symm ▸ hr)
+      exact hext _ (fun _ => false) (fun _ hc => nomatch hc) i h
+    · obtain ⟨m, _, rfl⟩ := List.mem_map.mp ((Except.ok.inj hj).symm ▸ hr)
+      exact hext m.1 (fun _ => false) (fun _ hc => nomatch hc) i h
+  | single =>
+    simp only [DepKind.joinRows] at hj
+    split at hj
+    · cases List.mem_singleton.mp ((Except.ok.inj hj).symm ▸ hr)
+      exact hext _ (fun _ => false) (fun _ hc => nomatch hc) i h
+    · cases List.mem_singleton.mp ((Except.ok.inj hj).symm ▸ hr)
+      exact hext _ (fun _ => false) (fun _ hc => nomatch hc) i h
+    · cases hj
+  | mark =>
+    cases List.mem_singleton.mp ((Except.ok.inj hj).symm ▸ hr)
+    simp only [DepKind.notNullCols, ColSet.contains_ofFn] at h
+    refine Row.get_append_ne_none i (fun ca hs => ?_) (fun cb hs => ?_)
+    · rw [hs] at h
+      exact hx _ ca h
+    · rw [hs] at h
+      cases h
+  | mark2 =>
+    cases List.mem_singleton.mp ((Except.ok.inj hj).symm ▸ hr)
+    refine Row.get_append_ne_none i (fun ca hs => ?_) (fun cb _ => ?_)
+    · simp only [DepKind.notNullCols, ColSet.contains_ofFn, hs] at h
+      exact hx _ ca h
+    · cases cb with
+      | here => exact Option.some_ne_none _
+      | there c => nomatch c
+  | semi | anti | antiNA =>
+    simp only [DepKind.joinRows] at hj
+    have hout := (Except.ok.inj hj).symm
+    split at hout <;> subst hout
+    all_goals first
+      | (cases List.mem_singleton.mp hr; exact hx t i h)
+      | exact absurd hr List.not_mem_nil
+
 mutual
 
 /-- No row a plan returns is `NULL` at a column of `p.notNullColsWith C` under `M ⊨ C`. -/
@@ -457,6 +532,27 @@ theorem eval_notNullColsWith [LawfulDialect D] (C : List (Constraint D)) (M : Mo
       · rw [Row.get_append_inl]
         exact eval_notNullColsWith C M hM ρ l bl hbl x hxbl t ca h
   | _, .join .full _ _ _, _, _, _, _, _, _, h => by
+    simp only [Plan.notNullColsWith, ColSet.contains_ofFn, Bool.false_eq_true] at h
+  | _, .join .semi l _ _, b, hb, r, hr, t, i, h | _, .join .anti l _ _, b, hb, r, hr, t, i, h
+  | _, .join .antiNA l _ _, b, hb, r, hr, t, i, h | _, .join .mark l _ _, b, hb, r, hr, t, i, h
+  | _, .join .mark2 l _ _, b, hb, r, hr, t, i, h
+  | _, .join .single l _ _, b, hb, r, hr, t, i, h => by
+    simp only [Plan.notNullColsWith] at h
+    obtain ⟨bl, _, hbl, _, hb⟩ := Outcomes.ok_mem_both.mp hb
+    obtain ⟨x, hx, _, _, hj, hrout⟩ := mem_of_ok_mem_evalPerLeftRow hb hr
+    exact DepKind.joinRows_notNullCols _ _ (eval_notNullColsWith C M hM ρ l bl hbl x hx) hj hrout
+      t i h
+  | _, .depJoin k l _ _, b, hb, r, hr, t, i, h => by
+    simp only [Plan.notNullColsWith] at h
+    obtain ⟨bl, hbl, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨x, hx, _, _, hj, hrout⟩ := mem_of_ok_mem_evalPerLeftRow hb hr
+    exact DepKind.joinRows_notNullCols _ k (eval_notNullColsWith C M hM ρ l bl hbl x hx) hj hrout
+      t i h
+  | _, .letRel _ body, b, hb, r, hr, t, i, h => by
+    simp only [Plan.notNullColsWith] at h
+    obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact eval_notNullColsWith C M hM (.rel xs ρ) body b hb r hr t i h
+  | _, .relRef _, _, _, _, _, _, _, h => by
     simp only [Plan.notNullColsWith, ColSet.contains_ofFn, Bool.false_eq_true] at h
   | _, .setOp .union all l r', b, hb, r, hr, t, i, h => by
     obtain ⟨bl, br, hbl, hbr, hb⟩ := Outcomes.ok_mem_both.mp hb

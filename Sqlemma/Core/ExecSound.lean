@@ -511,6 +511,54 @@ private theorem product_map_append {a b : Schema D} (ls : List (Row D a)) (rs : 
     simp only [List.flatMap_cons, List.map_append, List.map_map, ih]
     rfl
 
+/-- `mapM` over a mapped computation is the mapped `mapM`. -/
+private theorem list_mapM_except_map {α β γ : Type} (f : α → Except Unit β) (h : β → γ) :
+    ∀ xs : List α, xs.mapM (fun x => (f x).map h) = (xs.mapM f).map (List.map h)
+  | [] => rfl
+  | x :: xs => by
+    rw [List.mapM_cons, List.mapM_cons, list_mapM_except_map f h xs]
+    cases f x <;> cases xs.mapM f <;> rfl
+
+/-- `exec` joins one left row at a time as `evalPerLeftRow` does, given a right
+side and a condition whose results on each row are outcomes of their `eval`
+counterparts. This is the step of every `join` kind but `inner`, `left` and
+`full`, and of `depJoin`. -/
+private theorem execPerLeftRow_mem {a b : Schema D} (k : DepKind) (ls : List (Row D a))
+    (right : Row D a → Except Unit (List (Row D b))) (Right : Row D a → Outcomes (Bag D b))
+    (hr : ∀ x, (right x).map Multiset.ofList ∈ Right x)
+    (p : Row D a → Row D b → Except Unit (Option Bool))
+    (P : Row D a → Row D b → Outcomes (Option Bool)) (hp : ∀ x y, p x y ∈ P x y) :
+    (execPerLeftRow k ls right p).map Multiset.ofList ∈
+      evalPerLeftRow k (ls : Bag D a) Right P := by
+  let g : Row D a → Except Unit (List (Row D (k.toJoin.out D a b))) := fun x => do
+    let rs ← right x
+    let ms ← rs.mapM fun y => do pure (y, ← p x y)
+    k.joinRows x ms
+  have hg : ∀ x, (g x).map Multiset.ofList ∈
+      (Right x).bind fun br => overLists br fun ys =>
+        (evalListMap ys fun y => (P x y).map ((y, ·))).bind fun ms =>
+          Outcomes.ofExcept ((k.joinRows x ms).map Multiset.ofList) := by
+    intro x
+    simp only [g, except_map_bind]
+    refine exec_bind_mem (hr x) fun rs => ⟨rs, rfl, ?_⟩
+    refine except_bind_mem_outcomes_bind
+      (list_mapM_mem_evalListMap (fun y => do pure (y, ← p x y)) (fun y => (P x y).map ((y, ·)))
+        (fun y => ⟨p x y, hp x y, by cases p x y <;> rfl⟩) rs)
+      fun _ => rfl
+  have hall := list_mapM_mem_evalListMap _ _ hg ls
+  rw [list_mapM_except_map g Multiset.ofList ls] at hall
+  simp only [evalPerLeftRow, evalBagMap_ofList]
+  refine ⟨_, ⟨_, hall, rfl⟩, ?_⟩
+  show (ls.mapM g >>= fun outs => pure outs.flatten).map Multiset.ofList =
+    Except.map Multiset.join
+      (Except.map Multiset.ofList (Except.map (List.map Multiset.ofList) (ls.mapM g)))
+  cases ls.mapM g with
+  | error u => rfl
+  | ok outs =>
+    change Except.ok (Multiset.ofList outs.flatten) =
+      Except.ok (Multiset.join (Multiset.ofList (outs.map Multiset.ofList)))
+    rw [Multiset.coe_join]
+
 /-! ## Row ordering, agreement, and totality
 
 Expressions hold subqueries (`scalar`, `quant`), so expression agreement and plan
@@ -906,6 +954,25 @@ theorem exec_mem_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
       (fun x y => execE M.env M.db (.row (Row.append x y) ρ) c)
       (fun x y => evalE M (.row (Row.append x y) ρ) c)
       (fun x y => execE_mem_evalE M (.row (Row.append x y) ρ) c)
+  | _, .join .semi l r c | _, .join .anti l r c | _, .join .antiNA l r c
+  | _, .join .mark l r c | _, .join .mark2 l r c | _, .join .single l r c => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)
+      (exec_mem_eval M ρ l) (exec_mem_eval M ρ r) fun ls rs => ?_
+    exact execPerLeftRow_mem _ ls _ _ (fun _ => rfl) _ _ fun x y =>
+      ⟨_, execE_mem_evalE M (.row (Row.append x y) ρ) c,
+        by cases execE M.env M.db (.row (Row.append x y) ρ) c <;> rfl⟩
+  | _, .depJoin k l r c => by
+    simp only [exec, eval, except_map_bind]
+    exact exec_bind_mem (exec_mem_eval M ρ l) fun ls =>
+      execPerLeftRow_mem k ls _ _ (fun x => exec_mem_eval M (.row x ρ) r) _ _ fun x y =>
+        ⟨_, execE_mem_evalE M (.row (Row.append x y) ρ) c,
+          by cases execE M.env M.db (.row (Row.append x y) ρ) c <;> rfl⟩
+  | _, .letRel b body => by
+    simp only [exec, eval, except_map_bind]
+    exact exec_bind_mem (exec_mem_eval M ρ b) fun rows =>
+      ⟨rows, rfl, exec_mem_eval M (.rel rows ρ) body⟩
+  | _, .relRef _ => rfl
   | _, .setOp .union all l r => by
     simp only [exec, eval, except_map_bind]
     refine exec_both_mem (rx := Multiset.ofList) (ry := Multiset.ofList)

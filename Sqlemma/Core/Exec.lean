@@ -102,6 +102,21 @@ def execGroupKeys (env : D.Env) {s ks as : Schema D}
     let av ← execAggCalls env aggs grp
     pure (Row.append kv av)
 
+/-- Evaluate a join of kind `k` one left row at a time (`SPEC.md` §12, "Per-left-row
+join semantics"): for each row `x` of `ls`, take the right rows `right x`, evaluate
+the condition `p x y` on every right row `y`, and let `DepKind.joinRows` make
+`x`'s output rows. A `join` passes the same right rows for every `x`; a `depJoin`
+evaluates its right side under `x`. -/
+def execPerLeftRow {a b : Schema D} (k : DepKind) (ls : List (Row D a))
+    (right : Row D a → Except Unit (List (Row D b)))
+    (p : Row D a → Row D b → Except Unit (Option Bool)) :
+    Except Unit (List (Row D (k.toJoin.out D a b))) := do
+  let outs ← ls.mapM fun x => do
+    let rs ← right x
+    let ms ← rs.mapM fun y => do pure (y, ← p x y)
+    k.joinRows x ms
+  pure outs.flatten
+
 mutual
 
 /-- Evaluate an expression under a valuation of its context. -/
@@ -193,6 +208,44 @@ def exec (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
       let v ← execE env db (.row (Row.append x y) ρ) c
       pure (truthOf v == some true)
     pure (outerJoinRows true ls rs grid)
+  | _, .join .semi l r c => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    execPerLeftRow .semi ls (fun _ => pure rs) fun x y => do
+      pure (truthOf (← execE env db (.row (Row.append x y) ρ) c))
+  | _, .join .anti l r c => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    execPerLeftRow .anti ls (fun _ => pure rs) fun x y => do
+      pure (truthOf (← execE env db (.row (Row.append x y) ρ) c))
+  | _, .join .antiNA l r c => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    execPerLeftRow .antiNA ls (fun _ => pure rs) fun x y => do
+      pure (truthOf (← execE env db (.row (Row.append x y) ρ) c))
+  | _, .join .mark l r c => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    execPerLeftRow .mark ls (fun _ => pure rs) fun x y => do
+      pure (truthOf (← execE env db (.row (Row.append x y) ρ) c))
+  | _, .join .mark2 l r c => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    execPerLeftRow .mark2 ls (fun _ => pure rs) fun x y => do
+      pure (truthOf (← execE env db (.row (Row.append x y) ρ) c))
+  | _, .join .single l r c => do
+    let ls ← exec env db ρ l
+    let rs ← exec env db ρ r
+    execPerLeftRow .single ls (fun _ => pure rs) fun x y => do
+      pure (truthOf (← execE env db (.row (Row.append x y) ρ) c))
+  | _, .depJoin k l r c => do
+    let ls ← exec env db ρ l
+    execPerLeftRow k ls (fun x => exec env db (.row x ρ) r) fun x y => do
+      pure (truthOf (← execE env db (.row (Row.append x y) ρ) c))
+  | _, .letRel b body => do
+    let rows ← exec env db ρ b
+    exec env db (.rel rows ρ) body
+  | _, .relRef v => pure (ρ.lookupRel v)
   | _, .setOp .union all l r => do
     let ls ← exec env db ρ l
     let rs ← exec env db ρ r
@@ -240,8 +293,9 @@ subquery's predicates `n` times rather than `n²` times.
 
 Deliberate simplification: only the subqueries of the expressions of the
 top-level plan's nodes are computed once; a subquery that reads only frames
-further out, or one nested in another subquery or in a quantifier's predicate,
-is still evaluated each time. A subquery whose evaluation fails is left in place,
+further out, or one nested in another subquery, in a quantifier's predicate, in
+the right side of a `depJoin` or in the body of a `letRel`, is still evaluated
+each time. A subquery whose evaluation fails is left in place,
 so it fails exactly where it did, and only if it is evaluated. -/
 
 /-- The expressions of a `values` row holding the values of a row, as literals. -/
@@ -307,6 +361,9 @@ def Plan.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
   | _, .setOp o all l r => .setOp o all (Plan.hoist env db ρ l) (Plan.hoist env db ρ r)
   | _, .limit p keys fetch offset => .limit (Plan.hoist env db ρ p) keys fetch offset
   | _, .aggregate p g aggs => .aggregate (Plan.hoist env db ρ p) g aggs
+  | _, .depJoin k l r c => .depJoin k (Plan.hoist env db ρ l) r (Expr.hoist env db ρ c)
+  | _, .letRel b body => .letRel (Plan.hoist env db ρ b) body
+  | _, .relRef v => .relRef v
 
 /-- Evaluate a query: evaluate the plan, with its uncorrelated subqueries computed
 once (`Plan.hoist`, which does not change the result), sort it stably by the

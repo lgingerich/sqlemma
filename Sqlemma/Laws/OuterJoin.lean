@@ -415,11 +415,11 @@ theorem leftJoinToInner_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
             simp only [Bool.false_eq_true, ↓reduceIte]
             exact left_join_to_inner l r c e cb (Expr.nullRejects_sound hcb)
         · cases h
-      | inner | full => cases h
+      | inner | full | semi | anti | antiNA | mark | mark2 | single => cases h
     | scan _ | values _ | filter _ _ | project _ _ | distinct _ | setOp _ _ _ _
-      | limit _ _ _ _ | aggregate _ _ _ => cases h
+      | limit _ _ _ _ | aggregate _ _ _ | depJoin _ _ _ _ | letRel _ _ | relRef _ => cases h
   | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _
-    | limit _ _ _ _ | aggregate _ _ _ => cases h
+    | limit _ _ _ _ | aggregate _ _ _ | depJoin _ _ _ _ | letRel _ _ | relRef _ => cases h
 
 /-- Soundness of `fullJoinToLeft`. -/
 theorem fullJoinToLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -446,10 +446,10 @@ theorem fullJoinToLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
             simp only [Bool.false_eq_true, ↓reduceIte]
             exact full_join_to_left l r c e ca (Expr.nullRejects_sound hca)
         · cases h
-      | inner | left => cases h
+      | inner | left | semi | anti | antiNA | mark | mark2 | single => cases h
     | scan _ | values _ | filter _ _ | project _ _ | distinct _ | setOp _ _ _ _
-      | limit _ _ _ _ | aggregate _ _ _ => cases h
+      | limit _ _ _ _ | aggregate _ _ _ | depJoin _ _ _ _ | letRel _ _ | relRef _ => cases h
   | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _
-    | limit _ _ _ _ | aggregate _ _ _ => cases h
+    | limit _ _ _ _ | aggregate _ _ _ | depJoin _ _ _ _ | letRel _ _ | relRef _ => cases h
 
 end Sqlemma

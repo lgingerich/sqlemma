@@ -2,6 +2,7 @@ module
 
 public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.ExecSound
+public import Sqlemma.Core.JoinRows
 
 /-!
 # Congruence and relation properties
@@ -337,6 +338,30 @@ theorem join_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     exact Outcomes.Rel.both (hl M hM ρ) (hr M hM ρ) fun bl br =>
       Outcomes.Rel.evalOuterJoin true bl br
         (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
+  | semi | anti | antiNA | mark | mark2 | single =>
+    intro M hM ρ
+    exact Outcomes.Rel.both (hl M hM ρ) (hr M hM ρ) fun bl _ =>
+      Outcomes.Rel.evalPerLeftRow _ bl (fun _ => Outcomes.Rel.refl g _)
+        (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
+
+/-- Congruence of `Plan.depJoin` in its left plan, its right plan and its join
+condition. -/
+theorem depJoin_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} (k : DepKind) {l₁ l₂ : Plan D Γ a} {r₁ r₂ : Plan D (.row a :: Γ) b}
+    {c₁ c₂ : Expr D (.row (a ++ b) :: Γ) D.boolTy}
+    (hl : Rel g C l₁ l₂) (hr : Rel g C r₁ r₂) (hc : Expr.Rel g C c₁ c₂) :
+    Rel g C (.depJoin k l₁ r₁ c₁) (.depJoin k l₂ r₂ c₂) :=
+  fun M hM ρ => Outcomes.Rel.bind (hl M hM ρ) fun bl =>
+    Outcomes.Rel.evalPerLeftRow k bl (fun x => hr M hM (.row x ρ))
+      (fun x y => Outcomes.Rel.map truthOf (hc M hM (.row (Row.append x y) ρ)))
+
+/-- Congruence of `Plan.letRel` in its bound plan and its body. -/
+theorem letRel_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+    {a s : Schema D} {b₁ b₂ : Plan D Γ a} {body₁ body₂ : Plan D (.rel a :: Γ) s}
+    (hb : Rel g C b₁ b₂) (hbody : Rel g C body₁ body₂) :
+    Rel g C (.letRel b₁ body₁) (.letRel b₂ body₂) :=
+  fun M hM ρ => Outcomes.Rel.bind (hb M hM ρ) fun bb =>
+    Outcomes.Rel.overLists bb fun xs => hbody M hM (.rel xs ρ)
 
 /-- Congruence of `Plan.setOp` in both input plans. -/
 theorem setOp_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
@@ -399,5 +424,18 @@ example (t : Table D) (output : Cols t.schema t.schema) :
       ⟨t.schema, .scan t, [], none, 0, output⟩
       ⟨t.schema, .scan t, [], none, 0, output⟩ :=
   query_congr [] none 0 output (Rel.refl .equiv [] (.scan t))
+
+/-- Concrete example: congruence lifts rewrites of a bound plan, a dependent
+join's sides and its condition through `letRel` and `depJoin`, here the plan
+`WITH v AS (t) SELECT * FROM v WHERE EXISTS (SELECT * FROM v)` in its dependent
+join form. -/
+example (t : Table D) (g : Guarantee) :
+    Rel (Γ := []) g []
+      (.letRel (.scan t) (.depJoin .semi (.relRef .here) (.relRef (.there .here))
+        (.lit (some (D.ofBool true)))))
+      (.letRel (.scan t) (.depJoin .semi (.relRef .here) (.relRef (.there .here))
+        (.lit (some (D.ofBool true))))) :=
+  letRel_congr (Rel.refl g [] _)
+    (depJoin_congr .semi (Rel.refl g [] _) (Rel.refl g [] _) (Expr.Rel.refl g [] _))
 
 end Sqlemma

@@ -13,7 +13,7 @@ case per constructor.
 
 Likewise, evaluating `e.subst σ` under a valuation `v'` is evaluating `e` under
 `v` whenever every `σ.var x` evaluates under `v'` to exactly the value `v` gives
-`x` (`SubAgrees`): `evalE_subst`, `evalEs_subst`, `eval_subst` and
+`x` and every `σ.rel x` holds under `v'` the rows `v` gives `x` (`SubAgrees`):`evalE_subst`, `evalEs_subst`, `eval_subst` and
 `evalRows_subst`.
 
 The agreement asks each substituted expression to be deterministic and
@@ -96,6 +96,23 @@ theorem eval_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
     congr 1; funext bl br; congr 1; funext x y
     exact congrArg (Outcomes.map truthOf) (evalE_rename M (h.lift_row (Row.append x y)) c)
+  | _, .join .semi l r c | _, .join .anti l r c | _, .join .antiNA l r c
+  | _, .join .mark l r c | _, .join .mark2 l r c | _, .join .single l r c => by
+    simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_rename M (h.lift_row (Row.append x y)) c)
+  | _, .depJoin _ l r c => by
+    simp only [Plan.rename, eval, eval_rename M h l]
+    congr 1; funext bl; congr 1
+    · funext x
+      exact eval_rename M (h.lift_row x) r
+    · funext x y
+      exact congrArg (Outcomes.map truthOf) (evalE_rename M (h.lift_row (Row.append x y)) c)
+  | _, .letRel b body => by
+    simp only [Plan.rename, eval, eval_rename M h b]
+    congr 1; funext bb; congr 1; funext xs
+    exact eval_rename M (h.lift_rel xs) body
+  | _, .relRef v => by simp only [Plan.rename, eval, h.rel v]
   | _, .setOp .union _ l r => by
     simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
   | _, .setOp .intersect _ l r => by
@@ -177,11 +194,12 @@ private theorem evalEs_subsingleton_get (M : Model D) {Γ : Ctx D} (ρ : Valuati
 
 /-- Valuation `v'` agrees with valuation `v` along substitution `σ` in model `M`:
 evaluating `σ.var x` under `v'` has the single outcome `v.lookup x`, so it
-neither fails nor chooses. No Core constructor reads a relation frame, so, as for
-`RenAgrees`, relation variables carry no condition; `relRef` (M3) adds one. -/
+neither fails nor chooses, and `v'` binds `σ.rel x` to the rows `v` binds `x` to,
+which `relRef` reads. -/
 structure SubAgrees (M : Model D) {Γ Γ' : Ctx D} (σ : Sub Γ Γ') (v : Valuation D Γ)
     (v' : Valuation D Γ') : Prop where
   var : ∀ {t : D.Ty} (x : Var Γ t), evalE M v' (σ.var x) = Outcomes.pure (v.lookup x)
+  rel : ∀ {s : Schema D} (x : RelVar Γ s), v'.lookupRel (σ.rel x) = v.lookupRel x
 
 namespace SubAgrees
 
@@ -194,8 +212,27 @@ theorem lift_row {M : Model D} {Γ Γ' : Ctx D} {σ : Sub Γ Γ'} {v : Valuation
     | here _ => rfl
     | there x =>
       change evalE M (.row r v') ((σ.var x).rename (Ren.weaken Γ' (.row s))) = _
-      rw [evalE_rename M (v := v') ⟨fun _ => rfl⟩, h.var x]
+      rw [evalE_rename M (v := v') ⟨fun _ => rfl, fun _ => rfl⟩, h.var x]
       rfl
+  rel x := by
+    cases x with
+    | there x => exact h.rel x
+
+/-- Extending both valuations with the same rows for a relation variable preserves
+agreement under `Sub.lift`. -/
+theorem lift_rel {M : Model D} {Γ Γ' : Ctx D} {σ : Sub Γ Γ'} {v : Valuation D Γ}
+    {v' : Valuation D Γ'} (h : SubAgrees M σ v v') {s : Schema D} (rows : List (Row D s)) :
+    SubAgrees M (σ.lift (.rel s)) (.rel rows v) (.rel rows v') where
+  var x := by
+    cases x with
+    | there x =>
+      change evalE M (.rel rows v') ((σ.var x).rename (Ren.weaken Γ' (.rel s))) = _
+      rw [evalE_rename M (v := v') ⟨fun _ => rfl, fun _ => rfl⟩, h.var x]
+      rfl
+  rel x := by
+    cases x with
+    | here => rfl
+    | there x => exact h.rel x
 
 /-- Reading the output row `r'` of `project p es` through `Sub.ofExprs es` agrees
 with reading the input row `r` it came from, when `es` is deterministic on `r`
@@ -208,6 +245,9 @@ theorem ofExprs (M : Model D) {Γ : Ctx D} {s s' : Schema D} {es : Exprs D (.row
   var x := by
     cases x with
     | here c => exact evalEs_subsingleton_get M (.row r ρ) es h hsub c
+    | there _ => rfl
+  rel x := by
+    cases x with
     | there _ => rfl
 
 end SubAgrees
@@ -299,6 +339,23 @@ theorem eval_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
     simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
     congr 1; funext bl br; congr 1; funext x y
     exact congrArg (Outcomes.map truthOf) (evalE_subst M (h.lift_row (Row.append x y)) c)
+  | _, .join .semi l r c | _, .join .anti l r c | _, .join .antiNA l r c
+  | _, .join .mark l r c | _, .join .mark2 l r c | _, .join .single l r c => by
+    simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_subst M (h.lift_row (Row.append x y)) c)
+  | _, .depJoin _ l r c => by
+    simp only [Plan.subst, eval, eval_subst M h l]
+    congr 1; funext bl; congr 1
+    · funext x
+      exact eval_subst M (h.lift_row x) r
+    · funext x y
+      exact congrArg (Outcomes.map truthOf) (evalE_subst M (h.lift_row (Row.append x y)) c)
+  | _, .letRel b body => by
+    simp only [Plan.subst, eval, eval_subst M h b]
+    congr 1; funext bb; congr 1; funext xs
+    exact eval_subst M (h.lift_rel xs) body
+  | _, .relRef v => by simp only [Plan.subst, eval, h.rel v]
   | _, .setOp .union _ l r => by
     simp only [Plan.subst, eval, eval_subst M h l, eval_subst M h r]
   | _, .setOp .intersect _ l r => by

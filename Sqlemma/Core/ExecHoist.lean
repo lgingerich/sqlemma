@@ -24,10 +24,12 @@ namespace Sqlemma
 variable {D : Dialect}
 
 /-- Valuation `v'` agrees with valuation `v` along renaming `ρ`: looking up
-`ρ.var x` in `v'` returns the same value as looking up `x` in `v`. -/
+`ρ.var x` in `v'` returns the same value as looking up `x` in `v`, and likewise
+for relation variables. -/
 structure RenAgrees {Γ Γ' : Ctx D} (ρ : Ren Γ Γ') (v : Valuation D Γ) (v' : Valuation D Γ') :
     Prop where
   var : ∀ {t : D.Ty} (x : Var Γ t), v'.lookup (ρ.var x) = v.lookup x
+  rel : ∀ {s : Schema D} (x : RelVar Γ s), v'.lookupRel (ρ.rel x) = v.lookupRel x
 
 namespace RenAgrees
 
@@ -39,6 +41,22 @@ theorem lift_row {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'} {v : Valuation D Γ} {v' : V
     cases x with
     | here _ => rfl
     | there x => exact h.var x
+  rel x := by
+    cases x with
+    | there x => exact h.rel x
+
+/-- Extending both valuations with the same relation preserves agreement under
+`Ren.lift`. -/
+theorem lift_rel {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'} {v : Valuation D Γ} {v' : Valuation D Γ'}
+    (h : RenAgrees ρ v v') {s : Schema D} (rows : List (Row D s)) :
+    RenAgrees (ρ.lift (.rel s)) (.rel rows v) (.rel rows v') where
+  var x := by
+    cases x with
+    | there x => exact h.var x
+  rel x := by
+    cases x with
+    | here => rfl
+    | there x => exact h.rel x
 
 /-- Mapping the head row frame with `Ren.mapHead f` agrees whenever `r'` reads
 the same column values through `f` as `r`. -/
@@ -50,11 +68,14 @@ theorem mapHead {s s' : Schema D} {Γ : Ctx D} (f : {t : D.Ty} → Col s t → C
     cases x with
     | here c => exact h c
     | there _ => rfl
+  rel x := by
+    cases x with
+    | there _ => rfl
 
 /-- A valuation extended by a row agrees with itself along weakening. -/
 theorem weaken {Γ : Ctx D} (v : Valuation D Γ) {s : Schema D} (r : Row D s) :
     RenAgrees (Ren.weaken Γ (.row s)) v (.row r v) :=
-  ⟨fun _ => rfl⟩
+  ⟨fun _ => rfl, fun _ => rfl⟩
 
 end RenAgrees
 
@@ -124,6 +145,40 @@ theorem exec_rename (env : D.Env) (db : DB D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     simp only [Plan.rename, exec, exec_rename env db h l, exec_rename env db h r]
     congr 1; funext ls; congr 1; funext rs; congr 1; congr 1; funext x; congr 1; funext y
     rw [execE_rename env db (h.lift_row (Row.append x y)) c]
+  | _, .join .semi l r c => by
+    simp only [Plan.rename, exec, exec_rename env db h l, exec_rename env db h r]
+    congr 1; funext ls; congr 1; funext rs; congr 1; funext x y
+    rw [execE_rename env db (h.lift_row (Row.append x y)) c]
+  | _, .join .anti l r c => by
+    simp only [Plan.rename, exec, exec_rename env db h l, exec_rename env db h r]
+    congr 1; funext ls; congr 1; funext rs; congr 1; funext x y
+    rw [execE_rename env db (h.lift_row (Row.append x y)) c]
+  | _, .join .antiNA l r c => by
+    simp only [Plan.rename, exec, exec_rename env db h l, exec_rename env db h r]
+    congr 1; funext ls; congr 1; funext rs; congr 1; funext x y
+    rw [execE_rename env db (h.lift_row (Row.append x y)) c]
+  | _, .join .mark l r c => by
+    simp only [Plan.rename, exec, exec_rename env db h l, exec_rename env db h r]
+    congr 1; funext ls; congr 1; funext rs; congr 1; funext x y
+    rw [execE_rename env db (h.lift_row (Row.append x y)) c]
+  | _, .join .mark2 l r c => by
+    simp only [Plan.rename, exec, exec_rename env db h l, exec_rename env db h r]
+    congr 1; funext ls; congr 1; funext rs; congr 1; funext x y
+    rw [execE_rename env db (h.lift_row (Row.append x y)) c]
+  | _, .join .single l r c => by
+    simp only [Plan.rename, exec, exec_rename env db h l, exec_rename env db h r]
+    congr 1; funext ls; congr 1; funext rs; congr 1; funext x y
+    rw [execE_rename env db (h.lift_row (Row.append x y)) c]
+  | _, .depJoin _ l r c => by
+    simp only [Plan.rename, exec, exec_rename env db h l]
+    congr 1; funext ls; congr 1
+    · funext x; exact exec_rename env db (h.lift_row x) r
+    · funext x y; rw [execE_rename env db (h.lift_row (Row.append x y)) c]
+  | _, .letRel b body => by
+    simp only [Plan.rename, exec, exec_rename env db h b]
+    congr 1; funext rows
+    exact exec_rename env db (h.lift_rel rows) body
+  | _, .relRef v => by simp only [Plan.rename, exec, h.rel v]
   | _, .setOp .union _ l r => by
     simp only [Plan.rename, exec, exec_rename env db h l, exec_rename env db h r]
   | _, .setOp .intersect _ l r => by
@@ -233,6 +288,22 @@ theorem exec_hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) 
     simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r, execE_hoist]
   | _, .join .full l r c => by
     simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r, execE_hoist]
+  | _, .join .semi l r c => by
+    simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r, execE_hoist]
+  | _, .join .anti l r c => by
+    simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r, execE_hoist]
+  | _, .join .antiNA l r c => by
+    simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r, execE_hoist]
+  | _, .join .mark l r c => by
+    simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r, execE_hoist]
+  | _, .join .mark2 l r c => by
+    simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r, execE_hoist]
+  | _, .join .single l r c => by
+    simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r, execE_hoist]
+  | _, .depJoin _ l _ _ => by
+    simp only [Plan.hoist, exec, exec_hoist env db ρ l, execE_hoist]
+  | _, .letRel b _ => by simp only [Plan.hoist, exec, exec_hoist env db ρ b]
+  | _, .relRef _ => rfl
   | _, .setOp .union _ l r => by
     simp only [Plan.hoist, exec, exec_hoist env db ρ l, exec_hoist env db ρ r]
   | _, .setOp .intersect _ l r => by

@@ -55,7 +55,8 @@ theorem depJoinPushStep_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
   Rule.orElse_sound depJoinToJoin_sound (Rule.orElse_sound singleToLeft_sound
     (Rule.orElse_sound antiNAToAnti_sound (Rule.orElse_sound depJoinFilter_sound
       (Rule.orElse_sound depJoinProject_sound (Rule.orElse_sound depJoinAggregate_sound
-        (Rule.orElse_sound depJoinSetOp_sound depJoinDomain_sound)))))) h
+        (Rule.orElse_sound depJoinSetOp_sound
+          (Rule.orElse_sound depJoinDistinct_sound depJoinDomain_sound))))))) h
 
 /-- `decorrelate C fuel` is sound: what it returns is related to its input by the
 guarantee it certifies, which is `.equiv` (every step is `Rule.equivOnly`). -/

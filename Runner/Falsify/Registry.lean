@@ -141,7 +141,8 @@ def rules : List (RuleEntry D) :=
   , .plan "depJoinDomain" [.equiv] (depJoinDomain []) [pushableDepJoins]
   , .plan "depJoinAggregate" [.equiv] (depJoinAggregate []) [domainDepJoins]
   , .plan "depJoinSetOp" [.equiv] (depJoinSetOp []) [setOpDepJoins]
-  , .plan "decorrelate" [.equiv] (decorrelate [] 20) [setOpQuantFilters]
+  , .plan "depJoinDistinct" [.equiv] (depJoinDistinct []) [distinctDepJoins]
+  , .plan "decorrelate" [.equiv] (decorrelate [] 20) [setOpQuantFilters, distinctSubFilters]
   , .expr "andComm" [.equiv] andComm
   , .expr "orComm" [.equiv] orComm
   , .expr "andAssoc" [.equiv] andAssoc

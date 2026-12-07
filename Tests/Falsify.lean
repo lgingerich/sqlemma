@@ -348,6 +348,7 @@ def registered : List (String × Guarantee) :=
   , ("depJoinDomain", .equiv), ("depJoinDomain@lhs", .equiv)
   , ("depJoinAggregate", .equiv), ("depJoinAggregate@lhs", .equiv)
   , ("depJoinSetOp", .equiv), ("depJoinSetOp@lhs", .equiv)
+  , ("depJoinDistinct", .equiv), ("depJoinDistinct@lhs", .equiv)
   , ("decorrelate", .equiv), ("decorrelate@lhs", .equiv)
   , ("andComm", .equiv)
   , ("orComm", .equiv)
@@ -537,7 +538,9 @@ def witnesses : List (Σ s, Plan P [] s) :=
     -- The `inner` dependent join of a domain with a correlated `EXCEPT`: the set
     -- operation rule.
   , ⟨_, .depJoin .inner (.distinct scanA)
-      (.setOp .except false (.filter (.scan tA) outerEqSub) (.values .nil)) (bool true)⟩ ]
+      (.setOp .except false (.filter (.scan tA) outerEqSub) (.values .nil)) (bool true)⟩
+    -- And with a correlated `DISTINCT`: the `DISTINCT` rule.
+  , ⟨_, .depJoin .inner (.distinct scanA) (.distinct (.filter (.scan tA) outerEqSub)) (bool true)⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

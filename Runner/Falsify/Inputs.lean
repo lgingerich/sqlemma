@@ -592,4 +592,31 @@ def setOpQuantFilters : LhsBuilder D
     | _ => []
   | _, _ => []
 
+/-- At `filter p e` or `project p es` with a subquery over `q` in a strict position,
+the `inner` dependent join on `TRUE` of `p`'s distinct rows with `DISTINCT q`:
+the left-hand side of `depJoinDistinct`, in the shape the domain of
+`depJoinDomain` gives it. -/
+def distinctDepJoins : LhsBuilder D
+  | _, .filter p e =>
+    match Expr.extractSub e with
+    | some ⟨_, .quant .any q _, _⟩ => [⟨_, .depJoin .inner (.distinct p) (.distinct q) (truthLit true)⟩]
+    | some ⟨_, .scalar _ q, _⟩ => [⟨_, .depJoin .inner (.distinct p) (.distinct q) (truthLit true)⟩]
+    | _ => []
+  | _, .project p es =>
+    match Exprs.extractSub es with
+    | some ⟨_, .quant .any q _, _⟩ => [⟨_, .depJoin .inner (.distinct p) (.distinct q) (truthLit true)⟩]
+    | some ⟨_, .scalar _ q, _⟩ => [⟨_, .depJoin .inner (.distinct p) (.distinct q) (truthLit true)⟩]
+    | _ => []
+  | _, _ => []
+
+/-- At `filter p e` whose predicate has `quant any q c` in a strict position, `p`
+filtered by `quant any (DISTINCT q) c`: correlated `DISTINCT` subqueries, for
+`decorrelate`. -/
+def distinctSubFilters : LhsBuilder D
+  | _, .filter p e =>
+    match Expr.extractSub e with
+    | some ⟨_, .quant .any q c, _⟩ => [⟨_, .filter p (.quant .any (.distinct q) c)⟩]
+    | _ => []
+  | _, _ => []
+
 end Sqlemma.Runner

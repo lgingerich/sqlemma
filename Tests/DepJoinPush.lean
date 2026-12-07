@@ -251,4 +251,34 @@ def setOpSeconds (ys : List (Option (Postgres.Val .int))) : List (Plan P [.row [
 #guard run (.setOp .union false (.depJoin .inner (vals [vi 1, vi 1]) (eqRows [vi 1, vi 1]) (bool true))
     (.depJoin .inner (vals [vi 1, vi 1]) (vals [vi 5]) (bool true))) = some [["1", "1"], ["1", "5"]]
 
+/-! ## `depJoinDistinct` -/
+
+-- Every distinct left input (with `NULL`s, and empty), and correlated right side (some
+-- failing, some with duplicate and `NULL` rows): `.equiv`, and the same rows or the same
+-- failure.
+#guard (dupLefts ++ lefts).all fun l => rights.all fun r =>
+  (correlated r ++ [errR, E, vals [vi 2, vi 2, none, none]]).all fun q =>
+    agrees (depJoinDistinct []) (.depJoin .inner (.distinct (vals l)) (.distinct q) (bool true)) .equiv
+-- A left input that is not deterministic is fine: it is evaluated once on both sides.
+#guard agrees (depJoinDistinct [])
+  (.depJoin .inner (.limit (.distinct L) [] (some 1) 0) (.distinct (eqRows [vi 1, vi 1])) (bool true))
+  .equiv
+-- Near misses: a left input with duplicates, a `single` dependent join, a condition other
+-- than `TRUE`, and a right side that is no `DISTINCT`.
+#guard misses (depJoinDistinct []) (.depJoin .inner (vals [vi 1, vi 1]) (.distinct (eqRows [vi 1])) (bool true))
+#guard misses (depJoinDistinct []) (.depJoin .single (.distinct L) (.distinct (eqRows [vi 1])) (bool true))
+#guard misses (depJoinDistinct []) (.depJoin .inner (.distinct L) (.distinct (eqRows [vi 1])) eqXY)
+#guard misses (depJoinDistinct []) (.depJoin .inner (.distinct L) (eqRows [vi 1]) (bool true))
+-- Why the left input must be unique: with the left row `1` twice, the original keeps one
+-- row per copy, the rewrite one for both.
+#guard run (.depJoin .inner (vals [vi 1, vi 1]) (.distinct (eqRows [vi 1, vi 1])) (bool true)) =
+  some [["1", "1"], ["1", "1"]]
+#guard run (.distinct (.depJoin .inner (vals [vi 1, vi 1]) (eqRows [vi 1, vi 1]) (bool true))) =
+  some [["1", "1"]]
+-- Why only `single` is excluded among the kinds: over two equal right rows `single`
+-- fails, and over their `DISTINCT` it does not.
+#guard run (.depJoin .single (vals [vi 1]) (eqRows [vi 1, vi 1]) (bool true)) = none
+#guard run (.depJoin .single (vals [vi 1]) (.distinct (eqRows [vi 1, vi 1])) (bool true)) =
+  some [["1", "1"]]
+
 end Sqlemma.Tests.DepJoinPush

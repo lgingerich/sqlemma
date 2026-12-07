@@ -23,6 +23,10 @@ with different keys never share a key. With the left rows unique by key, the set
 operation over every left row's rows is therefore the sum of the set operations
 over each left row's rows (`evalListMap_both_join`), which is what the dependent
 join computes.
+
+`DISTINCT` is the distinct `UNION` with no rows, so the same argument gives the
+soundness of `depJoinDistinct`: over a unique left input, `l ⋈dep[TRUE] (DISTINCT
+r)` equals `DISTINCT (l ⋈dep[TRUE] r)` (`depJoin_distinct`).
 -/
 
 @[expose] public section
@@ -685,5 +689,101 @@ example [LawfulDialect D] (u : D.Ty) (t : Table D) :
         (.depJoin .inner (.values (.cons (.cons (.lit none) .nil) .nil)) (.scan t) .trueLit)
         (.depJoin .inner (.values (.cons (.cons (.lit none) .nil) .nil)) (.scan t) .trueLit)) :=
   depJoin_setOp [] .except false _ _ _ (Plan.uniqueKeys_sound rfl) (Plan.deterministic_sound rfl)
+
+/-! ## `DISTINCT` -/
+
+/-- `DISTINCT` is the distinct `UNION` with no rows. -/
+private theorem distinctOutcomes_eq_setOp {s : Schema D} (u : Bag D s) :
+    distinctOutcomes u = setOpOutcomes .union false u 0 := by
+  simp only [setOpOutcomes, add_zero]
+
+/-- Per left row, no rows from each, summed: no rows. -/
+private theorem evalListMap_zero_join {a b : Schema D} :
+    ∀ xs : List (Row D a),
+      (evalListMap xs fun _ => Outcomes.pure (0 : Bag D (a ++ b))).map joinList = Outcomes.pure 0
+  | [] => by
+    simp only [evalListMap, Outcomes.map_pure]
+    rfl
+  | _ :: xs => by
+    rw [evalListMap, Outcomes.map_both, Outcomes.both_pure_left]
+    simp only [Outcomes.map_pure, joinList_cons, zero_add]
+    rw [Outcomes.bind_pure_comp, evalListMap_zero_join xs]
+
+/-- An `inner` dependent join of `l` with `DISTINCT r` on `TRUE` equals `DISTINCT`
+of the dependent join of `l` with `r` on `TRUE`. Needs `l` unique on all its
+columns under `C`, by grouping key: each joined row keeps its left row, so the
+`DISTINCT` above never merges rows of two left rows (with a duplicate left row,
+the original keeps one row per copy and the rewrite one for both). `l` is
+evaluated once on each side, so it need not be deterministic, and no `keyIsId` is
+needed. -/
+theorem depJoin_distinct [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} {a b : Schema D}
+    (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b) (hu : Plan.UniqueKeys C l (Cols.id a)) :
+    Equiv C (.depJoin .inner l (.distinct r) .trueLit) (.distinct (.depJoin .inner l r .trueLit)) := by
+  intro M hM ρ
+  show (eval M ρ (.depJoin .inner l r .trueLit)).bind distinctOutcomes =
+    eval M ρ (.depJoin .inner l (.distinct r) .trueLit)
+  rw [eval_depJoin_inner_true, eval_depJoin_inner_true, Outcomes.bind_assoc]
+  refine Outcomes.bind_congr_mem fun bl hbl => ?_
+  have hnd : (bl.map Row.key).Nodup := by
+    simpa only [Row.select_id] using hu M hM ρ bl hbl
+  -- One left row: `DISTINCT` of its right side, joined with it.
+  have hrow : ∀ x : Row D a, (eval M (.row x ρ) (.distinct r)).map (Multiset.map (Row.append x)) =
+      Outcomes.both ((eval M (.row x ρ) r).map (Multiset.map (Row.append x))) (Outcomes.pure 0)
+        (setOpOutcomes .union false) := fun x => by
+    have h0 : (0 : Bag D (a ++ b)) = (0 : Bag D b).map (Row.append x) := rfl
+    rw [Outcomes.both_pure_right, h0, Outcomes.bind_map]
+    simp only [setOpOutcomes_map, ← distinctOutcomes_eq_setOp]
+    exact Outcomes.map_bind _ _ _
+  simp only [hrow]
+  obtain ⟨xs, rfl⟩ : ∃ xs : List (Row D a), (xs : Multiset (Row D a)) = bl := Quot.exists_rep bl
+  have hxs : (xs.map Row.key).Nodup := by
+    simpa only [Multiset.map_coe, Multiset.coe_nodup] using hnd
+  simp only [evalBagMap_ofList, Outcomes.map_map]
+  have hzero : ∀ (x : Row D a) (B : Bag D (a ++ b)),
+      .ok B ∈ (Outcomes.pure 0 : Outcomes (Bag D (a ++ b))) → ∀ z ∈ B, ∃ y, z = Row.append x y :=
+    fun _ B hB z hz => absurd (Outcomes.ok_mem_pure.mp hB ▸ hz) (Multiset.notMem_zero z)
+  have hjoin := evalListMap_both_join .union false
+    (G₁ := fun x => (eval M (.row x ρ) r).map (Multiset.map (Row.append x)))
+    (G₂ := fun _ => Outcomes.pure 0) (fun x => ?_) (fun _ => ⟨_, rfl⟩) (fun x B hB z hz => ?_)
+    hzero xs hxs
+  · rw [evalListMap_zero_join, Outcomes.both_pure_right] at hjoin
+    simp only [← distinctOutcomes_eq_setOp] at hjoin
+    exact hjoin.symm
+  · obtain ⟨o, ho⟩ := eval_nonempty M (.row x ρ) r
+    exact ⟨_, o, ho, rfl⟩
+  · obtain ⟨B', -, rfl⟩ := Outcomes.ok_mem_map.mp hB
+    obtain ⟨y, -, rfl⟩ := Multiset.mem_map.mp hz
+    exact ⟨y, rfl⟩
+
+/-- `depJoinDistinct C` is sound: `Equiv` (`depJoin_distinct`). -/
+theorem depJoinDistinct_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : depJoinDistinct C p = some (q, g)) : Rel g C p q := by
+  cases p with
+  | depJoin k l r c =>
+    cases k with
+    | inner =>
+      cases r with
+      | distinct r =>
+        simp only [depJoinDistinct] at h
+        split at h
+        · rename_i hc
+          cases h
+          simp only [Bool.and_eq_true] at hc
+          obtain rfl := Expr.eq_lit_of_boolLit? (of_decide_eq_true hc.1)
+          exact depJoin_distinct C l r (Plan.uniqueKeys_sound hc.2)
+        · cases h
+      | _ => cases h
+    | _ => cases h
+  | _ => cases h
+
+/-- `depJoin_distinct` on a one-row left input, which is unique, and a scan. -/
+example [LawfulDialect D] (u : D.Ty) (t : Table D) :
+    Equiv (Γ := []) []
+      (.depJoin .inner (.values (.cons (.cons (.lit none) .nil) .nil) : Plan D [] [u])
+        (.distinct (.scan t)) .trueLit)
+      (.distinct
+        (.depJoin .inner (.values (.cons (.cons (.lit none) .nil) .nil)) (.scan t) .trueLit)) :=
+  depJoin_distinct [] _ _ (Plan.uniqueKeys_sound rfl)
 
 end Sqlemma

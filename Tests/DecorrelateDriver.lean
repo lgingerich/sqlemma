@@ -85,6 +85,23 @@ def runT₂ {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
 #guard (decorrelate [] 20 existsExceptPlan).map (fun (q, g) => (runT₂ q, g)) =
   some (some [["2"], ["2"], ["4"], ["4"], ["5"]], .equiv)
 
+/-- `SELECT k FROM l WHERE EXISTS (SELECT DISTINCT r.v FROM r WHERE r.k = l.k)`: a
+correlated `DISTINCT` subquery, which `depJoinDistinct` decorrelates. -/
+def existsDistinctPlan : Plan P [] [.int] :=
+  .project
+    (.filter (.scan tableL)
+      (.quant .any (.distinct (.project Examples.correlatedR (.cons (.var (.here (.there .here))) .nil)))
+        (.lit (some true))))
+    (.cons (.var (.here .here)) .nil)
+
+-- `1`, `2` (with a `NULL` value) and `3` have rows of `r`; `0` and `NULL` do not.
+#guard runT existsDistinctPlan = some [["1"], ["1"], ["2"], ["3"]]
+#guard decorrelatedRun existsDistinctPlan = some (some [["1"], ["1"], ["2"], ["3"]], .equiv)
+#guard (decorrelate [] 20 existsDistinctPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+#guard runT₂ existsDistinctPlan = some [["1"], ["2"], ["2"], ["4"], ["4"], ["5"]]
+#guard (decorrelate [] 20 existsDistinctPlan).map (fun (q, _) => runT₂ q) =
+  some (some [["1"], ["2"], ["2"], ["4"], ["4"], ["5"]])
+
 /-! ## Near misses -/
 
 -- Too little fuel for target 1 to finish: `none`, not a half-decorrelated plan.

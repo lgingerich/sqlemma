@@ -284,4 +284,23 @@ def depJoinSetOp (C : List (Constraint D)) : Rule D
     else none
   | _, _, _ => none
 
+/-! ## `DISTINCT` on the right side -/
+
+/-- Rewrite `l ⋈dep[TRUE] (DISTINCT r)`, an `inner` dependent join, to
+`DISTINCT (l ⋈dep[TRUE] r)`. Fires when `l` is unique on all its columns under
+`C` by grouping key (`Plan.uniqueKeys`; the domain `depJoinDomain` builds is);
+certifies `.equiv` (`depJoinDistinct_sound`). Each joined row keeps its left row,
+so the `DISTINCT` above separates the left rows as the one below did. `l` is
+evaluated once on both sides, so it need not be deterministic. *Ceiling:* only
+the `inner` kind on `TRUE`; a `single` dependent join is not a law (it fails on a
+duplicate right row only without the `DISTINCT`), and another condition can fail
+on a row the `DISTINCT` would not have chosen, when grouping equality is coarser
+than identity. -/
+def depJoinDistinct (C : List (Constraint D)) : Rule D
+  | _, _, .depJoin (a := a) .inner l (.distinct r) c =>
+    if c.boolLit? = some true && l.uniqueKeys C (Cols.id a) then
+      some (.distinct (.depJoin .inner l r .trueLit), .equiv)
+    else none
+  | _, _, _ => none
+
 end Sqlemma

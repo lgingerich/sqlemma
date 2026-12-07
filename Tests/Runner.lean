@@ -192,7 +192,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":5}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":6}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -279,9 +279,9 @@ changes with any message shape, on both sides. -/
 -- `SELECT add(1, 2)` is a call of a function `Postgres` lacks.
 #guard answer (query (select [call "add" [int 1, int 2]]) 1) = unsupported "function add/2"
 #guard answer (query (select [call "abs" [int 1]]) 1) = unsupported "function abs/1"
--- `IN (list)` is an operator `Postgres` lacks in M1; an operator name or arity the
--- front end never sends is a protocol error.
-#guard answer (query (select [op "in" [int 1, int 2, int 3]]) 1) = unsupported "operator in/3"
+-- An operator name or arity the front end never sends is a protocol error; `IN (list)`
+-- is not an operator but the node `inList`.
+#guard answer (query (select [op "in" [int 1, int 2, int 3]]) 1) = fail "unknown operator in/3"
 #guard answer (query (select [op "abs" [int 1]]) 1) = fail "unknown operator abs/1"
 #guard answer (query (select [op "add" [int 1]]) 1) = fail "unknown operator add/1"
 #guard answer (query (select [op "pos" [txt "a"]]) 1) = unsupported "implicit cast text to int"
@@ -327,6 +327,37 @@ changes with any message shape, on both sides. -/
     insert "n" [0] (values 1 [[int 3000000000]]) 1,
     query (scan "n") 2]
   = [ok, ok, r#"{"error":null}"#, r#"{"rows":{"rows":[[2,{"real":4607182418800017408}]],"types":["int4","real"]}}"#]
+
+/-! ## `IN (list)` -/
+
+def inList (x : Json) (items : List Json) : Json := json% {"inList": {"expr": $(x), "list": $(items)}}
+
+-- Kleene `or` of `=`: `TRUE` on a match, else `NULL` if some comparison is `NULL`.
+#guard answer (query (select [inList (int4 1) [int4 2, int4 1], inList (int4 1) [int4 2],
+    inList (int4 1) [int4 2, nul], inList (int4 1) [nul, int4 1], inList nul [int4 1, int4 2],
+    un "not" (inList (int4 1) [int4 2, nul]), inList nul [nul, nul]]) 7)
+  = r#"{"rows":{"rows":[[true,false,null,true,null,null,null]],"types":["bool","bool","bool","bool","bool","bool","bool"]}}"#
+-- Error-strict: every item is evaluated, even after a match.
+#guard answer (query (select [inList (int4 1) [int4 1, op "div" [int4 1, int4 0]]]) 1)
+  = r#"{"error":null}"#
+-- The items that read no column, and `x`, are compared at their common type (here
+-- `real`), so `2^53 + 1` matches `2^53` once both are rounded to `float8`; compared
+-- alone, as an `int`, it does not.
+#guard answer (query (select [inList (int 9007199254740993) [int 9007199254740992, real "0.5"],
+    inList (int 9007199254740993) [int 9007199254740992]]) 2)
+  = r#"{"rows":{"rows":[[true,false]],"types":["bool","bool"]}}"#
+-- An item that reads the current row is compared with `x` on its own, at the pair's
+-- common type (`int`), so the same `2^53` read from a column does not match.
+#guard answer (query (project (values 1 [[int 9007199254740992]])
+    [inList (int 9007199254740993) [col 0, real "0.5"]]) 1)
+  = r#"{"rows":{"rows":[[false]],"types":["bool"]}}"#
+#guard withT (query (project (scan "t") [inList (col 0) [int4 2, col 0], inList (col 1) [txt "a"]]) 2)
+  = r#"{"rows":{"rows":[[true,true],[null,false],[true,null],[true,true]],"types":["bool","bool"]}}"#
+#guard answer (query (select [inList (int4 1) [txt "a", int4 1]]) 1)
+  = unsupported "implicit cast text to int4"
+#guard answer (query (select [inList (int4 1) []]) 1) = fail "IN with an empty list"
+#guard answer (query (select [json% {"inList": {"expr": $(int 1), "list": [], "neg": true}}]) 1)
+  = malformed "unknown field `neg` in `inList`"
 
 /-! ## `fail`: ill-formed plans on supported constructs -/
 

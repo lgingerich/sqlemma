@@ -8,19 +8,14 @@
 pass = 27
 
 [files."test/evidence/in1.test".unsupported]
+"implicit cast bool to int" = 29
 "in subquery" = 76
-"operator in/2" = 2
-"operator in/4" = 13
-"operator in/5" = 12
-"operator in/9" = 2
 
 [files."test/evidence/in2.test"]
-pass = 4
+pass = 40
 
 [files."test/evidence/in2.test".unsupported]
 "in subquery" = 1
-"operator in/2" = 18
-"operator in/3" = 18
 "statement expected to fail" = 4
 
 [files."test/evidence/slt_lang_aggfunc.test"]
@@ -94,784 +89,394 @@ pass = 5
 "table changed by unsupported statement Update" = 9
 
 [files."test/index/between/1/slt_good_0.test"]
-pass = 5532
+pass = 8422
 
 [files."test/index/between/1/slt_good_0.test".unsupported]
 "in subquery" = 1600
-"operator in/2" = 420
-"operator in/3" = 500
-"operator in/4" = 460
-"operator in/5" = 480
-"operator in/6" = 490
-"operator in/7" = 540
 
 [files."test/index/between/10/slt_good_0.test"]
-pass = 5673
+pass = 8723
 
 [files."test/index/between/10/slt_good_0.test".unsupported]
 "in subquery" = 1310
-"operator in/2" = 520
-"operator in/3" = 470
-"operator in/4" = 420
-"operator in/5" = 510
-"operator in/6" = 590
-"operator in/7" = 540
 
 [files."test/index/between/10/slt_good_1.test"]
-pass = 5929
+pass = 8629
 
 [files."test/index/between/10/slt_good_1.test".unsupported]
 "in subquery" = 1400
-"operator in/2" = 470
-"operator in/3" = 480
-"operator in/4" = 500
-"operator in/5" = 460
-"operator in/6" = 340
-"operator in/7" = 450
 
 [files."test/index/between/10/slt_good_2.test"]
-pass = 5912
+pass = 8622
 
 [files."test/index/between/10/slt_good_2.test".unsupported]
 "in subquery" = 1410
-"operator in/2" = 340
-"operator in/3" = 390
-"operator in/4" = 430
-"operator in/5" = 570
-"operator in/6" = 440
-"operator in/7" = 540
 
 [files."test/index/between/10/slt_good_3.test"]
-pass = 5802
+pass = 8562
 
 [files."test/index/between/10/slt_good_3.test".unsupported]
 "in subquery" = 1470
-"operator in/2" = 440
-"operator in/3" = 530
-"operator in/4" = 430
-"operator in/5" = 580
-"operator in/6" = 390
-"operator in/7" = 390
 
 [files."test/index/between/10/slt_good_4.test"]
-pass = 5832
+pass = 8702
 
 [files."test/index/between/10/slt_good_4.test".unsupported]
 "in subquery" = 1330
-"operator in/2" = 480
-"operator in/3" = 460
-"operator in/4" = 380
-"operator in/5" = 530
-"operator in/6" = 560
-"operator in/7" = 460
 
 [files."test/index/between/10/slt_good_5.test"]
-pass = 5941
+pass = 8681
 
 [files."test/index/between/10/slt_good_5.test".unsupported]
 "in subquery" = 1350
-"operator in/2" = 410
-"operator in/3" = 480
-"operator in/4" = 480
-"operator in/5" = 390
-"operator in/6" = 520
-"operator in/7" = 460
 
 [files."test/index/between/100/slt_good_0.test"]
-pass = 5733
+pass = 8683
 
 [files."test/index/between/100/slt_good_0.test".unsupported]
 "in subquery" = 1440
-"operator in/2" = 440
-"operator in/3" = 430
-"operator in/4" = 520
-"operator in/5" = 510
-"operator in/6" = 540
-"operator in/7" = 510
 
 [files."test/index/between/100/slt_good_1.test"]
-pass = 5765
+pass = 8665
 
 [files."test/index/between/100/slt_good_1.test".unsupported]
 "in subquery" = 1460
-"operator in/2" = 360
-"operator in/3" = 640
-"operator in/4" = 550
-"operator in/5" = 370
-"operator in/6" = 530
-"operator in/7" = 450
 
 [files."test/index/between/100/slt_good_2.test"]
-pass = 5881
+pass = 8711
 
 [files."test/index/between/100/slt_good_2.test".unsupported]
 "in subquery" = 1410
-"operator in/2" = 420
-"operator in/3" = 490
-"operator in/4" = 490
-"operator in/5" = 460
-"operator in/6" = 490
-"operator in/7" = 480
 
 [files."test/index/between/100/slt_good_3.test"]
-pass = 5841
+pass = 8771
 
 [files."test/index/between/100/slt_good_3.test".unsupported]
 "in subquery" = 1350
-"operator in/2" = 550
-"operator in/3" = 520
-"operator in/4" = 310
-"operator in/5" = 450
-"operator in/6" = 520
-"operator in/7" = 580
 
 [files."test/index/between/100/slt_good_4.test"]
-pass = 6055
+pass = 8615
 
 [files."test/index/between/100/slt_good_4.test".unsupported]
 "in subquery" = 1510
-"operator in/2" = 320
-"operator in/3" = 460
-"operator in/4" = 530
-"operator in/5" = 440
-"operator in/6" = 390
-"operator in/7" = 420
 
 [files."test/index/between/1000/slt_good_0.test"]
-pass = 2721
+pass = 3391
 
 [files."test/index/between/1000/slt_good_0.test".unsupported]
 "in subquery" = 401
-"operator in/2" = 100
-"operator in/3" = 160
-"operator in/4" = 130
-"operator in/5" = 50
-"operator in/6" = 110
-"operator in/7" = 120
 
 [files."test/index/commute/10/slt_good_0.test"]
-pass = 8434
+pass = 9634
 
 [files."test/index/commute/10/slt_good_0.test".unsupported]
 "in subquery" = 400
-"operator in/2" = 220
-"operator in/3" = 160
-"operator in/4" = 220
-"operator in/5" = 240
-"operator in/6" = 190
-"operator in/7" = 170
 
 [files."test/index/commute/10/slt_good_1.test"]
-pass = 8650
+pass = 9590
 
 [files."test/index/commute/10/slt_good_1.test".unsupported]
 "in subquery" = 440
-"operator in/2" = 200
-"operator in/3" = 180
-"operator in/4" = 140
-"operator in/5" = 190
-"operator in/6" = 130
-"operator in/7" = 100
 
 [files."test/index/commute/10/slt_good_10.test"]
-pass = 3591
+pass = 4161
 
 [files."test/index/commute/10/slt_good_10.test".unsupported]
 "in subquery" = 100
-"operator in/2" = 120
-"operator in/3" = 50
-"operator in/4" = 110
-"operator in/5" = 60
-"operator in/6" = 70
-"operator in/7" = 160
 
 [files."test/index/commute/10/slt_good_11.test"]
-pass = 8102
+pass = 9642
 
 [files."test/index/commute/10/slt_good_11.test".unsupported]
 "in subquery" = 390
-"operator in/2" = 240
-"operator in/3" = 220
-"operator in/4" = 220
-"operator in/5" = 320
-"operator in/6" = 280
-"operator in/7" = 260
 
 [files."test/index/commute/10/slt_good_12.test"]
-pass = 8071
+pass = 9371
 
 [files."test/index/commute/10/slt_good_12.test".unsupported]
 "in subquery" = 660
-"operator in/2" = 200
-"operator in/3" = 230
-"operator in/4" = 250
-"operator in/5" = 150
-"operator in/6" = 290
-"operator in/7" = 180
 
 [files."test/index/commute/10/slt_good_13.test"]
-pass = 7722
+pass = 9352
 
 [files."test/index/commute/10/slt_good_13.test".unsupported]
 "in subquery" = 680
-"operator in/2" = 270
-"operator in/3" = 210
-"operator in/4" = 290
-"operator in/5" = 340
-"operator in/6" = 200
-"operator in/7" = 320
 
 [files."test/index/commute/10/slt_good_14.test"]
-pass = 7932
+pass = 9412
 
 [files."test/index/commute/10/slt_good_14.test".unsupported]
 "in subquery" = 620
-"operator in/2" = 260
-"operator in/3" = 210
-"operator in/4" = 250
-"operator in/5" = 230
-"operator in/6" = 260
-"operator in/7" = 270
 
 [files."test/index/commute/10/slt_good_15.test"]
-pass = 7730
+pass = 9470
 
 [files."test/index/commute/10/slt_good_15.test".unsupported]
 "in subquery" = 560
-"operator in/2" = 300
-"operator in/3" = 320
-"operator in/4" = 210
-"operator in/5" = 310
-"operator in/6" = 270
-"operator in/7" = 330
 
 [files."test/index/commute/10/slt_good_16.test"]
-pass = 8182
+pass = 9492
 
 [files."test/index/commute/10/slt_good_16.test".unsupported]
 "in subquery" = 540
-"operator in/2" = 220
-"operator in/3" = 180
-"operator in/4" = 200
-"operator in/5" = 330
-"operator in/6" = 190
-"operator in/7" = 190
 
 [files."test/index/commute/10/slt_good_17.test"]
-pass = 8121
+pass = 9511
 
 [files."test/index/commute/10/slt_good_17.test".unsupported]
 "in subquery" = 520
-"operator in/2" = 200
-"operator in/3" = 270
-"operator in/4" = 170
-"operator in/5" = 240
-"operator in/6" = 260
-"operator in/7" = 250
 
 [files."test/index/commute/10/slt_good_18.test"]
-pass = 8044
+pass = 9654
 
 [files."test/index/commute/10/slt_good_18.test".unsupported]
 "in subquery" = 380
-"operator in/2" = 320
-"operator in/3" = 210
-"operator in/4" = 250
-"operator in/5" = 300
-"operator in/6" = 270
-"operator in/7" = 260
 
 [files."test/index/commute/10/slt_good_19.test"]
-pass = 7751
+pass = 9541
 
 [files."test/index/commute/10/slt_good_19.test".unsupported]
 "in subquery" = 490
-"operator in/2" = 340
-"operator in/3" = 170
-"operator in/4" = 330
-"operator in/5" = 290
-"operator in/6" = 380
-"operator in/7" = 280
 
 [files."test/index/commute/10/slt_good_2.test"]
-pass = 8377
+pass = 9587
 
 [files."test/index/commute/10/slt_good_2.test".unsupported]
 "in subquery" = 450
-"operator in/2" = 170
-"operator in/3" = 240
-"operator in/4" = 160
-"operator in/5" = 180
-"operator in/6" = 180
-"operator in/7" = 280
 
 [files."test/index/commute/10/slt_good_20.test"]
-pass = 8102
+pass = 9532
 
 [files."test/index/commute/10/slt_good_20.test".unsupported]
 "in subquery" = 500
-"operator in/2" = 180
-"operator in/3" = 220
-"operator in/4" = 230
-"operator in/5" = 280
-"operator in/6" = 270
-"operator in/7" = 250
 
 [files."test/index/commute/10/slt_good_21.test"]
-pass = 7960
+pass = 9570
 
 [files."test/index/commute/10/slt_good_21.test".unsupported]
 "in subquery" = 460
-"operator in/2" = 230
-"operator in/3" = 330
-"operator in/4" = 310
-"operator in/5" = 200
-"operator in/6" = 230
-"operator in/7" = 310
 
 [files."test/index/commute/10/slt_good_22.test"]
-pass = 7973
+pass = 9493
 
 [files."test/index/commute/10/slt_good_22.test".unsupported]
 "in subquery" = 540
-"operator in/2" = 250
-"operator in/3" = 250
-"operator in/4" = 320
-"operator in/5" = 250
-"operator in/6" = 200
-"operator in/7" = 250
 
 [files."test/index/commute/10/slt_good_23.test"]
-pass = 7843
+pass = 9513
 
 [files."test/index/commute/10/slt_good_23.test".unsupported]
 "in subquery" = 520
-"operator in/2" = 250
-"operator in/3" = 380
-"operator in/4" = 260
-"operator in/5" = 260
-"operator in/6" = 250
-"operator in/7" = 270
 
 [files."test/index/commute/10/slt_good_24.test"]
-pass = 7943
+pass = 9553
 
 [files."test/index/commute/10/slt_good_24.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 310
-"operator in/3" = 260
-"operator in/4" = 340
-"operator in/5" = 180
-"operator in/6" = 280
-"operator in/7" = 240
 
 [files."test/index/commute/10/slt_good_25.test"]
-pass = 8030
+pass = 9410
 
 [files."test/index/commute/10/slt_good_25.test".unsupported]
 "in subquery" = 620
-"operator in/2" = 230
-"operator in/3" = 230
-"operator in/4" = 270
-"operator in/5" = 240
-"operator in/6" = 190
-"operator in/7" = 220
 
 [files."test/index/commute/10/slt_good_26.test"]
-pass = 7861
+pass = 9521
 
 [files."test/index/commute/10/slt_good_26.test".unsupported]
 "in subquery" = 510
-"operator in/2" = 300
-"operator in/3" = 230
-"operator in/4" = 320
-"operator in/5" = 160
-"operator in/6" = 250
-"operator in/7" = 400
 
 [files."test/index/commute/10/slt_good_27.test"]
-pass = 7723
+pass = 9433
 
 [files."test/index/commute/10/slt_good_27.test".unsupported]
 "in subquery" = 600
-"operator in/2" = 310
-"operator in/3" = 280
-"operator in/4" = 280
-"operator in/5" = 240
-"operator in/6" = 270
-"operator in/7" = 330
 
 [files."test/index/commute/10/slt_good_28.test"]
-pass = 7713
+pass = 9463
 
 [files."test/index/commute/10/slt_good_28.test".unsupported]
 "in subquery" = 570
-"operator in/2" = 220
-"operator in/3" = 300
-"operator in/4" = 370
-"operator in/5" = 270
-"operator in/6" = 270
-"operator in/7" = 320
 
 [files."test/index/commute/10/slt_good_29.test"]
-pass = 7742
+pass = 9412
 
 [files."test/index/commute/10/slt_good_29.test".unsupported]
 "in subquery" = 620
-"operator in/2" = 250
-"operator in/3" = 270
-"operator in/4" = 220
-"operator in/5" = 340
-"operator in/6" = 320
-"operator in/7" = 270
 
 [files."test/index/commute/10/slt_good_3.test"]
-pass = 8372
+pass = 9702
 
 [files."test/index/commute/10/slt_good_3.test".unsupported]
 "in subquery" = 330
-"operator in/2" = 240
-"operator in/3" = 160
-"operator in/4" = 250
-"operator in/5" = 210
-"operator in/6" = 240
-"operator in/7" = 230
 
 [files."test/index/commute/10/slt_good_30.test"]
-pass = 7902
+pass = 9522
 
 [files."test/index/commute/10/slt_good_30.test".unsupported]
 "in subquery" = 510
-"operator in/2" = 210
-"operator in/3" = 280
-"operator in/4" = 310
-"operator in/5" = 300
-"operator in/6" = 270
-"operator in/7" = 250
 
 [files."test/index/commute/10/slt_good_31.test"]
-pass = 7893
+pass = 9523
 
 [files."test/index/commute/10/slt_good_31.test".unsupported]
 "in subquery" = 510
-"operator in/2" = 260
-"operator in/3" = 250
-"operator in/4" = 290
-"operator in/5" = 220
-"operator in/6" = 360
-"operator in/7" = 250
 
 [files."test/index/commute/10/slt_good_32.test"]
-pass = 7702
+pass = 9272
 
 [files."test/index/commute/10/slt_good_32.test".unsupported]
 "in subquery" = 760
-"operator in/2" = 330
-"operator in/3" = 270
-"operator in/4" = 230
-"operator in/5" = 240
-"operator in/6" = 270
-"operator in/7" = 230
 
 [files."test/index/commute/10/slt_good_33.test"]
-pass = 7654
+pass = 9414
 
 [files."test/index/commute/10/slt_good_33.test".unsupported]
 "in subquery" = 620
-"operator in/2" = 340
-"operator in/3" = 300
-"operator in/4" = 340
-"operator in/5" = 260
-"operator in/6" = 240
-"operator in/7" = 280
 
 [files."test/index/commute/10/slt_good_34.test"]
-pass = 7922
+pass = 9412
 
 [files."test/index/commute/10/slt_good_34.test".unsupported]
 "in subquery" = 620
-"operator in/2" = 240
-"operator in/3" = 250
-"operator in/4" = 200
-"operator in/5" = 260
-"operator in/6" = 340
-"operator in/7" = 200
 
 [files."test/index/commute/10/slt_good_4.test"]
-pass = 8290
+pass = 9600
 
 [files."test/index/commute/10/slt_good_4.test".unsupported]
 "in subquery" = 430
-"operator in/2" = 120
-"operator in/3" = 270
-"operator in/4" = 210
-"operator in/5" = 240
-"operator in/6" = 220
-"operator in/7" = 250
 
 [files."test/index/commute/10/slt_good_5.test"]
-pass = 8272
+pass = 9592
 
 [files."test/index/commute/10/slt_good_5.test".unsupported]
 "in subquery" = 440
-"operator in/2" = 260
-"operator in/3" = 220
-"operator in/4" = 200
-"operator in/5" = 170
-"operator in/6" = 190
-"operator in/7" = 280
 
 [files."test/index/commute/10/slt_good_6.test"]
-pass = 8076
+pass = 9566
 
 [files."test/index/commute/10/slt_good_6.test".unsupported]
 "in subquery" = 470
-"operator in/2" = 180
-"operator in/3" = 330
-"operator in/4" = 300
-"operator in/5" = 220
-"operator in/6" = 280
-"operator in/7" = 180
 
 [files."test/index/commute/10/slt_good_7.test"]
-pass = 8324
+pass = 9644
 
 [files."test/index/commute/10/slt_good_7.test".unsupported]
 "in subquery" = 390
-"operator in/2" = 230
-"operator in/3" = 220
-"operator in/4" = 240
-"operator in/5" = 200
-"operator in/6" = 210
-"operator in/7" = 220
 
 [files."test/index/commute/10/slt_good_8.test"]
-pass = 8152
+pass = 9482
 
 [files."test/index/commute/10/slt_good_8.test".unsupported]
 "in subquery" = 550
-"operator in/2" = 210
-"operator in/3" = 220
-"operator in/4" = 260
-"operator in/5" = 240
-"operator in/6" = 200
-"operator in/7" = 200
 
 [files."test/index/commute/10/slt_good_9.test"]
-pass = 7954
+pass = 9524
 
 [files."test/index/commute/10/slt_good_9.test".unsupported]
 "in subquery" = 510
-"operator in/2" = 340
-"operator in/3" = 250
-"operator in/4" = 260
-"operator in/5" = 170
-"operator in/6" = 280
-"operator in/7" = 270
 
 [files."test/index/commute/100/slt_good_0.test"]
-pass = 8642
+pass = 9692
 
 [files."test/index/commute/100/slt_good_0.test".unsupported]
 "in subquery" = 430
-"operator in/2" = 160
-"operator in/3" = 120
-"operator in/4" = 150
-"operator in/5" = 130
-"operator in/6" = 310
-"operator in/7" = 180
 
 [files."test/index/commute/100/slt_good_1.test"]
-pass = 8900
+pass = 9890
 
 [files."test/index/commute/100/slt_good_1.test".unsupported]
 "in subquery" = 230
-"operator in/2" = 170
-"operator in/3" = 180
-"operator in/4" = 130
-"operator in/5" = 150
-"operator in/6" = 170
-"operator in/7" = 190
 
 [files."test/index/commute/100/slt_good_10.test"]
-pass = 8424
+pass = 9664
 
 [files."test/index/commute/100/slt_good_10.test".unsupported]
 "in subquery" = 460
-"operator in/2" = 150
-"operator in/3" = 280
-"operator in/4" = 160
-"operator in/5" = 200
-"operator in/6" = 210
-"operator in/7" = 240
 
 [files."test/index/commute/100/slt_good_11.test"]
-pass = 8673
+pass = 9823
 
 [files."test/index/commute/100/slt_good_11.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 220
-"operator in/3" = 200
-"operator in/4" = 130
-"operator in/5" = 260
-"operator in/6" = 170
-"operator in/7" = 170
 
 [files."test/index/commute/100/slt_good_12.test"]
-pass = 8393
+pass = 9713
 
 [files."test/index/commute/100/slt_good_12.test".unsupported]
 "in subquery" = 410
-"operator in/2" = 130
-"operator in/3" = 180
-"operator in/4" = 260
-"operator in/5" = 230
-"operator in/6" = 190
-"operator in/7" = 330
 
 [files."test/index/commute/100/slt_good_2.test"]
-pass = 8513
+pass = 9713
 
 [files."test/index/commute/100/slt_good_2.test".unsupported]
 "in subquery" = 410
-"operator in/2" = 220
-"operator in/3" = 190
-"operator in/4" = 180
-"operator in/5" = 150
-"operator in/6" = 290
-"operator in/7" = 170
 
 [files."test/index/commute/100/slt_good_3.test"]
-pass = 8581
+pass = 9801
 
 [files."test/index/commute/100/slt_good_3.test".unsupported]
 "in subquery" = 320
-"operator in/2" = 250
-"operator in/3" = 190
-"operator in/4" = 180
-"operator in/5" = 130
-"operator in/6" = 220
-"operator in/7" = 250
 
 [files."test/index/commute/100/slt_good_4.test"]
-pass = 8674
+pass = 9644
 
 [files."test/index/commute/100/slt_good_4.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 140
-"operator in/3" = 220
-"operator in/4" = 170
-"operator in/5" = 150
-"operator in/6" = 150
-"operator in/7" = 140
 
 [files."test/index/commute/100/slt_good_5.test"]
-pass = 8641
+pass = 9841
 
 [files."test/index/commute/100/slt_good_5.test".unsupported]
 "in subquery" = 280
-"operator in/2" = 210
-"operator in/3" = 160
-"operator in/4" = 190
-"operator in/5" = 230
-"operator in/6" = 210
-"operator in/7" = 200
 
 [files."test/index/commute/100/slt_good_6.test"]
-pass = 8582
+pass = 9782
 
 [files."test/index/commute/100/slt_good_6.test".unsupported]
 "in subquery" = 340
-"operator in/2" = 150
-"operator in/3" = 330
-"operator in/4" = 280
-"operator in/5" = 180
-"operator in/6" = 130
-"operator in/7" = 130
 
 [files."test/index/commute/100/slt_good_7.test"]
-pass = 8673
+pass = 9763
 
 [files."test/index/commute/100/slt_good_7.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 190
-"operator in/3" = 110
-"operator in/4" = 200
-"operator in/5" = 170
-"operator in/6" = 190
-"operator in/7" = 230
 
 [files."test/index/commute/100/slt_good_8.test"]
-pass = 8622
+pass = 9662
 
 [files."test/index/commute/100/slt_good_8.test".unsupported]
 "in subquery" = 460
-"operator in/2" = 180
-"operator in/3" = 170
-"operator in/4" = 150
-"operator in/5" = 100
-"operator in/6" = 210
-"operator in/7" = 230
 
 [files."test/index/commute/100/slt_good_9.test"]
-pass = 8703
+pass = 9733
 
 [files."test/index/commute/100/slt_good_9.test".unsupported]
 "in subquery" = 390
-"operator in/2" = 230
-"operator in/3" = 220
-"operator in/4" = 110
-"operator in/5" = 160
-"operator in/6" = 120
-"operator in/7" = 190
 
 [files."test/index/commute/1000/slt_good_0.test"]
-pass = 4251
+pass = 4591
 
 [files."test/index/commute/1000/slt_good_0.test".unsupported]
 "in subquery" = 150
-"operator in/2" = 60
-"operator in/3" = 20
-"operator in/4" = 50
-"operator in/5" = 70
-"operator in/6" = 50
-"operator in/7" = 90
 
 [files."test/index/commute/1000/slt_good_1.test"]
-pass = 9203
+pass = 10263
 
 [files."test/index/commute/1000/slt_good_1.test".unsupported]
 "in subquery" = 320
-"operator in/2" = 140
-"operator in/3" = 150
-"operator in/4" = 240
-"operator in/5" = 220
-"operator in/6" = 110
-"operator in/7" = 200
 
 [files."test/index/commute/1000/slt_good_2.test"]
-pass = 9571
+pass = 10681
 
 [files."test/index/commute/1000/slt_good_2.test".unsupported]
 "in subquery" = 340
-"operator in/2" = 240
-"operator in/3" = 110
-"operator in/4" = 90
-"operator in/5" = 250
-"operator in/6" = 210
-"operator in/7" = 210
 
 [files."test/index/commute/1000/slt_good_3.test"]
-pass = 9745
+pass = 10605
 
 [files."test/index/commute/1000/slt_good_3.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 130
-"operator in/3" = 160
-"operator in/4" = 180
-"operator in/5" = 100
-"operator in/6" = 210
-"operator in/7" = 80
 
 [files."test/index/delete/1/slt_good_0.test"]
 pass = 23
@@ -972,1326 +577,685 @@ pass = 10020
 "table changed by unsupported statement Delete" = 10227
 
 [files."test/index/in/10/slt_good_0.test"]
-pass = 2860
+pass = 8520
 
 [files."test/index/in/10/slt_good_0.test".unsupported]
 "in subquery" = 1515
-"operator in/2" = 200
-"operator in/3" = 750
-"operator in/4" = 890
-"operator in/5" = 1320
-"operator in/6" = 1270
-"operator in/7" = 1230
 
 [files."test/index/in/10/slt_good_1.test"]
-pass = 2886
+pass = 8596
 
 [files."test/index/in/10/slt_good_1.test".unsupported]
 "in subquery" = 1440
-"operator in/2" = 190
-"operator in/3" = 650
-"operator in/4" = 980
-"operator in/5" = 1310
-"operator in/6" = 1390
-"operator in/7" = 1190
 
 [files."test/index/in/10/slt_good_2.test"]
-pass = 2880
+pass = 8580
 
 [files."test/index/in/10/slt_good_2.test".unsupported]
 "in subquery" = 1455
-"operator in/2" = 230
-"operator in/3" = 650
-"operator in/4" = 1040
-"operator in/5" = 1180
-"operator in/6" = 1200
-"operator in/7" = 1400
 
 [files."test/index/in/10/slt_good_3.test"]
-pass = 2912
+pass = 8672
 
 [files."test/index/in/10/slt_good_3.test".unsupported]
 "in subquery" = 1365
-"operator in/2" = 220
-"operator in/3" = 670
-"operator in/4" = 1020
-"operator in/5" = 1220
-"operator in/6" = 1340
-"operator in/7" = 1290
 
 [files."test/index/in/10/slt_good_4.test"]
-pass = 2913
+pass = 8673
 
 [files."test/index/in/10/slt_good_4.test".unsupported]
 "in subquery" = 1365
-"operator in/2" = 180
-"operator in/3" = 790
-"operator in/4" = 1040
-"operator in/5" = 1180
-"operator in/6" = 1250
-"operator in/7" = 1320
 
 [files."test/index/in/10/slt_good_5.test"]
-pass = 2858
+pass = 8508
 
 [files."test/index/in/10/slt_good_5.test".unsupported]
 "in subquery" = 1530
-"operator in/2" = 170
-"operator in/3" = 660
-"operator in/4" = 1110
-"operator in/5" = 1460
-"operator in/6" = 1140
-"operator in/7" = 1110
 
 [files."test/index/in/100/slt_good_0.test"]
-pass = 3073
+pass = 8973
 
 [files."test/index/in/100/slt_good_0.test".unsupported]
 "in subquery" = 1155
-"operator in/2" = 200
-"operator in/3" = 760
-"operator in/4" = 1310
-"operator in/5" = 1170
-"operator in/6" = 1250
-"operator in/7" = 1210
 
 [files."test/index/in/100/slt_good_1.test"]
-pass = 3022
+pass = 8822
 
 [files."test/index/in/100/slt_good_1.test".unsupported]
 "in subquery" = 1305
-"operator in/2" = 220
-"operator in/3" = 690
-"operator in/4" = 900
-"operator in/5" = 1240
-"operator in/6" = 1300
-"operator in/7" = 1450
 
 [files."test/index/in/100/slt_good_2.test"]
-pass = 2938
+pass = 8568
 
 [files."test/index/in/100/slt_good_2.test".unsupported]
 "in subquery" = 1560
-"operator in/2" = 150
-"operator in/3" = 690
-"operator in/4" = 1130
-"operator in/5" = 1270
-"operator in/6" = 1210
-"operator in/7" = 1180
 
 [files."test/index/in/100/slt_good_3.test"]
-pass = 3036
+pass = 8866
 
 [files."test/index/in/100/slt_good_3.test".unsupported]
 "in subquery" = 1260
-"operator in/2" = 220
-"operator in/3" = 790
-"operator in/4" = 1190
-"operator in/5" = 1160
-"operator in/6" = 1220
-"operator in/7" = 1250
 
 [files."test/index/in/100/slt_good_4.test"]
-pass = 2977
+pass = 8687
 
 [files."test/index/in/100/slt_good_4.test".unsupported]
 "in subquery" = 1440
-"operator in/2" = 320
-"operator in/3" = 800
-"operator in/4" = 1140
-"operator in/5" = 1260
-"operator in/6" = 1060
-"operator in/7" = 1130
 
 [files."test/index/in/1000/slt_good_0.test"]
-pass = 3883
+pass = 9603
 
 [files."test/index/in/1000/slt_good_0.test".unsupported]
 "in subquery" = 1425
-"operator in/2" = 250
-"operator in/3" = 750
-"operator in/4" = 1010
-"operator in/5" = 1180
-"operator in/6" = 1250
-"operator in/7" = 1280
 
 [files."test/index/in/1000/slt_good_1.test"]
-pass = 3914
+pass = 9704
 
 [files."test/index/in/1000/slt_good_1.test".unsupported]
 "in subquery" = 1320
-"operator in/2" = 190
-"operator in/3" = 820
-"operator in/4" = 1070
-"operator in/5" = 1230
-"operator in/6" = 1310
-"operator in/7" = 1170
 
 [files."test/index/orderby/10/slt_good_0.test"]
-pass = 8493
+pass = 9693
 
 [files."test/index/orderby/10/slt_good_0.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 120
-"operator in/3" = 240
-"operator in/4" = 240
-"operator in/5" = 180
-"operator in/6" = 120
-"operator in/7" = 300
 
 [files."test/index/orderby/10/slt_good_1.test"]
-pass = 8434
+pass = 9754
 
 [files."test/index/orderby/10/slt_good_1.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 480
-"operator in/3" = 120
-"operator in/4" = 120
-"operator in/5" = 60
-"operator in/6" = 420
-"operator in/7" = 120
 
 [files."test/index/orderby/10/slt_good_10.test"]
-pass = 7771
+pass = 9511
 
 [files."test/index/orderby/10/slt_good_10.test".unsupported]
 "in subquery" = 540
-"operator in/2" = 540
-"operator in/3" = 180
-"operator in/4" = 180
-"operator in/5" = 360
-"operator in/6" = 360
-"operator in/7" = 120
 
 [files."test/index/orderby/10/slt_good_11.test"]
-pass = 8553
+pass = 9693
 
 [files."test/index/orderby/10/slt_good_11.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 120
-"operator in/3" = 120
-"operator in/4" = 60
-"operator in/5" = 120
-"operator in/6" = 240
-"operator in/7" = 480
 
 [files."test/index/orderby/10/slt_good_12.test"]
-pass = 7953
+pass = 9633
 
 [files."test/index/orderby/10/slt_good_12.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 240
-"operator in/3" = 180
-"operator in/4" = 480
-"operator in/5" = 240
-"operator in/6" = 240
-"operator in/7" = 300
 
 [files."test/index/orderby/10/slt_good_13.test"]
-pass = 8131
+pass = 9571
 
 [files."test/index/orderby/10/slt_good_13.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 240
-"operator in/3" = 360
-"operator in/4" = 300
-"operator in/5" = 240
-"operator in/6" = 120
-"operator in/7" = 180
 
 [files."test/index/orderby/10/slt_good_14.test"]
-pass = 8733
+pass = 9693
 
 [files."test/index/orderby/10/slt_good_14.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 180
-"operator in/3" = 180
-"operator in/4" = 60
-"operator in/5" = 60
-"operator in/6" = 240
-"operator in/7" = 240
 
 [files."test/index/orderby/10/slt_good_15.test"]
-pass = 8312
+pass = 9632
 
 [files."test/index/orderby/10/slt_good_15.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 240
-"operator in/3" = 360
-"operator in/4" = 240
-"operator in/5" = 180
-"operator in/6" = 180
-"operator in/7" = 120
 
 [files."test/index/orderby/10/slt_good_16.test"]
-pass = 8550
+pass = 9630
 
 [files."test/index/orderby/10/slt_good_16.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 240
-"operator in/3" = 180
-"operator in/4" = 300
-"operator in/5" = 60
-"operator in/6" = 180
-"operator in/7" = 120
 
 [files."test/index/orderby/10/slt_good_17.test"]
-pass = 7834
+pass = 9394
 
 [files."test/index/orderby/10/slt_good_17.test".unsupported]
 "in subquery" = 660
-"operator in/2" = 180
-"operator in/3" = 240
-"operator in/4" = 120
-"operator in/5" = 480
-"operator in/6" = 60
-"operator in/7" = 480
 
 [files."test/index/orderby/10/slt_good_18.test"]
-pass = 8313
+pass = 9693
 
 [files."test/index/orderby/10/slt_good_18.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 360
-"operator in/3" = 300
-"operator in/4" = 60
-"operator in/5" = 60
-"operator in/6" = 300
-"operator in/7" = 300
 
 [files."test/index/orderby/10/slt_good_19.test"]
-pass = 8672
+pass = 9692
 
 [files."test/index/orderby/10/slt_good_19.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 300
-"operator in/3" = 180
-"operator in/4" = 120
-"operator in/5" = 60
-"operator in/6" = 240
-"operator in/7" = 120
 
 [files."test/index/orderby/10/slt_good_2.test"]
-pass = 8611
+pass = 9871
 
 [files."test/index/orderby/10/slt_good_2.test".unsupported]
 "in subquery" = 180
-"operator in/2" = 120
-"operator in/3" = 300
-"operator in/4" = 240
-"operator in/5" = 120
-"operator in/6" = 240
-"operator in/7" = 240
 
 [files."test/index/orderby/10/slt_good_20.test"]
-pass = 8552
+pass = 9752
 
 [files."test/index/orderby/10/slt_good_20.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 120
-"operator in/3" = 120
-"operator in/4" = 180
-"operator in/5" = 240
-"operator in/6" = 240
-"operator in/7" = 300
 
 [files."test/index/orderby/10/slt_good_21.test"]
-pass = 7893
+pass = 9453
 
 [files."test/index/orderby/10/slt_good_21.test".unsupported]
 "in subquery" = 600
-"operator in/2" = 360
-"operator in/3" = 180
-"operator in/4" = 360
-"operator in/5" = 180
-"operator in/6" = 300
-"operator in/7" = 180
 
 [files."test/index/orderby/10/slt_good_22.test"]
-pass = 8072
+pass = 9632
 
 [files."test/index/orderby/10/slt_good_22.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 180
-"operator in/3" = 180
-"operator in/4" = 120
-"operator in/5" = 180
-"operator in/6" = 360
-"operator in/7" = 540
 
 [files."test/index/orderby/10/slt_good_23.test"]
-pass = 8673
+pass = 9933
 
 [files."test/index/orderby/10/slt_good_23.test".unsupported]
 "in subquery" = 120
-"operator in/2" = 240
-"operator in/3" = 420
-"operator in/4" = 240
-"operator in/6" = 180
-"operator in/7" = 180
 
 [files."test/index/orderby/10/slt_good_24.test"]
-pass = 8851
+pass = 9871
 
 [files."test/index/orderby/10/slt_good_24.test".unsupported]
 "in subquery" = 180
-"operator in/2" = 180
-"operator in/3" = 300
-"operator in/4" = 180
-"operator in/5" = 60
-"operator in/6" = 180
-"operator in/7" = 120
 
 [files."test/index/orderby/10/slt_good_25.test"]
-pass = 8613
+pass = 9813
 
 [files."test/index/orderby/10/slt_good_25.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 120
-"operator in/3" = 60
-"operator in/4" = 240
-"operator in/5" = 180
-"operator in/6" = 240
-"operator in/7" = 360
 
 [files."test/index/orderby/10/slt_good_3.test"]
-pass = 8251
+pass = 9871
 
 [files."test/index/orderby/10/slt_good_3.test".unsupported]
 "in subquery" = 180
-"operator in/2" = 180
-"operator in/3" = 480
-"operator in/4" = 240
-"operator in/5" = 360
-"operator in/6" = 120
-"operator in/7" = 240
 
 [files."test/index/orderby/10/slt_good_4.test"]
-pass = 8132
+pass = 9812
 
 [files."test/index/orderby/10/slt_good_4.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 420
-"operator in/3" = 180
-"operator in/4" = 300
-"operator in/5" = 300
-"operator in/6" = 120
-"operator in/7" = 360
 
 [files."test/index/orderby/10/slt_good_5.test"]
-pass = 8671
+pass = 9811
 
 [files."test/index/orderby/10/slt_good_5.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 180
-"operator in/3" = 300
-"operator in/4" = 120
-"operator in/5" = 180
-"operator in/6" = 120
-"operator in/7" = 240
 
 [files."test/index/orderby/10/slt_good_6.test"]
-pass = 8128
+pass = 9688
 
 [files."test/index/orderby/10/slt_good_6.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 180
-"operator in/3" = 300
-"operator in/4" = 360
-"operator in/5" = 180
-"operator in/6" = 300
-"operator in/7" = 240
 
 [files."test/index/orderby/10/slt_good_7.test"]
-pass = 8672
+pass = 9752
 
 [files."test/index/orderby/10/slt_good_7.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 240
-"operator in/3" = 120
-"operator in/5" = 120
-"operator in/6" = 240
-"operator in/7" = 360
 
 [files."test/index/orderby/10/slt_good_8.test"]
-pass = 8251
+pass = 9691
 
 [files."test/index/orderby/10/slt_good_8.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 360
-"operator in/3" = 180
-"operator in/4" = 240
-"operator in/5" = 180
-"operator in/6" = 240
-"operator in/7" = 240
 
 [files."test/index/orderby/10/slt_good_9.test"]
-pass = 8370
+pass = 9750
 
 [files."test/index/orderby/10/slt_good_9.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 60
-"operator in/3" = 300
-"operator in/4" = 360
-"operator in/5" = 300
-"operator in/6" = 180
-"operator in/7" = 180
 
 [files."test/index/orderby/100/slt_good_0.test"]
-pass = 8221
+pass = 9841
 
 [files."test/index/orderby/100/slt_good_0.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 120
-"operator in/3" = 300
-"operator in/4" = 420
-"operator in/5" = 360
-"operator in/6" = 180
-"operator in/7" = 240
 
 [files."test/index/orderby/100/slt_good_1.test"]
-pass = 8400
+pass = 10020
 
 [files."test/index/orderby/100/slt_good_1.test".unsupported]
 "in subquery" = 120
-"operator in/2" = 300
-"operator in/3" = 180
-"operator in/4" = 540
-"operator in/5" = 180
-"operator in/6" = 120
-"operator in/7" = 300
 
 [files."test/index/orderby/100/slt_good_2.test"]
-pass = 8462
+pass = 9722
 
 [files."test/index/orderby/100/slt_good_2.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 300
-"operator in/3" = 300
-"operator in/4" = 60
-"operator in/5" = 240
-"operator in/6" = 240
-"operator in/7" = 120
 
 [files."test/index/orderby/100/slt_good_3.test"]
-pass = 8340
+pass = 9900
 
 [files."test/index/orderby/100/slt_good_3.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 120
-"operator in/3" = 300
-"operator in/4" = 120
-"operator in/5" = 360
-"operator in/6" = 360
-"operator in/7" = 300
 
 [files."test/index/orderby/1000/slt_good_0.test"]
-pass = 9303
+pass = 10623
 
 [files."test/index/orderby/1000/slt_good_0.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 420
-"operator in/3" = 120
-"operator in/4" = 180
-"operator in/5" = 240
-"operator in/6" = 240
-"operator in/7" = 120
 
 [files."test/index/orderby_nosort/10/slt_good_0.test"]
-pass = 8313
+pass = 9753
 
 [files."test/index/orderby_nosort/10/slt_good_0.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 180
-"operator in/3" = 60
-"operator in/4" = 480
-"operator in/5" = 180
-"operator in/6" = 300
-"operator in/7" = 240
 
 [files."test/index/orderby_nosort/10/slt_good_1.test"]
-pass = 8431
+pass = 9631
 
 [files."test/index/orderby_nosort/10/slt_good_1.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 180
-"operator in/3" = 240
-"operator in/4" = 180
-"operator in/5" = 240
-"operator in/6" = 120
-"operator in/7" = 240
 
 [files."test/index/orderby_nosort/10/slt_good_10.test"]
-pass = 7831
+pass = 9211
 
 [files."test/index/orderby_nosort/10/slt_good_10.test".unsupported]
 "in subquery" = 840
-"operator in/2" = 180
-"operator in/3" = 180
-"operator in/4" = 360
-"operator in/5" = 240
-"operator in/6" = 240
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_11.test"]
-pass = 8672
+pass = 9572
 
 [files."test/index/orderby_nosort/10/slt_good_11.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 120
-"operator in/3" = 120
-"operator in/4" = 180
-"operator in/5" = 180
-"operator in/6" = 180
-"operator in/7" = 120
 
 [files."test/index/orderby_nosort/10/slt_good_12.test"]
-pass = 8191
+pass = 9571
 
 [files."test/index/orderby_nosort/10/slt_good_12.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 360
-"operator in/3" = 180
-"operator in/4" = 180
-"operator in/5" = 60
-"operator in/6" = 360
-"operator in/7" = 240
 
 [files."test/index/orderby_nosort/10/slt_good_13.test"]
-pass = 8433
+pass = 9633
 
 [files."test/index/orderby_nosort/10/slt_good_13.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 420
-"operator in/3" = 60
-"operator in/4" = 300
-"operator in/5" = 60
-"operator in/7" = 360
 
 [files."test/index/orderby_nosort/10/slt_good_14.test"]
-pass = 8252
-
-[files."test/index/orderby_nosort/10/slt_good_14.test".unsupported]
-"operator in/2" = 300
-"operator in/3" = 240
-"operator in/4" = 420
-"operator in/5" = 180
-"operator in/6" = 420
-"operator in/7" = 240
+pass = 10052
 
 [files."test/index/orderby_nosort/10/slt_good_15.test"]
-pass = 8494
+pass = 9574
 
 [files."test/index/orderby_nosort/10/slt_good_15.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 300
-"operator in/3" = 300
-"operator in/4" = 60
-"operator in/5" = 120
-"operator in/6" = 180
-"operator in/7" = 120
 
 [files."test/index/orderby_nosort/10/slt_good_16.test"]
-pass = 8073
+pass = 9813
 
 [files."test/index/orderby_nosort/10/slt_good_16.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 180
-"operator in/3" = 240
-"operator in/4" = 540
-"operator in/5" = 480
-"operator in/6" = 120
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_17.test"]
-pass = 7950
+pass = 9990
 
 [files."test/index/orderby_nosort/10/slt_good_17.test".unsupported]
 "in subquery" = 60
-"operator in/2" = 420
-"operator in/3" = 480
-"operator in/4" = 420
-"operator in/5" = 240
-"operator in/6" = 300
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_18.test"]
-pass = 8310
+pass = 9630
 
 [files."test/index/orderby_nosort/10/slt_good_18.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 240
-"operator in/3" = 60
-"operator in/4" = 180
-"operator in/5" = 180
-"operator in/6" = 300
-"operator in/7" = 360
 
 [files."test/index/orderby_nosort/10/slt_good_19.test"]
-pass = 8013
+pass = 9633
 
 [files."test/index/orderby_nosort/10/slt_good_19.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 120
-"operator in/3" = 300
-"operator in/4" = 300
-"operator in/5" = 180
-"operator in/6" = 360
-"operator in/7" = 360
 
 [files."test/index/orderby_nosort/10/slt_good_2.test"]
-pass = 8432
+pass = 9812
 
 [files."test/index/orderby_nosort/10/slt_good_2.test".unsupported]
 "in subquery" = 240
-"operator in/3" = 360
-"operator in/4" = 240
-"operator in/5" = 300
-"operator in/6" = 300
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_20.test"]
-pass = 7953
+pass = 9753
 
 [files."test/index/orderby_nosort/10/slt_good_20.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 300
-"operator in/3" = 540
-"operator in/4" = 240
-"operator in/5" = 420
-"operator in/6" = 120
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_21.test"]
-pass = 8312
+pass = 9752
 
 [files."test/index/orderby_nosort/10/slt_good_21.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 240
-"operator in/3" = 300
-"operator in/4" = 180
-"operator in/5" = 360
-"operator in/6" = 60
-"operator in/7" = 300
 
 [files."test/index/orderby_nosort/10/slt_good_22.test"]
-pass = 8134
+pass = 9634
 
 [files."test/index/orderby_nosort/10/slt_good_22.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 300
-"operator in/3" = 240
-"operator in/4" = 180
-"operator in/5" = 240
-"operator in/6" = 120
-"operator in/7" = 420
 
 [files."test/index/orderby_nosort/10/slt_good_23.test"]
-pass = 8131
+pass = 9511
 
 [files."test/index/orderby_nosort/10/slt_good_23.test".unsupported]
 "in subquery" = 540
-"operator in/2" = 240
-"operator in/3" = 360
-"operator in/4" = 180
-"operator in/5" = 120
-"operator in/6" = 120
-"operator in/7" = 360
 
 [files."test/index/orderby_nosort/10/slt_good_24.test"]
-pass = 8194
+pass = 9634
 
 [files."test/index/orderby_nosort/10/slt_good_24.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 180
-"operator in/3" = 540
-"operator in/4" = 300
-"operator in/5" = 180
-"operator in/6" = 120
-"operator in/7" = 120
 
 [files."test/index/orderby_nosort/10/slt_good_25.test"]
-pass = 8132
+pass = 9752
 
 [files."test/index/orderby_nosort/10/slt_good_25.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 300
-"operator in/3" = 180
-"operator in/4" = 420
-"operator in/5" = 300
-"operator in/6" = 60
-"operator in/7" = 360
 
 [files."test/index/orderby_nosort/10/slt_good_26.test"]
-pass = 8493
+pass = 9573
 
 [files."test/index/orderby_nosort/10/slt_good_26.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 60
-"operator in/3" = 60
-"operator in/4" = 420
-"operator in/5" = 120
-"operator in/6" = 240
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_27.test"]
-pass = 8191
+pass = 9751
 
 [files."test/index/orderby_nosort/10/slt_good_27.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 180
-"operator in/3" = 120
-"operator in/4" = 240
-"operator in/5" = 300
-"operator in/6" = 420
-"operator in/7" = 300
 
 [files."test/index/orderby_nosort/10/slt_good_28.test"]
-pass = 8132
+pass = 9692
 
 [files."test/index/orderby_nosort/10/slt_good_28.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 180
-"operator in/3" = 420
-"operator in/4" = 180
-"operator in/5" = 180
-"operator in/6" = 120
-"operator in/7" = 480
 
 [files."test/index/orderby_nosort/10/slt_good_29.test"]
-pass = 8370
+pass = 9750
 
 [files."test/index/orderby_nosort/10/slt_good_29.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 300
-"operator in/3" = 180
-"operator in/4" = 240
-"operator in/5" = 240
-"operator in/6" = 120
-"operator in/7" = 300
 
 [files."test/index/orderby_nosort/10/slt_good_3.test"]
-pass = 8191
+pass = 9751
 
 [files."test/index/orderby_nosort/10/slt_good_3.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 180
-"operator in/3" = 300
-"operator in/4" = 360
-"operator in/5" = 120
-"operator in/6" = 480
-"operator in/7" = 120
 
 [files."test/index/orderby_nosort/10/slt_good_30.test"]
-pass = 7652
+pass = 9272
 
 [files."test/index/orderby_nosort/10/slt_good_30.test".unsupported]
 "in subquery" = 780
-"operator in/2" = 300
-"operator in/3" = 420
-"operator in/4" = 180
-"operator in/5" = 180
-"operator in/6" = 240
-"operator in/7" = 300
 
 [files."test/index/orderby_nosort/10/slt_good_31.test"]
-pass = 8252
+pass = 9872
 
 [files."test/index/orderby_nosort/10/slt_good_31.test".unsupported]
 "in subquery" = 180
-"operator in/2" = 480
-"operator in/3" = 120
-"operator in/4" = 360
-"operator in/5" = 360
-"operator in/6" = 60
-"operator in/7" = 240
 
 [files."test/index/orderby_nosort/10/slt_good_32.test"]
-pass = 7952
+pass = 9752
 
 [files."test/index/orderby_nosort/10/slt_good_32.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 240
-"operator in/3" = 240
-"operator in/4" = 300
-"operator in/5" = 300
-"operator in/6" = 300
-"operator in/7" = 420
 
 [files."test/index/orderby_nosort/10/slt_good_33.test"]
-pass = 7650
+pass = 9450
 
 [files."test/index/orderby_nosort/10/slt_good_33.test".unsupported]
 "in subquery" = 600
-"operator in/2" = 360
-"operator in/3" = 420
-"operator in/4" = 240
-"operator in/5" = 180
-"operator in/6" = 180
-"operator in/7" = 420
 
 [files."test/index/orderby_nosort/10/slt_good_34.test"]
-pass = 7652
+pass = 9572
 
 [files."test/index/orderby_nosort/10/slt_good_34.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 480
-"operator in/3" = 240
-"operator in/4" = 360
-"operator in/5" = 120
-"operator in/6" = 360
-"operator in/7" = 360
 
 [files."test/index/orderby_nosort/10/slt_good_35.test"]
-pass = 8009
+pass = 9629
 
 [files."test/index/orderby_nosort/10/slt_good_35.test".unsupported]
 "in subquery" = 420
-"operator in/2" = 360
-"operator in/3" = 360
-"operator in/4" = 240
-"operator in/5" = 300
-"operator in/6" = 180
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_36.test"]
-pass = 8072
+pass = 9692
 
 [files."test/index/orderby_nosort/10/slt_good_36.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 240
-"operator in/3" = 540
-"operator in/4" = 240
-"operator in/5" = 300
-"operator in/6" = 180
-"operator in/7" = 120
 
 [files."test/index/orderby_nosort/10/slt_good_37.test"]
-pass = 7952
+pass = 9812
 
 [files."test/index/orderby_nosort/10/slt_good_37.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 300
-"operator in/3" = 180
-"operator in/4" = 240
-"operator in/5" = 540
-"operator in/6" = 360
-"operator in/7" = 240
 
 [files."test/index/orderby_nosort/10/slt_good_38.test"]
-pass = 8012
+pass = 9812
 
 [files."test/index/orderby_nosort/10/slt_good_38.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 120
-"operator in/3" = 300
-"operator in/4" = 300
-"operator in/5" = 600
-"operator in/6" = 360
-"operator in/7" = 120
 
 [files."test/index/orderby_nosort/10/slt_good_39.test"]
-pass = 7652
+pass = 9572
 
 [files."test/index/orderby_nosort/10/slt_good_39.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 240
-"operator in/3" = 600
-"operator in/4" = 240
-"operator in/5" = 120
-"operator in/6" = 540
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_4.test"]
-pass = 7953
+pass = 9393
 
 [files."test/index/orderby_nosort/10/slt_good_4.test".unsupported]
 "in subquery" = 660
-"operator in/2" = 180
-"operator in/3" = 180
-"operator in/4" = 300
-"operator in/5" = 120
-"operator in/6" = 240
-"operator in/7" = 420
 
 [files."test/index/orderby_nosort/10/slt_good_5.test"]
-pass = 8672
+pass = 9572
 
 [files."test/index/orderby_nosort/10/slt_good_5.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 360
-"operator in/3" = 120
-"operator in/4" = 120
-"operator in/6" = 120
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/10/slt_good_6.test"]
-pass = 8433
+pass = 9933
 
 [files."test/index/orderby_nosort/10/slt_good_6.test".unsupported]
 "in subquery" = 120
-"operator in/2" = 120
-"operator in/3" = 180
-"operator in/4" = 360
-"operator in/5" = 360
-"operator in/6" = 240
-"operator in/7" = 240
 
 [files."test/index/orderby_nosort/10/slt_good_7.test"]
-pass = 8612
+pass = 9812
 
 [files."test/index/orderby_nosort/10/slt_good_7.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 180
-"operator in/3" = 480
-"operator in/4" = 60
-"operator in/5" = 60
-"operator in/6" = 300
-"operator in/7" = 120
 
 [files."test/index/orderby_nosort/10/slt_good_8.test"]
-pass = 8134
+pass = 9574
 
 [files."test/index/orderby_nosort/10/slt_good_8.test".unsupported]
 "in subquery" = 480
-"operator in/2" = 240
-"operator in/3" = 60
-"operator in/4" = 240
-"operator in/5" = 240
-"operator in/6" = 360
-"operator in/7" = 300
 
 [files."test/index/orderby_nosort/10/slt_good_9.test"]
-pass = 8195
+pass = 9695
 
 [files."test/index/orderby_nosort/10/slt_good_9.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 120
-"operator in/3" = 240
-"operator in/4" = 420
-"operator in/5" = 180
-"operator in/6" = 240
-"operator in/7" = 300
 
 [files."test/index/orderby_nosort/100/slt_good_0.test"]
-pass = 7413
+pass = 9189
 
 [files."test/index/orderby_nosort/100/slt_good_0.test".unsupported]
 "in subquery" = 960
-"operator in/2" = 540
-"operator in/3" = 300
-"operator in/4" = 300
-"operator in/5" = 336
-"operator in/6" = 60
-"operator in/7" = 240
 
 [files."test/index/orderby_nosort/100/slt_good_1.test"]
-pass = 7981
+pass = 9781
 
 [files."test/index/orderby_nosort/100/slt_good_1.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 300
-"operator in/3" = 360
-"operator in/4" = 180
-"operator in/5" = 360
-"operator in/6" = 180
-"operator in/7" = 420
 
 [files."test/index/orderby_nosort/100/slt_good_2.test"]
-pass = 8222
+pass = 9782
 
 [files."test/index/orderby_nosort/100/slt_good_2.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 300
-"operator in/3" = 300
-"operator in/4" = 180
-"operator in/5" = 300
-"operator in/6" = 420
-"operator in/7" = 60
 
 [files."test/index/orderby_nosort/100/slt_good_3.test"]
-pass = 9003
+pass = 9783
 
 [files."test/index/orderby_nosort/100/slt_good_3.test".unsupported]
 "in subquery" = 360
-"operator in/2" = 240
-"operator in/3" = 180
-"operator in/4" = 60
-"operator in/5" = 180
-"operator in/6" = 120
 
 [files."test/index/orderby_nosort/100/slt_good_4.test"]
-pass = 7741
+pass = 9901
 
 [files."test/index/orderby_nosort/100/slt_good_4.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 300
-"operator in/3" = 180
-"operator in/4" = 420
-"operator in/5" = 540
-"operator in/6" = 240
-"operator in/7" = 480
 
 [files."test/index/orderby_nosort/100/slt_good_5.test"]
-pass = 8222
+pass = 9902
 
 [files."test/index/orderby_nosort/100/slt_good_5.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 480
-"operator in/3" = 120
-"operator in/4" = 240
-"operator in/5" = 300
-"operator in/6" = 360
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/100/slt_good_6.test"]
-pass = 8404
+pass = 9844
 
 [files."test/index/orderby_nosort/100/slt_good_6.test".unsupported]
 "in subquery" = 300
-"operator in/2" = 360
-"operator in/3" = 540
-"operator in/4" = 180
-"operator in/5" = 180
-"operator in/7" = 180
 
 [files."test/index/orderby_nosort/1000/slt_good_0.test"]
-pass = 9120
+pass = 10500
 
 [files."test/index/orderby_nosort/1000/slt_good_0.test".unsupported]
 "in subquery" = 540
-"operator in/2" = 180
-"operator in/3" = 180
-"operator in/4" = 300
-"operator in/5" = 180
-"operator in/6" = 180
-"operator in/7" = 360
 
 [files."test/index/orderby_nosort/1000/slt_good_1.test"]
-pass = 9903
+pass = 10803
 
 [files."test/index/orderby_nosort/1000/slt_good_1.test".unsupported]
 "in subquery" = 240
-"operator in/2" = 60
-"operator in/3" = 120
-"operator in/4" = 180
-"operator in/5" = 180
-"operator in/6" = 180
-"operator in/7" = 180
 
 [files."test/index/random/10/slt_good_0.test"]
-pass = 3507
+pass = 3747
 
 [files."test/index/random/10/slt_good_0.test".unsupported]
-"implicit cast real to int" = 4700
-"implicit cast text to int" = 515
-"operator in/2" = 590
-"operator in/3" = 115
-"operator in/4" = 50
-"operator in/5" = 25
-"operator in/6" = 5
-"operator in/8" = 5
+"implicit cast real to int" = 5225
+"implicit cast text to int" = 540
 
 [files."test/index/random/10/slt_good_1.test"]
-pass = 3619
+pass = 3884
 
 [files."test/index/random/10/slt_good_1.test".unsupported]
-"implicit cast real to int" = 4520
-"implicit cast text to int" = 465
-"operator in/2" = 720
-"operator in/3" = 140
-"operator in/4" = 35
-"operator in/5" = 15
-"operator in/6" = 10
+"implicit cast real to int" = 5135
+"implicit cast text to int" = 505
 
 [files."test/index/random/10/slt_good_10.test"]
-pass = 3609
+pass = 3794
 
 [files."test/index/random/10/slt_good_10.test".unsupported]
-"implicit cast real to int" = 4670
-"implicit cast text to int" = 510
-"operator in/2" = 540
-"operator in/3" = 160
-"operator in/4" = 40
-"operator in/5" = 20
+"implicit cast real to int" = 5220
+"implicit cast text to int" = 535
 
 [files."test/index/random/10/slt_good_11.test"]
-pass = 3516
+pass = 3791
 
 [files."test/index/random/10/slt_good_11.test".unsupported]
-"implicit cast real to int" = 4495
-"implicit cast text to int" = 555
-"operator in/2" = 660
-"operator in/3" = 160
-"operator in/4" = 70
-"operator in/5" = 20
-"operator in/7" = 5
+"implicit cast real to int" = 5090
+"implicit cast text to int" = 600
 
 [files."test/index/random/10/slt_good_12.test"]
-pass = 3748
+pass = 3958
 
 [files."test/index/random/10/slt_good_12.test".unsupported]
-"implicit cast real to int" = 4435
-"implicit cast text to int" = 480
-"operator in/2" = 545
-"operator in/3" = 130
-"operator in/4" = 65
-"operator in/5" = 25
-"operator in/6" = 10
-"operator in/7" = 5
+"implicit cast real to int" = 4965
+"implicit cast text to int" = 520
 
 [files."test/index/random/10/slt_good_13.test"]
-pass = 3697
+pass = 3872
 
 [files."test/index/random/10/slt_good_13.test".unsupported]
-"implicit cast real to int" = 4560
-"implicit cast text to int" = 480
-"operator in/2" = 595
-"operator in/3" = 115
-"operator in/4" = 35
-"operator in/5" = 10
+"implicit cast real to int" = 5105
+"implicit cast text to int" = 515
 
 [files."test/index/random/10/slt_good_14.test"]
-pass = 3551
+pass = 3776
 
 [files."test/index/random/10/slt_good_14.test".unsupported]
-"implicit cast real to int" = 4575
-"implicit cast text to int" = 540
-"operator in/2" = 580
-"operator in/3" = 140
-"operator in/4" = 45
-"operator in/5" = 20
-"operator in/6" = 5
+"implicit cast real to int" = 5080
+"implicit cast text to int" = 600
 
 [files."test/index/random/10/slt_good_2.test"]
-pass = 3544
+pass = 3779
 
 [files."test/index/random/10/slt_good_2.test".unsupported]
-"implicit cast real to int" = 4620
-"implicit cast text to int" = 565
-"operator in/2" = 560
-"operator in/3" = 175
-"operator in/4" = 70
-"operator in/5" = 5
-"operator in/6" = 30
+"implicit cast real to int" = 5210
+"implicit cast text to int" = 580
 
 [files."test/index/random/10/slt_good_3.test"]
-pass = 3484
+pass = 3714
 
 [files."test/index/random/10/slt_good_3.test".unsupported]
-"implicit cast real to int" = 4925
-"implicit cast text to int" = 455
-"operator in/2" = 590
-"operator in/3" = 135
-"operator in/4" = 45
-"operator in/5" = 5
-"operator in/6" = 5
+"implicit cast real to int" = 5460
+"implicit cast text to int" = 470
 
 [files."test/index/random/10/slt_good_4.test"]
-pass = 3718
+pass = 3938
 
 [files."test/index/random/10/slt_good_4.test".unsupported]
-"implicit cast real to int" = 4475
-"implicit cast text to int" = 460
-"operator in/2" = 590
-"operator in/3" = 135
-"operator in/4" = 50
-"operator in/5" = 25
-"operator in/6" = 10
-"operator in/7" = 5
+"implicit cast real to int" = 5030
+"implicit cast text to int" = 500
 
 [files."test/index/random/10/slt_good_5.test"]
-pass = 3374
+pass = 3604
 
 [files."test/index/random/10/slt_good_5.test".unsupported]
-"implicit cast real to int" = 4970
-"implicit cast text to int" = 585
-"operator in/2" = 510
-"operator in/3" = 155
-"operator in/4" = 45
-"operator in/5" = 5
-"operator in/6" = 5
+"implicit cast real to int" = 5425
+"implicit cast text to int" = 620
 
 [files."test/index/random/10/slt_good_6.test"]
-pass = 3584
+pass = 3769
 
 [files."test/index/random/10/slt_good_6.test".unsupported]
-"implicit cast real to int" = 4715
-"implicit cast text to int" = 610
-"operator in/2" = 520
-"operator in/3" = 100
-"operator in/4" = 25
-"operator in/5" = 15
-"operator in/6" = 5
+"implicit cast real to int" = 5175
+"implicit cast text to int" = 630
 
 [files."test/index/random/10/slt_good_7.test"]
-pass = 3501
+pass = 3756
 
 [files."test/index/random/10/slt_good_7.test".unsupported]
-"implicit cast real to int" = 4610
-"implicit cast text to int" = 575
-"operator in/2" = 660
-"operator in/3" = 100
-"operator in/4" = 55
-"operator in/5" = 30
-"operator in/6" = 5
+"implicit cast real to int" = 5150
+"implicit cast text to int" = 630
 
 [files."test/index/random/10/slt_good_8.test"]
-pass = 3547
+pass = 3847
 
 [files."test/index/random/10/slt_good_8.test".unsupported]
-"implicit cast real to int" = 4655
-"implicit cast text to int" = 480
-"operator in/2" = 590
-"operator in/3" = 150
-"operator in/4" = 60
-"operator in/5" = 20
-"operator in/6" = 20
+"implicit cast real to int" = 5165
+"implicit cast text to int" = 510
 
 [files."test/index/random/10/slt_good_9.test"]
-pass = 3511
+pass = 3811
 
 [files."test/index/random/10/slt_good_9.test".unsupported]
-"implicit cast real to int" = 4580
-"implicit cast text to int" = 510
-"operator in/2" = 695
-"operator in/3" = 145
-"operator in/4" = 65
-"operator in/5" = 20
-"operator in/6" = 5
+"implicit cast real to int" = 5155
+"implicit cast text to int" = 565
 
 [files."test/index/random/100/slt_good_0.test"]
-pass = 3328
+pass = 3528
 
 [files."test/index/random/100/slt_good_0.test".unsupported]
-"implicit cast real to int" = 5085
-"implicit cast text to int" = 540
-"operator in/2" = 555
-"operator in/3" = 95
-"operator in/4" = 15
-"operator in/5" = 15
-"operator in/6" = 10
+"implicit cast real to int" = 5555
+"implicit cast text to int" = 560
 
 [files."test/index/random/100/slt_good_1.test"]
-pass = 3588
+pass = 3878
 
 [files."test/index/random/100/slt_good_1.test".unsupported]
-"implicit cast real to int" = 4610
-"implicit cast text to int" = 545
-"operator in/2" = 660
-"operator in/3" = 105
-"operator in/4" = 60
-"operator in/5" = 25
-"operator in/6" = 10
+"implicit cast real to int" = 5130
+"implicit cast text to int" = 595
 
 [files."test/index/random/1000/slt_good_0.test"]
-pass = 1327
+pass = 1357
 
 [files."test/index/random/1000/slt_good_0.test".unsupported]
-"implicit cast real to int" = 570
-"implicit cast text to int" = 60
-"operator in/2" = 55
-"operator in/3" = 15
+"implicit cast real to int" = 605
+"implicit cast text to int" = 65
 
 [files."test/index/random/1000/slt_good_1.test"]
 pass = 1036
@@ -2312,225 +1276,144 @@ pass = 1023
 pass = 1022
 
 [files."test/index/random/1000/slt_good_4.test".unsupported]
-"implicit cast real to int" = 5
-"operator in/2" = 5
+"implicit cast real to int" = 10
 
 [files."test/index/random/1000/slt_good_5.test"]
-pass = 2183
+pass = 2258
 
 [files."test/index/random/1000/slt_good_5.test".unsupported]
-"implicit cast real to int" = 1575
-"implicit cast text to int" = 170
-"operator in/2" = 205
-"operator in/3" = 30
-"operator in/4" = 5
-"operator in/5" = 5
+"implicit cast real to int" = 1740
+"implicit cast text to int" = 175
 
 [files."test/index/random/1000/slt_good_6.test"]
-pass = 4396
+pass = 4676
 
 [files."test/index/random/1000/slt_good_6.test".unsupported]
-"implicit cast real to int" = 4725
-"implicit cast text to int" = 565
-"operator in/2" = 625
-"operator in/3" = 125
-"operator in/4" = 35
-"operator in/5" = 5
-"operator in/6" = 15
+"implicit cast real to int" = 5205
+"implicit cast text to int" = 610
 
 [files."test/index/random/1000/slt_good_7.test"]
-pass = 4477
+pass = 4802
 
 [files."test/index/random/1000/slt_good_7.test".unsupported]
-"implicit cast real to int" = 4665
-"implicit cast text to int" = 515
-"operator in/2" = 695
-"operator in/3" = 95
-"operator in/4" = 75
-"operator in/5" = 25
-"operator in/6" = 10
-"operator in/8" = 5
+"implicit cast real to int" = 5210
+"implicit cast text to int" = 545
 
 [files."test/index/random/1000/slt_good_8.test"]
-pass = 2342
+pass = 2427
 
 [files."test/index/random/1000/slt_good_8.test".unsupported]
-"implicit cast real to int" = 1894
-"implicit cast text to int" = 180
-"operator in/2" = 170
-"operator in/3" = 55
-"operator in/4" = 30
-"operator in/5" = 5
-"operator in/6" = 10
+"implicit cast real to int" = 2074
+"implicit cast text to int" = 185
 
 [files."test/index/view/10/slt_good_1.test"]
-pass = 2990
+pass = 3140
 
 [files."test/index/view/10/slt_good_1.test".unsupported]
 "in subquery" = 90
-"operator in/2" = 30
-"operator in/3" = 30
-"operator in/4" = 30
-"operator in/6" = 60
 "statement CreateView" = 1065
 view = 2840
 
 [files."test/index/view/10/slt_good_2.test"]
-pass = 3048
+pass = 3258
 
 [files."test/index/view/10/slt_good_2.test".unsupported]
 "in subquery" = 60
-"operator in/2" = 90
-"operator in/5" = 30
-"operator in/6" = 30
-"operator in/7" = 60
 "statement CreateView" = 1095
 view = 2920
 
 [files."test/index/view/10/slt_good_3.test"]
-pass = 2659
+pass = 2929
 
 [files."test/index/view/10/slt_good_3.test".unsupported]
 "in subquery" = 120
-"operator in/2" = 30
-"operator in/3" = 60
-"operator in/4" = 90
-"operator in/5" = 90
 "statement CreateView" = 1005
 view = 2680
 
 [files."test/index/view/10/slt_good_4.test"]
-pass = 3141
+pass = 3381
 
 [files."test/index/view/10/slt_good_4.test".unsupported]
 "in subquery" = 30
-"operator in/2" = 60
-"operator in/3" = 30
-"operator in/4" = 30
-"operator in/5" = 30
-"operator in/7" = 90
 "statement CreateView" = 1125
 view = 3000
 
 [files."test/index/view/10/slt_good_5.test"]
-pass = 2917
+pass = 3247
 
 [files."test/index/view/10/slt_good_5.test".unsupported]
 "in subquery" = 30
-"operator in/2" = 30
-"operator in/4" = 120
-"operator in/5" = 60
-"operator in/6" = 30
-"operator in/7" = 90
 "statement CreateView" = 1080
 view = 2880
 
 [files."test/index/view/10/slt_good_6.test"]
-pass = 2450
+pass = 2720
 
 [files."test/index/view/10/slt_good_6.test".unsupported]
 "in subquery" = 60
-"operator in/4" = 60
-"operator in/5" = 60
-"operator in/6" = 30
-"operator in/7" = 120
 "statement CreateView" = 915
 view = 2440
 
 [files."test/index/view/10/slt_good_7.test"]
-pass = 2751
+pass = 3111
 
 [files."test/index/view/10/slt_good_7.test".unsupported]
 "in subquery" = 30
-"operator in/2" = 60
-"operator in/3" = 30
-"operator in/4" = 90
-"operator in/5" = 60
-"operator in/7" = 120
 "statement CreateView" = 1035
 view = 2760
 
 [files."test/index/view/100/slt_good_0.test"]
-pass = 3276
+pass = 3456
 
 [files."test/index/view/100/slt_good_0.test".unsupported]
 "in subquery" = 90
-"operator in/3" = 120
-"operator in/6" = 60
 "statement CreateView" = 1140
 view = 3040
 
 [files."test/index/view/100/slt_good_1.test"]
-pass = 2882
+pass = 3272
 
 [files."test/index/view/100/slt_good_1.test".unsupported]
-"operator in/2" = 30
-"operator in/3" = 180
-"operator in/4" = 90
-"operator in/5" = 60
-"operator in/6" = 30
 "statement CreateView" = 1050
 view = 2800
 
 [files."test/index/view/100/slt_good_2.test"]
-pass = 3123
+pass = 3303
 
 [files."test/index/view/100/slt_good_2.test".unsupported]
 "in subquery" = 60
-"operator in/3" = 90
-"operator in/5" = 30
-"operator in/6" = 30
-"operator in/7" = 30
 "statement CreateView" = 1080
 view = 2880
 
 [files."test/index/view/100/slt_good_3.test"]
-pass = 2642
+pass = 2822
 
 [files."test/index/view/100/slt_good_3.test".unsupported]
 "in subquery" = 90
-"operator in/2" = 60
-"operator in/3" = 60
-"operator in/4" = 30
-"operator in/6" = 30
 "statement CreateView" = 930
 view = 2480
 
 [files."test/index/view/100/slt_good_4.test"]
-pass = 2883
+pass = 3153
 
 [files."test/index/view/100/slt_good_4.test".unsupported]
 "in subquery" = 30
-"operator in/2" = 30
-"operator in/3" = 30
-"operator in/4" = 30
-"operator in/5" = 60
-"operator in/7" = 120
 "statement CreateView" = 1020
 view = 2720
 
 [files."test/index/view/100/slt_good_5.test"]
-pass = 3032
+pass = 3332
 
 [files."test/index/view/100/slt_good_5.test".unsupported]
 "in subquery" = 30
-"operator in/2" = 30
-"operator in/4" = 60
-"operator in/5" = 30
-"operator in/6" = 90
-"operator in/7" = 90
 "statement CreateView" = 1080
 view = 2880
 
 [files."test/index/view/1000/slt_good_0.test"]
-pass = 3423
+pass = 3573
 
 [files."test/index/view/1000/slt_good_0.test".unsupported]
 "in subquery" = 60
-"operator in/3" = 30
-"operator in/5" = 30
-"operator in/6" = 60
-"operator in/7" = 30
 "statement CreateView" = 870
 view = 2320
 
@@ -2542,1617 +1425,790 @@ pass = 10292
 view = 240
 
 [files."test/random/aggregates/slt_good_0.test"]
-pass = 8692
+pass = 9005
 
 [files."test/random/aggregates/slt_good_0.test".unsupported]
-"implicit cast real to int" = 120
-"operator in/2" = 217
-"operator in/3" = 54
-"operator in/4" = 24
-"operator in/5" = 17
-"operator in/6" = 3
-"operator in/7" = 1
-"operator in/8" = 2
+"implicit cast real to int" = 125
 
 [files."test/random/aggregates/slt_good_1.test"]
-pass = 8791
+pass = 9037
 
 [files."test/random/aggregates/slt_good_1.test".unsupported]
-"implicit cast real to int" = 102
-"operator in/2" = 153
-"operator in/3" = 62
-"operator in/4" = 15
-"operator in/5" = 11
-"operator in/6" = 5
-"operator in/7" = 1
+"implicit cast real to int" = 103
 
 [files."test/random/aggregates/slt_good_10.test"]
-pass = 8625
+pass = 8933
 
 [files."test/random/aggregates/slt_good_10.test".unsupported]
-"implicit cast real to int" = 140
-"operator in/2" = 204
-"operator in/3" = 54
-"operator in/4" = 32
-"operator in/5" = 12
-"operator in/6" = 5
-"operator in/7" = 4
-"operator in/8" = 1
+"implicit cast real to int" = 144
 
 [files."test/random/aggregates/slt_good_100.test"]
-pass = 8601
+pass = 8953
 
 [files."test/random/aggregates/slt_good_100.test".unsupported]
-"implicit cast real to int" = 124
-"operator in/2" = 253
-"operator in/3" = 60
-"operator in/4" = 29
-"operator in/5" = 9
-"operator in/6" = 5
-"operator in/9" = 1
+"implicit cast real to int" = 129
 
 [files."test/random/aggregates/slt_good_101.test"]
-pass = 8699
+pass = 8997
 
 [files."test/random/aggregates/slt_good_101.test".unsupported]
-"implicit cast real to int" = 136
-"operator in/2" = 193
-"operator in/3" = 58
-"operator in/4" = 33
-"operator in/5" = 16
-"operator in/6" = 1
-"operator in/7" = 1
-"operator in/9" = 1
+"implicit cast real to int" = 141
 
 [files."test/random/aggregates/slt_good_102.test"]
-pass = 8632
+pass = 8935
 
 [files."test/random/aggregates/slt_good_102.test".unsupported]
-"implicit cast real to int" = 119
-"operator in/2" = 216
-"operator in/3" = 47
-"operator in/4" = 28
-"operator in/5" = 10
-"operator in/6" = 4
-"operator in/7" = 2
+"implicit cast real to int" = 123
 
 [files."test/random/aggregates/slt_good_103.test"]
-pass = 8613
+pass = 8956
 
 [files."test/random/aggregates/slt_good_103.test".unsupported]
-"implicit cast real to int" = 128
-"operator in/2" = 228
-"operator in/3" = 59
-"operator in/4" = 37
-"operator in/5" = 19
-"operator in/6" = 5
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 135
 
 [files."test/random/aggregates/slt_good_104.test"]
-pass = 8648
+pass = 8976
 
 [files."test/random/aggregates/slt_good_104.test".unsupported]
-"implicit cast real to int" = 120
-"operator in/2" = 212
-"operator in/3" = 63
-"operator in/4" = 38
-"operator in/5" = 13
-"operator in/6" = 2
-"operator in/7" = 1
+"implicit cast real to int" = 121
 
 [files."test/random/aggregates/slt_good_105.test"]
-pass = 8628
+pass = 8972
 
 [files."test/random/aggregates/slt_good_105.test".unsupported]
-"implicit cast real to int" = 127
-"operator in/2" = 240
-"operator in/3" = 64
-"operator in/4" = 28
-"operator in/5" = 12
-"operator in/6" = 2
-"operator in/7" = 1
-"operator in/9" = 1
+"implicit cast real to int" = 131
 
 [files."test/random/aggregates/slt_good_106.test"]
-pass = 8596
+pass = 8944
 
 [files."test/random/aggregates/slt_good_106.test".unsupported]
-"implicit cast real to int" = 127
-"operator in/2" = 235
-"operator in/3" = 63
-"operator in/4" = 32
-"operator in/5" = 13
-"operator in/6" = 7
-"operator in/7" = 2
-"operator in/8" = 1
+"implicit cast real to int" = 131
 
 [files."test/random/aggregates/slt_good_107.test"]
-pass = 8744
+pass = 9009
 
 [files."test/random/aggregates/slt_good_107.test".unsupported]
-"implicit cast real to int" = 122
-"operator in/2" = 184
-"operator in/3" = 47
-"operator in/4" = 25
-"operator in/5" = 8
-"operator in/6" = 3
-"operator in/7" = 1
+"implicit cast real to int" = 125
 
 [files."test/random/aggregates/slt_good_108.test"]
-pass = 8701
+pass = 9027
 
 [files."test/random/aggregates/slt_good_108.test".unsupported]
-"implicit cast real to int" = 130
-"operator in/2" = 217
-"operator in/3" = 65
-"operator in/4" = 34
-"operator in/5" = 6
-"operator in/6" = 5
-"operator in/7" = 3
+"implicit cast real to int" = 134
 
 [files."test/random/aggregates/slt_good_109.test"]
-pass = 8646
+pass = 8947
 
 [files."test/random/aggregates/slt_good_109.test".unsupported]
-"implicit cast real to int" = 120
-"operator in/2" = 203
-"operator in/3" = 60
-"operator in/4" = 22
-"operator in/5" = 15
-"operator in/6" = 3
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 124
 
 [files."test/random/aggregates/slt_good_11.test"]
-pass = 8647
+pass = 8988
 
 [files."test/random/aggregates/slt_good_11.test".unsupported]
-"implicit cast real to int" = 120
-"operator in/2" = 230
-"operator in/3" = 64
-"operator in/4" = 29
-"operator in/5" = 14
-"operator in/6" = 4
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 121
 
 [files."test/random/aggregates/slt_good_110.test"]
-pass = 8697
+pass = 9024
 
 [files."test/random/aggregates/slt_good_110.test".unsupported]
-"implicit cast real to int" = 117
-"operator in/2" = 223
-"operator in/3" = 68
-"operator in/4" = 24
-"operator in/5" = 10
-"operator in/6" = 6
-"operator in/7" = 1
+"implicit cast real to int" = 121
 
 [files."test/random/aggregates/slt_good_111.test"]
-pass = 8584
+pass = 8903
 
 [files."test/random/aggregates/slt_good_111.test".unsupported]
-"implicit cast real to int" = 131
-"operator in/2" = 219
-"operator in/3" = 60
-"operator in/4" = 24
-"operator in/5" = 9
-"operator in/6" = 7
-"operator in/7" = 5
+"implicit cast real to int" = 135
 
 [files."test/random/aggregates/slt_good_112.test"]
-pass = 8632
+pass = 8957
 
 [files."test/random/aggregates/slt_good_112.test".unsupported]
-"implicit cast real to int" = 157
-"operator in/2" = 215
-"operator in/3" = 66
-"operator in/4" = 24
-"operator in/5" = 15
-"operator in/6" = 5
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 159
 
 [files."test/random/aggregates/slt_good_113.test"]
-pass = 8640
+pass = 8945
 
 [files."test/random/aggregates/slt_good_113.test".unsupported]
-"implicit cast real to int" = 137
-"operator in/2" = 208
-"operator in/3" = 62
-"operator in/4" = 32
-"operator in/5" = 6
-"operator in/6" = 1
+"implicit cast real to int" = 141
 
 [files."test/random/aggregates/slt_good_114.test"]
-pass = 8641
+pass = 8961
 
 [files."test/random/aggregates/slt_good_114.test".unsupported]
-"implicit cast real to int" = 115
-"operator in/2" = 227
-"operator in/3" = 52
-"operator in/4" = 36
-"operator in/5" = 8
-"operator in/7" = 2
+"implicit cast real to int" = 120
 
 [files."test/random/aggregates/slt_good_115.test"]
-pass = 8668
+pass = 8982
 
 [files."test/random/aggregates/slt_good_115.test".unsupported]
-"implicit cast real to int" = 139
-"operator in/2" = 210
-"operator in/3" = 57
-"operator in/4" = 32
-"operator in/5" = 7
-"operator in/6" = 9
-"operator in/7" = 1
+"implicit cast real to int" = 141
 
 [files."test/random/aggregates/slt_good_116.test"]
-pass = 8634
+pass = 8981
 
 [files."test/random/aggregates/slt_good_116.test".unsupported]
-"implicit cast real to int" = 134
-"operator in/2" = 229
-"operator in/3" = 72
-"operator in/4" = 32
-"operator in/5" = 9
-"operator in/6" = 3
-"operator in/7" = 2
-"operator in/8" = 1
+"implicit cast real to int" = 135
 
 [files."test/random/aggregates/slt_good_117.test"]
-pass = 8617
+pass = 8940
 
 [files."test/random/aggregates/slt_good_117.test".unsupported]
-"implicit cast real to int" = 129
-"operator in/2" = 228
-"operator in/3" = 59
-"operator in/4" = 27
-"operator in/5" = 13
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 135
 
 [files."test/random/aggregates/slt_good_118.test"]
-pass = 8709
+pass = 9003
 
 [files."test/random/aggregates/slt_good_118.test".unsupported]
-"implicit cast real to int" = 116
-"operator in/2" = 199
-"operator in/3" = 56
-"operator in/4" = 26
-"operator in/5" = 4
-"operator in/6" = 8
-"operator in/7" = 2
+"implicit cast real to int" = 117
 
 [files."test/random/aggregates/slt_good_119.test"]
-pass = 8627
+pass = 8949
 
 [files."test/random/aggregates/slt_good_119.test".unsupported]
-"implicit cast real to int" = 130
-"operator in/2" = 210
-"operator in/3" = 55
-"operator in/4" = 35
-"operator in/5" = 13
-"operator in/6" = 8
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 131
 
 [files."test/random/aggregates/slt_good_12.test"]
-pass = 8590
+pass = 8897
 
 [files."test/random/aggregates/slt_good_12.test".unsupported]
-"implicit cast real to int" = 122
-"operator in/2" = 216
-"operator in/3" = 54
-"operator in/4" = 22
-"operator in/5" = 12
-"operator in/6" = 5
+"implicit cast real to int" = 124
 
 [files."test/random/aggregates/slt_good_120.test"]
-pass = 8613
+pass = 8938
 
 [files."test/random/aggregates/slt_good_120.test".unsupported]
 "implicit cast real to int" = 134
-"operator in/2" = 218
-"operator in/3" = 62
-"operator in/4" = 26
-"operator in/5" = 9
-"operator in/6" = 6
-"operator in/7" = 3
-"operator in/8" = 1
 
 [files."test/random/aggregates/slt_good_121.test"]
-pass = 8579
+pass = 8929
 
 [files."test/random/aggregates/slt_good_121.test".unsupported]
-"implicit cast real to int" = 121
-"operator in/2" = 240
-"operator in/3" = 63
-"operator in/4" = 28
-"operator in/5" = 15
-"operator in/6" = 5
-"operator in/7" = 2
+"implicit cast real to int" = 124
 
 [files."test/random/aggregates/slt_good_122.test"]
-pass = 8644
+pass = 8966
 
 [files."test/random/aggregates/slt_good_122.test".unsupported]
-"implicit cast real to int" = 147
-"operator in/2" = 220
-"operator in/3" = 61
-"operator in/4" = 29
-"operator in/5" = 8
-"operator in/6" = 2
-"operator in/7" = 5
+"implicit cast real to int" = 150
 
 [files."test/random/aggregates/slt_good_123.test"]
-pass = 8610
+pass = 8932
 
 [files."test/random/aggregates/slt_good_123.test".unsupported]
-"implicit cast real to int" = 145
-"operator in/2" = 213
-"operator in/3" = 59
-"operator in/4" = 29
-"operator in/5" = 15
-"operator in/6" = 8
-"operator in/8" = 1
+"implicit cast real to int" = 148
 
 [files."test/random/aggregates/slt_good_124.test"]
-pass = 8633
+pass = 8969
 
 [files."test/random/aggregates/slt_good_124.test".unsupported]
-"implicit cast real to int" = 139
-"operator in/2" = 230
-"operator in/3" = 66
-"operator in/4" = 31
-"operator in/5" = 10
-"operator in/6" = 1
-"operator in/7" = 4
+"implicit cast real to int" = 145
 
 [files."test/random/aggregates/slt_good_125.test"]
-pass = 8616
+pass = 8951
 
 [files."test/random/aggregates/slt_good_125.test".unsupported]
-"implicit cast real to int" = 146
-"operator in/2" = 242
-"operator in/3" = 62
-"operator in/4" = 20
-"operator in/5" = 5
-"operator in/6" = 5
-"operator in/7" = 4
-"operator in/8" = 1
+"implicit cast real to int" = 150
 
 [files."test/random/aggregates/slt_good_126.test"]
-pass = 8638
+pass = 8971
 
 [files."test/random/aggregates/slt_good_126.test".unsupported]
-"implicit cast real to int" = 119
-"operator in/2" = 223
-"operator in/3" = 65
-"operator in/4" = 33
-"operator in/5" = 9
-"operator in/6" = 4
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 122
 
 [files."test/random/aggregates/slt_good_127.test"]
-pass = 8653
+pass = 8989
 
 [files."test/random/aggregates/slt_good_127.test".unsupported]
-"implicit cast real to int" = 145
-"operator in/10" = 1
-"operator in/2" = 228
-"operator in/3" = 59
-"operator in/4" = 33
-"operator in/5" = 12
-"operator in/6" = 3
-"operator in/7" = 2
-"operator in/8" = 1
+"implicit cast real to int" = 148
 
 [files."test/random/aggregates/slt_good_128.test"]
-pass = 8606
+pass = 8939
 
 [files."test/random/aggregates/slt_good_128.test".unsupported]
-"implicit cast real to int" = 118
-"operator in/2" = 228
-"operator in/3" = 64
-"operator in/4" = 30
-"operator in/5" = 9
-"operator in/6" = 4
-"operator in/8" = 1
+"implicit cast real to int" = 121
 
 [files."test/random/aggregates/slt_good_129.test"]
-pass = 694
+pass = 717
 
 [files."test/random/aggregates/slt_good_129.test".unsupported]
 "implicit cast real to int" = 14
-"operator in/2" = 16
-"operator in/3" = 5
-"operator in/4" = 1
-"operator in/5" = 1
 
 [files."test/random/aggregates/slt_good_13.test"]
-pass = 8723
+pass = 9018
 
 [files."test/random/aggregates/slt_good_13.test".unsupported]
-"implicit cast real to int" = 104
-"operator in/2" = 204
-"operator in/3" = 49
-"operator in/4" = 22
-"operator in/5" = 16
-"operator in/6" = 8
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 110
 
 [files."test/random/aggregates/slt_good_14.test"]
-pass = 8585
+pass = 8933
 
 [files."test/random/aggregates/slt_good_14.test".unsupported]
-"implicit cast real to int" = 138
-"operator in/2" = 227
-"operator in/3" = 72
-"operator in/4" = 32
-"operator in/5" = 9
-"operator in/6" = 7
-"operator in/7" = 3
-"operator in/8" = 1
-"operator in/9" = 1
+"implicit cast real to int" = 141
 
 [files."test/random/aggregates/slt_good_15.test"]
-pass = 8652
+pass = 8979
 
 [files."test/random/aggregates/slt_good_15.test".unsupported]
-"implicit cast real to int" = 113
-"operator in/2" = 231
-"operator in/3" = 53
-"operator in/4" = 21
-"operator in/5" = 16
-"operator in/6" = 6
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 115
 
 [files."test/random/aggregates/slt_good_16.test"]
-pass = 8658
+pass = 8973
 
 [files."test/random/aggregates/slt_good_16.test".unsupported]
-"implicit cast real to int" = 102
-"operator in/2" = 201
-"operator in/3" = 72
-"operator in/4" = 27
-"operator in/5" = 14
-"operator in/6" = 5
-"operator in/7" = 1
+"implicit cast real to int" = 107
 
 [files."test/random/aggregates/slt_good_17.test"]
-pass = 8620
+pass = 8925
 
 [files."test/random/aggregates/slt_good_17.test".unsupported]
-"implicit cast real to int" = 120
-"operator in/2" = 219
-"operator in/3" = 58
-"operator in/4" = 22
-"operator in/5" = 2
-"operator in/6" = 6
-"operator in/7" = 2
-"operator in/8" = 2
+"implicit cast real to int" = 126
 
 [files."test/random/aggregates/slt_good_18.test"]
-pass = 8721
+pass = 9051
 
 [files."test/random/aggregates/slt_good_18.test".unsupported]
-"implicit cast real to int" = 125
-"operator in/2" = 221
-"operator in/3" = 70
-"operator in/4" = 27
-"operator in/5" = 12
-"operator in/6" = 4
+"implicit cast real to int" = 129
 
 [files."test/random/aggregates/slt_good_19.test"]
-pass = 8677
+pass = 8999
 
 [files."test/random/aggregates/slt_good_19.test".unsupported]
-"implicit cast real to int" = 145
-"operator in/2" = 213
-"operator in/3" = 57
-"operator in/4" = 26
-"operator in/5" = 12
-"operator in/6" = 8
-"operator in/7" = 7
-"operator in/8" = 1
+"implicit cast real to int" = 147
 
 [files."test/random/aggregates/slt_good_2.test"]
-pass = 8682
+pass = 8985
 
 [files."test/random/aggregates/slt_good_2.test".unsupported]
-"implicit cast real to int" = 117
-"operator in/2" = 216
-"operator in/3" = 46
-"operator in/4" = 23
-"operator in/5" = 16
-"operator in/6" = 4
-"operator in/7" = 2
+"implicit cast real to int" = 121
 
 [files."test/random/aggregates/slt_good_20.test"]
-pass = 8593
+pass = 8903
 
 [files."test/random/aggregates/slt_good_20.test".unsupported]
-"implicit cast real to int" = 144
-"operator in/2" = 206
-"operator in/3" = 58
-"operator in/4" = 30
-"operator in/5" = 8
-"operator in/6" = 9
-"operator in/7" = 1
-"operator in/8" = 2
+"implicit cast real to int" = 148
 
 [files."test/random/aggregates/slt_good_21.test"]
-pass = 8660
+pass = 8997
 
 [files."test/random/aggregates/slt_good_21.test".unsupported]
-"implicit cast real to int" = 121
-"operator in/2" = 244
-"operator in/3" = 54
-"operator in/4" = 27
-"operator in/5" = 10
-"operator in/6" = 2
-"operator in/7" = 2
+"implicit cast real to int" = 123
 
 [files."test/random/aggregates/slt_good_22.test"]
-pass = 8645
+pass = 8971
 
 [files."test/random/aggregates/slt_good_22.test".unsupported]
-"implicit cast real to int" = 131
-"operator in/2" = 212
-"operator in/3" = 66
-"operator in/4" = 28
-"operator in/5" = 12
-"operator in/6" = 5
-"operator in/7" = 3
-"operator in/8" = 1
+"implicit cast real to int" = 132
 
 [files."test/random/aggregates/slt_good_23.test"]
-pass = 8609
+pass = 8937
 
 [files."test/random/aggregates/slt_good_23.test".unsupported]
-"implicit cast real to int" = 146
-"operator in/2" = 223
-"operator in/3" = 65
-"operator in/4" = 21
-"operator in/5" = 7
-"operator in/6" = 6
-"operator in/7" = 4
-"operator in/8" = 3
+"implicit cast real to int" = 147
 
 [files."test/random/aggregates/slt_good_24.test"]
-pass = 8652
+pass = 8966
 
 [files."test/random/aggregates/slt_good_24.test".unsupported]
-"implicit cast real to int" = 136
-"operator in/2" = 220
-"operator in/3" = 56
-"operator in/4" = 23
-"operator in/5" = 14
-"operator in/6" = 7
-"operator in/7" = 1
+"implicit cast real to int" = 142
 
 [files."test/random/aggregates/slt_good_25.test"]
-pass = 8627
+pass = 8937
 
 [files."test/random/aggregates/slt_good_25.test".unsupported]
-"implicit cast real to int" = 129
-"operator in/2" = 202
-"operator in/3" = 57
-"operator in/4" = 27
-"operator in/5" = 16
-"operator in/6" = 7
-"operator in/7" = 1
-"operator in/8" = 2
+"implicit cast real to int" = 131
 
 [files."test/random/aggregates/slt_good_26.test"]
-pass = 8644
+pass = 8989
 
 [files."test/random/aggregates/slt_good_26.test".unsupported]
-"implicit cast real to int" = 104
-"operator in/2" = 240
-"operator in/3" = 55
-"operator in/4" = 35
-"operator in/5" = 10
-"operator in/6" = 9
-"operator in/7" = 1
+"implicit cast real to int" = 109
 
 [files."test/random/aggregates/slt_good_27.test"]
-pass = 8634
+pass = 9003
 
 [files."test/random/aggregates/slt_good_27.test".unsupported]
-"implicit cast real to int" = 127
-"operator in/2" = 247
-"operator in/3" = 69
-"operator in/4" = 35
-"operator in/5" = 10
-"operator in/6" = 9
-"operator in/7" = 2
+"implicit cast real to int" = 130
 
 [files."test/random/aggregates/slt_good_28.test"]
-pass = 8628
+pass = 8959
 
 [files."test/random/aggregates/slt_good_28.test".unsupported]
-"implicit cast real to int" = 121
-"operator in/2" = 227
-"operator in/3" = 62
-"operator in/4" = 29
-"operator in/5" = 12
-"operator in/6" = 6
-"operator in/7" = 1
-"operator in/8" = 2
+"implicit cast real to int" = 129
 
 [files."test/random/aggregates/slt_good_29.test"]
-pass = 8721
+pass = 9001
 
 [files."test/random/aggregates/slt_good_29.test".unsupported]
-"implicit cast real to int" = 151
-"operator in/2" = 203
-"operator in/3" = 49
-"operator in/4" = 16
-"operator in/5" = 10
-"operator in/6" = 2
-"operator in/7" = 2
-"operator in/9" = 1
+"implicit cast real to int" = 154
 
 [files."test/random/aggregates/slt_good_3.test"]
-pass = 8610
+pass = 8943
 
 [files."test/random/aggregates/slt_good_3.test".unsupported]
-"implicit cast real to int" = 146
-"operator in/2" = 216
-"operator in/3" = 65
-"operator in/4" = 31
-"operator in/5" = 14
-"operator in/6" = 6
-"operator in/7" = 3
+"implicit cast real to int" = 148
 
 [files."test/random/aggregates/slt_good_30.test"]
-pass = 8627
+pass = 8961
 
 [files."test/random/aggregates/slt_good_30.test".unsupported]
-"implicit cast real to int" = 139
-"operator in/2" = 224
-"operator in/3" = 72
-"operator in/4" = 28
-"operator in/5" = 7
-"operator in/6" = 5
+"implicit cast real to int" = 141
 
 [files."test/random/aggregates/slt_good_31.test"]
-pass = 8585
+pass = 8914
 
 [files."test/random/aggregates/slt_good_31.test".unsupported]
-"implicit cast real to int" = 141
-"operator in/2" = 231
-"operator in/3" = 62
-"operator in/4" = 24
-"operator in/5" = 14
-"operator in/6" = 1
-"operator in/7" = 1
+"implicit cast real to int" = 145
 
 [files."test/random/aggregates/slt_good_32.test"]
-pass = 8646
+pass = 8981
 
 [files."test/random/aggregates/slt_good_32.test".unsupported]
-"implicit cast real to int" = 119
-"operator in/2" = 227
-"operator in/3" = 63
-"operator in/4" = 25
-"operator in/5" = 16
-"operator in/6" = 4
-"operator in/7" = 1
+"implicit cast real to int" = 120
 
 [files."test/random/aggregates/slt_good_33.test"]
-pass = 8651
+pass = 8996
 
 [files."test/random/aggregates/slt_good_33.test".unsupported]
-"implicit cast real to int" = 135
-"operator in/2" = 247
-"operator in/3" = 58
-"operator in/4" = 24
-"operator in/5" = 10
-"operator in/6" = 7
-"operator in/7" = 1
-"operator in/8" = 4
-"operator in/9" = 1
+"implicit cast real to int" = 142
 
 [files."test/random/aggregates/slt_good_34.test"]
-pass = 8644
+pass = 8953
 
 [files."test/random/aggregates/slt_good_34.test".unsupported]
-"implicit cast real to int" = 146
-"operator in/2" = 209
-"operator in/3" = 53
-"operator in/4" = 22
-"operator in/5" = 15
-"operator in/6" = 8
-"operator in/7" = 3
-"operator in/8" = 1
+"implicit cast real to int" = 148
 
 [files."test/random/aggregates/slt_good_35.test"]
-pass = 8723
+pass = 9004
 
 [files."test/random/aggregates/slt_good_35.test".unsupported]
-"implicit cast real to int" = 124
-"operator in/2" = 202
-"operator in/3" = 48
-"operator in/4" = 20
-"operator in/5" = 9
-"operator in/6" = 4
-"operator in/7" = 2
+"implicit cast real to int" = 128
 
 [files."test/random/aggregates/slt_good_36.test"]
-pass = 8732
+pass = 9027
 
 [files."test/random/aggregates/slt_good_36.test".unsupported]
-"implicit cast real to int" = 109
-"operator in/2" = 202
-"operator in/3" = 54
-"operator in/4" = 25
-"operator in/5" = 11
-"operator in/6" = 4
+"implicit cast real to int" = 110
 
 [files."test/random/aggregates/slt_good_37.test"]
-pass = 8659
+pass = 8959
 
 [files."test/random/aggregates/slt_good_37.test".unsupported]
-"implicit cast real to int" = 135
-"operator in/2" = 201
-"operator in/3" = 57
-"operator in/4" = 28
-"operator in/5" = 14
-"operator in/6" = 4
-"operator in/7" = 1
+"implicit cast real to int" = 140
 
 [files."test/random/aggregates/slt_good_38.test"]
-pass = 8663
+pass = 8981
 
 [files."test/random/aggregates/slt_good_38.test".unsupported]
-"implicit cast real to int" = 143
-"operator in/2" = 214
-"operator in/3" = 52
-"operator in/4" = 29
-"operator in/5" = 15
-"operator in/6" = 4
-"operator in/7" = 5
-"operator in/8" = 1
-"operator in/9" = 1
+"implicit cast real to int" = 146
 
 [files."test/random/aggregates/slt_good_39.test"]
-pass = 8725
+pass = 9005
 
 [files."test/random/aggregates/slt_good_39.test".unsupported]
-"implicit cast real to int" = 110
-"operator in/2" = 194
-"operator in/3" = 48
-"operator in/4" = 26
-"operator in/5" = 13
-"operator in/7" = 3
+"implicit cast real to int" = 114
 
 [files."test/random/aggregates/slt_good_4.test"]
-pass = 8644
+pass = 8960
 
 [files."test/random/aggregates/slt_good_4.test".unsupported]
-"implicit cast real to int" = 122
-"operator in/2" = 214
-"operator in/3" = 62
-"operator in/4" = 34
-"operator in/5" = 6
-"operator in/6" = 4
-"operator in/7" = 2
-"operator in/8" = 1
+"implicit cast real to int" = 129
 
 [files."test/random/aggregates/slt_good_40.test"]
-pass = 8677
+pass = 9010
 
 [files."test/random/aggregates/slt_good_40.test".unsupported]
-"implicit cast real to int" = 131
-"operator in/2" = 225
-"operator in/3" = 58
-"operator in/4" = 30
-"operator in/5" = 14
-"operator in/6" = 6
-"operator in/8" = 1
+"implicit cast real to int" = 132
 
 [files."test/random/aggregates/slt_good_41.test"]
-pass = 8679
+pass = 8957
 
 [files."test/random/aggregates/slt_good_41.test".unsupported]
-"implicit cast real to int" = 126
-"operator in/2" = 185
-"operator in/3" = 48
-"operator in/4" = 38
-"operator in/5" = 6
-"operator in/6" = 3
-"operator in/8" = 1
+"implicit cast real to int" = 129
 
 [files."test/random/aggregates/slt_good_42.test"]
-pass = 8593
+pass = 8902
 
 [files."test/random/aggregates/slt_good_42.test".unsupported]
-"implicit cast real to int" = 138
-"operator in/2" = 217
-"operator in/3" = 62
-"operator in/4" = 17
-"operator in/5" = 13
-"operator in/6" = 3
-"operator in/7" = 2
+"implicit cast real to int" = 143
 
 [files."test/random/aggregates/slt_good_43.test"]
-pass = 8680
+pass = 8997
 
 [files."test/random/aggregates/slt_good_43.test".unsupported]
-"implicit cast real to int" = 116
-"operator in/2" = 219
-"operator in/3" = 58
-"operator in/4" = 30
-"operator in/5" = 11
-"operator in/6" = 4
-"operator in/7" = 2
+"implicit cast real to int" = 123
 
 [files."test/random/aggregates/slt_good_44.test"]
-pass = 8752
+pass = 9044
 
 [files."test/random/aggregates/slt_good_44.test".unsupported]
-"implicit cast real to int" = 104
-"operator in/2" = 204
-"operator in/3" = 53
-"operator in/4" = 18
-"operator in/5" = 13
-"operator in/6" = 2
-"operator in/7" = 3
-"operator in/8" = 1
-"operator in/9" = 1
+"implicit cast real to int" = 107
 
 [files."test/random/aggregates/slt_good_45.test"]
-pass = 8676
+pass = 8981
 
 [files."test/random/aggregates/slt_good_45.test".unsupported]
-"implicit cast real to int" = 153
-"operator in/2" = 202
-"operator in/3" = 63
-"operator in/4" = 28
-"operator in/5" = 9
-"operator in/6" = 5
+"implicit cast real to int" = 155
 
 [files."test/random/aggregates/slt_good_46.test"]
-pass = 8631
+pass = 8955
 
 [files."test/random/aggregates/slt_good_46.test".unsupported]
-"implicit cast real to int" = 144
-"operator in/2" = 220
-"operator in/3" = 53
-"operator in/4" = 35
-"operator in/5" = 11
-"operator in/6" = 5
-"operator in/7" = 2
-"operator in/8" = 1
+"implicit cast real to int" = 147
 
 [files."test/random/aggregates/slt_good_47.test"]
-pass = 8691
+pass = 8980
 
 [files."test/random/aggregates/slt_good_47.test".unsupported]
-"implicit cast real to int" = 135
-"operator in/2" = 192
-"operator in/3" = 54
-"operator in/4" = 26
-"operator in/5" = 11
-"operator in/6" = 4
-"operator in/7" = 2
-"operator in/9" = 1
+"implicit cast real to int" = 136
 
 [files."test/random/aggregates/slt_good_48.test"]
-pass = 8629
+pass = 8939
 
 [files."test/random/aggregates/slt_good_48.test".unsupported]
-"implicit cast real to int" = 133
-"operator in/2" = 222
-"operator in/3" = 39
-"operator in/4" = 30
-"operator in/5" = 17
-"operator in/6" = 5
-"operator in/7" = 1
+"implicit cast real to int" = 136
 
 [files."test/random/aggregates/slt_good_49.test"]
-pass = 8691
+pass = 8976
 
 [files."test/random/aggregates/slt_good_49.test".unsupported]
-"implicit cast real to int" = 117
-"operator in/2" = 184
-"operator in/3" = 58
-"operator in/4" = 27
-"operator in/5" = 11
-"operator in/6" = 5
-"operator in/8" = 2
+"implicit cast real to int" = 119
 
 [files."test/random/aggregates/slt_good_5.test"]
-pass = 8665
+pass = 8979
 
 [files."test/random/aggregates/slt_good_5.test".unsupported]
-"implicit cast real to int" = 128
-"operator in/2" = 213
-"operator in/3" = 50
-"operator in/4" = 36
-"operator in/5" = 12
-"operator in/6" = 4
-"operator in/7" = 3
-"operator in/8" = 1
+"implicit cast real to int" = 133
 
 [files."test/random/aggregates/slt_good_50.test"]
-pass = 8663
+pass = 8969
 
 [files."test/random/aggregates/slt_good_50.test".unsupported]
-"implicit cast real to int" = 126
-"operator in/2" = 221
-"operator in/3" = 46
-"operator in/4" = 27
-"operator in/5" = 9
-"operator in/6" = 4
-"operator in/8" = 1
+"implicit cast real to int" = 128
 
 [files."test/random/aggregates/slt_good_51.test"]
-pass = 8644
+pass = 8954
 
 [files."test/random/aggregates/slt_good_51.test".unsupported]
-"implicit cast real to int" = 130
-"operator in/2" = 212
-"operator in/3" = 54
-"operator in/4" = 27
-"operator in/5" = 12
-"operator in/6" = 3
-"operator in/7" = 4
+"implicit cast real to int" = 132
 
 [files."test/random/aggregates/slt_good_52.test"]
-pass = 8714
+pass = 8988
 
 [files."test/random/aggregates/slt_good_52.test".unsupported]
-"implicit cast real to int" = 107
-"operator in/2" = 184
-"operator in/3" = 54
-"operator in/4" = 33
-"operator in/5" = 3
-"operator in/6" = 4
+"implicit cast real to int" = 111
 
 [files."test/random/aggregates/slt_good_53.test"]
-pass = 8691
+pass = 9005
 
 [files."test/random/aggregates/slt_good_53.test".unsupported]
-"implicit cast real to int" = 104
-"operator in/2" = 217
-"operator in/3" = 55
-"operator in/4" = 31
-"operator in/5" = 11
-"operator in/6" = 4
+"implicit cast real to int" = 108
 
 [files."test/random/aggregates/slt_good_54.test"]
-pass = 8707
+pass = 9017
 
 [files."test/random/aggregates/slt_good_54.test".unsupported]
-"implicit cast real to int" = 104
-"operator in/2" = 218
-"operator in/3" = 40
-"operator in/4" = 28
-"operator in/5" = 16
-"operator in/6" = 5
-"operator in/7" = 2
-"operator in/8" = 2
+"implicit cast real to int" = 105
 
 [files."test/random/aggregates/slt_good_55.test"]
-pass = 8683
+pass = 8970
 
 [files."test/random/aggregates/slt_good_55.test".unsupported]
-"implicit cast real to int" = 105
-"operator in/2" = 203
-"operator in/3" = 48
-"operator in/4" = 24
-"operator in/5" = 6
-"operator in/6" = 5
-"operator in/7" = 2
-"operator in/8" = 1
+"implicit cast real to int" = 107
 
 [files."test/random/aggregates/slt_good_56.test"]
-pass = 8649
+pass = 8958
 
 [files."test/random/aggregates/slt_good_56.test".unsupported]
-"implicit cast real to int" = 122
-"operator in/10" = 1
-"operator in/2" = 194
-"operator in/3" = 60
-"operator in/4" = 32
-"operator in/5" = 15
-"operator in/6" = 8
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 125
 
 [files."test/random/aggregates/slt_good_57.test"]
-pass = 8677
+pass = 8983
 
 [files."test/random/aggregates/slt_good_57.test".unsupported]
-"implicit cast real to int" = 115
-"operator in/2" = 214
-"operator in/3" = 55
-"operator in/4" = 19
-"operator in/5" = 11
-"operator in/6" = 3
-"operator in/7" = 7
+"implicit cast real to int" = 118
 
 [files."test/random/aggregates/slt_good_58.test"]
-pass = 8639
+pass = 8926
 
 [files."test/random/aggregates/slt_good_58.test".unsupported]
-"implicit cast real to int" = 109
-"operator in/2" = 191
-"operator in/3" = 60
-"operator in/4" = 25
-"operator in/5" = 6
-"operator in/6" = 6
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 112
 
 [files."test/random/aggregates/slt_good_59.test"]
-pass = 8628
+pass = 8913
 
 [files."test/random/aggregates/slt_good_59.test".unsupported]
-"implicit cast real to int" = 128
-"operator in/2" = 196
-"operator in/3" = 40
-"operator in/4" = 33
-"operator in/5" = 14
-"operator in/6" = 4
-"operator in/7" = 4
+"implicit cast real to int" = 134
 
 [files."test/random/aggregates/slt_good_6.test"]
-pass = 8603
+pass = 8950
 
 [files."test/random/aggregates/slt_good_6.test".unsupported]
-"implicit cast real to int" = 150
-"operator in/2" = 227
-"operator in/3" = 59
-"operator in/4" = 41
-"operator in/5" = 13
-"operator in/6" = 8
-"operator in/7" = 2
+"implicit cast real to int" = 153
 
 [files."test/random/aggregates/slt_good_60.test"]
-pass = 8664
+pass = 8982
 
 [files."test/random/aggregates/slt_good_60.test".unsupported]
-"implicit cast real to int" = 126
-"operator in/2" = 217
-"operator in/3" = 64
-"operator in/4" = 23
-"operator in/5" = 11
-"operator in/6" = 5
-"operator in/7" = 2
+"implicit cast real to int" = 130
 
 [files."test/random/aggregates/slt_good_61.test"]
-pass = 8661
+pass = 8971
 
 [files."test/random/aggregates/slt_good_61.test".unsupported]
-"implicit cast real to int" = 117
-"operator in/2" = 203
-"operator in/3" = 59
-"operator in/4" = 28
-"operator in/5" = 17
-"operator in/7" = 4
-"operator in/8" = 1
+"implicit cast real to int" = 119
 
 [files."test/random/aggregates/slt_good_62.test"]
-pass = 8671
+pass = 8985
 
 [files."test/random/aggregates/slt_good_62.test".unsupported]
-"implicit cast real to int" = 127
-"operator in/2" = 213
-"operator in/3" = 58
-"operator in/4" = 27
-"operator in/5" = 10
-"operator in/6" = 6
-"operator in/7" = 3
-"operator in/9" = 1
+"implicit cast real to int" = 131
 
 [files."test/random/aggregates/slt_good_63.test"]
-pass = 8718
+pass = 8986
 
 [files."test/random/aggregates/slt_good_63.test".unsupported]
-"implicit cast real to int" = 107
-"operator in/13" = 1
-"operator in/2" = 176
-"operator in/3" = 59
-"operator in/4" = 23
-"operator in/5" = 10
-"operator in/6" = 2
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 112
 
 [files."test/random/aggregates/slt_good_64.test"]
-pass = 8627
+pass = 8947
 
 [files."test/random/aggregates/slt_good_64.test".unsupported]
-"implicit cast real to int" = 118
-"operator in/2" = 225
-"operator in/3" = 57
-"operator in/4" = 27
-"operator in/5" = 15
-"operator in/6" = 2
+"implicit cast real to int" = 123
 
 [files."test/random/aggregates/slt_good_65.test"]
-pass = 8673
+pass = 8965
 
 [files."test/random/aggregates/slt_good_65.test".unsupported]
-"implicit cast real to int" = 139
-"operator in/2" = 194
-"operator in/3" = 54
-"operator in/4" = 28
-"operator in/5" = 10
-"operator in/6" = 8
-"operator in/7" = 1
+"implicit cast real to int" = 142
 
 [files."test/random/aggregates/slt_good_66.test"]
-pass = 8623
+pass = 8967
 
 [files."test/random/aggregates/slt_good_66.test".unsupported]
-"implicit cast real to int" = 115
-"operator in/2" = 238
-"operator in/3" = 59
-"operator in/4" = 32
-"operator in/5" = 16
-"operator in/6" = 2
-"operator in/7" = 3
+"implicit cast real to int" = 121
 
 [files."test/random/aggregates/slt_good_67.test"]
-pass = 8638
+pass = 8965
 
 [files."test/random/aggregates/slt_good_67.test".unsupported]
-"implicit cast real to int" = 111
-"operator in/2" = 223
-"operator in/3" = 65
-"operator in/4" = 23
-"operator in/5" = 15
-"operator in/6" = 6
+"implicit cast real to int" = 116
 
 [files."test/random/aggregates/slt_good_68.test"]
-pass = 8614
+pass = 8939
 
 [files."test/random/aggregates/slt_good_68.test".unsupported]
-"implicit cast real to int" = 130
-"operator in/2" = 210
-"operator in/3" = 70
-"operator in/4" = 32
-"operator in/5" = 11
-"operator in/6" = 4
+"implicit cast real to int" = 132
 
 [files."test/random/aggregates/slt_good_69.test"]
-pass = 8670
+pass = 9003
 
 [files."test/random/aggregates/slt_good_69.test".unsupported]
-"implicit cast real to int" = 103
-"operator in/2" = 233
-"operator in/3" = 62
-"operator in/4" = 20
-"operator in/5" = 11
-"operator in/6" = 5
-"operator in/7" = 5
+"implicit cast real to int" = 106
 
 [files."test/random/aggregates/slt_good_7.test"]
-pass = 8630
+pass = 8964
 
 [files."test/random/aggregates/slt_good_7.test".unsupported]
-"implicit cast real to int" = 124
-"operator in/2" = 246
-"operator in/3" = 54
-"operator in/4" = 21
-"operator in/5" = 8
-"operator in/6" = 7
-"operator in/7" = 1
+"implicit cast real to int" = 127
 
 [files."test/random/aggregates/slt_good_70.test"]
-pass = 8631
+pass = 8955
 
 [files."test/random/aggregates/slt_good_70.test".unsupported]
-"implicit cast real to int" = 125
-"operator in/2" = 213
-"operator in/3" = 68
-"operator in/4" = 29
-"operator in/5" = 11
-"operator in/6" = 4
-"operator in/7" = 1
+"implicit cast real to int" = 127
 
 [files."test/random/aggregates/slt_good_71.test"]
-pass = 8653
+pass = 8957
 
 [files."test/random/aggregates/slt_good_71.test".unsupported]
-"implicit cast real to int" = 137
-"operator in/2" = 202
-"operator in/3" = 59
-"operator in/4" = 30
-"operator in/5" = 9
-"operator in/6" = 5
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 140
 
 [files."test/random/aggregates/slt_good_72.test"]
-pass = 8699
+pass = 8993
 
 [files."test/random/aggregates/slt_good_72.test".unsupported]
-"implicit cast real to int" = 132
-"operator in/2" = 194
-"operator in/3" = 48
-"operator in/4" = 34
-"operator in/5" = 13
-"operator in/6" = 5
-"operator in/7" = 3
+"implicit cast real to int" = 135
 
 [files."test/random/aggregates/slt_good_73.test"]
-pass = 8685
+pass = 8959
 
 [files."test/random/aggregates/slt_good_73.test".unsupported]
-"implicit cast real to int" = 150
-"operator in/2" = 177
-"operator in/3" = 53
-"operator in/4" = 32
-"operator in/5" = 10
-"operator in/6" = 4
-"operator in/7" = 1
+"implicit cast real to int" = 153
 
 [files."test/random/aggregates/slt_good_74.test"]
-pass = 8647
+pass = 8962
 
 [files."test/random/aggregates/slt_good_74.test".unsupported]
-"implicit cast real to int" = 111
-"operator in/10" = 1
-"operator in/2" = 208
-"operator in/3" = 66
-"operator in/4" = 29
-"operator in/5" = 10
-"operator in/6" = 3
-"operator in/8" = 2
+"implicit cast real to int" = 115
 
 [files."test/random/aggregates/slt_good_75.test"]
-pass = 8668
+pass = 8960
 
 [files."test/random/aggregates/slt_good_75.test".unsupported]
-"implicit cast real to int" = 141
-"operator in/2" = 192
-"operator in/3" = 68
-"operator in/4" = 20
-"operator in/5" = 9
-"operator in/6" = 7
-"operator in/7" = 1
+"implicit cast real to int" = 144
 
 [files."test/random/aggregates/slt_good_76.test"]
-pass = 8592
+pass = 8933
 
 [files."test/random/aggregates/slt_good_76.test".unsupported]
-"implicit cast real to int" = 137
-"operator in/2" = 239
-"operator in/3" = 51
-"operator in/4" = 30
-"operator in/5" = 15
-"operator in/6" = 5
-"operator in/7" = 3
+"implicit cast real to int" = 139
 
 [files."test/random/aggregates/slt_good_77.test"]
-pass = 8568
+pass = 8895
 
 [files."test/random/aggregates/slt_good_77.test".unsupported]
-"implicit cast real to int" = 130
-"operator in/2" = 214
-"operator in/3" = 65
-"operator in/4" = 31
-"operator in/5" = 12
-"operator in/6" = 4
-"operator in/7" = 3
+"implicit cast real to int" = 132
 
 [files."test/random/aggregates/slt_good_78.test"]
-pass = 8640
+pass = 8969
 
 [files."test/random/aggregates/slt_good_78.test".unsupported]
-"implicit cast real to int" = 123
-"operator in/2" = 230
-"operator in/3" = 53
-"operator in/4" = 27
-"operator in/5" = 14
-"operator in/6" = 5
-"operator in/7" = 1
-"operator in/8" = 2
+"implicit cast real to int" = 126
 
 [files."test/random/aggregates/slt_good_79.test"]
-pass = 8652
+pass = 8959
 
 [files."test/random/aggregates/slt_good_79.test".unsupported]
-"implicit cast real to int" = 110
-"operator in/2" = 214
-"operator in/3" = 51
-"operator in/4" = 27
-"operator in/5" = 11
-"operator in/6" = 3
-"operator in/7" = 1
-"operator in/9" = 1
+"implicit cast real to int" = 111
 
 [files."test/random/aggregates/slt_good_8.test"]
-pass = 8630
+pass = 8971
 
 [files."test/random/aggregates/slt_good_8.test".unsupported]
-"implicit cast real to int" = 119
-"operator in/2" = 231
-"operator in/3" = 67
-"operator in/4" = 24
-"operator in/5" = 10
-"operator in/6" = 9
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 121
 
 [files."test/random/aggregates/slt_good_80.test"]
-pass = 8678
+pass = 8970
 
 [files."test/random/aggregates/slt_good_80.test".unsupported]
-"implicit cast real to int" = 141
-"operator in/2" = 202
-"operator in/3" = 41
-"operator in/4" = 28
-"operator in/5" = 18
-"operator in/6" = 6
-"operator in/7" = 3
+"implicit cast real to int" = 147
 
 [files."test/random/aggregates/slt_good_81.test"]
-pass = 8643
+pass = 8952
 
 [files."test/random/aggregates/slt_good_81.test".unsupported]
-"implicit cast real to int" = 124
-"operator in/2" = 198
-"operator in/3" = 62
-"operator in/4" = 34
-"operator in/5" = 11
-"operator in/6" = 5
-"operator in/7" = 1
+"implicit cast real to int" = 126
 
 [files."test/random/aggregates/slt_good_82.test"]
-pass = 8557
+pass = 8878
 
 [files."test/random/aggregates/slt_good_82.test".unsupported]
-"implicit cast real to int" = 154
-"operator in/2" = 232
-"operator in/3" = 48
-"operator in/4" = 27
-"operator in/5" = 12
-"operator in/6" = 4
-"operator in/7" = 2
-"operator in/8" = 1
+"implicit cast real to int" = 159
 
 [files."test/random/aggregates/slt_good_83.test"]
-pass = 8671
+pass = 8978
 
 [files."test/random/aggregates/slt_good_83.test".unsupported]
-"implicit cast real to int" = 133
-"operator in/2" = 205
-"operator in/3" = 55
-"operator in/4" = 31
-"operator in/5" = 12
-"operator in/6" = 5
-"operator in/7" = 1
+"implicit cast real to int" = 135
 
 [files."test/random/aggregates/slt_good_84.test"]
-pass = 8690
+pass = 9001
 
 [files."test/random/aggregates/slt_good_84.test".unsupported]
-"implicit cast real to int" = 131
-"operator in/2" = 214
-"operator in/3" = 58
-"operator in/4" = 23
-"operator in/5" = 13
-"operator in/6" = 6
-"operator in/7" = 2
+"implicit cast real to int" = 136
 
 [files."test/random/aggregates/slt_good_85.test"]
-pass = 8748
+pass = 9026
 
 [files."test/random/aggregates/slt_good_85.test".unsupported]
-"implicit cast real to int" = 113
-"operator in/2" = 196
-"operator in/3" = 47
-"operator in/4" = 18
-"operator in/5" = 14
-"operator in/6" = 5
-"operator in/7" = 1
-"operator in/9" = 1
+"implicit cast real to int" = 117
 
 [files."test/random/aggregates/slt_good_86.test"]
-pass = 8625
+pass = 8948
 
 [files."test/random/aggregates/slt_good_86.test".unsupported]
-"implicit cast real to int" = 128
-"operator in/12" = 1
-"operator in/2" = 220
-"operator in/3" = 53
-"operator in/4" = 30
-"operator in/5" = 13
-"operator in/6" = 4
-"operator in/7" = 3
-"operator in/9" = 1
+"implicit cast real to int" = 130
 
 [files."test/random/aggregates/slt_good_87.test"]
-pass = 8625
+pass = 8953
 
 [files."test/random/aggregates/slt_good_87.test".unsupported]
-"implicit cast real to int" = 153
-"operator in/2" = 226
-"operator in/3" = 70
-"operator in/4" = 25
-"operator in/5" = 9
+"implicit cast real to int" = 155
 
 [files."test/random/aggregates/slt_good_88.test"]
-pass = 8671
+pass = 8986
 
 [files."test/random/aggregates/slt_good_88.test".unsupported]
-"implicit cast real to int" = 122
-"operator in/11" = 1
-"operator in/2" = 221
-"operator in/3" = 57
-"operator in/4" = 27
-"operator in/5" = 11
-"operator in/6" = 4
-"operator in/7" = 2
+"implicit cast real to int" = 130
 
 [files."test/random/aggregates/slt_good_89.test"]
-pass = 8730
+pass = 9024
 
 [files."test/random/aggregates/slt_good_89.test".unsupported]
-"implicit cast real to int" = 127
-"operator in/2" = 215
-"operator in/3" = 51
-"operator in/4" = 17
-"operator in/5" = 10
-"operator in/6" = 6
-"operator in/7" = 4
+"implicit cast real to int" = 136
 
 [files."test/random/aggregates/slt_good_9.test"]
-pass = 8603
+pass = 8950
 
 [files."test/random/aggregates/slt_good_9.test".unsupported]
-"implicit cast real to int" = 147
-"operator in/2" = 236
-"operator in/3" = 69
-"operator in/4" = 21
-"operator in/5" = 17
-"operator in/6" = 4
-"operator in/7" = 2
-"operator in/8" = 2
+"implicit cast real to int" = 150
 
 [files."test/random/aggregates/slt_good_90.test"]
-pass = 8653
+pass = 8965
 
 [files."test/random/aggregates/slt_good_90.test".unsupported]
-"implicit cast real to int" = 129
-"operator in/2" = 201
-"operator in/3" = 55
-"operator in/4" = 36
-"operator in/5" = 14
-"operator in/6" = 5
-"operator in/7" = 4
-"operator in/9" = 1
+"implicit cast real to int" = 133
 
 [files."test/random/aggregates/slt_good_91.test"]
-pass = 8640
+pass = 8954
 
 [files."test/random/aggregates/slt_good_91.test".unsupported]
-"implicit cast real to int" = 127
-"operator in/2" = 214
-"operator in/3" = 48
-"operator in/4" = 37
-"operator in/5" = 12
-"operator in/6" = 4
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 130
 
 [files."test/random/aggregates/slt_good_92.test"]
-pass = 8607
+pass = 8909
 
 [files."test/random/aggregates/slt_good_92.test".unsupported]
-"implicit cast real to int" = 147
-"operator in/2" = 229
-"operator in/3" = 50
-"operator in/4" = 14
-"operator in/5" = 9
-"operator in/6" = 3
-"operator in/7" = 1
+"implicit cast real to int" = 151
 
 [files."test/random/aggregates/slt_good_93.test"]
-pass = 8620
+pass = 8931
 
 [files."test/random/aggregates/slt_good_93.test".unsupported]
-"implicit cast real to int" = 110
-"operator in/2" = 203
-"operator in/3" = 56
-"operator in/4" = 29
-"operator in/5" = 15
-"operator in/6" = 8
-"operator in/7" = 2
-"operator in/8" = 1
+"implicit cast real to int" = 113
 
 [files."test/random/aggregates/slt_good_94.test"]
-pass = 8707
+pass = 9012
 
 [files."test/random/aggregates/slt_good_94.test".unsupported]
-"implicit cast real to int" = 125
-"operator in/2" = 220
-"operator in/3" = 41
-"operator in/4" = 27
-"operator in/5" = 13
-"operator in/6" = 5
+"implicit cast real to int" = 126
 
 [files."test/random/aggregates/slt_good_95.test"]
-pass = 8693
+pass = 9006
 
 [files."test/random/aggregates/slt_good_95.test".unsupported]
-"implicit cast real to int" = 132
-"operator in/2" = 198
-"operator in/3" = 65
-"operator in/4" = 28
-"operator in/5" = 14
-"operator in/6" = 7
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 133
 
 [files."test/random/aggregates/slt_good_96.test"]
-pass = 8667
+pass = 8954
 
 [files."test/random/aggregates/slt_good_96.test".unsupported]
-"implicit cast real to int" = 133
-"operator in/2" = 194
-"operator in/3" = 49
-"operator in/4" = 29
-"operator in/5" = 16
-"operator in/6" = 3
+"implicit cast real to int" = 137
 
 [files."test/random/aggregates/slt_good_97.test"]
-pass = 8628
+pass = 8944
 
 [files."test/random/aggregates/slt_good_97.test".unsupported]
-"implicit cast real to int" = 151
-"operator in/2" = 218
-"operator in/3" = 61
-"operator in/4" = 21
-"operator in/5" = 10
-"operator in/6" = 4
-"operator in/7" = 3
-"operator in/9" = 1
+"implicit cast real to int" = 153
 
 [files."test/random/aggregates/slt_good_98.test"]
-pass = 8598
+pass = 8942
 
 [files."test/random/aggregates/slt_good_98.test".unsupported]
-"implicit cast real to int" = 133
-"operator in/2" = 240
-"operator in/3" = 68
-"operator in/4" = 21
-"operator in/5" = 11
-"operator in/6" = 5
-"operator in/7" = 2
+"implicit cast real to int" = 136
 
 [files."test/random/aggregates/slt_good_99.test"]
-pass = 8640
+pass = 8958
 
 [files."test/random/aggregates/slt_good_99.test".unsupported]
-"implicit cast real to int" = 113
-"operator in/2" = 217
-"operator in/3" = 65
-"operator in/4" = 22
-"operator in/5" = 8
-"operator in/6" = 3
-"operator in/7" = 3
-"operator in/9" = 2
+"implicit cast real to int" = 115
 
 [files."test/random/expr/slt_good_0.test"]
-pass = 9820
+pass = 9826
 
 [files."test/random/expr/slt_good_0.test".unsupported]
 "implicit cast real to int" = 185
-"operator in/2" = 5
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_1.test"]
 pass = 9844
@@ -4161,389 +2217,268 @@ pass = 9844
 "implicit cast real to int" = 168
 
 [files."test/random/expr/slt_good_10.test"]
-pass = 9785
+pass = 9793
 
 [files."test/random/expr/slt_good_10.test".unsupported]
 "implicit cast real to int" = 219
-"operator in/2" = 6
-"operator in/4" = 2
 
 [files."test/random/expr/slt_good_100.test"]
-pass = 9775
+pass = 9782
 
 [files."test/random/expr/slt_good_100.test".unsupported]
 "implicit cast real to int" = 229
-"operator in/2" = 6
-"operator in/8" = 1
 
 [files."test/random/expr/slt_good_101.test"]
-pass = 9818
+pass = 9824
 
 [files."test/random/expr/slt_good_101.test".unsupported]
-"implicit cast real to int" = 186
-"operator in/2" = 4
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 187
 
 [files."test/random/expr/slt_good_102.test"]
-pass = 9771
+pass = 9774
 
 [files."test/random/expr/slt_good_102.test".unsupported]
-"implicit cast real to int" = 235
-"operator in/2" = 3
-"operator in/5" = 1
+"implicit cast real to int" = 236
 
 [files."test/random/expr/slt_good_103.test"]
-pass = 9805
+pass = 9811
 
 [files."test/random/expr/slt_good_103.test".unsupported]
 "implicit cast real to int" = 200
-"operator in/2" = 4
-"operator in/3" = 1
-"operator in/4" = 1
 
 [files."test/random/expr/slt_good_104.test"]
-pass = 9808
+pass = 9815
 
 [files."test/random/expr/slt_good_104.test".unsupported]
 "implicit cast real to int" = 197
-"operator in/2" = 3
-"operator in/3" = 1
-"operator in/4" = 2
-"operator in/6" = 1
 
 [files."test/random/expr/slt_good_105.test"]
-pass = 9787
+pass = 9790
 
 [files."test/random/expr/slt_good_105.test".unsupported]
-"implicit cast real to int" = 221
-"operator in/2" = 2
-"operator in/3" = 1
-"operator in/6" = 1
+"implicit cast real to int" = 222
 
 [files."test/random/expr/slt_good_106.test"]
-pass = 9807
+pass = 9813
 
 [files."test/random/expr/slt_good_106.test".unsupported]
 "implicit cast real to int" = 198
-"operator in/2" = 3
-"operator in/3" = 3
 
 [files."test/random/expr/slt_good_107.test"]
-pass = 9799
+pass = 9808
 
 [files."test/random/expr/slt_good_107.test".unsupported]
 "implicit cast real to int" = 204
-"operator in/2" = 3
-"operator in/3" = 4
-"operator in/4" = 1
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_108.test"]
-pass = 9816
+pass = 9821
 
 [files."test/random/expr/slt_good_108.test".unsupported]
 "implicit cast real to int" = 191
-"operator in/2" = 4
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_109.test"]
-pass = 9800
+pass = 9808
 
 [files."test/random/expr/slt_good_109.test".unsupported]
-"implicit cast real to int" = 202
-"operator in/2" = 5
-"operator in/3" = 3
-"operator in/5" = 1
+"implicit cast real to int" = 203
 
 [files."test/random/expr/slt_good_11.test"]
-pass = 9811
+pass = 9819
 
 [files."test/random/expr/slt_good_11.test".unsupported]
-"implicit cast real to int" = 192
-"operator in/2" = 3
-"operator in/3" = 1
-"operator in/4" = 2
-"operator in/5" = 3
+"implicit cast real to int" = 193
 
 [files."test/random/expr/slt_good_110.test"]
-pass = 9770
+pass = 9779
 
 [files."test/random/expr/slt_good_110.test".unsupported]
-"implicit cast real to int" = 232
-"operator in/2" = 3
-"operator in/3" = 3
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/6" = 1
-"operator in/7" = 1
+"implicit cast real to int" = 233
 
 [files."test/random/expr/slt_good_111.test"]
-pass = 9796
+pass = 9806
 
 [files."test/random/expr/slt_good_111.test".unsupported]
 "implicit cast real to int" = 205
-"operator in/2" = 8
-"operator in/3" = 1
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_112.test"]
-pass = 9813
+pass = 9821
 
 [files."test/random/expr/slt_good_112.test".unsupported]
 "implicit cast real to int" = 191
-"operator in/2" = 4
-"operator in/4" = 2
-"operator in/5" = 1
-"operator in/6" = 1
 
 [files."test/random/expr/slt_good_113.test"]
-pass = 9786
+pass = 9793
 
 [files."test/random/expr/slt_good_113.test".unsupported]
-"implicit cast real to int" = 218
-"operator in/2" = 6
-"operator in/4" = 1
-"operator in/7" = 1
+"implicit cast real to int" = 219
 
 [files."test/random/expr/slt_good_114.test"]
-pass = 9804
+pass = 9812
 
 [files."test/random/expr/slt_good_114.test".unsupported]
 "implicit cast real to int" = 199
-"operator in/2" = 2
-"operator in/3" = 3
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/6" = 1
 
 [files."test/random/expr/slt_good_115.test"]
-pass = 9783
+pass = 9790
 
 [files."test/random/expr/slt_good_115.test".unsupported]
-"implicit cast real to int" = 218
-"operator in/2" = 4
-"operator in/3" = 2
-"operator in/4" = 3
+"implicit cast real to int" = 220
 
 [files."test/random/expr/slt_good_116.test"]
-pass = 9789
+pass = 9791
 
 [files."test/random/expr/slt_good_116.test".unsupported]
 "implicit cast real to int" = 220
-"operator in/2" = 1
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_117.test"]
-pass = 9784
-
-[files."test/random/expr/slt_good_117.test".unsupported]
-"implicit cast real to int" = 219
-"operator in/2" = 5
-"operator in/3" = 2
-"operator in/4" = 1
-
-[files."test/random/expr/slt_good_118.test"]
 pass = 9790
 
+[files."test/random/expr/slt_good_117.test".unsupported]
+"implicit cast real to int" = 221
+
+[files."test/random/expr/slt_good_118.test"]
+pass = 9795
+
 [files."test/random/expr/slt_good_118.test".unsupported]
-"implicit cast real to int" = 215
-"operator in/2" = 3
-"operator in/3" = 2
-"operator in/9" = 1
+"implicit cast real to int" = 216
 
 [files."test/random/expr/slt_good_119.test"]
-pass = 8750
+pass = 8754
 
 [files."test/random/expr/slt_good_119.test".unsupported]
 "implicit cast real to int" = 184
-"operator in/2" = 3
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_12.test"]
-pass = 9804
+pass = 9810
 
 [files."test/random/expr/slt_good_12.test".unsupported]
 "implicit cast real to int" = 201
-"operator in/2" = 5
-"operator in/4" = 1
 
 [files."test/random/expr/slt_good_13.test"]
-pass = 9840
+pass = 9847
 
 [files."test/random/expr/slt_good_13.test".unsupported]
-"implicit cast real to int" = 164
-"operator in/2" = 6
-"operator in/3" = 1
-"operator in/5" = 1
+"implicit cast real to int" = 165
 
 [files."test/random/expr/slt_good_14.test"]
-pass = 9794
+pass = 9802
 
 [files."test/random/expr/slt_good_14.test".unsupported]
 "implicit cast real to int" = 209
-"operator in/2" = 7
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_15.test"]
-pass = 9757
+pass = 9763
 
 [files."test/random/expr/slt_good_15.test".unsupported]
 "implicit cast real to int" = 247
-"operator in/2" = 2
-"operator in/3" = 1
-"operator in/4" = 2
-"operator in/8" = 1
 
 [files."test/random/expr/slt_good_16.test"]
-pass = 9789
+pass = 9792
 
 [files."test/random/expr/slt_good_16.test".unsupported]
 "implicit cast real to int" = 220
-"operator in/2" = 1
-"operator in/3" = 2
 
 [files."test/random/expr/slt_good_17.test"]
-pass = 9789
+pass = 9796
 
 [files."test/random/expr/slt_good_17.test".unsupported]
-"implicit cast real to int" = 214
-"operator in/2" = 3
-"operator in/4" = 4
-"operator in/6" = 1
+"implicit cast real to int" = 215
 
 [files."test/random/expr/slt_good_18.test"]
-pass = 9774
+pass = 9781
 
 [files."test/random/expr/slt_good_18.test".unsupported]
-"implicit cast real to int" = 230
-"operator in/2" = 6
-"operator in/3" = 1
-"operator in/4" = 1
+"implicit cast real to int" = 231
 
 [files."test/random/expr/slt_good_19.test"]
-pass = 9799
+pass = 9805
 
 [files."test/random/expr/slt_good_19.test".unsupported]
 "implicit cast real to int" = 207
-"operator in/2" = 5
-"operator in/6" = 1
 
 [files."test/random/expr/slt_good_2.test"]
-pass = 9841
+pass = 9848
 
 [files."test/random/expr/slt_good_2.test".unsupported]
 "implicit cast real to int" = 164
-"operator in/2" = 3
-"operator in/3" = 2
-"operator in/4" = 1
-"operator in/8" = 1
 
 [files."test/random/expr/slt_good_20.test"]
-pass = 9828
+pass = 9834
 
 [files."test/random/expr/slt_good_20.test".unsupported]
 "implicit cast real to int" = 176
-"operator in/2" = 6
 
 [files."test/random/expr/slt_good_21.test"]
-pass = 9816
+pass = 9821
 
 [files."test/random/expr/slt_good_21.test".unsupported]
 "implicit cast real to int" = 191
-"operator in/2" = 3
-"operator in/3" = 2
 
 [files."test/random/expr/slt_good_22.test"]
-pass = 9804
+pass = 9809
 
 [files."test/random/expr/slt_good_22.test".unsupported]
-"implicit cast real to int" = 202
-"operator in/2" = 5
-"operator in/4" = 1
+"implicit cast real to int" = 203
 
 [files."test/random/expr/slt_good_23.test"]
-pass = 9807
+pass = 9809
 
 [files."test/random/expr/slt_good_23.test".unsupported]
 "implicit cast real to int" = 202
-"operator in/2" = 2
 
 [files."test/random/expr/slt_good_24.test"]
-pass = 9826
+pass = 9828
 
 [files."test/random/expr/slt_good_24.test".unsupported]
 "implicit cast real to int" = 182
-"operator in/2" = 2
 
 [files."test/random/expr/slt_good_25.test"]
-pass = 9809
+pass = 9820
 
 [files."test/random/expr/slt_good_25.test".unsupported]
 "implicit cast real to int" = 192
-"operator in/2" = 8
-"operator in/3" = 1
-"operator in/4" = 1
-"operator in/7" = 1
 
 [files."test/random/expr/slt_good_26.test"]
-pass = 9819
+pass = 9826
 
 [files."test/random/expr/slt_good_26.test".unsupported]
 "implicit cast real to int" = 186
-"operator in/2" = 4
-"operator in/5" = 1
-"operator in/6" = 2
 
 [files."test/random/expr/slt_good_27.test"]
-pass = 9815
+pass = 9821
 
 [files."test/random/expr/slt_good_27.test".unsupported]
 "implicit cast real to int" = 190
-"operator in/2" = 4
-"operator in/3" = 2
 
 [files."test/random/expr/slt_good_28.test"]
-pass = 9816
+pass = 9824
 
 [files."test/random/expr/slt_good_28.test".unsupported]
-"implicit cast real to int" = 185
-"operator in/2" = 7
-"operator in/3" = 2
-"operator in/5" = 1
+"implicit cast real to int" = 187
 
 [files."test/random/expr/slt_good_29.test"]
-pass = 9861
+pass = 9868
 
 [files."test/random/expr/slt_good_29.test".unsupported]
-"implicit cast real to int" = 143
-"operator in/2" = 6
-"operator in/3" = 1
-"operator in/5" = 1
+"implicit cast real to int" = 144
 
 [files."test/random/expr/slt_good_3.test"]
-pass = 9794
+pass = 9802
 
 [files."test/random/expr/slt_good_3.test".unsupported]
 "implicit cast real to int" = 210
-"operator in/2" = 7
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_30.test"]
-pass = 9841
+pass = 9843
 
 [files."test/random/expr/slt_good_30.test".unsupported]
 "implicit cast real to int" = 167
-"operator in/2" = 2
 
 [files."test/random/expr/slt_good_31.test"]
-pass = 9823
+pass = 9831
 
 [files."test/random/expr/slt_good_31.test".unsupported]
 "implicit cast real to int" = 181
-"operator in/2" = 7
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_32.test"]
 pass = 9822
@@ -4552,210 +2487,142 @@ pass = 9822
 "implicit cast real to int" = 190
 
 [files."test/random/expr/slt_good_33.test"]
-pass = 9813
+pass = 9822
 
 [files."test/random/expr/slt_good_33.test".unsupported]
 "implicit cast real to int" = 190
-"operator in/2" = 4
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/6" = 2
-"operator in/7" = 1
 
 [files."test/random/expr/slt_good_34.test"]
-pass = 9792
+pass = 9794
 
 [files."test/random/expr/slt_good_34.test".unsupported]
 "implicit cast real to int" = 218
-"operator in/2" = 2
 
 [files."test/random/expr/slt_good_35.test"]
-pass = 9830
+pass = 9834
 
 [files."test/random/expr/slt_good_35.test".unsupported]
 "implicit cast real to int" = 178
-"operator in/2" = 3
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_36.test"]
-pass = 9812
+pass = 9820
 
 [files."test/random/expr/slt_good_36.test".unsupported]
 "implicit cast real to int" = 192
-"operator in/2" = 4
-"operator in/3" = 1
-"operator in/4" = 3
 
 [files."test/random/expr/slt_good_37.test"]
-pass = 9786
+pass = 9793
 
 [files."test/random/expr/slt_good_37.test".unsupported]
 "implicit cast real to int" = 219
-"operator in/2" = 5
-"operator in/3" = 1
-"operator in/4" = 1
 
 [files."test/random/expr/slt_good_38.test"]
-pass = 9782
+pass = 9789
 
 [files."test/random/expr/slt_good_38.test".unsupported]
 "implicit cast real to int" = 223
-"operator in/2" = 3
-"operator in/3" = 1
-"operator in/4" = 3
 
 [files."test/random/expr/slt_good_39.test"]
-pass = 9786
+pass = 9793
 
 [files."test/random/expr/slt_good_39.test".unsupported]
-"implicit cast real to int" = 218
-"operator in/2" = 5
-"operator in/3" = 1
-"operator in/7" = 1
-"operator in/8" = 1
+"implicit cast real to int" = 219
 
 [files."test/random/expr/slt_good_4.test"]
-pass = 9778
+pass = 9783
 
 [files."test/random/expr/slt_good_4.test".unsupported]
 "implicit cast real to int" = 229
-"operator in/3" = 1
-"operator in/4" = 2
-"operator in/5" = 1
-"operator in/8" = 1
 
 [files."test/random/expr/slt_good_40.test"]
-pass = 9773
+pass = 9784
 
 [files."test/random/expr/slt_good_40.test".unsupported]
-"implicit cast real to int" = 227
-"operator in/2" = 8
-"operator in/3" = 3
-"operator in/4" = 1
+"implicit cast real to int" = 228
 
 [files."test/random/expr/slt_good_41.test"]
-pass = 9802
+pass = 9804
 
 [files."test/random/expr/slt_good_41.test".unsupported]
 "implicit cast real to int" = 208
-"operator in/2" = 2
 
 [files."test/random/expr/slt_good_42.test"]
-pass = 9822
+pass = 9826
 
 [files."test/random/expr/slt_good_42.test".unsupported]
 "implicit cast real to int" = 185
-"operator in/2" = 4
 
 [files."test/random/expr/slt_good_43.test"]
-pass = 9815
+pass = 9816
 
 [files."test/random/expr/slt_good_43.test".unsupported]
 "implicit cast real to int" = 196
-"operator in/2" = 1
 
 [files."test/random/expr/slt_good_44.test"]
-pass = 9822
+pass = 9827
 
 [files."test/random/expr/slt_good_44.test".unsupported]
-"implicit cast real to int" = 184
-"operator in/2" = 4
-"operator in/4" = 1
-"operator in/5" = 1
+"implicit cast real to int" = 185
 
 [files."test/random/expr/slt_good_45.test"]
-pass = 9787
+pass = 9794
 
 [files."test/random/expr/slt_good_45.test".unsupported]
 "implicit cast real to int" = 218
-"operator in/2" = 4
-"operator in/3" = 1
-"operator in/4" = 1
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_46.test"]
-pass = 9783
+pass = 9791
 
 [files."test/random/expr/slt_good_46.test".unsupported]
 "implicit cast real to int" = 221
-"operator in/2" = 6
-"operator in/3" = 2
 
 [files."test/random/expr/slt_good_47.test"]
-pass = 9798
+pass = 9808
 
 [files."test/random/expr/slt_good_47.test".unsupported]
 "implicit cast real to int" = 204
-"operator in/2" = 8
-"operator in/5" = 1
-"operator in/6" = 1
 
 [files."test/random/expr/slt_good_48.test"]
-pass = 9811
+pass = 9817
 
 [files."test/random/expr/slt_good_48.test".unsupported]
 "implicit cast real to int" = 194
-"operator in/2" = 3
-"operator in/3" = 1
-"operator in/5" = 1
-"operator in/7" = 1
 
 [files."test/random/expr/slt_good_49.test"]
-pass = 9777
+pass = 9787
 
 [files."test/random/expr/slt_good_49.test".unsupported]
 "implicit cast real to int" = 223
-"operator in/2" = 5
-"operator in/3" = 2
-"operator in/4" = 2
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_5.test"]
-pass = 9784
+pass = 9790
 
 [files."test/random/expr/slt_good_5.test".unsupported]
 "implicit cast real to int" = 222
-"operator in/2" = 4
-"operator in/4" = 2
 
 [files."test/random/expr/slt_good_50.test"]
-pass = 9792
+pass = 9799
 
 [files."test/random/expr/slt_good_50.test".unsupported]
 "implicit cast real to int" = 211
-"operator in/2" = 3
-"operator in/3" = 1
-"operator in/4" = 2
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_51.test"]
-pass = 9799
+pass = 9805
 
 [files."test/random/expr/slt_good_51.test".unsupported]
 "implicit cast real to int" = 207
-"operator in/2" = 3
-"operator in/4" = 1
-"operator in/7" = 1
-"operator in/9" = 1
 
 [files."test/random/expr/slt_good_52.test"]
-pass = 9795
+pass = 9801
 
 [files."test/random/expr/slt_good_52.test".unsupported]
-"implicit cast real to int" = 210
-"operator in/12" = 1
-"operator in/2" = 2
-"operator in/3" = 2
-"operator in/5" = 1
-"operator in/7" = 1
+"implicit cast real to int" = 211
 
 [files."test/random/expr/slt_good_53.test"]
-pass = 9811
+pass = 9814
 
 [files."test/random/expr/slt_good_53.test".unsupported]
 "implicit cast real to int" = 196
-"operator in/2" = 2
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_54.test"]
 pass = 9804
@@ -4764,477 +2631,328 @@ pass = 9804
 "implicit cast real to int" = 208
 
 [files."test/random/expr/slt_good_55.test"]
-pass = 9816
+pass = 9820
 
 [files."test/random/expr/slt_good_55.test".unsupported]
-"implicit cast real to int" = 190
-"operator in/2" = 1
-"operator in/3" = 1
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/6" = 1
+"implicit cast real to int" = 191
 
 [files."test/random/expr/slt_good_56.test"]
-pass = 9784
+pass = 9791
 
 [files."test/random/expr/slt_good_56.test".unsupported]
-"implicit cast real to int" = 220
-"operator in/2" = 6
-"operator in/5" = 2
+"implicit cast real to int" = 221
 
 [files."test/random/expr/slt_good_57.test"]
-pass = 9821
+pass = 9829
 
 [files."test/random/expr/slt_good_57.test".unsupported]
 "implicit cast real to int" = 183
-"operator in/2" = 3
-"operator in/3" = 2
-"operator in/4" = 2
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_58.test"]
-pass = 9820
+pass = 9822
 
 [files."test/random/expr/slt_good_58.test".unsupported]
 "implicit cast real to int" = 190
-"operator in/2" = 2
 
 [files."test/random/expr/slt_good_59.test"]
-pass = 9815
+pass = 9820
 
 [files."test/random/expr/slt_good_59.test".unsupported]
-"implicit cast real to int" = 190
-"operator in/2" = 3
-"operator in/3" = 3
-"operator in/5" = 1
+"implicit cast real to int" = 192
 
 [files."test/random/expr/slt_good_6.test"]
-pass = 9781
+pass = 9789
 
 [files."test/random/expr/slt_good_6.test".unsupported]
-"implicit cast real to int" = 219
-"operator in/2" = 4
-"operator in/3" = 3
-"operator in/4" = 2
+"implicit cast real to int" = 220
 
 [files."test/random/expr/slt_good_60.test"]
-pass = 9788
+pass = 9790
 
 [files."test/random/expr/slt_good_60.test".unsupported]
 "implicit cast real to int" = 222
-"operator in/3" = 2
 
 [files."test/random/expr/slt_good_61.test"]
-pass = 9781
+pass = 9788
 
 [files."test/random/expr/slt_good_61.test".unsupported]
 "implicit cast real to int" = 223
-"operator in/2" = 4
-"operator in/3" = 2
-"operator in/4" = 1
 
 [files."test/random/expr/slt_good_62.test"]
-pass = 9806
+pass = 9809
 
 [files."test/random/expr/slt_good_62.test".unsupported]
-"implicit cast real to int" = 202
-"operator in/2" = 3
-"operator in/4" = 1
+"implicit cast real to int" = 203
 
 [files."test/random/expr/slt_good_63.test"]
-pass = 9803
+pass = 9809
 
 [files."test/random/expr/slt_good_63.test".unsupported]
-"implicit cast real to int" = 201
-"operator in/2" = 6
-"operator in/4" = 2
+"implicit cast real to int" = 203
 
 [files."test/random/expr/slt_good_64.test"]
-pass = 9801
+pass = 9803
 
 [files."test/random/expr/slt_good_64.test".unsupported]
 "implicit cast real to int" = 208
-"operator in/3" = 1
-"operator in/4" = 1
 
 [files."test/random/expr/slt_good_65.test"]
-pass = 9793
+pass = 9794
 
 [files."test/random/expr/slt_good_65.test".unsupported]
 "implicit cast real to int" = 218
-"operator in/2" = 1
 
 [files."test/random/expr/slt_good_66.test"]
-pass = 9769
+pass = 9776
 
 [files."test/random/expr/slt_good_66.test".unsupported]
 "implicit cast real to int" = 235
-"operator in/2" = 2
-"operator in/3" = 1
-"operator in/4" = 4
 
 [files."test/random/expr/slt_good_67.test"]
-pass = 9813
+pass = 9817
 
 [files."test/random/expr/slt_good_67.test".unsupported]
-"implicit cast real to int" = 194
-"operator in/2" = 4
-"operator in/3" = 1
+"implicit cast real to int" = 195
 
 [files."test/random/expr/slt_good_68.test"]
-pass = 9771
+pass = 9777
 
 [files."test/random/expr/slt_good_68.test".unsupported]
-"implicit cast real to int" = 234
-"operator in/2" = 3
-"operator in/3" = 1
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/6" = 1
+"implicit cast real to int" = 235
 
 [files."test/random/expr/slt_good_69.test"]
-pass = 9814
+pass = 9821
 
 [files."test/random/expr/slt_good_69.test".unsupported]
 "implicit cast real to int" = 190
-"operator in/2" = 4
-"operator in/3" = 2
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_7.test"]
-pass = 9779
+pass = 9787
 
 [files."test/random/expr/slt_good_7.test".unsupported]
-"implicit cast real to int" = 223
-"operator in/2" = 4
-"operator in/3" = 2
-"operator in/5" = 1
-"operator in/6" = 1
-"operator in/7" = 1
+"implicit cast real to int" = 224
 
 [files."test/random/expr/slt_good_70.test"]
-pass = 9784
+pass = 9790
 
 [files."test/random/expr/slt_good_70.test".unsupported]
 "implicit cast real to int" = 222
-"operator in/2" = 3
-"operator in/6" = 3
 
 [files."test/random/expr/slt_good_71.test"]
-pass = 9791
+pass = 9794
 
 [files."test/random/expr/slt_good_71.test".unsupported]
-"implicit cast real to int" = 216
-"operator in/2" = 4
+"implicit cast real to int" = 217
 
 [files."test/random/expr/slt_good_72.test"]
-pass = 9803
+pass = 9811
 
 [files."test/random/expr/slt_good_72.test".unsupported]
-"implicit cast real to int" = 199
-"operator in/2" = 5
-"operator in/3" = 2
-"operator in/5" = 1
-"operator in/6" = 1
+"implicit cast real to int" = 200
 
 [files."test/random/expr/slt_good_73.test"]
-pass = 9799
+pass = 9806
 
 [files."test/random/expr/slt_good_73.test".unsupported]
 "implicit cast real to int" = 206
-"operator in/2" = 3
-"operator in/3" = 3
-"operator in/6" = 1
 
 [files."test/random/expr/slt_good_74.test"]
-pass = 9800
+pass = 9807
 
 [files."test/random/expr/slt_good_74.test".unsupported]
 "implicit cast real to int" = 205
-"operator in/2" = 4
-"operator in/3" = 2
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_75.test"]
-pass = 9796
+pass = 9801
 
 [files."test/random/expr/slt_good_75.test".unsupported]
-"implicit cast real to int" = 209
-"operator in/2" = 3
-"operator in/4" = 2
-"operator in/5" = 1
+"implicit cast real to int" = 210
 
 [files."test/random/expr/slt_good_76.test"]
-pass = 9789
+pass = 9790
 
 [files."test/random/expr/slt_good_76.test".unsupported]
 "implicit cast real to int" = 222
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_77.test"]
-pass = 9810
+pass = 9818
 
 [files."test/random/expr/slt_good_77.test".unsupported]
 "implicit cast real to int" = 194
-"operator in/2" = 5
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/7" = 1
 
 [files."test/random/expr/slt_good_78.test"]
-pass = 9804
+pass = 9812
 
 [files."test/random/expr/slt_good_78.test".unsupported]
 "implicit cast real to int" = 200
-"operator in/2" = 4
-"operator in/3" = 2
-"operator in/5" = 1
-"operator in/7" = 1
 
 [files."test/random/expr/slt_good_79.test"]
-pass = 9803
+pass = 9810
 
 [files."test/random/expr/slt_good_79.test".unsupported]
-"implicit cast real to int" = 200
-"operator in/2" = 6
-"operator in/3" = 2
+"implicit cast real to int" = 201
 
 [files."test/random/expr/slt_good_8.test"]
-pass = 9775
+pass = 9780
 
 [files."test/random/expr/slt_good_8.test".unsupported]
 "implicit cast real to int" = 231
-"operator in/2" = 4
-"operator in/4" = 1
 
 [files."test/random/expr/slt_good_80.test"]
-pass = 9794
+pass = 9805
 
 [files."test/random/expr/slt_good_80.test".unsupported]
 "implicit cast real to int" = 206
-"operator in/2" = 5
-"operator in/3" = 1
-"operator in/4" = 3
-"operator in/6" = 1
-"operator in/8" = 1
 
 [files."test/random/expr/slt_good_81.test"]
-pass = 9797
+pass = 9806
 
 [files."test/random/expr/slt_good_81.test".unsupported]
-"implicit cast real to int" = 205
-"operator in/2" = 7
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/7" = 1
+"implicit cast real to int" = 206
 
 [files."test/random/expr/slt_good_82.test"]
-pass = 9777
+pass = 9781
 
 [files."test/random/expr/slt_good_82.test".unsupported]
 "implicit cast real to int" = 231
-"operator in/2" = 2
-"operator in/3" = 1
-"operator in/4" = 1
 
 [files."test/random/expr/slt_good_83.test"]
-pass = 9809
+pass = 9812
 
 [files."test/random/expr/slt_good_83.test".unsupported]
 "implicit cast real to int" = 200
-"operator in/2" = 2
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_84.test"]
-pass = 9797
+pass = 9803
 
 [files."test/random/expr/slt_good_84.test".unsupported]
-"implicit cast real to int" = 207
-"operator in/2" = 2
-"operator in/3" = 3
-"operator in/4" = 2
+"implicit cast real to int" = 208
 
 [files."test/random/expr/slt_good_85.test"]
-pass = 9797
+pass = 9806
 
 [files."test/random/expr/slt_good_85.test".unsupported]
-"implicit cast real to int" = 205
-"operator in/2" = 8
-"operator in/3" = 1
-"operator in/4" = 1
+"implicit cast real to int" = 206
 
 [files."test/random/expr/slt_good_86.test"]
-pass = 9817
+pass = 9826
 
 [files."test/random/expr/slt_good_86.test".unsupported]
 "implicit cast real to int" = 186
-"operator in/2" = 5
-"operator in/3" = 3
-"operator in/6" = 1
 
 [files."test/random/expr/slt_good_87.test"]
-pass = 9823
+pass = 9824
 
 [files."test/random/expr/slt_good_87.test".unsupported]
 "implicit cast real to int" = 188
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_88.test"]
-pass = 9772
+pass = 9774
 
 [files."test/random/expr/slt_good_88.test".unsupported]
 "implicit cast real to int" = 238
-"operator in/2" = 1
-"operator in/7" = 1
 
 [files."test/random/expr/slt_good_89.test"]
-pass = 9792
+pass = 9797
 
 [files."test/random/expr/slt_good_89.test".unsupported]
-"implicit cast real to int" = 214
-"operator in/2" = 3
-"operator in/3" = 3
+"implicit cast real to int" = 215
 
 [files."test/random/expr/slt_good_9.test"]
-pass = 9790
+pass = 9795
 
 [files."test/random/expr/slt_good_9.test".unsupported]
-"implicit cast real to int" = 216
-"operator in/2" = 2
-"operator in/3" = 3
-"operator in/6" = 1
+"implicit cast real to int" = 217
 
 [files."test/random/expr/slt_good_90.test"]
-pass = 9787
+pass = 9794
 
 [files."test/random/expr/slt_good_90.test".unsupported]
 "implicit cast real to int" = 218
-"operator in/2" = 6
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_91.test"]
-pass = 9798
+pass = 9802
 
 [files."test/random/expr/slt_good_91.test".unsupported]
-"implicit cast real to int" = 208
-"operator in/2" = 3
-"operator in/3" = 1
-"operator in/4" = 1
+"implicit cast real to int" = 209
 
 [files."test/random/expr/slt_good_92.test"]
-pass = 9799
+pass = 9808
 
 [files."test/random/expr/slt_good_92.test".unsupported]
 "implicit cast real to int" = 204
-"operator in/2" = 4
-"operator in/3" = 2
-"operator in/4" = 1
-"operator in/5" = 1
-"operator in/7" = 1
 
 [files."test/random/expr/slt_good_93.test"]
-pass = 9816
+pass = 9822
 
 [files."test/random/expr/slt_good_93.test".unsupported]
 "implicit cast real to int" = 190
-"operator in/2" = 5
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_94.test"]
-pass = 9800
+pass = 9802
 
 [files."test/random/expr/slt_good_94.test".unsupported]
 "implicit cast real to int" = 210
-"operator in/2" = 1
-"operator in/6" = 1
 
 [files."test/random/expr/slt_good_95.test"]
-pass = 9806
+pass = 9808
 
 [files."test/random/expr/slt_good_95.test".unsupported]
-"implicit cast real to int" = 203
-"operator in/2" = 3
+"implicit cast real to int" = 204
 
 [files."test/random/expr/slt_good_96.test"]
-pass = 9798
+pass = 9803
 
 [files."test/random/expr/slt_good_96.test".unsupported]
-"implicit cast real to int" = 207
-"operator in/2" = 5
-"operator in/5" = 1
+"implicit cast real to int" = 208
 
 [files."test/random/expr/slt_good_97.test"]
-pass = 9787
+pass = 9790
 
 [files."test/random/expr/slt_good_97.test".unsupported]
 "implicit cast real to int" = 222
-"operator in/2" = 1
-"operator in/3" = 1
-"operator in/5" = 1
 
 [files."test/random/expr/slt_good_98.test"]
-pass = 9805
+pass = 9807
 
 [files."test/random/expr/slt_good_98.test".unsupported]
 "implicit cast real to int" = 205
-"operator in/2" = 1
-"operator in/3" = 1
 
 [files."test/random/expr/slt_good_99.test"]
-pass = 9811
+pass = 9817
 
 [files."test/random/expr/slt_good_99.test".unsupported]
-"implicit cast real to int" = 192
-"operator in/2" = 5
-"operator in/4" = 1
-"operator in/6" = 1
+"implicit cast real to int" = 193
 
 [files."test/random/groupby/slt_good_0.test"]
-pass = 9014
+pass = 9021
 
 [files."test/random/groupby/slt_good_0.test".unsupported]
 "implicit cast real to int" = 29
-"operator in/2" = 7
 
 [files."test/random/groupby/slt_good_1.test"]
-pass = 8936
+pass = 8948
 
 [files."test/random/groupby/slt_good_1.test".unsupported]
 "implicit cast real to int" = 27
-"operator in/2" = 12
 
 [files."test/random/groupby/slt_good_10.test"]
-pass = 8569
+pass = 8605
 
 [files."test/random/groupby/slt_good_10.test".unsupported]
-"implicit cast real to int" = 220
-"operator in/2" = 41
-"operator in/3" = 2
+"implicit cast real to int" = 227
 
 [files."test/random/groupby/slt_good_11.test"]
-pass = 8482
+pass = 8681
 
 [files."test/random/groupby/slt_good_11.test".unsupported]
-"implicit cast real to int" = 186
-"operator in/2" = 170
-"operator in/3" = 16
-"operator in/4" = 6
-"operator in/5" = 6
-"operator in/6" = 2
-"operator in/7" = 3
-"operator in/8" = 1
+"implicit cast real to int" = 191
 
 [files."test/random/groupby/slt_good_12.test"]
-pass = 8574
+pass = 8826
 
 [files."test/random/groupby/slt_good_12.test".unsupported]
-"implicit cast real to int" = 144
-"operator in/2" = 199
-"operator in/3" = 37
-"operator in/4" = 12
-"operator in/5" = 4
-"operator in/6" = 5
-"operator in/7" = 2
+"implicit cast real to int" = 148
 
 [files."test/random/groupby/slt_good_13.test"]
 pass = 2875
@@ -5243,271 +2961,232 @@ pass = 2875
 "implicit cast real to int" = 15
 
 [files."test/random/groupby/slt_good_2.test"]
-pass = 8868
+pass = 8877
 
 [files."test/random/groupby/slt_good_2.test".unsupported]
 "implicit cast real to int" = 33
-"operator in/2" = 10
 
 [files."test/random/groupby/slt_good_3.test"]
-pass = 8873
+pass = 8902
 
 [files."test/random/groupby/slt_good_3.test".unsupported]
 "implicit cast real to int" = 22
-"operator in/2" = 29
 
 [files."test/random/groupby/slt_good_4.test"]
-pass = 8810
+pass = 8871
 
 [files."test/random/groupby/slt_good_4.test".unsupported]
 "implicit cast real to int" = 27
-"operator in/2" = 61
 
 [files."test/random/groupby/slt_good_5.test"]
-pass = 8851
+pass = 8871
 
 [files."test/random/groupby/slt_good_5.test".unsupported]
 "implicit cast real to int" = 24
-"operator in/2" = 20
 
 [files."test/random/groupby/slt_good_6.test"]
-pass = 8993
+pass = 9005
 
 [files."test/random/groupby/slt_good_6.test".unsupported]
 "implicit cast real to int" = 47
-"operator in/2" = 12
 
 [files."test/random/groupby/slt_good_7.test"]
-pass = 8859
+pass = 8894
 
 [files."test/random/groupby/slt_good_7.test".unsupported]
 "implicit cast real to int" = 39
-"operator in/2" = 35
 
 [files."test/random/groupby/slt_good_8.test"]
-pass = 8827
+pass = 8852
 
 [files."test/random/groupby/slt_good_8.test".unsupported]
-"implicit cast real to int" = 67
-"operator in/2" = 26
+"implicit cast real to int" = 68
 
 [files."test/random/groupby/slt_good_9.test"]
-pass = 8563
+pass = 8612
 
 [files."test/random/groupby/slt_good_9.test".unsupported]
-"implicit cast real to int" = 166
-"operator in/2" = 46
-"operator in/3" = 6
+"implicit cast real to int" = 169
 
 [files."test/random/select/slt_good_0.test"]
-pass = 9090
+pass = 9114
 
 [files."test/random/select/slt_good_0.test".unsupported]
 "implicit cast real to int" = 61
-"operator in/2" = 24
 
 [files."test/random/select/slt_good_1.test"]
-pass = 9001
+pass = 9048
 
 [files."test/random/select/slt_good_1.test".unsupported]
 "implicit cast real to int" = 82
-"operator in/2" = 47
 
 [files."test/random/select/slt_good_10.test"]
-pass = 8903
+pass = 8961
 
 [files."test/random/select/slt_good_10.test".unsupported]
 "implicit cast real to int" = 94
-"operator in/2" = 58
 
 [files."test/random/select/slt_good_100.test"]
-pass = 8818
+pass = 8893
 
 [files."test/random/select/slt_good_100.test".unsupported]
 "implicit cast real to int" = 135
-"operator in/2" = 75
 
 [files."test/random/select/slt_good_101.test"]
-pass = 8797
+pass = 8870
 
 [files."test/random/select/slt_good_101.test".unsupported]
 "implicit cast real to int" = 108
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_102.test"]
-pass = 8837
+pass = 8934
 
 [files."test/random/select/slt_good_102.test".unsupported]
 "implicit cast real to int" = 130
-"operator in/2" = 97
 
 [files."test/random/select/slt_good_103.test"]
-pass = 8781
+pass = 8848
 
 [files."test/random/select/slt_good_103.test".unsupported]
 "implicit cast real to int" = 126
-"operator in/2" = 67
 
 [files."test/random/select/slt_good_104.test"]
-pass = 8838
+pass = 8912
 
 [files."test/random/select/slt_good_104.test".unsupported]
 "implicit cast real to int" = 112
-"operator in/2" = 74
 
 [files."test/random/select/slt_good_105.test"]
-pass = 8778
+pass = 8855
 
 [files."test/random/select/slt_good_105.test".unsupported]
 "implicit cast real to int" = 122
-"operator in/2" = 77
 
 [files."test/random/select/slt_good_106.test"]
-pass = 8845
+pass = 8906
 
 [files."test/random/select/slt_good_106.test".unsupported]
 "implicit cast real to int" = 108
-"operator in/2" = 61
 
 [files."test/random/select/slt_good_107.test"]
-pass = 8814
+pass = 8892
 
 [files."test/random/select/slt_good_107.test".unsupported]
 "implicit cast real to int" = 124
-"operator in/2" = 78
 
 [files."test/random/select/slt_good_108.test"]
-pass = 8791
+pass = 8884
 
 [files."test/random/select/slt_good_108.test".unsupported]
 "implicit cast real to int" = 117
-"operator in/2" = 93
 
 [files."test/random/select/slt_good_109.test"]
-pass = 8828
+pass = 8899
 
 [files."test/random/select/slt_good_109.test".unsupported]
 "implicit cast real to int" = 126
-"operator in/2" = 71
 
 [files."test/random/select/slt_good_11.test"]
-pass = 8922
+pass = 8982
 
 [files."test/random/select/slt_good_11.test".unsupported]
 "implicit cast real to int" = 89
-"operator in/2" = 60
 
 [files."test/random/select/slt_good_110.test"]
-pass = 8865
+pass = 8933
 
 [files."test/random/select/slt_good_110.test".unsupported]
 "implicit cast real to int" = 103
-"operator in/2" = 68
 
 [files."test/random/select/slt_good_111.test"]
-pass = 8827
+pass = 8898
 
 [files."test/random/select/slt_good_111.test".unsupported]
 "implicit cast real to int" = 112
-"operator in/2" = 71
 
 [files."test/random/select/slt_good_112.test"]
-pass = 8812
+pass = 8878
 
 [files."test/random/select/slt_good_112.test".unsupported]
 "implicit cast real to int" = 125
-"operator in/2" = 66
 
 [files."test/random/select/slt_good_113.test"]
-pass = 8812
+pass = 8883
 
 [files."test/random/select/slt_good_113.test".unsupported]
 "implicit cast real to int" = 135
-"operator in/2" = 71
 
 [files."test/random/select/slt_good_114.test"]
-pass = 8792
+pass = 8871
 
 [files."test/random/select/slt_good_114.test".unsupported]
 "implicit cast real to int" = 118
-"operator in/2" = 79
 
 [files."test/random/select/slt_good_115.test"]
-pass = 8778
+pass = 8862
 
 [files."test/random/select/slt_good_115.test".unsupported]
 "implicit cast real to int" = 122
-"operator in/2" = 84
 
 [files."test/random/select/slt_good_116.test"]
-pass = 8846
+pass = 8904
 
 [files."test/random/select/slt_good_116.test".unsupported]
 "implicit cast real to int" = 125
-"operator in/2" = 58
 
 [files."test/random/select/slt_good_117.test"]
-pass = 8775
+pass = 8864
 
 [files."test/random/select/slt_good_117.test".unsupported]
 "implicit cast real to int" = 110
-"operator in/2" = 89
 
 [files."test/random/select/slt_good_118.test"]
-pass = 8776
+pass = 8864
 
 [files."test/random/select/slt_good_118.test".unsupported]
 "implicit cast real to int" = 117
-"operator in/2" = 88
 
 [files."test/random/select/slt_good_119.test"]
-pass = 8799
+pass = 8873
 
 [files."test/random/select/slt_good_119.test".unsupported]
 "implicit cast real to int" = 109
-"operator in/2" = 74
 
 [files."test/random/select/slt_good_12.test"]
-pass = 8907
+pass = 8976
 
 [files."test/random/select/slt_good_12.test".unsupported]
 "implicit cast real to int" = 96
-"operator in/2" = 69
 
 [files."test/random/select/slt_good_120.test"]
-pass = 8783
+pass = 8866
 
 [files."test/random/select/slt_good_120.test".unsupported]
 "implicit cast real to int" = 136
-"operator in/2" = 83
 
 [files."test/random/select/slt_good_121.test"]
-pass = 8838
+pass = 8903
 
 [files."test/random/select/slt_good_121.test".unsupported]
 "implicit cast real to int" = 113
-"operator in/2" = 65
 
 [files."test/random/select/slt_good_122.test"]
-pass = 8764
+pass = 8832
 
 [files."test/random/select/slt_good_122.test".unsupported]
 "implicit cast real to int" = 121
-"operator in/2" = 68
 
 [files."test/random/select/slt_good_123.test"]
-pass = 8819
+pass = 8901
 
 [files."test/random/select/slt_good_123.test".unsupported]
 "implicit cast real to int" = 125
-"operator in/2" = 82
 
 [files."test/random/select/slt_good_124.test"]
-pass = 2491
+pass = 2525
 
 [files."test/random/select/slt_good_124.test".unsupported]
 "implicit cast real to int" = 28
-"operator in/2" = 34
 
 [files."test/random/select/slt_good_125.test"]
 pass = 12
@@ -5516,669 +3195,574 @@ pass = 12
 pass = 12
 
 [files."test/random/select/slt_good_13.test"]
-pass = 8904
+pass = 8978
 
 [files."test/random/select/slt_good_13.test".unsupported]
 "implicit cast real to int" = 91
-"operator in/2" = 74
 
 [files."test/random/select/slt_good_14.test"]
-pass = 8957
+pass = 9023
 
 [files."test/random/select/slt_good_14.test".unsupported]
 "implicit cast real to int" = 91
-"operator in/2" = 66
 
 [files."test/random/select/slt_good_15.test"]
-pass = 8910
+pass = 8972
 
 [files."test/random/select/slt_good_15.test".unsupported]
 "implicit cast real to int" = 83
-"operator in/2" = 62
 
 [files."test/random/select/slt_good_16.test"]
-pass = 8921
+pass = 8994
 
 [files."test/random/select/slt_good_16.test".unsupported]
 "implicit cast real to int" = 88
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_17.test"]
-pass = 8907
+pass = 8961
 
 [files."test/random/select/slt_good_17.test".unsupported]
 "implicit cast real to int" = 98
-"operator in/2" = 54
 
 [files."test/random/select/slt_good_18.test"]
-pass = 8920
+pass = 8991
 
 [files."test/random/select/slt_good_18.test".unsupported]
 "implicit cast real to int" = 114
-"operator in/2" = 71
 
 [files."test/random/select/slt_good_19.test"]
-pass = 8896
+pass = 8961
 
 [files."test/random/select/slt_good_19.test".unsupported]
 "implicit cast real to int" = 97
-"operator in/2" = 65
 
 [files."test/random/select/slt_good_2.test"]
-pass = 8958
+pass = 9013
 
 [files."test/random/select/slt_good_2.test".unsupported]
 "implicit cast real to int" = 71
-"operator in/2" = 55
 
 [files."test/random/select/slt_good_20.test"]
-pass = 8860
+pass = 8940
 
 [files."test/random/select/slt_good_20.test".unsupported]
 "implicit cast real to int" = 103
-"operator in/2" = 80
 
 [files."test/random/select/slt_good_21.test"]
-pass = 8915
+pass = 8978
 
 [files."test/random/select/slt_good_21.test".unsupported]
 "implicit cast real to int" = 90
-"operator in/2" = 63
 
 [files."test/random/select/slt_good_22.test"]
-pass = 8909
+pass = 8966
 
 [files."test/random/select/slt_good_22.test".unsupported]
 "implicit cast real to int" = 85
-"operator in/2" = 57
 
 [files."test/random/select/slt_good_23.test"]
-pass = 8937
+pass = 8996
 
 [files."test/random/select/slt_good_23.test".unsupported]
 "implicit cast real to int" = 88
-"operator in/2" = 59
 
 [files."test/random/select/slt_good_24.test"]
-pass = 8846
+pass = 8905
 
 [files."test/random/select/slt_good_24.test".unsupported]
 "implicit cast real to int" = 99
-"operator in/2" = 59
 
 [files."test/random/select/slt_good_25.test"]
-pass = 8909
+pass = 8983
 
 [files."test/random/select/slt_good_25.test".unsupported]
 "implicit cast real to int" = 113
-"operator in/2" = 74
 
 [files."test/random/select/slt_good_26.test"]
-pass = 8875
+pass = 8939
 
 [files."test/random/select/slt_good_26.test".unsupported]
 "implicit cast real to int" = 111
-"operator in/2" = 64
 
 [files."test/random/select/slt_good_27.test"]
-pass = 8846
+pass = 8912
 
 [files."test/random/select/slt_good_27.test".unsupported]
 "implicit cast real to int" = 114
-"operator in/2" = 66
 
 [files."test/random/select/slt_good_28.test"]
-pass = 8878
+pass = 8959
 
 [files."test/random/select/slt_good_28.test".unsupported]
 "implicit cast real to int" = 94
-"operator in/2" = 81
 
 [files."test/random/select/slt_good_29.test"]
-pass = 8901
+pass = 8979
 
 [files."test/random/select/slt_good_29.test".unsupported]
 "implicit cast real to int" = 116
-"operator in/2" = 78
 
 [files."test/random/select/slt_good_3.test"]
-pass = 9007
+pass = 9054
 
 [files."test/random/select/slt_good_3.test".unsupported]
 "implicit cast real to int" = 91
-"operator in/2" = 47
 
 [files."test/random/select/slt_good_30.test"]
-pass = 8883
+pass = 8936
 
 [files."test/random/select/slt_good_30.test".unsupported]
 "implicit cast real to int" = 78
-"operator in/2" = 53
 
 [files."test/random/select/slt_good_31.test"]
-pass = 8799
+pass = 8870
 
 [files."test/random/select/slt_good_31.test".unsupported]
 "implicit cast real to int" = 118
-"operator in/2" = 71
 
 [files."test/random/select/slt_good_32.test"]
-pass = 8891
+pass = 8955
 
 [files."test/random/select/slt_good_32.test".unsupported]
 "implicit cast real to int" = 87
-"operator in/2" = 64
 
 [files."test/random/select/slt_good_33.test"]
-pass = 8855
+pass = 8928
 
 [files."test/random/select/slt_good_33.test".unsupported]
 "implicit cast real to int" = 99
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_34.test"]
-pass = 8829
+pass = 8906
 
 [files."test/random/select/slt_good_34.test".unsupported]
 "implicit cast real to int" = 105
-"operator in/2" = 77
 
 [files."test/random/select/slt_good_35.test"]
-pass = 8845
+pass = 8923
 
 [files."test/random/select/slt_good_35.test".unsupported]
 "implicit cast real to int" = 100
-"operator in/2" = 78
 
 [files."test/random/select/slt_good_36.test"]
-pass = 8794
+pass = 8877
 
 [files."test/random/select/slt_good_36.test".unsupported]
 "implicit cast real to int" = 119
-"operator in/2" = 83
 
 [files."test/random/select/slt_good_37.test"]
-pass = 8889
+pass = 8952
 
 [files."test/random/select/slt_good_37.test".unsupported]
 "implicit cast real to int" = 96
-"operator in/2" = 63
 
 [files."test/random/select/slt_good_38.test"]
-pass = 8851
+pass = 8936
 
 [files."test/random/select/slt_good_38.test".unsupported]
 "implicit cast real to int" = 99
-"operator in/2" = 85
 
 [files."test/random/select/slt_good_39.test"]
-pass = 8871
+pass = 8942
 
 [files."test/random/select/slt_good_39.test".unsupported]
 "implicit cast real to int" = 99
-"operator in/2" = 71
 
 [files."test/random/select/slt_good_4.test"]
-pass = 8932
+pass = 8994
 
 [files."test/random/select/slt_good_4.test".unsupported]
 "implicit cast real to int" = 92
-"operator in/2" = 62
 
 [files."test/random/select/slt_good_40.test"]
-pass = 8866
+pass = 8923
 
 [files."test/random/select/slt_good_40.test".unsupported]
 "implicit cast real to int" = 90
-"operator in/2" = 57
 
 [files."test/random/select/slt_good_41.test"]
-pass = 8760
+pass = 8851
 
 [files."test/random/select/slt_good_41.test".unsupported]
 "implicit cast real to int" = 128
-"operator in/2" = 91
 
 [files."test/random/select/slt_good_42.test"]
-pass = 8812
+pass = 8891
 
 [files."test/random/select/slt_good_42.test".unsupported]
 "implicit cast real to int" = 137
-"operator in/2" = 79
 
 [files."test/random/select/slt_good_43.test"]
-pass = 8809
+pass = 8878
 
 [files."test/random/select/slt_good_43.test".unsupported]
 "implicit cast real to int" = 107
-"operator in/2" = 69
 
 [files."test/random/select/slt_good_44.test"]
-pass = 8848
+pass = 8913
 
 [files."test/random/select/slt_good_44.test".unsupported]
 "implicit cast real to int" = 93
-"operator in/2" = 65
 
 [files."test/random/select/slt_good_45.test"]
-pass = 8830
+pass = 8899
 
 [files."test/random/select/slt_good_45.test".unsupported]
 "implicit cast real to int" = 96
-"operator in/2" = 69
 
 [files."test/random/select/slt_good_46.test"]
-pass = 8855
+pass = 8928
 
 [files."test/random/select/slt_good_46.test".unsupported]
 "implicit cast real to int" = 117
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_47.test"]
-pass = 8859
+pass = 8922
 
 [files."test/random/select/slt_good_47.test".unsupported]
 "implicit cast real to int" = 118
-"operator in/2" = 63
 
 [files."test/random/select/slt_good_48.test"]
-pass = 8863
+pass = 8932
 
 [files."test/random/select/slt_good_48.test".unsupported]
 "implicit cast real to int" = 118
-"operator in/2" = 69
 
 [files."test/random/select/slt_good_49.test"]
-pass = 8822
+pass = 8897
 
 [files."test/random/select/slt_good_49.test".unsupported]
 "implicit cast real to int" = 97
-"operator in/2" = 75
 
 [files."test/random/select/slt_good_5.test"]
-pass = 8950
+pass = 8999
 
 [files."test/random/select/slt_good_5.test".unsupported]
 "implicit cast real to int" = 90
-"operator in/2" = 49
 
 [files."test/random/select/slt_good_50.test"]
-pass = 8875
+pass = 8948
 
 [files."test/random/select/slt_good_50.test".unsupported]
 "implicit cast real to int" = 100
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_51.test"]
-pass = 8782
+pass = 8864
 
 [files."test/random/select/slt_good_51.test".unsupported]
 "implicit cast real to int" = 119
-"operator in/2" = 82
 
 [files."test/random/select/slt_good_52.test"]
-pass = 8855
+pass = 8936
 
 [files."test/random/select/slt_good_52.test".unsupported]
 "implicit cast real to int" = 128
-"operator in/2" = 81
 
 [files."test/random/select/slt_good_53.test"]
-pass = 8831
+pass = 8905
 
 [files."test/random/select/slt_good_53.test".unsupported]
 "implicit cast real to int" = 107
-"operator in/2" = 74
 
 [files."test/random/select/slt_good_54.test"]
-pass = 8871
+pass = 8937
 
 [files."test/random/select/slt_good_54.test".unsupported]
 "implicit cast real to int" = 116
-"operator in/2" = 66
 
 [files."test/random/select/slt_good_55.test"]
-pass = 8825
+pass = 8898
 
 [files."test/random/select/slt_good_55.test".unsupported]
 "implicit cast real to int" = 103
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_56.test"]
-pass = 8887
+pass = 8971
 
 [files."test/random/select/slt_good_56.test".unsupported]
 "implicit cast real to int" = 116
-"operator in/2" = 84
 
 [files."test/random/select/slt_good_57.test"]
-pass = 8798
+pass = 8886
 
 [files."test/random/select/slt_good_57.test".unsupported]
 "implicit cast real to int" = 124
-"operator in/2" = 88
 
 [files."test/random/select/slt_good_58.test"]
-pass = 8815
+pass = 8889
 
 [files."test/random/select/slt_good_58.test".unsupported]
 "implicit cast real to int" = 119
-"operator in/2" = 74
 
 [files."test/random/select/slt_good_59.test"]
-pass = 8847
+pass = 8906
 
 [files."test/random/select/slt_good_59.test".unsupported]
 "implicit cast real to int" = 116
-"operator in/2" = 59
 
 [files."test/random/select/slt_good_6.test"]
-pass = 8896
+pass = 8944
 
 [files."test/random/select/slt_good_6.test".unsupported]
 "implicit cast real to int" = 114
-"operator in/2" = 48
 
 [files."test/random/select/slt_good_60.test"]
-pass = 8799
+pass = 8865
 
 [files."test/random/select/slt_good_60.test".unsupported]
 "implicit cast real to int" = 130
-"operator in/2" = 66
 
 [files."test/random/select/slt_good_61.test"]
-pass = 8800
+pass = 8889
 
 [files."test/random/select/slt_good_61.test".unsupported]
 "implicit cast real to int" = 132
-"operator in/2" = 89
 
 [files."test/random/select/slt_good_62.test"]
-pass = 8819
+pass = 8901
 
 [files."test/random/select/slt_good_62.test".unsupported]
 "implicit cast real to int" = 113
-"operator in/2" = 82
 
 [files."test/random/select/slt_good_63.test"]
-pass = 8809
+pass = 8882
 
 [files."test/random/select/slt_good_63.test".unsupported]
 "implicit cast real to int" = 118
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_64.test"]
-pass = 8846
+pass = 8924
 
 [files."test/random/select/slt_good_64.test".unsupported]
 "implicit cast real to int" = 98
-"operator in/2" = 78
 
 [files."test/random/select/slt_good_65.test"]
-pass = 8834
+pass = 8897
 
 [files."test/random/select/slt_good_65.test".unsupported]
 "implicit cast real to int" = 109
-"operator in/2" = 63
 
 [files."test/random/select/slt_good_66.test"]
-pass = 8833
+pass = 8916
 
 [files."test/random/select/slt_good_66.test".unsupported]
 "implicit cast real to int" = 109
-"operator in/2" = 83
 
 [files."test/random/select/slt_good_67.test"]
-pass = 8839
+pass = 8918
 
 [files."test/random/select/slt_good_67.test".unsupported]
 "implicit cast real to int" = 108
-"operator in/2" = 79
 
 [files."test/random/select/slt_good_68.test"]
-pass = 8834
+pass = 8906
 
 [files."test/random/select/slt_good_68.test".unsupported]
 "implicit cast real to int" = 115
-"operator in/2" = 72
 
 [files."test/random/select/slt_good_69.test"]
-pass = 8794
+pass = 8861
 
 [files."test/random/select/slt_good_69.test".unsupported]
 "implicit cast real to int" = 113
-"operator in/2" = 67
 
 [files."test/random/select/slt_good_7.test"]
-pass = 8988
+pass = 9044
 
 [files."test/random/select/slt_good_7.test".unsupported]
 "implicit cast real to int" = 73
-"operator in/2" = 56
 
 [files."test/random/select/slt_good_70.test"]
-pass = 8847
+pass = 8913
 
 [files."test/random/select/slt_good_70.test".unsupported]
 "implicit cast real to int" = 117
-"operator in/2" = 66
 
 [files."test/random/select/slt_good_71.test"]
-pass = 8821
+pass = 8893
 
 [files."test/random/select/slt_good_71.test".unsupported]
 "implicit cast real to int" = 111
-"operator in/2" = 72
 
 [files."test/random/select/slt_good_72.test"]
-pass = 8811
+pass = 8885
 
 [files."test/random/select/slt_good_72.test".unsupported]
 "implicit cast real to int" = 108
-"operator in/2" = 74
 
 [files."test/random/select/slt_good_73.test"]
-pass = 8860
+pass = 8910
 
 [files."test/random/select/slt_good_73.test".unsupported]
 "implicit cast real to int" = 105
-"operator in/2" = 50
 
 [files."test/random/select/slt_good_74.test"]
-pass = 8815
+pass = 8886
 
 [files."test/random/select/slt_good_74.test".unsupported]
 "implicit cast real to int" = 124
-"operator in/2" = 71
 
 [files."test/random/select/slt_good_75.test"]
-pass = 8778
+pass = 8862
 
 [files."test/random/select/slt_good_75.test".unsupported]
 "implicit cast real to int" = 86
-"operator in/2" = 84
 
 [files."test/random/select/slt_good_76.test"]
-pass = 8789
+pass = 8866
 
 [files."test/random/select/slt_good_76.test".unsupported]
 "implicit cast real to int" = 108
-"operator in/2" = 77
 
 [files."test/random/select/slt_good_77.test"]
-pass = 8798
+pass = 8879
 
 [files."test/random/select/slt_good_77.test".unsupported]
 "implicit cast real to int" = 117
-"operator in/2" = 81
 
 [files."test/random/select/slt_good_78.test"]
-pass = 8823
+pass = 8909
 
 [files."test/random/select/slt_good_78.test".unsupported]
 "implicit cast real to int" = 112
-"operator in/2" = 86
 
 [files."test/random/select/slt_good_79.test"]
-pass = 8798
+pass = 8874
 
 [files."test/random/select/slt_good_79.test".unsupported]
 "implicit cast real to int" = 115
-"operator in/2" = 76
 
 [files."test/random/select/slt_good_8.test"]
-pass = 8922
+pass = 8993
 
 [files."test/random/select/slt_good_8.test".unsupported]
 "implicit cast real to int" = 88
-"operator in/2" = 71
 
 [files."test/random/select/slt_good_80.test"]
-pass = 8843
+pass = 8909
 
 [files."test/random/select/slt_good_80.test".unsupported]
 "implicit cast real to int" = 108
-"operator in/2" = 66
 
 [files."test/random/select/slt_good_81.test"]
-pass = 8883
+pass = 8963
 
 [files."test/random/select/slt_good_81.test".unsupported]
 "implicit cast real to int" = 111
-"operator in/2" = 80
 
 [files."test/random/select/slt_good_82.test"]
-pass = 8841
+pass = 8898
 
 [files."test/random/select/slt_good_82.test".unsupported]
 "implicit cast real to int" = 125
-"operator in/2" = 57
 
 [files."test/random/select/slt_good_83.test"]
-pass = 8824
+pass = 8903
 
 [files."test/random/select/slt_good_83.test".unsupported]
 "implicit cast real to int" = 118
-"operator in/2" = 79
 
 [files."test/random/select/slt_good_84.test"]
-pass = 8764
+pass = 8836
 
 [files."test/random/select/slt_good_84.test".unsupported]
 "implicit cast real to int" = 127
-"operator in/2" = 72
 
 [files."test/random/select/slt_good_85.test"]
-pass = 8855
+pass = 8929
 
 [files."test/random/select/slt_good_85.test".unsupported]
 "implicit cast real to int" = 109
-"operator in/2" = 74
 
 [files."test/random/select/slt_good_86.test"]
-pass = 8801
+pass = 8881
 
 [files."test/random/select/slt_good_86.test".unsupported]
 "implicit cast real to int" = 111
-"operator in/2" = 80
 
 [files."test/random/select/slt_good_87.test"]
-pass = 8859
+pass = 8925
 
 [files."test/random/select/slt_good_87.test".unsupported]
 "implicit cast real to int" = 105
-"operator in/2" = 66
 
 [files."test/random/select/slt_good_88.test"]
-pass = 8789
+pass = 8878
 
 [files."test/random/select/slt_good_88.test".unsupported]
 "implicit cast real to int" = 112
-"operator in/2" = 89
 
 [files."test/random/select/slt_good_89.test"]
-pass = 8842
+pass = 8915
 
 [files."test/random/select/slt_good_89.test".unsupported]
 "implicit cast real to int" = 96
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_9.test"]
-pass = 8912
+pass = 8969
 
 [files."test/random/select/slt_good_9.test".unsupported]
 "implicit cast real to int" = 88
-"operator in/2" = 57
 
 [files."test/random/select/slt_good_90.test"]
-pass = 8809
+pass = 8882
 
 [files."test/random/select/slt_good_90.test".unsupported]
 "implicit cast real to int" = 87
-"operator in/2" = 73
 
 [files."test/random/select/slt_good_91.test"]
-pass = 8821
+pass = 8893
 
 [files."test/random/select/slt_good_91.test".unsupported]
 "implicit cast real to int" = 100
-"operator in/2" = 72
 
 [files."test/random/select/slt_good_92.test"]
-pass = 8843
+pass = 8907
 
 [files."test/random/select/slt_good_92.test".unsupported]
 "implicit cast real to int" = 105
-"operator in/2" = 64
 
 [files."test/random/select/slt_good_93.test"]
-pass = 8769
+pass = 8850
 
 [files."test/random/select/slt_good_93.test".unsupported]
 "implicit cast real to int" = 124
-"operator in/2" = 81
 
 [files."test/random/select/slt_good_94.test"]
-pass = 8832
+pass = 8902
 
 [files."test/random/select/slt_good_94.test".unsupported]
 "implicit cast real to int" = 118
-"operator in/2" = 70
 
 [files."test/random/select/slt_good_95.test"]
-pass = 8839
+pass = 8909
 
 [files."test/random/select/slt_good_95.test".unsupported]
 "implicit cast real to int" = 107
-"operator in/2" = 70
 
 [files."test/random/select/slt_good_96.test"]
-pass = 8766
+pass = 8863
 
 [files."test/random/select/slt_good_96.test".unsupported]
 "implicit cast real to int" = 93
-"operator in/2" = 97
 
 [files."test/random/select/slt_good_97.test"]
-pass = 8814
+pass = 8899
 
 [files."test/random/select/slt_good_97.test".unsupported]
 "implicit cast real to int" = 106
-"operator in/2" = 85
 
 [files."test/random/select/slt_good_98.test"]
-pass = 8815
+pass = 8897
 
 [files."test/random/select/slt_good_98.test".unsupported]
 "implicit cast real to int" = 130
-"operator in/2" = 82
 
 [files."test/random/select/slt_good_99.test"]
-pass = 8777
+pass = 8861
 
 [files."test/random/select/slt_good_99.test".unsupported]
 "implicit cast real to int" = 116
-"operator in/2" = 84
 
 [files."test/select1.test"]
 pass = 345
@@ -6205,22 +3789,8 @@ exists = 492
 "scalar subquery" = 1300
 
 [files."test/select4.test"]
-pass = 1323
-resource_limit = 40
-
-[files."test/select4.test".unsupported]
-"operator in/10" = 75
-"operator in/11" = 85
-"operator in/12" = 78
-"operator in/13" = 81
-"operator in/14" = 79
-"operator in/15" = 82
-"operator in/4" = 299
-"operator in/5" = 297
-"operator in/6" = 369
-"operator in/7" = 349
-"operator in/8" = 358
-"operator in/9" = 342
+pass = 2874
+resource_limit = 983
 
 [files."test/select5.test"]
 pass = 740

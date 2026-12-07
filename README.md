@@ -10,16 +10,16 @@ The design (the plan language, the semantics, what is proved, and what is only t
 
 ## Where the project is
 
-Milestones 1 (Core) and 2 (Extended) are complete: the typed plan language (including `LEFT`/`FULL` outer joins, `UNION`/`INTERSECT`/`EXCEPT` in both `ALL` and `DISTINCT` forms, `aggregate`, and inner `limit`), executable evaluator, conformance harness, `sqltest` SQL:2016 feature coverage report, trusted SQL semantics (`Core/Semantics.lean`), schema constraints (`Core/Constraint.lean` and `M ⊨ C`), dialect lawfulness (`LawfulDialect Postgres` with 32-bit `int4`, 64-bit `int`, `real`, casts, and `count`/`sum`/`avg`/`min`/`max`), agreement and totality proofs (`Core/ExecSound.lean`), full congruence (`Laws/Congruence.lean`), verified static analyses (`errorFree`, `notNull`/`notNullWith`, `nullRejects`, `respectsKeys`, `deterministic`, `atMostOneRow`, `uniqueKeys`, `funcDeps`), and 62 unified rewrite rules + 14 law-only probes (`Rewrite/`, `Laws/`) are all in place, mechanically proved sound (`Tests/RegistrySound.lean`), and falsified over the conformance corpus (`SPEC.md` §9.4). Subqueries/decorrelation (M3) and the verified normalizer (M4) are later milestones.
+Milestones 1 (Core) and 2 (Extended) are complete: the typed plan language (including `LEFT`/`FULL` outer joins, `UNION`/`INTERSECT`/`EXCEPT` in both `ALL` and `DISTINCT` forms, `aggregate`, and inner `limit`), executable evaluator, conformance harness, `sqltest` SQL:2016 feature coverage report, trusted SQL semantics (`Core/Semantics.lean`), schema constraints (`Core/Constraint.lean` and `M ⊨ C`), dialect lawfulness (`LawfulDialect Postgres` with 32-bit `int4`, 64-bit `int`, `real`, casts, and `count`/`sum`/`avg`/`min`/`max`), agreement and totality proofs (`Core/ExecSound.lean`), full congruence (`Laws/Congruence.lean`), verified static analyses (`errorFree`, `notNull`/`notNullWith`, `nullRejects`, `respectsKeys`, `deterministic`, `atMostOneRow`, `uniqueKeys`, `funcDeps`), and 62 unified rewrite rules + 14 law-only probes (`Rewrite/`, `Laws/`) are all in place, mechanically proved sound (`Tests/RegistrySound.lean`), and falsified over the conformance corpus (`SPEC.md` §9.4). Milestone 3 (subqueries and decorrelation) is under way: `IN (list)` is in (M3.1). The verified normalizer (M4) is a later milestone.
 
 The dialect is `Postgres`: PostgreSQL, parsed with the `sqlparser` crate's `PostgreSqlDialect`. These counts are from the PostgreSQL-applicable records of the SQLite [sqllogictest](https://www.sqlite.org/sqllogictest/doc/trunk/about.wiki) corpus:
 
 | result | smoke (19 files) | full (622 files) | meaning |
 |---|---:|---:|---|
-| pass | 81,725 | 4,852,311 | the evaluator matches the expected result |
-| unsupported | 9,537 | 821,882 | the query uses SQL this stage does not cover |
-| resource limit | 0 | 736 | exceeds the evaluator's row guard |
-| excluded | 1 | 251 | documented exclusion in `conformance/exclusions.toml` |
+| pass | 85,234 | 5,207,905 | the evaluator matches the expected result |
+| unsupported | 6,028 | 465,325 | the query uses SQL this stage does not cover |
+| resource limit | 0 | 1,679 | exceeds the evaluator's row guard |
+| excluded | 1 | 271 | documented exclusion in `conformance/exclusions.toml` |
 | other engine | 26,385 | 1,745,458 | skipped by `skipif postgresql` or `onlyif <other>` |
 | fail | 0 | 0 | a wrong answer |
 

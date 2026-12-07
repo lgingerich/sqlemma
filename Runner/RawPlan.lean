@@ -52,7 +52,7 @@ inductive RawExpr where
   | lit (ty : String) (value : Json)
   /-- A bare `NULL`, typed by its context. -/
   | null
-  /-- An operator of SQL syntax (`+`, `<`, `||`, `IN (list)`, ...) by canonical name. -/
+  /-- An operator of SQL syntax (`+`, `<`, `||`, ...) by canonical name. -/
   | op (name : String) (args : List RawExpr)
   /-- A SQL function call, by its lower-case name as written. -/
   | call (fn : String) (args : List RawExpr)
@@ -65,6 +65,28 @@ inductive RawExpr where
   | ite (c a b : RawExpr)
   | coalesce (a b : RawExpr)
   | isNull (a : RawExpr)
+  /-- `x IN (a, b, ...)`, a derived form of `SPEC.md` §4.2: the elaborator expands it
+  into `=` and `or`, typing the list as PostgreSQL does (`Runner/Elaborate.lean`). -/
+  | inList (x : RawExpr) (items : List RawExpr)
+
+mutual
+/-- Whether `e` reads a column of the row frame `depth` frames out. PostgreSQL's
+`IN (list)` treats an item that reads the current row (`depth = 0`) apart from the
+others (`transformAExprIn`, `contain_vars_of_level`). -/
+def RawExpr.readsFrame (depth : Nat) : RawExpr → Bool
+  | .col d _ => d == depth
+  | .lit _ _ | .null => false
+  | .op _ args | .call _ args => RawExpr.readsFrameList depth args
+  | .cast a _ | .not a | .isNull a => a.readsFrame depth
+  | .conn _ a b | .cmp _ a b | .coalesce a b => a.readsFrame depth || b.readsFrame depth
+  | .ite c a b => c.readsFrame depth || a.readsFrame depth || b.readsFrame depth
+  | .inList x items => x.readsFrame depth || RawExpr.readsFrameList depth items
+
+/-- Whether some expression of a list reads the row frame `depth` frames out. -/
+def RawExpr.readsFrameList (depth : Nat) : List RawExpr → Bool
+  | [] => false
+  | e :: es => e.readsFrame depth || RawExpr.readsFrameList depth es
+end
 
 /-- A sort key: a column of the plan's schema, its direction and where `NULL`s go. -/
 structure RawSortKey where
@@ -196,6 +218,9 @@ def expr : Nat → Json → M RawExpr
     | "cast" =>
       onlyFields "`cast`" v ["expr", "ty"]
       return .cast (← sub (← field v "expr")) (← strField v "ty")
+    | "inList" =>
+      onlyFields "`inList`" v ["expr", "list"]
+      return .inList (← sub (← field v "expr")) (← (← elems (← field v "list")).mapM sub)
     | "not" => return .not (← sub v)
     | "isNull" => return .isNull (← sub v)
     | _ =>

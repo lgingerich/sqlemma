@@ -294,12 +294,16 @@ pub(crate) fn expr_in(scope: &Scope, mode: &mut ExprMode<'_>, e: &Expr) -> Resul
             refuse(*global, "in GLOBAL")?;
             match target {
                 InTarget::List(list) => {
-                    // `IN (list)` is a dialect function, tested value first (SPEC §4.2).
-                    let mut args = vec![expr_in(scope, mode, a)?];
-                    for item in list {
-                        args.push(expr_in(scope, mode, item)?);
+                    // `IN (list)` is a derived form the runner expands (SPEC §4.2).
+                    if list.is_empty() {
+                        return fail("IN with an empty list");
                     }
-                    Ok(negate_if(*negated, RawExpr::op(Operator::In, args)))
+                    let x = Box::new(expr_in(scope, mode, a)?);
+                    let list = list
+                        .iter()
+                        .map(|item| expr_in(scope, mode, item))
+                        .collect::<Result<Vec<_>>>()?;
+                    Ok(negate_if(*negated, RawExpr::InList { expr: x, list }))
                 }
                 InTarget::Subquery(_) => unsupported("in subquery"),
                 InTarget::Unnest(_) | InTarget::Table { .. } => {
@@ -538,8 +542,7 @@ impl Binary {
                 | Operator::Mul
                 | Operator::Div
                 | Operator::Mod
-                | Operator::Concat
-                | Operator::In,
+                | Operator::Concat,
             ) => false,
         }
     }

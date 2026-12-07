@@ -186,6 +186,63 @@ def Comparison.build {Γ : Ctx D} {t : D.Ty} : Comparison → Expr D Γ t → Ex
   | .eq => .eq
   | .notDistinct => .notDistinct
 
+/-- A comparison of two operands at their common type (`sharedPair`); if both are
+untyped `NULL`s, at `D.boolTy`, since neither comparison inspects the type of a
+`NULL`. -/
+def cmpPair {Γ : Ctx D} (c : Comparison) (a b : Option D.Ty → ElabM (Σ t, Expr D Γ t)) :
+    ElabM (Expr D Γ D.boolTy) := do
+  let ⟨_, a, b⟩ ← match ← typed? (sharedPair fe a b none) with
+    | some v => pure v
+    | none => sharedPair fe a b (some D.boolTy)
+  pure (c.build a b)
+
+/-- An operand at type `u`: widened if it has a type, else elaborated at `u`. -/
+def atType {Γ : Ctx D} (u : D.Ty) (e : Option D.Ty → ElabM (Σ t, Expr D Γ t)) :
+    ElabM (Expr D Γ u) := do
+  match ← typed? (e none) with
+  | some v => coerce fe u v
+  | none => coerce fe u (← e (some u))
+
+/-- The common type of some operands under `commonType`, or `none` if two of them
+have none; `D.boolTy` if every operand is an untyped `NULL`. -/
+def commonTypeOf {Γ : Ctx D} (es : List (Option D.Ty → ElabM (Σ t, Expr D Γ t))) :
+    ElabM (Option D.Ty) := do
+  let ts ← es.filterMapM fun e => return typeOf? (← typed? (e none))
+  match ts with
+  | [] => pure (some D.boolTy)
+  | t :: rest => pure (rest.foldlM (commonType fe) t)
+
+/-- `x IN (a, b, …)` as Kleene `or` over `x = a`, `x = b`, … (`SPEC.md` §4.2;
+PostgreSQL manual §9.25.1, "a shorthand notation for `x = a OR x = b OR …`").
+`items` pairs each element's elaborator with whether it reads the current row.
+
+Typing follows PostgreSQL's `transformAExprIn` (`parse_expr.c`): when at least two
+items read no column of the current row, those items and `x` are brought to their
+common type (`select_common_type`: here `commonType`, which picks the widest type
+of `int4 < int < real`) and each is compared with `x` there; the other items are
+compared with `x` one by one, each pair at its own common type (`make_op`, here
+`cmpPair`). If those items have no common type, every item is compared one by one.
+The comparisons are combined left to right, the common-type group first, which by
+the commutativity of Kleene `or` (§6.3) does not change the result. An empty list
+is a `fail`: SQL's grammar requires at least one item. -/
+def inList {Γ : Ctx D} (x : Option D.Ty → ElabM (Σ t, Expr D Γ t))
+    (items : List (Bool × (Option D.Ty → ElabM (Σ t, Expr D Γ t)))) :
+    ElabM (Expr D Γ D.boolTy) := do
+  let consts := items.filterMap fun (reads, e) => if reads then none else some e
+  let vars := items.filterMap fun (reads, e) => if reads then some e else none
+  let pairwise (es : List (Option D.Ty → ElabM (Σ t, Expr D Γ t))) :=
+    es.mapM fun e => cmpPair fe .eq x e
+  let grouped : Option D.Ty ← if consts.length > 1 then commonTypeOf fe (x :: consts) else pure none
+  let comps ← match grouped with
+    | some c => do
+      let x' ← atType fe c x
+      let cs ← consts.mapM fun e => do pure (Expr.eq x' (← atType fe c e))
+      pure (cs ++ (← pairwise vars))
+    | none => pairwise (items.map (·.2))
+  match comps with
+  | [] => throw (.fail "IN with an empty list")
+  | c :: cs => pure (cs.foldl .or c)
+
 mutual
 
 /-- Elaborate an expression in context `Γ`, inferring its type. `expected` is the
@@ -219,10 +276,9 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t
     let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
     pure ⟨D.boolTy, c.build a b⟩
   | .cmp c a b, _ => do
-    let ⟨_, a, b⟩ ← match ← typed? (sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) none) with
-      | some v => pure v
-      | none => sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) (some D.boolTy)
-    pure ⟨D.boolTy, c.build a b⟩
+    pure ⟨D.boolTy, ← cmpPair fe c (elabExpr Γ a ·) (elabExpr Γ b ·)⟩
+  | .inList x items, _ => do
+    pure ⟨D.boolTy, ← inList fe (elabExpr Γ x ·) (inItems Γ items)⟩
   | .not a, _ => do
     pure ⟨D.boolTy, .not (← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy)))⟩
   | .ite c a b, expected => do
@@ -245,6 +301,12 @@ def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (Σ t, Expr D �
   | e :: es => do
     let x ← typed? (elabExpr Γ e none)
     return x :: (← elabArgs Γ es)
+
+/-- The items of `IN (list)` for `inList`: each item's elaborator, and whether it
+reads the current row. -/
+def inItems (Γ : Ctx D) : List RawExpr → List (Bool × (Option D.Ty → ElabM (Σ t, Expr D Γ t)))
+  | [] => []
+  | e :: es => (e.readsFrame 0, (elabExpr Γ e ·)) :: inItems Γ es
 
 /-- Fit the arguments of an operator or a function to its resolved parameter
 types, elaborating any untyped-`NULL` argument at its resolved type. -/

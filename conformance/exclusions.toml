@@ -1313,3 +1313,117 @@ reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL p
 file = "test/random/groupby/slt_good_7.test"
 line = 20303
 reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds strict NULL predicate in WHERE/HAVING or One-Time Filter: false"
+
+# ---------------------------------------------------------------------------
+# 3d. Strict §6.3 evaluation vs. PostgreSQL constant-folding or qual
+#     short-circuiting of `IN (list)` / `NOT IN (list)` on `/ 0` (22012) or
+#     `int4` overflow (22003) (20 records, unlocked M3.1)
+#
+#     `x IN (a, b)` is the Kleene `OR` of `x = a`, `x = b` (SPEC.md §4.2), and
+#     §6.3 evaluates every operand. Each record was replayed on PostgreSQL 18:
+#     the erroring item raises the named SQLSTATE when selected on its own, and
+#     the record's query returns the expected rows only because the planner
+#     folds `NULL = item` (a strict operator with a NULL constant) to NULL and
+#     the WHERE/HAVING to `One-Time Filter: false`, or because the executor
+#     stops a WHERE conjunction at its first FALSE or NULL conjunct.
+# ---------------------------------------------------------------------------
+
+[[exclusion]]
+file = "test/index/random/1000/slt_good_7.test"
+line = 27384
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds strict NULL predicate in WHERE"
+
+[[exclusion]]
+file = "test/index/random/1000/slt_good_7.test"
+line = 27388
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds strict NULL predicate in WHERE"
+
+[[exclusion]]
+file = "test/index/random/1000/slt_good_7.test"
+line = 27392
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds strict NULL predicate in WHERE"
+
+[[exclusion]]
+file = "test/index/random/1000/slt_good_7.test"
+line = 27396
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds strict NULL predicate in WHERE"
+
+[[exclusion]]
+file = "test/index/random/1000/slt_good_7.test"
+line = 27400
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds strict NULL predicate in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_106.test"
+line = 38022
+reason = "strict §6.3 evaluates column-dependent `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `NULL IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_11.test"
+line = 9445
+reason = "strict §6.3 evaluates every NOT IN item (`/ - 0`, SQLSTATE 22012); PostgreSQL's WHERE conjunction stops at `- col1 <> - col1`, FALSE on every row"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_110.test"
+line = 52182
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds `NOT NULL NOT IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_111.test"
+line = 33543
+reason = "strict §6.3 evaluates column-dependent `/ + 0` (SQLSTATE 22012); PostgreSQL planner folds `NULL NOT IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_14.test"
+line = 80831
+reason = "strict §6.3 evaluates every NOT IN item (`/ 0`, SQLSTATE 22012); PostgreSQL's WHERE conjunction stops at `<> ALL ('{-1,NULL}')`, never TRUE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_24.test"
+line = 48570
+reason = "strict §6.3 evaluates column-dependent `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `col2 * CAST(NULL AS INTEGER) * col0 IN (...)` and `BETWEEN ... AND NULL` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_48.test"
+line = 19067
+reason = "strict §6.3 evaluates column-dependent `/ - 0` (SQLSTATE 22012); PostgreSQL planner folds `NULL IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_64.test"
+line = 36216
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds `NULL IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_75.test"
+line = 11614
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds `NOT (NULL) IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_75.test"
+line = 60565
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds `NOT CAST(NULL AS INTEGER) NOT IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/aggregates/slt_good_9.test"
+line = 27696
+reason = "strict §6.3 evaluates column-dependent int4 overflow (SQLSTATE 22003); PostgreSQL planner folds `NOT NULL IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 61369
+reason = "strict §6.3 evaluates `/ col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds `NOT NULL NOT IN (...)` in WHERE"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 66837
+reason = "strict §6.3 evaluates WHERE's `- 7 / col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds the strict NULL HAVING to One-Time Filter: false and never scans"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_12.test"
+line = 72698
+reason = "strict §6.3 evaluates `col1 / col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds `NOT NULL IN (...)` in HAVING"
+
+[[exclusion]]
+file = "test/random/groupby/slt_good_2.test"
+line = 61279
+reason = "strict §6.3 evaluates `col1 / col1` (col1=0, SQLSTATE 22012); PostgreSQL planner folds `(NULL) IN (...)` in HAVING"

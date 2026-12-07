@@ -302,11 +302,17 @@ fn coalesce_nullif_between_in() {
     assert_eq!(expr_of("a NOT BETWEEN b AND c"), not(between));
     assert_eq!(
         expr_of("a IN (1, b)"),
-        op(Operator::In, vec![c(0), int(1), c(1)])
+        RawExpr::InList {
+            expr: b(c(0)),
+            list: vec![int(1), c(1)]
+        }
     );
     assert_eq!(
         expr_of("a NOT IN (1)"),
-        not(op(Operator::In, vec![c(0), int(1)]))
+        not(RawExpr::InList {
+            expr: b(c(0)),
+            list: vec![int(1)]
+        })
     );
     assert_eq!(
         unsupported_reason("SELECT COALESCE(a) FROM t1"),

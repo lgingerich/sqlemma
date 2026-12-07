@@ -60,8 +60,6 @@ pub enum Operator {
     Ge,
     /// `<>`.
     Ne,
-    /// `x IN (a, b, ...)`, tested value first (SPEC.md §4.2).
-    In,
 }
 
 /// A positional, untyped scalar expression.
@@ -99,6 +97,12 @@ pub enum RawExpr {
     IsNull(Box<RawExpr>),
     Eq(Box<RawExpr>, Box<RawExpr>),
     NotDistinct(Box<RawExpr>, Box<RawExpr>),
+    /// `expr IN (list)`, a derived form (SPEC.md §4.2) the runner expands into `=` and `OR`
+    /// with PostgreSQL's typing of the list; `NOT IN` is its [`RawExpr::Not`].
+    InList {
+        expr: Box<RawExpr>,
+        list: Vec<RawExpr>,
+    },
 }
 
 impl RawExpr {

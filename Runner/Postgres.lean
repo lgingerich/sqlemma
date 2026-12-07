@@ -176,8 +176,8 @@ def arithTy (args : List (Option Ty)) : ElabM Ty := do
 operators resolve across `int4`, `int` (`int8`) and `real` (`float8`) using
 PostgreSQL's numeric promotion hierarchy (`int4 < int < real`); `%` (`mod`) is
 defined on integer types only (`int4`, `int`). `concat` is on `text`, and
-comparisons use `cmpTy`. `in` (`IN (list)`) is a canonical operator `Postgres`
-lacks. Any other name or arity is a protocol error. -/
+comparisons use `cmpTy`. Any other name or arity is a protocol error; `IN (list)`
+is not an operator but a derived form the elaborator expands (`inList`). -/
 def resolveOp (name : String) (args : List (Option Ty)) :
     ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
   match name, args with
@@ -229,7 +229,6 @@ def resolveOp (name : String) (args : List (Option Ty)) :
   | "gt", [a, b] => pure ⟨_, _, .gt (cmpTy a b)⟩
   | "ge", [a, b] => pure ⟨_, _, .ge (cmpTy a b)⟩
   | "ne", [a, b] => pure ⟨_, _, .ne (cmpTy a b)⟩
-  | "in", _ => throw (.unsupported s!"operator in/{args.length}")
   | _, _ => throw (.fail s!"unknown operator {name}/{args.length}")
 
 /-- Function resolution. `Postgres` has no scalar SQL functions yet, so every call

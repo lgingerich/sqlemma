@@ -186,6 +186,14 @@ fn expression_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
             Bool,
             [truth(false), truth(true)],
         ),
+        (
+            RawExpr::InList {
+                expr: bx(c(0)),
+                list: vec![int(2), NULL],
+            },
+            Bool,
+            [Null, truth(true)],
+        ),
     ]
 }
 
@@ -326,10 +334,6 @@ fn every_expression_form_and_operator() {
 fn refusals_name_what_is_refused() {
     let mut runner = runner_with(None);
     let one = |e| query(select(vec![e]), 1);
-    assert_eq!(
-        runner.query(&one(op(Operator::In, vec![int(1), int(2)]))),
-        unsupported("operator in/2")
-    );
     assert_eq!(
         runner.query(&one(RawExpr::Call {
             func: "add".into(),

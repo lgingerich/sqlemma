@@ -1,0 +1,216 @@
+module
+
+public import Sqlemma.Catalog
+public import Sqlemma.Laws.Aggregate
+public import Sqlemma.Laws.Boolean
+public import Sqlemma.Laws.Congruence
+public import Sqlemma.Laws.Decorrelate
+public import Sqlemma.Laws.DepJoin
+public import Sqlemma.Laws.DepJoinAggregate
+public import Sqlemma.Laws.DepJoinInner
+public import Sqlemma.Laws.DepJoinPush
+public import Sqlemma.Laws.DepJoinSetOp
+public import Sqlemma.Laws.Distinct
+public import Sqlemma.Laws.Filter
+public import Sqlemma.Laws.FilterPush
+public import Sqlemma.Laws.Join
+public import Sqlemma.Laws.JoinAssoc
+public import Sqlemma.Laws.JoinElim
+public import Sqlemma.Laws.Limit
+public import Sqlemma.Laws.OuterJoin
+public import Sqlemma.Laws.Project
+public import Sqlemma.Laws.Rule
+public import Sqlemma.Laws.SetOp
+public import Sqlemma.Laws.Subquery
+public import Sqlemma.Laws.Union
+
+/-!
+# Soundness of the rule catalog and `applyAt`
+
+Proves:
+* `applyAt_sound`: applying any sound rule at any `Path` in a plan satisfies the
+  emitted `Guarantee` under `C` (by congruence).
+* `catalog_sound`: every entry in `catalog C` satisfies the `Guarantee` it emits
+  under `C` (`SPEC.md` §8.3, §13 item 7).
+* `catalogLookup_sound`: any entry returned by `catalogLookup C name` is sound.
+-/
+
+@[expose] public section
+
+namespace Sqlemma
+
+variable {D : Dialect}
+
+private theorem applyResult_map_eq_applied {Γ₁ Γ₂ : Ctx D} {s₁ s₂ : Schema D}
+    {f : Plan D Γ₁ s₁ → Plan D Γ₂ s₂} {res : ApplyResult D Γ₁ s₁}
+    {q : Plan D Γ₂ s₂} {g : Guarantee}
+    (h : res.map f = .applied q g) :
+    ∃ p', res = .applied p' g ∧ q = f p' := by
+  cases res with
+  | applied p' g' =>
+    simp only [ApplyResult.map, ApplyResult.applied.injEq] at h
+    exact ⟨p', h.2 ▸ rfl, h.1.symm⟩
+  | noMatch => cases h
+  | badPath => cases h
+
+/-- If rule `r` is sound under constraints `C`, then applying `r` at any `path`
+in a plan satisfies the returned guarantee `g` (`SPEC.md` §8.3). -/
+theorem applyAt_sound [LawfulDialect D] {C : List (Constraint D)} {r : Rule D}
+    (hr : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r p = some (q, g) → Rel g C p q) :
+    ∀ (path : Path) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      applyAt path r p = .applied q g → Rel g C p q
+  | [], _, _, p, q, g, h => by
+    simp only [applyAt] at h
+    split at h
+    · rename_i hreq
+      cases h
+      exact hr hreq
+    · cases h
+  | step :: rest, _, _, p, q, g, h => by
+    cases step <;> cases p <;> simp only [applyAt] at h
+    all_goals try cases h
+    · obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
+      exact filter_congr (applyAt_sound hr rest hp') (Expr.Rel.refl g C _)
+    · obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
+      exact project_congr (applyAt_sound hr rest hp') (Exprs.Rel.refl g C _)
+    · obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
+      exact distinct_congr (applyAt_sound hr rest hp')
+    · obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
+      exact limit_congr _ _ _ (applyAt_sound hr rest hp')
+    · obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
+      exact aggregate_congr _ _ (applyAt_sound hr rest hp')
+    · obtain ⟨l', hl', rfl⟩ := applyResult_map_eq_applied h
+      exact join_congr _ (applyAt_sound hr rest hl') (Rel.refl g C _) (Expr.Rel.refl g C _)
+    · obtain ⟨l', hl', rfl⟩ := applyResult_map_eq_applied h
+      exact setOp_congr _ _ (applyAt_sound hr rest hl') (Rel.refl g C _)
+    · obtain ⟨l', hl', rfl⟩ := applyResult_map_eq_applied h
+      exact depJoin_congr _ (applyAt_sound hr rest hl') (Rel.refl g C _) (Expr.Rel.refl g C _)
+    · obtain ⟨r'', hr'', rfl⟩ := applyResult_map_eq_applied h
+      exact join_congr _ (Rel.refl g C _) (applyAt_sound hr rest hr'') (Expr.Rel.refl g C _)
+    · obtain ⟨r'', hr'', rfl⟩ := applyResult_map_eq_applied h
+      exact setOp_congr _ _ (Rel.refl g C _) (applyAt_sound hr rest hr'')
+    · obtain ⟨r'', hr'', rfl⟩ := applyResult_map_eq_applied h
+      exact depJoin_congr _ (Rel.refl g C _) (applyAt_sound hr rest hr'') (Expr.Rel.refl g C _)
+    · obtain ⟨b', hb', rfl⟩ := applyResult_map_eq_applied h
+      exact letRel_congr (applyAt_sound hr rest hb') (Rel.refl g C _)
+    · obtain ⟨body', hbody', rfl⟩ := applyResult_map_eq_applied h
+      exact letRel_congr (Rel.refl g C _) (applyAt_sound hr rest hbody')
+
+/-- Every entry in `catalog C` satisfies the guarantee it emits under `C`
+(`SPEC.md` §8.3, §13 item 7). -/
+theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
+    ∀ e ∈ catalog C, ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      e.rule p = some (q, g) → Rel g C p q := by
+  intro e he
+  simp only [catalog, List.mem_cons, List.not_mem_nil, or_false] at he
+  rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  -- Filter
+  · exact filterSplit_sound
+  · exact filterMerge_sound
+  · exact filterComm_sound
+  · exact filterTrue_sound
+  · exact filterFalse_sound
+  · exact filterPushUnion_sound
+  · exact filterIntoJoin_sound
+  · exact filterPushJoinLeft_sound
+  · exact filterPushJoinRight_sound
+  · exact filterPushDistinct_sound
+  · exact filterPushProject_sound
+  -- Join & outer join & join elimination
+  · exact joinComm_sound
+  · exact joinAssocRight_sound
+  · exact joinAssocLeft_sound
+  · exact joinFalse_sound
+  · exact joinCondSplit_sound
+  · exact leftJoinToInner_sound
+  · exact fullJoinToLeft_sound
+  · exact leftJoinElimUnique_sound
+  · exact innerJoinElimFK_sound
+  -- Union & set operations
+  · exact unionComm_sound
+  · exact unionAssoc_sound
+  · exact unionEmpty_sound
+  · exact unionDistinctComm_sound
+  · exact unionDistinctAssoc_sound
+  · exact unionDistinctEmpty_sound
+  · exact unionDistinctSelf_sound
+  · exact intersectComm_sound
+  · exact intersectAssoc_sound
+  · exact intersectEmpty_sound
+  · exact intersectDistinctSelf_sound
+  · exact exceptEmptyRight_sound
+  · exact exceptEmptyLeft_sound
+  · exact exceptSelf_sound
+  -- Distinct
+  · exact distinctIdem_sound
+  · exact distinctValues_sound
+  · exact distinctUnique_sound
+  -- Aggregate
+  · exact filterPushAggregate_sound
+  · exact aggKeysNoCalls_sound
+  · exact aggUniqueSimplify_sound
+  · exact aggDupInsensitiveDrop_sound
+  -- Limit
+  · exact limitZero_sound
+  · exact limitNoneZero_sound
+  · exact limitProject_sound
+  · exact limitPushUnionAll_sound
+  -- Project
+  · exact projectId_sound
+  · exact projectFuse_sound
+  · exact projectPrune_sound
+  · exact projectPushUnion_sound
+  -- Subqueries, dependent joins & decorrelation
+  · exact filterQuantToDepJoin_sound
+  · exact subqueryToDepJoin_sound
+  · exact depJoinToJoin_sound
+  · exact singleToLeft_sound
+  · exact antiNAToAnti_sound
+  · exact quantFilterToJoin_sound
+  · exact depJoinFilter_sound
+  · exact depJoinProject_sound
+  · exact depJoinDomain_sound
+  · exact depJoinAggregate_sound
+  · exact depJoinSetOp_sound
+  · exact depJoinDistinct_sound
+  · exact depJoinProjectExprs_sound
+  · exact depJoinJoin_sound
+  · exact depJoinValues_sound
+  · exact decorrelate_sound 20
+  -- Boolean, CASE, COALESCE, IS NULL (lifted to plans)
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => andComm_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orComm_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => andAssoc_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orAssoc_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => notAnd_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => notOr_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => notNot_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => andTrue_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orFalse_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => andFalse_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orTrue_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => andSelf_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orSelf_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => iteLit_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => iteSelf_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceNull_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceAssoc_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceNotNull_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceSelf_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => isNullNotNull_sound he) h
+
+/-- Any entry returned by `catalogLookup C name` is sound under `C`. -/
+theorem catalogLookup_sound [LawfulDialect D] {C : List (Constraint D)} {name : String}
+    {e : CatalogEntry D} (hl : catalogLookup C name = some e)
+    {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : e.rule p = some (q, g)) :
+    Rel g C p q :=
+  catalog_sound e (List.mem_of_find?_eq_some hl) h
+
+end Sqlemma

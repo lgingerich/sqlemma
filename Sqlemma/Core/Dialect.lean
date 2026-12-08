@@ -71,11 +71,13 @@ structure Dialect where
   keyIsId : Ty → Bool
   Env : Type
   Op : List Ty → Ty → Type
+  opDecEq : ∀ {args : List Ty} {ret : Ty}, DecidableEq (Op args ret)
   evalOp : {args : List Ty} → {ret : Ty} →
     Env → Op args ret → HList (fun t => Option (Val t)) args → Except Unit (Option (Val ret))
   opStrict : {args : List Ty} → {ret : Ty} → Op args ret → Bool
   opErrorFree : {args : List Ty} → {ret : Ty} → Op args ret → Bool
   AggOp : List Ty → Ty → Type
+  aggOpDecEq : ∀ {args : List Ty} {ret : Ty}, DecidableEq (AggOp args ret)
   evalAgg : {args : List Ty} → {ret : Ty} →
     Env → AggOp args ret → List (HList (fun t => Option (Val t)) args) →
       Except Unit (Option (Val ret))
@@ -87,6 +89,9 @@ structure Dialect where
 instance (D : Dialect) : DecidableEq D.Ty := D.tyDecEq
 instance (D : Dialect) (t : D.Ty) : DecidableEq (D.Val t) := D.valDecEq t
 instance (D : Dialect) (t : D.Ty) : DecidableEq (D.GKey t) := D.keyDecEq t
+instance (D : Dialect) {args : List D.Ty} {ret : D.Ty} : DecidableEq (D.Op args ret) := D.opDecEq
+instance (D : Dialect) {args : List D.Ty} {ret : D.Ty} : DecidableEq (D.AggOp args ret) :=
+  D.aggOpDecEq
 
 /-- A schema is a list of column types; columns are positional (`SPEC.md` §3, decision 2). -/
 abbrev Schema (D : Dialect) := List D.Ty

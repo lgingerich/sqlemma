@@ -118,7 +118,7 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact ruleEntry_probes_sound filterSplit_sound
   · exact ruleEntry_probes_sound filterMerge_sound
   · exact ruleEntry_probes_sound filterComm_sound
@@ -144,11 +144,14 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_probes_sound unionDistinctComm_sound
   · exact ruleEntry_probes_sound unionDistinctAssoc_sound
   · exact ruleEntry_probes_sound unionDistinctEmpty_sound
+  · exact ruleEntry_probes_sound unionDistinctSelf_sound
   · exact ruleEntry_probes_sound intersectComm_sound
   · exact ruleEntry_probes_sound intersectAssoc_sound
   · exact ruleEntry_probes_sound intersectEmpty_sound
+  · exact ruleEntry_probes_sound intersectDistinctSelf_sound
   · exact ruleEntry_probes_sound exceptEmptyRight_sound
   · exact ruleEntry_probes_sound exceptEmptyLeft_sound
+  · exact ruleEntry_probes_sound exceptSelf_sound
   · exact ruleEntry_probes_sound distinctIdem_sound
   · exact ruleEntry_probes_sound distinctValues_sound
   · exact ruleEntry_probes_sound fun h => rel_of_empty (distinctUnique_sound h)
@@ -180,6 +183,8 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_probes_sound depJoinJoin_sound
   · exact ruleEntry_probes_sound depJoinValues_sound
   · exact ruleEntry_probes_sound fun h => rel_of_empty (decorrelate_sound 20 h)
+  · exact ruleEntry_probes_sound fun h =>
+      rel_of_empty (normalizeRule_sound (level := .equiv) (fuel := 20) h)
   · exact ruleEntry_expr_sound andComm_sound
   · exact ruleEntry_expr_sound orComm_sound
   · exact ruleEntry_expr_sound andAssoc_sound
@@ -191,10 +196,14 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_expr_sound orFalse_sound
   · exact ruleEntry_expr_sound andFalse_sound
   · exact ruleEntry_expr_sound orTrue_sound
+  · exact ruleEntry_expr_sound andSelf_sound
+  · exact ruleEntry_expr_sound orSelf_sound
   · exact ruleEntry_expr_sound iteLit_sound
+  · exact ruleEntry_expr_sound iteSelf_sound
   · exact ruleEntry_expr_sound coalesceNull_sound
   · exact ruleEntry_expr_sound coalesceAssoc_sound
   · exact ruleEntry_expr_sound coalesceNotNull_sound
+  · exact ruleEntry_expr_sound coalesceSelf_sound
   · exact ruleEntry_expr_sound isNullNotNull_sound
 
 /-- Every law probe in `Sqlemma.Runner.laws` is sound. -/
@@ -202,31 +211,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
     ∀ pr ∈ laws (D := D), ProbeSound C pr := by
   intro pr hpr
   simp only [laws, List.mem_cons, List.not_mem_nil, or_false] at hpr
-  rcases hpr with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl
-  · refine probeSound_ofPredicateLaw fun _ _ _ h => ?_
-    simp only [List.mem_singleton, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact Expr.and_self _
-  · refine probeSound_ofPredicateLaw fun _ _ _ h => ?_
-    simp only [List.mem_singleton, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact Expr.or_self _
-  · refine probeSound_ofPredicateLaw fun _ _ _ h => ?_
-    simp only [List.mem_singleton, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact Expr.coalesce_self _
-  · refine probeSound_ofPredicateLaw fun _ _ _ h => ?_
-    simp only [List.mem_singleton, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h
-    exact Expr.ite_self _ _
-  · refine probeSound_ofPredicateLaw fun _ _ _ h => ?_
-    split at h
-    · rename_i he
-      simp only [List.mem_singleton, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      exact Expr.ite_self_equiv _ _ (Expr.errorFree_sound he)
-    · cases h
+  rcases hpr with rfl | rfl | rfl
   · refine probeSound_ofLaw fun p a b h => ?_
     cases p with
     | filter p₀ e =>
@@ -264,46 +249,6 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
           (Expr.deterministic_sound hne.2.1) (Plan.deterministic_sound hne.2.2)
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _
       | depJoin _ _ _ _ | letRel _ _ | relRef _ => cases h
-  · refine probeSound_ofLaw fun p a b h => ?_
-    simp only [List.mem_singleton] at h
-    cases h
-    exact union_distinct_self p
-  · refine probeSound_ofLaw fun p a b h => ?_
-    split at h
-    · rename_i hdet
-      simp only [List.mem_singleton] at h
-      cases h
-      exact union_distinct_self_equiv p (Plan.deterministic_sound hdet)
-    · cases h
-  · refine probeSound_ofLaw fun p a b h => ?_
-    simp only [List.mem_singleton] at h
-    cases h
-    exact intersect_distinct_self p
-  · refine probeSound_ofLaw fun p a b h => ?_
-    split at h
-    · rename_i hdet
-      simp only [List.mem_singleton] at h
-      cases h
-      exact intersect_distinct_self_equiv p (Plan.deterministic_sound hdet)
-    · cases h
-  · refine probeSound_ofLaw fun p a b h => ?_
-    simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-    rcases h with h | h
-    · cases h; exact except_self true p
-    · cases h; exact except_self false p
-  · refine probeSound_ofLaw fun p a b h => ?_
-    split at h
-    · rename_i hcond
-      simp only [Bool.and_eq_true] at hcond
-      simp only [List.mem_cons, List.not_mem_nil, or_false] at h
-      rcases h with h | h
-      · cases h
-        exact except_self_equiv true p (Plan.errorFree_sound hcond.1)
-          (Plan.deterministic_sound hcond.2)
-      · cases h
-        exact except_self_equiv false p (Plan.errorFree_sound hcond.1)
-          (Plan.deterministic_sound hcond.2)
-    · cases h
 
 /-- Every probe in `Sqlemma.Runner.probes` satisfies the guarantee it claims. -/
 theorem registry_probes_sound [LawfulDialect D] {C : List (Constraint D)} :

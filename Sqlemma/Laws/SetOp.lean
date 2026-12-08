@@ -900,4 +900,62 @@ theorem exceptEmptyLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       exact except_empty_left all p'
   · cases h
 
+/-- Soundness of `unionDistinctSelf`. -/
+theorem unionDistinctSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : unionDistinctSelf p = some (q, g)) :
+    Rel g C p q := by
+  unfold unionDistinctSelf at h
+  split at h
+  · rename_i l r
+    obtain ⟨hlr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    subst hlr
+    cases hdet : l.deterministic with
+    | true =>
+      simp only [↓reduceIte]
+      exact union_distinct_self_equiv l (Plan.deterministic_sound hdet)
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact union_distinct_self l
+  · cases h
+
+/-- Soundness of `intersectDistinctSelf`. -/
+theorem intersectDistinctSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : intersectDistinctSelf p = some (q, g)) :
+    Rel g C p q := by
+  unfold intersectDistinctSelf at h
+  split at h
+  · rename_i l r
+    obtain ⟨hlr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    subst hlr
+    cases hdet : l.deterministic with
+    | true =>
+      simp only [↓reduceIte]
+      exact intersect_distinct_self_equiv l (Plan.deterministic_sound hdet)
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact intersect_distinct_self l
+  · cases h
+
+/-- Soundness of `exceptSelf`. -/
+theorem exceptSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : exceptSelf p = some (q, g)) :
+    Rel g C p q := by
+  unfold exceptSelf at h
+  split at h
+  · rename_i all l r
+    obtain ⟨hlr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    subst hlr
+    cases hboth : (l.errorFree && l.deterministic) with
+    | true =>
+      simp only [↓reduceIte]
+      obtain ⟨hef, hdet⟩ := Bool.and_eq_true_iff.mp hboth
+      exact except_self_equiv all l (Plan.errorFree_sound hef) (Plan.deterministic_sound hdet)
+    | false =>
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      exact except_self all l
+  · cases h
+
 end Sqlemma

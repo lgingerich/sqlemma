@@ -239,6 +239,7 @@ inductive Op : List Ty → Ty → Type where
   | realToInt4 : Op [.real] .int4
   /-- Narrowing cast `real → int` (round-half-to-even, checked for 64-bit range). -/
   | realToInt : Op [.real] .int
+  deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
 def checked (r : Int) : Except Unit (Option Int64) :=
@@ -462,6 +463,7 @@ inductive AggOp : List Ty → Ty → Type where
   | avgR : AggOp [.real] .real
   | min (t : Ty) : AggOp [t] t
   | max (t : Ty) : AggOp [t] t
+  deriving DecidableEq
 
 /-- Count non-`NULL` values in a single-column argument list. -/
 def countNonNull {t : Ty} : List (Args [t]) → Nat
@@ -588,10 +590,12 @@ def Postgres : Dialect where
   keyIsId := Postgres.keyIsId
   Env := Unit
   Op := Postgres.Op
+  opDecEq := inferInstance
   evalOp := Postgres.evalOp
   opStrict := Postgres.opStrict
   opErrorFree := Postgres.opErrorFree
   AggOp := Postgres.AggOp
+  aggOpDecEq := inferInstance
   evalAgg := Postgres.evalAgg
   aggOnEmpty := Postgres.aggOnEmpty
   aggPermInvariant := Postgres.aggPermInvariant

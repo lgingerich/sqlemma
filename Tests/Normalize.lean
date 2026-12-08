@@ -1,0 +1,182 @@
+import Sqlemma.Normalize
+
+/-!
+# M4 tests: IR equality, catalog, `applyAt`, `normalize`, `checkEquiv`
+
+`#guard` tests exercising every M4 deliverable (`SPEC.md` §8.3, §12):
+* `DecidableEq` on `Expr`, `Plan` and `Query`;
+* syntactic-equality rewrite rules (`andSelf`, `orSelf`, `iteSelf`,
+  `coalesceSelf`, `unionDistinctSelf`, `intersectDistinctSelf`, `exceptSelf`);
+* `catalog` (unique names, every phase rule present) and `catalogLookup`;
+* `applyAt` at root and nested paths (`.input`, `.left`, `.right`, `.bound`,
+  `.body`), plus `.noMatch` and `.badPath`;
+* `normalize` across phases, guarantee-level filtering (`.equiv` vs `.refines`
+  vs `.refinesRemoveErr`), and traces;
+* `checkEquiv` answering `.equal` on semantically equivalent plans and
+  `.unknown` on distinct plans.
+-/
+
+namespace Sqlemma.Tests.Normalize
+
+abbrev P := Postgres
+
+private def tA : Table P := ⟨"a", [.int]⟩
+private def tB : Table P := ⟨"b", [.int]⟩
+private def scanA : Plan P [] [.int] := .scan tA
+private def scanB : Plan P [] [.int] := .scan tB
+private def c0 {Γ : Ctx P} {s : Schema P} {t : P.Ty} : Expr P (.row (t :: s) :: Γ) t :=
+  .var (.here .here)
+private def intLit {Γ : Ctx P} (n : Int) : Expr P Γ .int := .lit (some (Int64.ofInt n))
+private def boolLit {Γ : Ctx P} (b : Bool) : Expr P Γ P.boolTy := .lit (some b)
+private def isOne : Expr P [.row [.int]] P.boolTy := .eq c0 (intLit 1)
+private def isTwo : Expr P [.row [.int]] P.boolTy := .eq c0 (intLit 2)
+private def invIsOne : Expr P [.row [.int]] P.boolTy :=
+  .eq (.call .div (.cons (intLit 1) (.cons c0 .nil))) (intLit 1)
+
+/-! ## `DecidableEq` on `Expr`, `Plan` and `Query` -/
+
+#guard decide (isOne = isOne) = true
+#guard decide (isOne = isTwo) = false
+#guard decide (scanA = scanA) = true
+#guard decide (scanA = scanB) = false
+#guard decide ((.filter scanA isOne : Plan P [] [.int]) = .filter scanA isOne) = true
+#guard decide ((.filter scanA isOne : Plan P [] [.int]) = .filter scanA isTwo) = false
+#guard decide ((.join .inner scanA scanB (boolLit true) : Plan P [] [.int, .int]) =
+  .join .inner scanA scanB (boolLit true)) = true
+#guard decide ((.join .inner scanA scanB (boolLit true) : Plan P [] [.int, .int]) =
+  .join .left scanA scanB (boolLit true)) = false
+
+/-! ## Syntactic-equality rules (M4.1) -/
+
+#guard andSelf (.and isOne isOne) = some (isOne, .equiv)
+#guard andSelf (.and isOne isTwo) = none
+#guard orSelf (.or isOne isOne) = some (isOne, .equiv)
+#guard orSelf (.or isOne isTwo) = none
+#guard coalesceSelf (.coalesce isOne isOne) = some (isOne, .equiv)
+#guard coalesceSelf (.coalesce isOne isTwo) = none
+#guard iteSelf (.ite isOne isTwo isTwo) = some (isTwo, .equiv)
+#guard iteSelf (.ite invIsOne isTwo isTwo) = some (isTwo, .refinesRemoveErr)
+#guard iteSelf (.ite isOne isOne isTwo) = none
+
+#guard unionDistinctSelf (.setOp .union false scanA scanA) = some (.distinct scanA, .equiv)
+#guard unionDistinctSelf (.setOp .union false (.limit scanA [] (some 1) 0) (.limit scanA [] (some 1) 0))
+  = some (.distinct (.limit scanA [] (some 1) 0), .refines)
+#guard unionDistinctSelf (.setOp .union false scanA scanB) = none
+#guard unionDistinctSelf (.setOp .union true scanA scanA) = none
+
+#guard intersectDistinctSelf (.setOp .intersect false scanA scanA) = some (.distinct scanA, .equiv)
+#guard intersectDistinctSelf (.setOp .intersect false (.limit scanA [] (some 1) 0) (.limit scanA [] (some 1) 0))
+  = some (.distinct (.limit scanA [] (some 1) 0), .refines)
+#guard intersectDistinctSelf (.setOp .intersect false scanA scanB) = none
+
+#guard exceptSelf (.setOp .except true scanA scanA) = some (.values .nil, .equiv)
+#guard exceptSelf (.setOp .except false (.filter scanA invIsOne) (.filter scanA invIsOne))
+  = some (.values .nil, .refinesRemoveErr)
+#guard exceptSelf (.setOp .except true scanA scanB) = none
+
+/-! ## Catalog and `applyAt` (M4.2) -/
+
+-- All catalog names are unique.
+private def catNames : List String := (catalog (D := P) []).map (·.name)
+#guard catNames.eraseDups.length = catNames.length
+#guard (catalogLookup (D := P) [] "filterTrue").isSome = true
+#guard (catalogLookup (D := P) [] "decorrelate").isSome = true
+#guard (catalogLookup (D := P) [] "noSuchRule").isNone = true
+
+-- Every rule name referenced by any normalization phase exists in `catalog`.
+#guard (simplifyRules ++ decorrelateRules ++ filterPushRules ++ projectRules).all
+  (fun n => (catalogLookup (D := P) [] n).isSome) = true
+
+-- `applyAt` at root, nested `.input`, `.left`, `.right`, `.bound`, `.body`, plus `.noMatch` and `.badPath`.
+#guard match applyAt [] filterTrue (.filter scanA (boolLit true)) with
+  | .applied q .equiv => decide (q = scanA)
+  | _ => false
+
+#guard match applyAt [.input] filterTrue (.distinct (.filter scanA (boolLit true))) with
+  | .applied q .equiv => decide (q = .distinct scanA)
+  | _ => false
+
+#guard match applyAt [.left] filterTrue (.setOp .union true (.filter scanA (boolLit true)) scanB) with
+  | .applied q .equiv => decide (q = .setOp .union true scanA scanB)
+  | _ => false
+
+#guard match applyAt [.right] filterTrue (.setOp .union true scanA (.filter scanB (boolLit true))) with
+  | .applied q .equiv => decide (q = .setOp .union true scanA scanB)
+  | _ => false
+
+#guard match applyAt [.bound] filterTrue (.letRel (.filter scanA (boolLit true)) (.relRef .here)) with
+  | .applied q .equiv => decide (q = .letRel scanA (.relRef .here))
+  | _ => false
+
+#guard match applyAt [.body] filterTrue (.letRel scanA (.filter (.relRef .here) (boolLit true))) with
+  | .applied q .equiv => decide (q = .letRel scanA (.relRef .here))
+  | _ => false
+
+#guard match applyAt [] filterTrue scanA with
+  | .noMatch => true
+  | _ => false
+
+#guard match applyAt [.left] filterTrue (.distinct scanA) with
+  | .badPath => true
+  | _ => false
+
+/-! ## `normalize` and guarantee-level filtering (M4.3) -/
+
+-- Simplification: `NOT NOT (a.0 = 1) AND TRUE` under `DISTINCT (DISTINCT ...)` with identity projection.
+private def messyPlan : Plan P [] [.int] :=
+  .project (.distinct (.distinct (.filter scanA (.and (.not (.not isOne)) (boolLit true)))))
+    (.cons c0 .nil)
+
+#guard (normalize [] .equiv 20 messyPlan).1 = .distinct (.filter scanA isOne)
+#guard !(normalize [] .equiv 20 messyPlan).2.isEmpty
+
+-- Guarantee filtering: `a.0 = 1/a.0 AND FALSE` simplifies to `VALUES ()` at `.refinesRemoveErr`
+-- (dropping the erroring operand); at `.equiv` and `.refines`, `andFalse` does not fire (only
+-- `filterSplit` splits off the error-free `FALSE` conjunct), so the erroring filter stays.
+private def errAndFalse : Plan P [] [.int] :=
+  .filter scanA (.and invIsOne (boolLit false))
+
+#guard (normalize [] .equiv 20 errAndFalse).1 = .filter (.filter scanA invIsOne) (boolLit false)
+#guard (normalize [] .refines 20 errAndFalse).1 = .filter (.filter scanA invIsOne) (boolLit false)
+#guard (normalize [] .refinesRemoveErr 20 errAndFalse).1 = .values .nil
+
+-- Guarantee filtering at `.refines`: `UNION DISTINCT` of a nondeterministic `LIMIT 1` with itself
+-- simplifies at `.refines` (`unionDistinctSelf` → `DISTINCT (LIMIT 1)`, then `distinctUnique` →
+-- `LIMIT 1`), and stays unchanged at `.equiv`.
+private def nondetUnionSelf : Plan P [] [.int] :=
+  .setOp .union false (.limit scanA [] (some 1) 0) (.limit scanA [] (some 1) 0)
+
+#guard (normalize [] .equiv 20 nondetUnionSelf).1 = nondetUnionSelf
+#guard (normalize [] .refines 20 nondetUnionSelf).1 = .limit scanA [] (some 1) 0
+
+-- Multi-phase normalization: simplify + filter pushdown through `UNION ALL` + projection pruning.
+private def multiPhasePlan : Plan P [] [.int] :=
+  .project (.project (.filter (.setOp .union true scanA scanB) (.and isOne (boolLit true)))
+      (.cons c0 (.cons (intLit 99) .nil)))
+    (.cons c0 .nil)
+
+private def multiPhaseExpected : Plan P [] [.int] :=
+  .setOp .union true (.filter scanA isOne) (.filter scanB isOne)
+
+#guard (normalize [] .equiv 20 multiPhasePlan).1 = multiPhaseExpected
+
+-- Phase 2 decorrelates a correlated `EXISTS` subquery inside `normalize`.
+private def corrExists : Plan P [] [.int] :=
+  .filter scanA (.quant .any (.filter (.scan tB) (.eq (.var (.there (.here .here))) c0)) (boolLit true))
+
+#guard (normalize [] .equiv 20 corrExists).1.hasDepJoin 20 = false
+#guard (normalize [] .equiv 20 corrExists).1 ≠ corrExists
+
+/-! ## `checkEquiv` (M4.3) -/
+
+#guard checkEquiv [] 20 messyPlan (.distinct (.filter scanA isOne)) = .equal
+#guard checkEquiv [] 20 multiPhasePlan multiPhaseExpected = .equal
+#guard checkEquiv [] 20
+  (.filter scanA (.or isOne isOne))
+  (.filter scanA (.not (.not isOne))) = .equal
+#guard checkEquiv [] 20 scanA scanB = .unknown
+#guard checkEquiv [] 20 (.filter scanA isOne) (.filter scanA isTwo) = .unknown
+-- Error-removing rewrites are not accepted by `checkEquiv` (which normalizes at `.equiv`).
+#guard checkEquiv [] 20 errAndFalse (.values .nil) = .unknown
+
+end Sqlemma.Tests.Normalize

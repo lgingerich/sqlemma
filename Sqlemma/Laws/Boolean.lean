@@ -526,6 +526,55 @@ theorem isNullNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
       exact Expr.isNull_notNull a (Expr.notNull_sound ha)
   · cases h
 
+/-- Soundness of `andSelf`. -/
+theorem andSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    {e e' : Expr D Γ t} {g : Guarantee} (h : andSelf e = some (e', g)) :
+    Expr.Rel g C e e' := by
+  unfold andSelf at h
+  split at h
+  · obtain ⟨hab, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    subst hab
+    exact Expr.and_self _
+  · cases h
+
+/-- Soundness of `orSelf`. -/
+theorem orSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    {e e' : Expr D Γ t} {g : Guarantee} (h : orSelf e = some (e', g)) :
+    Expr.Rel g C e e' := by
+  unfold orSelf at h
+  split at h
+  · obtain ⟨hab, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    subst hab
+    exact Expr.or_self _
+  · cases h
+
+/-- Soundness of `iteSelf`. -/
+theorem iteSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    {e e' : Expr D Γ t} {g : Guarantee} (h : iteSelf e = some (e', g)) :
+    Expr.Rel g C e e' := by
+  unfold iteSelf at h
+  split at h
+  · rename_i c a b
+    obtain ⟨hab, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    subst hab
+    by_cases hc : c.errorFree = true
+    · simp only [hc]
+      exact Expr.ite_self_equiv c _ (Expr.errorFree_sound hc)
+    · simp only [hc]
+      exact Expr.ite_self c _
+  · cases h
+
+/-- Soundness of `coalesceSelf`. -/
+theorem coalesceSelf_sound {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    {e e' : Expr D Γ t} {g : Guarantee} (h : coalesceSelf e = some (e', g)) :
+    Expr.Rel g C e e' := by
+  unfold coalesceSelf at h
+  split at h
+  · obtain ⟨hab, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    subst hab
+    exact Expr.coalesce_self _
+  · cases h
+
 /-! ## Non-vacuity examples
 
 Each law applied to concrete expressions over one Boolean column `x`, with its

@@ -13,6 +13,7 @@ import Tests.JoinKinds
 import Tests.Decorrelate
 import Tests.DepJoinPush
 import Tests.DecorrelateDriver
+import Tests.Normalize
 
 /-!
 # `lake test`

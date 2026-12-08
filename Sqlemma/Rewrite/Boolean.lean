@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.Eq
 public import Sqlemma.Rewrite.Rule
 
 /-!
@@ -12,16 +13,8 @@ rewritten expression with the strongest `Guarantee` it can certify, lifted to
 plans by `Plan.rewriteExpr`; the soundness proofs live in `Laws/Boolean.lean`.
 
 Literals are recognised by `Expr.boolLit?` and `Expr.isNullLit`
-(`Rewrite/Rule.lean`).
-
-**No rule for idempotence.** `a AND a → a`, `a OR a → a`,
-`CASE WHEN c THEN a ELSE a END → a` and `COALESCE(a, a) → a` are proved as laws
-(`Expr.and_self`, `Expr.or_self`, `Expr.ite_self`, `Expr.coalesce_self`), but
-have no rule here: a rule would have to decide whether two expressions are
-syntactically equal, which needs decidable equality on `Expr`, hence on `D.Op`,
-a `Dialect` field that does not exist yet. M4's equivalence checker needs the
-same field; until then these laws are falsified over the corpus by law probes
-(`Runner/Falsify/Registry.lean`, `SPEC.md` §9.4).
+(`Rewrite/Rule.lean`). Syntactic-equality rules (`andSelf`, `orSelf`, `iteSelf`,
+`coalesceSelf`) use `DecidableEq` from `Core/Eq.lean` (M4.1).
 -/
 
 @[expose] public section
@@ -158,6 +151,30 @@ def isNullNotNull : ExprRule D
     if a.notNull (fun _ => false) then
       some (.lit (some (D.ofBool false)), if a.errorFree then .equiv else .refinesRemoveErr)
     else none
+  | _, _, _ => none
+
+/-! ## Idempotence (M4.1) -/
+
+/-- `a AND a → a`. Certifies `.equiv` (`andSelf_sound`). -/
+def andSelf : ExprRule D
+  | _, _, .and a b => if a = b then some (a, .equiv) else none
+  | _, _, _ => none
+
+/-- `a OR a → a`. Certifies `.equiv` (`orSelf_sound`). -/
+def orSelf : ExprRule D
+  | _, _, .or a b => if a = b then some (a, .equiv) else none
+  | _, _, _ => none
+
+/-- `CASE WHEN c THEN a ELSE a END → a`. Certifies `.equiv` when `c` is
+statically error-free, and `.refinesRemoveErr` otherwise (`iteSelf_sound`). -/
+def iteSelf : ExprRule D
+  | _, _, .ite c a b =>
+    if a = b then some (a, if c.errorFree then .equiv else .refinesRemoveErr) else none
+  | _, _, _ => none
+
+/-- `COALESCE(a, a) → a`. Certifies `.equiv` (`coalesceSelf_sound`). -/
+def coalesceSelf : ExprRule D
+  | _, _, .coalesce a b => if a = b then some (a, .equiv) else none
   | _, _, _ => none
 
 end Sqlemma

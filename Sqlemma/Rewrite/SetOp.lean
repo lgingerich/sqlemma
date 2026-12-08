@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.Eq
 public import Sqlemma.Rewrite.Rule
 
 /-!
@@ -85,6 +86,32 @@ otherwise (`exceptEmptyLeft_sound`). -/
 def exceptEmptyLeft : Rule D
   | _, _, .setOp .except _ (.values .nil) p =>
     some (.values .nil, if p.errorFree then .equiv else .refinesRemoveErr)
+  | _, _, _ => none
+
+/-- `UNION DISTINCT` self-idempotence: `p ∪_d p → δ(p)`. Certifies `.equiv` when
+`p` is statically deterministic, and `.refines` otherwise
+(`unionDistinctSelf_sound`). -/
+def unionDistinctSelf : Rule D
+  | _, _, .setOp .union false l r =>
+    if l = r then some (.distinct l, if l.deterministic then .equiv else .refines) else none
+  | _, _, _ => none
+
+/-- `INTERSECT DISTINCT` self-idempotence: `p ∩_d p → δ(p)`. Certifies `.equiv`
+when `p` is statically deterministic, and `.refines` otherwise
+(`intersectDistinctSelf_sound`). -/
+def intersectDistinctSelf : Rule D
+  | _, _, .setOp .intersect false l r =>
+    if l = r then some (.distinct l, if l.deterministic then .equiv else .refines) else none
+  | _, _, _ => none
+
+/-- `EXCEPT` (`ALL` or `DISTINCT`) self-cancellation: `p \ p → ∅`. Certifies
+`.equiv` when `p` is statically error-free and deterministic, and
+`.refinesRemoveErr` otherwise (`exceptSelf_sound`). -/
+def exceptSelf : Rule D
+  | _, _, .setOp .except _ l r =>
+    if l = r then
+      some (.values .nil, if l.errorFree && l.deterministic then .equiv else .refinesRemoveErr)
+    else none
   | _, _, _ => none
 
 end Sqlemma

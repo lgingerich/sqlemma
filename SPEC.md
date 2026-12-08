@@ -57,14 +57,15 @@ Features arrive in stages. Each stage is complete — semantics, executable eval
 | **Core** (M1) | `scan`, `values`, `filter`, `project`, inner `join`, `UNION ALL`, `distinct`; the `Query` root with `ORDER BY`, `LIMIT`, `OFFSET` | `var`, `lit`, `call`, `and`, `or`, `not`, `ite`, `coalesce`, `isNull`, `eq`, `notDistinct` | Bags, three-valued logic, errors, grouping equality, ordering |
 | **Extended** (M2) | left and full outer joins; `INTERSECT`/`EXCEPT` and the `DISTINCT` set operations; `aggregate`; `limit` inside a plan | — | Implementation-defined choice; integrity constraints; keys and functional dependencies |
 | **Subqueries** (M3) | `semi`, `anti`, `antiNA`, `mark`, `mark2`, `single` joins; `depJoin`; `letRel`, `relRef` | `scalar`, `quant` | Correlation; decorrelation |
+| **PostgreSQL Read Queries** (M5) | non-recursive `WITH`, `LATERAL`, window functions, grouping sets, recursive CTEs (prioritized by conformance histogram) | `CHAR(n)`, `NUMERIC`/`DECIMAL`, `DATE`/`TIME`/`TIMESTAMP`/`INTERVAL` and their operators | Blank-padded text, exact decimal arithmetic & scale, temporal types, windows, recursion |
 
-M3.1 adds the expression constructors `scalar` and `quant` (with the enumerations `ScalarMode` and `Quant`); M3.2 adds the six join kinds, `DepKind`, `depJoin`, `letRel` and `relRef`, which only decorrelation produces, so the front end never emits them (§12).
+M3.1 adds the expression constructors `scalar` and `quant` (with the enumerations `ScalarMode` and `Quant`); M3.2 adds the six join kinds, `DepKind`, `depJoin`, `letRel` and `relRef`, which only decorrelation produces, so the front end never emits them (§12). M4 builds the rule catalog, verified normalizer and equivalence checker over M1–M3 before M5 expands SQL coverage.
 
 **Staging rule.** A stage adds constructors and enumeration members. It never changes the shape of an existing constructor or the type of an index, so the IR of §4 is the target and each stage implements a subset of it. Where an existing constructor already admits a later stage's case — `setOp` with `all = false` is the `DISTINCT` form of M2 — `exec` defines it from the start, since every plan must evaluate, but the conformance front end reports it `unsupported` and no law covers it until its stage.
 
-**What comes next is chosen by data.** The conformance harness reports, for every query it cannot yet represent, the construct that stopped it (§9.3). Within a stage and after M3, the most frequent reasons are built first.
+**What comes next is chosen by data.** The conformance harness reports, for every query it cannot yet represent, the construct that stopped it (§9.3). Within a stage and in M5, the most frequent reasons are built first.
 
-**Not planned until the stages above are done** (§10): window functions, grouping sets, recursive CTEs, DML, volatile and uninterpreted functions, opaque operators, lambdas, a wire format, a C ABI, and engine adapters.
+**Not planned until the stages above are done** (§10): DML (`UPDATE`, `DELETE`, etc. — the project focuses on read queries for now), volatile and uninterpreted functions, opaque operators, lambdas, a wire format, a C ABI, and engine adapters.
 
 **Never in the verified core:** parsing, name resolution, `*` expansion, overload resolution and implicit casts. The conformance front end does these as unverified test tooling (§9.2).
 
@@ -628,11 +629,11 @@ For every query the pipeline can represent, and every node where a rule fires, t
 
 Nothing here is designed in detail, and none of it is started before M4 is complete.
 
+- **DML (`UPDATE`, `DELETE`, etc.):** read queries are the priority; DML is deferred as a later decision.
 - **Public API.** How engines consume the laws and the normalizer is undecided: candidates are a wire format with an elaborator and its inverse, a C ABI, and per-engine adapters. Decisions 2 and 10 of §3 exist so that none of these is ruled out.
 - **Opaque operators and uninterpreted functions**, which let real engine plans pass through with unknown parts intact; volatile functions would live inside opaque operators.
-- **More SQL:** window functions, grouping sets, statement parameters, recursive CTEs.
 - **An error-adding relation** (`RefinesAddErr`: the rewrite may fail where the original did not, but never returns a wrong result). Error-removing and error-adding rewrites cannot be interleaved soundly, so it comes with a phase discipline.
-- **More dialects and non-injective `gkey` types:** additional dialects (e.g. SQLite, MySQL, DuckDB) and non-injective grouping keys (`numeric` scale, `-0.0`, non-deterministic collations in PostgreSQL).
+- **More dialects:** additional dialects (e.g. SQLite, MySQL, DuckDB) and non-deterministic collations in PostgreSQL.
 - **A verified result checker**, so that queries with several acceptable answers can be tested.
 
 ---
@@ -657,6 +658,7 @@ sqlemma/
 │   │   ├── Dialect.lean        -- Dialect, Row, HList, Kleene logic        compute
 │   │   ├── Ctx.lean            -- Binding, Col, Var, RelVar, Ren           compute
 │   │   ├── Plan.lean           -- mutual Expr/Exprs/Plan/Rows, Query       compute
+│   │   ├── Eq.lean             -- DecidableEq on the IR (M4.1)             compute
 │   │   ├── Constraint.lean     -- Constraint (`notNull`, `unique`, `primaryKey`, `foreignKey`) compute
 │   │   ├── Guarantee.lean      -- Guarantee (`equiv`, `refines`, `refinesRemoveErr`) compute
 │   │   ├── Subst.lean          -- renaming, Sub, strengthen, their laws    compute
@@ -716,9 +718,10 @@ sqlemma/
 │   │                           --   with one uncorrelated input and a one-row `values`;
 │   │                           --   Decorrelate.lean: `decorrelate_sound`, targets 1
 │   │                           --   (`EXISTS … EXCEPT`), 2 (`COUNT(*)`) and 3 (`NOT IN`) end to end
-│   ├── Catalog.lean            -- M4                                       compute
-│   ├── Normalize.lean          -- M4                                       compute
-│   └── NormalizeSound.lean     -- M4                                       proof
+│   ├── Catalog.lean            -- Path, applyAt, rule catalog (M4.2)       compute
+│   ├── CatalogSound.lean       -- applyAt_sound, catalog_sound (M4.2)      proof
+│   ├── Normalize.lean          -- multi-phase normalize, checkEquiv (M4.3) compute
+│   └── NormalizeSound.lean     -- normalize_sound, checkEquiv_sound (M4.3) proof
 ├── Runner/                     -- Lean side of the conformance harness (not trusted, no Mathlib)
 │   ├── RawPlan.lean            -- positional untyped plan and its JSON decoding
 │   ├── Elaborate.lean          -- RawPlan → typed IR, for any dialect's `FrontEnd`
@@ -785,6 +788,7 @@ sqlemma/
     ├── Decorrelate.lean        -- #guard tests of the M3.3 rules, their counterexamples, target 3
     ├── DepJoinPush.lean        -- #guard tests of the M3.4 pushdown rules, their counterexamples
     ├── DecorrelateDriver.lean  -- #guard tests of `decorrelate`, targets 1 and 2
+    ├── Normalize.lean          -- #guard tests of IR `DecidableEq`, `applyAt`, `catalog`, `normalize`, `checkEquiv` (M4)
     ├── AxiomCheck.lean         -- the axiom check, over both umbrellas
     └── Main.lean               -- `sqlemma-test`: layering and escape-hatch scan
 ```
@@ -872,7 +876,21 @@ Everything in the Subqueries row of §2, and §8.2.
 
 ### M4 — Catalog, normalizer, equivalence checker
 
-§8.3, with `catalog_sound` and `normalize_sound`.
+§8.3, with `catalog_sound`, `normalize_sound` and `checkEquiv_sound`.
+
+**Steps.**
+
+1. **M4.1 — Decidable IR equality and syntactic-equality rules.** Add `opDecEq` and `aggOpDecEq` to `Dialect` (`Core/Dialect.lean`), implement them for `Postgres`, and add decidable equality for `Col`, `Cols`, `Var`, `RelVar`, `SortKey`, `AggCall`, `AggCalls`, `Group`, `Expr`, `Exprs`, `Plan`, and `Rows` (`Core/Eq.lean`, compute, no casts or `HEq` in public statements). Add computable rules for the proved laws that compare subexpressions or subplans for syntactic equality (`andSelf`, `orSelf`, `coalesceSelf`, `iteSelf`, `unionDistinctSelf`, `intersectDistinctSelf`, `exceptSelf`), prove their `_sound` theorems, and register them in the falsification registry. *Done.*
+2. **M4.2 — Rule catalog and path application (`Sqlemma/Catalog.lean`, `Sqlemma/CatalogSound.lean`).** Define `Path` (addressing a node through plan inputs: `here`, `input`, `left`, `right`, `bound`, `body`), `ApplyResult` (`applied q g | noMatch | badPath`), `applyAt`, `CatalogEntry` (name + constraint-parameterized `Rule`), and `catalog`. Prove `applyAt_sound` by congruence and `catalog_sound` for every catalog entry. *Done.*
+3. **M4.3 — Multi-phase normalizer and equivalence checker (`Sqlemma/Normalize.lean`, `Sqlemma/NormalizeSound.lean`).** Define `Guarantee.atLeast`, `Rule.atLeast`, `TraceStep`, and `normalize (C : List (Constraint D)) (level : Guarantee) (fuel : Nat)` running the five phases of §8.3 (simplify, decorrelate, split and push filters, merge and prune projections, simplify) and returning the normalized plan and trace. Define `EquivResult` (`equal | unknown`) and `checkEquiv`. Prove `normalize_sound` and `checkEquiv_sound`. *Done.*
+4. **M4.4 — Tests, falsification and exit.** Add `#guard` tests (`Tests/Normalize.lean`) covering `DecidableEq`, `applyAt`, `catalog`, `normalize` (including guarantee filtering and traces), and `checkEquiv`; register `normalize` as a probe in `Runner/Falsify/Registry.lean` (sound via `Tests/RegistrySound.lean`); run `lake build --wfail`, `lake test`, `check --full`, and `falsify --stratified`. *Done:* `lake build --wfail`, `lake test` (7,113 declarations within standard axioms, 83 files clean, 74 modules replayed by `leanchecker`), `check --full` (622 files, 0 fail, baseline unchanged), and `falsify --stratified` (37 files, 184,518 queries falsified, 29,044,095 comparisons checked — 141,610 for `normalize` — 1,994 skipped, 0 violations, 0 fail, 267.7 s). M4 is closed.
+
+### M5 — PostgreSQL data types and read-query constructs
+
+Data-driven expansion of PostgreSQL **read-query** coverage, prioritized by the `unsupported` histograms from `conformance tpc`, `conformance sqltest`, and `conformance check`. DML (`UPDATE`, `DELETE`, etc.) remains deferred (§10).
+
+- **Data types (TPC-H / TPC-DS blockers first):** `CHAR(n)` (blank-padded text), `NUMERIC`/`DECIMAL` (exact decimal arithmetic, scale, non-injective `gkey`), `DATE`/`TIME`/`TIMESTAMP`/`INTERVAL`, `SMALLINT`, and `FLOAT4` (`REAL` distinct from `float8`).
+- **Read-query constructs:** non-recursive `WITH` (CTEs), `LATERAL`, window functions (`OVER`, partitioning, framing), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE`), statement parameters, and recursive CTEs (`WITH RECURSIVE`), each with formal semantics, evaluator agreement, conformance validation, analyses, and rewrite laws.
 
 ---
 

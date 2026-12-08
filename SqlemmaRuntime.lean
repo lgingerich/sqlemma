@@ -3,6 +3,7 @@ module
 public import Sqlemma.Core.Dialect
 public import Sqlemma.Core.Ctx
 public import Sqlemma.Core.Plan
+public import Sqlemma.Core.Eq
 public import Sqlemma.Core.Constraint
 public import Sqlemma.Core.Guarantee
 public import Sqlemma.Core.Subst
@@ -26,6 +27,8 @@ public import Sqlemma.Rewrite.Subquery
 public import Sqlemma.Rewrite.DepJoin
 public import Sqlemma.Rewrite.DepJoinPush
 public import Sqlemma.Rewrite.Decorrelate
+public import Sqlemma.Catalog
+public import Sqlemma.Normalize
 
 /-!
 # The compute layer

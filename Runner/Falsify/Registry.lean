@@ -1,4 +1,5 @@
 import Runner.Falsify.Inputs
+import Sqlemma.Normalize
 import Sqlemma.Rewrite.Aggregate
 import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.DepJoin
@@ -110,11 +111,14 @@ def rules : List (RuleEntry D) :=
   , .plan "unionDistinctComm" [.equiv] unionDistinctComm [setOpsOf .union false]
   , .plan "unionDistinctAssoc" [.equiv] unionDistinctAssoc [leftNestedSetOps .union false]
   , .plan "unionDistinctEmpty" [.equiv] unionDistinctEmpty [setOpEmptyOf .union false]
+  , .plan "unionDistinctSelf" [.equiv, .refines] unionDistinctSelf
   , .plan "intersectComm" [.equiv] intersectComm [setOpsOf .intersect true, setOpsOf .intersect false]
   , .plan "intersectAssoc" [.equiv] intersectAssoc [leftNestedSetOps .intersect true, leftNestedSetOps .intersect false]
   , .plan "intersectEmpty" [.equiv, .refinesRemoveErr] intersectEmpty [setOpEmptyOf .intersect true, setOpEmptyOf .intersect false]
+  , .plan "intersectDistinctSelf" [.equiv, .refines] intersectDistinctSelf
   , .plan "exceptEmptyRight" [.equiv, .refines] exceptEmptyRight [exceptRightEmptyOf]
   , .plan "exceptEmptyLeft" [.equiv, .refinesRemoveErr] exceptEmptyLeft [exceptLeftEmptyOf]
+  , .plan "exceptSelf" [.equiv, .refinesRemoveErr] exceptSelf
   , .plan "distinctIdem" [.equiv] distinctIdem [doubleDistincts]
   , .plan "distinctValues" [.equiv] distinctValues [distinctOverValues]
   , .plan "distinctUnique" [.equiv] (distinctUnique []) [distinctOverUnique]
@@ -147,6 +151,7 @@ def rules : List (RuleEntry D) :=
   , .plan "depJoinValues" [.equiv] depJoinValues [innerDepJoins]
   , .plan "decorrelate" [.equiv] (decorrelate [] 20)
       [setOpQuantFilters, distinctSubFilters, innerSubFilters]
+  , .plan "normalize" [.equiv] (normalizeRule [] .equiv 20)
   , .expr "andComm" [.equiv] andComm
   , .expr "orComm" [.equiv] orComm
   , .expr "andAssoc" [.equiv] andAssoc
@@ -158,36 +163,23 @@ def rules : List (RuleEntry D) :=
   , .expr "orFalse" [.equiv] orFalse [disjunctionsWith false]
   , .expr "andFalse" [.equiv, .refinesRemoveErr] andFalse [conjunctionsWith false]
   , .expr "orTrue" [.equiv, .refinesRemoveErr] orTrue [disjunctionsWith true]
+  , .expr "andSelf" [.equiv] andSelf
+  , .expr "orSelf" [.equiv] orSelf
   , .expr "iteLit" [.equiv] iteLit [literalConditionals]
+  , .expr "iteSelf" [.equiv, .refinesRemoveErr] iteSelf
   , .expr "coalesceNull" [.equiv] coalesceNull [nullCoalesces]
   , .expr "coalesceAssoc" [.equiv] coalesceAssoc [nestedCoalesces]
   , .expr "coalesceNotNull" [.equiv] coalesceNotNull
+  , .expr "coalesceSelf" [.equiv] coalesceSelf
   , .expr "isNullNotNull" [.equiv, .refinesRemoveErr] isNullNotNull
   ]
 
 /-- The laws with no rule (`SPEC.md` §8.1), each named by its theorem with the
 guarantee it proves. -/
 def laws : List (Probe D) :=
-  [ .ofPredicateLaw "and_self" .equiv fun e => [(.and e e, e)]
-  , .ofPredicateLaw "or_self" .equiv fun e => [(.or e e, e)]
-  , .ofPredicateLaw "coalesce_self" .equiv fun e => [(.coalesce e e, e)]
-  , .ofPredicateLaw "ite_self" .refinesRemoveErr fun e => [(.ite e e e, e)]
-  , .ofPredicateLaw "ite_self_equiv" .equiv fun e => if e.errorFree then [(.ite e e e, e)] else []
-  , .ofLaw "filter_partition" .refinesRemoveErr (partitionPairs false false)
+  [ .ofLaw "filter_partition" .refinesRemoveErr (partitionPairs false false)
   , .ofLaw "filter_partition_refines" .refines (partitionPairs true false)
   , .ofLaw "filter_partition_equiv" .equiv (partitionPairs true true)
-  , .ofLaw "union_distinct_self" .refines fun p => [⟨_, .setOp .union false p p, .distinct p⟩]
-  , .ofLaw "union_distinct_self_equiv" .equiv fun p =>
-      if p.deterministic then [⟨_, .setOp .union false p p, .distinct p⟩] else []
-  , .ofLaw "intersect_distinct_self" .refines fun p => [⟨_, .setOp .intersect false p p, .distinct p⟩]
-  , .ofLaw "intersect_distinct_self_equiv" .equiv fun p =>
-      if p.deterministic then [⟨_, .setOp .intersect false p p, .distinct p⟩] else []
-  , .ofLaw "except_self" .refinesRemoveErr fun p =>
-      [⟨_, .setOp .except true p p, .values .nil⟩, ⟨_, .setOp .except false p p, .values .nil⟩]
-  , .ofLaw "except_self_equiv" .equiv fun p =>
-      if p.errorFree && p.deterministic then
-        [⟨_, .setOp .except true p p, .values .nil⟩, ⟨_, .setOp .except false p p, .values .nil⟩]
-      else []
   ]
 
 /-- Every registered probe: the probes of every rule entry, then the laws. -/

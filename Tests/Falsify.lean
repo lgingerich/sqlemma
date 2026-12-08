@@ -306,14 +306,17 @@ def registered : List (String × Guarantee) :=
   , ("unionDistinctComm", .equiv), ("unionDistinctComm@lhs", .equiv)
   , ("unionDistinctAssoc", .equiv), ("unionDistinctAssoc@lhs", .equiv)
   , ("unionDistinctEmpty", .equiv), ("unionDistinctEmpty@lhs", .equiv)
+  , ("unionDistinctSelf", .equiv), ("unionDistinctSelf", .refines)
   , ("intersectComm", .equiv), ("intersectComm@lhs", .equiv)
   , ("intersectAssoc", .equiv), ("intersectAssoc@lhs", .equiv)
   , ("intersectEmpty", .equiv), ("intersectEmpty", .refinesRemoveErr)
   , ("intersectEmpty@lhs", .equiv), ("intersectEmpty@lhs", .refinesRemoveErr)
+  , ("intersectDistinctSelf", .equiv), ("intersectDistinctSelf", .refines)
   , ("exceptEmptyRight", .equiv), ("exceptEmptyRight", .refines)
   , ("exceptEmptyRight@lhs", .equiv), ("exceptEmptyRight@lhs", .refines)
   , ("exceptEmptyLeft", .equiv), ("exceptEmptyLeft", .refinesRemoveErr)
   , ("exceptEmptyLeft@lhs", .equiv), ("exceptEmptyLeft@lhs", .refinesRemoveErr)
+  , ("exceptSelf", .equiv), ("exceptSelf", .refinesRemoveErr)
   , ("distinctIdem", .equiv), ("distinctIdem@lhs", .equiv)
   , ("distinctValues", .equiv), ("distinctValues@lhs", .equiv)
   , ("distinctUnique", .equiv), ("distinctUnique@lhs", .equiv)
@@ -354,6 +357,7 @@ def registered : List (String × Guarantee) :=
   , ("depJoinJoin@lhs", .equiv), ("depJoinJoin@lhs", .refines)
   , ("depJoinValues", .equiv), ("depJoinValues@lhs", .equiv)
   , ("decorrelate", .equiv), ("decorrelate@lhs", .equiv)
+  , ("normalize", .equiv)
   , ("andComm", .equiv)
   , ("orComm", .equiv)
   , ("andAssoc", .equiv)
@@ -367,25 +371,18 @@ def registered : List (String × Guarantee) :=
   , ("andFalse@lhs", .equiv), ("andFalse@lhs", .refinesRemoveErr)
   , ("orTrue", .equiv), ("orTrue", .refinesRemoveErr)
   , ("orTrue@lhs", .equiv), ("orTrue@lhs", .refinesRemoveErr)
+  , ("andSelf", .equiv)
+  , ("orSelf", .equiv)
   , ("iteLit", .equiv), ("iteLit@lhs", .equiv)
+  , ("iteSelf", .equiv), ("iteSelf", .refinesRemoveErr)
   , ("coalesceNull", .equiv), ("coalesceNull@lhs", .equiv)
   , ("coalesceAssoc", .equiv), ("coalesceAssoc@lhs", .equiv)
   , ("coalesceNotNull", .equiv)
+  , ("coalesceSelf", .equiv)
   , ("isNullNotNull", .equiv), ("isNullNotNull", .refinesRemoveErr)
-  , ("and_self", .equiv)
-  , ("or_self", .equiv)
-  , ("coalesce_self", .equiv)
-  , ("ite_self", .refinesRemoveErr)
-  , ("ite_self_equiv", .equiv)
   , ("filter_partition", .refinesRemoveErr)
   , ("filter_partition_refines", .refines)
-  , ("filter_partition_equiv", .equiv)
-  , ("union_distinct_self", .refines)
-  , ("union_distinct_self_equiv", .equiv)
-  , ("intersect_distinct_self", .refines)
-  , ("intersect_distinct_self_equiv", .equiv)
-  , ("except_self", .refinesRemoveErr)
-  , ("except_self_equiv", .equiv) ]
+  , ("filter_partition_equiv", .equiv) ]
 
 #guard registry.flatMap (fun pr => pr.guarantees.map (pr.name, ·)) = registered
 -- `(name, guarantee)` pairs are unique: a report's tallies are merged by `(name, relation)`.
@@ -432,7 +429,8 @@ def booleanForms : Σ ts, Exprs P [.row I1] ts :=
     .cons (.and isOne (bool false)) <| .cons (.or isOne (bool true)) <|
     .cons (.ite (bool true) isOne notNull0) <| .cons (.coalesce (.lit none) isOne) <|
     .cons (.coalesce (.coalesce isOne notNull0) (bool true)) <| .cons (.coalesce (bool true) isOne) <|
-    .cons (.isNull (int 1)) .nil⟩
+    .cons (.isNull (int 1)) <| .cons (.and isOne isOne) <| .cons (.or isOne isOne) <|
+    .cons (.ite isOne isOne isOne) <| .cons (.coalesce isOne isOne) .nil⟩
 
 /-- `a.0 = s.0`, for `s` a subquery's row inside a filter on `a`. -/
 def outerEqSub : Expr P [.row I1, .row I1] .bool := .eq (.var (.there (.here .here))) c0
@@ -528,6 +526,13 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .filter scanA (.and invIsOne (bool false))⟩
   , ⟨_, .filter scanA (.or invIsOne (bool true))⟩
   , ⟨_, .filter scanA (.isNull (.coalesce (call2 .div (int 1) c0) (int 1)))⟩
+  , ⟨_, .filter scanA (.ite invIsOne isOne isOne)⟩
+    -- Self-idempotence / self-cancellation set operations (deterministic/nondeterministic, safe/failing).
+  , ⟨_, .setOp .union false (.limit scanA [] (some 1) 0) (.limit scanA [] (some 1) 0)⟩
+  , ⟨_, .setOp .intersect false scanA scanA⟩
+  , ⟨_, .setOp .intersect false (.limit scanA [] (some 1) 0) (.limit scanA [] (some 1) 0)⟩
+  , ⟨_, .setOp .except true scanA scanA⟩
+  , ⟨_, .setOp .except true failingProject failingProject⟩
     -- `NOT IN` and `IN` over a deterministic and a nondeterministic (`LIMIT 1`) subquery:
     -- the quantified-filter rules, and the dependent joins built from them, at both guarantees.
   , ⟨_, .filter scanA (.not (.quant .any (.scan tA) outerEqSub))⟩

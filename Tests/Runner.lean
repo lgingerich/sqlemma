@@ -841,4 +841,12 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
 #guard answer (query (select [call "abs" [int4 (-9)], call "abs" [numeric "-3.50"]]) 2)
   = r#"{"rows":{"rows":[[9,{"numeric":"3.50"}]],"types":["int4","numeric"]}}"#
 
+-- Nested `UNION ALL` chain with complementary `NULL` columns (as produced by `GROUPING SETS`)
+#guard answer (query
+    (setOp "union" true
+      (setOp "union" true (select [int4 1, nul, nul]) (select [nul, txt "x", nul]))
+      (select [nul, nul, bool true]))
+    3 [key 0 false false, key 1 false false])
+  = r#"{"rows":{"rows":[[1,null,null],[null,"x",null],[null,null,true]],"types":["int4","text","bool"]}}"#
+
 end Sqlemma.Tests.Runner

@@ -58,10 +58,19 @@ def tyName : Ty → String
   | .timestamp => "timestamp"
   | .interval => "interval"
 
-/-- Parse a decimal or scientific floating-point literal (`[+-]? (d+ ('.' d*)? | '.' d+) ([eE] [+-]? d+)?`).
-Returns `none` on malformed syntax; returns `some f` (possibly `±Infinity` on overflow,
-which the caller checks) otherwise. -/
-def parseReal (s : String) : Option Float :=
+/-- Parsed components of a decimal or scientific literal
+`[+-]? (d+ ('.' d*)? | '.' d+) ([eE] [+-]? d+)?`. -/
+structure DecimalParts where
+  neg : Bool
+  intPart : Nat
+  intDigits : Nat
+  fracPart : Nat
+  fracDigits : Nat
+  exp : Int
+
+/-- Parse a decimal or scientific literal into its exact components, returning `none`
+on malformed syntax. Shared by `parseReal` and `parseNumeric`. -/
+def parseDecimalParts (s : String) : Option DecimalParts :=
   let cs := s.toList
   let (neg, cs) := match cs with
     | '-' :: r => (true, r)
@@ -84,62 +93,43 @@ def parseReal (s : String) : Option Float :=
         else some (if eNeg then -(Int.ofNat eVal) else Int.ofNat eVal, r)
       | r => some (0, r)
     match expRes with
-    | none => none
-    | some (_, _ :: _) => none
-    | some (exp, []) =>
-      let mantissa : Nat := intPart * (10 ^ fracDigits) + fracPart
-      if mantissa == 0 then
-        some (if neg then -0.0 else 0.0)
-      else
-        let netExp : Int := exp - Int.ofNat fracDigits
-        -- Guard against absurdly large exponents before calling `Float.ofScientific`.
-        let mag : Float :=
-          if netExp > 350 then 1.0 / 0.0
-          else if netExp < -350 - Int.ofNat (intDigits + fracDigits) then 0.0
-          else if netExp ≥ 0 then Float.ofScientific mantissa false netExp.toNat
-          else Float.ofScientific mantissa true (-netExp).toNat
-        some (if neg then -mag else mag)
+    | some (exp, []) => some { neg, intPart, intDigits, fracPart, fracDigits, exp }
+    | _ => none
+
+/-- Parse a decimal or scientific floating-point literal (`[+-]? (d+ ('.' d*)? | '.' d+) ([eE] [+-]? d+)?`).
+Returns `none` on malformed syntax; returns `some f` (possibly `±Infinity` on overflow,
+which the caller checks) otherwise. -/
+def parseReal (s : String) : Option Float := do
+  let p ← parseDecimalParts s
+  let mantissa : Nat := p.intPart * (10 ^ p.fracDigits) + p.fracPart
+  if mantissa == 0 then
+    some (if p.neg then -0.0 else 0.0)
+  else
+    let netExp : Int := p.exp - Int.ofNat p.fracDigits
+    -- Guard against absurdly large exponents before calling `Float.ofScientific`.
+    let mag : Float :=
+      if netExp > 350 then 1.0 / 0.0
+      else if netExp < -350 - Int.ofNat (p.intDigits + p.fracDigits) then 0.0
+      else if netExp ≥ 0 then Float.ofScientific mantissa false netExp.toNat
+      else Float.ofScientific mantissa true (-netExp).toNat
+    some (if p.neg then -mag else mag)
 
 /-- Parse an exact decimal or scientific literal (`[+-]? (d+ ('.' d*)? | '.' d+) ([eE] [+-]? d+)?`)
 into a `Numeric`, preserving scale. Returns `none` on malformed syntax or absurdly large
 exponents (`|netExp| > 1000`). -/
-def parseNumeric (s : String) : Option Numeric :=
-  let cs := s.toList
-  let (neg, cs) := match cs with
-    | '-' :: r => (true, r)
-    | '+' :: r => (false, r)
-    | r => (false, r)
-  let (intPart, intDigits, cs) := parseDigits cs
-  let (fracPart, fracDigits, cs) := match cs with
-    | '.' :: r => parseDigits r
-    | r => (0, 0, r)
-  if intDigits == 0 && fracDigits == 0 then none
+def parseNumeric (s : String) : Option Numeric := do
+  let p ← parseDecimalParts s
+  let netExp : Int := p.exp - Int.ofNat p.fracDigits
+  if netExp > 1000 || netExp < -1000 then none
   else
-    let expRes : Option (Int × List Char) := match cs with
-      | 'e' :: r | 'E' :: r =>
-        let (eNeg, r) := match r with
-          | '-' :: r' => (true, r')
-          | '+' :: r' => (false, r')
-          | r' => (false, r')
-        let (eVal, eDigits, r) := parseDigits r
-        if eDigits == 0 then none
-        else some (if eNeg then -(Int.ofNat eVal) else Int.ofNat eVal, r)
-      | r => some (0, r)
-    match expRes with
-    | none => none
-    | some (_, _ :: _) => none
-    | some (exp, []) =>
-      let netExp : Int := exp - Int.ofNat fracDigits
-      if netExp > 1000 || netExp < -1000 then none
-      else
-        let mantissa : Nat := intPart * (10 ^ fracDigits) + fracPart
-        if netExp ≥ 0 then
-          let mag : Nat := mantissa * (10 ^ netExp.toNat)
-          let coeff : Int := if neg then -(Int.ofNat mag) else Int.ofNat mag
-          some ⟨coeff, 0⟩
-        else
-          let coeff : Int := if neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
-          some ⟨coeff, (-netExp).toNat⟩
+    let mantissa : Nat := p.intPart * (10 ^ p.fracDigits) + p.fracPart
+    if netExp ≥ 0 then
+      let mag : Nat := mantissa * (10 ^ netExp.toNat)
+      let coeff : Int := if p.neg then -(Int.ofNat mag) else Int.ofNat mag
+      some ⟨coeff, 0⟩
+    else
+      let coeff : Int := if p.neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
+      some ⟨coeff, (-netExp).toNat⟩
 
 /-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]]"` (or ISO `'T'`/`'t'`
 separator) into microseconds since `2000-01-01 00:00:00`. -/
@@ -254,28 +244,21 @@ def promote : (t u : Ty) → Option (Op [t] u)
   | _, _ => none
 
 /-- Explicit (`CAST`) and assignment (`INSERT`) casts of `Postgres`:
-all widening casts plus checked numeric narrowing (`int → int4`, `numeric → int4`,
+all widening casts (`promote`) plus checked numeric narrowing (`int → int4`, `numeric → int4`,
 `numeric → int`, `real → int4`, `real → int`, `real → numeric`), `text → bpchar`,
-and `timestamp → date`. -/
-def explicitCast : (t u : Ty) → Option (Op [t] u)
-  | .int4, .int => some .int4ToInt
-  | .int4, .numeric => some .int4ToNumeric
-  | .int, .numeric => some .intToNumeric
-  | .int4, .real => some .int4ToReal
-  | .int, .real => some .intToReal
-  | .numeric, .real => some .numericToReal
-  | .int, .int4 => some .intToInt4
-  | .numeric, .int4 => some .numericToInt4
-  | .numeric, .int => some .numericToInt
-  | .real, .int4 => some .realToInt4
-  | .real, .int => some .realToInt
-  | .real, .numeric => some .realToNumeric
-  | .bpchar, .text => some .bpcharToText
-  | .text, .bpchar => some .textToBpchar
-  | .date, .timestamp => some .dateToTimestamp
-  | .timestamp, .date => some .timestampToDate
-  | .text, .date => some .textToDate
-  | _, _ => none
+`timestamp → date`, and `text → date`. -/
+def explicitCast (t u : Ty) : Option (Op [t] u) :=
+  promote t u <|> match t, u with
+    | .int, .int4 => some .intToInt4
+    | .numeric, .int4 => some .numericToInt4
+    | .numeric, .int => some .numericToInt
+    | .real, .int4 => some .realToInt4
+    | .real, .int => some .realToInt
+    | .real, .numeric => some .realToNumeric
+    | .text, .bpchar => some .textToBpchar
+    | .timestamp, .date => some .timestampToDate
+    | .text, .date => some .textToDate
+    | _, _ => none
 
 /-- Resolve untyped string literals (`text`) to `date` or `timestamp` when required by
 context (matching PostgreSQL's `unknown` literal resolution, manual §10.1–§10.5). -/

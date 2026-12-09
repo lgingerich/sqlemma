@@ -621,8 +621,9 @@ def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
 /-- Elaborate a plan in context `Γ`, given the tables' schemas. `expected` holds an
 expected type for some output columns, by position; it types bare `NULL`s in
 `values` and `project`, and passes through operators that keep the schema. -/
-def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) :
-    RawPlan → ElabM (Σ s, Plan D Γ s)
+def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) (p : RawPlan)
+    (inferSetOp : Bool := true) : ElabM (Σ s, Plan D Γ s) :=
+  match p with
   | .scan name => match tables name with
     | some s => pure ⟨s, .scan ⟨name, s⟩⟩
     | none => throw (.fail s!"unknown table {name}")
@@ -647,27 +648,17 @@ def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) :
     let c ← coerce fe D.boolTy (← elabExpr (.row (a ++ b) :: Γ) on (some D.boolTy))
     return ⟨_, .join kind l r c⟩
   | .setOp op all left right => do
-    match ← typed? (elabPlan Γ expected left) with
-    | some ⟨sl, l⟩ =>
-      let ⟨sr, r⟩ ← match ← typed? (elabPlan Γ expected right) with
-        | some v => pure v
-        | none => elabPlan Γ (sl.map some) right
-      let c ← commonSchema fe sl sr
-      return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
-    | none =>
-      match ← typed? (elabPlan Γ expected right) with
-      | some ⟨sr, r⟩ =>
-        let ⟨sl, l⟩ ← elabPlan Γ (sr.map some) left
-        let c ← commonSchema fe sl sr
-        return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
-      | none =>
-        let tl ← elabPlanTypes Γ expected left
-        let tr ← elabPlanTypes Γ expected right
-        let merged ← mergeExpected fe tl tr
-        let ⟨sl, l⟩ ← elabPlan Γ merged left
-        let ⟨sr, r⟩ ← elabPlan Γ merged right
-        let c ← commonSchema fe sl sr
-        return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
+    -- Infer known column types once at the outermost `setOp` (avoiding exponential
+    -- retry recursion on nested `UNION ALL` chains with complementary `NULL` columns,
+    -- e.g. `GROUPING SETS`), then elaborate every branch with the merged expected schema.
+    let merged ← if inferSetOp then
+      mergeExpected fe (← elabPlanTypes Γ expected left) (← elabPlanTypes Γ expected right)
+    else
+      pure expected
+    let ⟨sl, l⟩ ← elabPlan Γ merged left false
+    let ⟨sr, r⟩ ← elabPlan Γ merged right false
+    let c ← commonSchema fe sl sr
+    return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
   | .limit input order fetch offset => do
     let ⟨s, p⟩ ← elabPlan Γ expected input
     let keys ← order.mapM (elabSortKey s)

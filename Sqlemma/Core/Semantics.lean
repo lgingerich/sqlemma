@@ -235,6 +235,37 @@ def evalGroupKeys (env : D.Env) {s ks as : Schema D}
       let grp := b.filter fun r => Row.key (r.select cols) == Row.key kv
       Outcomes.map (Row.append kv) (evalAggCalls env aggs grp)
 
+/-- All outcomes of evaluating one window call `call` on a single partition
+`part` of indexed rows: pick any ordering `sorted` of `part` consistent with
+`call.orderBy` and run `evalWinPartition`. -/
+def evalWinPart (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (part : List (Nat × Row D s)) :
+    Outcomes (List (Nat × Option (D.Val ret))) :=
+  { o | ∃ sorted : List (Nat × Row D s),
+      (sorted : Multiset (Nat × Row D s)) = (part : Multiset (Nat × Row D s)) ∧
+      sorted.Pairwise (fun a b => cmpRows call.orderBy a.2 b.2 ≠ .gt) ∧
+      o = evalWinPartition env call sorted }
+
+/-- Evaluate one window call over an indexed list of rows: partition by
+`call.partitionBy`, evaluate every partition symmetrically (`evalListMap`),
+and re-attach the computed values to `indexed`. -/
+def evalWinCall (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (indexed : List (Nat × Row D s)) :
+    Outcomes (List (Option (D.Val ret))) :=
+  let pkeys := (indexed.map fun (_, r) => Row.key (r.select call.partitionBy)).eraseDups
+  (evalListMap pkeys fun k =>
+    let part := indexed.filter fun (_, r) => Row.key (r.select call.partitionBy) == k
+    evalWinPart env call part).map fun parts => attachWinCol indexed parts.flatten
+
+/-- Evaluate a list of window calls over an indexed list of rows, evaluating
+every call symmetrically (`SPEC.md` §6.3). -/
+def evalWinCalls (env : D.Env) {s : Schema D} (indexed : List (Nat × Row D s)) :
+    {ws : Schema D} → WinCalls D s ws → Outcomes (List (Row D ws))
+  | _, .nil => Outcomes.pure (indexed.map fun _ => .nil)
+  | _, .cons c cs =>
+    Outcomes.both (evalWinCall env c indexed) (evalWinCalls env indexed cs) fun col rest =>
+      Outcomes.pure (List.zipWith HList.cons col rest)
+
 /-- All outcomes of a scalar subquery in mode `m` whose plan returned the bag `b`
 (`SPEC.md` §6.4): `ScalarMode.ofRows` on every list presentation of `b`. So no row
 gives `NULL`, one row its value, and more rows an error (`errorOnMany`) or the
@@ -392,6 +423,11 @@ def eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
       Outcomes.map (fun av => ({av} : Bag D _)) (evalAggCalls M.env aggs b)
   | _, .aggregate p (.keys cols) aggs =>
     (eval M ρ p).bind (evalGroupKeys M.env cols aggs)
+  | _, .window p calls =>
+    (eval M ρ p).bind fun b =>
+      overLists b fun xs =>
+        (evalWinCalls M.env (enumRows xs) calls).map fun wrows =>
+          (List.zipWith Row.append xs wrows : Bag D _)
 
 /-- Evaluate the rows of a `values` plan into a bag, evaluating every row
 symmetrically. -/

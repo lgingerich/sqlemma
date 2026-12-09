@@ -101,7 +101,8 @@ def Plan.decorrelated {Γ : Ctx D} : Nat → {s : Schema D} → Plan D Γ s → 
   | _ + 1, _, .values rs => rs.subqueryFree
   | n + 1, _, .filter p e => e.subqueryFree && Plan.decorrelated n p
   | n + 1, _, .project p es => es.subqueryFree && Plan.decorrelated n p
-  | n + 1, _, .distinct p | n + 1, _, .limit p _ _ _ | n + 1, _, .aggregate p _ _ =>
+  | n + 1, _, .distinct p | n + 1, _, .limit p _ _ _ | n + 1, _, .aggregate p _ _
+  | n + 1, _, .window p _ =>
     Plan.decorrelated n p
   | n + 1, _, .join _ l r c => c.subqueryFree && Plan.decorrelated n l && Plan.decorrelated n r
   | n + 1, _, .setOp _ _ l r => Plan.decorrelated n l && Plan.decorrelated n r

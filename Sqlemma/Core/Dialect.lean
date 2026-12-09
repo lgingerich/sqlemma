@@ -85,6 +85,8 @@ structure Dialect where
   aggPermInvariant : {args : List Ty} → {ret : Ty} → AggOp args ret → Bool
   aggDupInsensitive : {args : List Ty} → {ret : Ty} → AggOp args ret → Bool
   aggErrorFree : {args : List Ty} → {ret : Ty} → AggOp args ret → Bool
+  rankTy : Ty
+  ofRank : Nat → Val rankTy
 
 instance (D : Dialect) : DecidableEq D.Ty := D.tyDecEq
 instance (D : Dialect) (t : D.Ty) : DecidableEq (D.Val t) := D.valDecEq t

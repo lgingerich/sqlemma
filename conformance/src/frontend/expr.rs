@@ -5,7 +5,7 @@ use std::rc::Rc;
 use sqlparser::ast::{
     BinaryOperator, CaseWhen, CastKind, DateTimeField, DuplicateTreatment, Expr, Function,
     FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, InTarget, Interval,
-    ObjectNamePart, Query, TypedString, UnaryOperator, Value,
+    ObjectNamePart, Query, TypedString, UnaryOperator, Value, WindowType,
 };
 
 use super::agg::{
@@ -14,16 +14,47 @@ use super::agg::{
 use super::query;
 use super::scope::Scope;
 use super::types::column_type;
-use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
+use super::win::{WinBuilder, translate_window_call};
+use super::{Catalog, Name, Result, fail, ident_name, refuse, unsupported};
 use crate::raw::{IntervalParts, Literal, Operator, Quant, RawExpr, RawPlan, ScalarMode, TypeName};
 use crate::util::variant_name;
 
 /// Translation context for scalar expressions: plain row-level expressions, or post-aggregation
 /// expressions where aggregate calls are extracted into [`AggBuilder`] and non-aggregated columns
-/// must match a `GROUP BY` key.
+/// must match a `GROUP BY` key. When `win` is `Some`, window functions (`OVER (...)`) are
+/// extracted into [`WinBuilder`]; when `None`, window functions are rejected. `order_aliases`
+/// holds `SELECT` output aliases `(name, expr)` for fallback resolution of unqualified identifiers
+/// inside compound `ORDER BY` expressions (empty outside `ORDER BY`).
 pub(crate) enum ExprMode<'a> {
-    Plain,
-    PostAgg(&'a mut AggBuilder),
+    Plain {
+        win: Option<&'a mut WinBuilder>,
+        order_aliases: &'a [(Option<Name>, RawExpr)],
+    },
+    PostAgg {
+        agg: &'a mut AggBuilder,
+        win: Option<&'a mut WinBuilder>,
+        order_aliases: &'a [(Option<Name>, RawExpr)],
+    },
+}
+
+/// Resolve an unqualified identifier `name` against `SELECT` output aliases (used as a fallback in
+/// compound `ORDER BY` expressions when `name` is not in `FROM`). Returns `Ok(None)` if no alias
+/// matches, `Ok(Some(expr))` if all matching aliases compute the same expression, and `Err(fail)`
+/// if ambiguous.
+fn resolve_order_alias(aliases: &[(Option<Name>, RawExpr)], name: &str) -> Result<Option<RawExpr>> {
+    let mut matched: Option<&RawExpr> = None;
+    for (alias, raw) in aliases {
+        if alias.as_deref() == Some(name) {
+            if let Some(prev) = matched {
+                if prev != raw {
+                    return fail(format!("ambiguous output column {name}"));
+                }
+            } else {
+                matched = Some(raw);
+            }
+        }
+    }
+    Ok(matched.cloned())
 }
 
 /// Whether `e` contains any non-window aggregate function call (without descending into
@@ -68,7 +99,14 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
                 }
                 FunctionArguments::None | FunctionArguments::Subquery(_) => false,
             };
-            in_args || f.filter.as_deref().is_some_and(contains_aggregate)
+            let in_over = match &f.over {
+                Some(WindowType::WindowSpec(spec)) => {
+                    spec.partition_by.iter().any(contains_aggregate)
+                        || spec.order_by.iter().any(|o| contains_aggregate(&o.expr))
+                }
+                Some(WindowType::NamedWindow(_)) | None => false,
+            };
+            in_args || in_over || f.filter.as_deref().is_some_and(contains_aggregate)
         }
         Expr::Nested(a)
         | Expr::IsNull(a)
@@ -175,7 +213,15 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
 /// Translates `e`, whose columns are resolved in `scope` and its enclosing query levels; `cat`
 /// names the tables of its subqueries.
 pub(crate) fn expr(cat: &Catalog, scope: &Scope, e: &Expr) -> Result<RawExpr> {
-    expr_in(cat, scope, &mut ExprMode::Plain, e)
+    expr_in(
+        cat,
+        scope,
+        &mut ExprMode::Plain {
+            win: None,
+            order_aliases: &[],
+        },
+        e,
+    )
 }
 
 /// Translates `e` in `mode`, resolving base columns in `scope`.
@@ -189,7 +235,23 @@ pub(crate) fn expr_in(
     mode: &mut ExprMode<'_>,
     e: &Expr,
 ) -> Result<RawExpr> {
-    if let ExprMode::PostAgg(agg) = mode {
+    if let Expr::Function(f) = e
+        && f.over.is_some()
+    {
+        return match mode {
+            ExprMode::Plain { win: Some(wb), .. } => translate_window_call(cat, scope, None, wb, f),
+            ExprMode::PostAgg {
+                agg, win: Some(wb), ..
+            } => translate_window_call(cat, scope, Some(agg), wb, f),
+            ExprMode::Plain { win: None, .. } | ExprMode::PostAgg { win: None, .. } => {
+                fail("window functions are not allowed here")
+            }
+        };
+    }
+    if let ExprMode::PostAgg {
+        agg, order_aliases, ..
+    } = mode
+    {
         if let Expr::Function(f) = e {
             if is_aggregate_call(f) {
                 return agg.translate_agg_call(cat, scope, f);
@@ -204,9 +266,26 @@ pub(crate) fn expr_in(
         {
             return Ok(RawExpr::col(gidx));
         }
-        if matches!(e, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
-            // Validate column existence first so unknown columns still report unknown-column fail.
-            // A column of an enclosing query level is a constant of this one's groups.
+        if let Expr::Identifier(ident) = e {
+            let name = ident_name(ident);
+            match expr(cat, scope, e) {
+                Ok(raw) => {
+                    if matches!(raw, RawExpr::Col { depth: 1.., .. }) {
+                        return Ok(raw);
+                    }
+                    return fail(
+                        "column must appear in the GROUP BY clause or be used in an aggregate function",
+                    );
+                }
+                Err(err) => {
+                    if let Some(raw) = resolve_order_alias(order_aliases, &name)? {
+                        return Ok(raw);
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        if matches!(e, Expr::CompoundIdentifier(_)) {
             let raw = expr(cat, scope, e)?;
             if matches!(raw, RawExpr::Col { depth: 1.., .. }) {
                 return Ok(raw);
@@ -217,7 +296,22 @@ pub(crate) fn expr_in(
         }
     }
     match e {
-        Expr::Identifier(ident) => scope.resolve_column(None, &ident_name(ident)),
+        Expr::Identifier(ident) => {
+            let name = ident_name(ident);
+            match scope.resolve_column(None, &name) {
+                Ok(raw) => Ok(raw),
+                Err(err) => {
+                    let aliases = match mode {
+                        ExprMode::Plain { order_aliases, .. }
+                        | ExprMode::PostAgg { order_aliases, .. } => *order_aliases,
+                    };
+                    if let Some(raw) = resolve_order_alias(aliases, &name)? {
+                        return Ok(raw);
+                    }
+                    Err(err)
+                }
+            }
+        }
         Expr::CompoundIdentifier(parts) => match parts.as_slice() {
             [table, column] => scope.resolve_column(Some(&ident_name(table)), &ident_name(column)),
             _ => unsupported("qualified column name"),
@@ -514,8 +608,8 @@ pub(crate) fn expr_in(
 /// or after aggregation the `Aggregate`'s output row, in which only grouping keys can be read.
 fn enclosing(scope: &Scope, mode: &ExprMode<'_>) -> Rc<Scope> {
     Rc::new(match mode {
-        ExprMode::Plain => scope.clone(),
-        ExprMode::PostAgg(agg) => agg.output_scope(),
+        ExprMode::Plain { .. } => scope.clone(),
+        ExprMode::PostAgg { agg, .. } => agg.output_scope(),
     })
 }
 
@@ -1105,7 +1199,9 @@ fn function(
         null_treatment,
         over,
     } = f;
-    refuse(over.is_some(), "window function")?;
+    if over.is_some() {
+        return fail("window functions are not allowed here");
+    }
     let name = match name.0.as_slice() {
         [ObjectNamePart::Identifier(ident)] => ident_name(ident),
         _ => return unsupported("qualified function name"),

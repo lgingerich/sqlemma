@@ -246,7 +246,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
         cases x with
         | none => rfl
         | some _ => cases h
-  | neg | neg4 | negR | negN | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
+  | neg | neg4 | negR | negN | abs | abs4 | absR | absN | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
   | bpcharToText | textToBpchar | padBpchar _
   | int4ToNumeric | intToNumeric | numericToReal | numericToInt4 | numericToInt | realToNumeric
   | castNumeric _ _
@@ -270,7 +270,7 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     evalOp env f xs ≠ .error () := by
   cases f with
   | neg | add | sub | mul | div | mod
-  | neg4 | add4 | sub4 | mul4 | div4 | mod4
+  | neg4 | add4 | sub4 | mul4 | div4 | mod4 | abs | abs4
   | addR | subR | mulR | divR
   | divN | modN
   | intToInt4 | realToInt4 | realToInt | padBpchar _
@@ -283,7 +283,7 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     | cons x xs =>
       cases xs with
       | nil => intro h; cases h
-  | negR | negN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | numericToReal
+  | negR | negN | absR | absN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | numericToReal
   | bpcharToText | textToBpchar
   | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _
   | roundN1 | roundR1 | upper | lower =>

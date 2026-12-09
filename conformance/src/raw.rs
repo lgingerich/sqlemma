@@ -203,7 +203,7 @@ impl RawExpr {
     }
 
     fn shift(&mut self, cutoff: usize) {
-        self.walk_mut(cutoff, &mut |depth, frames| {
+        self.walk_mut(cutoff, &mut |depth, _, frames| {
             if *depth >= frames {
                 *depth += 1;
             }
@@ -216,7 +216,7 @@ impl RawExpr {
     pub fn reads(&self, frames: usize) -> (bool, bool) {
         let (mut here, mut outer) = (false, false);
         let mut e = self.clone();
-        e.walk_mut(frames, &mut |depth, frames| {
+        e.walk_mut(frames, &mut |depth, _, frames| {
             if *depth == frames {
                 here = true;
             } else if *depth > frames {
@@ -226,11 +226,22 @@ impl RawExpr {
         (here, outer)
     }
 
-    /// Calls `f` on the depth of every column, with the number of frames between the column's
-    /// position and the frame that was at depth `frames` here.
-    fn walk_mut(&mut self, frames: usize, f: &mut impl FnMut(&mut usize, usize)) {
+    /// Remap column indices of the current row frame (`depth == 0` at the root, adjusted across
+    /// binders). Used by the window builder to resolve placeholder window-column references once
+    /// the pre-window schema width is finalized.
+    pub fn remap_depth0(&mut self, f: &mut impl FnMut(&mut usize)) {
+        self.walk_mut(0, &mut |depth, index, frames| {
+            if *depth == frames {
+                f(index);
+            }
+        });
+    }
+
+    /// Calls `f` on the depth and index of every column, with the number of frames between the
+    /// column's position and the frame that was at depth `frames` here.
+    fn walk_mut(&mut self, frames: usize, f: &mut impl FnMut(&mut usize, &mut usize, usize)) {
         match self {
-            RawExpr::Col { depth, .. } => f(depth, frames),
+            RawExpr::Col { depth, index } => f(depth, index, frames),
             RawExpr::Lit(_) | RawExpr::Null(()) => {}
             RawExpr::Op { args, .. } | RawExpr::Call { args, .. } => {
                 for a in args {
@@ -271,7 +282,7 @@ impl RawExpr {
 impl RawPlan {
     /// [`RawExpr::walk_mut`] over the plan's expressions: a node's expressions see its input
     /// row as one more frame, and `VALUES` rows see none (`SPEC.md` §4.3).
-    fn walk_mut(&mut self, frames: usize, f: &mut impl FnMut(&mut usize, usize)) {
+    fn walk_mut(&mut self, frames: usize, f: &mut impl FnMut(&mut usize, &mut usize, usize)) {
         match self {
             RawPlan::Scan(_) | RawPlan::RelRef { .. } => {}
             RawPlan::Values { rows, .. } => {
@@ -302,7 +313,8 @@ impl RawPlan {
             }
             RawPlan::Distinct(input)
             | RawPlan::Limit { input, .. }
-            | RawPlan::Aggregate { input, .. } => input.walk_mut(frames, f),
+            | RawPlan::Aggregate { input, .. }
+            | RawPlan::Window { input, .. } => input.walk_mut(frames, f),
             RawPlan::LetRel { bound, body } => {
                 bound.walk_mut(frames, f);
                 body.walk_mut(frames, f);
@@ -359,6 +371,59 @@ pub struct RawAggCall {
     pub order: Vec<SortKey>,
 }
 
+/// The framing mode of a window specification (`FrameMode` in Core).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RawFrameMode {
+    Rows,
+    Range,
+}
+
+/// One endpoint of a window frame (`FrameBound` in Core).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RawFrameBound {
+    UnboundedPreceding,
+    Preceding(usize),
+    CurrentRow,
+    Following(usize),
+    UnboundedFollowing,
+}
+
+/// A window frame specification (`WinFrame` in Core).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawWinFrame {
+    pub mode: RawFrameMode,
+    pub start_bound: RawFrameBound,
+    pub end_bound: RawFrameBound,
+}
+
+/// A window function over columns of the window node's input plan (`RawWinFn` in Runner).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RawWinFn {
+    RowNumber,
+    Rank,
+    DenseRank,
+    Agg {
+        op: AggOp,
+        args: Vec<usize>,
+        filter: Option<usize>,
+    },
+}
+
+/// One window call over columns of the window node's input plan (`RawWinCall` in Runner).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawWinCall {
+    #[serde(rename = "fn")]
+    pub func: RawWinFn,
+    pub partition_by: Vec<usize>,
+    pub order_by: Vec<SortKey>,
+    pub frame: RawWinFrame,
+}
+
 /// A positional, untyped plan.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -399,6 +464,10 @@ pub enum RawPlan {
         input: Box<RawPlan>,
         group: Option<Vec<usize>>,
         calls: Vec<RawAggCall>,
+    },
+    Window {
+        input: Box<RawPlan>,
+        calls: Vec<RawWinCall>,
     },
     LetRel {
         bound: Box<RawPlan>,

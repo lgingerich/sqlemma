@@ -1307,4 +1307,90 @@ def statSampleR : Plan P [] [.real] :=
 #guard Postgres.aggErrorFree (.statN .varPop) = false
 #guard Postgres.aggErrorFree (.statR .varPop) = false
 
+/-! ## Window functions (`Plan.window`) and `abs` (M5.9) -/
+
+-- `abs` on `int`, `int4`, `real`, `numeric`, `NULL`, and min-int overflow errors
+#guard runE (.call .abs (.cons (int (-42)) .nil)) = some [["42"]]
+#guard runE (.call .abs (.cons (int 0) .nil)) = some [["0"]]
+#guard runE (.call .abs (.cons (null .int) .nil)) = some [["NULL"]]
+#guard runE (.call .abs (.cons (int (-9223372036854775808)) .nil)) = none
+#guard runE (.call .abs4 (.cons (int4 (-7)) .nil)) = some [["7"]]
+#guard runE (.call .abs4 (.cons (int4 (-2147483648)) .nil)) = none
+#guard runE (.call .absR (.cons (.lit (some (-3.5 : Float))) .nil)) = some [["3.500000"]]
+#guard runE (.call .absN (.cons (.lit (some (Postgres.Numeric.mk (-125) 2))) .nil)) = some [["1.25"]]
+
+-- Schema `[int, int]` = `(grp, val)` with ties, duplicates, and `NULL`s
+abbrev II : Schema P := [.int, .int]
+def winInput : Plan P [] II :=
+  .values
+    (.cons (.cons (int 1) (.cons (int 10) .nil))
+    (.cons (.cons (int 1) (.cons (int 10) .nil))
+    (.cons (.cons (int 1) (.cons (int 20) .nil))
+    (.cons (.cons (int 2) (.cons (int 5) .nil))
+    (.cons (.cons (null .int) (.cons (int 7) .nil))
+    (.cons (.cons (null .int) (.cons (null .int) .nil)) .nil))))))
+
+def winEmpty : Plan P [] II := .values .nil
+def colGrp : Col II .int := .here
+def colVal : Col II .int := .there .here
+def skValAsc : SortKey II := ⟨.int, colVal, false, false⟩
+def skGrpAsc : SortKey II := ⟨.int, colGrp, false, false⟩
+def defaultFrame : WinFrame := ⟨.range, .unboundedPreceding, .currentRow⟩
+def rowsUnbCur : WinFrame := ⟨.rows, .unboundedPreceding, .currentRow⟩
+def rowsWin11 : WinFrame := ⟨.rows, .preceding 1, .following 1⟩
+
+-- Empty input produces empty output
+#guard run (.window winEmpty
+  (.cons ⟨.rowNumber, [.int], .cons colGrp .nil, [skValAsc], defaultFrame⟩ .nil))
+  = some []
+
+-- Ties & `NULL`s: `row_number()`, `rank()`, `dense_rank()` partitioned by `grp` ordered by `val`
+#guard run (.window winInput
+  (.cons ⟨.rowNumber, [.int], .cons colGrp .nil, [skValAsc], defaultFrame⟩
+  (.cons ⟨.rank, [.int], .cons colGrp .nil, [skValAsc], defaultFrame⟩
+  (.cons ⟨.denseRank, [.int], .cons colGrp .nil, [skValAsc], defaultFrame⟩ .nil))))
+  = some [
+      ["1", "10", "1", "1", "1"],
+      ["1", "10", "2", "1", "1"],
+      ["1", "20", "3", "3", "2"],
+      ["2", "5", "1", "1", "1"],
+      ["NULL", "7", "1", "1", "1"],
+      ["NULL", "NULL", "2", "2", "2"]]
+
+-- `ROWS` vs `RANGE` peer framing on tied rows `(1, 10), (1, 10), (1, 20)`:
+-- `ROWS` gives running sums 10, 20, 40; `RANGE` includes peers giving 20, 20, 40
+#guard run (.window winInput
+  (.cons ⟨.agg .sum8 (.cons colVal .nil) none, [.int], .cons colGrp .nil, [skValAsc], rowsUnbCur⟩
+  (.cons ⟨.agg .sum8 (.cons colVal .nil) none, [.int], .cons colGrp .nil, [skValAsc], defaultFrame⟩ .nil)))
+  = some [
+      ["1", "10", "10.000000", "20.000000"],
+      ["1", "10", "20.000000", "20.000000"],
+      ["1", "20", "40.000000", "40.000000"],
+      ["2", "5", "5.000000", "5.000000"],
+      ["NULL", "7", "7.000000", "7.000000"],
+      ["NULL", "NULL", "7.000000", "7.000000"]]
+
+-- Sliding frame `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING` and multiple calls with different
+-- `PARTITION BY` / `ORDER BY` re-attached to the same input row
+#guard run (.window winInput
+  (.cons ⟨.agg (.max .int) (.cons colVal .nil) none, [.int], .cons colGrp .nil, [skValAsc], rowsWin11⟩
+  (.cons ⟨.rank, [], .nil, [skValAsc], defaultFrame⟩ .nil)))
+  = some [
+      ["1", "10", "10", "3"],
+      ["1", "10", "20", "3"],
+      ["1", "20", "20", "5"],
+      ["2", "5", "5", "1"],
+      ["NULL", "7", "7", "2"],
+      ["NULL", "NULL", "7", "6"]]
+
+-- Erroring aggregate inside a window propagates `.error ()`
+def errAggDialect : Dialect := { Postgres with
+  evalAgg := fun _ _ _ => throw ()
+}
+
+#guard (exec () ⟨fun _ => []⟩ .nil
+  (.window (D := errAggDialect)
+    (.values (.cons (.cons (.lit (D := errAggDialect) (t := .int) (some (1 : Int64))) .nil) .nil))
+    (.cons ⟨.agg .countStar .nil none, [], .nil, [], defaultFrame⟩ .nil))).isOk = false
+
 end Sqlemma.Tests

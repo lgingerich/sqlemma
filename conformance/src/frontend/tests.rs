@@ -760,7 +760,7 @@ fn unsupported_constructs_name_the_construct() {
         ("SELECT a ILIKE 'x' FROM t1", "expression ILike"),
         ("SELECT ~a FROM t1", "unary operator BitwiseNot"),
         ("SELECT a & b FROM t1", "binary operator BitwiseAnd"),
-        ("SELECT row_number() OVER () FROM t1", "window function"),
+        ("SELECT lag(a) OVER () FROM t1", "window function"),
         ("SELECT a FROM t1 LIMIT a", "limit expression"),
         ("SELECT * FROM v", "view"),
         (
@@ -1876,4 +1876,74 @@ fn grouping_sets_mixed_single_and_errors() {
     assert!(fails("SELECT GROUPING(a) FROM t1").contains("GROUPING"));
     assert!(fails("SELECT a FROM t1 WHERE GROUPING(a) = 0 GROUP BY a").contains("GROUPING"));
     assert!(fails("SELECT GROUPING() FROM t1 GROUP BY a").contains("GROUPING"));
+}
+
+#[test]
+fn window_functions_lowering_and_errors() {
+    // Ranking and aggregate window functions over plain and aggregated/ROLLUP queries.
+    let w1 = query(
+        "SELECT a, row_number() OVER (PARTITION BY b ORDER BY c), \
+         rank() OVER (ORDER BY a DESC), dense_rank() OVER () FROM t1",
+    )
+    .unwrap();
+    assert_eq!(w1.width, 4);
+    assert!(matches!(w1.plan, RawPlan::Project { .. }));
+
+    let w2 = query(
+        "SELECT b, sum(a) OVER (PARTITION BY b ORDER BY c \
+         ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t1",
+    )
+    .unwrap();
+    assert_eq!(w2.width, 2);
+
+    // Aggregate inside window aggregate (TPC-DS Q12/Q51/Q53 pattern).
+    let w3 = query("SELECT b, avg(sum(a)) OVER (PARTITION BY b) FROM t1 GROUP BY b").unwrap();
+    assert_eq!(w3.width, 2);
+
+    // ROLLUP + rank() OVER + ORDER BY referencing SELECT alias inside CASE (TPC-DS Q36/Q70/Q86).
+    let w4 = query(
+        "SELECT a, b, grouping(a) + grouping(b) AS lochierarchy, \
+         rank() OVER (PARTITION BY grouping(a) + grouping(b), \
+           CASE WHEN grouping(b) = 0 THEN a END ORDER BY sum(c) DESC) AS rnk \
+         FROM t1 GROUP BY ROLLUP(a, b) \
+         ORDER BY lochierarchy DESC, CASE WHEN lochierarchy = 0 THEN a END, rnk",
+    )
+    .unwrap();
+    assert_eq!(w4.width, 4);
+
+    // Unsupported window features report stable reasons.
+    assert_eq!(
+        unsupported_reason("SELECT sum(a) OVER w FROM t1 WINDOW w AS (PARTITION BY b)"),
+        "window clause"
+    );
+    assert_eq!(
+        unsupported_reason(
+            "SELECT sum(a) OVER (ORDER BY b GROUPS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t1"
+        ),
+        "window frame groups"
+    );
+    assert_eq!(
+        unsupported_reason(
+            "SELECT sum(a) OVER (ORDER BY b RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t1"
+        ),
+        "range frame with offset"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT sum(DISTINCT a) OVER () FROM t1"),
+        "window aggregate distinct"
+    );
+
+    // Disallowed placements & invalid frame bounds fail.
+    assert!(fails("SELECT a FROM t1 WHERE row_number() OVER () = 1").contains("window"));
+    assert!(fails("SELECT a FROM t1 GROUP BY row_number() OVER ()").contains("window"));
+    assert!(fails("SELECT a FROM t1 GROUP BY a HAVING rank() OVER () = 1").contains("window"));
+    assert!(fails("SELECT sum(rank() OVER ()) OVER () FROM t1").contains("window"));
+    assert!(
+        fails("SELECT sum(a) OVER (ROWS BETWEEN UNBOUNDED FOLLOWING AND CURRENT ROW) FROM t1")
+            .contains("UNBOUNDED FOLLOWING")
+    );
+    assert!(
+        fails("SELECT sum(a) OVER (ROWS BETWEEN CURRENT ROW AND UNBOUNDED PRECEDING) FROM t1")
+            .contains("UNBOUNDED PRECEDING")
+    );
 }

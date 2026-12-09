@@ -156,7 +156,29 @@ impl AggBuilder {
     /// Translate a post-aggregation expression (in `SELECT`, `HAVING`, or `ORDER BY`).
     pub(crate) fn translate_post_expr(&mut self, cat: &Catalog, e: &Expr) -> Result<RawExpr> {
         let scope = self.base_scope.clone();
-        let mut mode = ExprMode::PostAgg(self);
+        let mut mode = ExprMode::PostAgg {
+            agg: self,
+            win: None,
+            order_aliases: &[],
+        };
+        expr_in(cat, &scope, &mut mode, e)
+    }
+
+    /// Translate a post-aggregation expression where window functions are allowed (`SELECT` or
+    /// `ORDER BY`).
+    pub(crate) fn translate_post_expr_with_win(
+        &mut self,
+        cat: &Catalog,
+        win: &mut super::win::WinBuilder,
+        order_aliases: &[(Option<super::Name>, RawExpr)],
+        e: &Expr,
+    ) -> Result<RawExpr> {
+        let scope = self.base_scope.clone();
+        let mut mode = ExprMode::PostAgg {
+            agg: self,
+            win: Some(win),
+            order_aliases,
+        };
         expr_in(cat, &scope, &mut mode, e)
     }
 
@@ -483,15 +505,11 @@ impl AggBuilder {
         }
     }
 
-    /// Assemble the `Project → Aggregate → [Filter (HAVING)] → Project → [Distinct]` plan
-    /// (or `LetRel (Project) → UNION ALL of per-grouping-set Aggregates → ...` when there are
-    /// multiple grouping sets).
-    pub(crate) fn finish(
-        self,
-        mut post_exprs: Vec<RawExpr>,
-        extra: Vec<RawExpr>,
-        distinct: bool,
-    ) -> RawPlan {
+    /// Assemble the `Project → Aggregate → [Filter (HAVING)]` plan (or `LetRel (Project) →
+    /// UNION ALL of per-grouping-set Aggregates → ...` when there are multiple grouping sets),
+    /// returning the plan and its output width.
+    pub(crate) fn finish_base(self) -> (RawPlan, usize) {
+        let width = self.group_exprs.len() + self.post_items.len();
         let pre = RawPlan::Project {
             input: Box::new(self.base_input),
             exprs: self.pre_exprs,
@@ -539,15 +557,6 @@ impl AggBuilder {
                 pred,
             };
         }
-        post_exprs.extend(extra);
-        let project = RawPlan::Project {
-            input: Box::new(plan),
-            exprs: post_exprs,
-        };
-        if distinct {
-            RawPlan::Distinct(Box::new(project))
-        } else {
-            project
-        }
+        (plan, width)
     }
 }

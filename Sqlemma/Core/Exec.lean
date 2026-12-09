@@ -102,6 +102,27 @@ def execGroupKeys (env : D.Env) {s ks as : Schema D}
     let av ← execAggCalls env aggs grp
     pure (Row.append kv av)
 
+/-- Evaluate one window call over an indexed list of rows, sorting each
+partition stably by `call.orderBy`. -/
+def execWinCall (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (indexed : List (Nat × Row D s)) :
+    Except Unit (List (Option (D.Val ret))) := do
+  let pkeys := (indexed.map fun (_, r) => Row.key (r.select call.partitionBy)).eraseDups
+  let parts ← pkeys.mapM fun k =>
+    let part := indexed.filter fun (_, r) => Row.key (r.select call.partitionBy) == k
+    let sorted := part.mergeSort fun a b => cmpRows call.orderBy a.2 b.2 != .gt
+    evalWinPartition env call sorted
+  pure (attachWinCol indexed parts.flatten)
+
+/-- Evaluate a list of window calls over an indexed list of rows. -/
+def execWinCalls (env : D.Env) {s : Schema D} (indexed : List (Nat × Row D s)) :
+    {ws : Schema D} → WinCalls D s ws → Except Unit (List (Row D ws))
+  | _, .nil => pure (indexed.map fun _ => .nil)
+  | _, .cons c cs => do
+    let col ← execWinCall env c indexed
+    let rest ← execWinCalls env indexed cs
+    pure (List.zipWith HList.cons col rest)
+
 /-- Evaluate a join of kind `k` one left row at a time (`SPEC.md` §12, "Per-left-row
 join semantics"): for each row `x` of `ls`, take the right rows `right x`, evaluate
 the condition `p x y` on every right row `y`, and let `DepKind.joinRows` make
@@ -269,6 +290,10 @@ def exec (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
   | _, .aggregate p (.keys cols) aggs => do
     let rows ← exec env db ρ p
     execGroupKeys env cols aggs rows
+  | _, .window p calls => do
+    let rows ← exec env db ρ p
+    let wrows ← execWinCalls env (enumRows rows) calls
+    pure (List.zipWith Row.append rows wrows)
 
 /-- Evaluate the rows of a `values` plan. -/
 def execRows (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
@@ -361,6 +386,7 @@ def Plan.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
   | _, .setOp o all l r => .setOp o all (Plan.hoist env db ρ l) (Plan.hoist env db ρ r)
   | _, .limit p keys fetch offset => .limit (Plan.hoist env db ρ p) keys fetch offset
   | _, .aggregate p g aggs => .aggregate (Plan.hoist env db ρ p) g aggs
+  | _, .window p calls => .window (Plan.hoist env db ρ p) calls
   | _, .depJoin k l r c => .depJoin k (Plan.hoist env db ρ l) r (Expr.hoist env db ρ c)
   | _, .letRel b body => .letRel (Plan.hoist env db ρ b) body
   | _, .relRef v => .relRef v

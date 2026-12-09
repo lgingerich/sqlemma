@@ -149,6 +149,7 @@ def Plan.nodes {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List (Σ s, Pla
   | _, .setOp op all l r => ⟨_, .setOp op all l r⟩ :: (Plan.nodes l ++ Plan.nodes r)
   | _, .limit p keys fetch offset => ⟨_, .limit p keys fetch offset⟩ :: Plan.nodes p
   | _, .aggregate p grp aggs => ⟨_, .aggregate p grp aggs⟩ :: Plan.nodes p
+  | _, .window p calls => ⟨_, .window p calls⟩ :: Plan.nodes p
   | _, .depJoin k l r c => ⟨_, .depJoin k l r c⟩ :: Plan.nodes l
   | _, .letRel b body => ⟨_, .letRel b body⟩ :: Plan.nodes b
   | _, .relRef v => [⟨_, .relRef v⟩]

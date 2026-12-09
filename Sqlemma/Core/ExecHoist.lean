@@ -204,6 +204,7 @@ theorem exec_rename (env : D.Env) (db : DB D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     cases grp with
     | scalar => simp only [Plan.rename, exec, exec_rename env db h p]
     | keys _ => simp only [Plan.rename, exec, exec_rename env db h p]
+  | _, .window p _ => by simp only [Plan.rename, exec, exec_rename env db h p]
 
 /-- Executing renamed `VALUES` rows under an agreeing valuation gives the same result. -/
 theorem execRows_rename (env : D.Env) (db : DB D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
@@ -329,5 +330,6 @@ theorem exec_hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) 
     cases grp with
     | scalar => simp only [Plan.hoist, exec, exec_hoist env db ρ p]
     | keys _ => simp only [Plan.hoist, exec, exec_hoist env db ρ p]
+  | _, .window p _ => by simp only [Plan.hoist, exec, exec_hoist env db ρ p]
 
 end Sqlemma

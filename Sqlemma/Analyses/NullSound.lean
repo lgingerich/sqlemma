@@ -612,6 +612,10 @@ theorem eval_notNullColsWith [LawfulDialect D] (C : List (Constraint D)) (M : Mo
     simp only [Plan.notNullColsWith, List.nil_append] at h
     rw [ColSet.contains_ofFn] at h
     cases h
+  | _, .window _ _, _, _, _, _, _, _, h => by
+    simp only [Plan.notNullColsWith] at h
+    rw [ColSet.contains_ofFn] at h
+    cases h
   | _, .aggregate p (.keys cols) aggs, b, hb, r, hr, t, i, h => by
     simp only [eval] at hb
     obtain ⟨b₀, hb₀, hgk⟩ := Outcomes.ok_mem_bind.mp hb

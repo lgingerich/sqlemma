@@ -132,6 +132,54 @@ def AggCalls.decEq {s : Schema D} : {rs : Schema D} → DecidableEq (AggCalls D 
 
 instance {s rs : Schema D} : DecidableEq (AggCalls D s rs) := AggCalls.decEq
 
+instance {s : Schema D} {ret : D.Ty} : DecidableEq (WinFn D s ret) := fun f₁ f₂ =>
+  match f₁, f₂ with
+  | .rowNumber, .rowNumber => isTrue rfl
+  | .rank, .rank => isTrue rfl
+  | .denseRank, .denseRank => isTrue rfl
+  | .agg (args := a₁) op₁ cols₁ flt₁, .agg (args := a₂) op₂ cols₂ flt₂ =>
+    if ha : a₁ = a₂ then by
+      subst ha
+      if hop : op₁ = op₂ then
+        if hc : cols₁ = cols₂ then
+          if hf : flt₁ = flt₂ then
+            exact isTrue (by subst hop; subst hc; subst hf; rfl)
+          else exact isFalse fun h => hf (by cases h; rfl)
+        else exact isFalse fun h => hc (by cases h; rfl)
+      else exact isFalse fun h => hop (by cases h; rfl)
+    else isFalse fun h => ha (by cases h; rfl)
+  | .rowNumber, .rank | .rowNumber, .denseRank | .rowNumber, .agg _ _ _
+  | .rank, .rowNumber | .rank, .denseRank | .rank, .agg _ _ _
+  | .denseRank, .rowNumber | .denseRank, .rank | .denseRank, .agg _ _ _
+  | .agg _ _ _, .rowNumber | .agg _ _ _, .rank | .agg _ _ _, .denseRank => isFalse nofun
+
+instance {s : Schema D} {ret : D.Ty} : DecidableEq (WinCall D s ret) := fun w₁ w₂ => by
+  cases w₁ with | mk fn₁ ps₁ pb₁ ob₁ fr₁ =>
+  cases w₂ with | mk fn₂ ps₂ pb₂ ob₂ fr₂ =>
+  if hps : ps₁ = ps₂ then
+    subst hps
+    if hfn : fn₁ = fn₂ then
+      if hpb : pb₁ = pb₂ then
+        if hob : ob₁ = ob₂ then
+          if hfr : fr₁ = fr₂ then
+            exact isTrue (by subst hfn; subst hpb; subst hob; subst hfr; rfl)
+          else exact isFalse fun h => hfr (by cases h; rfl)
+        else exact isFalse fun h => hob (by cases h; rfl)
+      else exact isFalse fun h => hpb (by cases h; rfl)
+    else exact isFalse fun h => hfn (by cases h; rfl)
+  else exact isFalse fun h => hps (by cases h; rfl)
+
+def WinCalls.decEq {s : Schema D} : {ws : Schema D} → DecidableEq (WinCalls D s ws)
+  | [], .nil, .nil => isTrue rfl
+  | _ :: _, .cons c₁ cs₁, .cons c₂ cs₂ =>
+    if hc : c₁ = c₂ then
+      match WinCalls.decEq cs₁ cs₂ with
+      | isTrue hcs => isTrue (hc ▸ hcs ▸ rfl)
+      | isFalse hcs => isFalse fun h => by cases h; exact hcs rfl
+    else isFalse fun h => by cases h; exact hc rfl
+
+instance {s ws : Schema D} : DecidableEq (WinCalls D s ws) := WinCalls.decEq
+
 /-! ## Mutual IR family: `Expr`, `Exprs`, `Plan`, `Rows` -/
 
 mutual
@@ -306,6 +354,16 @@ def Plan.beq {Γ : Ctx D} {s₁ s₂ : Schema D} (p₁ : Plan D Γ s₁) (p₂ :
         else false
       else false
     | _ => false
+  | .window (s := s₁) (ws := ws₁) p₁ calls₁ =>
+    match p₂ with
+    | .window (s := s₂) (ws := ws₂) p₂ calls₂ =>
+      if hs : s₁ = s₂ then
+        if hws : ws₁ = ws₂ then
+          match hs, hws with
+          | rfl, rfl => Plan.beq p₁ p₂ && decide (calls₁ = calls₂)
+        else false
+      else false
+    | _ => false
   | .depJoin (a := a₁) (b := b₁) k₁ l₁ r₁ c₁ =>
     match p₂ with
     | .depJoin (a := a₂) (b := b₂) k₂ l₂ r₂ c₂ =>
@@ -414,6 +472,8 @@ theorem Plan.beq_refl : {Γ : Ctx D} → {s : Schema D} → (p : Plan D Γ s) �
   | _, _, .limit p _ _ _ => by
     simp only [Plan.beq, dite_true, Plan.beq_refl p, decide_true, Bool.and_true]
   | _, _, .aggregate p _ _ => by
+    simp only [Plan.beq, dite_true, Plan.beq_refl p, decide_true, Bool.and_true]
+  | _, _, .window p _ => by
     simp only [Plan.beq, dite_true, Plan.beq_refl p, decide_true, Bool.and_true]
   | _, _, .depJoin _ l r c => by
     simp only [Plan.beq, dite_true, Plan.beq_refl l, Plan.beq_refl r, Expr.beq_refl c,
@@ -646,6 +706,21 @@ theorem Plan.eq_of_beq_aux {Γ : Ctx D} {s₁ s₂ : Schema D} (p₁ : Plan D Γ
             have hp : p₁ = p₂ := Plan.eq_of_beq_aux p₁ p₂ rfl h.1.1
             rw [hp, h.1.2, h.2]
           · cases h
+        · cases h
+      · cases h
+    | _ => simp only [Plan.beq, Bool.false_eq_true] at h
+  | .window p₁ calls₁ => fun p₂ hs h => by
+    cases p₂ with
+    | window p₂ calls₂ =>
+      simp only [Plan.beq] at h
+      split at h
+      · rename_i hs'; cases hs'
+        split at h
+        · rename_i hws; cases hws
+          cases hs
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+          have hp : p₁ = p₂ := Plan.eq_of_beq_aux p₁ p₂ rfl h.1
+          rw [hp, h.2]
         · cases h
       · cases h
     | _ => simp only [Plan.beq, Bool.false_eq_true] at h

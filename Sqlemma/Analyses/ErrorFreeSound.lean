@@ -191,6 +191,7 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
       fun _ _ _ _ ⟨_, _, heq⟩ => by cases heq
   | _, .limit p _ _ _, h =>
     Outcomes.error_not_mem_bind (eval_errorFree M ρ p h) fun _ _ ⟨_, _, _, heq⟩ => by cases heq
+  | _, .window _ _, h => by cases h
   | _, .aggregate p .scalar aggs, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h
     exact Outcomes.error_not_mem_bind (eval_errorFree M ρ p h.1) fun b _ =>

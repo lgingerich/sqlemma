@@ -583,6 +583,10 @@ inductive Op : List Ty → Ty → Type where
   | pos4 : Op [.int4] .int4
   /-- Unary minus on 32-bit integers (`int4`). -/
   | neg4 : Op [.int4] .int4
+  | abs : Op [.int] .int
+  | abs4 : Op [.int4] .int4
+  | absR : Op [.real] .real
+  | absN : Op [.numeric] .numeric
   /-- `+` on 32-bit integers (`int4`). -/
   | add4 : Op [.int4, .int4] .int4
   /-- `-` on 32-bit integers (`int4`). -/
@@ -1134,6 +1138,12 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
     strict2 (a := .text) (b := .text) (r := .text) (fun (x y : String) => .ok (some (x ++ y))) xs
   | .pos4, .cons x .nil => .ok x
   | .neg4, xs => strict1 (a := .int4) (r := .int4) (fun x => checked4 (-x.toInt)) xs
+  | .abs, xs => strict1 (a := .int) (r := .int) (fun x => checked (Int.ofNat x.toInt.natAbs)) xs
+  | .abs4, xs => strict1 (a := .int4) (r := .int4) (fun x => checked4 (Int.ofNat x.toInt.natAbs)) xs
+  | .absR, xs => strict1 (a := .real) (r := .real) (fun (x : Float) => .ok (some x.abs)) xs
+  | .absN, xs =>
+    strict1 (a := .numeric) (r := .numeric)
+      (fun x => .ok (some { x with coeff := Int.ofNat x.coeff.natAbs })) xs
   | .add4, xs => int4_2 (fun x y => checked4 (x.toInt + y.toInt)) xs
   | .sub4, xs => int4_2 (fun x y => checked4 (x.toInt - y.toInt)) xs
   | .mul4, xs => int4_2 (fun x y => checked4 (x.toInt * y.toInt)) xs
@@ -1257,7 +1267,7 @@ widening casts, `bpchar ↔ text` casts, comparisons, concatenation, 2-argument 
 (invalid escape sequence or character), and 3-argument `SUBSTRING` (negative length) can fail. -/
 def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .neg | .add | .sub | .mul | .div | .mod
-  | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4
+  | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4 | .abs | .abs4
   | .addR | .subR | .mulR | .divR
   | .divN | .modN
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
@@ -1265,8 +1275,8 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .dateSubDate
   | .like | .likeEscape | .substringFromFor
   | .textToDate | .roundN2 => false
-  | .pos | .pos4 | .posR | .negR
-  | .posN | .negN | .addN | .subN | .mulN
+  | .pos | .pos4 | .posR | .negR | .absR
+  | .posN | .negN | .absN | .addN | .subN | .mulN
   | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .numericToReal
   | .bpcharToText | .textToBpchar
   | .dateToTimestamp | .timestampToDate
@@ -1632,5 +1642,7 @@ def Postgres : Dialect where
   aggPermInvariant := Postgres.aggPermInvariant
   aggDupInsensitive := Postgres.aggDupInsensitive
   aggErrorFree := Postgres.aggErrorFree
+  rankTy := .int
+  ofRank n := Int64.ofInt (Int.ofNat n)
 
 end Sqlemma

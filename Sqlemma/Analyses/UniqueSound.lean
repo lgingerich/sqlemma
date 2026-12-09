@@ -574,6 +574,7 @@ theorem Plan.atMostOneRow_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
     obtain ⟨_, _, hout⟩ := Outcomes.ok_mem_map.mp hmap
     subst hout
     simp only [Multiset.card_singleton, Nat.le_refl]
+  | _, .window _ _, h => by cases h
   | _, .aggregate p (.keys _) _, h => fun M hM ρ b hb => by
     simp only [Plan.atMostOneRow] at h
     simp only [eval] at hb
@@ -1137,6 +1138,7 @@ theorem Plan.uniqueKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     obtain ⟨_, _, hout⟩ := Outcomes.ok_mem_map.mp hmap
     subst hout
     simp only [Multiset.map_singleton, Multiset.nodup_singleton]
+  | _, _, .window _ _, _, h => by cases h
   | _, _, .aggregate p (.keys _) _, _, h => fun M hM ρ b hb => by
     simp only [Plan.uniqueKeys, Bool.or_eq_true] at h
     simp only [eval] at hb
@@ -1187,7 +1189,8 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
   | _, _, _, .join .full _ _ _, _, _, h => fun M hM ρ b hb _ hr₁ _ hr₂ hkey =>
     funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
-  | _, _, _, .aggregate _ _ _, _, _, h | _, _, _, .join .mark _ _ _, _, _, h
+  | _, _, _, .aggregate _ _ _, _, _, h | _, _, _, .window _ _, _, _, h
+  | _, _, _, .join .mark _ _ _, _, _, h
   | _, _, _, .join .mark2 _ _ _, _, _, h | _, _, _, .join .single _ _ _, _, _, h
   | _, _, _, .depJoin .inner _ _ _, _, _, h | _, _, _, .depJoin .left _ _ _, _, _, h
   | _, _, _, .depJoin .mark _ _ _, _, _, h | _, _, _, .depJoin .mark2 _ _ _, _, _, h

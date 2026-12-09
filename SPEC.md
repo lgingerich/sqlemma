@@ -30,7 +30,7 @@ The proofs are relative to the following, which are trusted and not proved:
 | Trusted component | How it is checked instead |
 |---|---|
 | Lean kernel | Replayed per module by `leanchecker` in `lake test` (§13) |
-| The semantics (`Core/Semantics.lean`), `Core/Lawful.lean`, `Guarantee` (`Core/Guarantee.lean`), and the compute helpers `eval`/`evalQ` directly call (`truthOf`, `ofTruth`, `kleeneAnd`, `kleeneOr`, `kleeneNot`, `Row.key` in `Core/Dialect.lean`; `SortKey.cmpVal`, `cmpRows`, `sliceRows`, `JoinKind.out`, `DepKind.toJoin`, `DepKind.joinRows` in `Core/Plan.lean`; `Valuation.lookupRel` in `Core/Ctx.lean`) | Conformance suites (§9); concrete examples pinned as tests |
+| The semantics (`Core/Semantics.lean`), `Core/Lawful.lean`, `Guarantee` (`Core/Guarantee.lean`), and the compute helpers `eval`/`evalQ` directly call (`truthOf`, `ofTruth`, `kleeneAnd`, `kleeneOr`, `kleeneNot`, `Row.key` in `Core/Dialect.lean`; `SortKey.cmpVal`, `cmpRows`, `sliceRows`, `JoinKind.out`, `DepKind.toJoin`, `DepKind.joinRows`, `enumRows`, `groupPeerRuns`, `winFrameRange`, `evalWinFn`, `evalWinPartition`, `attachWinCol` in `Core/Plan.lean`; `Valuation.lookupRel` in `Core/Ctx.lean`) | Conformance suites (§9); concrete examples pinned as tests |
 | The dialect instance's model of each built-in function | Conformance suites |
 | The statement of each theorem | Human review; every law carries a prose docstring to compare against |
 
@@ -150,6 +150,7 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type
   | project : Plan D Γ s → Exprs D (.row s :: Γ) s' → Plan D Γ s'
   | distinct : Plan D Γ s → Plan D Γ s
   | aggregate : Plan D Γ s → Group s ks → AggCalls s as → Plan D Γ (ks ++ as)
+  | window : Plan D Γ s → WinCalls D s ws → Plan D Γ (s ++ ws)
   | join : (k : JoinKind) → Plan D Γ a → Plan D Γ b →
       Expr D (.row (a ++ b) :: Γ) D.boolTy → Plan D Γ (k.out D a b)
   | depJoin : (k : DepKind) → Plan D Γ a → Plan D (.row a :: Γ) b →
@@ -176,6 +177,7 @@ structure Query (D : Dialect) (out : Schema D) where
 
 - `SortKey s` is a column of `s` with `desc` and `nullsFirst`. Sorting and grouping take **columns, not expressions**; a `project` underneath computes anything more complex.
 - `AggCall s ret` holds an aggregate function, its argument columns, `distinct`, an optional Boolean filter column, and a list of sort keys.
+- `WinCall D s ret` holds a window function (`WinFn`: `rowNumber`, `rank`, `denseRank`, or an aggregate over argument columns and an optional Boolean filter column), partition columns (`Cols s partSchema`), sort keys (`List (SortKey s)`), and a `WinFrame` (`rows | range` mode with `FrameBound` start/end). Like `AggCalls`, `WinCalls` takes columns only (a `project` underneath computes expressions) and lives outside the mutual `Expr`/`Plan` block.
 - `Group s ks` is either `scalar` (no keys; always exactly one output row) or `keys cols` (one row per non-empty group).
 - `JoinKind` grows to `inner | left | full | semi | anti | antiNA | mark | mark2 | single`. `k.out` gives `a ++ b` for `inner`, `left`, `full` and `single`; `a` for `semi`, `anti` and `antiNA`; `a ++ [boolTy]` for the mark kinds.
 - `DepKind` is `JoinKind` without `full` (`inner | left | semi | anti | antiNA | mark | mark2 | single`), with `DepKind.toJoin : DepKind → JoinKind`. A dependent `full` join is unrepresentable rather than given a meaning: its unmatched right rows would have to exist independently of the left row they were computed for, PostgreSQL rejects it (`FULL JOIN LATERAL` with a reference to the left side: "the combining JOIN type must be INNER or LEFT for a LATERAL reference"), and no suite could validate a semantics invented for it.
@@ -242,6 +244,9 @@ structure Dialect where
   aggPermInvariant  : AggOp args ret → Bool
   aggDupInsensitive : AggOp args ret → Bool
   aggErrorFree      : AggOp args ret → Bool
+
+  rankTy    : Ty                                                        -- M5.9: ranking window functions
+  ofRank    : Nat → Val rankTy
 ```
 
 `LawfulDialect D` states:
@@ -373,6 +378,7 @@ Expressions are deterministic except through the subqueries they contain. Choice
 - the representative returned for a key class when `gkey` is not injective
 - `limit`, and the ordering at the query root, when the sort keys do not totally order the input
 - order-sensitive aggregates without a total order on their input
+- window functions (`window`) when a partition's `orderBy` keys do not totally order the partition
 - `scalar` in `anyRow` mode
 
 ### 6.3 Errors
@@ -413,6 +419,7 @@ On a query with a constant subexpression that can fail, PostgreSQL is therefore 
 | `join inner/left/full` | Pairs on which the condition is `TRUE`; unmatched rows padded with `NULL` on the outer sides |
 | `setOp` | Per key class with multiplicities `m`, `n`: `UNION ALL` gives `m + n` (distinct: `1` if `m + n > 0`); `INTERSECT ALL` gives `min m n` with representatives from `bl + br` (distinct: `1` if `m > 0 ∧ n > 0`); `EXCEPT ALL` gives `m − n` floored at zero with representatives from `bl` (distinct: `1` if `m > 0 ∧ n = 0`, never keeping a key present on the right) |
 | `aggregate p g aggs` | For `keys`: one row per non-empty key class. For `scalar`: exactly one row. Each call filters, projects its arguments, deduplicates by key if `distinct`, takes any permutation consistent with its sort keys, and applies `evalAgg` |
+| `window p calls` | For any list presentation of `p`, each call partitions by `partitionBy`, takes any permutation of each partition consistent with `orderBy`, evaluates `rowNumber`/`rank`/`denseRank` or framed `evalAgg` (`rows` or `range` peer groups), and appends the computed columns to each input row |
 | `limit p keys fetch offset` | Any ordering of `p` consistent with `keys`; drop `offset` rows, keep `fetch` |
 | `join semi` / `anti` | Left rows with some / no right row making the condition `TRUE` |
 | `join antiNA` | Left rows for which the condition is `FALSE` on every right row |
@@ -942,8 +949,8 @@ Everything in the Subqueries row of §2, and §8.2.
 
 Data-driven expansion of PostgreSQL **read-query** coverage, prioritized by the `unsupported` histograms from `conformance tpc`, `conformance sqltest`, and `conformance check`. DML (`UPDATE`, `DELETE`, etc.) remains deferred (§10).
 
-- **Data types and scalar operators (TPC-H / TPC-DS blockers first):** `CHAR(n)` (blank-padded text, **M5.1 — done**), `NUMERIC`/`DECIMAL` (exact decimal arithmetic, scale, non-injective `gkey`, **M5.2 — done**), `DATE`/`TIMESTAMP`/`INTERVAL` and `EXTRACT` (**M5.3 — done**), `LIKE` / `NOT LIKE` and `SUBSTRING` (**M5.4 — done**), `text → date` casts / date-string literal comparisons, `ROUND`, and `UPPER`/`LOWER` (**M5.6 — done**), statistical aggregates (`stddev_samp`/`stddev`, `stddev_pop`, `var_samp`/`variance`, `var_pop`, **M5.7 — done**), `TIME`/`TIMESTAMPTZ`, `SMALLINT`, and `FLOAT4` (`REAL` distinct from `float8`).
-- **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), `LATERAL`, window functions (`OVER`, partitioning, framing), statement parameters, and recursive CTEs (`WITH RECURSIVE`), each with formal semantics, evaluator agreement, conformance validation, analyses, and rewrite laws.
+- **Data types and scalar operators (TPC-H / TPC-DS blockers first):** `CHAR(n)` (blank-padded text, **M5.1 — done**), `NUMERIC`/`DECIMAL` (exact decimal arithmetic, scale, non-injective `gkey`, **M5.2 — done**), `DATE`/`TIMESTAMP`/`INTERVAL` and `EXTRACT` (**M5.3 — done**), `LIKE` / `NOT LIKE` and `SUBSTRING` (**M5.4 — done**), `text → date` casts / date-string literal comparisons, `ROUND`, and `UPPER`/`LOWER` (**M5.6 — done**), statistical aggregates (`stddev_samp`/`stddev`, `stddev_pop`, `var_samp`/`variance`, `var_pop`, **M5.7 — done**), `ABS` (**M5.9 — done**), `TIME`/`TIMESTAMPTZ`, `SMALLINT`, and `FLOAT4` (`REAL` distinct from `float8`).
+- **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), window functions (`Plan.window`: `OVER`, `PARTITION BY`, `ORDER BY`, `ROWS`/`RANGE` framing, `row_number`/`rank`/`dense_rank`/window aggregates, **M5.9 — done** — reaching **22/22 TPC-H** and **103/103 TPC-DS** representable, 0 fail), `LATERAL`, statement parameters, and recursive CTEs (`WITH RECURSIVE`), each with formal semantics, evaluator agreement, conformance validation, analyses, and rewrite laws.
 
 ---
 

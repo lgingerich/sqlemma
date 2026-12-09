@@ -432,6 +432,11 @@ def resolveFn (fn : String) (args : List (Option Ty)) :
   | "round", [some .real] => pure ⟨_, _, .roundR1⟩
   | "round", [_] => pure ⟨_, _, .roundN1⟩
   | "round", [_, _] => pure ⟨_, _, .roundN2⟩
+  | "abs", [some .int4] => pure ⟨_, _, .abs4⟩
+  | "abs", [some .int] => pure ⟨_, _, .abs⟩
+  | "abs", [some .real] => pure ⟨_, _, .absR⟩
+  | "abs", [some .numeric] => pure ⟨_, _, .absN⟩
+  | "abs", [none] => pure ⟨_, _, .abs⟩
   | "upper", [_] => pure ⟨_, _, .upper⟩
   | "lower", [_] => pure ⟨_, _, .lower⟩
   | _, _ => throw (.unsupported s!"function {fn}/{args.length}")

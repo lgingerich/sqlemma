@@ -225,6 +225,7 @@ theorem Plan.rewriteExpr_sound [LawfulDialect D] {C : List (Constraint D)} {r : 
   | setOp _ _ _ _ => nomatch h
   | limit _ _ _ _ => nomatch h
   | aggregate _ _ _ => nomatch h
+  | window _ _ => nomatch h
 
 -- The examples of the lift use real rules, whose soundness is proved after this
 -- module: `Laws/Boolean.lean` lifts `andTrue` to a filter predicate's root and
@@ -334,6 +335,9 @@ theorem Rule.below_sound {C : List (Constraint D)} {r : Rule D}
   | aggregate p grp aggs =>
     obtain ⟨⟨p', _⟩, hp, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
     exact aggregate_congr grp aggs (hr hp)
+  | window p calls =>
+    obtain ⟨⟨p', _⟩, hp, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact window_congr calls (hr hp)
   | join k l r' c =>
     simp only [Rule.below] at h
     cases hl : r l with

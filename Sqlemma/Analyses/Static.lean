@@ -114,6 +114,7 @@ def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .setOp _ _ l r => l.errorFree && r.errorFree
   | _, .limit p _ _ _ => p.errorFree
   | _, .aggregate p _ aggs => p.errorFree && aggs.errorFree
+  | _, .window _ _ => false
   | _, .depJoin k l r c => k != .single && l.errorFree && r.errorFree && c.errorFree
   | _, .letRel b body => b.errorFree && body.errorFree
   | _, .relRef _ => true
@@ -392,6 +393,7 @@ def Plan.notNullColsWith (C : List (Constraint D)) {Γ : Ctx D} :
   | _, .setOp .except _ l _ => l.notNullColsWith C
   | _, .limit p _ _ _ => p.notNullColsWith C
   | _, .aggregate (as := as) _ .scalar _ => .ofFn as fun _ => false
+  | _, .window (s := s) (ws := ws) _ _ => .ofFn (s ++ ws) fun _ => false
   | _, .aggregate (ks := ks) (as := as) p (.keys cols) _ =>
     let n := p.notNullColsWith C
     .ofFn (ks ++ as) fun i =>
@@ -541,6 +543,7 @@ def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
       match g with
       | .scalar => true
       | .keys _ => ks.all D.keyIsId
+  | _, .window _ _ => false
   | _, .depJoin _ l r c => l.deterministic && r.deterministic && c.deterministic
   | _, .letRel _ _ => false
   | _, .relRef _ => true

@@ -104,6 +104,10 @@ theorem stepPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Gua
         obtain ⟨⟨q', _⟩, hq', heq⟩ := Option.map_eq_some_iff.mp hchild
         cases heq
         exact aggregate_congr grp aggs (stepPhase_sound names depth hq')
+      | window p' calls =>
+        obtain ⟨⟨q', _⟩, hq', heq⟩ := Option.map_eq_some_iff.mp hchild
+        cases heq
+        exact window_congr calls (stepPhase_sound names depth hq')
       | join k l r c =>
         rcases orElse_eq_some hchild with hl | hr
         · obtain ⟨⟨l', _⟩, hl', heq⟩ := Option.map_eq_some_iff.mp hl

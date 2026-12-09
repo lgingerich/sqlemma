@@ -563,6 +563,7 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
     simp only [Plan.deterministic, Bool.and_eq_true, Bool.and_true] at h
     exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.1) fun b =>
       subsingleton_map (evalAggCalls_subsingleton M.env aggs b h.2)
+  | _, .window _ _, h => by cases h
   | _, .aggregate p (.keys cols) aggs, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     simp only [eval]

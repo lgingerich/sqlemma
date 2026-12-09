@@ -389,6 +389,38 @@ def elabAggCalls (s : Schema D) : List RawAggCall → ElabM (Σ as, AggCalls D s
     let ⟨_, ecs⟩ ← elabAggCalls s cs
     pure ⟨_, .cons ec ecs⟩
 
+/-- Elaborate one window function against input schema `s`. -/
+def elabWinFn (s : Schema D) : RawWinFn → ElabM (Σ ret, WinFn D s ret)
+  | .rowNumber => pure ⟨D.rankTy, .rowNumber⟩
+  | .rank => pure ⟨D.rankTy, .rank⟩
+  | .denseRank => pure ⟨D.rankTy, .denseRank⟩
+  | .agg opName argIndices fltIdx => do
+    let ⟨args, argCols⟩ ← colsAt s argIndices
+    let ⟨ret, op⟩ ← fe.resolveAgg opName args
+    let flt : Option (Col s D.boolTy) ← match fltIdx with
+      | none => pure none
+      | some fi => match colAt s fi with
+        | some ⟨t, col⟩ =>
+          if h : t = D.boolTy then pure (some (h ▸ col))
+          else throw (castError fe t D.boolTy)
+        | none => throw (.fail s!"filter column {fi} is out of range")
+    pure ⟨ret, .agg op argCols flt⟩
+
+/-- Elaborate one window call against input schema `s`. -/
+def elabWinCall (s : Schema D) (c : RawWinCall) : ElabM (Σ ret, WinCall D s ret) := do
+  let ⟨ret, fn⟩ ← elabWinFn fe s c.fn
+  let ⟨partSchema, partitionBy⟩ ← colsAt s c.partitionBy
+  let orderBy ← c.orderBy.mapM (elabSortKey s)
+  pure ⟨ret, { fn, partSchema, partitionBy, orderBy, frame := c.frame }⟩
+
+/-- Elaborate a list of window calls against input schema `s`. -/
+def elabWinCalls (s : Schema D) : List RawWinCall → ElabM (Σ ws, WinCalls D s ws)
+  | [] => pure ⟨[], .nil⟩
+  | c :: cs => do
+    let ⟨_, ec⟩ ← elabWinCall fe s c
+    let ⟨_, ecs⟩ ← elabWinCalls s cs
+    pure ⟨_, .cons ec ecs⟩
+
 /-- Expected input-column types inferred from an `aggregate` node's filter columns,
 group keys, and `COUNT`/`MIN`/`MAX` arguments, used only to type bare `NULL`s in
 the pre-aggregation input plan. -/
@@ -575,6 +607,10 @@ def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
     | some gs =>
       let ⟨ks, _⟩ ← colsAt s gs
       pure ((ks ++ as).map some)
+  | .window input calls => do
+    let ⟨s, _⟩ ← elabPlan Γ expected input
+    let ⟨ws, _⟩ ← elabWinCalls fe s calls
+    pure ((s ++ ws).map some)
   | .letRel bound body => do
     let ⟨a, _⟩ ← elabPlan Γ [] bound
     elabPlanTypes (.rel a :: Γ) expected body
@@ -645,6 +681,10 @@ def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) :
     | some gs =>
       let ⟨ks, cols⟩ ← colsAt s gs
       pure ⟨ks ++ as, .aggregate p (.keys cols) aggs⟩
+  | .window input calls => do
+    let ⟨s, p⟩ ← elabPlan Γ expected input
+    let ⟨ws, wcalls⟩ ← elabWinCalls fe s calls
+    pure ⟨s ++ ws, .window p wcalls⟩
   | .letRel bound body => do
     let ⟨a, b⟩ ← elabPlan Γ [] bound
     let ⟨s, p⟩ ← elabPlan (.rel a :: Γ) expected body

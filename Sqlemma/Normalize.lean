@@ -89,6 +89,9 @@ def stepPhase (C : List (Constraint D)) (level : Guarantee) (names : List String
       | .aggregate p' grp aggs =>
         (stepPhase C level names depth p').map fun (q, t) =>
           (.aggregate q grp aggs, t.consStep .input)
+      | .window p' calls =>
+        (stepPhase C level names depth p').map fun (q, t) =>
+          (.window q calls, t.consStep .input)
       | .join k l r c =>
         ((stepPhase C level names depth l).map fun (l', t) =>
             (.join k l' r c, t.consStep .left)).orElse fun _ =>

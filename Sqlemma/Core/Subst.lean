@@ -91,6 +91,7 @@ def Plan.rename {Γ Γ' : Ctx D} (ρ : Ren Γ Γ') : {s : Schema D} → Plan D �
   | _, .setOp o all l r => .setOp o all (l.rename ρ) (r.rename ρ)
   | _, .limit p ks f off => .limit (p.rename ρ) ks f off
   | _, .aggregate p g aggs => .aggregate (p.rename ρ) g aggs
+  | _, .window p calls => .window (p.rename ρ) calls
   | _, .depJoin k l r c => .depJoin k (l.rename ρ) (r.rename (ρ.lift _)) (c.rename (ρ.lift _))
   | _, .letRel b body => .letRel (b.rename ρ) (body.rename (ρ.lift _))
   | _, .relRef v => .relRef (ρ.rel v)
@@ -140,6 +141,7 @@ theorem Plan.rename_id {Γ : Ctx D} : {s : Schema D} → (p : Plan D Γ s) →
   | _, .setOp _ _ l r => by simp only [Plan.rename, Plan.rename_id l, Plan.rename_id r]
   | _, .limit p _ _ _ => by simp only [Plan.rename, Plan.rename_id p]
   | _, .aggregate p _ _ => by simp only [Plan.rename, Plan.rename_id p]
+  | _, .window p _ => by simp only [Plan.rename, Plan.rename_id p]
   | _, .depJoin _ l r c => by
     simp only [Plan.rename, Plan.rename_id l, Ren.lift_id, Plan.rename_id r, Expr.rename_id c]
   | _, .letRel b body => by
@@ -196,6 +198,7 @@ theorem Plan.rename_comp {Γ₁ Γ₂ Γ₃ : Ctx D} {ρ₂ : Ren Γ₂ Γ₃} {
   | _, .setOp _ _ l r => by simp only [Plan.rename, Plan.rename_comp l, Plan.rename_comp r]
   | _, .limit p _ _ _ => by simp only [Plan.rename, Plan.rename_comp p]
   | _, .aggregate p _ _ => by simp only [Plan.rename, Plan.rename_comp p]
+  | _, .window p _ => by simp only [Plan.rename, Plan.rename_comp p]
   | _, .depJoin _ l r c => by
     simp only [Plan.rename, Plan.rename_comp l, Plan.rename_comp r, Expr.rename_comp c,
       Ren.lift_comp]
@@ -307,6 +310,7 @@ def Plan.subst {Γ Γ' : Ctx D} (σ : Sub Γ Γ') : {s : Schema D} → Plan D Γ
   | _, .setOp o all l r => .setOp o all (l.subst σ) (r.subst σ)
   | _, .limit p ks f off => .limit (p.subst σ) ks f off
   | _, .aggregate p g aggs => .aggregate (p.subst σ) g aggs
+  | _, .window p calls => .window (p.subst σ) calls
   | _, .depJoin k l r c => .depJoin k (l.subst σ) (r.subst (σ.lift _)) (c.subst (σ.lift _))
   | _, .letRel b body => .letRel (b.subst σ) (body.subst (σ.lift _))
   | _, .relRef v => .relRef (σ.rel v)
@@ -354,6 +358,7 @@ theorem Plan.subst_id {Γ : Ctx D} : {s : Schema D} → (p : Plan D Γ s) → p.
   | _, .setOp _ _ l r => by simp only [Plan.subst, Plan.subst_id l, Plan.subst_id r]
   | _, .limit p _ _ _ => by simp only [Plan.subst, Plan.subst_id p]
   | _, .aggregate p _ _ => by simp only [Plan.subst, Plan.subst_id p]
+  | _, .window p _ => by simp only [Plan.subst, Plan.subst_id p]
   | _, .depJoin _ l r c => by
     simp only [Plan.subst, Plan.subst_id l, Sub.lift_id, Plan.subst_id r, Expr.subst_id c]
   | _, .letRel b body => by
@@ -419,6 +424,8 @@ theorem Plan.subst_rename {Γ₁ Γ₂ Γ₃ : Ctx D} {σ : Sub Γ₂ Γ₃} {ρ
   | _, .limit p _ _ _ => by
     simp only [Plan.rename, Plan.subst, Plan.subst_rename p]
   | _, .aggregate p _ _ => by
+    simp only [Plan.rename, Plan.subst, Plan.subst_rename p]
+  | _, .window p _ => by
     simp only [Plan.rename, Plan.subst, Plan.subst_rename p]
   | _, .depJoin _ l r c => by
     simp only [Plan.rename, Plan.subst, Plan.subst_rename l, Plan.subst_rename r,
@@ -488,6 +495,8 @@ theorem Plan.rename_subst {Γ₁ Γ₂ Γ₃ : Ctx D} {ρ : Ren Γ₂ Γ₃} {σ
   | _, .limit p _ _ _ => by
     simp only [Plan.rename, Plan.subst, Plan.rename_subst p]
   | _, .aggregate p _ _ => by
+    simp only [Plan.rename, Plan.subst, Plan.rename_subst p]
+  | _, .window p _ => by
     simp only [Plan.rename, Plan.subst, Plan.rename_subst p]
   | _, .depJoin _ l r c => by
     simp only [Plan.rename, Plan.subst, Plan.rename_subst l, Plan.rename_subst r,
@@ -562,6 +571,7 @@ theorem Plan.subst_comp {Γ₁ Γ₂ Γ₃ : Ctx D} {σ₂ : Sub Γ₂ Γ₃} {�
   | _, .setOp _ _ l r => by simp only [Plan.subst, Plan.subst_comp l, Plan.subst_comp r]
   | _, .limit p _ _ _ => by simp only [Plan.subst, Plan.subst_comp p]
   | _, .aggregate p _ _ => by simp only [Plan.subst, Plan.subst_comp p]
+  | _, .window p _ => by simp only [Plan.subst, Plan.subst_comp p]
   | _, .depJoin _ l r c => by
     simp only [Plan.subst, Plan.subst_comp l, Plan.subst_comp r, Expr.subst_comp c,
       Sub.lift_comp]
@@ -642,6 +652,7 @@ def Plan.renameOpt {Γ Γ' : Ctx D} (ρ : PRen Γ Γ') :
     (l.renameOpt ρ).bind fun l => (r.renameOpt ρ).map (.setOp o all l)
   | _, .limit p ks f off => (p.renameOpt ρ).map fun p => .limit p ks f off
   | _, .aggregate p g aggs => (p.renameOpt ρ).map fun p => .aggregate p g aggs
+  | _, .window p calls => (p.renameOpt ρ).map fun p => .window p calls
   | _, .depJoin k l r c => (l.renameOpt ρ).bind fun l => (r.renameOpt (ρ.lift _)).bind fun r =>
       (c.renameOpt (ρ.lift _)).map (.depJoin k l r)
   | _, .letRel b body =>
@@ -732,6 +743,8 @@ theorem Plan.renameOpt_rename {Γ Γ' : Ctx D} {ρ : PRen Γ' Γ} {ι : Ren Γ �
   | _, .limit p _ _ _ => by
     simp only [Plan.rename, Plan.renameOpt, Plan.renameOpt_rename h p, Option.map_some]
   | _, .aggregate p _ _ => by
+    simp only [Plan.rename, Plan.renameOpt, Plan.renameOpt_rename h p, Option.map_some]
+  | _, .window p _ => by
     simp only [Plan.rename, Plan.renameOpt, Plan.renameOpt_rename h p, Option.map_some]
   | _, .depJoin _ l r c => by
     simp only [Plan.rename, Plan.renameOpt, Plan.renameOpt_rename h l,
@@ -857,6 +870,10 @@ theorem Plan.rename_renameOpt {Γ Γ' : Ctx D} {ρ : PRen Γ' Γ} {ι : Ren Γ �
     obtain ⟨p', hp, rfl⟩ := hy
     simp only [Plan.rename, Plan.rename_renameOpt h p hp]
   | _, .aggregate p _ _, _, hy => by
+    simp only [Plan.renameOpt, Option.map_eq_some_iff] at hy
+    obtain ⟨p', hp, rfl⟩ := hy
+    simp only [Plan.rename, Plan.rename_renameOpt h p hp]
+  | _, .window p _, _, hy => by
     simp only [Plan.renameOpt, Option.map_eq_some_iff] at hy
     obtain ⟨p', hp, rfl⟩ := hy
     simp only [Plan.rename, Plan.rename_renameOpt h p hp]

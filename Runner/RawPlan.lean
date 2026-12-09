@@ -51,6 +51,20 @@ structure RawAggCall where
   filter : Option Nat
   order : List RawSortKey
 
+/-- An untyped window function. -/
+inductive RawWinFn where
+  | rowNumber
+  | rank
+  | denseRank
+  | agg (op : String) (args : List Nat) (filter : Option Nat)
+
+/-- An untyped window call: function, partition columns, ordering keys, and frame. -/
+structure RawWinCall where
+  fn : RawWinFn
+  partitionBy : List Nat
+  orderBy : List RawSortKey
+  frame : WinFrame
+
 mutual
 
 /-- A scalar expression with positional column references and no types. A
@@ -110,6 +124,8 @@ inductive RawPlan where
   | limit (input : RawPlan) (order : List RawSortKey) (fetch : Option Nat) (offset : Nat)
   /-- Grouping and aggregation: `group = none` for scalar aggregation, `some cols` for `GROUP BY`. -/
   | aggregate (input : RawPlan) (group : Option (List Nat)) (calls : List RawAggCall)
+  /-- Window functions evaluated over the input rows and appended to each row. -/
+  | window (input : RawPlan) (calls : List RawWinCall)
   /-- Non-recursive CTE binding: `bound` is bound as the innermost relation frame for `body`. -/
   | letRel (bound body : RawPlan)
   /-- Reference to the relation variable `depth` relation frames out (skipping row frames). -/
@@ -152,7 +168,7 @@ def RawPlan.readsFrame (depth : Nat) : RawPlan → Bool
   | .values _ rows => RawExpr.readsFrameRows depth rows
   | .filter p e => p.readsFrame depth || e.readsFrame (depth + 1)
   | .project p es => p.readsFrame depth || RawExpr.readsFrameList (depth + 1) es
-  | .distinct p | .limit p _ _ _ | .aggregate p _ _ => p.readsFrame depth
+  | .distinct p | .limit p _ _ _ | .aggregate p _ _ | .window p _ => p.readsFrame depth
   | .join _ l r c => l.readsFrame depth || r.readsFrame depth || c.readsFrame (depth + 1)
   | .setOp _ _ l r => l.readsFrame depth || r.readsFrame depth
   | .letRel b body => b.readsFrame depth || body.readsFrame depth
@@ -236,6 +252,59 @@ def aggCall (j : Json) : M RawAggCall := do
   return { op := ← strField j "op", args := ← nats (← field j "args"),
            distinct := ← boolField j "distinct", filter := filt,
            order := ← (← elems (← field j "order")).mapM sortKey }
+
+/-- Decode a window frame mode. -/
+def frameMode : String → M FrameMode
+  | "rows" => pure .rows
+  | "range" => pure .range
+  | m => throw s!"unknown frame mode `{m}`"
+
+/-- Decode a window frame bound. -/
+def frameBound (j : Json) : M FrameBound :=
+  match j with
+  | .str "unboundedPreceding" => pure .unboundedPreceding
+  | .str "currentRow" => pure .currentRow
+  | .str "unboundedFollowing" => pure .unboundedFollowing
+  | .str s => throw s!"unknown frame bound `{s}`"
+  | _ => do
+    let (k, v) ← single j
+    match k with
+    | "preceding" => return .preceding (← v.getNat?)
+    | "following" => return .following (← v.getNat?)
+    | _ => throw s!"unknown frame bound `{k}`"
+
+/-- Decode a window frame. -/
+def winFrame (j : Json) : M WinFrame := do
+  onlyFields "a window frame" j ["mode", "startBound", "endBound"]
+  return { mode := ← frameMode (← strField j "mode"),
+           startBound := ← frameBound (← field j "startBound"),
+           endBound := ← frameBound (← field j "endBound") }
+
+/-- Decode a window function. -/
+def winFn (j : Json) : M RawWinFn :=
+  match j with
+  | .str "rowNumber" => pure .rowNumber
+  | .str "rank" => pure .rank
+  | .str "denseRank" => pure .denseRank
+  | .str s => throw s!"unknown window function `{s}`"
+  | _ => do
+    let (k, v) ← single j
+    match k with
+    | "agg" =>
+      onlyFields "a window aggregate" v ["op", "args", "filter"]
+      let filt ← match ← field v "filter" with
+        | .null => pure none
+        | n => some <$> n.getNat?
+      return .agg (← strField v "op") (← nats (← field v "args")) filt
+    | _ => throw s!"unknown window function `{k}`"
+
+/-- Decode a window call. -/
+def winCall (j : Json) : M RawWinCall := do
+  onlyFields "a window call" j ["fn", "partitionBy", "orderBy", "frame"]
+  return { fn := ← winFn (← field j "fn"),
+           partitionBy := ← nats (← field j "partitionBy"),
+           orderBy := ← (← elems (← field j "orderBy")).mapM sortKey,
+           frame := ← winFrame (← field j "frame") }
 
 /-- A scalar subquery's mode by its wire name. -/
 def scalarMode : String → M ScalarMode
@@ -340,6 +409,10 @@ def plan : Nat → Json → M RawPlan
         | g => some <$> nats g
       let calls ← (← elems (← field v "calls")).mapM aggCall
       return .aggregate (← sub (← field v "input")) group calls
+    | "window" =>
+      onlyFields "`window`" v ["input", "calls"]
+      let calls ← (← elems (← field v "calls")).mapM winCall
+      return .window (← sub (← field v "input")) calls
     | "letRel" =>
       onlyFields "`letRel`" v ["bound", "body"]
       return .letRel (← sub (← field v "bound")) (← sub (← field v "body"))

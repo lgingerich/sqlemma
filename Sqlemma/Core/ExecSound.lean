@@ -1034,6 +1034,56 @@ theorem exec_mem_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
     simp only [exec, eval, except_map_bind]
     exact exec_bind_mem (exec_mem_eval M ρ p) fun rows =>
       execGroupKeys_mem_evalGroupKeys M.env cols aggs rows
+  | _, .window p calls => by
+    simp only [exec, eval, except_map_bind]
+    refine exec_bind_mem (exec_mem_eval M ρ p) fun rows => ?_
+    refine ⟨rows, rfl, ?_⟩
+    have hcalls : ∀ {ws : Schema D} (cs : WinCalls D _ ws),
+        execWinCalls M.env (enumRows rows) cs ∈ evalWinCalls M.env (enumRows rows) cs := by
+      intro ws cs
+      induction cs with
+      | nil => exact Set.mem_singleton _
+      | cons c cs ih =>
+        have hc : execWinCall M.env c (enumRows rows) ∈ evalWinCall M.env c (enumRows rows) := by
+          let indexed := enumRows rows
+          let pkeys := (indexed.map fun (_, r) => Row.key (r.select c.partitionBy)).eraseDups
+          let f := fun k =>
+            let part := indexed.filter fun (_, r) => Row.key (r.select c.partitionBy) == k
+            let sorted := part.mergeSort fun a b => cmpRows c.orderBy a.2 b.2 != .gt
+            evalWinPartition M.env c sorted
+          let F := fun k =>
+            let part := indexed.filter fun (_, r) => Row.key (r.select c.partitionBy) == k
+            evalWinPart M.env c part
+          have hf : ∀ k, f k ∈ F k := by
+            intro k
+            let part := indexed.filter fun (_, r) => Row.key (r.select c.partitionBy) == k
+            let le : Nat × Row D _ → Nat × Row D _ → Bool :=
+              fun a b => cmpRows c.orderBy a.2 b.2 != .gt
+            refine ⟨part.mergeSort le, ?_, ?_, rfl⟩
+            · exact Multiset.coe_eq_coe.mpr (List.mergeSort_perm part le)
+            · have hpw : (part.mergeSort le).Pairwise (fun a b => le a b = true) :=
+                List.pairwise_mergeSort
+                  (le := le)
+                  (fun a b d hab hbd => by
+                    simp only [le, bne_iff_ne, ne_eq] at hab hbd ⊢
+                    exact cmpRows_le_trans c.orderBy a.2 b.2 d.2 hab hbd)
+                  (fun a b => cmpRows_le_total c.orderBy a.2 b.2)
+                  part
+              exact hpw.imp fun h => by
+                simp only [le, bne_iff_ne, ne_eq] at h
+                exact h
+          have hmap := list_mapM_mem_evalListMap f F hf pkeys
+          refine ⟨pkeys.mapM f, hmap, ?_⟩
+          show (pkeys.mapM f >>= fun parts => pure (attachWinCol indexed parts.flatten)) =
+            (pkeys.mapM f).map fun parts => attachWinCol indexed parts.flatten
+          cases pkeys.mapM f <;> rfl
+        refine ⟨execWinCall M.env c (enumRows rows), hc,
+          execWinCalls M.env (enumRows rows) cs, ih, ?_⟩
+        simp only [execWinCalls]
+        cases execWinCall M.env c (enumRows rows) <;>
+          cases execWinCalls M.env (enumRows rows) cs <;> rfl
+    refine ⟨execWinCalls M.env (enumRows rows) calls, hcalls calls, ?_⟩
+    cases execWinCalls M.env (enumRows rows) calls <;> rfl
 
 end
 

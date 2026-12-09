@@ -90,6 +90,8 @@ def applyAt : Path → Rule D → {Γ : Ctx D} → {s : Schema D} → Plan D Γ 
   | .input :: rest, r, _, _, .limit p ks f o => (applyAt rest r p).map fun p' => .limit p' ks f o
   | .input :: rest, r, _, _, .aggregate p g aggs =>
     (applyAt rest r p).map fun p' => .aggregate p' g aggs
+  | .input :: rest, r, _, _, .window p calls =>
+    (applyAt rest r p).map fun p' => .window p' calls
   | .left :: rest, r, _, _, .join k l r' c => (applyAt rest r l).map fun l' => .join k l' r' c
   | .right :: rest, r, _, _, .join k l r' c => (applyAt rest r r').map fun r'' => .join k l r'' c
   | .left :: rest, r, _, _, .setOp op all l r' =>

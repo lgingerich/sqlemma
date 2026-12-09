@@ -126,6 +126,8 @@ def Plan.rowBound (size : String → Nat) {Γ : Ctx D} (rels : List Nat) :
     (1, max 1 m)
   | _, .aggregate p (.keys _) _ =>
     Plan.rowBound size rels p
+  | _, .window p _ =>
+    Plan.rowBound size rels p
   | _, .letRel b body =>
     let (n, mb) := Plan.rowBound size rels b
     let (out, m) := Plan.rowBound size (n :: rels) body

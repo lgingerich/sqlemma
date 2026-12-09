@@ -12,8 +12,11 @@ use sqlparser::ast::{
 };
 
 use super::agg::AggBuilder;
-use super::expr::{contains_aggregate, expr, integer_constant, is_non_integer_constant};
+use super::expr::{
+    ExprMode, contains_aggregate, expr, expr_in, integer_constant, is_non_integer_constant,
+};
 use super::scope::{CteBinding, Expanded, Scope};
+use super::win::WinBuilder;
 use super::{Catalog, Name, Result, fail, ident_name, object_name, refuse, unsupported};
 use crate::raw::{JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
 use crate::util::variant_name;
@@ -406,7 +409,8 @@ enum SelectBody {
 /// expressions to it.
 struct SelectParts {
     body: SelectBody,
-    /// The select-list expressions over the `SelectBody`'s output.
+    win: WinBuilder,
+    /// The select-list expressions over the `SelectBody` (and `WinBuilder`) output.
     exprs: Vec<RawExpr>,
     names: Vec<Option<Name>>,
     distinct: bool,
@@ -414,22 +418,27 @@ struct SelectParts {
 
 impl SelectParts {
     /// The projection of the select list followed by `extra`, under `distinct` if asked.
-    fn finish(self, extra: Vec<RawExpr>) -> RawPlan {
-        match self.body {
-            SelectBody::Plain { input, scope: _ } => {
-                let mut exprs = self.exprs;
-                exprs.extend(extra);
-                let project = RawPlan::Project {
-                    input: Box::new(input),
-                    exprs,
-                };
-                if self.distinct {
-                    RawPlan::Distinct(Box::new(project))
-                } else {
-                    project
-                }
-            }
-            SelectBody::Aggregated(agg) => agg.finish(self.exprs, extra, self.distinct),
+    fn finish(mut self, mut extra: Vec<RawExpr>) -> RawPlan {
+        let (base_plan, base_width) = match self.body {
+            SelectBody::Plain { input, scope } => (input, scope.len()),
+            SelectBody::Aggregated(agg) => agg.finish_base(),
+        };
+        let input = if self.win.is_empty() {
+            base_plan
+        } else {
+            self.win
+                .finish(base_plan, base_width, &mut self.exprs, &mut extra)
+        };
+        let mut exprs = self.exprs;
+        exprs.extend(extra);
+        let project = RawPlan::Project {
+            input: Box::new(input),
+            exprs,
+        };
+        if self.distinct {
+            RawPlan::Distinct(Box::new(project))
+        } else {
+            project
         }
     }
 
@@ -442,9 +451,23 @@ impl SelectParts {
         if let Some(col) = output_column(&self.names, same, e)? {
             return Ok(col);
         }
+        let order_aliases: Vec<(Option<Name>, RawExpr)> = self
+            .names
+            .iter()
+            .cloned()
+            .zip(self.exprs.iter().cloned())
+            .collect();
         let raw = match &mut self.body {
-            SelectBody::Plain { scope, .. } => expr(cat, scope, e)?,
-            SelectBody::Aggregated(agg) => agg.translate_post_expr(cat, e)?,
+            SelectBody::Plain { scope, .. } => {
+                let mut mode = ExprMode::Plain {
+                    win: Some(&mut self.win),
+                    order_aliases: &order_aliases,
+                };
+                expr_in(cat, scope, &mut mode, e)?
+            }
+            SelectBody::Aggregated(agg) => {
+                agg.translate_post_expr_with_win(cat, &mut self.win, &order_aliases, e)?
+            }
         };
         if let Some(i) = self.exprs.iter().position(|x| *x == raw) {
             return Ok(i);
@@ -900,12 +923,17 @@ fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
             .iter()
             .any(|it| matches!(it, ExpandedItem::Expr(e, _, _) if contains_aggregate(e)));
     if !has_agg {
+        let mut win = WinBuilder::default();
         let mut exprs = Vec::with_capacity(items.len());
         let mut names = Vec::with_capacity(items.len());
         for item in items {
             match item {
                 ExpandedItem::Expr(e, name, _) => {
-                    exprs.push(expr(env.cat, &scope, e)?);
+                    let mut mode = ExprMode::Plain {
+                        win: Some(&mut win),
+                        order_aliases: &[],
+                    };
+                    exprs.push(expr_in(env.cat, &scope, &mut mode, e)?);
                     names.push(name);
                 }
                 ExpandedItem::Col(pos, name) => {
@@ -916,6 +944,7 @@ fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
         }
         return Ok(SelectParts {
             body: SelectBody::Plain { input, scope },
+            win,
             exprs,
             names,
             distinct,
@@ -923,12 +952,13 @@ fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
     }
     let (group_exprs, grouping_sets) = resolve_grouping_sets(env.cat, &scope, &items, group_ast)?;
     let mut agg = AggBuilder::new(input, scope, group_exprs, grouping_sets);
+    let mut win = WinBuilder::default();
     let mut exprs = Vec::with_capacity(items.len());
     let mut names = Vec::with_capacity(items.len());
     for item in items {
         match item {
             ExpandedItem::Expr(e, name, _) => {
-                exprs.push(agg.translate_post_expr(env.cat, e)?);
+                exprs.push(agg.translate_post_expr_with_win(env.cat, &mut win, &[], e)?);
                 names.push(name);
             }
             ExpandedItem::Col(pos, name) => {
@@ -947,6 +977,7 @@ fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
     }
     Ok(SelectParts {
         body: SelectBody::Aggregated(agg),
+        win,
         exprs,
         names,
         distinct,

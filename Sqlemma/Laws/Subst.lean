@@ -125,6 +125,8 @@ theorem eval_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     cases grp with
     | scalar => simp only [Plan.rename, eval, eval_rename M h p]
     | keys _ => simp only [Plan.rename, eval, eval_rename M h p]
+  | _, .window p _ => by
+    simp only [Plan.rename, eval, eval_rename M h p]
 
 /-- Evaluating renamed `VALUES` rows under an agreeing valuation gives the same
 outcomes. -/
@@ -368,6 +370,8 @@ theorem eval_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
     cases grp with
     | scalar => simp only [Plan.subst, eval, eval_subst M h p]
     | keys _ => simp only [Plan.subst, eval, eval_subst M h p]
+  | _, .window p _ => by
+    simp only [Plan.subst, eval, eval_subst M h p]
 
 /-- Evaluating substituted `VALUES` rows under an agreeing valuation gives the
 same outcomes. -/

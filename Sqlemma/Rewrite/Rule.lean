@@ -145,6 +145,7 @@ def Plan.rewriteExpr (r : ExprRule D) : Rule D
   | _, _, .setOp _ _ _ _ => none
   | _, _, .limit _ _ _ _ => none
   | _, _, .aggregate _ _ _ => none
+  | _, _, .window _ _ => none
   | _, _, .depJoin k l r' c => (Expr.rewriteFirst r c).map fun (c', g) => (.depJoin k l r' c', g)
   | _, _, .letRel _ _ => none
   | _, _, .relRef _ => none
@@ -206,6 +207,7 @@ def Rule.below (r : Rule D) : Rule D
   | _, _, .distinct p => (r p).map fun (p', g) => (.distinct p', g)
   | _, _, .limit p keys fetch offset => (r p).map fun (p', g) => (.limit p' keys fetch offset, g)
   | _, _, .aggregate p grp aggs => (r p).map fun (p', g) => (.aggregate p' grp aggs, g)
+  | _, _, .window p calls => (r p).map fun (p', g) => (.window p' calls, g)
   | _, _, .join k l r' c =>
     ((r l).map fun (l', g) => (.join k l' r' c, g)).orElse fun _ =>
       (r r').map fun (r'', g) => (.join k l r'' c, g)
@@ -241,7 +243,8 @@ def Plan.hasDepJoin {Γ : Ctx D} : Nat → {s : Schema D} → Plan D Γ s → Bo
   | 0, _, _ => true
   | _ + 1, _, .scan _ | _ + 1, _, .values _ | _ + 1, _, .relRef _ => false
   | n + 1, _, .filter p _ | n + 1, _, .project p _ | n + 1, _, .distinct p
-  | n + 1, _, .limit p _ _ _ | n + 1, _, .aggregate p _ _ => Plan.hasDepJoin n p
+  | n + 1, _, .limit p _ _ _ | n + 1, _, .aggregate p _ _ | n + 1, _, .window p _ =>
+    Plan.hasDepJoin n p
   | n + 1, _, .join _ l r _ | n + 1, _, .setOp _ _ l r =>
     Plan.hasDepJoin n l || Plan.hasDepJoin n r
   | _ + 1, _, .depJoin _ _ _ _ => true

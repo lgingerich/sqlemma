@@ -80,6 +80,8 @@ theorem applyAt_sound [LawfulDialect D] {C : List (Constraint D)} {r : Rule D}
       exact limit_congr _ _ _ (applyAt_sound hr rest hp')
     · obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
       exact aggregate_congr _ _ (applyAt_sound hr rest hp')
+    · obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
+      exact window_congr _ (applyAt_sound hr rest hp')
     · obtain ⟨l', hl', rfl⟩ := applyResult_map_eq_applied h
       exact join_congr _ (applyAt_sound hr rest hl') (Rel.refl g C _) (Expr.Rel.refl g C _)
     · obtain ⟨l', hl', rfl⟩ := applyResult_map_eq_applied h

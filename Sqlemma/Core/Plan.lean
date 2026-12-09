@@ -234,6 +234,160 @@ inductive AggCalls (D : Dialect) (s : Schema D) : Schema D → Type where
   | nil : AggCalls D s []
   | cons {r : D.Ty} {rs : Schema D} : AggCall D s r → AggCalls D s rs → AggCalls D s (r :: rs)
 
+/-- The framing mode of a window specification (`SPEC.md` §4.2): physical row
+offsets (`rows`) or peer-group ordering (`range`). -/
+inductive FrameMode where
+  | rows
+  | range
+  deriving DecidableEq, Repr
+
+/-- One endpoint of a window frame (`SPEC.md` §4.2). -/
+inductive FrameBound where
+  | unboundedPreceding
+  | preceding (n : Nat)
+  | currentRow
+  | following (n : Nat)
+  | unboundedFollowing
+  deriving DecidableEq, Repr
+
+/-- A window frame specification: mode and start/end bounds (`SPEC.md` §4.2). -/
+structure WinFrame where
+  mode : FrameMode
+  startBound : FrameBound
+  endBound : FrameBound
+  deriving DecidableEq, Repr
+
+/-- A window function applied to columns of schema `s`, returning type `ret`
+(`SPEC.md` §4.2): ranking functions (`rowNumber`, `rank`, `denseRank`) or an
+aggregate evaluated over each row's window frame. -/
+inductive WinFn (D : Dialect) (s : Schema D) : D.Ty → Type where
+  | rowNumber : WinFn D s D.rankTy
+  | rank : WinFn D s D.rankTy
+  | denseRank : WinFn D s D.rankTy
+  | agg {args : List D.Ty} {ret : D.Ty} (op : D.AggOp args ret)
+      (argCols : Cols s args) (filter : Option (Col s D.boolTy)) : WinFn D s ret
+
+/-- One window call over input rows of schema `s`, returning type `ret`
+(`SPEC.md` §4.2). -/
+structure WinCall (D : Dialect) (s : Schema D) (ret : D.Ty) where
+  fn : WinFn D s ret
+  partSchema : Schema D
+  partitionBy : Cols s partSchema
+  orderBy : List (SortKey s)
+  frame : WinFrame
+
+/-- An explicit list of window calls over schema `s`, indexed by their result schema. -/
+inductive WinCalls (D : Dialect) (s : Schema D) : Schema D → Type where
+  | nil : WinCalls D s []
+  | cons {t : D.Ty} {ts : Schema D} : WinCall D s t → WinCalls D s ts → WinCalls D s (t :: ts)
+
+/-- Tag each element of a list with its 0-based position. -/
+def enumRowsAux {α : Type} (i : Nat) : List α → List (Nat × α)
+  | [] => []
+  | x :: xs => (i, x) :: enumRowsAux (i + 1) xs
+
+/-- Tag each row of a list with its 0-based position, so multiple window calls
+with different partitions and orderings re-attach to the same input row. -/
+def enumRows {α : Type} (xs : List α) : List (Nat × α) := enumRowsAux 0 xs
+
+/-- Helper for `groupPeerRuns`: accumulate a contiguous peer run whose first
+row is `cur`. -/
+def groupPeerRunsAux {s : Schema D} (keys : List (SortKey s))
+    (cur : Row D s) (acc : List (Nat × Row D s)) :
+    List (Nat × Row D s) → List (List (Nat × Row D s))
+  | [] => [acc.reverse]
+  | x :: xs =>
+    if cmpRows keys cur x.2 == .eq then
+      groupPeerRunsAux keys cur (x :: acc) xs
+    else
+      acc.reverse :: groupPeerRunsAux keys x.2 [x] xs
+
+/-- Split a sorted list of indexed rows into contiguous peer runs (adjacent rows
+with `cmpRows keys a.2 b.2 == .eq`). -/
+def groupPeerRuns {s : Schema D} (keys : List (SortKey s)) :
+    List (Nat × Row D s) → List (List (Nat × Row D s))
+  | [] => []
+  | x :: xs => groupPeerRunsAux keys x.2 [x] xs
+
+/-- Compute the half-open frame slice `[lo, hiEnd)` for row `i` within a
+partition of length `n` whose current peer group occupies `[peerStart, peerEnd)`. -/
+def winFrameRange (frame : WinFrame) (n i peerStart peerEnd : Nat) : Nat × Nat :=
+  match frame.mode with
+  | .rows =>
+    let lo := match frame.startBound with
+      | .unboundedPreceding => 0
+      | .preceding k => i - k
+      | .currentRow => i
+      | .following k => i + k
+      | .unboundedFollowing => n
+    let hiEnd := match frame.endBound with
+      | .unboundedPreceding => 0
+      | .preceding k => if k ≤ i then i + 1 - k else 0
+      | .currentRow => i + 1
+      | .following k => min n (i + 1 + k)
+      | .unboundedFollowing => n
+    (lo, hiEnd)
+  | .range =>
+    let lo := match frame.startBound with
+      | .unboundedPreceding => 0
+      | .preceding _ => peerStart
+      | .currentRow => peerStart
+      | .following _ => peerEnd
+      | .unboundedFollowing => n
+    let hiEnd := match frame.endBound with
+      | .unboundedPreceding => 0
+      | .preceding _ => peerStart
+      | .currentRow => peerEnd
+      | .following _ => peerEnd
+      | .unboundedFollowing => n
+    (lo, hiEnd)
+
+/-- Evaluate a single window function for one row at `offset` within a sorted
+partition `part` whose current peer group occupies `[peerStart, peerEnd)` and
+has 0-based peer-group index `groupIdx`. -/
+def evalWinFn (env : D.Env) {s : Schema D} (frame : WinFrame)
+    (part : List (Nat × Row D s)) (peerStart peerEnd groupIdx offset : Nat) :
+    {ret : D.Ty} → WinFn D s ret → Except Unit (Option (D.Val ret))
+  | _, .rowNumber => pure (some (D.ofRank (offset + 1)))
+  | _, .rank => pure (some (D.ofRank (peerStart + 1)))
+  | _, .denseRank => pure (some (D.ofRank (groupIdx + 1)))
+  | _, .agg op argCols flt =>
+    let (lo, hiEnd) := winFrameRange frame part.length offset peerStart peerEnd
+    let frameRows := ((part.drop lo).take (hiEnd - lo)).map Prod.snd
+    let filt := match flt with
+      | none => frameRows
+      | some c => frameRows.filter fun r => truthOf (r.get c) == some true
+    D.evalAgg env op (filt.map fun r => r.select argCols)
+
+/-- Evaluate one window call on a single sorted partition, returning `(rowIdx, val)`
+for each row in `part`. Shared by `exec` and `eval`. -/
+def evalWinPartition (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (part : List (Nat × Row D s)) :
+    Except Unit (List (Nat × Option (D.Val ret))) :=
+  let runs := groupPeerRuns call.orderBy part
+  let rec evalRun (peerStart peerEnd groupIdx offset : Nat) :
+      List (Nat × Row D s) → Except Unit (List (Nat × Option (D.Val ret)))
+    | [] => pure []
+    | (idx, _) :: rest => do
+      let v ← evalWinFn env call.frame part peerStart peerEnd groupIdx offset call.fn
+      let tail ← evalRun peerStart peerEnd groupIdx (offset + 1) rest
+      pure ((idx, v) :: tail)
+  let rec evalRuns (startIdx groupIdx : Nat) :
+      List (List (Nat × Row D s)) → Except Unit (List (Nat × Option (D.Val ret)))
+    | [] => pure []
+    | run :: rest => do
+      let peerEnd := startIdx + run.length
+      let head ← evalRun startIdx peerEnd groupIdx startIdx run
+      let tail ← evalRuns peerEnd (groupIdx + 1) rest
+      pure (head ++ tail)
+  evalRuns 0 0 runs
+
+/-- Align computed `(rowIdx, val)` pairs back to the order of `indexed`. -/
+def attachWinCol {s : Schema D} {ret : D.Ty}
+    (indexed : List (Nat × Row D s)) (vals : List (Nat × Option (D.Val ret))) :
+    List (Option (D.Val ret)) :=
+  indexed.map fun (idx, _) => (vals.find? (·.1 == idx)).elim none Prod.snd
+
 mutual
 
 /-- Scalar expressions of type `t` in context `Γ`. -/
@@ -295,6 +449,10 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type where
   /-- Grouping and aggregation (`SPEC.md` §4.2). -/
   | aggregate {Γ : Ctx D} {s ks as : Schema D} :
       Plan D Γ s → Group s ks → AggCalls D s as → Plan D Γ (ks ++ as)
+  /-- Window functions: evaluate each window call over the input bag and append
+  the resulting columns to each input row (`SPEC.md` §4.2). -/
+  | window {Γ : Ctx D} {s ws : Schema D} :
+      Plan D Γ s → WinCalls D s ws → Plan D Γ (s ++ ws)
   /-- A dependent join of kind `k`: the right side is evaluated once per left row,
   in a context whose innermost frame is that row. -/
   | depJoin {Γ : Ctx D} {a b : Schema D} (k : DepKind) : Plan D Γ a → Plan D (.row a :: Γ) b →

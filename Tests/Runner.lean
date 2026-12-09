@@ -202,7 +202,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":11}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":12}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -288,7 +288,7 @@ changes with any message shape, on both sides. -/
 -- A SQL function call never reaches an operator, even under an operator's name:
 -- `SELECT add(1, 2)` is a call of a function `Postgres` lacks.
 #guard answer (query (select [call "add" [int 1, int 2]]) 1) = unsupported "function add/2"
-#guard answer (query (select [call "abs" [int 1]]) 1) = unsupported "function abs/1"
+#guard answer (query (select [call "ceil" [int 1]]) 1) = unsupported "function ceil/1"
 -- An operator name or arity the front end never sends is a protocol error; `IN (list)`
 -- is not an operator but the node `inList`.
 #guard answer (query (select [op "in" [int 1, int 2, int 3]]) 1) = fail "unknown operator in/3"
@@ -559,8 +559,8 @@ def selfJoin : String :=
     query (scan "t") 1]) (maxRows := 7)).drop 2
   = [r#"{"tooLarge":8}"#, r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#]
 -- An unsupported query reports its reason, not the bound.
-#guard last (setup ++ [query (join "inner" (scan "t") (scan "t") (call "abs" [int 1])) 1])
-    (maxRows := 1) = unsupported "function abs/1"
+#guard last (setup ++ [query (join "inner" (scan "t") (scan "t") (call "ceil" [int 1])) 1])
+    (maxRows := 1) = unsupported "function ceil/1"
 -- A subquery is evaluated once per row: a filter over `t` whose predicate scans `t`
 -- reads 4 × 4 rows.
 #guard last (setup ++ [query (filter (scan "t") (quantQ "any" (scan "t") (bool true))) 1])
@@ -612,8 +612,8 @@ def splitJoin : Json :=
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 -- A query that does not elaborate answers as a `query` request does.
 #guard answer (falsifyReq (scan "nope") 0 100) = fail "unknown table nope"
-#guard withT (falsifyReq (project (scan "t") [call "abs" [int 1]]) 1 100)
-  = unsupported "function abs/1"
+#guard withT (falsifyReq (project (scan "t") [call "ceil" [int 1]]) 1 100)
+  = unsupported "function ceil/1"
 #guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0},"probes":null}"#
   = malformed "property not found: maxRows"
 #guard answer r#"{"op":"falsify","query":{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":0},"maxRows":1}"#
@@ -809,5 +809,34 @@ def setupTemporal : List String :=
 -- Non-numeric argument rejected as `unsupported`
 #guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "stddev_samp" [0]]) 1])
   = unsupported "aggregate stddev_samp on bpchar"
+
+/-! ### Window functions (`Plan.window`) and `abs` (M5.9) -/
+
+def winFrame (mode : String) (s e : Json) : Json :=
+  json% {"mode": $(mode), "startBound": $(s), "endBound": $(e)}
+
+def winCall (fn : Json) (part : List Nat) (ord : List Json) (frame : Json) : Json :=
+  json% {"fn": $(fn), "partitionBy": $(part), "orderBy": $(ord), "frame": $(frame)}
+
+def windowPlan (input : Json) (calls : List Json) : Json :=
+  json% {"window": {"input": $(input), "calls": $(calls)}}
+
+def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
+
+#guard parseRequest (query (windowPlan (scan "t") [winCall "rowNumber" [0] [] defWinFrame]) 3)
+  matches .ok (.query ⟨.window (.scan "t") [⟨.rowNumber, [0], [], ⟨.range, .unboundedPreceding, .currentRow⟩⟩], [], none, 0, 3⟩)
+#guard answer (query (json% {"window": {"input": $(scan "t"), "calls": [], "extra": 1}}) 2)
+  = malformed "unknown field `extra` in `window`"
+#guard answer (query (windowPlan (scan "t") [json% {"fn": "rank", "partitionBy": [], "orderBy": [], "frame": $(defWinFrame), "extra": 1}]) 3)
+  = malformed "unknown field `extra` in a window call"
+#guard withT (query (windowPlan (scan "t")
+    [winCall "rowNumber" [] [key 0 false false] defWinFrame,
+     winCall "rank" [] [key 0 false false] defWinFrame,
+     winCall "denseRank" [] [key 0 false false] defWinFrame,
+     winCall (json% {"agg": {"op": "countStar", "args": [], "filter": null}}) [0] [] defWinFrame])
+    6 [key 0 false false, key 2 false false])
+  = r#"{"rows":{"rows":[[1,"a",1,1,1,2],[1,"a",2,1,1,2],[3,null,3,3,2,1],[null,"b",4,4,3,1]],"types":["int","text","int","int","int","int"]}}"#
+#guard answer (query (select [call "abs" [int4 (-9)], call "abs" [numeric "-3.50"]]) 2)
+  = r#"{"rows":{"rows":[[9,{"numeric":"3.50"}]],"types":["int4","numeric"]}}"#
 
 end Sqlemma.Tests.Runner

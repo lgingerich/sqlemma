@@ -15,6 +15,7 @@ mod statement;
 #[cfg(test)]
 mod tests;
 mod types;
+mod win;
 
 use sqlparser::ast::{Ident, ObjectName, ObjectNamePart};
 

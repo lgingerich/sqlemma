@@ -688,14 +688,14 @@ fn falsify_requests_report_every_probe() {
     );
     let function = RawQuery {
         plan: select(vec![RawExpr::Call {
-            func: "abs".into(),
+            func: "ceil".into(),
             args: vec![int(1)],
         }]),
         ..query
     };
     assert_eq!(
         runner.falsify(&function, 100, None),
-        Err(EngineError::Unsupported("function abs/1".into()))
+        Err(EngineError::Unsupported("function ceil/1".into()))
     );
 }
 
@@ -1134,6 +1134,141 @@ fn grouping_sets_complementary_nulls_end_to_end() {
                 gsets_row(Some(2), None, 1, 30),
                 gsets_row(None, Some("x"), 2, 40),
                 gsets_row(None, Some("y"), 2, 20),
+            ]
+        ))
+    );
+}
+
+fn runner_with_w() -> (Runner, conformance::frontend::Catalog) {
+    use conformance::frontend::{Catalog, Column, Edit};
+
+    let mut runner = runner_with(None);
+    runner
+        .apply(&Change::CreateTable {
+            name: "w".into(),
+            columns: vec![TypeName::Text, TypeName::Int4, TypeName::Int4],
+        })
+        .unwrap();
+    let int4 = |n| RawExpr::Lit(Literal::Int4(n));
+    runner
+        .apply(&Change::Insert {
+            table: "w".into(),
+            columns: vec![0, 1, 2],
+            query: query(
+                RawPlan::Values {
+                    arity: 3,
+                    rows: vec![
+                        vec![text("a"), int4(1), int4(10)],
+                        vec![text("a"), int4(1), int4(20)],
+                        vec![text("a"), int4(2), int4(30)],
+                        vec![text("b"), int4(1), int4(5)],
+                    ],
+                },
+                3,
+            ),
+        })
+        .unwrap();
+    let mut cat = Catalog::default();
+    cat.apply(Edit::CreateTable(
+        "w".into(),
+        ["grp", "ord", "val"]
+            .into_iter()
+            .map(|n| Column {
+                name: n.into(),
+                char_limit: None,
+            })
+            .collect(),
+    ));
+    (runner, cat)
+}
+
+#[test]
+fn window_functions_end_to_end() {
+    use conformance::frontend::{parse_statement, query_of};
+
+    let (mut runner, cat) = runner_with_w();
+    let sql = "SELECT grp, ord, val, \
+               row_number() OVER (PARTITION BY grp ORDER BY ord, val), \
+               rank() OVER (PARTITION BY grp ORDER BY ord), \
+               dense_rank() OVER (PARTITION BY grp ORDER BY ord), \
+               sum(val) OVER (PARTITION BY grp ORDER BY ord ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
+               sum(val) OVER (PARTITION BY grp ORDER BY ord), \
+               avg(val) OVER (PARTITION BY grp) \
+               FROM w ORDER BY grp, ord, val";
+    let q = query_of(&cat, &parse_statement(sql).unwrap()).unwrap();
+    let row = |g: &str, o, v, rn, r, dr, s_rows, s_range, avg| {
+        vec![
+            Value::Text(g.into()),
+            Value::Int(o),
+            Value::Int(v),
+            Value::Int(rn),
+            Value::Int(r),
+            Value::Int(dr),
+            Value::Int(s_rows),
+            Value::Int(s_range),
+            Value::real(avg),
+        ]
+    };
+    assert_eq!(
+        runner.query(&q),
+        Ok(result(
+            &[
+                TypeName::Text,
+                TypeName::Int4,
+                TypeName::Int4,
+                TypeName::Int,
+                TypeName::Int,
+                TypeName::Int,
+                TypeName::Int,
+                TypeName::Int,
+                TypeName::Real,
+            ],
+            vec![
+                row("a", 1, 10, 1, 1, 1, 10, 30, 20.0),
+                row("a", 1, 20, 2, 1, 1, 30, 30, 20.0),
+                row("a", 2, 30, 3, 3, 2, 60, 60, 20.0),
+                row("b", 1, 5, 1, 1, 1, 5, 5, 5.0),
+            ]
+        ))
+    );
+}
+
+#[test]
+fn window_rollup_end_to_end() {
+    use conformance::frontend::{parse_statement, query_of};
+
+    let (mut runner, cat) = runner_with_w();
+    let rollup_sql = "SELECT grp, ord, grouping(grp) + grouping(ord) AS lvl, sum(val), \
+                      rank() OVER (PARTITION BY grouping(grp) + grouping(ord) ORDER BY sum(val) DESC) AS rnk \
+                      FROM w GROUP BY ROLLUP(grp, ord) \
+                      ORDER BY lvl, rnk, grp, ord";
+    let rq = query_of(&cat, &parse_statement(rollup_sql).unwrap()).unwrap();
+    let row = |g: Option<&str>, o: Option<i64>, lvl, s, rnk| {
+        vec![
+            g.map_or(Value::Null, |t| Value::Text(t.into())),
+            o.map_or(Value::Null, Value::Int),
+            Value::Int(lvl),
+            Value::Int(s),
+            Value::Int(rnk),
+        ]
+    };
+    assert_eq!(
+        runner.query(&rq),
+        Ok(result(
+            &[
+                TypeName::Text,
+                TypeName::Int4,
+                TypeName::Int4,
+                TypeName::Int,
+                TypeName::Int,
+            ],
+            vec![
+                row(Some("a"), Some(1), 0, 30, 1),
+                row(Some("a"), Some(2), 0, 30, 1),
+                row(Some("b"), Some(1), 0, 5, 3),
+                row(Some("a"), None, 1, 60, 1),
+                row(Some("b"), None, 1, 5, 2),
+                row(None, None, 2, 65, 1),
             ]
         ))
     );

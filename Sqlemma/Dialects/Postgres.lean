@@ -10,6 +10,8 @@ M1 introduced 64-bit integers (`bigint`/`int8`), text (`C` collation) and Boolea
 M2 adds 32-bit integers (`integer`/`int4`) and 64-bit IEEE-754 floating-point
 numbers (`float8`/`double precision`/`real`), together with explicit numeric casts.
 M5.1 adds blank-padded character strings (`CHAR(n)` / `bpchar`, PostgreSQL manual §8.3).
+M5.2 adds arbitrary-precision exact decimal numbers (`NUMERIC`/`DECIMAL`, PostgreSQL
+manual §8.1.2).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -39,11 +41,31 @@ conformance corpus (`testdata/sqllogictest`):
     raises `numeric_value_out_of_range` (SQLSTATE 22003).
   - Unary `+` and `-` never fail on `float8`. PostgreSQL has no `%` on `float8`.
 * **Numeric casts:**
-  - Widening (`int4 → int`, `int4 → real`, `int → real`) never fails.
-  - Narrowing (`int → int4`, `real → int4`, `real → int`) raises
-    `numeric_value_out_of_range` (SQLSTATE 22003) on `NaN`, `±Infinity`, or
-    results outside the target signed integer range. Float-to-integer casts
-    round to nearest integer, ties to even (`rint`, PostgreSQL `dtoi4`/`dtoi8`).
+  - Widening (`int4 → int`, `int4 → numeric`, `int → numeric`, `int4 → real`,
+    `int → real`, `numeric → real`) never fails.
+  - Narrowing (`int → int4`, `real → int4`, `real → int`, `numeric → int4`,
+    `numeric → int`, `real → numeric`) raises `numeric_value_out_of_range`
+    (SQLSTATE 22003) on `NaN`, `±Infinity`, or results outside the target signed
+    integer range. Float-to-integer casts round to nearest integer, ties to even
+    (`rint`, PostgreSQL `dtoi4`/`dtoi8`); numeric-to-integer casts round half
+    away from zero (PostgreSQL `numeric_int4`/`numeric_int8`).
+* **Exact decimals (`numeric` / `decimal`, PostgreSQL manual §8.1.2, `numeric.c`):**
+  represented as `Numeric := ⟨coeff, scale⟩` (`coeff × 10^(-scale)`).
+  - `Val .numeric` preserves scale so `1.0` (`⟨10, 1⟩`) and `1.00` (`⟨100, 2⟩`)
+    are distinct values, while grouping (`gkey` via `Numeric.normalize`) strips
+    trailing fractional zeros and maps any zero to `⟨0, 0⟩`, so `eqIsKeyEq .numeric = true`
+    and `keyIsId .numeric = false`.
+  - Comparison (`cmp`) compares `a.coeff * 10^b.scale` with `b.coeff * 10^a.scale`
+    (matching `gkey` equality).
+  - Unary `+`/`-`, `+`, `-` (result scale `max a.scale b.scale`), and `*`
+    (result scale `a.scale + b.scale`) are exact and error-free.
+  - `/` (`divN`) raises `division_by_zero` (SQLSTATE 22012) on zero divisor,
+    else divides to scale `max 16 (a.scale + 4)` (PostgreSQL `select_div_scale`)
+    rounding half away from zero.
+  - `%` (`modN`) raises `division_by_zero` (SQLSTATE 22012) on zero divisor,
+    else computes the exact truncated-division remainder with scale `max a.scale b.scale`.
+  - `castNumeric p s` rounds half away from zero to scale `s` and errors if
+    `|coeff| ≥ 10^p` (SQLSTATE 22003).
 * **Strictness:** all scalar operators (arithmetic, comparisons, casts, `||`)
   are strict: a `NULL` operand yields `NULL`.
 * **Text (`C` collation):** strings compare lexicographically by Unicode scalar
@@ -76,6 +98,11 @@ Known gaps from PostgreSQL (`SPEC.md` §5, §6.3):
   rounding differences and overflows between `±3.4e38` and `±1.8e308` are not
   reproduced. *Upgrade path:* add a separate `float4` type and `float4 ↔ float8`
   casts.
+* **Special `numeric` values (`NaN`, `±Infinity`) are deferred (deliberate M5.2 ceiling).**
+  `Numeric` models finite decimal values only, so `realToNumeric` raises an error on
+  `NaN` and `±Infinity` (and converts finite `float8` values via their exact binary64
+  expansion rather than PostgreSQL's shortest-round-trip Ryu decimal). *Upgrade path:*
+  extend `Numeric` with `nan`/`posInf`/`negInf` constructors and add Ryu formatting.
 * **Plan-time constant folding is not modelled.** PostgreSQL evaluates constant
   subexpressions when it plans a query (manual §4.2.14, §9.18.1), so it fails on
   `SELECT COALESCE(x, 1/0) FROM u` with no `NULL` in `x`, or on `SELECT 1/0 FROM e`
@@ -89,9 +116,51 @@ namespace Sqlemma
 
 namespace Postgres
 
+/-- An exact decimal number `coeff * 10^(-scale)` (`Postgres` `numeric`/`decimal`,
+PostgreSQL manual §8.1.2). `scale` is preserved so `1.0` (`⟨10, 1⟩`) and `1.00`
+(`⟨100, 2⟩`) are distinct values with the same grouping key (`keyIsId .numeric = false`).
+Special values `NaN` and `±Infinity` are deferred (deliberate M5.2 ceiling). -/
+structure Numeric where
+  coeff : Int
+  scale : Nat
+  deriving DecidableEq, Repr
+
+/-- Strip trailing fractional zeros from `(coeff, scale)` by structural recursion on `scale`. -/
+def Numeric.normalizeAux (coeff : Int) : Nat → Numeric
+  | 0 => ⟨coeff, 0⟩
+  | s + 1 =>
+    if coeff % 10 == 0 then Numeric.normalizeAux (coeff / 10) s
+    else ⟨coeff, s + 1⟩
+
+/-- Canonical grouping key of a `Numeric`: `⟨0, 0⟩` for zero, otherwise the unique
+representation with no trailing fractional zeros. -/
+def Numeric.normalize (x : Numeric) : Numeric :=
+  if x.coeff == 0 then ⟨0, 0⟩
+  else Numeric.normalizeAux x.coeff x.scale
+
+/-- Format a `Numeric` as an exact decimal string preserving its `scale` (e.g.
+`⟨10, 1⟩ ↦ "1.0"`, `⟨100, 2⟩ ↦ "1.00"`, `⟨-5, 2⟩ ↦ "-0.05"`). Injective on `Numeric`. -/
+def Numeric.toString (x : Numeric) : String :=
+  if x.scale == 0 then
+    Int.repr x.coeff
+  else
+    let sign := if x.coeff < 0 then "-" else ""
+    let mag := x.coeff.natAbs
+    let d := 10 ^ x.scale
+    let intPart := mag / d
+    let fracStr := Nat.repr (mag % d)
+    let pad := String.ofList (List.replicate (x.scale - fracStr.length) '0')
+    s!"{sign}{intPart}.{pad}{fracStr}"
+
+/-- Exact comparison of two `Numeric` values: compares `a.coeff * 10^b.scale` with
+`b.coeff * 10^a.scale`. -/
+def cmpNumeric (a b : Numeric) : Ordering :=
+  compare (a.coeff * Int.ofNat (10 ^ b.scale)) (b.coeff * Int.ofNat (10 ^ a.scale))
+
 /-- The column types of `Postgres`: 64-bit `int` (`bigint`/`int8`), `text`,
 `bool`, 32-bit `int4` (`integer`/`int`), 64-bit IEEE-754 `real` (`float8`),
-and blank-padded character strings `bpchar` (`CHAR(n)`). -/
+blank-padded character strings `bpchar` (`CHAR(n)`), and exact decimals
+`numeric` (`NUMERIC`/`DECIMAL`). -/
 inductive Ty where
   | int
   | text
@@ -99,10 +168,11 @@ inductive Ty where
   | int4
   | real
   | bpchar
+  | numeric
   deriving DecidableEq, Repr
 
 /-- Non-null values: 64-bit integers, strings, Booleans, 32-bit integers,
-64-bit IEEE-754 floats, and blank-padded strings. -/
+64-bit IEEE-754 floats, blank-padded strings, and exact decimals. -/
 def Val : Ty → Type
   | .int => Int64
   | .text => String
@@ -110,6 +180,7 @@ def Val : Ty → Type
   | .int4 => Int32
   | .real => Float
   | .bpchar => String
+  | .numeric => Numeric
 
 /-- Decidable identity on IEEE-754 `Float` via `Float.toBits` (exact bit-pattern
 equality, distinguishing `-0.0` from `+0.0`). -/
@@ -131,6 +202,7 @@ instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .int4 => inferInstanceAs (DecidableEq Int32)
   | .real => floatDecEq
   | .bpchar => inferInstanceAs (DecidableEq String)
+  | .numeric => inferInstanceAs (DecidableEq Numeric)
 
 /-- Drop trailing ASCII space (`' '`) characters from a character list,
 matching PostgreSQL `bpchar` trailing-space semantics (`bcTruelen` in
@@ -163,7 +235,8 @@ def realOrderKey (x : Float) : Int :=
 
 /-- Grouping-key type: value identity for `int`, `text`, `bool`, `int4`,
 `realOrderKey` (`Int`) for `real` (identifying `-0.0` with `+0.0` and all `NaN`s),
-and `stripTrailingSpaces` (`String`) for `bpchar`. -/
+`stripTrailingSpaces` (`String`) for `bpchar`, and `Numeric.normalize` (`Numeric`)
+for `numeric` (identifying `1.0` with `1.00`). -/
 def GKey : Ty → Type
   | .int => Int64
   | .text => String
@@ -171,6 +244,7 @@ def GKey : Ty → Type
   | .int4 => Int32
   | .real => Int
   | .bpchar => String
+  | .numeric => Numeric
 
 instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .int => inferInstanceAs (DecidableEq Int64)
@@ -179,6 +253,7 @@ instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .int4 => inferInstanceAs (DecidableEq Int32)
   | .real => inferInstanceAs (DecidableEq Int)
   | .bpchar => inferInstanceAs (DecidableEq String)
+  | .numeric => inferInstanceAs (DecidableEq Numeric)
 
 /-- The grouping key of a non-null value. -/
 def gkey : (t : Ty) → Val t → GKey t
@@ -188,6 +263,7 @@ def gkey : (t : Ty) → Val t → GKey t
   | .int4, v => v
   | .real, v => realOrderKey v
   | .bpchar, v => stripTrailingSpaces v
+  | .numeric, v => Numeric.normalize v
 
 /-- Lexicographic comparison of strings by Unicode scalar value (`C` collation). -/
 def cmpText : List Char → List Char → Ordering
@@ -206,6 +282,7 @@ def cmp : (t : Ty) → Val t → Val t → Ordering
   | .int4, x, y => compare (Int32.toInt x) (Int32.toInt y)
   | .real, x, y => compare (realOrderKey x) (realOrderKey y)
   | .bpchar, x, y => cmpText (String.toList (stripTrailingSpaces x)) (String.toList (stripTrailingSpaces y))
+  | .numeric, x, y => cmpNumeric x y
 
 /-- The scalar functions of `Postgres`. -/
 inductive Op : List Ty → Ty → Type where
@@ -279,6 +356,34 @@ inductive Op : List Ty → Ty → Type where
   | textToBpchar : Op [.text] .bpchar
   /-- Assignment cast to `CHAR(n)` (strips trailing spaces, errors on length `> n`, else pads). -/
   | padBpchar (n : Nat) : Op [.bpchar] .bpchar
+  /-- Unary plus on `numeric`. -/
+  | posN : Op [.numeric] .numeric
+  /-- Unary minus on `numeric`. -/
+  | negN : Op [.numeric] .numeric
+  /-- `+` on `numeric`. -/
+  | addN : Op [.numeric, .numeric] .numeric
+  /-- `-` on `numeric`. -/
+  | subN : Op [.numeric, .numeric] .numeric
+  /-- `*` on `numeric`. -/
+  | mulN : Op [.numeric, .numeric] .numeric
+  /-- `/` on `numeric`. -/
+  | divN : Op [.numeric, .numeric] .numeric
+  /-- `%` on `numeric`. -/
+  | modN : Op [.numeric, .numeric] .numeric
+  /-- Widening cast `int4 → numeric`. -/
+  | int4ToNumeric : Op [.int4] .numeric
+  /-- Widening cast `int → numeric`. -/
+  | intToNumeric : Op [.int] .numeric
+  /-- Widening cast `numeric → real` (`float8`). -/
+  | numericToReal : Op [.numeric] .real
+  /-- Narrowing cast `numeric → int4` (round half away from zero, checked for 32-bit range). -/
+  | numericToInt4 : Op [.numeric] .int4
+  /-- Narrowing cast `numeric → int` (round half away from zero, checked for 64-bit range). -/
+  | numericToInt : Op [.numeric] .int
+  /-- Narrowing cast `real → numeric` (errors on `NaN`/`±Infinity`). -/
+  | realToNumeric : Op [.real] .numeric
+  /-- Precision/scale cast `NUMERIC(p, s)` (round half away from zero to scale `s`, checked). -/
+  | castNumeric (p s : Nat) : Op [.numeric] .numeric
   deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
@@ -383,6 +488,96 @@ def evalPadBpchar (n : Nat) (s : String) : Except Unit (Option String) :=
   if trimmed.length > n then .error ()
   else .ok (some (String.ofList (trimmed ++ List.replicate (n - trimmed.length) ' ')))
 
+/-- Exact `numeric` addition aligning both operands to `max a.scale b.scale`
+(PostgreSQL `add_var`). Associative and commutative with identity `⟨0, 0⟩`. -/
+def addNumeric (a b : Numeric) : Numeric :=
+  let s := max a.scale b.scale
+  ⟨a.coeff * Int.ofNat (10 ^ (s - a.scale)) + b.coeff * Int.ofNat (10 ^ (s - b.scale)), s⟩
+
+/-- Exact `numeric` subtraction aligning both operands to `max a.scale b.scale`. -/
+def subNumeric (a b : Numeric) : Numeric :=
+  let s := max a.scale b.scale
+  ⟨a.coeff * Int.ofNat (10 ^ (s - a.scale)) - b.coeff * Int.ofNat (10 ^ (s - b.scale)), s⟩
+
+/-- Exact `numeric` multiplication (`a.scale + b.scale`, PostgreSQL `mul_var`). -/
+def mulNumeric (a b : Numeric) : Numeric :=
+  ⟨a.coeff * b.coeff, a.scale + b.scale⟩
+
+/-- Divide `num` by positive `den`, rounding half away from zero (PostgreSQL
+`numeric` rounding rule). -/
+def roundHalfAwayFromZero (num : Int) (den : Nat) : Int :=
+  let mag := num.natAbs
+  let q := mag / den
+  let r := mag % den
+  let rounded := if 2 * r ≥ den then q + 1 else q
+  if num < 0 then -(Int.ofNat rounded) else Int.ofNat rounded
+
+/-- Exact `numeric` division for a non-zero divisor `b`, using result scale
+`max 16 (a.scale + 4)` (PostgreSQL `select_div_scale`) and rounding half away
+from zero. -/
+def divNumericNonZero (a b : Numeric) : Numeric :=
+  let rscale := max 16 (a.scale + 4)
+  let signedNum := if b.coeff < 0 then -a.coeff else a.coeff
+  let num := signedNum * Int.ofNat (10 ^ (b.scale + rscale))
+  let den := b.coeff.natAbs * (10 ^ a.scale)
+  ⟨roundHalfAwayFromZero num den, rscale⟩
+
+/-- `numeric` division (`numeric_div`): raises `division_by_zero` (SQLSTATE 22012)
+on a zero divisor, else delegates to `divNumericNonZero`. -/
+def divNumeric (a b : Numeric) : Except Unit (Option Numeric) :=
+  if b.coeff == 0 then .error () else .ok (some (divNumericNonZero a b))
+
+/-- `numeric` remainder (`numeric_mod`): raises `division_by_zero` (SQLSTATE 22012)
+on a zero divisor, else returns the truncated-division remainder at scale
+`max a.scale b.scale`. -/
+def modNumeric (a b : Numeric) : Except Unit (Option Numeric) :=
+  if b.coeff == 0 then .error ()
+  else
+    let s := max a.scale b.scale
+    let ac := a.coeff * Int.ofNat (10 ^ (s - a.scale))
+    let bc := b.coeff * Int.ofNat (10 ^ (s - b.scale))
+    .ok (some ⟨ac.tmod bc, s⟩)
+
+/-- Convert a `Numeric` to IEEE-754 `Float` (PostgreSQL `numeric_float8`). -/
+def numericToFloat (x : Numeric) : Float :=
+  if x.coeff == 0 then 0.0
+  else
+    let mag := Float.ofScientific x.coeff.natAbs true x.scale
+    if x.coeff < 0 then -mag else mag
+
+/-- Convert a finite IEEE-754 `Float` to its exact `Numeric` value (`±m * 2^e`),
+erroring on `NaN` or `±Infinity`. Trailing decimal zeros are stripped via
+`Numeric.normalize`. -/
+def floatToNumeric (x : Float) : Except Unit (Option Numeric) :=
+  let bits := x.toBits
+  let sign := (bits >>> 63) != 0
+  let expBits := ((bits >>> 52) &&& 0x7ff).toNat
+  let frac := (bits &&& 0xfffffffffffff).toNat
+  if expBits == 0x7ff then .error ()
+  else if expBits == 0 && frac == 0 then .ok (some ⟨0, 0⟩)
+  else
+    let (mantissa, exp2) : Nat × Int :=
+      if expBits == 0 then (frac, -1074)
+      else ((1 <<< 52) + frac, (expBits : Int) - 1075)
+    let raw : Numeric :=
+      if exp2 ≥ 0 then
+        let mag := mantissa * (2 ^ exp2.toNat)
+        ⟨if sign then -(Int.ofNat mag) else Int.ofNat mag, 0⟩
+      else
+        let k := (-exp2).toNat
+        let mag := mantissa * (5 ^ k)
+        ⟨if sign then -(Int.ofNat mag) else Int.ofNat mag, k⟩
+    .ok (some (Numeric.normalize raw))
+
+/-- Cast a `Numeric` to `NUMERIC(p, s)`: rounds half away from zero to scale `s`,
+and raises `numeric_value_out_of_range` (SQLSTATE 22003) if `|coeff| ≥ 10^p`. -/
+def evalCastNumeric (p s : Nat) (x : Numeric) : Except Unit (Option Numeric) :=
+  let c : Int :=
+    if s ≥ x.scale then x.coeff * Int.ofNat (10 ^ (s - x.scale))
+    else roundHalfAwayFromZero x.coeff (10 ^ (x.scale - s))
+  if c.natAbs < 10 ^ p then .ok (some ⟨c, s⟩)
+  else .error ()
+
 /-- The row type of `evalOp`'s arguments. -/
 abbrev Args (ts : List Ty) := HList (fun t => Option (Val t)) ts
 
@@ -412,6 +607,11 @@ def int4_2 (f : Int32 → Int32 → Except Unit (Option Int32)) :
 def real2 (f : Float → Float → Except Unit (Option Float)) :
     Args [.real, .real] → Except Unit (Option (Val .real)) :=
   strict2 (a := .real) (b := .real) (r := .real) f
+
+/-- A strict binary `numeric` function. -/
+def num2 (f : Numeric → Numeric → Except Unit (Option Numeric)) :
+    Args [.numeric, .numeric] → Except Unit (Option (Val .numeric)) :=
+  strict2 (a := .numeric) (b := .numeric) (r := .numeric) f
 
 /-- A comparison: `TRUE` when `cmp` returns one of the accepted orderings. -/
 def compareBy (t : Ty) (accept : Ordering → Bool) : Args [t, t] → Except Unit (Option Bool) :=
@@ -467,33 +667,62 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
     strict1 (a := .text) (r := .bpchar) (fun x => .ok (some x)) xs
   | .padBpchar n, xs =>
     strict1 (a := .bpchar) (r := .bpchar) (evalPadBpchar n) xs
+  | .posN, .cons x .nil => .ok x
+  | .negN, xs =>
+    strict1 (a := .numeric) (r := .numeric) (fun x => .ok (some ⟨-x.coeff, x.scale⟩)) xs
+  | .addN, xs => num2 (fun x y => .ok (some (addNumeric x y))) xs
+  | .subN, xs => num2 (fun x y => .ok (some (subNumeric x y))) xs
+  | .mulN, xs => num2 (fun x y => .ok (some (mulNumeric x y))) xs
+  | .divN, xs => num2 divNumeric xs
+  | .modN, xs => num2 modNumeric xs
+  | .int4ToNumeric, xs =>
+    strict1 (a := .int4) (r := .numeric) (fun x => .ok (some ⟨x.toInt, 0⟩)) xs
+  | .intToNumeric, xs =>
+    strict1 (a := .int) (r := .numeric) (fun x => .ok (some ⟨x.toInt, 0⟩)) xs
+  | .numericToReal, xs =>
+    strict1 (a := .numeric) (r := .real) (fun x => .ok (some (numericToFloat x))) xs
+  | .numericToInt4, xs =>
+    strict1 (a := .numeric) (r := .int4)
+      (fun x => checked4 (roundHalfAwayFromZero x.coeff (10 ^ x.scale))) xs
+  | .numericToInt, xs =>
+    strict1 (a := .numeric) (r := .int)
+      (fun x => checked (roundHalfAwayFromZero x.coeff (10 ^ x.scale))) xs
+  | .realToNumeric, xs =>
+    strict1 (a := .real) (r := .numeric) floatToNumeric xs
+  | .castNumeric p s, xs =>
+    strict1 (a := .numeric) (r := .numeric) (evalCastNumeric p s) xs
 
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
 
-/-- Unary plus, `negR`, widening casts, `bpchar ↔ text` casts, comparisons and
-concatenation never fail; other arithmetic, narrowing casts and `padBpchar` can
-overflow, underflow, divide by zero or fail length checking. -/
+/-- Unary plus, `negR`, exact `numeric` arithmetic (`posN`, `negN`, `addN`, `subN`, `mulN`),
+widening casts, `bpchar ↔ text` casts, comparisons and concatenation never fail; other
+arithmetic, narrowing casts, `padBpchar` and `castNumeric` can overflow, underflow, divide
+by zero or fail range/length checking. -/
 def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .neg | .add | .sub | .mul | .div | .mod
   | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4
   | .addR | .subR | .mulR | .divR
-  | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _ => false
+  | .divN | .modN
+  | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
+  | .numericToInt4 | .numericToInt | .realToNumeric | .castNumeric _ _ => false
   | .pos | .pos4 | .posR | .negR
-  | .int4ToInt | .int4ToReal | .intToReal | .bpcharToText | .textToBpchar
+  | .posN | .negN | .addN | .subN | .mulN
+  | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .numericToReal
+  | .bpcharToText | .textToBpchar
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
 
 /-- SQL `=` on non-null values coincides with grouping-key equality at every
 `Postgres` type (`NaN = NaN` and `-0.0 = +0.0` at `real`; trailing ASCII spaces
-ignored at `bpchar`). -/
+ignored at `bpchar`; trailing fractional zeros ignored at `numeric`). -/
 def evalEq (t : Ty) (x y : Val t) : Except Unit (Option Bool) :=
   .ok (some (decide (gkey t x = gkey t y)))
 
 /-- `gkey` is injective on `int`, `int4`, `text` and `bool`, but not on `real`
-(`-0.0` and `+0.0` share grouping key `0`) or `bpchar` (`'a'` and `'a '` share
-grouping key `'a'`). -/
+(`-0.0` and `+0.0` share grouping key `0`), `bpchar` (`'a'` and `'a '` share
+grouping key `'a'`), or `numeric` (`1.0` and `1.00` share grouping key `1`). -/
 def keyIsId : Ty → Bool
-  | .real | .bpchar => false
+  | .real | .bpchar | .numeric => false
   | .int | .text | .bool | .int4 => true
 
 /-- Aggregate functions of `Postgres` (`SPEC.md` §5):
@@ -516,9 +745,11 @@ inductive AggOp : List Ty → Ty → Type where
   | sum4 : AggOp [.int4] .int
   | sum8 : AggOp [.int] .real
   | sumR : AggOp [.real] .real
+  | sumN : AggOp [.numeric] .numeric
   | avg4 : AggOp [.int4] .real
   | avg8 : AggOp [.int] .real
   | avgR : AggOp [.real] .real
+  | avgN : AggOp [.numeric] .numeric
   | min (t : Ty) : AggOp [t] t
   | max (t : Ty) : AggOp [t] t
   deriving DecidableEq
@@ -558,6 +789,14 @@ def sumCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Nat)
         | some r => .ok (some (r, n + 1))
         | none => .error ()
 
+/-- Exact decimal sum and non-`NULL` count of `numeric` arguments. -/
+def sumCountN : List (Args [.numeric]) → Numeric × Nat
+  | [] => (⟨0, 0⟩, 0)
+  | .cons none .nil :: xs => sumCountN xs
+  | .cons (some x) .nil :: xs =>
+    let (s, n) := sumCountN xs
+    (addNumeric x s, n + 1)
+
 /-- Fold non-`NULL` values of a single-column argument list with `pick`. -/
 def foldNonNull {t : Ty} (pick : Val t → Val t → Val t) : List (Args [t]) → Option (Val t)
   | [] => none
@@ -592,6 +831,9 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     match ← sumCountReal xs with
     | none => .ok none
     | some (s, _) => .ok (some s)
+  | .sumN, xs =>
+    let (s, n) := sumCountN xs
+    if n == 0 then .ok none else .ok (some s)
   | .avg4, xs =>
     let (s, n) := sumCount4 xs
     if n == 0 then .ok none else intAvgToReal s n
@@ -602,28 +844,31 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     match ← sumCountReal xs with
     | none => .ok none
     | some (s, n) => divReal s (Float.ofNat n)
+  | .avgN, xs =>
+    let (s, n) := sumCountN xs
+    if n == 0 then .ok none else .ok (some (divNumericNonZero s ⟨Int.ofNat n, 0⟩))
   | .min t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs)
   | .max t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs)
 
 /-- Value of each `Postgres` aggregate on an empty group (`0` for `count`, `NULL` for others). -/
 def aggOnEmpty {args : List Ty} {ret : Ty} : AggOp args ret → Option (Val ret)
   | .countStar | .count _ => some (Int64.ofInt 0)
-  | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR | .min _ | .max _ => none
+  | .sum4 | .sum8 | .sumR | .sumN | .avg4 | .avg8 | .avgR | .avgN | .min _ | .max _ => none
 
 /-- Whether `evalAgg` is invariant under row permutations. -/
 def aggPermInvariant {args : List Ty} {ret : Ty} : AggOp args ret → Bool
-  | .countStar | .count _ | .sum4 | .sum8 | .avg4 | .avg8 => true
+  | .countStar | .count _ | .sum4 | .sum8 | .sumN | .avg4 | .avg8 | .avgN => true
   | .sumR | .avgR => false
   | .min t | .max t => keyIsId t
 
 /-- Whether `evalAgg` depends only on the set of input rows (insensitive to duplicates and order). -/
 def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .min t | .max t => keyIsId t
-  | .countStar | .count _ | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR => false
+  | .countStar | .count _ | .sum4 | .sum8 | .sumR | .sumN | .avg4 | .avg8 | .avgR | .avgN => false
 
 /-- Whether `evalAgg` never fails. -/
 def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
-  | .countStar | .count _ | .min _ | .max _ => true
+  | .countStar | .count _ | .sumN | .avgN | .min _ | .max _ => true
   | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR => false
 
 end Postgres

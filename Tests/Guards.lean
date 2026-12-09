@@ -40,6 +40,8 @@ def vi4 (n : Int) : Option (Postgres.Val .int4) := some (Int32.ofInt n)
 def vr (x : Float) : Option (Postgres.Val .real) := some x
 /-- A non-null blank-padded character string value. -/
 def vbpc (s : String) : Option (Postgres.Val .bpchar) := some s
+/-- A non-null exact decimal value (`coeff * 10^(-scale)`). -/
+def vnum (c : Int) (s : Nat) : Option (Postgres.Val .numeric) := some ⟨c, s⟩
 
 def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | _, none => "NULL"
@@ -49,6 +51,7 @@ def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | .int4, some x => toString (Int32.toInt x)
   | .real, some x => toString (α := Float) x
   | .bpchar, some x => x
+  | .numeric, some x => x.toString
 
 def showRow : {s : Schema P} → Row P s → List String
   | [], .nil => []
@@ -91,6 +94,7 @@ def bool {Γ : Ctx P} (b : Bool) : Expr P Γ .bool := .lit (vb b)
 def int4 {Γ : Ctx P} (n : Int) : Expr P Γ .int4 := .lit (vi4 n)
 def real {Γ : Ctx P} (x : Float) : Expr P Γ .real := .lit (vr x)
 def bpchar {Γ : Ctx P} (s : String) : Expr P Γ .bpchar := .lit (vbpc s)
+def num {Γ : Ctx P} (c : Int) (s : Nat) : Expr P Γ .numeric := .lit (vnum c s)
 def null {Γ : Ctx P} (t : Postgres.Ty) : Expr P Γ t := .lit none
 
 def call2 {Γ : Ctx P} {a b r : Postgres.Ty} (f : Postgres.Op [a, b] r) (x : Expr P Γ a)
@@ -598,9 +602,10 @@ def CI : Dialect := { Postgres with
       | .bool, v => v
       | .int4, v => v
       | .real, v => Postgres.realOrderKey v
-      | .bpchar, v => Postgres.stripTrailingSpaces v : Postgres.GKey t)
+      | .bpchar, v => Postgres.stripTrailingSpaces v
+      | .numeric, v => Postgres.Numeric.normalize v : Postgres.GKey t)
   eqIsKeyEq := fun (t : Postgres.Ty) => t != .text
-  keyIsId := fun (t : Postgres.Ty) => t != .text && t != .real && t != .bpchar }
+  keyIsId := fun (t : Postgres.Ty) => t != .text && t != .real && t != .bpchar && t != .numeric }
 
 abbrev ITci : Schema CI := [Postgres.Ty.int, Postgres.Ty.text]
 
@@ -887,5 +892,94 @@ def bpcharPlan : Plan P [] [.bpchar] :=
 #guard Postgres.opErrorFree .textToBpchar = true
 #guard Postgres.opErrorFree (.padBpchar 5) = false
 #guard (Plan.distinct bpcharPlan).deterministic = false
+
+/-! ## Exact decimals (`numeric` / `DECIMAL`, M5.2) -/
+
+-- Scale preservation, trailing-zero-insensitive equality, and exact ordering
+#guard runE (num 10 1) = some [["1.0"]]
+#guard runE (num 100 2) = some [["1.00"]]
+#guard runE (num (-5) 2) = some [["-0.05"]]
+#guard runE (.eq (num 10 1) (num 100 2)) = some [["true"]]
+#guard runE (.eq (num 0 0) (num 0 3)) = some [["true"]]
+#guard runE (.eq (num (-150) 2) (num (-15) 1)) = some [["true"]]
+#guard runE (.eq (num 10 1) (null .numeric)) = some [["NULL"]]
+#guard runE (call2 (.ne .numeric) (num 10 1) (num 100 2)) = some [["false"]]
+#guard runE (call2 (.lt .numeric) (num 15 1) (num 151 2)) = some [["true"]]
+#guard runE (call2 (.le .numeric) (num 10 1) (num 100 2)) = some [["true"]]
+#guard runE (call2 (.gt .numeric) (num 2 0) (num 199 2)) = some [["true"]]
+#guard runE (call2 (.ge .numeric) (num 100 2) (num 10 1)) = some [["true"]]
+#guard runE (call2 (.lt .numeric) (num 1 0) (null .numeric)) = some [["NULL"]]
+
+-- Exact arithmetic (`+`, `-`, `*`, `/`, `%`), scale rules, and division by zero
+#guard runE (.call .posN (.cons (num 150 2) .nil)) = some [["1.50"]]
+#guard runE (.call .negN (.cons (num 150 2) .nil)) = some [["-1.50"]]
+#guard runE (call2 .addN (num 10 1) (num 25 2)) = some [["1.25"]]
+#guard runE (call2 .subN (num 10 1) (num 25 2)) = some [["0.75"]]
+#guard runE (call2 .mulN (num 12 1) (num 345 2)) = some [["4.140"]]
+#guard runE (call2 .divN (num 1 0) (num 3 0)) = some [["0.3333333333333333"]]
+#guard runE (call2 .divN (num 2 0) (num 3 0)) = some [["0.6666666666666667"]]
+#guard runE (call2 .divN (num (-1) 0) (num 2 0)) = some [["-0.5000000000000000"]]
+#guard runE (call2 .divN (num 1 0) (num 0 2)) = none
+#guard runE (call2 .divN (null .numeric) (num 0 0)) = some [["NULL"]]
+#guard runE (call2 .modN (num (-75) 1) (num 20 1)) = some [["-1.5"]]
+#guard runE (call2 .modN (num 75 1) (num 2 0)) = some [["1.5"]]
+#guard runE (call2 .modN (num 1 0) (num 0 0)) = none
+#guard runE (call2 .addN (num 1 0) (null .numeric)) = some [["NULL"]]
+
+-- Casts: widening (`int4`/`int` → `numeric` → `real`) and checked narrowing (`numeric` → `int4`/`int`, `real` → `numeric`, `castNumeric`)
+#guard runE (.call .int4ToNumeric (.cons (int4 (-42)) .nil)) = some [["-42"]]
+#guard runE (.call .intToNumeric (.cons (int 10000000000) .nil)) = some [["10000000000"]]
+#guard runE (.call .numericToReal (.cons (num 15 1) .nil)) = some [["1.500000"]]
+#guard runE (.call .numericToInt4 (.cons (num 25 1) .nil)) = some [["3"]]
+#guard runE (.call .numericToInt4 (.cons (num (-25) 1) .nil)) = some [["-3"]]
+#guard runE (.call .numericToInt4 (.cons (num 24 1) .nil)) = some [["2"]]
+#guard runE (.call .numericToInt4 (.cons (num 3000000000 0) .nil)) = none
+#guard runE (.call .numericToInt (.cons (num 3000000000 0) .nil)) = some [["3000000000"]]
+#guard runE (.call .realToNumeric (.cons (real 1.5) .nil)) = some [["1.5"]]
+#guard runE (.call .realToNumeric (.cons (real (-0.0)) .nil)) = some [["0"]]
+#guard runE (.call .realToNumeric (.cons (real posInf) .nil)) = none
+#guard runE (.call .realToNumeric (.cons (real nanVal) .nil)) = none
+#guard runE (.call (.castNumeric 5 2) (.cons (num 12345 3) .nil)) = some [["12.35"]]
+#guard runE (.call (.castNumeric 4 2) (.cons (num 12345 2) .nil)) = none
+
+-- `DISTINCT`, `GROUP BY`, and aggregates (`sumN`, `avgN`, `count`, `min`, `max`) on `numeric`
+def numPlan : Plan P [] [.numeric] :=
+  .values (.cons (.cons (num 10 1) .nil)
+    (.cons (.cons (num 100 2) .nil)
+    (.cons (.cons (num 25 1) .nil)
+    (.cons (.cons (null .numeric) .nil) .nil))))
+
+#guard (run (.distinct numPlan)).map List.length = some 3
+#guard run (.aggregate numPlan (.keys (.cons .here .nil))
+  (.cons { args := [], op := .countStar, argCols := .nil, distinct := false, filter := none, order := [] } .nil))
+  = some [["1.0", "2"], ["2.5", "1"], ["NULL", "1"]]
+#guard run (.aggregate numPlan .scalar
+  (.cons { args := [.numeric], op := .count .numeric, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+  (.cons { args := [.numeric], op := .sumN, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+  (.cons { args := [.numeric], op := .avgN, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+  (.cons { args := [.numeric], op := .min .numeric, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+  (.cons { args := [.numeric], op := .max .numeric, argCols := .cons .here .nil, distinct := false, filter := none, order := [] } .nil))))))
+  = some [["3", "4.50", "1.5000000000000000", "1.0", "2.5"]]
+-- Empty `sumN` / `avgN` yield `NULL`
+#guard run (.aggregate (.values (.nil : Rows P [] [.numeric])) .scalar
+  (.cons { args := [.numeric], op := .sumN, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+  (.cons { args := [.numeric], op := .avgN, argCols := .cons .here .nil, distinct := false, filter := none, order := [] } .nil)))
+  = some [["NULL", "NULL"]]
+
+-- Flags: non-injective `gkey`, `sumN`/`avgN` perm-invariant and error-free, `min`/`max` not perm-invariant
+#guard Postgres.keyIsId .numeric = false
+#guard Postgres.aggPermInvariant .sumN = true
+#guard Postgres.aggPermInvariant .avgN = true
+#guard Postgres.aggErrorFree .sumN = true
+#guard Postgres.aggErrorFree .avgN = true
+#guard Postgres.aggPermInvariant (.min .numeric) = false
+#guard Postgres.aggDupInsensitive (.min .numeric) = false
+#guard Postgres.opErrorFree .addN = true
+#guard Postgres.opErrorFree .mulN = true
+#guard Postgres.opErrorFree .divN = false
+#guard Postgres.opErrorFree .int4ToNumeric = true
+#guard Postgres.opErrorFree .numericToReal = true
+#guard Postgres.opErrorFree .numericToInt4 = false
+#guard (Plan.distinct numPlan).deterministic = false
 
 end Sqlemma.Tests

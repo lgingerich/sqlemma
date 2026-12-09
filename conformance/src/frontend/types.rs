@@ -1,6 +1,6 @@
 //! SQL type names to the canonical type names of the wire protocol.
 
-use sqlparser::ast::{CharLengthUnits, CharacterLength, DataType};
+use sqlparser::ast::{CharLengthUnits, CharacterLength, DataType, ExactNumberInfo};
 
 use super::{CharLimit, Result, unsupported};
 use crate::raw::TypeName;
@@ -57,6 +57,13 @@ pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<CharLimit>)
             Some(CharLimit::Bpchar(char_limit(length.as_ref())?)),
         )),
         DataType::Bool | DataType::Boolean => Ok((TypeName::Bool, None)),
+        DataType::Numeric(info) | DataType::Decimal(info) | DataType::Dec(info) => match info {
+            ExactNumberInfo::None | ExactNumberInfo::Precision(_) => Ok((TypeName::Numeric, None)),
+            ExactNumberInfo::PrecisionAndScale(_, scale) if *scale >= 0 => {
+                Ok((TypeName::Numeric, None))
+            }
+            ExactNumberInfo::PrecisionAndScale(_, _) => unsupported("numeric with negative scale"),
+        },
         DataType::Float(_)
         | DataType::Real
         | DataType::Double(_)
@@ -77,12 +84,9 @@ pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<CharLimit>)
         | DataType::MediumBlob
         | DataType::LongBlob
         | DataType::Bytes(..)
-        | DataType::Numeric(..)
-        | DataType::Decimal(..)
         | DataType::DecimalUnsigned(..)
         | DataType::BigNumeric(..)
         | DataType::BigDecimal(..)
-        | DataType::Dec(..)
         | DataType::DecUnsigned(..)
         | DataType::FloatUnsigned(..)
         | DataType::TinyInt(..)

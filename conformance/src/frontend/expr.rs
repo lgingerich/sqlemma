@@ -534,8 +534,8 @@ fn literal(value: &Value) -> Result<RawExpr> {
 }
 
 /// A numeric literal: an exact `int4` if it is all digits and fits in signed 32-bit, an `int`
-/// (`int8`) if it fits in signed 64-bit, else a real carrying its text (PostgreSQL manual
-/// §4.1.2.6).
+/// (`int8`) if it fits in signed 64-bit, else `numeric` carrying its exact text when it has a
+/// decimal point or exponent (PostgreSQL manual §4.1.2.6).
 fn number(text: &str) -> Result<RawExpr> {
     if text.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(n) = text.parse::<i32>() {
@@ -546,7 +546,7 @@ fn number(text: &str) -> Result<RawExpr> {
             unsupported("integer literal out of range")
         }
     } else {
-        Ok(RawExpr::Lit(Literal::Real(text.to_owned())))
+        Ok(RawExpr::Lit(Literal::Numeric(text.to_owned())))
     }
 }
 

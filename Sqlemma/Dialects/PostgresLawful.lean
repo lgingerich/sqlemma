@@ -78,6 +78,49 @@ private theorem compareInt_le_trans (a b c : Int)
   rw [hgt] at hac'
   cases hac'
 
+private theorem compareInt_ne_gt_iff (a b : Int) : compare a b ≠ .gt ↔ a ≤ b := by
+  simp only [compare, compareOfLessAndEq]
+  by_cases hlt : a < b
+  · simp only [hlt, ↓reduceIte]
+    exact ⟨fun _ => Int.le_of_lt hlt, fun _ h => by cases h⟩
+  · by_cases heq : a = b
+    · subst heq
+      simp only [Int.lt_irrefl, ↓reduceIte]
+      exact ⟨fun _ => Int.le_refl _, fun _ h => by cases h⟩
+    · simp only [hlt, heq, ↓reduceIte]
+      exact ⟨fun h => absurd rfl h, fun h => by omega⟩
+
+private theorem cmpNumeric_le_trans (a b c : Numeric)
+    (hab : cmpNumeric a b ≠ .gt) (hbc : cmpNumeric b c ≠ .gt) : cmpNumeric a c ≠ .gt := by
+  rw [cmpNumeric, compareInt_ne_gt_iff] at hab hbc ⊢
+  have hpa : (0 : Int) < Int.ofNat (10 ^ a.scale) := by
+    change (0 : Int) < ((10 ^ a.scale : Nat) : Int); exact Int.natCast_pos.mpr (Nat.pow_pos (by decide))
+  have hpb : (0 : Int) < Int.ofNat (10 ^ b.scale) := by
+    change (0 : Int) < ((10 ^ b.scale : Nat) : Int); exact Int.natCast_pos.mpr (Nat.pow_pos (by decide))
+  have hpc : (0 : Int) < Int.ofNat (10 ^ c.scale) := by
+    change (0 : Int) < ((10 ^ c.scale : Nat) : Int); exact Int.natCast_pos.mpr (Nat.pow_pos (by decide))
+  have h1 : a.coeff * Int.ofNat (10 ^ b.scale) * Int.ofNat (10 ^ c.scale) ≤
+      b.coeff * Int.ofNat (10 ^ a.scale) * Int.ofNat (10 ^ c.scale) :=
+    Int.mul_le_mul_of_nonneg_right hab (Int.le_of_lt hpc)
+  have h2 : b.coeff * Int.ofNat (10 ^ c.scale) * Int.ofNat (10 ^ a.scale) ≤
+      c.coeff * Int.ofNat (10 ^ b.scale) * Int.ofNat (10 ^ a.scale) :=
+    Int.mul_le_mul_of_nonneg_right hbc (Int.le_of_lt hpa)
+  have hmid : b.coeff * Int.ofNat (10 ^ a.scale) * Int.ofNat (10 ^ c.scale) =
+      b.coeff * Int.ofNat (10 ^ c.scale) * Int.ofNat (10 ^ a.scale) := by
+    rw [Int.mul_assoc, Int.mul_comm (Int.ofNat (10 ^ a.scale)), ← Int.mul_assoc]
+  have h3 : a.coeff * Int.ofNat (10 ^ c.scale) * Int.ofNat (10 ^ b.scale) ≤
+      c.coeff * Int.ofNat (10 ^ a.scale) * Int.ofNat (10 ^ b.scale) := by
+    have h12 := Int.le_trans h1 (hmid ▸ h2)
+    have hl : a.coeff * Int.ofNat (10 ^ b.scale) * Int.ofNat (10 ^ c.scale) =
+        a.coeff * Int.ofNat (10 ^ c.scale) * Int.ofNat (10 ^ b.scale) := by
+      rw [Int.mul_assoc, Int.mul_comm (Int.ofNat (10 ^ b.scale)), ← Int.mul_assoc]
+    have hr : c.coeff * Int.ofNat (10 ^ b.scale) * Int.ofNat (10 ^ a.scale) =
+        c.coeff * Int.ofNat (10 ^ a.scale) * Int.ofNat (10 ^ b.scale) := by
+      rw [Int.mul_assoc, Int.mul_comm (Int.ofNat (10 ^ b.scale)), ← Int.mul_assoc]
+    rw [← hl, ← hr]
+    exact h12
+  exact Int.le_of_mul_le_mul_right h3 hpb
+
 private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x := by
   cases t with
   | int => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
@@ -86,6 +129,10 @@ private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x :
   | int4 => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
   | real => exact (Std.OrientedOrd.eq_swap (a := realOrderKey y) (b := realOrderKey x)).symm
   | bpchar => exact cmpText_swap (stripTrailingSpaces x).toList (stripTrailingSpaces y).toList
+  | numeric =>
+    exact (Std.OrientedOrd.eq_swap
+      (a := y.coeff * Int.ofNat (10 ^ x.scale))
+      (b := x.coeff * Int.ofNat (10 ^ y.scale))).symm
 
 private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
     cmp t x y ≠ .gt → cmp t y z ≠ .gt → cmp t x z ≠ .gt := by
@@ -98,6 +145,7 @@ private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
   | bpchar =>
     exact cmpText_le_trans (stripTrailingSpaces x).toList
       (stripTrailingSpaces y).toList (stripTrailingSpaces z).toList
+  | numeric => exact cmpNumeric_le_trans x y z
 
 private theorem strict1_of_hasNull {a r : Ty}
     (f : Val a → Except Unit (Option (Val r)))
@@ -162,7 +210,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     (h : Row.hasNull (D := Postgres) xs = true) :
     evalOp env f xs = .ok none := by
   cases f with
-  | pos | pos4 | posR =>
+  | pos | pos4 | posR | posN =>
     cases xs with
     | cons x xs =>
       cases xs with
@@ -170,12 +218,15 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
         cases x with
         | none => rfl
         | some _ => cases h
-  | neg | neg4 | negR | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
-  | bpcharToText | textToBpchar | padBpchar _ =>
+  | neg | neg4 | negR | negN | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
+  | bpcharToText | textToBpchar | padBpchar _
+  | int4ToNumeric | intToNumeric | numericToReal | numericToInt4 | numericToInt | realToNumeric
+  | castNumeric _ _ =>
     exact strict1_of_hasNull _ xs h
   | add | sub | mul | div | mod
   | add4 | sub4 | mul4 | div4 | mod4
   | addR | subR | mulR | divR
+  | addN | subN | mulN | divN | modN
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_of_hasNull _ xs h
 
@@ -186,22 +237,25 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | neg | add | sub | mul | div | mod
   | neg4 | add4 | sub4 | mul4 | div4 | mod4
   | addR | subR | mulR | divR
-  | intToInt4 | realToInt4 | realToInt | padBpchar _ => cases hf
-  | pos | pos4 | posR =>
+  | divN | modN
+  | intToInt4 | realToInt4 | realToInt | padBpchar _
+  | numericToInt4 | numericToInt | realToNumeric | castNumeric _ _ => cases hf
+  | pos | pos4 | posR | posN =>
     cases xs with
     | cons x xs =>
       cases xs with
       | nil => intro h; cases h
-  | negR | int4ToInt | int4ToReal | intToReal | bpcharToText | textToBpchar =>
+  | negR | negN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | numericToReal
+  | bpcharToText | textToBpchar =>
     exact strict1_ne_error _ (fun _ h => by cases h) xs
-  | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
+  | addN | subN | mulN | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_ne_error _ (fun _ _ h => by cases h) xs
 
 private theorem keyIsId_spec (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : gkey t x = gkey t y) : x = y := by
   cases t with
   | int | text | bool | int4 => exact h
-  | real | bpchar => cases ht
+  | real | bpchar | numeric => cases ht
 
 private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs = ys
   | [], [], _ => rfl
@@ -222,7 +276,7 @@ private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs
 private theorem cmp_eq_of_keyIsId (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : cmp t x y = .eq) : x = y := by
   cases t with
-  | real | bpchar => cases ht
+  | real | bpchar | numeric => cases ht
   | bool => cases x <;> cases y <;> first | rfl | cases h
   | int =>
     simp only [cmp] at h
@@ -308,6 +362,57 @@ private theorem sumCount8_perm {xs ys : List (Args [.int])}
           | some y =>
             simp only [sumCount8, h, Prod.mk.injEq]
             exact ⟨by omega, trivial⟩
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+private theorem addNumeric_comm (a b : Numeric) : addNumeric a b = addNumeric b a := by
+  simp only [addNumeric, Nat.max_comm a.scale b.scale, Int.add_comm]
+
+private theorem ofNat_mul (m n : Nat) : Int.ofNat m * Int.ofNat n = Int.ofNat (m * n) := rfl
+
+private theorem addNumeric_assoc (a b c : Numeric) :
+    addNumeric (addNumeric a b) c = addNumeric a (addNumeric b c) := by
+  simp only [addNumeric, Int.add_mul, Int.mul_assoc, ofNat_mul, ← Nat.pow_add]
+  have hs : max (max a.scale b.scale) c.scale = max a.scale (max b.scale c.scale) :=
+    Nat.max_assoc a.scale b.scale c.scale
+  have ha : (max a.scale b.scale - a.scale) + (max (max a.scale b.scale) c.scale - max a.scale b.scale) =
+      max a.scale (max b.scale c.scale) - a.scale := by omega
+  have hb1 : (max a.scale b.scale - b.scale) + (max (max a.scale b.scale) c.scale - max a.scale b.scale) =
+      max a.scale (max b.scale c.scale) - b.scale := by omega
+  have hb2 : (max b.scale c.scale - b.scale) + (max a.scale (max b.scale c.scale) - max b.scale c.scale) =
+      max a.scale (max b.scale c.scale) - b.scale := by omega
+  have hc : (max b.scale c.scale - c.scale) + (max a.scale (max b.scale c.scale) - max b.scale c.scale) =
+      max a.scale (max b.scale c.scale) - c.scale := by omega
+  rw [ha, hb1, hb2, hc, hs, Int.add_assoc]
+
+private theorem sumCountN_perm {xs ys : List (Args [.numeric])}
+    (h : xs.Perm ys) : sumCountN xs = sumCountN ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih =>
+    cases a with
+    | cons a tail =>
+      cases tail
+      cases a <;> simp only [sumCountN, ih]
+  | swap a b l =>
+    cases a with
+    | cons a ta =>
+      cases ta
+      cases b with
+      | cons b tb =>
+        cases tb
+        rcases h : sumCountN l with ⟨s, n⟩
+        cases a with
+        | none => cases b <;> rfl
+        | some x =>
+          cases b with
+          | none => rfl
+          | some y =>
+            simp only [sumCountN, h, Prod.mk.injEq]
+            refine ⟨?_, trivial⟩
+            let x' : Numeric := x
+            let y' : Numeric := y
+            exact (addNumeric_assoc y' x' s).symm.trans
+              ((congrArg (addNumeric · s) (addNumeric_comm y' x')).trans (addNumeric_assoc x' y' s))
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
 private theorem foldNonNull_none_iff {t : Ty} (pick : Val t → Val t → Val t) :
@@ -467,7 +572,7 @@ private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp ar
     (hf : aggDupInsensitive f = true) (env : Unit) (xs ys : List (Args args))
     (hmem : ∀ r, r ∈ xs ↔ r ∈ ys) : evalAgg env f xs = evalAgg env f ys := by
   cases f with
-  | countStar | count _ | sum4 | sum8 | sumR | avg4 | avg8 | avgR => cases hf
+  | countStar | count _ | sum4 | sum8 | sumR | sumN | avg4 | avg8 | avgR | avgN => cases hf
   | min =>
     have ht : keyIsId ret = true := hf
     simp only [evalAgg]
@@ -531,8 +636,10 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   | count _ => simp only [evalAgg, countNonNull_perm hperm]
   | sum4 => simp only [evalAgg, sumCount4_perm hperm]
   | sum8 => simp only [evalAgg, sumCount8_perm hperm]
+  | sumN => simp only [evalAgg, sumCountN_perm hperm]
   | avg4 => simp only [evalAgg, sumCount4_perm hperm]
   | avg8 => simp only [evalAgg, sumCount8_perm hperm]
+  | avgN => simp only [evalAgg, sumCountN_perm hperm]
   | sumR | avgR => cases hf
   | min => exact aggDupInsensitive_spec (.min ret) hf env xs ys (fun _ => hperm.mem_iff)
   | max => exact aggDupInsensitive_spec (.max ret) hf env xs ys (fun _ => hperm.mem_iff)
@@ -542,6 +649,9 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
     evalAgg env f xs ≠ .error () := by
   cases f with
   | sum4 | sum8 | sumR | avg4 | avg8 | avgR => cases hf
+  | sumN | avgN =>
+    simp only [evalAgg]
+    split <;> (intro h; cases h)
   | countStar | count _ | min | max => intro h; cases h
 
 end Postgres
@@ -613,6 +723,24 @@ example : Equiv (Γ := []) [] (.filter (.distinct (.scan bpcharTable)) sIsA)
 /-- Witness that `gkey .bpchar` is not injective (`keyIsId .bpchar = false`). -/
 example : Postgres.gkey .bpchar "a" = Postgres.gkey .bpchar "a  " ∧
     ("a" : Postgres.Val .bpchar) ≠ "a  " :=
+  ⟨rfl, by decide⟩
+
+/-- A base table `n` with one `numeric` column `v`, for the example. -/
+private abbrev numericTable : Table Postgres := ⟨"n", [.numeric]⟩
+
+/-- The predicate `v = 1.0` on a row of `numericTable`. -/
+private abbrev vIsOne : Expr Postgres [.row [.numeric]] Postgres.boolTy :=
+  .eq (.var (.here .here)) (.lit (some (⟨10, 1⟩ : Postgres.Numeric)))
+
+/-- Concrete example at `numeric`: `v = 1.0` still respects keys (`eqIsKeyEq .numeric = true`),
+even though `keyIsId .numeric = false` (`1.0` and `1.00` share a grouping key). -/
+example : Equiv (Γ := []) [] (.filter (.distinct (.scan numericTable)) vIsOne)
+    (.distinct (.filter (.scan numericTable) vIsOne)) :=
+  filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
+
+/-- Witness that `gkey .numeric` is not injective (`keyIsId .numeric = false`). -/
+example : Postgres.gkey .numeric ⟨10, 1⟩ = Postgres.gkey .numeric ⟨100, 2⟩ ∧
+    (⟨10, 1⟩ : Postgres.Val .numeric) ≠ ⟨100, 2⟩ :=
   ⟨rfl, by decide⟩
 
 /-! ## Expressions that hold a plan need not be deterministic

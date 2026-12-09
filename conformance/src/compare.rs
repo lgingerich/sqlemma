@@ -15,7 +15,7 @@
 
 use md5::{Digest, Md5};
 
-use crate::protocol::{RealBits, ResultSet, Value};
+use crate::protocol::{NumericText, RealBits, ResultSet, Value};
 use crate::raw::TypeName;
 use crate::status::Status;
 use crate::suite::{QueryRecord, SortMode, TypeLetter};
@@ -38,16 +38,16 @@ fn letter_type(letter: TypeLetter) -> TypeName {
 }
 
 /// Whether a column of type `ty` is compared under `letter`: its letter's type (`int` or `int4`
-/// for `I`, `text` or `bpchar` for `T`, `real` for `R`), or an integer (`int` or `int4`) under
-/// `T`, whose rendering is the same decimal text.
+/// for `I`, `text` or `bpchar` for `T`, `real` or `numeric` for `R`), or an integer (`int`,
+/// `int4`) or `numeric` under `T`, whose rendering is the same decimal text.
 fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
     match letter {
         TypeLetter::Integer => matches!(ty, TypeName::Int | TypeName::Int4),
         TypeLetter::Text => matches!(
             ty,
-            TypeName::Text | TypeName::Bpchar | TypeName::Int | TypeName::Int4
+            TypeName::Text | TypeName::Bpchar | TypeName::Int | TypeName::Int4 | TypeName::Numeric
         ),
-        TypeLetter::Real => ty == TypeName::Real,
+        TypeLetter::Real => matches!(ty, TypeName::Real | TypeName::Numeric),
     }
 }
 
@@ -73,8 +73,8 @@ pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) ->
             return Status::fail("malformed result: row width");
         }
         let mut rendered = Vec::with_capacity(row.len());
-        for (value, &ty) in row.iter().zip(&result.types) {
-            match render(value, ty) {
+        for ((value, &ty), &letter) in row.iter().zip(&result.types).zip(letters) {
+            match render(value, ty, letter) {
                 Some(text) => rendered.push(text),
                 None => return Status::fail("malformed result: value does not match its type"),
             }
@@ -99,10 +99,11 @@ pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) ->
     }
 }
 
-/// Renders a value of type `ty`, or `None` if it is not one. `NULL` is `NULL`; the empty string
-/// is `(empty)`; in other strings every byte outside printable ASCII becomes `@`; reals are
-/// formatted to three decimal places (`%.3f`, matching `slt_odbc3.c` / `slt_sqlite.c`).
-fn render(value: &Value, ty: TypeName) -> Option<String> {
+/// Renders a value of type `ty` under `letter`, or `None` if it is not one. `NULL` is `NULL`;
+/// the empty string is `(empty)`; in other strings every byte outside printable ASCII becomes
+/// `@`; reals (and `numeric` under `R`) are formatted to three decimal places (`%.3f`, matching
+/// `slt_odbc3.c` / `slt_sqlite.c`), while `numeric` under `T` keeps its exact decimal text.
+fn render(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
     match (value, ty) {
         (Value::Null, _) => Some("NULL".to_owned()),
         (Value::Int(n), TypeName::Int) => Some(n.to_string()),
@@ -110,6 +111,11 @@ fn render(value: &Value, ty: TypeName) -> Option<String> {
         (Value::Real(RealBits { real }), TypeName::Real) => {
             Some(format!("{:.3}", f64::from_bits(*real)))
         }
+        (Value::Numeric(NumericText { numeric }), TypeName::Numeric) => match letter {
+            TypeLetter::Real => numeric.parse::<f64>().ok().map(|f| format!("{f:.3}")),
+            TypeLetter::Text => Some(numeric.clone()),
+            TypeLetter::Integer => None,
+        },
         (Value::Text(s), TypeName::Text | TypeName::Bpchar) if s.is_empty() => {
             Some("(empty)".to_owned())
         }
@@ -125,7 +131,10 @@ fn render(value: &Value, ty: TypeName) -> Option<String> {
                 .collect(),
         ),
         (Value::Bool(b), TypeName::Bool) => Some(b.to_string()),
-        (Value::Int(_) | Value::Text(_) | Value::Bool(_) | Value::Real(_), _) => None,
+        (
+            Value::Int(_) | Value::Text(_) | Value::Bool(_) | Value::Real(_) | Value::Numeric(_),
+            _,
+        ) => None,
     }
 }
 
@@ -227,20 +236,45 @@ mod tests {
     #[test]
     fn renders_unprintable_bytes_as_at_signs() {
         assert_eq!(
-            render(&Value::Text("a\tb\u{e9}".into()), TypeName::Text),
+            render(
+                &Value::Text("a\tb\u{e9}".into()),
+                TypeName::Text,
+                TypeLetter::Text
+            ),
             Some("a@b@@".into())
         );
-        assert_eq!(render(&Value::Int(-7), TypeName::Int), Some("-7".into()));
-        assert_eq!(render(&Value::Int(-7), TypeName::Int4), Some("-7".into()));
         assert_eq!(
-            render(&Value::Int(i64::from(i32::MAX) + 1), TypeName::Int4),
+            render(&Value::Int(-7), TypeName::Int, TypeLetter::Integer),
+            Some("-7".into())
+        );
+        assert_eq!(
+            render(&Value::Int(-7), TypeName::Int4, TypeLetter::Integer),
+            Some("-7".into())
+        );
+        assert_eq!(
+            render(
+                &Value::Int(i64::from(i32::MAX) + 1),
+                TypeName::Int4,
+                TypeLetter::Integer
+            ),
             None
         );
         assert_eq!(
-            render(&Value::real(1.5), TypeName::Real),
+            render(&Value::real(1.5), TypeName::Real, TypeLetter::Real),
             Some("1.500".into())
         );
-        assert_eq!(render(&Value::Int(1), TypeName::Text), None);
+        assert_eq!(
+            render(&Value::numeric("1.50"), TypeName::Numeric, TypeLetter::Real),
+            Some("1.500".into())
+        );
+        assert_eq!(
+            render(&Value::numeric("1.50"), TypeName::Numeric, TypeLetter::Text),
+            Some("1.50".into())
+        );
+        assert_eq!(
+            render(&Value::Int(1), TypeName::Text, TypeLetter::Text),
+            None
+        );
     }
 
     /// `testdata/sqllogictest/test/select1.test` line 94: `SELECT CASE WHEN c>(SELECT avg(c)

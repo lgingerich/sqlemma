@@ -18,6 +18,7 @@ pub enum TypeName {
     Bool,
     Real,
     Bpchar,
+    Numeric,
 }
 
 /// The wire name, as serde writes it, so that it is spelled in one place.
@@ -38,6 +39,7 @@ pub enum Literal {
     Bool(bool),
     Real(String),
     Bpchar(String),
+    Numeric(String),
 }
 
 /// An operator of SQL syntax, by canonical name. Operators are not SQL functions: a function

@@ -154,7 +154,10 @@ fn literals() {
     assert_eq!(expr_of("'x'"), RawExpr::Lit(Literal::Text("x".into())));
     assert_eq!(expr_of("TRUE"), TRUE);
     assert_eq!(expr_of("NULL"), NULL);
-    assert_eq!(expr_of("1.50"), RawExpr::Lit(Literal::Real("1.50".into())));
+    assert_eq!(
+        expr_of("1.50"),
+        RawExpr::Lit(Literal::Numeric("1.50".into()))
+    );
     assert_eq!(expr_of("+7"), op(Operator::Pos, vec![int(7)]));
     assert_eq!(expr_of("-7"), op(Operator::Neg, vec![int(7)]));
     assert_eq!(expr_of("3000000000"), int8(3_000_000_000));
@@ -863,8 +866,8 @@ fn create_table_and_insert() {
             Reject::Unsupported("column option Default".into()),
         ),
         (
-            "CREATE TABLE t5(x DECIMAL)",
-            Reject::Unsupported("type Decimal".into()),
+            "CREATE TABLE t5(x DATE)",
+            Reject::Unsupported("type Date".into()),
         ),
         (
             "CREATE TABLE t5 AS SELECT 1",
@@ -1460,5 +1463,43 @@ fn m3_4_target_plans() {
             ),
             vec![c(0)],
         )
+    );
+}
+
+#[test]
+fn numeric_types_and_literals() {
+    let cat = catalog();
+    assert_eq!(
+        plan(
+            &cat,
+            "CREATE TABLE tn(a DECIMAL, b DECIMAL(12, 2), c NUMERIC(10), d DEC)"
+        ),
+        StatementPlan {
+            action: Action::Apply {
+                change: Some(Change::CreateTable {
+                    name: "tn".into(),
+                    columns: vec![
+                        TypeName::Numeric,
+                        TypeName::Numeric,
+                        TypeName::Numeric,
+                        TypeName::Numeric,
+                    ],
+                }),
+                edit: Edit::CreateTable("tn".into(), columns(&["a", "b", "c", "d"])),
+            },
+            changes: Changes::Tables(vec!["tn".into()]),
+        }
+    );
+    assert_eq!(
+        expr_of("0.06"),
+        RawExpr::Lit(Literal::Numeric("0.06".into()))
+    );
+    assert_eq!(expr_of("1e5"), RawExpr::Lit(Literal::Numeric("1e5".into())));
+    assert_eq!(
+        expr_of("CAST(1 AS DECIMAL(10, 2))"),
+        RawExpr::Cast {
+            expr: Box::new(int(1)),
+            ty: TypeName::Numeric,
+        }
     );
 }

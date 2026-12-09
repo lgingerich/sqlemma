@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 8;
+pub const PROTOCOL_VERSION: u64 = 9;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -75,8 +75,17 @@ pub struct RealBits {
     pub real: u64,
 }
 
+/// An exact decimal value on the wire, carrying its scale-preserving decimal text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NumericText {
+    pub numeric: String,
+}
+
 /// A result value. Floating-point values carry their exact IEEE-754 bit pattern as
-/// `{"real": <u64>}` so `-0.0`, `+0.0`, `±Infinity` and `NaN` round-trip losslessly.
+/// `{"real": <u64>}` and exact decimals carry their scale-preserving text as
+/// `{"numeric": "<text>"}` so `-0.0` vs `+0.0`, `1.0` vs `1.00`, `±Infinity` and `NaN`
+/// round-trip losslessly.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -85,12 +94,18 @@ pub enum Value {
     Int(i64),
     Text(String),
     Real(RealBits),
+    Numeric(NumericText),
 }
 
 impl Value {
     /// A floating-point result value from an `f64`.
     pub fn real(x: f64) -> Value {
         Value::Real(RealBits { real: x.to_bits() })
+    }
+
+    /// An exact decimal result value from its scale-preserving text.
+    pub fn numeric(s: impl Into<String>) -> Value {
+        Value::Numeric(NumericText { numeric: s.into() })
     }
 }
 

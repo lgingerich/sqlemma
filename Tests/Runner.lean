@@ -32,6 +32,7 @@ def real (s : String) : Json := lit "real" s
 def cast (e : Json) (ty : String) : Json := json% {"cast": {"expr": $(e), "ty": $(ty)}}
 def txt (s : String) : Json := lit "text" s
 def bpchar (s : String) : Json := lit "bpchar" s
+def numeric (s : String) : Json := lit "numeric" s
 def bool (b : Bool) : Json := lit "bool" b
 def col (i : Nat) : Json := json% {"col": {"depth": 0, "index": $(i)}}
 def nul : Json := json% {"null": null}
@@ -193,7 +194,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":8}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":9}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -661,5 +662,28 @@ def setupBpchar : List String :=
   = r#"{"rows":{"rows":[[2,"ab   ","ab   "]],"types":["int","bpchar","bpchar"]}}"#
 #guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "sum" [0]]) 1])
   = unsupported "aggregate sum on bpchar"
+
+/-! ### `numeric` (`NUMERIC` / `DECIMAL`, M5.2) -/
+
+def setupNumeric : List String :=
+  [create "n" ["numeric", "int4"],
+   insert "n" [0, 1] (values 2 [[numeric "1.0", int4 2]]) 2,
+   insert "n" [0, 1] (values 2 [[numeric "1.00", int4 3], [nul, int4 4]]) 2]
+
+-- `numeric` table creation, scale-preserving rendering as `{"numeric": "..."}`
+#guard last (setupNumeric ++ [query (scan "n") 2])
+  = r#"{"rows":{"rows":[[{"numeric":"1.0"},2],[{"numeric":"1.00"},3],[null,4]],"types":["numeric","int4"]}}"#
+-- `numeric + int4` promotes `int4` to `numeric`
+#guard last (setupNumeric ++ [query (project (scan "n") [op "add" [col 0, col 1]]) 1])
+  = r#"{"rows":{"rows":[[{"numeric":"3.0"}],[{"numeric":"4.00"}],[null]],"types":["numeric"]}}"#
+-- `numeric + real` promotes `numeric` to `real`
+#guard last [query (select [op "add" [numeric "1.5", real "0.5"]]) 1]
+  = r#"{"rows":{"rows":[[{"real":4611686018427387904}]],"types":["real"]}}"#
+-- `DISTINCT` collapses `1.0` and `1.00`
+#guard last (setupNumeric ++ [query (distinct (project (scan "n") [col 0])) 1])
+  = r#"{"rows":{"rows":[[{"numeric":"1.0"}],[null]],"types":["numeric"]}}"#
+-- `SUM` and `AVG` on `numeric`
+#guard last (setupNumeric ++ [query (aggregate (scan "n") none [aggCall "sum" [0], aggCall "avg" [0]]) 2])
+  = r#"{"rows":{"rows":[[{"numeric":"2.00"},{"numeric":"1.0000000000000000"}]],"types":["numeric","numeric"]}}"#
 
 end Sqlemma.Tests.Runner

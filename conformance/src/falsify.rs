@@ -186,6 +186,7 @@ fn show_value(value: &Value) -> String {
         Value::Int(n) => n.to_string(),
         Value::Text(s) => format!("'{s}'"),
         Value::Real(bits) => format!("{}", f64::from_bits(bits.real)),
+        Value::Numeric(n) => n.numeric.clone(),
     }
 }
 

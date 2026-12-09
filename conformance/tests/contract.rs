@@ -974,3 +974,167 @@ fn statistical_aggregates_wire_contract() {
         ))
     );
 }
+
+#[test]
+fn rollup_and_grouping_sets_end_to_end() {
+    use conformance::frontend::{Catalog, Column, Edit, parse_statement, query_of};
+
+    let mut runner = runner_with(None);
+    runner
+        .apply(&Change::CreateTable {
+            name: "g".into(),
+            columns: vec![TypeName::Int4, TypeName::Text, TypeName::Int4],
+        })
+        .unwrap();
+    let mut cat = Catalog::default();
+    cat.apply(Edit::CreateTable(
+        "g".into(),
+        ["a", "b", "c"]
+            .into_iter()
+            .map(|n| Column {
+                name: n.into(),
+                char_limit: None,
+            })
+            .collect(),
+    ));
+
+    let rollup_sql = "SELECT a, b, GROUPING(a), GROUPING(b), GROUPING(a, b), sum(c), count(*) \
+                      FROM g GROUP BY ROLLUP(a, b) ORDER BY a, b";
+    let rollup_q = query_of(&cat, &parse_statement(rollup_sql).unwrap()).unwrap();
+
+    let rollup_types = [
+        TypeName::Int4,
+        TypeName::Text,
+        TypeName::Int4,
+        TypeName::Int4,
+        TypeName::Int4,
+        TypeName::Int,
+        TypeName::Int,
+    ];
+    let rollup_row = |a: Option<i64>, b: Option<&str>, ga, gb, gab, s: Option<i64>, cnt| {
+        vec![
+            a.map_or(Value::Null, Value::Int),
+            b.map_or(Value::Null, |t| Value::Text(t.into())),
+            Value::Int(ga),
+            Value::Int(gb),
+            Value::Int(gab),
+            s.map_or(Value::Null, Value::Int),
+            Value::Int(cnt),
+        ]
+    };
+
+    // Empty table: only the grand-total row with NULL keys and GROUPING masks 1, 1, 3.
+    assert_eq!(
+        runner.query(&rollup_q),
+        Ok(result(
+            &rollup_types,
+            vec![rollup_row(None, None, 1, 1, 3, None, 0)]
+        ))
+    );
+
+    // Populate table with 3 rows and verify detail rows, subtotals, and grand total.
+    let int4 = |n| RawExpr::Lit(Literal::Int4(n));
+    runner
+        .apply(&Change::Insert {
+            table: "g".into(),
+            columns: vec![0, 1, 2],
+            query: query(
+                RawPlan::Values {
+                    arity: 3,
+                    rows: vec![
+                        vec![int4(1), text("x"), int4(10)],
+                        vec![int4(1), text("y"), int4(20)],
+                        vec![int4(2), text("x"), int4(30)],
+                    ],
+                },
+                3,
+            ),
+        })
+        .unwrap();
+
+    assert_eq!(
+        runner.query(&rollup_q),
+        Ok(result(
+            &rollup_types,
+            vec![
+                rollup_row(Some(1), Some("x"), 0, 0, 0, Some(10), 1),
+                rollup_row(Some(1), Some("y"), 0, 0, 0, Some(20), 1),
+                rollup_row(Some(1), None, 0, 1, 1, Some(30), 2),
+                rollup_row(Some(2), Some("x"), 0, 0, 0, Some(30), 1),
+                rollup_row(Some(2), None, 0, 1, 1, Some(30), 1),
+                rollup_row(None, None, 1, 1, 3, Some(60), 3),
+            ]
+        ))
+    );
+}
+
+#[test]
+fn grouping_sets_complementary_nulls_end_to_end() {
+    use conformance::frontend::{Catalog, Column, Edit, parse_statement, query_of};
+
+    let mut runner = runner_with(None);
+    runner
+        .apply(&Change::CreateTable {
+            name: "g".into(),
+            columns: vec![TypeName::Int4, TypeName::Text, TypeName::Int4],
+        })
+        .unwrap();
+    let int4 = |n| RawExpr::Lit(Literal::Int4(n));
+    runner
+        .apply(&Change::Insert {
+            table: "g".into(),
+            columns: vec![0, 1, 2],
+            query: query(
+                RawPlan::Values {
+                    arity: 3,
+                    rows: vec![
+                        vec![int4(1), text("x"), int4(10)],
+                        vec![int4(1), text("y"), int4(20)],
+                        vec![int4(2), text("x"), int4(30)],
+                    ],
+                },
+                3,
+            ),
+        })
+        .unwrap();
+    let mut cat = Catalog::default();
+    cat.apply(Edit::CreateTable(
+        "g".into(),
+        ["a", "b", "c"]
+            .into_iter()
+            .map(|n| Column {
+                name: n.into(),
+                char_limit: None,
+            })
+            .collect(),
+    ));
+
+    let gsets_sql = "SELECT a, b, GROUPING(a, b), sum(c) \
+                     FROM g GROUP BY GROUPING SETS ((a), (b)) ORDER BY a, b";
+    let gsets_q = query_of(&cat, &parse_statement(gsets_sql).unwrap()).unwrap();
+    let gsets_row = |a: Option<i64>, b: Option<&str>, mask, s| {
+        vec![
+            a.map_or(Value::Null, Value::Int),
+            b.map_or(Value::Null, |t| Value::Text(t.into())),
+            Value::Int(mask),
+            Value::Int(s),
+        ]
+    };
+    assert_eq!(
+        runner.query(&gsets_q),
+        Ok(result(
+            &[
+                TypeName::Int4,
+                TypeName::Text,
+                TypeName::Int4,
+                TypeName::Int
+            ],
+            vec![
+                gsets_row(Some(1), None, 1, 30),
+                gsets_row(Some(2), None, 1, 30),
+                gsets_row(None, Some("x"), 2, 40),
+                gsets_row(None, Some("y"), 2, 20),
+            ]
+        ))
+    );
+}

@@ -317,6 +317,23 @@ where
       | none => throw (castError fe u t)
     | sl, sr => throw (.fail s!"set operation sides have {sl.length} and {sr.length} columns")
 
+/-- Merge two per-column optional type lists via `commonType`, keeping whichever side
+is known when the other is an untyped `NULL`. -/
+def mergeExpected (tl tr : List (Option D.Ty)) : ElabM (List (Option D.Ty)) := do
+  unless tl.length = tr.length do
+    throw (.fail s!"set operation sides have {tl.length} and {tr.length} columns")
+  go tl tr
+where
+  go : List (Option D.Ty) → List (Option D.Ty) → ElabM (List (Option D.Ty))
+    | [], [] => pure []
+    | none :: tl, u :: tr => return u :: (← go tl tr)
+    | t :: tl, none :: tr => return t :: (← go tl tr)
+    | some t :: tl, some u :: tr =>
+      match commonType fe t u with
+      | some c => return some c :: (← go tl tr)
+      | none => throw (castError fe u t)
+    | tl, tr => throw (.fail s!"set operation sides have {tl.length} and {tr.length} columns")
+
 /-- Projection expressions widening each column of `fromS` to the corresponding
 column of `toS`. -/
 def widenCols {Γ : Ctx D} {s : Schema D} :
@@ -516,6 +533,55 @@ def elabProjection (Γ : Ctx D) (expected : List (Option D.Ty)) (i : Nat) :
     let x ← elabExpr Γ e expected[i]?.join
     return x :: (← elabProjection Γ expected (i + 1) es)
 
+/-- Infer each projection expression's type, returning `none` for untyped `NULL`s. -/
+def elabProjTypes (Γ : Ctx D) (expected : List (Option D.Ty)) (i : Nat) :
+    List RawExpr → ElabM (List (Option D.Ty))
+  | [] => pure []
+  | e :: es => do
+    let x ← typed? (elabExpr Γ e expected[i]?.join)
+    return typeOf? x :: (← elabProjTypes Γ expected (i + 1) es)
+
+/-- Infer known output column types for a plan that may contain untyped `NULL`s in
+some columns (for example complementary `NULL` columns across `GROUPING SETS` or
+`UNION ALL` branches). -/
+def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
+    RawPlan → ElabM (List (Option D.Ty))
+  | .scan name => match tables name with
+    | some s => pure (s.map some)
+    | none => throw (.fail s!"unknown table {name}")
+  | .values arity rawRows => do
+    let rows ← elabRowArgs Γ arity rawRows
+    (List.range arity).mapM fun i => do
+      pure ((← commonColType fe rows i).or expected[i]?.join)
+  | .filter input _ | .distinct input | .limit input _ _ _ =>
+    elabPlanTypes Γ expected input
+  | .project input exprs => do
+    let ⟨s, _⟩ ← elabPlan Γ [] input
+    elabProjTypes (.row s :: Γ) expected 0 exprs
+  | .join kind left right _ => do
+    let ⟨a, _⟩ ← elabPlan Γ expected left
+    let ⟨b, _⟩ ← elabPlan Γ (expected.drop a.length) right
+    pure ((kind.out D a b).map some)
+  | .setOp _ _ left right => do
+    let tl ← elabPlanTypes Γ expected left
+    let tr ← elabPlanTypes Γ expected right
+    mergeExpected fe tl tr
+  | .aggregate input group calls => do
+    let inExpected := aggInputExpected (D := D) group calls expected
+    let ⟨s, _⟩ ← elabPlan Γ inExpected input
+    let ⟨as, _⟩ ← elabAggCalls fe s calls
+    match group with
+    | none => pure (as.map some)
+    | some gs =>
+      let ⟨ks, _⟩ ← colsAt s gs
+      pure ((ks ++ as).map some)
+  | .letRel bound body => do
+    let ⟨a, _⟩ ← elabPlan Γ [] bound
+    elabPlanTypes (.rel a :: Γ) expected body
+  | .relRef depth => match relVarAt Γ depth with
+    | some ⟨s, _⟩ => pure (s.map some)
+    | none => throw (.fail s!"relation {depth} is out of range")
+
 /-- Elaborate a plan in context `Γ`, given the tables' schemas. `expected` holds an
 expected type for some output columns, by position; it types bare `NULL`s in
 `values` and `project`, and passes through operators that keep the schema. -/
@@ -553,10 +619,19 @@ def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) :
       let c ← commonSchema fe sl sr
       return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
     | none =>
-      let ⟨sr, r⟩ ← elabPlan Γ expected right
-      let ⟨sl, l⟩ ← elabPlan Γ (sr.map some) left
-      let c ← commonSchema fe sl sr
-      return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
+      match ← typed? (elabPlan Γ expected right) with
+      | some ⟨sr, r⟩ =>
+        let ⟨sl, l⟩ ← elabPlan Γ (sr.map some) left
+        let c ← commonSchema fe sl sr
+        return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
+      | none =>
+        let tl ← elabPlanTypes Γ expected left
+        let tr ← elabPlanTypes Γ expected right
+        let merged ← mergeExpected fe tl tr
+        let ⟨sl, l⟩ ← elabPlan Γ merged left
+        let ⟨sr, r⟩ ← elabPlan Γ merged right
+        let c ← commonSchema fe sl sr
+        return ⟨c, .setOp op all (← widenPlan fe c l) (← widenPlan fe c r)⟩
   | .limit input order fetch offset => do
     let ⟨s, p⟩ ← elabPlan Γ expected input
     let keys ← order.mapM (elabSortKey s)

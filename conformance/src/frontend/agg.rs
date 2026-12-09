@@ -9,7 +9,7 @@ use super::expr::{ExprMode, expr, expr_in};
 use super::query::sort_key;
 use super::scope::Scope;
 use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
-use crate::raw::{AggOp, RawAggCall, RawExpr, RawPlan, SortKey};
+use crate::raw::{AggOp, Literal, RawAggCall, RawExpr, RawPlan, SetOpKind, SortKey};
 
 /// Whether the aggregate call `f`, written in a query level whose row `scope` names, belongs to
 /// an enclosing level: its arguments and `FILTER` read columns of enclosing levels and none of
@@ -69,43 +69,77 @@ pub(crate) fn is_aggregate_call(f: &Function) -> bool {
     is_aggregate_name(&ident_name(ident), list.args.len())
 }
 
-/// Accumulates the pre-aggregation projection, grouping keys, aggregate calls, and optional
-/// `HAVING` predicate for an aggregated `SELECT` block.
+/// Whether `f` is a `GROUPING(...)` call (not a window function with `OVER`).
+pub(crate) fn is_grouping_call(f: &Function) -> bool {
+    if f.over.is_some() {
+        return false;
+    }
+    let [ObjectNamePart::Identifier(ident)] = f.name.0.as_slice() else {
+        return false;
+    };
+    ident_name(ident) == "grouping"
+}
+
+/// One post-aggregation output item following the grouping key columns: either an aggregate call
+/// or a `GROUPING(e_1, ..., e_m)` bitmask over indices into `group_exprs`.
+#[derive(PartialEq)]
+enum PostAggItem {
+    Agg(RawAggCall),
+    Grouping(Vec<usize>),
+}
+
+/// Bitmask for `GROUPING(e_1, ..., e_m)` in grouping set `gs` (PostgreSQL manual §9.21): bit
+/// `m - 1 - i` is `1` when `e_i` is absent from `gs` (rolled up) and `0` when present.
+fn grouping_mask(gs: &[usize], args: &[usize]) -> i32 {
+    let mut mask: i32 = 0;
+    for &gidx in args {
+        mask <<= 1;
+        if !gs.contains(&gidx) {
+            mask |= 1;
+        }
+    }
+    mask
+}
+
+/// Accumulates the pre-aggregation projection, grouping keys, grouping sets, aggregate calls,
+/// `GROUPING(...)` calls, and optional `HAVING` predicate for an aggregated `SELECT` block.
 pub(crate) struct AggBuilder {
     base_input: RawPlan,
     pub(crate) base_scope: Scope,
     pre_exprs: Vec<RawExpr>,
-    group: Option<Vec<usize>>,
+    group_pre_cols: Vec<usize>,
     group_exprs: Vec<RawExpr>,
-    calls: Vec<RawAggCall>,
+    grouping_sets: Vec<Vec<usize>>,
+    post_items: Vec<PostAggItem>,
     having: Option<RawExpr>,
 }
 
 impl AggBuilder {
-    /// Start an aggregate builder over `base_input` / `base_scope` with optional grouping
-    /// expressions (`None` for scalar aggregation, `Some(exprs)` for `GROUP BY`).
+    /// Start an aggregate builder over `base_input` / `base_scope` with deduplicated grouping
+    /// expressions `group_exprs` and `grouping_sets` (each a deduplicated list of indices into
+    /// `group_exprs`). An empty `grouping_sets` or a single empty set represents scalar
+    /// aggregation.
     pub(crate) fn new(
         base_input: RawPlan,
         base_scope: Scope,
-        group_exprs: Option<Vec<RawExpr>>,
+        group_exprs: Vec<RawExpr>,
+        grouping_sets: Vec<Vec<usize>>,
     ) -> Self {
         let mut builder = Self {
             base_input,
             base_scope,
             pre_exprs: Vec::new(),
-            group: None,
+            group_pre_cols: Vec::with_capacity(group_exprs.len()),
             group_exprs: Vec::new(),
-            calls: Vec::new(),
+            grouping_sets,
+            post_items: Vec::new(),
             having: None,
         };
-        if let Some(exprs) = group_exprs {
-            let mut cols = Vec::with_capacity(exprs.len());
-            for e in &exprs {
-                cols.push(builder.add_pre_expr(e.clone()));
-            }
-            builder.group = Some(cols);
-            builder.group_exprs = exprs;
+        for e in &group_exprs {
+            let col = builder.add_pre_expr(e.clone());
+            builder.group_pre_cols.push(col);
         }
+        builder.group_exprs = group_exprs;
         builder
     }
 
@@ -156,15 +190,86 @@ impl AggBuilder {
         }
     }
 
-    /// Add (or reuse) an aggregate call and return its column index in the `Aggregate` output.
-    fn add_call(&mut self, call: RawAggCall) -> usize {
-        let call_idx = if let Some(i) = self.calls.iter().position(|c| *c == call) {
+    /// Add (or reuse) a post-aggregation item and return its column index in the aggregated output.
+    fn add_post_item(&mut self, item: PostAggItem) -> usize {
+        let item_idx = if let Some(i) = self.post_items.iter().position(|x| *x == item) {
             i
         } else {
-            self.calls.push(call);
-            self.calls.len() - 1
+            self.post_items.push(item);
+            self.post_items.len() - 1
         };
-        self.group_len() + call_idx
+        self.group_len() + item_idx
+    }
+
+    /// Add (or reuse) an aggregate call and return its column index in the `Aggregate` output.
+    fn add_call(&mut self, call: RawAggCall) -> usize {
+        self.add_post_item(PostAggItem::Agg(call))
+    }
+
+    /// Translate `GROUPING(e_1, ..., e_m)` against `scope` (PostgreSQL manual §9.21).
+    pub(crate) fn translate_grouping_call(
+        &mut self,
+        cat: &Catalog,
+        scope: &Scope,
+        f: &Function,
+    ) -> Result<RawExpr> {
+        let Function {
+            name: _,
+            uses_odbc_syntax,
+            parameters,
+            args,
+            within_group,
+            filter,
+            null_treatment,
+            over,
+        } = f;
+        refuse(over.is_some(), "window function")?;
+        refuse(*uses_odbc_syntax, "function ODBC syntax")?;
+        refuse(
+            !matches!(parameters, FunctionArguments::None),
+            "function parameters",
+        )?;
+        refuse(!within_group.is_empty(), "function WITHIN GROUP")?;
+        refuse(filter.is_some(), "function FILTER")?;
+        refuse(null_treatment.is_some(), "function null treatment")?;
+        let FunctionArguments::List(list) = args else {
+            return fail("GROUPING requires at least one argument");
+        };
+        match list.duplicate_treatment {
+            None => {}
+            Some(DuplicateTreatment::All | DuplicateTreatment::Distinct) => {
+                return fail("GROUPING does not accept DISTINCT or ALL");
+            }
+        }
+        refuse(!list.clauses.is_empty(), "function argument clause")?;
+        if list.args.is_empty() {
+            return fail("GROUPING requires at least one argument");
+        }
+        if list.args.len() > 31 {
+            return fail("GROUPING supports at most 31 arguments");
+        }
+        let mut gidxs = Vec::with_capacity(list.args.len());
+        for arg in &list.args {
+            let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+                return fail("invalid argument to GROUPING");
+            };
+            let raw = expr(cat, scope, e)?;
+            let Some(gidx) = self.find_group_expr(&raw) else {
+                return fail(
+                    "arguments to GROUPING must be grouping expressions of the associated query level",
+                );
+            };
+            gidxs.push(gidx);
+        }
+        if self.grouping_sets.len() <= 1 {
+            let mask = self
+                .grouping_sets
+                .first()
+                .map_or(0, |gs| grouping_mask(gs, &gidxs));
+            return Ok(RawExpr::Lit(Literal::Int4(mask)));
+        }
+        let col = self.add_post_item(PostAggItem::Grouping(gidxs));
+        Ok(RawExpr::col(col))
     }
 
     /// Translate one aggregate function call `f` against `scope` and return its column reference
@@ -294,7 +399,93 @@ impl AggBuilder {
         }
     }
 
-    /// Assemble the `Project → Aggregate → [Filter (HAVING)] → Project → [Distinct]` plan.
+    /// Build the `LetRel (pre) → UNION ALL` body for a query with two or more grouping sets.
+    fn build_grouping_sets_plan(
+        pre: RawPlan,
+        group_len: usize,
+        group_pre_cols: &[usize],
+        post_items: Vec<PostAggItem>,
+        first_gs: Vec<usize>,
+        second_gs: Vec<usize>,
+        rest_sets: impl Iterator<Item = Vec<usize>>,
+    ) -> RawPlan {
+        enum PostMap {
+            Agg(usize),
+            Grouping(Vec<usize>),
+        }
+        let mut agg_calls = Vec::new();
+        let mut post_map = Vec::with_capacity(post_items.len());
+        for item in post_items {
+            match item {
+                PostAggItem::Agg(c) => {
+                    let idx = agg_calls.len();
+                    agg_calls.push(c);
+                    post_map.push(PostMap::Agg(idx));
+                }
+                PostAggItem::Grouping(gidxs) => {
+                    post_map.push(PostMap::Grouping(gidxs));
+                }
+            }
+        }
+        let build_branch = |gs: Vec<usize>| {
+            let group = if gs.is_empty() {
+                None
+            } else {
+                Some(
+                    gs.iter()
+                        .filter_map(|&g| group_pre_cols.get(g).copied())
+                        .collect(),
+                )
+            };
+            let agg = RawPlan::Aggregate {
+                input: Box::new(RawPlan::RelRef { depth: 0 }),
+                group,
+                calls: agg_calls.clone(),
+            };
+            let mut exprs = Vec::with_capacity(group_len + post_map.len());
+            for gidx in 0..group_len {
+                if let Some(pos) = gs.iter().position(|&g| g == gidx) {
+                    exprs.push(RawExpr::col(pos));
+                } else {
+                    exprs.push(RawExpr::Null(()));
+                }
+            }
+            for item in &post_map {
+                match item {
+                    PostMap::Agg(agg_idx) => exprs.push(RawExpr::col(gs.len() + agg_idx)),
+                    PostMap::Grouping(gidxs) => {
+                        exprs.push(RawExpr::Lit(Literal::Int4(grouping_mask(&gs, gidxs))));
+                    }
+                }
+            }
+            RawPlan::Project {
+                input: Box::new(agg),
+                exprs,
+            }
+        };
+        let mut union = RawPlan::SetOp {
+            op: SetOpKind::Union,
+            all: true,
+            left: Box::new(build_branch(first_gs)),
+            right: Box::new(build_branch(second_gs)),
+        };
+        for gs in rest_sets {
+            union = RawPlan::SetOp {
+                op: SetOpKind::Union,
+                all: true,
+                left: Box::new(union),
+                right: Box::new(build_branch(gs)),
+            };
+        }
+        RawPlan::LetRel {
+            bound: Box::new(pre),
+            body: Box::new(union),
+        }
+    }
+
+    /// Assemble the `Project → Aggregate → [Filter (HAVING)] → Project → [Distinct]` plan
+    /// (or `LetRel (Project) → UNION ALL of per-grouping-set Aggregates → ...` when there are
+    /// multiple grouping sets).
     pub(crate) fn finish(
         self,
         mut post_exprs: Vec<RawExpr>,
@@ -305,10 +496,42 @@ impl AggBuilder {
             input: Box::new(self.base_input),
             exprs: self.pre_exprs,
         };
-        let mut plan = RawPlan::Aggregate {
-            input: Box::new(pre),
-            group: self.group,
-            calls: self.calls,
+        let mut sets = self.grouping_sets.into_iter();
+        let mut plan = match (sets.next(), sets.next()) {
+            (first, None) => {
+                let group = first.filter(|gs| !gs.is_empty()).map(|gs| {
+                    gs.into_iter()
+                        .filter_map(|g| self.group_pre_cols.get(g).copied())
+                        .collect()
+                });
+                let calls = self
+                    .post_items
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        PostAggItem::Agg(c) => Some(c),
+                        PostAggItem::Grouping(_) => None,
+                    })
+                    .collect();
+                RawPlan::Aggregate {
+                    input: Box::new(pre),
+                    group,
+                    calls,
+                }
+            }
+            (Some(first_gs), Some(second_gs)) => Self::build_grouping_sets_plan(
+                pre,
+                self.group_exprs.len(),
+                &self.group_pre_cols,
+                self.post_items,
+                first_gs,
+                second_gs,
+                sets,
+            ),
+            (None, Some(_)) => RawPlan::Aggregate {
+                input: Box::new(pre),
+                group: None,
+                calls: Vec::new(),
+            },
         };
         if let Some(pred) = self.having {
             plan = RawPlan::Filter {

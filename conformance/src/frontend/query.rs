@@ -706,6 +706,83 @@ fn expand_projection<'a>(
     Ok(out)
 }
 
+/// Maximum number of grouping sets expanded into a `UNION ALL` plan.
+const MAX_GROUPING_SETS: usize = 64;
+
+/// Expand a single `GROUP BY` element into a list of grouping sets (`ROLLUP`, `CUBE`,
+/// `GROUPING SETS`, tuple, or plain expression; PostgreSQL manual §7.2.4).
+fn expand_grouping_elem(e: &Expr) -> Result<Vec<Vec<&Expr>>> {
+    if let Expr::Rollup(groups) = e {
+        if groups.len() + 1 > MAX_GROUPING_SETS {
+            return unsupported("too many grouping sets");
+        }
+        let mut out = Vec::with_capacity(groups.len() + 1);
+        for k in (0..=groups.len()).rev() {
+            let mut set = Vec::new();
+            for g in groups.iter().take(k) {
+                set.extend(g.iter());
+            }
+            out.push(set);
+        }
+        Ok(out)
+    } else if let Expr::Cube(groups) = e {
+        let n = groups.len();
+        let count = 1usize
+            .checked_shl(u32::try_from(n).unwrap_or(u32::MAX))
+            .filter(|&c| c <= MAX_GROUPING_SETS)
+            .ok_or_else(|| super::Reject::Unsupported("too many grouping sets".into()))?;
+        let mut out = Vec::with_capacity(count);
+        for mask in (0..count).rev() {
+            let mut set = Vec::new();
+            for (i, g) in groups.iter().enumerate() {
+                if (mask & (1usize << (n - 1 - i))) != 0 {
+                    set.extend(g.iter());
+                }
+            }
+            out.push(set);
+        }
+        Ok(out)
+    } else if let Expr::GroupingSets(sets) = e {
+        let mut out = Vec::new();
+        for s in sets {
+            let expanded = expand_grouping_list(s)?;
+            if out.len().saturating_add(expanded.len()) > MAX_GROUPING_SETS {
+                return unsupported("too many grouping sets");
+            }
+            out.extend(expanded);
+        }
+        Ok(out)
+    } else if let Expr::Tuple(elems) = e {
+        expand_grouping_list(elems)
+    } else {
+        Ok(vec![vec![e]])
+    }
+}
+
+/// Expand a comma-separated list of `GROUP BY` elements by taking the Cartesian product of their
+/// grouping sets (PostgreSQL manual §7.2.4).
+fn expand_grouping_list(items: &[Expr]) -> Result<Vec<Vec<&Expr>>> {
+    let mut acc: Vec<Vec<&Expr>> = vec![Vec::new()];
+    for item in items {
+        let sets = expand_grouping_elem(item)?;
+        let total = acc.len().saturating_mul(sets.len());
+        if total > MAX_GROUPING_SETS {
+            return unsupported("too many grouping sets");
+        }
+        let mut next = Vec::with_capacity(total);
+        for prefix in &acc {
+            for suffix in &sets {
+                let mut combined = Vec::with_capacity(prefix.len() + suffix.len());
+                combined.extend_from_slice(prefix);
+                combined.extend_from_slice(suffix);
+                next.push(combined);
+            }
+        }
+        acc = next;
+    }
+    Ok(acc)
+}
+
 /// Resolve one `GROUP BY` item against `scope` and expanded `SELECT` items (supporting PostgreSQL
 /// ordinals and fallback to explicit `SELECT` aliases when an unqualified identifier is not in
 /// `FROM`).
@@ -753,6 +830,42 @@ fn resolve_group_item(
     expr(cat, scope, ge)
 }
 
+/// Expand and resolve `GROUP BY` items into deduplicated grouping expressions and per-set
+/// indices into that list.
+fn resolve_grouping_sets(
+    cat: &Catalog,
+    scope: &Scope,
+    items: &[ExpandedItem<'_>],
+    group_ast: &[Expr],
+) -> Result<(Vec<RawExpr>, Vec<Vec<usize>>)> {
+    if group_ast.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let sets_ast = expand_grouping_list(group_ast)?;
+    if sets_ast.is_empty() {
+        return fail("empty grouping sets");
+    }
+    let mut all_exprs: Vec<RawExpr> = Vec::new();
+    let mut sets: Vec<Vec<usize>> = Vec::with_capacity(sets_ast.len());
+    for gs in sets_ast {
+        let mut indices = Vec::with_capacity(gs.len());
+        for ge in gs {
+            let raw = resolve_group_item(cat, scope, items, ge)?;
+            let gidx = if let Some(i) = all_exprs.iter().position(|x| *x == raw) {
+                i
+            } else {
+                all_exprs.push(raw);
+                all_exprs.len() - 1
+            };
+            if !indices.contains(&gidx) {
+                indices.push(gidx);
+            }
+        }
+        sets.push(indices);
+    }
+    Ok((all_exprs, sets))
+}
+
 fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
     refuse_select_clauses(select)?;
     let Select {
@@ -781,7 +894,6 @@ fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
         GroupByExpr::Expressions(exprs, _) => exprs.as_slice(),
         GroupByExpr::All(_) => return unsupported("group by all"),
     };
-    let is_empty_grouping = matches!(group_ast, [Expr::Tuple(t)] if t.is_empty());
     let has_agg = !group_ast.is_empty()
         || having.is_some()
         || items
@@ -809,16 +921,8 @@ fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
             distinct,
         });
     }
-    let group_exprs = if group_ast.is_empty() || is_empty_grouping {
-        None
-    } else {
-        let mut resolved = Vec::with_capacity(group_ast.len());
-        for ge in group_ast {
-            resolved.push(resolve_group_item(env.cat, &scope, &items, ge)?);
-        }
-        Some(resolved)
-    };
-    let mut agg = AggBuilder::new(input, scope, group_exprs);
+    let (group_exprs, grouping_sets) = resolve_grouping_sets(env.cat, &scope, &items, group_ast)?;
+    let mut agg = AggBuilder::new(input, scope, group_exprs, grouping_sets);
     let mut exprs = Vec::with_capacity(items.len());
     let mut names = Vec::with_capacity(items.len());
     for item in items {

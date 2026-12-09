@@ -728,7 +728,10 @@ fn unsupported_constructs_name_the_construct() {
     let cases = [
         ("SELECT total(a) FROM t1", "aggregate"),
         ("SELECT string_agg(a, ',') FROM t1", "aggregate"),
-        ("SELECT a FROM t1 GROUP BY ROLLUP(a)", "expression Rollup"),
+        (
+            "SELECT a FROM t1 GROUP BY CUBE(a, b, c, a, b, c, a)",
+            "too many grouping sets",
+        ),
         ("SELECT a FROM t1 GROUP BY ALL", "group by all"),
         (
             "WITH RECURSIVE w AS (SELECT 1) SELECT * FROM w",
@@ -1749,4 +1752,128 @@ fn statistical_aggregates_and_aliases() {
         unsupported_reason("SELECT stddev_samp(a, b) FROM t1"),
         "aggregate"
     );
+}
+
+#[test]
+fn grouping_sets_rollup_cube_and_grouping_fn() {
+    use crate::raw::{AggOp, RawAggCall};
+
+    let sum_c = RawAggCall {
+        op: AggOp::Sum,
+        args: vec![2],
+        distinct: false,
+        filter: None,
+        order: vec![],
+    };
+    let branch = |group: Option<Vec<usize>>, exprs: Vec<RawExpr>| {
+        Box::new(project(
+            Box::new(RawPlan::Aggregate {
+                input: Box::new(RawPlan::RelRef { depth: 0 }),
+                group,
+                calls: vec![sum_c.clone()],
+            }),
+            exprs,
+        ))
+    };
+    let union_all = |left: Box<RawPlan>, right: Box<RawPlan>| {
+        Box::new(RawPlan::SetOp {
+            op: SetOpKind::Union,
+            all: true,
+            left,
+            right,
+        })
+    };
+
+    // `GROUP BY ROLLUP(a, b)` with `GROUPING(a)`, `GROUPING(b)`, `GROUPING(a, b)`.
+    let rollup = plan_of(
+        "SELECT a, b, GROUPING(a), GROUPING(b), GROUPING(a, b), sum(c) \
+         FROM t1 GROUP BY ROLLUP(a, b)",
+    );
+    let expected_rollup = project(
+        Box::new(RawPlan::LetRel {
+            bound: Box::new(project(scan("t1"), vec![c(0), c(1), c(2)])),
+            body: union_all(
+                union_all(
+                    branch(
+                        Some(vec![0, 1]),
+                        vec![c(0), c(1), int(0), int(0), int(0), c(2)],
+                    ),
+                    branch(
+                        Some(vec![0]),
+                        vec![c(0), NULL, int(0), int(1), int(1), c(1)],
+                    ),
+                ),
+                branch(None, vec![NULL, NULL, int(1), int(1), int(3), c(0)]),
+            ),
+        }),
+        vec![c(0), c(1), c(2), c(3), c(4), c(5)],
+    );
+    assert_eq!(rollup, expected_rollup);
+
+    // `GROUP BY CUBE(a, b)` produces 4 branches: (a, b), (a), (b), ().
+    let cube = plan_of("SELECT a, b, GROUPING(a, b), sum(c) FROM t1 GROUP BY CUBE(a, b)");
+    let expected_cube = project(
+        Box::new(RawPlan::LetRel {
+            bound: Box::new(project(scan("t1"), vec![c(0), c(1), c(2)])),
+            body: union_all(
+                union_all(
+                    union_all(
+                        branch(Some(vec![0, 1]), vec![c(0), c(1), int(0), c(2)]),
+                        branch(Some(vec![0]), vec![c(0), NULL, int(1), c(1)]),
+                    ),
+                    branch(Some(vec![1]), vec![NULL, c(0), int(2), c(1)]),
+                ),
+                branch(None, vec![NULL, NULL, int(3), c(0)]),
+            ),
+        }),
+        vec![c(0), c(1), c(2), c(3)],
+    );
+    assert_eq!(cube, expected_cube);
+
+    // `GROUP BY GROUPING SETS ((a), (b), ())` produces 3 branches with complementary NULLs.
+    let gsets = plan_of(
+        "SELECT a, b, GROUPING(a, b), sum(c) FROM t1 GROUP BY GROUPING SETS ((a), (b), ())",
+    );
+    let expected_gsets = project(
+        Box::new(RawPlan::LetRel {
+            bound: Box::new(project(scan("t1"), vec![c(0), c(1), c(2)])),
+            body: union_all(
+                union_all(
+                    branch(Some(vec![0]), vec![c(0), NULL, int(1), c(1)]),
+                    branch(Some(vec![1]), vec![NULL, c(0), int(2), c(1)]),
+                ),
+                branch(None, vec![NULL, NULL, int(3), c(0)]),
+            ),
+        }),
+        vec![c(0), c(1), c(2), c(3)],
+    );
+    assert_eq!(gsets, expected_gsets);
+}
+
+#[test]
+fn grouping_sets_mixed_single_and_errors() {
+    // Mixed `GROUP BY a, ROLLUP(b, c)` takes Cartesian product: (a, b, c), (a, b), (a).
+    let mixed =
+        query("SELECT a, b, c, GROUPING(a, b, c), count(*) FROM t1 GROUP BY a, ROLLUP(b, c)");
+    assert!(mixed.is_ok());
+
+    // Single grouping set with `GROUPING(a)` stays a plain single `Aggregate` with constant 0.
+    let single = plan_of("SELECT a, GROUPING(a) FROM t1 GROUP BY a");
+    assert_eq!(
+        single,
+        project(
+            Box::new(RawPlan::Aggregate {
+                input: Box::new(project(scan("t1"), vec![c(0)])),
+                group: Some(vec![0]),
+                calls: vec![],
+            }),
+            vec![c(0), int(0)],
+        )
+    );
+
+    // Error cases for `GROUPING(...)`.
+    assert!(fails("SELECT GROUPING(c) FROM t1 GROUP BY ROLLUP(a, b)").contains("GROUPING"));
+    assert!(fails("SELECT GROUPING(a) FROM t1").contains("GROUPING"));
+    assert!(fails("SELECT a FROM t1 WHERE GROUPING(a) = 0 GROUP BY a").contains("GROUPING"));
+    assert!(fails("SELECT GROUPING() FROM t1 GROUP BY a").contains("GROUPING"));
 }

@@ -8,7 +8,9 @@ use sqlparser::ast::{
     ObjectNamePart, Query, TypedString, UnaryOperator, Value,
 };
 
-use super::agg::{AggBuilder, is_aggregate_call, is_aggregate_name, outer_aggregate};
+use super::agg::{
+    AggBuilder, is_aggregate_call, is_aggregate_name, is_grouping_call, outer_aggregate,
+};
 use super::query;
 use super::scope::Scope;
 use super::types::column_type;
@@ -33,7 +35,7 @@ pub(crate) enum ExprMode<'a> {
 pub(crate) fn contains_aggregate(e: &Expr) -> bool {
     match e {
         Expr::Function(f) => {
-            if is_aggregate_call(f) {
+            if is_aggregate_call(f) || is_grouping_call(f) {
                 return true;
             }
             let in_args = match &f.args {
@@ -188,10 +190,13 @@ pub(crate) fn expr_in(
     e: &Expr,
 ) -> Result<RawExpr> {
     if let ExprMode::PostAgg(agg) = mode {
-        if let Expr::Function(f) = e
-            && is_aggregate_call(f)
-        {
-            return agg.translate_agg_call(cat, scope, f);
+        if let Expr::Function(f) = e {
+            if is_aggregate_call(f) {
+                return agg.translate_agg_call(cat, scope, f);
+            }
+            if is_grouping_call(f) {
+                return agg.translate_grouping_call(cat, scope, f);
+            }
         }
         if !contains_aggregate(e)
             && let Ok(raw) = expr(cat, scope, e)
@@ -1105,6 +1110,9 @@ fn function(
         [ObjectNamePart::Identifier(ident)] => ident_name(ident),
         _ => return unsupported("qualified function name"),
     };
+    if name == "grouping" {
+        return fail("GROUPING is not allowed here");
+    }
     let list = match args {
         FunctionArguments::List(list) => list,
         FunctionArguments::None => return unsupported("function without argument list"),

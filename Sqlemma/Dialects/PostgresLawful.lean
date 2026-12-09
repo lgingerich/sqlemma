@@ -274,18 +274,23 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | addR | subR | mulR | divR
   | divN | modN
   | intToInt4 | realToInt4 | realToInt | padBpchar _
-  | numericToInt4 | numericToInt | realToNumeric | castNumeric _ _
+  | numericToReal | numericToInt4 | numericToInt | realToNumeric | castNumeric _ _
   | dateSubDate
   | like | likeEscape | substringFromFor
   | textToDate | roundN2 => cases hf
+  | extractDate p =>
+    cases p with
+    | hour | minute | second => cases hf
+    | year | month | day | quarter | dow | doy =>
+      exact strict1_ne_error _ (fun _ h => by cases h) xs
   | pos | pos4 | posR | posN =>
     cases xs with
     | cons x xs =>
       cases xs with
       | nil => intro h; cases h
-  | negR | negN | absR | absN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | numericToReal
+  | negR | negN | absR | absN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric
   | bpcharToText | textToBpchar
-  | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _
+  | dateToTimestamp | timestampToDate | negIntervalOp | extractTimestamp _
   | roundN1 | roundR1 | upper | lower =>
     exact strict1_ne_error _ (fun _ h => by cases h) xs
   | addN | subN | mulN
@@ -465,15 +470,15 @@ private theorem sumCountN_perm {xs ys : List (Args [.numeric])}
               ((congrArg (addNumeric · s) (addNumeric_comm y' x')).trans (addNumeric_assoc x' y' s))
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
-private theorem statCount4_perm {xs ys : List (Args [.int4])}
-    (h : xs.Perm ys) : statCount4 xs = statCount4 ys := by
+private theorem statCountInt_perm {t : Ty} (toInt : Val t → Int) {xs ys : List (Args [t])}
+    (h : xs.Perm ys) : statCountInt toInt xs = statCountInt toInt ys := by
   induction h with
   | nil => rfl
   | cons a _ ih =>
     cases a with
     | cons a tail =>
       cases tail
-      cases a <;> simp only [statCount4, ih]
+      cases a <;> simp only [statCountInt, ih]
   | swap a b l =>
     cases a with
     | cons a ta =>
@@ -481,41 +486,14 @@ private theorem statCount4_perm {xs ys : List (Args [.int4])}
       cases b with
       | cons b tb =>
         cases tb
-        rcases h : statCount4 l with ⟨s1, s2, n⟩
+        rcases h : statCountInt toInt l with ⟨s1, s2, n⟩
         cases a with
         | none => cases b <;> rfl
         | some x =>
           cases b with
           | none => rfl
           | some y =>
-            simp only [statCount4, h, Prod.mk.injEq]
-            exact ⟨by omega, by omega, trivial⟩
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
-
-private theorem statCount8_perm {xs ys : List (Args [.int])}
-    (h : xs.Perm ys) : statCount8 xs = statCount8 ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [statCount8, ih]
-  | swap a b l =>
-    cases a with
-    | cons a ta =>
-      cases ta
-      cases b with
-      | cons b tb =>
-        cases tb
-        rcases h : statCount8 l with ⟨s1, s2, n⟩
-        cases a with
-        | none => cases b <;> rfl
-        | some x =>
-          cases b with
-          | none => rfl
-          | some y =>
-            simp only [statCount8, h, Prod.mk.injEq]
+            simp only [statCountInt, h, Prod.mk.injEq]
             exact ⟨by omega, by omega, trivial⟩
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
@@ -780,8 +758,8 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   | avg4 => simp only [evalAgg, sumCount4_perm hperm]
   | avg8 => simp only [evalAgg, sumCount8_perm hperm]
   | avgN => simp only [evalAgg, sumCountN_perm hperm]
-  | stat4 _ => simp only [evalAgg, statCount4_perm hperm]; rfl
-  | stat8 _ => simp only [evalAgg, statCount8_perm hperm]; rfl
+  | stat4 _ => simp only [evalAgg, statCountInt_perm (t := .int4) Int32.toInt hperm]; rfl
+  | stat8 _ => simp only [evalAgg, statCountInt_perm (t := .int) Int64.toInt hperm]; rfl
   | statN _ => simp only [evalAgg, statCountN_perm hperm]; rfl
   | sumR | avgR | statR _ => cases hf
   | min => exact aggDupInsensitive_spec (.min ret) hf env xs ys (fun _ => hperm.mem_iff)

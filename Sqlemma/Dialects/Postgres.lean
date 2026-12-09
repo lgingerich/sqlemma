@@ -1,6 +1,9 @@
 module
 
 public import Sqlemma.Core.Dialect
+public import Sqlemma.Dialects.Postgres.Numeric
+public import Sqlemma.Dialects.Postgres.Temporal
+public import Sqlemma.Dialects.Postgres.Like
 
 /-!
 # The `Postgres` dialect
@@ -160,245 +163,6 @@ Known gaps from PostgreSQL (`SPEC.md` §5, §6.3):
 namespace Sqlemma
 
 namespace Postgres
-
-/-- An exact decimal number `coeff * 10^(-scale)` (`Postgres` `numeric`/`decimal`,
-PostgreSQL manual §8.1.2). `scale` is preserved so `1.0` (`⟨10, 1⟩`) and `1.00`
-(`⟨100, 2⟩`) are distinct values with the same grouping key (`keyIsId .numeric = false`).
-Special values `NaN` and `±Infinity` are deferred (deliberate M5.2 ceiling). -/
-structure Numeric where
-  coeff : Int
-  scale : Nat
-  deriving DecidableEq, Repr
-
-/-- Strip trailing fractional zeros from `(coeff, scale)` by structural recursion on `scale`. -/
-def Numeric.normalizeAux (coeff : Int) : Nat → Numeric
-  | 0 => ⟨coeff, 0⟩
-  | s + 1 =>
-    if coeff % 10 == 0 then Numeric.normalizeAux (coeff / 10) s
-    else ⟨coeff, s + 1⟩
-
-/-- Canonical grouping key of a `Numeric`: `⟨0, 0⟩` for zero, otherwise the unique
-representation with no trailing fractional zeros. -/
-def Numeric.normalize (x : Numeric) : Numeric :=
-  if x.coeff == 0 then ⟨0, 0⟩
-  else Numeric.normalizeAux x.coeff x.scale
-
-/-- Format a `Numeric` as an exact decimal string preserving its `scale` (e.g.
-`⟨10, 1⟩ ↦ "1.0"`, `⟨100, 2⟩ ↦ "1.00"`, `⟨-5, 2⟩ ↦ "-0.05"`). Injective on `Numeric`. -/
-def Numeric.toString (x : Numeric) : String :=
-  if x.scale == 0 then
-    Int.repr x.coeff
-  else
-    let sign := if x.coeff < 0 then "-" else ""
-    let mag := x.coeff.natAbs
-    let d := 10 ^ x.scale
-    let intPart := mag / d
-    let fracStr := Nat.repr (mag % d)
-    let pad := String.ofList (List.replicate (x.scale - fracStr.length) '0')
-    s!"{sign}{intPart}.{pad}{fracStr}"
-
-/-- Exact comparison of two `Numeric` values: compares `a.coeff * 10^b.scale` with
-`b.coeff * 10^a.scale`. -/
-def cmpNumeric (a b : Numeric) : Ordering :=
-  compare (a.coeff * Int.ofNat (10 ^ b.scale)) (b.coeff * Int.ofNat (10 ^ a.scale))
-
-/-- Microseconds per second, minute, hour, and day. -/
-def usecPerSec : Int := 1000000
-def usecPerMin : Int := 60 * usecPerSec
-def usecPerHour : Int := 3600 * usecPerSec
-def usecPerDay : Int := 86400 * usecPerSec
-
-/-- A PostgreSQL `INTERVAL` value with three components: months, days, and microseconds
-(PostgreSQL manual §8.5.4, `Interval` in `datatype/timestamp.h`). Grouping and comparison
-convert 1 month to 30 days and 1 day to 24 hours (`interval_cmp_internal`), so `1 day`
-(`⟨0, 1, 0⟩`) and `24 hours` (`⟨0, 0, 86400000000⟩`) share a grouping key yet remain
-distinct values (`keyIsId .interval = false`, `eqIsKeyEq .interval = true`). -/
-structure Interval where
-  months : Int
-  days : Int
-  usec : Int
-  deriving DecidableEq, Repr
-
-/-- Total microsecond key of an `Interval` for grouping and comparison
-(`interval_cmp_internal`: 1 month = 30 days, 1 day = 24 hours). -/
-def intervalKey (i : Interval) : Int :=
-  i.months * (30 * usecPerDay) + i.days * usecPerDay + i.usec
-
-/-- Negate all three components of an `Interval`. -/
-def negInterval (i : Interval) : Interval :=
-  ⟨-i.months, -i.days, -i.usec⟩
-
-/-- Proleptic Gregorian leap-year predicate. -/
-def isLeapYear (y : Int) : Bool :=
-  Int.emod y 4 == 0 && (Int.emod y 100 != 0 || Int.emod y 400 == 0)
-
-/-- Number of days in month `m` (1..12) of proleptic Gregorian year `y`. -/
-def daysInMonth (y : Int) (m : Nat) : Nat :=
-  match m with
-  | 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
-  | 4 | 6 | 9 | 11 => 30
-  | 2 => if isLeapYear y then 29 else 28
-  | _ => 0
-
-/-- Proleptic Gregorian days since `2000-01-01` (PostgreSQL `DateADT` epoch) for
-civil date `(y, m, d)`, using Howard Hinnant's civil-date algorithm. -/
-def daysFromCivil (y : Int) (m d : Nat) : Int :=
-  let y' : Int := if m ≤ 2 then y - 1 else y
-  let era : Int := Int.ediv y' 400
-  let yoe : Nat := (y' - era * 400).toNat
-  let m' : Nat := if m > 2 then m - 3 else m + 9
-  let doy : Nat := (153 * m' + 2) / 5 + d - 1
-  let doe : Nat := yoe * 365 + yoe / 4 - yoe / 100 + doy
-  era * 146097 + Int.ofNat doe - 730425
-
-/-- Civil date `(year, month, day)` in the proleptic Gregorian calendar for `z` days
-since `2000-01-01`, inverse of `daysFromCivil`. -/
-def civilFromDays (z : Int) : Int × Nat × Nat :=
-  let z' : Int := z + 730425
-  let era : Int := Int.ediv z' 146097
-  let doe : Nat := (z' - era * 146097).toNat
-  let yoe : Nat := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
-  let y : Int := Int.ofNat yoe + era * 400
-  let doy : Nat := doe - (365 * yoe + yoe / 4 - yoe / 100)
-  let mp : Nat := (5 * doy + 2) / 153
-  let d : Nat := doy - (153 * mp + 2) / 5 + 1
-  let m : Nat := if mp < 10 then mp + 3 else mp - 9
-  let year : Int := if m ≤ 2 then y + 1 else y
-  (year, m, d)
-
-/-- Add `deltaMonths` to a `date` (days since `2000-01-01`), clamping the day of month
-to the target month's length (e.g. `2024-01-31 + 1 month = 2024-02-29`). -/
-def addMonthsClamped (days : Int) (deltaMonths : Int) : Int :=
-  let (y, m, d) := civilFromDays days
-  let totalMonths : Int := y * 12 + Int.ofNat (m - 1) + deltaMonths
-  let newY : Int := Int.ediv totalMonths 12
-  let newM : Nat := (Int.emod totalMonths 12).toNat + 1
-  let newD : Nat := min d (daysInMonth newY newM)
-  daysFromCivil newY newM newD
-
-/-- Add an `Interval` to a `timestamp` (microseconds since `2000-01-01 00:00:00`):
-adds `months` with end-of-month clamping, then `days`, then `usec`. -/
-def addIntervalToTimestamp (ts : Int) (iv : Interval) : Int :=
-  let day : Int := Int.ediv ts usecPerDay
-  let tod : Int := Int.emod ts usecPerDay
-  let day' : Int := addMonthsClamped day iv.months + iv.days
-  day' * usecPerDay + tod + iv.usec
-
-/-- Pad a natural number with leading `'0'`s to at least `width` characters. -/
-def padNat (width n : Nat) : String :=
-  let s := Nat.repr n
-  if s.length < width then String.ofList (List.replicate (width - s.length) '0') ++ s
-  else s
-
-/-- Format a `date` (days since `2000-01-01`) as `YYYY-MM-DD`. Injective on `Int`. -/
-def formatDate (days : Int) : String :=
-  let (y, m, d) := civilFromDays days
-  let yStr := if y < 0 then "-" ++ padNat 4 y.natAbs else padNat 4 y.toNat
-  s!"{yStr}-{padNat 2 m}-{padNat 2 d}"
-
-/-- Whether `c` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`). -/
-def isAsciiSpace (c : Char) : Bool :=
-  c == ' ' || c == '\t' || c == '\n' || c == '\r'
-
-/-- Parse ASCII decimal digits into `(value, digitCount, rest)`. -/
-def parseDigits (cs : List Char) : Nat × Nat × List Char :=
-  go 0 0 cs
-where
-  go (acc count : Nat) : List Char → Nat × Nat × List Char
-    | c :: rest =>
-      if '0' ≤ c ∧ c ≤ '9' then
-        go (acc * 10 + (c.toNat - '0'.toNat)) (count + 1) rest
-      else (acc, count, c :: rest)
-    | [] => (acc, count, [])
-
-/-- Parse an ISO date prefix `YYYY-M-D` / `YYYY-MM-DD` (1-or-2-digit month and day)
-into `(daysSince2000, rest)`, validating month `1..12` and day `1..daysInMonth y m`. -/
-def parseDateChars (cs : List Char) : Option (Int × List Char) :=
-  let (neg, cs) := match cs with
-    | '-' :: r => (true, r)
-    | r => (false, r)
-  let (yVal, yDigits, cs) := parseDigits cs
-  if yDigits == 0 then none
-  else match cs with
-    | '-' :: r =>
-      let (mVal, mDigits, r) := parseDigits r
-      if mDigits == 0 || mDigits > 2 then none
-      else match r with
-        | '-' :: r' =>
-          let (dVal, dDigits, rest) := parseDigits r'
-          if dDigits == 0 || dDigits > 2 then none
-          else
-            let y : Int := if neg then -(Int.ofNat yVal) else Int.ofNat yVal
-            if 1 ≤ mVal && mVal ≤ 12 && 1 ≤ dVal && dVal ≤ daysInMonth y mVal then
-              some (daysFromCivil y mVal dVal, rest)
-            else none
-        | _ => none
-    | _ => none
-
-/-- Parse an ISO `DATE` string `YYYY-M-D` / `YYYY-MM-DD` (with optional leading/trailing
-ASCII whitespace) into proleptic Gregorian days since `2000-01-01` (PostgreSQL `date_in`). -/
-def parseDate (s : String) : Option Int :=
-  match parseDateChars (s.toList.dropWhile isAsciiSpace) with
-  | some (days, rest) =>
-    if (rest.dropWhile isAsciiSpace).isEmpty then some days else none
-  | none => none
-
-/-- Strip trailing `'0'` characters from a character list. -/
-def dropTrailingZeros (cs : List Char) : List Char :=
-  (cs.reverse.dropWhile (· == '0')).reverse
-
-/-- Format a `timestamp` (microseconds since `2000-01-01 00:00:00`) as
-`YYYY-MM-DD HH:MM:SS` (or `YYYY-MM-DD HH:MM:SS.ffffff` with trailing fractional zeros
-stripped when sub-second microseconds are non-zero). Injective on `Int`. -/
-def formatTimestamp (ts : Int) : String :=
-  let day : Int := Int.ediv ts usecPerDay
-  let tod : Nat := (Int.emod ts usecPerDay).toNat
-  let hh : Nat := tod / 3600000000
-  let mm : Nat := (tod / 60000000) % 60
-  let ss : Nat := (tod / 1000000) % 60
-  let us : Nat := tod % 1000000
-  let base := s!"{formatDate day} {padNat 2 hh}:{padNat 2 mm}:{padNat 2 ss}"
-  if us == 0 then base
-  else
-    let frac := String.ofList (dropTrailingZeros (padNat 6 us).toList)
-    s!"{base}.{frac}"
-
-/-- Fields supported by `EXTRACT(field FROM date/timestamp)` (PostgreSQL manual §9.9.1). -/
-inductive DatePart where
-  | year
-  | month
-  | day
-  | quarter
-  | dow
-  | doy
-  | hour
-  | minute
-  | second
-  deriving DecidableEq, Repr
-
-/-- Extract a `DatePart` from a `date` (days since `2000-01-01`), returning exact
-`Numeric` (PostgreSQL 14+ manual §9.9.1). `2000-01-01` is Saturday (`dow = 6`). -/
-def evalExtractDate (p : DatePart) (days : Int) : Numeric :=
-  let (y, m, d) := civilFromDays days
-  match p with
-  | .year => ⟨y, 0⟩
-  | .month => ⟨Int.ofNat m, 0⟩
-  | .day => ⟨Int.ofNat d, 0⟩
-  | .quarter => ⟨Int.ofNat ((m - 1) / 3 + 1), 0⟩
-  | .dow => ⟨Int.emod (days + 6) 7, 0⟩
-  | .doy => ⟨days - daysFromCivil y 1 1 + 1, 0⟩
-  | .hour | .minute | .second => ⟨0, 0⟩
-
-/-- Extract a `DatePart` from a `timestamp` (microseconds since `2000-01-01 00:00:00`),
-returning exact `Numeric` (PostgreSQL 14+ manual §9.9.1). -/
-def evalExtractTimestamp (p : DatePart) (ts : Int) : Numeric :=
-  let day : Int := Int.ediv ts usecPerDay
-  let tod : Nat := (Int.emod ts usecPerDay).toNat
-  match p with
-  | .year | .month | .day | .quarter | .dow | .doy => evalExtractDate p day
-  | .hour => ⟨Int.ofNat (tod / 3600000000), 0⟩
-  | .minute => ⟨Int.ofNat ((tod / 60000000) % 60), 0⟩
-  | .second => Numeric.normalize ⟨Int.ofNat (tod % 60000000), 6⟩
 
 /-- The column types of `Postgres`: 64-bit `int` (`bigint`/`int8`), `text`,
 `bool`, 32-bit `int4` (`integer`/`int`), 64-bit IEEE-754 `real` (`float8`),
@@ -807,188 +571,6 @@ def evalPadBpchar (n : Nat) (s : String) : Except Unit (Option String) :=
   if trimmed.length > n then .error ()
   else .ok (some (String.ofList (trimmed ++ List.replicate (n - trimmed.length) ' ')))
 
-/-- Exact `numeric` addition aligning both operands to `max a.scale b.scale`
-(PostgreSQL `add_var`). Associative and commutative with identity `⟨0, 0⟩`. -/
-def addNumeric (a b : Numeric) : Numeric :=
-  let s := max a.scale b.scale
-  ⟨a.coeff * Int.ofNat (10 ^ (s - a.scale)) + b.coeff * Int.ofNat (10 ^ (s - b.scale)), s⟩
-
-/-- Exact `numeric` subtraction aligning both operands to `max a.scale b.scale`. -/
-def subNumeric (a b : Numeric) : Numeric :=
-  let s := max a.scale b.scale
-  ⟨a.coeff * Int.ofNat (10 ^ (s - a.scale)) - b.coeff * Int.ofNat (10 ^ (s - b.scale)), s⟩
-
-/-- Exact `numeric` multiplication (`a.scale + b.scale`, PostgreSQL `mul_var`). -/
-def mulNumeric (a b : Numeric) : Numeric :=
-  ⟨a.coeff * b.coeff, a.scale + b.scale⟩
-
-/-- Divide `num` by positive `den`, rounding half away from zero (PostgreSQL
-`numeric` rounding rule). -/
-def roundHalfAwayFromZero (num : Int) (den : Nat) : Int :=
-  let mag := num.natAbs
-  let q := mag / den
-  let r := mag % den
-  let rounded := if 2 * r ≥ den then q + 1 else q
-  if num < 0 then -(Int.ofNat rounded) else Int.ofNat rounded
-
-/-- Exact `numeric` division for a non-zero divisor `b`, using result scale
-`max 16 (a.scale + 4)` (PostgreSQL `select_div_scale`) and rounding half away
-from zero. -/
-def divNumericNonZero (a b : Numeric) : Numeric :=
-  let rscale := max 16 (a.scale + 4)
-  let signedNum := if b.coeff < 0 then -a.coeff else a.coeff
-  let num := signedNum * Int.ofNat (10 ^ (b.scale + rscale))
-  let den := b.coeff.natAbs * (10 ^ a.scale)
-  ⟨roundHalfAwayFromZero num den, rscale⟩
-
-/-- `numeric` division (`numeric_div`): raises `division_by_zero` (SQLSTATE 22012)
-on a zero divisor, else delegates to `divNumericNonZero`. -/
-def divNumeric (a b : Numeric) : Except Unit (Option Numeric) :=
-  if b.coeff == 0 then .error () else .ok (some (divNumericNonZero a b))
-
-/-- `numeric` remainder (`numeric_mod`): raises `division_by_zero` (SQLSTATE 22012)
-on a zero divisor, else returns the truncated-division remainder at scale
-`max a.scale b.scale`. -/
-def modNumeric (a b : Numeric) : Except Unit (Option Numeric) :=
-  if b.coeff == 0 then .error ()
-  else
-    let s := max a.scale b.scale
-    let ac := a.coeff * Int.ofNat (10 ^ (s - a.scale))
-    let bc := b.coeff * Int.ofNat (10 ^ (s - b.scale))
-    .ok (some ⟨ac.tmod bc, s⟩)
-
-/-- Convert a `Numeric` to IEEE-754 `Float` (PostgreSQL `numeric_float8`). -/
-def numericToFloat (x : Numeric) : Float :=
-  if x.coeff == 0 then 0.0
-  else
-    let mag := Float.ofScientific x.coeff.natAbs true x.scale
-    if x.coeff < 0 then -mag else mag
-
-/-- Convert a finite IEEE-754 `Float` to its exact `Numeric` value (`±m * 2^e`),
-erroring on `NaN` or `±Infinity`. Trailing decimal zeros are stripped via
-`Numeric.normalize`. -/
-def floatToNumeric (x : Float) : Except Unit (Option Numeric) :=
-  let bits := x.toBits
-  let sign := (bits >>> 63) != 0
-  let expBits := ((bits >>> 52) &&& 0x7ff).toNat
-  let frac := (bits &&& 0xfffffffffffff).toNat
-  if expBits == 0x7ff then .error ()
-  else if expBits == 0 && frac == 0 then .ok (some ⟨0, 0⟩)
-  else
-    let (mantissa, exp2) : Nat × Int :=
-      if expBits == 0 then (frac, -1074)
-      else ((1 <<< 52) + frac, (expBits : Int) - 1075)
-    let raw : Numeric :=
-      if exp2 ≥ 0 then
-        let mag := mantissa * (2 ^ exp2.toNat)
-        ⟨if sign then -(Int.ofNat mag) else Int.ofNat mag, 0⟩
-      else
-        let k := (-exp2).toNat
-        let mag := mantissa * (5 ^ k)
-        ⟨if sign then -(Int.ofNat mag) else Int.ofNat mag, k⟩
-    .ok (some (Numeric.normalize raw))
-
-/-- Cast a `Numeric` to `NUMERIC(p, s)`: rounds half away from zero to scale `s`,
-and raises `numeric_value_out_of_range` (SQLSTATE 22003) if `|coeff| ≥ 10^p`. -/
-def evalCastNumeric (p s : Nat) (x : Numeric) : Except Unit (Option Numeric) :=
-  let c : Int :=
-    if s ≥ x.scale then x.coeff * Int.ofNat (10 ^ (s - x.scale))
-    else roundHalfAwayFromZero x.coeff (10 ^ (x.scale - s))
-  if c.natAbs < 10 ^ p then .ok (some ⟨c, s⟩)
-  else .error ()
-
-/-- A compiled token of a SQL `LIKE` pattern (PostgreSQL manual §9.7.1). -/
-inductive LikeToken where
-  /-- `%`: matches any sequence of zero or more characters. -/
-  | anySeq
-  /-- `_`: matches any single character. -/
-  | anyChar
-  /-- A literal character (escaped or ordinary). -/
-  | lit (c : Char)
-  deriving DecidableEq, Repr
-
-/-- Compile a `LIKE` pattern into tokens under escape character `esc`
-(PostgreSQL manual §9.7.1). A trailing escape character raises
-`invalid_escape_sequence` (`SQLSTATE 22025`). -/
-def compileLikePattern (esc : Option Char) : List Char → Except Unit (List LikeToken)
-  | [] => .ok []
-  | c :: rest =>
-    match esc with
-    | some e =>
-      if c == e then
-        match rest with
-        | [] => .error ()
-        | d :: rest' => do
-          let tail ← compileLikePattern esc rest'
-          .ok (.lit d :: tail)
-      else if c == '%' then do
-        let tail ← compileLikePattern esc rest
-        .ok (.anySeq :: tail)
-      else if c == '_' then do
-        let tail ← compileLikePattern esc rest
-        .ok (.anyChar :: tail)
-      else do
-        let tail ← compileLikePattern esc rest
-        .ok (.lit c :: tail)
-    | none =>
-      if c == '%' then do
-        let tail ← compileLikePattern esc rest
-        .ok (.anySeq :: tail)
-      else if c == '_' then do
-        let tail ← compileLikePattern esc rest
-        .ok (.anyChar :: tail)
-      else do
-        let tail ← compileLikePattern esc rest
-        .ok (.lit c :: tail)
-
-/-- Propagate reachability across `.anySeq` (`%`) tokens without consuming a character. -/
-def likeEpsilon : List LikeToken → List Bool → List Bool
-  | [], bs => bs
-  | t :: ts, b :: b' :: bs =>
-    let bNext := match t with
-      | .anySeq => b || b'
-      | .anyChar | .lit _ => b'
-    b :: likeEpsilon ts (bNext :: bs)
-  | _ :: _, bs => bs
-
-/-- Advance the `LIKE` NFA state vector across one input character `c` (before ε-closure). -/
-def likeStepAux (c : Char) : List LikeToken → List Bool → List Bool
-  | [], _ => []
-  | t :: ts, b :: b' :: bs =>
-    let hit := match t with
-      | .anySeq => b || b'
-      | .anyChar => b
-      | .lit d => b && (c == d)
-    hit :: likeStepAux c ts (b' :: bs)
-  | _ :: _, _ => []
-
-/-- Advance the `LIKE` NFA state vector across one input character `c`, including ε-closure. -/
-def likeStep (tokens : List LikeToken) (dp : List Bool) (c : Char) : List Bool :=
-  likeEpsilon tokens (false :: likeStepAux c tokens dp)
-
-/-- Match a character list against compiled `LIKE` tokens in `O(|str| * |tokens|)` time. -/
-def matchLikeTokens (tokens : List LikeToken) (str : List Char) : Bool :=
-  let init := likeEpsilon tokens (true :: List.replicate tokens.length false)
-  let final := str.foldl (likeStep tokens) init
-  final.getLast?.getD false
-
-/-- Evaluate `s LIKE pat` with PostgreSQL's default escape character `'\\'`
-(PostgreSQL manual §9.7.1, `C` collation). -/
-def evalLike (s pat : String) : Except Unit (Option Bool) := do
-  let tokens ← compileLikePattern (some '\\') pat.toList
-  .ok (some (matchLikeTokens tokens s.toList))
-
-/-- Evaluate `s LIKE pat ESCAPE escStr` (PostgreSQL manual §9.7.1, `C` collation).
-An empty `escStr` disables escaping; a multi-character `escStr` raises
-`invalid_escape_character` (`SQLSTATE 22019`). -/
-def evalLikeEscape (s pat escStr : String) : Except Unit (Option Bool) := do
-  let esc : Option Char ← match escStr.toList with
-    | [] => .ok none
-    | [c] => .ok (some c)
-    | _ :: _ :: _ => .error ()
-  let tokens ← compileLikePattern esc pat.toList
-  .ok (some (matchLikeTokens tokens s.toList))
-
 /-- Evaluate `SUBSTRING(s FROM start)` (PostgreSQL manual §9.4, 1-based character indexing).
 Non-positive `start` clamps to `1`. -/
 def evalSubstringFrom (s : String) (start : Int32) : Except Unit (Option String) :=
@@ -1008,37 +590,6 @@ def evalSubstringFromFor (s : String) (start len : Int32) : Except Unit (Option 
       let startIdx : Nat := (lo - 1).toNat
       let count : Nat := (hi - lo + 1).toNat
       .ok (some (String.ofList ((s.toList.drop startIdx).take count)))
-
-/-- Evaluate `CAST(s AS DATE)` (`date_in`, ISO `YYYY-M-D` / `YYYY-MM-DD` with optional
-leading/trailing ASCII whitespace). Invalid strings raise `invalid_datetime_format`
-(`SQLSTATE 22007`). -/
-def evalTextToDate (s : String) : Except Unit (Option Int) :=
-  match parseDate s with
-  | some d => .ok (some d)
-  | none => .error ()
-
-/-- Evaluate `ROUND(x)` on `numeric`: rounds half away from zero to scale `0`
-(PostgreSQL manual §9.3). -/
-def evalRoundN1 (x : Numeric) : Numeric :=
-  ⟨roundHalfAwayFromZero x.coeff (10 ^ x.scale), 0⟩
-
-/-- Evaluate `ROUND(x, s)` on `(numeric, int4)`: rounds half away from zero to `s`
-decimal places (PostgreSQL manual §9.3). If `s ≥ 0`, result has scale `s`; if `s < 0`,
-rounds to `|s|` digits left of the decimal point with scale `0`. Raises an error if
-`|s| > 1000` to prevent unbounded decimal expansion. -/
-def evalRoundN2 (x : Numeric) (s : Int32) : Except Unit (Option Numeric) :=
-  let si := s.toInt
-  if si > 1000 || si < -1000 then .error ()
-  else if si ≥ 0 then
-    let sn := si.toNat
-    if sn ≥ x.scale then
-      .ok (some ⟨x.coeff * Int.ofNat (10 ^ (sn - x.scale)), sn⟩)
-    else
-      .ok (some ⟨roundHalfAwayFromZero x.coeff (10 ^ (x.scale - sn)), sn⟩)
-  else
-    let k := (-si).toNat
-    let q := roundHalfAwayFromZero x.coeff (10 ^ (x.scale + k))
-    .ok (some ⟨q * Int.ofNat (10 ^ k), 0⟩)
 
 /-- Evaluate `ROUND(x)` on IEEE-754 `float8`: rounds to nearest integer, ties to even
 (PostgreSQL `dround`, manual §9.3). `NaN`, `±Infinity`, and finite values with `|x| ≥ 2^52`
@@ -1188,7 +739,7 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
   | .intToNumeric, xs =>
     strict1 (a := .int) (r := .numeric) (fun x => .ok (some ⟨x.toInt, 0⟩)) xs
   | .numericToReal, xs =>
-    strict1 (a := .numeric) (r := .real) (fun x => .ok (some (numericToFloat x))) xs
+    strict1 (a := .numeric) (r := .real) evalNumericToReal xs
   | .numericToInt4, xs =>
     strict1 (a := .numeric) (r := .int4)
       (fun x => checked4 (roundHalfAwayFromZero x.coeff (10 ^ x.scale))) xs
@@ -1233,7 +784,7 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
     strict2 (a := .interval) (b := .interval) (r := .interval)
       (fun (x y : Interval) => .ok (some ⟨x.months - y.months, x.days - y.days, x.usec - y.usec⟩)) xs
   | .extractDate p, xs =>
-    strict1 (a := .date) (r := .numeric) (fun (d : Int) => .ok (some (evalExtractDate p d))) xs
+    strict1 (a := .date) (r := .numeric) (evalExtractDate p) xs
   | .extractTimestamp p, xs =>
     strict1 (a := .timestamp) (r := .numeric) (fun (ts : Int) => .ok (some (evalExtractTimestamp p ts))) xs
   | .like, xs =>
@@ -1261,29 +812,34 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
 
 /-- Unary plus, `negR`, exact `numeric` arithmetic (`posN`, `negN`, `addN`, `subN`, `mulN`),
-widening casts, `bpchar ↔ text` casts, comparisons, concatenation, 2-argument `SUBSTRING`,
-1-argument `ROUND`, and `UPPER`/`LOWER` never fail; other arithmetic, narrowing casts,
-`padBpchar`, `castNumeric`, `textToDate`, `roundN2` (scale outside `±1000`), `LIKE`
-(invalid escape sequence or character), and 3-argument `SUBSTRING` (negative length) can fail. -/
+widening casts other than `numericToReal`, `bpchar ↔ text` casts, comparisons, concatenation,
+date-valid `EXTRACT`, 2-argument `SUBSTRING`, 1-argument `ROUND`, and `UPPER`/`LOWER` never
+fail; other arithmetic, narrowing casts, `numericToReal` (overflow/underflow), `padBpchar`,
+`castNumeric`, `textToDate`, `extractDate` on time-of-day parts, `roundN2` (scale outside
+`±1000`), `LIKE` (invalid escape sequence or character), and 3-argument `SUBSTRING` (negative
+length) can fail. -/
 def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .neg | .add | .sub | .mul | .div | .mod
   | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4 | .abs | .abs4
   | .addR | .subR | .mulR | .divR
   | .divN | .modN
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
-  | .numericToInt4 | .numericToInt | .realToNumeric | .castNumeric _ _
+  | .numericToReal | .numericToInt4 | .numericToInt | .realToNumeric | .castNumeric _ _
   | .dateSubDate
   | .like | .likeEscape | .substringFromFor
   | .textToDate | .roundN2 => false
+  | .extractDate p => match p with
+    | .hour | .minute | .second => false
+    | .year | .month | .day | .quarter | .dow | .doy => true
   | .pos | .pos4 | .posR | .negR | .absR
   | .posN | .negN | .absN | .addN | .subN | .mulN
-  | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .numericToReal
+  | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric
   | .bpcharToText | .textToBpchar
   | .dateToTimestamp | .timestampToDate
   | .dateAddInterval | .dateSubInterval | .timestampAddInterval | .timestampSubInterval
   | .dateAddInt4 | .dateSubInt4
   | .negIntervalOp | .addInterval | .subInterval
-  | .extractDate _ | .extractTimestamp _
+  | .extractTimestamp _
   | .substringFrom
   | .roundN1 | .roundR1 | .upper | .lower
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
@@ -1379,7 +935,7 @@ def sumCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Nat)
   xs.foldlM (init := none) fun acc row =>
     match row with
     | .cons none .nil => .ok acc
-    | .cons (some x) .nil =>
+    | .cons (some (x : Float)) .nil =>
       match acc with
       | none => .ok (some (x, 1))
       | some (s, n) => do
@@ -1414,22 +970,13 @@ def intAvgToReal (s : Int) (n : Nat) : Except Unit (Option Float) :=
   let f := Float.ofInt s
   if f.isInf then .error () else divReal f (Float.ofNat n)
 
-/-- Exact integer `(sum, sumSq, count)` of non-`NULL` `int4` arguments. -/
-def statCount4 : List (Args [.int4]) → Int × Int × Nat
+/-- Exact integer `(sum, sumSq, count)` of non-`NULL` integer-valued arguments. -/
+def statCountInt {t : Ty} (toInt : Val t → Int) : List (Args [t]) → Int × Int × Nat
   | [] => (0, 0, 0)
-  | .cons none .nil :: xs => statCount4 xs
+  | .cons none .nil :: xs => statCountInt toInt xs
   | .cons (some x) .nil :: xs =>
-    let (s1, s2, n) := statCount4 xs
-    let xi := x.toInt
-    (xi + s1, xi * xi + s2, n + 1)
-
-/-- Exact integer `(sum, sumSq, count)` of non-`NULL` `int` (`int8`) arguments. -/
-def statCount8 : List (Args [.int]) → Int × Int × Nat
-  | [] => (0, 0, 0)
-  | .cons none .nil :: xs => statCount8 xs
-  | .cons (some x) .nil :: xs =>
-    let (s1, s2, n) := statCount8 xs
-    let xi := x.toInt
+    let (s1, s2, n) := statCountInt toInt xs
+    let xi := toInt x
     (xi + s1, xi * xi + s2, n + 1)
 
 /-- Exact decimal `(sum, sumSq, count)` of non-`NULL` `numeric` arguments. -/
@@ -1440,25 +987,36 @@ def statCountN : List (Args [.numeric]) → Numeric × Numeric × Nat
     let (s1, s2, n) := statCountN xs
     (addNumeric x s1, addNumeric (mulNumeric x x) s2, n + 1)
 
-/-- Left-to-right checked `float8` `(sum, sumSq, count)` of non-`NULL` `real` arguments. -/
+/-- Left-to-right Welford online `(mean, m2, count)` accumulator for non-`NULL` `float8`
+arguments (matching PostgreSQL's `float8_accum` in `src/backend/utils/adt/float.c`).
+Avoids eager `x * x` underflow/overflow on finite values such as `1e-200` or repeated `1e160`. -/
 def statCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Float × Nat)) :=
   xs.foldlM (init := none) fun acc row =>
     match row with
     | .cons none .nil => .ok acc
-    | .cons (some x) .nil => do
-      let x2 ← match ← mulReal x x with
-        | some r => .ok r
-        | none => .error ()
+    | .cons (some (x : Float)) .nil =>
       match acc with
-      | none => .ok (some (x, x2, 1))
-      | some (s1, s2, n) => do
-        let s1' ← match ← addReal s1 x with
-          | some r => .ok r
-          | none => .error ()
-        let s2' ← match ← addReal s2 x2 with
-          | some r => .ok r
-          | none => .error ()
-        .ok (some (s1', s2', n + 1))
+      | none =>
+        let m2 := if x.isNaN || x.isInf then 0.0 / 0.0 else 0.0
+        .ok (some (x, m2, 1))
+      | some (mean, m2, n) =>
+        let n' := n + 1
+        if m2.isNaN || x.isNaN || x.isInf || mean.isInf then
+          .ok (some (0.0 / 0.0, 0.0 / 0.0, n'))
+        else
+          let delta := x - mean
+          if delta.isInf then .error ()
+          else
+            let mean' := mean + delta / Float.ofNat n'
+            let delta2 := x - mean'
+            if delta2.isInf then .error ()
+            else
+              let term := delta * delta2
+              if term.isInf then .error ()
+              else
+                let m2' := m2 + term
+                if m2'.isInf then .error ()
+                else .ok (some (mean', m2', n'))
 
 /-- Finalize a statistical aggregate from non-negative variance `v` (clamping `-0.0`/tiny negative
 rounding artifacts to `0.0`). -/
@@ -1468,74 +1026,53 @@ def finalizeStat (k : StatKind) (v : Float) : Float :=
   | .varSamp | .varPop => v'
   | .stddevSamp | .stddevPop => Float.sqrt v'
 
-/-- Statistical aggregate from exact integer `(sum, sumSq, count)` as `float8`. -/
-def intStatToReal (k : StatKind) (s1 s2 : Int) (n : Nat) : Except Unit (Option Float) :=
+/-- Shared finalizer for exact integer/`Numeric` statistical aggregates given the
+`Float`-converted numerator `n * sumSq - sum^2` and non-`NULL` count `n`. -/
+def exactStatToReal (k : StatKind) (n : Nat) (fNum : Unit → Float) : Except Unit (Option Float) :=
   if n == 0 then .ok none
   else if n == 1 then
     match k with
     | .varSamp | .stddevSamp => .ok none
     | .varPop | .stddevPop => .ok (some 0.0)
   else
-    let num : Int := Int.ofNat n * s2 - s1 * s1
     let den : Nat := match k with
       | .varSamp | .stddevSamp => n * (n - 1)
       | .varPop | .stddevPop => n * n
-    let fNum := Float.ofInt num
+    let numF := fNum ()
     let fDen := Float.ofNat den
-    if fNum.isInf || fDen.isInf then .error ()
+    if numF.isInf || fDen.isInf then .error ()
     else
-      match divReal fNum fDen with
+      match divReal numF fDen with
       | .error () => .error ()
       | .ok none => .ok none
       | .ok (some v) => .ok (some (finalizeStat k v))
+
+/-- Statistical aggregate from exact integer `(sum, sumSq, count)` as `float8`. -/
+def intStatToReal (k : StatKind) (s1 s2 : Int) (n : Nat) : Except Unit (Option Float) :=
+  exactStatToReal k n fun () => Float.ofInt (Int.ofNat n * s2 - s1 * s1)
 
 /-- Statistical aggregate from exact `Numeric` `(sum, sumSq, count)` as `float8`. -/
 def numStatToReal (k : StatKind) (s1 s2 : Numeric) (n : Nat) : Except Unit (Option Float) :=
-  if n == 0 then .ok none
-  else if n == 1 then
-    match k with
-    | .varSamp | .stddevSamp => .ok none
-    | .varPop | .stddevPop => .ok (some 0.0)
-  else
+  exactStatToReal k n fun () =>
     let nNum : Numeric := ⟨Int.ofNat n, 0⟩
-    let num : Numeric := subNumeric (mulNumeric nNum s2) (mulNumeric s1 s1)
-    let den : Nat := match k with
-      | .varSamp | .stddevSamp => n * (n - 1)
-      | .varPop | .stddevPop => n * n
-    let fNum := numericToFloat num
-    let fDen := Float.ofNat den
-    if fNum.isInf || fDen.isInf then .error ()
-    else
-      match divReal fNum fDen with
-      | .error () => .error ()
-      | .ok none => .ok none
-      | .ok (some v) => .ok (some (finalizeStat k v))
+    numericToFloat (subNumeric (mulNumeric nNum s2) (mulNumeric s1 s1))
 
-/-- Statistical aggregate from `float8` `(sum, sumSq, count)`. -/
-def realStatToReal (k : StatKind) (s1 s2 : Float) (n : Nat) : Except Unit (Option Float) :=
+/-- Statistical aggregate from Welford `float8` `(mean, m2, count)`. -/
+def realStatToReal (k : StatKind) (mean m2 : Float) (n : Nat) : Except Unit (Option Float) :=
   if n == 0 then .ok none
   else if n == 1 then
     match k with
     | .varSamp | .stddevSamp => .ok none
     | .varPop | .stddevPop =>
-      if s1.isNaN || s1.isInf then .ok (some (0.0 / 0.0))
+      if mean.isNaN || mean.isInf || m2.isNaN then .ok (some (0.0 / 0.0))
       else .ok (some 0.0)
+  else if m2.isNaN then
+    .ok (some (0.0 / 0.0))
   else
-    let nf := Float.ofNat n
-    let ns2 := nf * s2
-    let s1sq := s1 * s1
-    if (ns2.isInf && !s2.isInf) || (s1sq.isInf && !s1.isInf) then .error ()
-    else
-      let num := ns2 - s1sq
-      if num.isInf && !ns2.isInf && !s1sq.isInf then .error ()
-      else
-        let den := match k with
-          | .varSamp | .stddevSamp => nf * Float.ofNat (n - 1)
-          | .varPop | .stddevPop => nf * nf
-        match divReal num den with
-        | .error () => .error ()
-        | .ok none => .ok none
-        | .ok (some v) => .ok (some (finalizeStat k v))
+    let den := match k with
+      | .varSamp | .stddevSamp => Float.ofNat (n - 1)
+      | .varPop | .stddevPop => Float.ofNat n
+    .ok (some (finalizeStat k (m2 / den)))
 
 /-- The meaning of each `Postgres` aggregate function. -/
 def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
@@ -1571,10 +1108,10 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
   | .min t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs)
   | .max t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs)
   | .stat4 k, xs =>
-    let (s1, s2, n) := statCount4 xs
+    let (s1, s2, n) := statCountInt (t := .int4) Int32.toInt xs
     intStatToReal k s1 s2 n
   | .stat8 k, xs =>
-    let (s1, s2, n) := statCount8 xs
+    let (s1, s2, n) := statCountInt (t := .int) Int64.toInt xs
     intStatToReal k s1 s2 n
   | .statN k, xs =>
     let (s1, s2, n) := statCountN xs

@@ -991,7 +991,7 @@ def numPlan : Plan P [] [.numeric] :=
 #guard Postgres.opErrorFree .mulN = true
 #guard Postgres.opErrorFree .divN = false
 #guard Postgres.opErrorFree .int4ToNumeric = true
-#guard Postgres.opErrorFree .numericToReal = true
+#guard Postgres.opErrorFree .numericToReal = false
 #guard Postgres.opErrorFree .numericToInt4 = false
 #guard (Plan.distinct numPlan).deterministic = false
 
@@ -1392,5 +1392,28 @@ def errAggDialect : Dialect := { Postgres with
   (.window (D := errAggDialect)
     (.values (.cons (.cons (.lit (D := errAggDialect) (t := .int) (some (1 : Int64))) .nil) .nil))
     (.cons ⟨.agg .countStar .nil none, [], .nil, [], defaultFrame⟩ .nil))).isOk = false
+
+/-! ## Regression tests: `EXTRACT` on `date`, `numericToReal` range checks, Welford `statCountReal` -/
+
+-- `EXTRACT(HOUR|MINUTE|SECOND FROM date)` raises an error (SQLSTATE 0A000)
+#guard Postgres.evalExtractDate .hour (Postgres.daysFromCivil 2024 1 1) matches .error ()
+#guard Postgres.evalExtractDate .minute (Postgres.daysFromCivil 2024 1 1) matches .error ()
+#guard Postgres.evalExtractDate .second (Postgres.daysFromCivil 2024 1 1) matches .error ()
+#guard Postgres.opErrorFree (.extractDate .hour) = false
+#guard Postgres.opErrorFree (.extractDate .year) = true
+
+-- `numericToReal` raises an error on overflow (`1e400`) and underflow (`1e-400`)
+#guard Postgres.evalNumericToReal ⟨Int.ofNat (10 ^ 400), 0⟩ matches .error ()
+#guard Postgres.evalNumericToReal ⟨1, 400⟩ matches .error ()
+#guard Postgres.evalNumericToReal ⟨0, 400⟩ matches .ok (some 0.0)
+#guard Postgres.opErrorFree .numericToReal = false
+
+-- Welford `statCountReal`: finite values whose square would underflow/overflow succeed
+#guard Postgres.evalAgg () (.statR .stddevSamp) [.cons (some (1e-200 : Float)) .nil] matches .ok none
+#guard (match Postgres.evalAgg () (.statR .varPop) [.cons (some (1e-200 : Float)) .nil] with
+  | .ok (some (v : Float)) => v == 0.0 | _ => false)
+#guard (match Postgres.evalAgg () (.statR .varPop)
+  [.cons (some (1e160 : Float)) .nil, .cons (some (1e160 : Float)) .nil] with
+  | .ok (some (v : Float)) => v == 0.0 | _ => false)
 
 end Sqlemma.Tests

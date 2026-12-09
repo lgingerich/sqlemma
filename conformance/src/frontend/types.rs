@@ -2,7 +2,31 @@
 
 use sqlparser::ast::{CharLengthUnits, CharacterLength, DataType, ExactNumberInfo, TimezoneInfo};
 
-use super::{CharLimit, Result, unsupported};
+use super::{CharLimit, Result, fail, unsupported};
+
+/// PostgreSQL's maximum `CHAR(n)` length (`MaxAttrSize`, 10 MiB).
+const MAX_CHAR_LENGTH: u64 = 10_485_760;
+
+/// Maximum `NUMERIC(p, s)` precision supported by PostgreSQL (`NUMERIC_MAX_PRECISION`).
+const MAX_NUMERIC_PRECISION: u64 = 1000;
+
+/// A resolved SQL column/cast type together with any length or precision/scale modifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ColumnType {
+    pub(crate) ty: TypeName,
+    pub(crate) char_limit: Option<CharLimit>,
+    pub(crate) numeric_mod: Option<(u64, u64)>,
+}
+
+impl ColumnType {
+    const fn plain(ty: TypeName) -> Self {
+        Self {
+            ty,
+            char_limit: None,
+            numeric_mod: None,
+        }
+    }
+}
 use crate::raw::TypeName;
 use crate::util::variant_name;
 
@@ -34,50 +58,62 @@ use crate::util::variant_name;
     clippy::too_many_lines,
     reason = "the exhaustive list of unsupported variants"
 )]
-pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<CharLimit>)> {
+pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
     match ty {
         DataType::Int(None) | DataType::Integer(None) | DataType::Int4(None) => {
-            Ok((TypeName::Int4, None))
+            Ok(ColumnType::plain(TypeName::Int4))
         }
-        DataType::BigInt(None) | DataType::Int8(None) => Ok((TypeName::Int, None)),
+        DataType::BigInt(None) | DataType::Int8(None) => Ok(ColumnType::plain(TypeName::Int)),
         DataType::Int(Some(_))
         | DataType::Integer(Some(_))
         | DataType::Int4(Some(_))
         | DataType::BigInt(Some(_))
         | DataType::Int8(Some(_)) => unsupported("type with display width"),
-        DataType::Text => Ok((TypeName::Text, None)),
+        DataType::Text => Ok(ColumnType::plain(TypeName::Text)),
         DataType::Varchar(length)
         | DataType::CharacterVarying(length)
-        | DataType::CharVarying(length) => Ok((
-            TypeName::Text,
-            varchar_limit(length.as_ref())?.map(CharLimit::Varchar),
-        )),
-        DataType::Char(length) | DataType::Character(length) => Ok((
-            TypeName::Bpchar,
-            Some(CharLimit::Bpchar(char_limit(length.as_ref())?)),
-        )),
-        DataType::Bool | DataType::Boolean => Ok((TypeName::Bool, None)),
+        | DataType::CharVarying(length) => Ok(ColumnType {
+            ty: TypeName::Text,
+            char_limit: varchar_limit(length.as_ref())?.map(CharLimit::Varchar),
+            numeric_mod: None,
+        }),
+        DataType::Char(length) | DataType::Character(length) => Ok(ColumnType {
+            ty: TypeName::Bpchar,
+            char_limit: Some(CharLimit::Bpchar(char_limit(length.as_ref())?)),
+            numeric_mod: None,
+        }),
+        DataType::Bool | DataType::Boolean => Ok(ColumnType::plain(TypeName::Bool)),
         DataType::Numeric(info) | DataType::Decimal(info) | DataType::Dec(info) => match info {
-            ExactNumberInfo::None | ExactNumberInfo::Precision(_) => Ok((TypeName::Numeric, None)),
-            ExactNumberInfo::PrecisionAndScale(_, scale) if *scale >= 0 => {
-                Ok((TypeName::Numeric, None))
+            ExactNumberInfo::None => Ok(ColumnType::plain(TypeName::Numeric)),
+            ExactNumberInfo::Precision(p) => numeric_column_type(*p, 0),
+            ExactNumberInfo::PrecisionAndScale(p, scale) => {
+                let Ok(s) = u64::try_from(*scale) else {
+                    return unsupported("numeric with negative scale");
+                };
+                numeric_column_type(*p, s)
             }
-            ExactNumberInfo::PrecisionAndScale(_, _) => unsupported("numeric with negative scale"),
         },
         DataType::Float(_)
         | DataType::Real
         | DataType::Double(_)
         | DataType::DoublePrecision
         | DataType::Float4
-        | DataType::Float8 => Ok((TypeName::Real, None)),
-        DataType::Date => Ok((TypeName::Date, None)),
-        DataType::Timestamp(_, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
-            Ok((TypeName::Timestamp, None))
+        | DataType::Float8 => Ok(ColumnType::plain(TypeName::Real)),
+        DataType::Date => Ok(ColumnType::plain(TypeName::Date)),
+        DataType::Timestamp(None, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
+            Ok(ColumnType::plain(TypeName::Timestamp))
+        }
+        DataType::Timestamp(Some(_), TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
+            unsupported("timestamp with precision")
         }
         DataType::Timestamp(_, TimezoneInfo::WithTimeZone | TimezoneInfo::Tz) => {
             unsupported("type Timestamp with time zone")
         }
-        DataType::Interval { .. } => Ok((TypeName::Interval, None)),
+        DataType::Interval {
+            fields: None,
+            precision: None,
+        } => Ok(ColumnType::plain(TypeName::Interval)),
+        DataType::Interval { .. } => unsupported("interval with qualifier or precision"),
         DataType::Table(..)
         | DataType::NamedTable { .. }
         | DataType::Nvarchar(..)
@@ -193,15 +229,41 @@ fn varchar_limit(length: Option<&CharacterLength>) -> Result<Option<u64>> {
     }
 }
 
+/// Validate `NUMERIC(p, s)` precision and scale.
+fn numeric_column_type(p: u64, s: u64) -> Result<ColumnType> {
+    if p == 0 {
+        return fail("NUMERIC precision must be at least 1");
+    }
+    if p > MAX_NUMERIC_PRECISION {
+        return fail("NUMERIC precision must be at most 1000");
+    }
+    if s > p {
+        return unsupported("numeric with scale greater than precision");
+    }
+    Ok(ColumnType {
+        ty: TypeName::Numeric,
+        char_limit: None,
+        numeric_mod: Some((p, s)),
+    })
+}
+
 /// The width of `CHAR(n)` / `CHARACTER(n)`, in characters as PostgreSQL counts it; defaults to 1
-/// when `(n)` is omitted (PostgreSQL manual §8.3). Octet lengths and `MAX` are refused.
+/// when `(n)` is omitted (PostgreSQL manual §8.3). Octet lengths and `MAX` are refused, and
+/// lengths above PostgreSQL's `MaxAttrSize` (`10_485_760`) fail.
 fn char_limit(length: Option<&CharacterLength>) -> Result<u64> {
     match length {
         None => Ok(1),
         Some(CharacterLength::IntegerLength {
             length,
             unit: None | Some(CharLengthUnits::Characters),
-        }) => Ok(*length),
+        }) => {
+            if *length > MAX_CHAR_LENGTH {
+                return fail(format!(
+                    "length for type char cannot exceed {MAX_CHAR_LENGTH}"
+                ));
+            }
+            Ok(*length)
+        }
         Some(CharacterLength::IntegerLength {
             unit: Some(CharLengthUnits::Octets),
             ..

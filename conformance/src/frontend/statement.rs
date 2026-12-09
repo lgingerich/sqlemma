@@ -20,7 +20,7 @@ use super::{
     refuse, unsupported,
 };
 use crate::protocol::Change;
-use crate::raw::{Literal, RawExpr, RawPlan, RawQuery};
+use crate::raw::{Literal, RawExpr, RawPlan, RawQuery, TypeName};
 use crate::util::variant_name;
 
 /// The tables a statement may change.
@@ -456,12 +456,13 @@ fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> 
         if columns.iter().any(|c| c.name == column) {
             return fail(format!("duplicate column {column}"));
         }
-        let (ty, char_limit) = column_type(data_type)?;
+        let ct = column_type(data_type)?;
         columns.push(Column {
             name: column,
-            char_limit,
+            char_limit: ct.char_limit,
+            numeric_mod: ct.numeric_mod,
         });
-        types.push(ty);
+        types.push(ct.ty);
     }
     match cat.get(name) {
         Some(CatalogEntry::Poisoned(reason)) => return unsupported(reason.as_str()),
@@ -654,6 +655,16 @@ fn check_lengths(
     };
     for (row, raw_row) in values.rows.iter().zip(raw_rows.iter_mut()) {
         for ((e, raw_e), position) in row.content.iter().zip(raw_row.iter_mut()).zip(positions) {
+            if let Some((p, s)) = table_columns.get(*position).and_then(|c| c.numeric_mod) {
+                let inner = std::mem::replace(raw_e, RawExpr::Null(()));
+                *raw_e = RawExpr::Call {
+                    func: format!("cast_numeric:{p}:{s}"),
+                    args: vec![RawExpr::Cast {
+                        expr: Box::new(inner),
+                        ty: TypeName::Numeric,
+                    }],
+                };
+            }
             let limit = table_columns.get(*position).and_then(|c| c.char_limit);
             let Some(text) = string_literal(e) else {
                 continue;

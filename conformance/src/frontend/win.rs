@@ -1,18 +1,18 @@
 //! Window function builder: `OVER (PARTITION BY ... ORDER BY ... ROWS/RANGE ...)`.
 
 use sqlparser::ast::{
-    DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgExpr, FunctionArgumentClause,
-    FunctionArguments, ObjectNamePart, OrderByExpr, WindowFrame, WindowFrameBound,
-    WindowFrameUnits, WindowSpec, WindowType,
+    DuplicateTreatment, Expr, Function, FunctionArg, FunctionArgumentClause, FunctionArguments,
+    ObjectNamePart, OrderByExpr, WindowFrame, WindowFrameBound, WindowFrameUnits, WindowSpec,
+    WindowType,
 };
 
-use super::agg::{AggBuilder, is_aggregate_name};
-use super::expr::{ExprMode, expr_in, integer_constant};
+use super::agg::{AggBuilder, is_aggregate_name, translate_agg_args_with};
+use super::expr::{ExprCtx, expr_in, integer_constant};
 use super::query::sort_key;
 use super::scope::Scope;
 use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
 use crate::raw::{
-    AggOp, RawExpr, RawFrameBound, RawPlan, RawRangeBound, RawWinCall, RawWinFn, RawWinFrame,
+    RawExpr, RawFrameBound, RawPlan, RawRangeBound, RawWinCall, RawWinFn, RawWinFrame,
 };
 
 /// Sentinel offset for placeholder window-column references while `SELECT` and `ORDER BY`
@@ -93,14 +93,35 @@ impl WinBuilder {
                 }
             });
         };
-        for e in post_exprs {
+        for e in post_exprs.iter_mut() {
             remap(e);
         }
-        for e in extra {
+        for e in extra.iter_mut() {
             remap(e);
         }
+        #[cfg(debug_assertions)]
+        debug_assert!(
+            post_exprs
+                .iter()
+                .chain(extra.iter())
+                .all(|e| !has_win_placeholder(e)),
+            "unremapped WIN_COL_BASE placeholder after WinBuilder::finish"
+        );
         win_plan
     }
+}
+
+/// Debug-only check that no `WIN_COL_BASE` placeholder survived `WinBuilder::finish`.
+#[cfg(debug_assertions)]
+fn has_win_placeholder(e: &RawExpr) -> bool {
+    let mut found = false;
+    let mut copy = e.clone();
+    copy.remap_depth0(&mut |idx| {
+        if *idx >= WIN_COL_BASE {
+            found = true;
+        }
+    });
+    found
 }
 
 /// Shift every input column index inside `call` by `offset`.
@@ -134,20 +155,12 @@ fn translate_win_subexpr(
     agg: &mut Option<&mut AggBuilder>,
     e: &Expr,
 ) -> Result<RawExpr> {
-    if let Some(a) = agg {
-        let mut mode = ExprMode::PostAgg {
-            agg: a,
-            win: None,
-            order_aliases: &[],
-        };
-        expr_in(cat, scope, &mut mode, e)
-    } else {
-        let mut mode = ExprMode::Plain {
-            win: None,
-            order_aliases: &[],
-        };
-        expr_in(cat, scope, &mut mode, e)
-    }
+    let mut ctx = ExprCtx {
+        agg: agg.as_deref_mut(),
+        win: None,
+        order_aliases: &[],
+    };
+    expr_in(cat, scope, &mut ctx, e)
 }
 
 /// Translate a `ROWS` window frame bound.
@@ -275,34 +288,10 @@ fn translate_win_fn(
             })
         }
         other if is_aggregate_name(other, args.len()) => {
-            let mut arg_cols = Vec::new();
-            let op = match (other, args) {
-                ("count", [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)]) => AggOp::CountStar,
-                ("count", [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))]) => {
-                    let raw = translate_win_subexpr(cat, scope, agg, e)?;
-                    arg_cols.push(win.add_pre_expr(raw));
-                    AggOp::Count
-                }
-                (
-                    "sum" | "avg" | "min" | "max" | "stddev" | "stddev_samp" | "stddev_pop"
-                    | "variance" | "var_samp" | "var_pop",
-                    [FunctionArg::Unnamed(FunctionArgExpr::Expr(e))],
-                ) => {
-                    let raw = translate_win_subexpr(cat, scope, agg, e)?;
-                    arg_cols.push(win.add_pre_expr(raw));
-                    match other {
-                        "sum" => AggOp::Sum,
-                        "avg" => AggOp::Avg,
-                        "min" => AggOp::Min,
-                        "max" => AggOp::Max,
-                        "stddev" | "stddev_samp" => AggOp::StddevSamp,
-                        "stddev_pop" => AggOp::StddevPop,
-                        "variance" | "var_samp" => AggOp::VarSamp,
-                        _ => AggOp::VarPop,
-                    }
-                }
-                _ => return unsupported("window aggregate"),
-            };
+            let (op, arg_cols) = translate_agg_args_with(other, args, false, |e| {
+                let raw = translate_win_subexpr(cat, scope, agg, e)?;
+                Ok(win.add_pre_expr(raw))
+            })?;
             let filter_col = match filter {
                 Some(pred) => {
                     let raw = translate_win_subexpr(cat, scope, agg, pred)?;

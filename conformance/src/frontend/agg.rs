@@ -5,7 +5,7 @@ use sqlparser::ast::{
     FunctionArguments, ObjectNamePart,
 };
 
-use super::expr::{ExprMode, expr, expr_in};
+use super::expr::{ExprCtx, expr, expr_in};
 use super::query::sort_key;
 use super::scope::Scope;
 use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
@@ -42,16 +42,74 @@ pub(crate) fn outer_aggregate(cat: &Catalog, scope: &Scope, f: &Function) -> boo
     outer && !here
 }
 
-/// Whether a SQL function call is an aggregate function (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`,
-/// `STDDEV_SAMP`/`STDDEV`, `STDDEV_POP`, `VAR_SAMP`/`VARIANCE`, `VAR_POP`, or an unsupported
-/// aggregate such as `TOTAL`, `GROUP_CONCAT`, `STRING_AGG`).
-pub(crate) fn is_aggregate_name(name: &str, arity: usize) -> bool {
+/// Classification of a SQL aggregate function name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AggKind {
+    /// Supported aggregate (`COUNT` uses `CountStar` for `*` and `Count` for a single expression).
+    Supported(AggOp),
+    /// Known SQL aggregate not yet supported (`TOTAL`, `GROUP_CONCAT`, `STRING_AGG`).
+    Unsupported,
+}
+
+/// Classify a lowercased SQL function name (and argument count) as an aggregate, or `None` if it
+/// is not an aggregate function.
+pub(crate) fn classify_aggregate(name: &str, arity: usize) -> Option<AggKind> {
     match name {
-        "count" | "sum" | "avg" | "total" | "group_concat" | "string_agg" | "stddev"
-        | "stddev_samp" | "stddev_pop" | "variance" | "var_samp" | "var_pop" => true,
+        "count" => Some(AggKind::Supported(AggOp::Count)),
+        "sum" => Some(AggKind::Supported(AggOp::Sum)),
+        "avg" => Some(AggKind::Supported(AggOp::Avg)),
+        "stddev" | "stddev_samp" => Some(AggKind::Supported(AggOp::StddevSamp)),
+        "stddev_pop" => Some(AggKind::Supported(AggOp::StddevPop)),
+        "variance" | "var_samp" => Some(AggKind::Supported(AggOp::VarSamp)),
+        "var_pop" => Some(AggKind::Supported(AggOp::VarPop)),
         // With several arguments `min` and `max` are scalar functions in some engines.
-        "min" | "max" => arity == 1,
-        _ => false,
+        "min" if arity == 1 => Some(AggKind::Supported(AggOp::Min)),
+        "max" if arity == 1 => Some(AggKind::Supported(AggOp::Max)),
+        "total" | "group_concat" | "string_agg" => Some(AggKind::Unsupported),
+        _ => None,
+    }
+}
+
+/// Whether a SQL function call is an aggregate function.
+pub(crate) fn is_aggregate_name(name: &str, arity: usize) -> bool {
+    classify_aggregate(name, arity).is_some()
+}
+
+/// Translate aggregate arguments for `name` using `translate_arg` to lower each argument
+/// expression into a pre-operator column index. Shared by `AggBuilder` and `WinBuilder`.
+pub(crate) fn translate_agg_args_with<F>(
+    name: &str,
+    args: &[FunctionArg],
+    distinct: bool,
+    mut translate_arg: F,
+) -> Result<(AggOp, Vec<usize>)>
+where
+    F: FnMut(&Expr) -> Result<usize>,
+{
+    let Some(AggKind::Supported(op)) = classify_aggregate(name, args.len()) else {
+        return unsupported("aggregate");
+    };
+    if op == AggOp::Count
+        && let [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] = args
+    {
+        if distinct {
+            return fail("COUNT(DISTINCT *) is not allowed");
+        }
+        return Ok((AggOp::CountStar, Vec::new()));
+    }
+    match args {
+        [FunctionArg::Unnamed(FunctionArgExpr::Expr(a))] => {
+            let col = translate_arg(a)?;
+            Ok((op, vec![col]))
+        }
+        [
+            FunctionArg::Unnamed(
+                FunctionArgExpr::Wildcard
+                | FunctionArgExpr::QualifiedWildcard(_)
+                | FunctionArgExpr::WildcardWithOptions(_),
+            ),
+        ] => fail(format!("wildcard argument not allowed in {name}")),
+        _ => unsupported("aggregate"),
     }
 }
 
@@ -156,12 +214,12 @@ impl AggBuilder {
     /// Translate a post-aggregation expression (in `SELECT`, `HAVING`, or `ORDER BY`).
     pub(crate) fn translate_post_expr(&mut self, cat: &Catalog, e: &Expr) -> Result<RawExpr> {
         let scope = self.base_scope.clone();
-        let mut mode = ExprMode::PostAgg {
-            agg: self,
+        let mut ctx = ExprCtx {
+            agg: Some(self),
             win: None,
             order_aliases: &[],
         };
-        expr_in(cat, &scope, &mut mode, e)
+        expr_in(cat, &scope, &mut ctx, e)
     }
 
     /// Translate a post-aggregation expression where window functions are allowed (`SELECT` or
@@ -174,12 +232,12 @@ impl AggBuilder {
         e: &Expr,
     ) -> Result<RawExpr> {
         let scope = self.base_scope.clone();
-        let mut mode = ExprMode::PostAgg {
-            agg: self,
+        let mut ctx = ExprCtx {
+            agg: Some(self),
             win: Some(win),
             order_aliases,
         };
-        expr_in(cat, &scope, &mut mode, e)
+        expr_in(cat, &scope, &mut ctx, e)
     }
 
     /// Translate and attach a `HAVING` predicate.
@@ -383,42 +441,10 @@ impl AggBuilder {
         args: &[FunctionArg],
         distinct: bool,
     ) -> Result<(AggOp, Vec<usize>)> {
-        let single_expr = |builder: &mut Self| -> Result<Vec<usize>> {
-            match args {
-                [FunctionArg::Unnamed(FunctionArgExpr::Expr(a))] => {
-                    let raw = expr(cat, scope, a)?;
-                    Ok(vec![builder.add_pre_expr(raw)])
-                }
-                [
-                    FunctionArg::Unnamed(
-                        FunctionArgExpr::Wildcard
-                        | FunctionArgExpr::QualifiedWildcard(_)
-                        | FunctionArgExpr::WildcardWithOptions(_),
-                    ),
-                ] => fail(format!("wildcard argument not allowed in {name}")),
-                _ => unsupported("aggregate"),
-            }
-        };
-        match name {
-            "count" => match args {
-                [FunctionArg::Unnamed(FunctionArgExpr::Wildcard)] => {
-                    if distinct {
-                        return fail("COUNT(DISTINCT *) is not allowed");
-                    }
-                    Ok((AggOp::CountStar, Vec::new()))
-                }
-                _ => Ok((AggOp::Count, single_expr(self)?)),
-            },
-            "sum" => Ok((AggOp::Sum, single_expr(self)?)),
-            "avg" => Ok((AggOp::Avg, single_expr(self)?)),
-            "min" => Ok((AggOp::Min, single_expr(self)?)),
-            "max" => Ok((AggOp::Max, single_expr(self)?)),
-            "stddev_samp" | "stddev" => Ok((AggOp::StddevSamp, single_expr(self)?)),
-            "stddev_pop" => Ok((AggOp::StddevPop, single_expr(self)?)),
-            "var_samp" | "variance" => Ok((AggOp::VarSamp, single_expr(self)?)),
-            "var_pop" => Ok((AggOp::VarPop, single_expr(self)?)),
-            _ => unsupported("aggregate"),
-        }
+        translate_agg_args_with(name, args, distinct, |a| {
+            let raw = expr(cat, scope, a)?;
+            Ok(self.add_pre_expr(raw))
+        })
     }
 
     /// Build the `LetRel (pre) → UNION ALL` body for a query with two or more grouping sets.

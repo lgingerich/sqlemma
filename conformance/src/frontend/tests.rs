@@ -16,6 +16,7 @@ fn columns(names: &[&str]) -> Vec<Column> {
         .map(|n| Column {
             name: (*n).to_owned(),
             char_limit: None,
+            numeric_mod: None,
         })
         .collect()
 }
@@ -1475,6 +1476,9 @@ fn m3_4_target_plans() {
 #[test]
 fn numeric_types_and_literals() {
     let cat = catalog();
+    let mut expected_cols = columns(&["a", "b", "c", "d"]);
+    expected_cols[1].numeric_mod = Some((12, 2));
+    expected_cols[2].numeric_mod = Some((10, 0));
     assert_eq!(
         plan(
             &cat,
@@ -1491,7 +1495,7 @@ fn numeric_types_and_literals() {
                         TypeName::Numeric,
                     ],
                 }),
-                edit: Edit::CreateTable("tn".into(), columns(&["a", "b", "c", "d"])),
+                edit: Edit::CreateTable("tn".into(), expected_cols),
             },
             changes: Changes::Tables(vec!["tn".into()]),
         }
@@ -1503,10 +1507,52 @@ fn numeric_types_and_literals() {
     assert_eq!(expr_of("1e5"), RawExpr::Lit(Literal::Numeric("1e5".into())));
     assert_eq!(
         expr_of("CAST(1 AS DECIMAL(10, 2))"),
+        RawExpr::Call {
+            func: "cast_numeric:10:2".into(),
+            args: vec![RawExpr::Cast {
+                expr: Box::new(int(1)),
+                ty: TypeName::Numeric,
+            }],
+        }
+    );
+    assert_eq!(
+        expr_of("CAST(1 AS NUMERIC)"),
         RawExpr::Cast {
             expr: Box::new(int(1)),
             ty: TypeName::Numeric,
         }
+    );
+}
+
+#[test]
+fn type_modifier_and_aggregate_regressions() {
+    // TIMESTAMP(p) precision and INTERVAL qualifiers/precision are refused as unsupported
+    assert!(matches!(
+        column_type_of("TIMESTAMP(0)"),
+        Err(Reject::Unsupported(_))
+    ));
+    assert!(matches!(
+        column_type_of("INTERVAL YEAR TO MONTH"),
+        Err(Reject::Unsupported(_))
+    ));
+    assert!(matches!(
+        column_type_of("INTERVAL(3)"),
+        Err(Reject::Unsupported(_))
+    ));
+    // CHAR(n) above PostgreSQL MaxAttrSize fails rather than risking OOM on INSERT padding
+    assert!(matches!(
+        column_type_of("CHAR(1000000000000)"),
+        Err(Reject::Fail(_))
+    ));
+    // Disallowed statistical aggregate in WHERE fails (not unsupported)
+    assert_eq!(
+        fails("SELECT a FROM t1 WHERE stddev_samp(a) > 0"),
+        "aggregate functions are not allowed here"
+    );
+    // Wildcard in non-COUNT window aggregate fails consistently with GROUP BY aggregates
+    assert_eq!(
+        fails("SELECT sum(*) OVER () FROM t1"),
+        "wildcard argument not allowed in sum"
     );
 }
 

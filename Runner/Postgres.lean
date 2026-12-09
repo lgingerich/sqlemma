@@ -422,6 +422,15 @@ def resolveFn (fn : String) (args : List (Option Ty)) :
   | "abs", [none] => pure ⟨_, _, .abs⟩
   | "upper", [_] => pure ⟨_, _, .upper⟩
   | "lower", [_] => pure ⟨_, _, .lower⟩
+  | fnName, [_] =>
+    if let some rest := fnName.dropPrefix? "cast_numeric:" then
+      match rest.toString.splitOn ":" with
+      | [pStr, sStr] =>
+        match pStr.toNat?, sStr.toNat? with
+        | some p, some s => pure ⟨[.numeric], .numeric, .castNumeric p s⟩
+        | _, _ => throw (.fail s!"invalid cast_numeric parameters `{fnName}`")
+      | _ => throw (.fail s!"invalid cast_numeric parameters `{fnName}`")
+    else throw (.unsupported s!"function {fnName}/1")
   | _, _ => throw (.unsupported s!"function {fn}/{args.length}")
 
 /-- Map a statistical aggregate wire name to its `StatKind`. -/

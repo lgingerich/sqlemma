@@ -849,4 +849,10 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
     3 [key 0 false false, key 1 false false])
   = r#"{"rows":{"rows":[[1,null,null],[null,"x",null],[null,null,true]],"types":["int4","text","bool"]}}"#
 
+-- `cast_numeric:p:s` rounds half away from zero and errors on precision overflow
+#guard answer (query (select [call "cast_numeric:5:2" [numeric "1.2345"], call "cast_numeric:5:2" [numeric "1.235"]]) 2)
+  = r#"{"rows":{"rows":[[{"numeric":"1.23"},{"numeric":"1.24"}]],"types":["numeric","numeric"]}}"#
+#guard answer (query (select [call "cast_numeric:3:0" [numeric "12345"]]) 1)
+  = r#"{"error":null}"#
+
 end Sqlemma.Tests.Runner

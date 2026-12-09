@@ -994,6 +994,7 @@ fn rollup_and_grouping_sets_end_to_end() {
             .map(|n| Column {
                 name: n.into(),
                 char_limit: None,
+                numeric_mod: None,
             })
             .collect(),
     ));
@@ -1105,6 +1106,7 @@ fn grouping_sets_complementary_nulls_end_to_end() {
             .map(|n| Column {
                 name: n.into(),
                 char_limit: None,
+                numeric_mod: None,
             })
             .collect(),
     ));
@@ -1176,6 +1178,7 @@ fn runner_with_w() -> (Runner, conformance::frontend::Catalog) {
             .map(|n| Column {
                 name: n.into(),
                 char_limit: None,
+                numeric_mod: None,
             })
             .collect(),
     ));

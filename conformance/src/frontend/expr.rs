@@ -9,7 +9,7 @@ use sqlparser::ast::{
 };
 
 use super::agg::{
-    AggBuilder, is_aggregate_call, is_aggregate_name, is_grouping_call, outer_aggregate,
+    AggBuilder, AggKind, classify_aggregate, is_aggregate_call, is_grouping_call, outer_aggregate,
 };
 use super::query;
 use super::scope::Scope;
@@ -19,22 +19,14 @@ use super::{Catalog, Name, Result, fail, ident_name, refuse, unsupported};
 use crate::raw::{IntervalParts, Literal, Operator, Quant, RawExpr, RawPlan, ScalarMode, TypeName};
 use crate::util::variant_name;
 
-/// Translation context for scalar expressions: plain row-level expressions, or post-aggregation
-/// expressions where aggregate calls are extracted into [`AggBuilder`] and non-aggregated columns
-/// must match a `GROUP BY` key. When `win` is `Some`, window functions (`OVER (...)`) are
-/// extracted into [`WinBuilder`]; when `None`, window functions are rejected. `order_aliases`
-/// holds `SELECT` output aliases `(name, expr)` for fallback resolution of unqualified identifiers
+/// Translation context for scalar expressions: optional [`AggBuilder`] (post-aggregation clauses),
+/// optional [`WinBuilder`] (`SELECT` / `ORDER BY` where window functions are allowed), and
+/// `SELECT` output aliases `(name, expr)` for fallback resolution of unqualified identifiers
 /// inside compound `ORDER BY` expressions (empty outside `ORDER BY`).
-pub(crate) enum ExprMode<'a> {
-    Plain {
-        win: Option<&'a mut WinBuilder>,
-        order_aliases: &'a [(Option<Name>, RawExpr)],
-    },
-    PostAgg {
-        agg: &'a mut AggBuilder,
-        win: Option<&'a mut WinBuilder>,
-        order_aliases: &'a [(Option<Name>, RawExpr)],
-    },
+pub(crate) struct ExprCtx<'a> {
+    pub(crate) agg: Option<&'a mut AggBuilder>,
+    pub(crate) win: Option<&'a mut WinBuilder>,
+    pub(crate) order_aliases: &'a [(Option<Name>, RawExpr)],
 }
 
 /// Resolve an unqualified identifier `name` against `SELECT` output aliases (used as a fallback in
@@ -216,7 +208,8 @@ pub(crate) fn expr(cat: &Catalog, scope: &Scope, e: &Expr) -> Result<RawExpr> {
     expr_in(
         cat,
         scope,
-        &mut ExprMode::Plain {
+        &mut ExprCtx {
+            agg: None,
             win: None,
             order_aliases: &[],
         },
@@ -232,26 +225,19 @@ pub(crate) fn expr(cat: &Catalog, scope: &Scope, e: &Expr) -> Result<RawExpr> {
 pub(crate) fn expr_in(
     cat: &Catalog,
     scope: &Scope,
-    mode: &mut ExprMode<'_>,
+    mode: &mut ExprCtx<'_>,
     e: &Expr,
 ) -> Result<RawExpr> {
     if let Expr::Function(f) = e
         && f.over.is_some()
     {
-        return match mode {
-            ExprMode::Plain { win: Some(wb), .. } => translate_window_call(cat, scope, None, wb, f),
-            ExprMode::PostAgg {
-                agg, win: Some(wb), ..
-            } => translate_window_call(cat, scope, Some(agg), wb, f),
-            ExprMode::Plain { win: None, .. } | ExprMode::PostAgg { win: None, .. } => {
-                fail("window functions are not allowed here")
-            }
+        return if let Some(wb) = mode.win.as_deref_mut() {
+            translate_window_call(cat, scope, mode.agg.as_deref_mut(), wb, f)
+        } else {
+            fail("window functions are not allowed here")
         };
     }
-    if let ExprMode::PostAgg {
-        agg, order_aliases, ..
-    } = mode
-    {
+    if let Some(agg) = mode.agg.as_deref_mut() {
         if let Expr::Function(f) = e {
             if is_aggregate_call(f) {
                 return agg.translate_agg_call(cat, scope, f);
@@ -278,7 +264,7 @@ pub(crate) fn expr_in(
                     );
                 }
                 Err(err) => {
-                    if let Some(raw) = resolve_order_alias(order_aliases, &name)? {
+                    if let Some(raw) = resolve_order_alias(mode.order_aliases, &name)? {
                         return Ok(raw);
                     }
                     return Err(err);
@@ -301,11 +287,7 @@ pub(crate) fn expr_in(
             match scope.resolve_column(None, &name) {
                 Ok(raw) => Ok(raw),
                 Err(err) => {
-                    let aliases = match mode {
-                        ExprMode::Plain { order_aliases, .. }
-                        | ExprMode::PostAgg { order_aliases, .. } => *order_aliases,
-                    };
-                    if let Some(raw) = resolve_order_alias(aliases, &name)? {
+                    if let Some(raw) = resolve_order_alias(mode.order_aliases, &name)? {
                         return Ok(raw);
                     }
                     Err(err)
@@ -396,11 +378,18 @@ pub(crate) fn expr_in(
                     return unsupported(format!("cast {}", variant_name(kind)));
                 }
             }
-            let (ty, char_limit) = column_type(data_type)?;
-            refuse(char_limit.is_some(), "cast with length limit")?;
-            Ok(RawExpr::Cast {
+            let ct = column_type(data_type)?;
+            refuse(ct.char_limit.is_some(), "cast with length limit")?;
+            let raw_cast = RawExpr::Cast {
                 expr: Box::new(expr_in(cat, scope, mode, inner)?),
-                ty,
+                ty: ct.ty,
+            };
+            Ok(match ct.numeric_mod {
+                Some((p, s)) => RawExpr::Call {
+                    func: format!("cast_numeric:{p}:{s}"),
+                    args: vec![raw_cast],
+                },
+                None => raw_cast,
             })
         }
         Expr::Between {
@@ -606,25 +595,26 @@ pub(crate) fn expr_in(
 
 /// The query level a subquery of an expression over `scope` in `mode` encloses: the `FROM` row,
 /// or after aggregation the `Aggregate`'s output row, in which only grouping keys can be read.
-fn enclosing(scope: &Scope, mode: &ExprMode<'_>) -> Rc<Scope> {
-    Rc::new(match mode {
-        ExprMode::Plain { .. } => scope.clone(),
-        ExprMode::PostAgg { agg, .. } => agg.output_scope(),
-    })
+fn enclosing(scope: &Scope, mode: &ExprCtx<'_>) -> Rc<Scope> {
+    Rc::new(
+        mode.agg
+            .as_ref()
+            .map_or_else(|| scope.clone(), |agg| agg.output_scope()),
+    )
 }
 
 /// A subquery of an expression, with its arity.
 fn subquery_plan(
     cat: &Catalog,
     scope: &Scope,
-    mode: &ExprMode<'_>,
+    mode: &ExprCtx<'_>,
     q: &Query,
 ) -> Result<(RawPlan, usize)> {
     query::expression_subquery(cat, enclosing(scope, mode), q)
 }
 
 /// A subquery of an expression that must return one column.
-fn one_column(cat: &Catalog, scope: &Scope, mode: &ExprMode<'_>, q: &Query) -> Result<RawPlan> {
+fn one_column(cat: &Catalog, scope: &Scope, mode: &ExprCtx<'_>, q: &Query) -> Result<RawPlan> {
     match subquery_plan(cat, scope, mode, q)? {
         (plan, 1) => Ok(plan),
         (_, n) => fail(format!("subquery returns {n} columns")),
@@ -647,7 +637,7 @@ fn quantified(quant: Quant, op: Binary, x: &RawExpr, plan: RawPlan) -> RawExpr {
 fn quantified_comparison(
     cat: &Catalog,
     scope: &Scope,
-    mode: &mut ExprMode<'_>,
+    mode: &mut ExprCtx<'_>,
     quant: Quant,
     left: &Expr,
     compare_op: &BinaryOperator,
@@ -684,9 +674,12 @@ fn typed_string(ts: &TypedString) -> Result<RawExpr> {
             variant_name(&ts.value.value)
         ));
     };
-    let (ty, limit) = column_type(&ts.data_type)?;
-    refuse(limit.is_some(), "typed string with length limit")?;
-    match ty {
+    let ct = column_type(&ts.data_type)?;
+    refuse(
+        ct.char_limit.is_some() || ct.numeric_mod.is_some(),
+        "typed string with length limit",
+    )?;
+    match ct.ty {
         TypeName::Date => Ok(RawExpr::Lit(Literal::Date(s.clone()))),
         TypeName::Timestamp => Ok(RawExpr::Lit(Literal::Timestamp(s.clone()))),
         TypeName::Int
@@ -1158,7 +1151,7 @@ fn binary(op: &BinaryOperator) -> Result<Binary> {
 fn case(
     cat: &Catalog,
     scope: &Scope,
-    mode: &mut ExprMode<'_>,
+    mode: &mut ExprCtx<'_>,
     operand: Option<&Expr>,
     conditions: &[CaseWhen],
     else_result: Option<&Expr>,
@@ -1183,12 +1176,7 @@ fn case(
     Ok(acc)
 }
 
-fn function(
-    cat: &Catalog,
-    scope: &Scope,
-    mode: &mut ExprMode<'_>,
-    f: &Function,
-) -> Result<RawExpr> {
+fn function(cat: &Catalog, scope: &Scope, mode: &mut ExprCtx<'_>, f: &Function) -> Result<RawExpr> {
     let Function {
         name,
         uses_odbc_syntax,
@@ -1214,17 +1202,15 @@ fn function(
         FunctionArguments::None => return unsupported("function without argument list"),
         FunctionArguments::Subquery(_) => return unsupported("subquery"),
     };
-    if is_aggregate_name(&name, list.args.len()) {
+    if let Some(kind) = classify_aggregate(&name, list.args.len()) {
         // An aggregate of a subquery over columns of an enclosing level only is that level's
         // aggregate, which may be allowed where this one is not (PostgreSQL manual §4.2.7).
         if outer_aggregate(cat, scope, f) {
             return unsupported("outer aggregate");
         }
-        return match name.as_str() {
-            "count" | "sum" | "avg" | "min" | "max" => {
-                fail("aggregate functions are not allowed here")
-            }
-            _ => unsupported("aggregate"),
+        return match kind {
+            AggKind::Supported(_) => fail("aggregate functions are not allowed here"),
+            AggKind::Unsupported => unsupported("aggregate"),
         };
     }
     refuse(*uses_odbc_syntax, "function ODBC syntax")?;

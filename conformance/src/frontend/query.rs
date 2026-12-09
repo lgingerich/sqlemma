@@ -13,7 +13,7 @@ use sqlparser::ast::{
 
 use super::agg::AggBuilder;
 use super::expr::{
-    ExprMode, contains_aggregate, expr, expr_in, integer_constant, is_non_integer_constant,
+    ExprCtx, contains_aggregate, expr, expr_in, integer_constant, is_non_integer_constant,
 };
 use super::scope::{CteBinding, Expanded, Scope};
 use super::win::WinBuilder;
@@ -459,11 +459,12 @@ impl SelectParts {
             .collect();
         let raw = match &mut self.body {
             SelectBody::Plain { scope, .. } => {
-                let mut mode = ExprMode::Plain {
+                let mut ctx = ExprCtx {
+                    agg: None,
                     win: Some(&mut self.win),
                     order_aliases: &order_aliases,
                 };
-                expr_in(cat, scope, &mut mode, e)?
+                expr_in(cat, scope, &mut ctx, e)?
             }
             SelectBody::Aggregated(agg) => {
                 agg.translate_post_expr_with_win(cat, &mut self.win, &order_aliases, e)?
@@ -929,11 +930,12 @@ fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
         for item in items {
             match item {
                 ExpandedItem::Expr(e, name, _) => {
-                    let mut mode = ExprMode::Plain {
+                    let mut ctx = ExprCtx {
+                        agg: None,
                         win: Some(&mut win),
                         order_aliases: &[],
                     };
-                    exprs.push(expr_in(env.cat, &scope, &mut mode, e)?);
+                    exprs.push(expr_in(env.cat, &scope, &mut ctx, e)?);
                     names.push(name);
                 }
                 ExpandedItem::Col(pos, name) => {

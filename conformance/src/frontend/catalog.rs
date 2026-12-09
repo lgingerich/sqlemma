@@ -21,6 +21,8 @@ pub struct Column {
     pub name: Name,
     /// For a `VARCHAR(n)` or `CHAR(n)` column, its length limit and padding rule.
     pub char_limit: Option<CharLimit>,
+    /// For a `NUMERIC(p, s)` / `DECIMAL(p, s)` column, its `(precision, scale)` modifier.
+    pub numeric_mod: Option<(u64, u64)>,
 }
 
 /// The front end's knowledge of one relation name.

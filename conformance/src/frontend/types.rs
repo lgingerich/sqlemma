@@ -93,12 +93,18 @@ pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
                 numeric_column_type(*p, s)
             }
         },
-        DataType::Float(_)
+        DataType::Float(ExactNumberInfo::None)
         | DataType::Real
-        | DataType::Double(_)
+        | DataType::Double(ExactNumberInfo::None)
         | DataType::DoublePrecision
         | DataType::Float4
         | DataType::Float8 => Ok(ColumnType::plain(TypeName::Real)),
+        DataType::Float(
+            ExactNumberInfo::Precision(_) | ExactNumberInfo::PrecisionAndScale(_, _),
+        )
+        | DataType::Double(
+            ExactNumberInfo::Precision(_) | ExactNumberInfo::PrecisionAndScale(_, _),
+        ) => unsupported("float with precision"),
         DataType::Date => Ok(ColumnType::plain(TypeName::Date)),
         DataType::Timestamp(None, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
             Ok(ColumnType::plain(TypeName::Timestamp))

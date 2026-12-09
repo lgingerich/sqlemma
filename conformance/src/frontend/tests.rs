@@ -1554,6 +1554,43 @@ fn type_modifier_and_aggregate_regressions() {
         fails("SELECT sum(*) OVER () FROM t1"),
         "wildcard argument not allowed in sum"
     );
+    // FLOAT(p) / DOUBLE(p, s) precision modifiers are refused rather than silently dropped
+    assert!(matches!(
+        column_type_of("FLOAT(24)"),
+        Err(Reject::Unsupported(_))
+    ));
+}
+
+#[test]
+fn accepted_data_type_arms_never_discard_modifiers() {
+    let src = include_str!("types.rs");
+    let fn_start = src
+        .find("pub(crate) fn column_type")
+        .expect("column_type present");
+    let body = &src[fn_start..];
+    let fn_end = body
+        .find("\n/// Validate `NUMERIC(p, s)`")
+        .expect("column_type end");
+    let block = &body[..fn_end];
+    // Split into match arms by `=>`, checking every arm whose RHS starts with `Ok(`.
+    let mut prev_pat = "";
+    for (i, segment) in block.split("=>").enumerate() {
+        if i > 0 {
+            let rhs = segment.trim_start();
+            if rhs.starts_with("Ok(") {
+                // Only look at the pattern lines belonging to this arm (after the previous arm's
+                // terminating `,` or `{`).
+                let pat = prev_pat
+                    .rsplit_once(['{', ','])
+                    .map_or(prev_pat, |(_, tail)| tail);
+                assert!(
+                    !pat.contains("(_)") && !pat.contains("(..)") && !pat.contains(".. }"),
+                    "accepted DataType arm silently discards a modifier payload:\n{pat}"
+                );
+            }
+        }
+        prev_pat = segment;
+    }
 }
 
 #[test]

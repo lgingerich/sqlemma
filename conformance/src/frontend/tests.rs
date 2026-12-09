@@ -1699,11 +1699,54 @@ fn with_cte_aliases_shadowing_subqueries_and_errors() {
 }
 
 #[test]
-fn unsupported_statistical_aggregate_does_not_fail_as_ungrouped_column() {
+fn unsupported_aggregate_does_not_fail_as_ungrouped_column() {
     let cat = catalog();
     let res = query_of(
         &cat,
-        &parse_statement("SELECT a, stddev_samp(b) FROM t1 GROUP BY a").unwrap(),
+        &parse_statement("SELECT a, string_agg(b, ',') FROM t1 GROUP BY a").unwrap(),
     );
     assert_eq!(res, Err(Reject::Unsupported("aggregate".into())));
+}
+
+#[test]
+fn statistical_aggregates_and_aliases() {
+    use crate::raw::{AggOp, RawAggCall};
+
+    let stat_plan = plan_of(
+        "SELECT stddev_samp(a), stddev(b), stddev_pop(a), var_samp(a), variance(b), var_pop(a) FROM t1",
+    );
+    let call = |op, col| RawAggCall {
+        op,
+        args: vec![col],
+        distinct: false,
+        filter: None,
+        order: vec![],
+    };
+    assert_eq!(
+        stat_plan,
+        project(
+            Box::new(RawPlan::Aggregate {
+                input: Box::new(project(scan("t1"), vec![c(0), c(1)])),
+                group: None,
+                calls: vec![
+                    call(AggOp::StddevSamp, 0),
+                    call(AggOp::StddevSamp, 1),
+                    call(AggOp::StddevPop, 0),
+                    call(AggOp::VarSamp, 0),
+                    call(AggOp::VarSamp, 1),
+                    call(AggOp::VarPop, 0),
+                ],
+            }),
+            vec![c(0), c(1), c(2), c(3), c(4), c(5)],
+        )
+    );
+    // Grouped statistical aggregate (TPC-DS Q17 / Q39 / Q74 pattern).
+    assert!(query("SELECT a, stddev_samp(b) FROM t1 GROUP BY a").is_ok());
+    assert!(query("SELECT stddev_samp(DISTINCT a) FILTER (WHERE b > 0) FROM t1").is_ok());
+    // Wildcard rejected, matching `sum`/`avg`.
+    assert!(fails("SELECT stddev_samp(*) FROM t1").contains("wildcard"));
+    assert_eq!(
+        unsupported_reason("SELECT stddev_samp(a, b) FROM t1"),
+        "aggregate"
+    );
 }

@@ -339,6 +339,14 @@ pub enum AggOp {
     Avg,
     Min,
     Max,
+    #[serde(rename = "stddev_samp")]
+    StddevSamp,
+    #[serde(rename = "stddev_pop")]
+    StddevPop,
+    #[serde(rename = "var_samp")]
+    VarSamp,
+    #[serde(rename = "var_pop")]
+    VarPop,
 }
 
 /// A positional aggregate call over columns of the aggregate's input plan.

@@ -925,3 +925,52 @@ fn let_rel_and_rel_ref_wire_contract() {
         Err(EngineError::Fail("relation 0 is out of range".into()))
     );
 }
+
+#[test]
+fn statistical_aggregates_wire_contract() {
+    let mut runner = runner_with(None);
+    // Dataset `[2, 4, 4, 4, 5, 5, 7, 9]`: var_pop = 4.0, stddev_pop = 2.0,
+    // var_samp = 256/56 = 32/7, stddev_samp = sqrt(32/7).
+    let vals = RawPlan::Values {
+        arity: 1,
+        rows: [2, 4, 4, 4, 5, 5, 7, 9]
+            .into_iter()
+            .map(|n| vec![int(n)])
+            .collect(),
+    };
+    let agg_call = |op| RawAggCall {
+        op,
+        args: vec![0],
+        distinct: false,
+        filter: None,
+        order: vec![],
+    };
+    let agg_plan = RawPlan::Aggregate {
+        input: bx(vals),
+        group: None,
+        calls: vec![
+            agg_call(AggOp::VarPop),
+            agg_call(AggOp::StddevPop),
+            agg_call(AggOp::VarSamp),
+            agg_call(AggOp::StddevSamp),
+        ],
+    };
+    let var_samp = 256.0_f64 / 56.0_f64;
+    assert_eq!(
+        runner.query(&query(agg_plan, 4)),
+        Ok(result(
+            &[
+                TypeName::Real,
+                TypeName::Real,
+                TypeName::Real,
+                TypeName::Real,
+            ],
+            vec![vec![
+                Value::real(4.0),
+                Value::real(2.0),
+                Value::real(var_samp),
+                Value::real(var_samp.sqrt()),
+            ]]
+        ))
+    );
+}

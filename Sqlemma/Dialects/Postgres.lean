@@ -18,6 +18,8 @@ M5.4 adds `LIKE` / `LIKE ... ESCAPE` (PostgreSQL manual §9.7.1, `C` collation) 
 `SUBSTRING` (PostgreSQL manual §9.4, 1-based character indexing).
 M5.6 adds `text → date` casts (`parseDate`), `ROUND` (PostgreSQL manual §9.3), and
 `UPPER` / `LOWER` (PostgreSQL manual §9.4, `C` collation).
+M5.7 adds statistical aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`,
+PostgreSQL manual §9.21, Table 9.60).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -1290,6 +1292,15 @@ def keyIsId : Ty → Bool
   | .real | .bpchar | .numeric | .interval => false
   | .int | .text | .bool | .int4 | .date | .timestamp => true
 
+/-- Statistical aggregate variants (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`,
+PostgreSQL manual §9.21, Table 9.60). -/
+inductive StatKind where
+  | stddevSamp
+  | stddevPop
+  | varSamp
+  | varPop
+  deriving DecidableEq, Repr
+
 /-- Aggregate functions of `Postgres` (`SPEC.md` §5):
 * `countStar` (`COUNT(*)`) and `count t` (`COUNT(x)`) return 64-bit `int` (`bigint`).
   As a deliberate M2 simplification, `count` wraps via `Int64.ofInt` rather than
@@ -1303,7 +1314,15 @@ def keyIsId : Ty → Bool
 * `min t` and `max t` return `t` using `cmp t`; `aggPermInvariant` and
   `aggDupInsensitive` hold when `keyIsId t` holds (`int`, `int4`, `text`, `bool`),
   and are `false` on `real` where `-0.0` and `+0.0` compare equal (`cmp = .eq`) yet
-  are distinct values. -/
+  are distinct values.
+* `stat4 k`, `stat8 k`, `statN k`, `statR k` (`stddev_samp`, `stddev_pop`,
+  `var_samp`, `var_pop`, PostgreSQL manual §9.21, Table 9.60) return `real` (`float8`)
+  — a deliberate M5.7 ceiling matching M2's `avg4`/`avg8` (PostgreSQL returns
+  `numeric` for integer and `numeric` inputs). `stat4`/`stat8` accumulate exact
+  unbounded `Int` `(sum, sumSq, count)` and `statN` accumulates exact `Numeric`
+  `(sum, sumSq, count)`, preserving `aggPermInvariant = true`; `statR` accumulates
+  left-to-right in `float8` (`aggPermInvariant = false`). All four have
+  `aggOnEmpty = none`, `aggDupInsensitive = false`, and `aggErrorFree = false`. -/
 inductive AggOp : List Ty → Ty → Type where
   | countStar : AggOp [] .int
   | count (t : Ty) : AggOp [t] .int
@@ -1317,6 +1336,10 @@ inductive AggOp : List Ty → Ty → Type where
   | avgN : AggOp [.numeric] .numeric
   | min (t : Ty) : AggOp [t] t
   | max (t : Ty) : AggOp [t] t
+  | stat4 (k : StatKind) : AggOp [.int4] .real
+  | stat8 (k : StatKind) : AggOp [.int] .real
+  | statN (k : StatKind) : AggOp [.numeric] .real
+  | statR (k : StatKind) : AggOp [.real] .real
   deriving DecidableEq
 
 /-- Count non-`NULL` values in a single-column argument list. -/
@@ -1381,6 +1404,129 @@ def intAvgToReal (s : Int) (n : Nat) : Except Unit (Option Float) :=
   let f := Float.ofInt s
   if f.isInf then .error () else divReal f (Float.ofNat n)
 
+/-- Exact integer `(sum, sumSq, count)` of non-`NULL` `int4` arguments. -/
+def statCount4 : List (Args [.int4]) → Int × Int × Nat
+  | [] => (0, 0, 0)
+  | .cons none .nil :: xs => statCount4 xs
+  | .cons (some x) .nil :: xs =>
+    let (s1, s2, n) := statCount4 xs
+    let xi := x.toInt
+    (xi + s1, xi * xi + s2, n + 1)
+
+/-- Exact integer `(sum, sumSq, count)` of non-`NULL` `int` (`int8`) arguments. -/
+def statCount8 : List (Args [.int]) → Int × Int × Nat
+  | [] => (0, 0, 0)
+  | .cons none .nil :: xs => statCount8 xs
+  | .cons (some x) .nil :: xs =>
+    let (s1, s2, n) := statCount8 xs
+    let xi := x.toInt
+    (xi + s1, xi * xi + s2, n + 1)
+
+/-- Exact decimal `(sum, sumSq, count)` of non-`NULL` `numeric` arguments. -/
+def statCountN : List (Args [.numeric]) → Numeric × Numeric × Nat
+  | [] => (⟨0, 0⟩, ⟨0, 0⟩, 0)
+  | .cons none .nil :: xs => statCountN xs
+  | .cons (some x) .nil :: xs =>
+    let (s1, s2, n) := statCountN xs
+    (addNumeric x s1, addNumeric (mulNumeric x x) s2, n + 1)
+
+/-- Left-to-right checked `float8` `(sum, sumSq, count)` of non-`NULL` `real` arguments. -/
+def statCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Float × Nat)) :=
+  xs.foldlM (init := none) fun acc row =>
+    match row with
+    | .cons none .nil => .ok acc
+    | .cons (some x) .nil => do
+      let x2 ← match ← mulReal x x with
+        | some r => .ok r
+        | none => .error ()
+      match acc with
+      | none => .ok (some (x, x2, 1))
+      | some (s1, s2, n) => do
+        let s1' ← match ← addReal s1 x with
+          | some r => .ok r
+          | none => .error ()
+        let s2' ← match ← addReal s2 x2 with
+          | some r => .ok r
+          | none => .error ()
+        .ok (some (s1', s2', n + 1))
+
+/-- Finalize a statistical aggregate from non-negative variance `v` (clamping `-0.0`/tiny negative
+rounding artifacts to `0.0`). -/
+def finalizeStat (k : StatKind) (v : Float) : Float :=
+  let v' := if v < 0.0 then 0.0 else v
+  match k with
+  | .varSamp | .varPop => v'
+  | .stddevSamp | .stddevPop => Float.sqrt v'
+
+/-- Statistical aggregate from exact integer `(sum, sumSq, count)` as `float8`. -/
+def intStatToReal (k : StatKind) (s1 s2 : Int) (n : Nat) : Except Unit (Option Float) :=
+  if n == 0 then .ok none
+  else if n == 1 then
+    match k with
+    | .varSamp | .stddevSamp => .ok none
+    | .varPop | .stddevPop => .ok (some 0.0)
+  else
+    let num : Int := Int.ofNat n * s2 - s1 * s1
+    let den : Nat := match k with
+      | .varSamp | .stddevSamp => n * (n - 1)
+      | .varPop | .stddevPop => n * n
+    let fNum := Float.ofInt num
+    let fDen := Float.ofNat den
+    if fNum.isInf || fDen.isInf then .error ()
+    else
+      match divReal fNum fDen with
+      | .error () => .error ()
+      | .ok none => .ok none
+      | .ok (some v) => .ok (some (finalizeStat k v))
+
+/-- Statistical aggregate from exact `Numeric` `(sum, sumSq, count)` as `float8`. -/
+def numStatToReal (k : StatKind) (s1 s2 : Numeric) (n : Nat) : Except Unit (Option Float) :=
+  if n == 0 then .ok none
+  else if n == 1 then
+    match k with
+    | .varSamp | .stddevSamp => .ok none
+    | .varPop | .stddevPop => .ok (some 0.0)
+  else
+    let nNum : Numeric := ⟨Int.ofNat n, 0⟩
+    let num : Numeric := subNumeric (mulNumeric nNum s2) (mulNumeric s1 s1)
+    let den : Nat := match k with
+      | .varSamp | .stddevSamp => n * (n - 1)
+      | .varPop | .stddevPop => n * n
+    let fNum := numericToFloat num
+    let fDen := Float.ofNat den
+    if fNum.isInf || fDen.isInf then .error ()
+    else
+      match divReal fNum fDen with
+      | .error () => .error ()
+      | .ok none => .ok none
+      | .ok (some v) => .ok (some (finalizeStat k v))
+
+/-- Statistical aggregate from `float8` `(sum, sumSq, count)`. -/
+def realStatToReal (k : StatKind) (s1 s2 : Float) (n : Nat) : Except Unit (Option Float) :=
+  if n == 0 then .ok none
+  else if n == 1 then
+    match k with
+    | .varSamp | .stddevSamp => .ok none
+    | .varPop | .stddevPop =>
+      if s1.isNaN || s1.isInf then .ok (some (0.0 / 0.0))
+      else .ok (some 0.0)
+  else
+    let nf := Float.ofNat n
+    let ns2 := nf * s2
+    let s1sq := s1 * s1
+    if (ns2.isInf && !s2.isInf) || (s1sq.isInf && !s1.isInf) then .error ()
+    else
+      let num := ns2 - s1sq
+      if num.isInf && !ns2.isInf && !s1sq.isInf then .error ()
+      else
+        let den := match k with
+          | .varSamp | .stddevSamp => nf * Float.ofNat (n - 1)
+          | .varPop | .stddevPop => nf * nf
+        match divReal num den with
+        | .error () => .error ()
+        | .ok none => .ok none
+        | .ok (some v) => .ok (some (finalizeStat k v))
+
 /-- The meaning of each `Postgres` aggregate function. -/
 def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     AggOp args ret → List (Args args) → Except Unit (Option (Val ret))
@@ -1414,27 +1560,44 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     if n == 0 then .ok none else .ok (some (divNumericNonZero s ⟨Int.ofNat n, 0⟩))
   | .min t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs)
   | .max t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs)
+  | .stat4 k, xs =>
+    let (s1, s2, n) := statCount4 xs
+    intStatToReal k s1 s2 n
+  | .stat8 k, xs =>
+    let (s1, s2, n) := statCount8 xs
+    intStatToReal k s1 s2 n
+  | .statN k, xs =>
+    let (s1, s2, n) := statCountN xs
+    numStatToReal k s1 s2 n
+  | .statR k, xs => do
+    match ← statCountReal xs with
+    | none => .ok none
+    | some (s1, s2, n) => realStatToReal k s1 s2 n
 
 /-- Value of each `Postgres` aggregate on an empty group (`0` for `count`, `NULL` for others). -/
 def aggOnEmpty {args : List Ty} {ret : Ty} : AggOp args ret → Option (Val ret)
   | .countStar | .count _ => some (Int64.ofInt 0)
-  | .sum4 | .sum8 | .sumR | .sumN | .avg4 | .avg8 | .avgR | .avgN | .min _ | .max _ => none
+  | .sum4 | .sum8 | .sumR | .sumN | .avg4 | .avg8 | .avgR | .avgN
+  | .min _ | .max _ | .stat4 _ | .stat8 _ | .statN _ | .statR _ => none
 
 /-- Whether `evalAgg` is invariant under row permutations. -/
 def aggPermInvariant {args : List Ty} {ret : Ty} : AggOp args ret → Bool
-  | .countStar | .count _ | .sum4 | .sum8 | .sumN | .avg4 | .avg8 | .avgN => true
-  | .sumR | .avgR => false
+  | .countStar | .count _ | .sum4 | .sum8 | .sumN | .avg4 | .avg8 | .avgN
+  | .stat4 _ | .stat8 _ | .statN _ => true
+  | .sumR | .avgR | .statR _ => false
   | .min t | .max t => keyIsId t
 
 /-- Whether `evalAgg` depends only on the set of input rows (insensitive to duplicates and order). -/
 def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .min t | .max t => keyIsId t
-  | .countStar | .count _ | .sum4 | .sum8 | .sumR | .sumN | .avg4 | .avg8 | .avgR | .avgN => false
+  | .countStar | .count _ | .sum4 | .sum8 | .sumR | .sumN | .avg4 | .avg8 | .avgR | .avgN
+  | .stat4 _ | .stat8 _ | .statN _ | .statR _ => false
 
 /-- Whether `evalAgg` never fails. -/
 def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .countStar | .count _ | .sumN | .avgN | .min _ | .max _ => true
-  | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR => false
+  | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR
+  | .stat4 _ | .stat8 _ | .statN _ | .statR _ => false
 
 end Postgres
 

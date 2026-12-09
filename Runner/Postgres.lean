@@ -436,6 +436,14 @@ def resolveFn (fn : String) (args : List (Option Ty)) :
   | "lower", [_] => pure ⟨_, _, .lower⟩
   | _, _ => throw (.unsupported s!"function {fn}/{args.length}")
 
+/-- Map a statistical aggregate wire name to its `StatKind`. -/
+def parseStatKind : String → Option StatKind
+  | "stddev_samp" => some .stddevSamp
+  | "stddev_pop" => some .stddevPop
+  | "var_samp" => some .varSamp
+  | "var_pop" => some .varPop
+  | _ => none
+
 /-- Aggregate resolution by canonical wire name and argument types. -/
 def resolveAgg (name : String) (args : List Ty) :
     ElabM ((ret : Ty) × AggOp args ret) :=
@@ -456,6 +464,16 @@ def resolveAgg (name : String) (args : List Ty) :
   | "min", [t] => pure ⟨t, .min t⟩
   | "max", [.bool] => throw (.unsupported "aggregate max on bool")
   | "max", [t] => pure ⟨t, .max t⟩
+  | name, [t] =>
+    match parseStatKind name with
+    | some k =>
+      match t with
+      | .int4 => pure ⟨.real, .stat4 k⟩
+      | .int => pure ⟨.real, .stat8 k⟩
+      | .numeric => pure ⟨.real, .statN k⟩
+      | .real => pure ⟨.real, .statR k⟩
+      | _ => throw (.unsupported s!"aggregate {name} on {tyName t}")
+    | none => throw (.fail s!"unknown aggregate {name}/1")
   | _, _ => throw (.fail s!"unknown aggregate {name}/{args.length}")
 
 /-- A value as JSON: an integer, a string, a Boolean, `{"real": <IEEE-754 bits>}`,

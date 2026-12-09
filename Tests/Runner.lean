@@ -796,4 +796,18 @@ def setupTemporal : List String :=
     [call "upper" [col 0], call "lower" [txt "AbC"]]) 2])
   = r#"{"rows":{"rows":[["AB","abc"],["AB","abc"],[null,"abc"]],"types":["text","text"]}}"#
 
+/-! ### Statistical aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, M5.7) -/
+
+-- `var_pop = 4.0` (`0x4010000000000000` = `4616189618054758400`) and `stddev_pop = 2.0` (`4611686018427387904`)
+#guard answer (query (aggregate (values 1 [[int4 0], [int4 4]]) none
+    [aggCall "var_pop" [0], aggCall "stddev_pop" [0], aggCall "var_samp" [0]]) 3)
+  = r#"{"rows":{"rows":[[{"real":4616189618054758400},{"real":4611686018427387904},{"real":4620693217682128896}]],"types":["real","real","real"]}}"#
+-- Single row: `var_pop = 0.0` (`0`), `var_samp = null`
+#guard answer (query (aggregate (values 1 [[numeric "5.0"]]) none
+    [aggCall "var_pop" [0], aggCall "stddev_samp" [0]]) 2)
+  = r#"{"rows":{"rows":[[{"real":0},null]],"types":["real","real"]}}"#
+-- Non-numeric argument rejected as `unsupported`
+#guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "stddev_samp" [0]]) 1])
+  = unsupported "aggregate stddev_samp on bpchar"
+
 end Sqlemma.Tests.Runner

@@ -465,6 +465,95 @@ private theorem sumCountN_perm {xs ys : List (Args [.numeric])}
               ((congrArg (addNumeric · s) (addNumeric_comm y' x')).trans (addNumeric_assoc x' y' s))
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
+private theorem statCount4_perm {xs ys : List (Args [.int4])}
+    (h : xs.Perm ys) : statCount4 xs = statCount4 ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih =>
+    cases a with
+    | cons a tail =>
+      cases tail
+      cases a <;> simp only [statCount4, ih]
+  | swap a b l =>
+    cases a with
+    | cons a ta =>
+      cases ta
+      cases b with
+      | cons b tb =>
+        cases tb
+        rcases h : statCount4 l with ⟨s1, s2, n⟩
+        cases a with
+        | none => cases b <;> rfl
+        | some x =>
+          cases b with
+          | none => rfl
+          | some y =>
+            simp only [statCount4, h, Prod.mk.injEq]
+            exact ⟨by omega, by omega, trivial⟩
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+private theorem statCount8_perm {xs ys : List (Args [.int])}
+    (h : xs.Perm ys) : statCount8 xs = statCount8 ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih =>
+    cases a with
+    | cons a tail =>
+      cases tail
+      cases a <;> simp only [statCount8, ih]
+  | swap a b l =>
+    cases a with
+    | cons a ta =>
+      cases ta
+      cases b with
+      | cons b tb =>
+        cases tb
+        rcases h : statCount8 l with ⟨s1, s2, n⟩
+        cases a with
+        | none => cases b <;> rfl
+        | some x =>
+          cases b with
+          | none => rfl
+          | some y =>
+            simp only [statCount8, h, Prod.mk.injEq]
+            exact ⟨by omega, by omega, trivial⟩
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+private theorem statCountN_perm {xs ys : List (Args [.numeric])}
+    (h : xs.Perm ys) : statCountN xs = statCountN ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih =>
+    cases a with
+    | cons a tail =>
+      cases tail
+      cases a <;> simp only [statCountN, ih]
+  | swap a b l =>
+    cases a with
+    | cons a ta =>
+      cases ta
+      cases b with
+      | cons b tb =>
+        cases tb
+        rcases h : statCountN l with ⟨s1, s2, n⟩
+        cases a with
+        | none => cases b <;> rfl
+        | some x =>
+          cases b with
+          | none => rfl
+          | some y =>
+            simp only [statCountN, h, Prod.mk.injEq]
+            let x' : Numeric := x
+            let y' : Numeric := y
+            let x2 : Numeric := mulNumeric x' x'
+            let y2 : Numeric := mulNumeric y' y'
+            exact ⟨(addNumeric_assoc y' x' s1).symm.trans
+                ((congrArg (addNumeric · s1) (addNumeric_comm y' x')).trans (addNumeric_assoc x' y' s1)),
+              (addNumeric_assoc y2 x2 s2).symm.trans
+                ((congrArg (addNumeric · s2) (addNumeric_comm y2 x2)).trans (addNumeric_assoc x2 y2 s2)),
+              trivial⟩
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
 private theorem foldNonNull_none_iff {t : Ty} (pick : Val t → Val t → Val t) :
     ∀ xs : List (Args [t]),
       foldNonNull pick xs = none ↔ ∀ x : Val t, (.cons (some x) .nil : Args [t]) ∉ xs
@@ -622,7 +711,8 @@ private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp ar
     (hf : aggDupInsensitive f = true) (env : Unit) (xs ys : List (Args args))
     (hmem : ∀ r, r ∈ xs ↔ r ∈ ys) : evalAgg env f xs = evalAgg env f ys := by
   cases f with
-  | countStar | count _ | sum4 | sum8 | sumR | sumN | avg4 | avg8 | avgR | avgN => cases hf
+  | countStar | count _ | sum4 | sum8 | sumR | sumN | avg4 | avg8 | avgR | avgN
+  | stat4 _ | stat8 _ | statN _ | statR _ => cases hf
   | min =>
     have ht : keyIsId ret = true := hf
     simp only [evalAgg]
@@ -690,7 +780,10 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   | avg4 => simp only [evalAgg, sumCount4_perm hperm]
   | avg8 => simp only [evalAgg, sumCount8_perm hperm]
   | avgN => simp only [evalAgg, sumCountN_perm hperm]
-  | sumR | avgR => cases hf
+  | stat4 _ => simp only [evalAgg, statCount4_perm hperm]; rfl
+  | stat8 _ => simp only [evalAgg, statCount8_perm hperm]; rfl
+  | statN _ => simp only [evalAgg, statCountN_perm hperm]; rfl
+  | sumR | avgR | statR _ => cases hf
   | min => exact aggDupInsensitive_spec (.min ret) hf env xs ys (fun _ => hperm.mem_iff)
   | max => exact aggDupInsensitive_spec (.max ret) hf env xs ys (fun _ => hperm.mem_iff)
 
@@ -698,7 +791,7 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
     (hf : aggErrorFree f = true) (env : Unit) (xs : List (Args args)) :
     evalAgg env f xs ≠ .error () := by
   cases f with
-  | sum4 | sum8 | sumR | avg4 | avg8 | avgR => cases hf
+  | sum4 | sum8 | sumR | avg4 | avg8 | avgR | stat4 _ | stat8 _ | statN _ | statR _ => cases hf
   | sumN | avgN =>
     simp only [evalAgg]
     split <;> (intro h; cases h)

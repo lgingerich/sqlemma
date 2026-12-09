@@ -1197,4 +1197,114 @@ def call3 {Γ : Ctx P} {a b c r : Postgres.Ty} (f : Postgres.Op [a, b, c] r)
 #guard Postgres.opErrorFree .upper = true
 #guard Postgres.opErrorFree .lower = true
 
+/-! ### M5.7: Statistical aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`) -/
+
+def statCall {t : Postgres.Ty} (op : Postgres.AggOp [t] .real) : AggCall P [t] .real :=
+  { args := [t], op := op, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+
+def statEmpty (t : Postgres.Ty) : Plan P [] [t] := .values .nil
+
+def statOne4 : Plan P [] [.int4] := .values (.cons (.cons (int4 7) .nil) .nil)
+
+def statSample8 : Plan P [] [.int] :=
+  .values
+    (.cons (.cons (int 2) .nil)
+    (.cons (.cons (int 4) .nil)
+    (.cons (.cons (int 4) .nil)
+    (.cons (.cons (int 4) .nil)
+    (.cons (.cons (int 5) .nil)
+    (.cons (.cons (int 5) .nil)
+    (.cons (.cons (int 7) .nil)
+    (.cons (.cons (int 9) .nil)
+    (.cons (.cons (null .int) .nil) .nil)))))))))
+
+def statSample4 : Plan P [] [.int4] :=
+  .values
+    (.cons (.cons (int4 2) .nil)
+    (.cons (.cons (int4 4) .nil)
+    (.cons (.cons (int4 4) .nil)
+    (.cons (.cons (int4 4) .nil)
+    (.cons (.cons (int4 5) .nil)
+    (.cons (.cons (int4 5) .nil)
+    (.cons (.cons (int4 7) .nil)
+    (.cons (.cons (int4 9) .nil) .nil))))))))
+
+def statSampleN : Plan P [] [.numeric] :=
+  .values
+    (.cons (.cons (num 20 1) .nil)
+    (.cons (.cons (num 40 1) .nil)
+    (.cons (.cons (num 40 1) .nil)
+    (.cons (.cons (num 40 1) .nil)
+    (.cons (.cons (num 50 1) .nil)
+    (.cons (.cons (num 50 1) .nil)
+    (.cons (.cons (num 70 1) .nil)
+    (.cons (.cons (num 90 1) .nil)
+    (.cons (.cons (null .numeric) .nil) .nil)))))))))
+
+def statSampleR : Plan P [] [.real] :=
+  .values
+    (.cons (.cons (real 2.0) .nil)
+    (.cons (.cons (real 4.0) .nil)
+    (.cons (.cons (real 4.0) .nil)
+    (.cons (.cons (real 4.0) .nil)
+    (.cons (.cons (real 5.0) .nil)
+    (.cons (.cons (real 5.0) .nil)
+    (.cons (.cons (real 7.0) .nil)
+    (.cons (.cons (real 9.0) .nil) .nil))))))))
+
+-- Empty input: all four return `NULL`
+#guard run (.aggregate (statEmpty .int4) .scalar
+  (.cons (statCall (.stat4 .varPop))
+  (.cons (statCall (.stat4 .stddevPop))
+  (.cons (statCall (.stat4 .varSamp))
+  (.cons (statCall (.stat4 .stddevSamp)) .nil)))))
+  = some [["NULL", "NULL", "NULL", "NULL"]]
+
+-- Single non-null row: `var_pop` / `stddev_pop` return `0.0`, `var_samp` / `stddev_samp` return `NULL`
+#guard run (.aggregate statOne4 .scalar
+  (.cons (statCall (.stat4 .varPop))
+  (.cons (statCall (.stat4 .stddevPop))
+  (.cons (statCall (.stat4 .varSamp))
+  (.cons (statCall (.stat4 .stddevSamp)) .nil)))))
+  = some [["0.000000", "0.000000", "NULL", "NULL"]]
+
+-- `[2, 4, 4, 4, 5, 5, 7, 9]` (+ `NULL` ignored): `var_pop = 4.0`, `stddev_pop = 2.0`
+#guard run (.aggregate statSample8 .scalar
+  (.cons (statCall (.stat8 .varPop))
+  (.cons (statCall (.stat8 .stddevPop)) .nil)))
+  = some [["4.000000", "2.000000"]]
+
+#guard run (.aggregate statSample4 .scalar
+  (.cons (statCall (.stat4 .varPop))
+  (.cons (statCall (.stat4 .stddevPop)) .nil)))
+  = some [["4.000000", "2.000000"]]
+
+#guard run (.aggregate statSampleN .scalar
+  (.cons (statCall (.statN .varPop))
+  (.cons (statCall (.statN .stddevPop)) .nil)))
+  = some [["4.000000", "2.000000"]]
+
+#guard run (.aggregate statSampleR .scalar
+  (.cons (statCall (.statR .varPop))
+  (.cons (statCall (.statR .stddevPop)) .nil)))
+  = some [["4.000000", "2.000000"]]
+
+-- Sample variance & stddev on `[0, 2]`: `var_samp = 2.0`, `stddev_samp = sqrt(2)` (and `[0, 4]` → `var_samp = 8.0`, `var_pop = 4.0`, `stddev_pop = 2.0`)
+#guard run (.aggregate (.values (.cons (.cons (int4 0) .nil) (.cons (.cons (int4 4) .nil) .nil))) .scalar
+  (.cons (statCall (.stat4 .varSamp))
+  (.cons (statCall (.stat4 .varPop))
+  (.cons (statCall (.stat4 .stddevPop)) .nil))))
+  = some [["8.000000", "4.000000", "2.000000"]]
+
+-- Flags
+#guard Postgres.aggOnEmpty (.stat4 .stddevSamp) = none
+#guard Postgres.aggPermInvariant (.stat4 .stddevSamp) = true
+#guard Postgres.aggPermInvariant (.stat8 .varSamp) = true
+#guard Postgres.aggPermInvariant (.statN .varPop) = true
+#guard Postgres.aggPermInvariant (.statR .stddevPop) = false
+#guard Postgres.aggDupInsensitive (.stat4 .varPop) = false
+#guard Postgres.aggErrorFree (.stat4 .varPop) = false
+#guard Postgres.aggErrorFree (.statN .varPop) = false
+#guard Postgres.aggErrorFree (.statR .varPop) = false
+
 end Sqlemma.Tests

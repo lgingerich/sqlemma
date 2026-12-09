@@ -42,8 +42,9 @@ pub(crate) fn outer_aggregate(cat: &Catalog, scope: &Scope, f: &Function) -> boo
     outer && !here
 }
 
-/// Whether a SQL function call is an aggregate function (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, or
-/// an unsupported aggregate such as `TOTAL`, `GROUP_CONCAT`, `STRING_AGG`, `STDDEV_SAMP`).
+/// Whether a SQL function call is an aggregate function (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`,
+/// `STDDEV_SAMP`/`STDDEV`, `STDDEV_POP`, `VAR_SAMP`/`VARIANCE`, `VAR_POP`, or an unsupported
+/// aggregate such as `TOTAL`, `GROUP_CONCAT`, `STRING_AGG`).
 pub(crate) fn is_aggregate_name(name: &str, arity: usize) -> bool {
     match name {
         "count" | "sum" | "avg" | "total" | "group_concat" | "string_agg" | "stddev"
@@ -285,6 +286,10 @@ impl AggBuilder {
             "avg" => Ok((AggOp::Avg, single_expr(self)?)),
             "min" => Ok((AggOp::Min, single_expr(self)?)),
             "max" => Ok((AggOp::Max, single_expr(self)?)),
+            "stddev_samp" | "stddev" => Ok((AggOp::StddevSamp, single_expr(self)?)),
+            "stddev_pop" => Ok((AggOp::StddevPop, single_expr(self)?)),
+            "var_samp" | "variance" => Ok((AggOp::VarSamp, single_expr(self)?)),
+            "var_pop" => Ok((AggOp::VarPop, single_expr(self)?)),
             _ => unsupported("aggregate"),
         }
     }

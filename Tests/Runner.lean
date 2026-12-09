@@ -659,9 +659,9 @@ def setupBpchar : List String :=
 -- `bpchar || text` strips trailing spaces from `bpchar` via `bpcharToText`
 #guard last (setupBpchar ++ [query (project (scan "b") [op "concat" [col 0, col 1]]) 1])
   = r#"{"rows":{"rows":[["abx"],["aby"],[null]],"types":["text"]}}"#
--- `COALESCE(bpchar, text)` widens to `text`
+-- `COALESCE(bpchar, 'none')` resolves the string literal to `bpchar` (PostgreSQL `unknown` resolution)
 #guard last (setupBpchar ++ [query (project (scan "b") [bin "coalesce" (col 0) (txt "none")]) 1])
-  = r#"{"rows":{"rows":[["ab"],["ab"],["none"]],"types":["text"]}}"#
+  = r#"{"rows":{"rows":[["ab   "],["ab"],["none"]],"types":["bpchar"]}}"#
 -- `DISTINCT` and `GROUP BY` on `bpchar` collapse trailing-space variants
 #guard last (setupBpchar ++ [query (distinct (project (scan "b") [col 0])) 1])
   = r#"{"rows":{"rows":[["ab   "],[null]],"types":["bpchar"]}}"#
@@ -690,9 +690,9 @@ def setupNumeric : List String :=
 -- `DISTINCT` collapses `1.0` and `1.00`
 #guard last (setupNumeric ++ [query (distinct (project (scan "n") [col 0])) 1])
   = r#"{"rows":{"rows":[[{"numeric":"1.0"}],[null]],"types":["numeric"]}}"#
--- `SUM` and `AVG` on `numeric`
+-- `SUM` and `AVG` on `numeric` (`select_div_scale`: `2.00 / 2 = 1.00000000000000000000`)
 #guard last (setupNumeric ++ [query (aggregate (scan "n") none [aggCall "sum" [0], aggCall "avg" [0]]) 2])
-  = r#"{"rows":{"rows":[[{"numeric":"2.00"},{"numeric":"1.0000000000000000"}]],"types":["numeric","numeric"]}}"#
+  = r#"{"rows":{"rows":[[{"numeric":"2.00"},{"numeric":"1.00000000000000000000"}]],"types":["numeric","numeric"]}}"#
 
 /-! ### `date`, `timestamp`, `interval`, and `extract` (M5.3) -/
 
@@ -718,15 +718,16 @@ def setupTemporal : List String :=
 
 /-! ### `LIKE` and `SUBSTRING` (M5.4) -/
 
--- `LIKE` / `LIKE ... ESCAPE` and `SUBSTRING` on `bpchar` (implicitly promoted to `text`)
+-- `LIKE` / `LIKE ... ESCAPE` on `bpchar` preserves trailing spaces (`bpcharlike`), while `SUBSTRING` strips them via `bpcharToText`
 #guard last (setupBpchar ++ [query (project (scan "b")
     [op "like" [col 0, txt "%b"],
      op "like_escape" [col 0, txt "a!b", txt "!"],
      op "substring_from" [col 0, int4 2],
      op "substring_from_for" [col 0, int4 1, int4 2]]) 4])
-  = r#"{"rows":{"rows":[[true,true,"b","ab"],[true,true,"b","ab"],[null,null,null,null]],"types":["bool","bool","text","text"]}}"#
--- Errors: trailing escape, multi-character escape, negative substring length
-#guard answer (query (select [op "like" [txt "a", txt "a\\"]]) 1) = r#"{"error":null}"#
+  = r#"{"rows":{"rows":[[false,false,"b","ab"],[true,true,"b","ab"],[null,null,null,null]],"types":["bool","bool","text","text"]}}"#
+-- Errors: reached trailing escape, multi-character escape, negative substring length
+#guard answer (query (select [op "like" [txt "ab", txt "a\\"]]) 1) = r#"{"error":null}"#
+#guard answer (query (select [op "like" [txt "a", txt "a\\"]]) 1) = r#"{"rows":{"rows":[[false]],"types":["bool"]}}"#
 #guard answer (query (select [op "like_escape" [txt "a", txt "a", txt "ab"]]) 1) = r#"{"error":null}"#
 #guard answer (query (select [op "substring_from_for" [txt "abc", int4 1, int4 (-1)]]) 1) = r#"{"error":null}"#
 

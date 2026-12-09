@@ -147,7 +147,7 @@ significant digits, at least `max(sa, sb)`, capped at `1000`. -/
 def selectDivScale (a : Int) (sa : Nat) (b : Int) (sb : Nat) : Nat :=
   let (w1, f1) := numericWeightAndFirstDigit a sa
   let (w2, f2) := numericWeightAndFirstDigit b sb
-  let qweight : Int := w1 - w2 - (if f1 < f2 then 1 else 0)
+  let qweight : Int := w1 - w2 - (if f1 ≤ f2 then 1 else 0)
   let sigScale : Int := 16 - 4 * qweight
   let baseScale : Nat := max sa sb
   if sigScale > Int.ofNat baseScale then min 1000 sigScale.toNat else baseScale
@@ -220,54 +220,33 @@ def evalNumericToReal : Numeric → Except Unit (Option Float)
       if mag.isInf || (mag.toBits &&& 0x7fffffffffffffff == 0) then .error ()
       else .ok (some (if c < 0 then -mag else mag))
 
-/-- Dragon4 digit-extraction loop: emits the shortest decimal significand in `(r - mMinus)/s .. (r + mPlus)/s`
-(inclusive when `even`, strict otherwise) and its base-10 exponent `e10`. Guaranteed to finish
-within 17 digits for every IEEE-754 binary64 value (`fuel := 24`). -/
-def dragon4Digits (even : Bool) : Nat → Nat → Nat → Nat → Nat → Nat → Int → Nat × Int
-  | 0, acc, _, _, _, _, e10 => (acc, e10)
-  | fuel + 1, acc, r, s, mMinus, mPlus, e10 =>
-    let q := r / s
-    let r' := r % s
-    let low := if even then r' ≤ mMinus else r' < mMinus
-    let high := if even then r' + mPlus ≥ s else r' + mPlus > s
-    if low && !high then
-      (acc * 10 + q, e10)
-    else if !low && high then
-      (acc * 10 + (q + 1), e10)
-    else if low && high then
-      let d :=
-        if 2 * r' < s then q
-        else if 2 * r' > s then q + 1
-        else if q % 2 == 0 then q
-        else q + 1
-      (acc * 10 + d, e10)
-    else
-      dragon4Digits even fuel (acc * 10 + q) (r' * 10) s (mMinus * 10) (mPlus * 10) (e10 - 1)
+/-- Divide positive `r` by positive `s` with IEEE-754 round-half-to-even. -/
+def divRoundHalfToEven (r s : Nat) : Nat :=
+  let q := r / s
+  let rem := r % s
+  if 2 * rem > s then q + 1
+  else if 2 * rem < s then q
+  else if q % 2 == 0 then q
+  else q + 1
 
-/-- Scale `(r, s, mMinus, mPlus, e10)` down while `r + mPlus` exceeds `s` (at most a few steps
-after the initial `log10` estimate). -/
-def dragon4ScaleUp (even : Bool) : Nat → Nat → Nat → Nat → Nat → Int → Nat × Nat × Nat × Nat × Int
-  | 0, r, s, mMinus, mPlus, e10 => (r, s, mMinus, mPlus, e10)
-  | fuel + 1, r, s, mMinus, mPlus, e10 =>
-    let tooHigh := if even then r + mPlus ≥ 10 * s else r + mPlus > 10 * s
-    if tooHigh then
-      dragon4ScaleUp even fuel r (s * 10) mMinus mPlus (e10 + 1)
-    else
-      (r, s, mMinus, mPlus, e10)
+/-- Adjust `(r, s, e10)` down while `r ≥ 10 * s` (bounded fuel). -/
+def scaleSigUp : Nat → Nat → Nat → Int → Nat × Nat × Int
+  | 0, r, s, e10 => (r, s, e10)
+  | fuel + 1, r, s, e10 =>
+    if r ≥ 10 * s then scaleSigUp fuel r (s * 10) (e10 + 1)
+    else (r, s, e10)
 
-/-- Scale `(r, s, mMinus, mPlus, e10)` up while `r + mPlus` is below `s`. -/
-def dragon4ScaleDown (even : Bool) : Nat → Nat → Nat → Nat → Nat → Int → Nat × Nat × Nat × Nat × Int
-  | 0, r, s, mMinus, mPlus, e10 => (r, s, mMinus, mPlus, e10)
-  | fuel + 1, r, s, mMinus, mPlus, e10 =>
-    let tooLow := if even then r + mPlus < s else r + mPlus ≤ s
-    if tooLow then
-      dragon4ScaleDown even fuel (r * 10) s (mMinus * 10) (mPlus * 10) (e10 - 1)
-    else
-      (r, s, mMinus, mPlus, e10)
+/-- Adjust `(r, s, e10)` up while `r < s` (bounded fuel). -/
+def scaleSigDown : Nat → Nat → Nat → Int → Nat × Nat × Int
+  | 0, r, s, e10 => (r, s, e10)
+  | fuel + 1, r, s, e10 =>
+    if r < s then scaleSigDown fuel (r * 10) s (e10 - 1)
+    else (r, s, e10)
 
-/-- Convert an IEEE-754 `Float` to `Numeric` (matching PostgreSQL's `float8_numeric` / Ryu
-output): maps `NaN` to `.nan`, `±Infinity` to `.posInf`/`.negInf`, and finite floats to
-their shortest-round-trip decimal with trailing fractional zeros stripped. Error-free. -/
+/-- Convert an IEEE-754 `Float` to `Numeric` matching PostgreSQL's `float8_numeric`
+(`src/backend/utils/adt/numeric.c`, which formats via `snprintf("%.*g", DBL_DIG, val)` with
+`DBL_DIG = 15` significant digits, round-half-to-even, and trailing fractional zeros
+stripped). Maps `NaN` to `.nan` and `±Infinity` to `.posInf`/`.negInf`. Error-free. -/
 def floatToNumeric (x : Float) : Numeric :=
   let bits := x.toBits
   let sign := (bits >>> 63) != 0
@@ -277,37 +256,26 @@ def floatToNumeric (x : Float) : Numeric :=
     if frac != 0 then .nan else if sign then .negInf else .posInf
   else if expBits == 0 && frac == 0 then .finite 0 0
   else
-    let (mantissa, exp2, isLowerBoundary) : Nat × Int × Bool :=
-      if expBits == 0 then (frac, -1074, false)
-      else ((1 <<< 52) + frac, (expBits : Int) - 1075, frac == 0 && expBits > 1)
-    let even := mantissa % 2 == 0
-    -- Initial exact rational interval `(r - mMinus)/s .. (r + mPlus)/s`
-    let (r0, s0, mm0, mp0) : Nat × Nat × Nat × Nat :=
-      if exp2 ≥ 0 then
-        let e := exp2.toNat
-        if isLowerBoundary then
-          (mantissa * (2 ^ (e + 2)), 4, 2 ^ e, 2 ^ (e + 1))
-        else
-          (mantissa * (2 ^ (e + 1)), 2, 2 ^ e, 2 ^ e)
-      else
-        let k := (-exp2).toNat
-        if isLowerBoundary then
-          (mantissa * 4, 2 ^ (k + 2), 1, 2)
-        else
-          (mantissa * 2, 2 ^ (k + 1), 1, 1)
-    -- Estimate `e10 = floor(log10(x))` using `log10(2) ≈ 30103/100000`, then scale once.
+    let (mantissa, exp2) : Nat × Int :=
+      if expBits == 0 then (frac, -1074)
+      else ((1 <<< 52) + frac, (expBits : Int) - 1075)
+    -- Exact positive rational `r0 / s0 = mantissa * 2^exp2`.
+    let (r0, s0) : Nat × Nat :=
+      if exp2 ≥ 0 then (mantissa * (2 ^ exp2.toNat), 1)
+      else (mantissa, 2 ^ (-exp2).toNat)
+    -- Estimate `e10 = floor(log10(r0 / s0))` and normalize so `1 ≤ r / s < 10`.
     let bitLen : Int := Int.ofNat (Nat.log2 mantissa)
     let est : Int := Int.ediv ((exp2 + bitLen) * 30103) 100000
-    let (r1, s1, mm1, mp1) : Nat × Nat × Nat × Nat :=
-      if est ≥ 0 then
-        let p := 10 ^ est.toNat
-        (r0, s0 * p, mm0, mp0)
-      else
-        let p := 10 ^ (-est).toNat
-        (r0 * p, s0, mm0 * p, mp0 * p)
-    let (r2, s2, mm2, mp2, e2) := dragon4ScaleUp even 8 r1 s1 mm1 mp1 est
-    let (r3, s3, mm3, mp3, e3) := dragon4ScaleDown even 8 r2 s2 mm2 mp2 e2
-    let (digits, exp10) := dragon4Digits even 24 0 r3 s3 mm3 mp3 e3
+    let (r1, s1) : Nat × Nat :=
+      if est ≥ 0 then (r0, s0 * (10 ^ est.toNat))
+      else (r0 * (10 ^ (-est).toNat), s0)
+    let (r2, s2, e2) := scaleSigUp 8 r1 s1 est
+    let (r3, s3, e3) := scaleSigDown 8 r2 s2 e2
+    -- Round `(r3 / s3) * 10^14` to 15 significant digits (`DBL_DIG = 15`), half-to-even.
+    let q0 := divRoundHalfToEven (r3 * (10 ^ 14)) s3
+    let (digits, exp10) : Nat × Int :=
+      if q0 ≥ 10 ^ 15 then (q0 / 10, e3 - 13)
+      else (q0, e3 - 14)
     let raw : Numeric :=
       if exp10 ≥ 0 then
         let mag := digits * (10 ^ exp10.toNat)

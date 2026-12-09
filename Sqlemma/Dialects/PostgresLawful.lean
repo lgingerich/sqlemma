@@ -288,10 +288,10 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | addN | subN | mulN | divN | modN
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
   | dateAddInt4 | dateSubInt4 | dateSubDate | addInterval | subInterval
-  | like | substringFrom | roundN2
+  | like | likeBpchar | substringFrom | roundN2
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_of_hasNull _ xs h
-  | likeEscape | substringFromFor =>
+  | likeEscape | likeBpcharEscape | substringFromFor =>
     exact strict3_of_hasNull _ xs h
 
 private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
@@ -305,7 +305,7 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | intToInt4 | realToInt4 | realToInt | padBpchar _
   | numericToReal | numericToInt4 | numericToInt | castNumeric _ _
   | dateSubDate
-  | like | likeEscape | substringFromFor
+  | like | likeBpchar | likeEscape | likeBpcharEscape | substringFromFor
   | textToDate | roundN2 => cases hf
   | extractDate p =>
     cases p with

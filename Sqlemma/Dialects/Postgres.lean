@@ -449,8 +449,13 @@ inductive Op : List Ty → Ty → Type where
   | extractTimestamp (p : DatePart) : Op [.timestamp] .numeric
   /-- `LIKE` on text with default escape `'\\'` (PostgreSQL manual §9.7.1, `C` collation). -/
   | like : Op [.text, .text] .bool
+  /-- `bpchar LIKE text` with default escape `'\\'`: preserves trailing ASCII spaces on the
+  `CHAR(n)` target (PostgreSQL `bpcharlike`, `src/backend/utils/adt/like.c`). -/
+  | likeBpchar : Op [.bpchar, .text] .bool
   /-- `LIKE ... ESCAPE` on text (PostgreSQL manual §9.7.1, `C` collation). -/
   | likeEscape : Op [.text, .text, .text] .bool
+  /-- `bpchar LIKE text ESCAPE text`: preserves trailing ASCII spaces on the `CHAR(n)` target. -/
+  | likeBpcharEscape : Op [.bpchar, .text, .text] .bool
   /-- `SUBSTRING(s FROM start)` on text (PostgreSQL manual §9.4, 1-based indexing). -/
   | substringFrom : Op [.text, .int4] .text
   /-- `SUBSTRING(s FROM start FOR len)` on text (PostgreSQL manual §9.4, 1-based indexing). -/
@@ -792,8 +797,12 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
     strict1 (a := .timestamp) (r := .numeric) (fun (ts : Int) => .ok (some (evalExtractTimestamp p ts))) xs
   | .like, xs =>
     strict2 (a := .text) (b := .text) (r := .bool) evalLike xs
+  | .likeBpchar, xs =>
+    strict2 (a := .bpchar) (b := .text) (r := .bool) evalLike xs
   | .likeEscape, xs =>
     strict3 (a := .text) (b := .text) (c := .text) (r := .bool) evalLikeEscape xs
+  | .likeBpcharEscape, xs =>
+    strict3 (a := .bpchar) (b := .text) (c := .text) (r := .bool) evalLikeEscape xs
   | .substringFrom, xs =>
     strict2 (a := .text) (b := .int4) (r := .text) evalSubstringFrom xs
   | .substringFromFor, xs =>
@@ -829,7 +838,7 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
   | .numericToReal | .numericToInt4 | .numericToInt | .castNumeric _ _
   | .dateSubDate
-  | .like | .likeEscape | .substringFromFor
+  | .like | .likeBpchar | .likeEscape | .likeBpcharEscape | .substringFromFor
   | .textToDate | .roundN2 => false
   | .extractDate p => match p with
     | .hour | .minute | .second => false
@@ -1031,13 +1040,19 @@ def exactStatToNumeric (k : StatKind) (n : Nat) (num : Unit → Numeric) : Optio
       | .finite _ _ => some (.finite 0 0)
       | .posInf | .negInf | .nan => some .nan
   else
-    let den : Numeric := match k with
-      | .varSamp | .stddevSamp => .finite (Int.ofNat (n * (n - 1))) 0
-      | .varPop | .stddevPop => .finite (Int.ofNat (n * n)) 0
-    let v := divNumericNonZero (num ()) den
-    match k with
-    | .varSamp | .varPop => some v
-    | .stddevSamp | .stddevPop => some (sqrtNumeric v)
+    let numVal := num ()
+    match numVal with
+    | .finite c _ =>
+      if c ≤ 0 then some (.finite 0 0)
+      else
+        let den : Numeric := match k with
+          | .varSamp | .stddevSamp => .finite (Int.ofNat (n * (n - 1))) 0
+          | .varPop | .stddevPop => .finite (Int.ofNat (n * n)) 0
+        let v := divNumericNonZero numVal den
+        match k with
+        | .varSamp | .varPop => some v
+        | .stddevSamp | .stddevPop => some (sqrtNumeric v)
+    | .posInf | .negInf | .nan => some .nan
 
 /-- Statistical aggregate from exact integer `(sum, sumSq, count)` as `Numeric`. -/
 def intStatToNumeric (k : StatKind) (s1 s2 : Int) (n : Nat) : Option Numeric :=

@@ -13,6 +13,9 @@
 //!    over small tables with `NULL`s and duplicates, skipping `unsupported` queries and comparing
 //!    every accepted query against real PostgreSQL.
 
+#[path = "diff_pg_gen.rs"]
+mod generator;
+
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
@@ -309,35 +312,10 @@ pub fn eval_sqlemma(
     }
 }
 
-/// Canonicalize an exact decimal string (`"-0.00"` → `"0"`, `"1.2300"` → `"1.23"`).
-fn canonical_decimal(raw: &str) -> String {
-    let s = raw.trim();
-    let (neg, body) = match s.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, s.strip_prefix('+').unwrap_or(s)),
-    };
-    let (int_part, frac_part) = match body.split_once('.') {
-        Some((i, f)) => (i, f.trim_end_matches('0')),
-        None => (body, ""),
-    };
-    let int_trimmed = int_part.trim_start_matches('0');
-    let int_norm = if int_trimmed.is_empty() {
-        "0"
-    } else {
-        int_trimmed
-    };
-    if int_norm == "0" && frac_part.is_empty() {
-        return "0".to_owned();
-    }
-    let sign = if neg { "-" } else { "" };
-    if frac_part.is_empty() {
-        format!("{sign}{int_norm}")
-    } else {
-        format!("{sign}{int_norm}.{frac_part}")
-    }
-}
-
 /// Compare one `sqlemma` value against one PostgreSQL text cell.
+///
+/// For `NUMERIC`, compares exact display text (including scale, e.g. `"1.20"` ≠ `"1.2"`, plus
+/// `NaN`/`±Infinity`) so display-scale bugs are caught immediately.
 #[must_use]
 pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
     match (val, pg) {
@@ -380,7 +358,7 @@ pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
             } else if n.numeric == "-Infinity" {
                 trimmed.eq_ignore_ascii_case("-infinity") || trimmed == "-inf"
             } else {
-                canonical_decimal(&n.numeric) == canonical_decimal(trimmed)
+                n.numeric == trimmed
             }
         }
         (Value::Text(t), Some(s)) => {
@@ -884,6 +862,98 @@ pub fn boundary_cases() -> Vec<DiffCase> {
              FROM t ORDER BY g, v",
             true,
         ),
+        // Extreme edge values & negative/error paths
+        case(
+            "float8_half_integer_and_subnormal_casts",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (0.5), (-0.5), (1.5), (-1.5), (2.5), (-2.5), (5e-324)",
+            ],
+            "SELECT x, CAST(x AS INT), CAST(x AS BIGINT), CAST(x AS NUMERIC) FROM t ORDER BY x",
+            true,
+        ),
+        case(
+            "substring_int32_extremes",
+            &[
+                "CREATE TABLE t(s TEXT)",
+                "INSERT INTO t VALUES ('abcdef'), ('')",
+            ],
+            "SELECT substring(s FROM -2147483648), substring(s FROM 2147483647), \
+             substring(s FROM -2147483648 FOR 3), substring(s FROM 2 FOR 2147483647) FROM t ORDER BY s",
+            true,
+        ),
+        case(
+            "substring_negative_length_errors",
+            &[],
+            "SELECT substring('abc' FROM 1 FOR -1)",
+            false,
+        ),
+        case(
+            "like_trailing_escape_unreached_is_false",
+            &[],
+            "SELECT 'a' LIKE 'a\\', 'x' LIKE 'a\\', '' LIKE '\\'",
+            false,
+        ),
+        case(
+            "like_trailing_escape_reached_errors",
+            &[],
+            "SELECT 'ab' LIKE 'a\\'",
+            false,
+        ),
+        case(
+            "like_multi_char_escape_errors",
+            &[],
+            "SELECT 'a' LIKE 'a' ESCAPE 'ab'",
+            false,
+        ),
+        case(
+            "invalid_date_cast_errors",
+            &[],
+            "SELECT CAST('2024-02-30' AS DATE)",
+            false,
+        ),
+        case(
+            "scalar_subquery_many_rows_errors",
+            &["CREATE TABLE t(x INT)", "INSERT INTO t VALUES (1), (2)"],
+            "SELECT (SELECT x FROM t)",
+            false,
+        ),
+        case(
+            "pre_1900_dates_and_non_ascii_c_collation",
+            &[
+                "CREATE TABLE t(d DATE, s TEXT)",
+                "INSERT INTO t VALUES (DATE '1850-03-01', 'café'), (DATE '1900-02-28', 'αβγ'), (DATE '1900-03-01', '🎉')",
+            ],
+            "SELECT d, d + 1, EXTRACT(DOW FROM d), EXTRACT(DOY FROM d), s, upper(s), lower(s) FROM t ORDER BY s",
+            true,
+        ),
+        case(
+            "bpchar_like_preserves_trailing_spaces",
+            &[
+                "CREATE TABLE t(c CHAR(4))",
+                "INSERT INTO t VALUES ('ab'), ('ab  '), ('a%  ')",
+            ],
+            "SELECT c, c LIKE 'ab', c LIKE 'ab  ', c LIKE 'a!%' ESCAPE '!' FROM t ORDER BY c",
+            true,
+        ),
+        case(
+            "bpchar_unknown_literal_comparison",
+            &[
+                "CREATE TABLE t(c CHAR(4))",
+                "INSERT INTO t VALUES ('a '), ('ab'), ('ab  ')",
+            ],
+            "SELECT c, c = 'ab  ', 'ab  ' > c FROM t ORDER BY c",
+            true,
+        ),
+        case(
+            "stat_zero_variance_scale_zero",
+            &[
+                "CREATE TABLE t(x INT, y NUMERIC)",
+                "INSERT INTO t VALUES (2, 1.50), (2, 1.50)",
+            ],
+            "SELECT var_samp(x), stddev_samp(x), var_pop(x), stddev_pop(x), var_samp(y), stddev_samp(y) FROM t",
+            false,
+        ),
     ]
 }
 
@@ -972,444 +1042,13 @@ pub fn error_free_cases() -> Vec<DiffCase> {
     ]
 }
 
-/// Deterministic xorshift64 PRNG (zero external crates).
-struct Rng(u64);
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x9e37_79b9_7f4a_7c15
-        } else {
-            seed
-        })
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    fn choose<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
-        let len = items.len();
-        if len == 0 {
-            return None;
-        }
-        #[expect(clippy::cast_possible_truncation, reason = "modulo small slice length")]
-        let idx = (self.next_u64() as usize) % len;
-        items.get(idx)
-    }
-
-    fn pick<'a>(&mut self, items: &'a [&'a str]) -> &'a str {
-        self.choose(items).copied().unwrap_or("")
-    }
-
-    fn gen_bool(&mut self) -> bool {
-        (self.next_u64() & 1) == 1
-    }
-}
-
-/// **Layer 3:** Deterministic seeded grammar-based SQL query generator over small 10-type
-/// tables (`INT`, `BIGINT`, `NUMERIC`, `DOUBLE PRECISION`, `TEXT`, `CHAR(4)`, `BOOLEAN`,
-/// `DATE`, `TIMESTAMP`, `INTERVAL`) with `NULL`s, duplicates, and boundary values. Covers 20
-/// query families spanning every supported `Postgres` operator, function, cast, aggregate,
-/// window function/frame, join kind, set operation, subquery form, and clause.
+/// **Layer 3:** Deterministic seeded recursive SQL expression and multi-stage plan generator over
+/// small 10-type tables (`INT`, `BIGINT`, `NUMERIC`, `DOUBLE PRECISION`, `TEXT`, `CHAR(4)`,
+/// `BOOLEAN`, `DATE`, `TIMESTAMP`, `INTERVAL`) with `NULL`s, duplicates, and extreme boundary
+/// values (`NaN`, `±Infinity`, `5e-324`, half-integers, pre-1900 dates, non-ASCII UTF-8).
 #[must_use]
-#[expect(
-    clippy::too_many_lines,
-    reason = "grammar templates for 20 SQL query families covering all Postgres ops"
-)]
 pub fn fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
-    let mut rng = Rng::new(seed);
-    let mut out = Vec::with_capacity(count);
-    let int_vals = [
-        "NULL",
-        "0",
-        "1",
-        "-1",
-        "2",
-        "10",
-        "-10",
-        "2147483647",
-        "-2147483648",
-    ];
-    let big_vals = [
-        "NULL",
-        "0",
-        "1",
-        "-1",
-        "10000000000",
-        "-10000000000",
-        "9223372036854775807",
-        "-9223372036854775808",
-    ];
-    let num_vals = [
-        "NULL", "0.0", "1.50", "-2.25", "0.005", "0.0001", "100.00", "-0.005", "123.456",
-    ];
-    let real_vals = ["NULL", "0.0", "-0.0", "1.5", "-2.5", "1e-100", "1e100"];
-    let txt_vals = [
-        "NULL", "'a'", "'b'", "'ab'", "''", "'A'", "'a%'", "'a_'", "'  a  '",
-    ];
-    let chr_vals = ["NULL", "'a'", "'a '", "'ab'", "'ab  '", "''"];
-    let bool_vals = ["NULL", "TRUE", "FALSE"];
-    let date_vals = [
-        "NULL",
-        "DATE '2000-01-01'",
-        "DATE '2024-02-29'",
-        "DATE '2024-01-31'",
-        "DATE '1999-12-31'",
-    ];
-    let ts_vals = [
-        "NULL",
-        "TIMESTAMP '2000-01-01 00:00:00'",
-        "TIMESTAMP '2024-02-29 23:59:59.5'",
-        "TIMESTAMP '2024-01-31 12:30:45.125'",
-    ];
-    let iv_vals = [
-        "NULL",
-        "INTERVAL '0 seconds'",
-        "INTERVAL '1 month'",
-        "INTERVAL '2 days'",
-        "INTERVAL '4 hours'",
-        "INTERVAL '-1 month'",
-    ];
-    let preds = [
-        "t1.a > 0",
-        "t1.a IS NULL",
-        "t1.a IS NOT NULL",
-        "t1.a BETWEEN -1 AND 2",
-        "t1.a NOT BETWEEN 0 AND 5",
-        "t1.a IN (1, 2, NULL)",
-        "t1.a NOT IN (1, 2)",
-        "t1.s LIKE 'a%'",
-        "t1.s LIKE 'a!%' ESCAPE '!'",
-        "t1.n >= 0",
-        "t1.a = 1 OR t1.s = 'b'",
-        "NOT (t1.a < 0)",
-        "t1.c = 'a'",
-        "t1.d >= DATE '2024-01-01'",
-        "t1.flag IS DISTINCT FROM TRUE",
-        "t1.flag IS NOT DISTINCT FROM FALSE",
-    ];
-    let aggs = [
-        "count(*)",
-        "count(t1.a)",
-        "count(DISTINCT t1.a)",
-        "sum(t1.a)",
-        "sum(t1.b)",
-        "sum(t1.n)",
-        "sum(t1.r)",
-        "avg(t1.a)",
-        "avg(t1.b)",
-        "avg(t1.n)",
-        "avg(t1.r)",
-        "min(t1.s)",
-        "max(t1.a)",
-        "min(t1.d)",
-        "max(t1.ts)",
-        "min(t1.iv)",
-        "max(t1.c)",
-        "stddev_samp(t1.a)",
-        "stddev(t1.b)",
-        "stddev_samp(t1.n)",
-        "stddev_pop(t1.r)",
-        "var_samp(t1.a)",
-        "variance(t1.b)",
-        "var_pop(t1.n)",
-        "var_pop(t1.r)",
-        "count(t1.a) FILTER (WHERE t1.a > 0)",
-    ];
-    let win_fns = [
-        "row_number() OVER (PARTITION BY t1.s ORDER BY t1.a DESC NULLS FIRST)",
-        "rank() OVER (PARTITION BY t1.s ORDER BY t1.a ASC NULLS LAST)",
-        "dense_rank() OVER (ORDER BY t1.a)",
-        "sum(t1.n) OVER (PARTITION BY t1.s ORDER BY t1.a ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)",
-        "sum(t1.n) OVER (PARTITION BY t1.s ORDER BY t1.a RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
-        "count(t1.a) FILTER (WHERE t1.a IS NOT NULL) OVER (PARTITION BY t1.s ORDER BY t1.a ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)",
-        "avg(t1.n) OVER (PARTITION BY t1.s ORDER BY t1.a ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)",
-        "min(t1.a) OVER (PARTITION BY t1.s ORDER BY t1.a RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)",
-        "max(t1.a) OVER (PARTITION BY t1.s ORDER BY t1.a ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)",
-    ];
-    let date_parts = ["YEAR", "MONTH", "DAY", "QUARTER", "DOW", "DOY"];
-    let ts_parts = [
-        "YEAR", "MONTH", "DAY", "QUARTER", "DOW", "DOY", "HOUR", "MINUTE", "SECOND",
-    ];
-
-    for i in 0..count {
-        let mut setup = vec![
-            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
-            "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
-        ];
-        let n1 = (rng.next_u64() % 6) as usize;
-        if n1 > 0 {
-            let mut rows = Vec::with_capacity(n1);
-            for _ in 0..n1 {
-                rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                    rng.pick(&int_vals),
-                    rng.pick(&big_vals),
-                    rng.pick(&num_vals),
-                    rng.pick(&real_vals),
-                    rng.pick(&txt_vals),
-                    rng.pick(&chr_vals),
-                    rng.pick(&bool_vals),
-                    rng.pick(&date_vals),
-                    rng.pick(&ts_vals),
-                    rng.pick(&iv_vals),
-                ));
-            }
-            setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
-        }
-        let n2 = (rng.next_u64() % 5) as usize;
-        if n2 > 0 {
-            let mut rows = Vec::with_capacity(n2);
-            for _ in 0..n2 {
-                rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {})",
-                    rng.pick(&int_vals),
-                    rng.pick(&big_vals),
-                    rng.pick(&num_vals),
-                    rng.pick(&real_vals),
-                    rng.pick(&txt_vals),
-                    rng.pick(&date_vals),
-                    rng.pick(&ts_vals),
-                    rng.pick(&iv_vals),
-                ));
-            }
-            setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
-        }
-
-        let where_clause = if rng.gen_bool() {
-            format!(" WHERE {}", rng.pick(&preds))
-        } else {
-            String::new()
-        };
-
-        let query = match i % 20 {
-            0 => {
-                // INNER / LEFT / RIGHT / FULL / CROSS joins + COALESCE/NULLIF/text funcs
-                let join = rng.pick(&["INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"]);
-                format!(
-                    "SELECT t1.a, COALESCE(t1.s, t2.s, 'none'), NULLIF(t1.a, 0), \
-                     upper(t1.s), lower(t2.s), substring(t1.s FROM 1 FOR 2), \
-                     substring(t1.s FROM 2), round(t1.n, 1) \
-                     FROM t1 {join} t2 ON t1.a = t2.a{where_clause}"
-                )
-            }
-            1 => {
-                // GROUP BY / ROLLUP / CUBE / GROUPING SETS + HAVING
-                let agg = rng.pick(&aggs);
-                let having = if rng.gen_bool() {
-                    " HAVING count(*) >= 1"
-                } else {
-                    ""
-                };
-                match rng.next_u64() % 3 {
-                    0 => format!(
-                        "SELECT t1.s, GROUPING(t1.s), {agg} FROM t1{where_clause} GROUP BY ROLLUP(t1.s){having}"
-                    ),
-                    1 => format!(
-                        "SELECT t1.a, t1.s, GROUPING(t1.a, t1.s), {agg} FROM t1{where_clause} GROUP BY CUBE(t1.a, t1.s){having}"
-                    ),
-                    _ => format!(
-                        "SELECT t1.a, t1.s, GROUPING(t1.a, t1.s), {agg} FROM t1{where_clause} GROUP BY GROUPING SETS ((t1.a), (t1.s), ()){having}"
-                    ),
-                }
-            }
-            2 => {
-                // Window functions + frames + multiple window specs in one SELECT
-                let wf1 = rng.pick(&win_fns);
-                let wf2 = rng.pick(&win_fns);
-                format!("SELECT t1.a, t1.s, {wf1}, {wf2} FROM t1{where_clause}")
-            }
-            3 => {
-                // Chained non-recursive WITH CTEs + column aliases + aggregate
-                let agg = rng.pick(&aggs);
-                format!(
-                    "WITH c1(a, b, n, r, s, c, d, ts, iv) AS (SELECT t1.a, t1.b, t1.n, t1.r, t1.s, t1.c, t1.d, t1.ts, t1.iv FROM t1{where_clause}), \
-                     c2 AS (SELECT a, b, n, r, upper(s) AS s, c, d, ts, iv FROM c1) \
-                     SELECT t1.s, {agg} FROM c2 AS t1 GROUP BY t1.s"
-                )
-            }
-            4 => {
-                // All 6 set operations (UNION/INTERSECT/EXCEPT + ALL) + type widening
-                let set_op = rng.pick(&[
-                    "UNION ALL",
-                    "UNION",
-                    "INTERSECT",
-                    "INTERSECT ALL",
-                    "EXCEPT",
-                    "EXCEPT ALL",
-                ]);
-                if rng.gen_bool() {
-                    format!(
-                        "SELECT t1.a, t1.n, t1.s FROM t1{where_clause} {set_op} SELECT t2.a, t2.n, t2.s FROM t2"
-                    )
-                } else {
-                    format!(
-                        "SELECT t1.a, CAST(NULL AS TEXT) FROM t1{where_clause} {set_op} SELECT NULL, t2.s FROM t2"
-                    )
-                }
-            }
-            5 => {
-                // Subqueries: EXISTS, NOT EXISTS, IN, NOT IN, ANY, ALL, scalar
-                match rng.next_u64() % 7 {
-                    0 => "SELECT t1.a, t1.s FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a)".to_owned(),
-                    1 => "SELECT t1.a, t1.s FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s)".to_owned(),
-                    2 => "SELECT t1.a, t1.s FROM t1 WHERE t1.a IN (SELECT t2.a FROM t2)".to_owned(),
-                    3 => "SELECT t1.a, t1.s FROM t1 WHERE t1.a NOT IN (SELECT t2.a FROM t2)".to_owned(),
-                    4 => "SELECT t1.a, t1.s FROM t1 WHERE t1.a < ANY (SELECT t2.a FROM t2)".to_owned(),
-                    5 => "SELECT t1.a, t1.s FROM t1 WHERE t1.a >= ALL (SELECT t2.a FROM t2)".to_owned(),
-                    _ => format!(
-                        "SELECT t1.a, (SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s) FROM t1{where_clause}"
-                    ),
-                }
-            }
-            6 => {
-                // Temporal: DATE + int4, DATE - int4, DATE - DATE, DATE ± INTERVAL, EXTRACT(date)
-                let part = rng.pick(&date_parts);
-                format!(
-                    "SELECT t1.d, t1.d + 5, t1.d - 3, t1.d - t2.d, \
-                     t1.d + t1.iv, t1.d - t1.iv, EXTRACT({part} FROM t1.d) \
-                     FROM t1 INNER JOIN t2 ON t1.a = t2.a{where_clause}"
-                )
-            }
-            7 => {
-                // Temporal: TIMESTAMP ± INTERVAL, TIMESTAMP → DATE, DATE → TIMESTAMP, EXTRACT(ts)
-                let part = rng.pick(&ts_parts);
-                format!(
-                    "SELECT t1.ts, t1.ts + t1.iv, t1.ts - t1.iv, \
-                     CAST(t1.ts AS DATE), CAST(t1.d AS TIMESTAMP), \
-                     EXTRACT({part} FROM t1.ts) FROM t1{where_clause}"
-                )
-            }
-            8 => {
-                // INTERVAL arithmetic: unary -, +, -, comparisons
-                format!(
-                    "SELECT t1.iv, -t1.iv, t1.iv + t2.iv, t1.iv - t2.iv, \
-                     t1.iv < t2.iv, t1.iv = t2.iv \
-                     FROM t1 INNER JOIN t2 ON t1.a = t2.a{where_clause}"
-                )
-            }
-            9 => {
-                // CHAR(4) / bpchar comparisons, grouping, concatenation, text ↔ bpchar cast
-                format!(
-                    "SELECT t1.c, CAST(t1.c AS TEXT), count(*), min(t1.c || t1.s) \
-                     FROM t1{where_clause} GROUP BY t1.c"
-                )
-            }
-            10 => {
-                // INT4 & BIGINT arithmetic (+, -, *, /, %, unary + / -, abs)
-                let op = rng.pick(&["+", "-", "*", "/", "%"]);
-                format!(
-                    "SELECT +t1.a, -t1.a, abs(t1.a), t1.a {op} t2.a, \
-                     +t1.b, -t1.b, abs(t1.b), t1.b {op} t2.b \
-                     FROM t1 INNER JOIN t2 ON t1.s = t2.s{where_clause}"
-                )
-            }
-            11 => {
-                // NUMERIC arithmetic (+, -, *, /, %, unary + / -, abs, round1/2, castNumeric)
-                let op = rng.pick(&["+", "-", "*", "/", "%"]);
-                format!(
-                    "SELECT +t1.n, -t1.n, abs(t1.n), t1.n {op} t2.n, \
-                     round(t1.n), round(t1.n, 2), round(t1.n, -1), \
-                     CAST(t1.n AS NUMERIC(7, 2)) AS num72 \
-                     FROM t1 INNER JOIN t2 ON t1.a = t2.a{where_clause}"
-                )
-            }
-            12 => {
-                // float8 (real) arithmetic (+, -, *, /, unary + / -, abs, round)
-                let op = rng.pick(&["+", "-", "*", "/"]);
-                format!(
-                    "SELECT +t1.r, -t1.r, abs(t1.r), round(t1.r), t1.r {op} t2.r \
-                     FROM t1 INNER JOIN t2 ON t1.a = t2.a{where_clause}"
-                )
-            }
-            13 => {
-                // All numeric narrowing & widening casts (int4/int8/numeric/real)
-                match rng.next_u64() % 4 {
-                    0 => format!(
-                        "SELECT CAST(t1.a AS BIGINT), CAST(t1.a AS NUMERIC), CAST(t1.a AS DOUBLE PRECISION) FROM t1{where_clause}"
-                    ),
-                    1 => format!(
-                        "SELECT CAST(t1.b AS INT), CAST(t1.b AS NUMERIC), CAST(t1.b AS DOUBLE PRECISION) FROM t1{where_clause}"
-                    ),
-                    2 => format!(
-                        "SELECT CAST(t1.n AS INT), CAST(t1.n AS BIGINT), CAST(t1.n AS DOUBLE PRECISION) FROM t1{where_clause}"
-                    ),
-                    _ => format!(
-                        "SELECT CAST(t1.r AS INT), CAST(t1.r AS BIGINT), CAST(t1.r AS NUMERIC) FROM t1{where_clause}"
-                    ),
-                }
-            }
-            14 => {
-                // Comparisons (<, <=, >, >=, <>, =) across bool, date, ts, numeric, real, text
-                let cmp = rng.pick(&["<", "<=", ">", ">=", "<>", "="]);
-                format!(
-                    "SELECT t1.a {cmp} t2.a, t1.n {cmp} t2.n, t1.r {cmp} t2.r, \
-                     t1.s {cmp} t2.s, t1.d {cmp} t2.d, t1.ts {cmp} t2.ts \
-                     FROM t1 INNER JOIN t2 ON t1.a = t2.a{where_clause}"
-                )
-            }
-            15 => {
-                // DISTINCT + deterministic ORDER BY ... NULLS FIRST/LAST + LIMIT + OFFSET
-                let limit = (rng.next_u64() % 4) + 1;
-                let offset = rng.next_u64() % 2;
-                let nulls = if rng.gen_bool() {
-                    "NULLS FIRST"
-                } else {
-                    "NULLS LAST"
-                };
-                format!(
-                    "SELECT DISTINCT t1.a, t1.s FROM t1{where_clause} \
-                     ORDER BY t1.a DESC {nulls}, t1.s ASC {nulls} LIMIT {limit} OFFSET {offset}"
-                )
-            }
-            16 => {
-                // Simple CASE x WHEN ... + searched CASE WHEN ... + 3VL + IS DISTINCT FROM
-                format!(
-                    "SELECT CASE t1.a WHEN 0 THEN 'z' WHEN 1 THEN 'o' ELSE 'other' END, \
-                     CASE WHEN t1.flag THEN 1 WHEN NOT t1.flag THEN 0 ELSE -1 END, \
-                     t1.a IS DISTINCT FROM t2.a, t1.a IS NOT DISTINCT FROM t2.a \
-                     FROM t1 LEFT JOIN t2 ON t1.a = t2.a{where_clause}"
-                )
-            }
-            17 => {
-                // Derived table in FROM + CROSS JOIN + text→date cast
-                format!(
-                    "SELECT sub.a, sub.s, CAST('2024-02-29' AS DATE) \
-                     FROM (SELECT t1.a, t1.s FROM t1{where_clause}) AS sub \
-                     CROSS JOIN (SELECT t2.a FROM t2) AS sub2"
-                )
-            }
-            18 => {
-                // Scalar aggregates over all types (including empty tables)
-                let first_agg = rng.pick(&aggs);
-                let second_agg = rng.pick(&aggs);
-                format!("SELECT {first_agg}, {second_agg} FROM t1{where_clause}")
-            }
-            _ => {
-                // VALUES + LIKE / NOT LIKE / LIKE ESCAPE + ORDER BY ordinal
-                "SELECT v.k, v.txt LIKE 'a!%' ESCAPE '!', v.txt NOT LIKE '%b%' \
-                 FROM (VALUES (1, 'a%'), (2, 'ab'), (3, NULL)) AS v(k, txt) \
-                 ORDER BY 1"
-                    .to_owned()
-            }
-        };
-
-        let ordered = i % 20 == 15 || i % 20 == 19;
-        out.push(DiffCase {
-            name: format!("fuzz_{seed}_{i}"),
-            setup,
-            query,
-            ordered,
-            expect_error_free: false,
-        });
-    }
-    out
+    generator::generate_fuzz_cases(seed, count)
 }
 
 /// Collect all [`DiffCase`]s for `suite`.
@@ -1483,14 +1122,35 @@ mod tests {
                 numeric: "1.20".into()
             }),
             TypeName::Numeric,
+            Some("1.20")
+        ));
+        assert!(!values_match(
+            &Value::Numeric(NumericText {
+                numeric: "1.20".into()
+            }),
+            TypeName::Numeric,
             Some("1.2")
         ));
         assert!(values_match(
             &Value::Numeric(NumericText {
-                numeric: "-0.00".into()
+                numeric: "NaN".into()
             }),
             TypeName::Numeric,
-            Some("0")
+            Some("NaN")
+        ));
+        assert!(values_match(
+            &Value::Numeric(NumericText {
+                numeric: "Infinity".into()
+            }),
+            TypeName::Numeric,
+            Some("Infinity")
+        ));
+        assert!(values_match(
+            &Value::Numeric(NumericText {
+                numeric: "-Infinity".into()
+            }),
+            TypeName::Numeric,
+            Some("-Infinity")
         ));
         assert!(values_match(
             &Value::real(f64::NAN),

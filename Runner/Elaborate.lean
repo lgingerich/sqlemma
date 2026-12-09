@@ -181,15 +181,15 @@ def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D �
   | some a =>
     match ← typed? (elabB none) with
     | some b =>
-      match commonType fe a.1 b.1 with
+      if h : a.1 = b.1 then
+        return ⟨a.1, a.2, h ▸ b.2⟩
+      else if canCoerceLit fe a.1 b then
+        return ⟨a.1, a.2, ← coerce fe a.1 b⟩
+      else if canCoerceLit fe b.1 a then
+        return ⟨b.1, ← coerce fe b.1 a, b.2⟩
+      else match commonType fe a.1 b.1 with
       | some c => return ⟨c, ← coerce fe c a, ← coerce fe c b⟩
-      | none =>
-        if canCoerceLit fe a.1 b then
-          return ⟨a.1, a.2, ← coerce fe a.1 b⟩
-        else if canCoerceLit fe b.1 a then
-          return ⟨b.1, ← coerce fe b.1 a, b.2⟩
-        else
-          throw (castError fe b.1 a.1)
+      | none => throw (castError fe b.1 a.1)
     | none =>
       let b ← coerce fe a.1 (← elabB (some a.1))
       pure ⟨a.1, a.2, b⟩
@@ -470,7 +470,16 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t
   | .null, none => throw .untypedNull
   | .op name args, _ => do
     let es ← elabArgs Γ args
-    let ⟨ts, ret, op⟩ ← fe.resolveOp name (es.map typeOf?)
+    let argTys : List (Option D.Ty) :=
+      match name, es with
+      | "lt", [some a, some b] | "le", [some a, some b]
+      | "gt", [some a, some b] | "ge", [some a, some b]
+      | "ne", [some a, some b] =>
+        if a.1 ≠ b.1 && canCoerceLit fe a.1 b then [some a.1, some a.1]
+        else if a.1 ≠ b.1 && canCoerceLit fe b.1 a then [some b.1, some b.1]
+        else es.map typeOf?
+      | _, _ => es.map typeOf?
+    let ⟨ts, ret, op⟩ ← fe.resolveOp name argTys
     return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
   | .call fn args, _ => do
     let es ← elabArgs Γ args

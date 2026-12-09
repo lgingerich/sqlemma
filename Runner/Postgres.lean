@@ -266,9 +266,10 @@ def explicitCast (t u : Ty) : Option (Op [t] u) :=
     | .text, .date => some .textToDate
     | _, _ => none
 
-/-- Resolve untyped string literals (`text`) to `date` or `timestamp` when required by
-context (matching PostgreSQL's `unknown` literal resolution, manual §10.1–§10.5). -/
+/-- Resolve untyped string literals (`text`) to `bpchar`, `date`, or `timestamp` when required
+by context (matching PostgreSQL's `unknown` literal resolution, manual §10.1–§10.5). -/
 def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
+  | .text, .bpchar, (s : String) => some (pure s)
   | .text, .date, (s : String) => some (match parseDate s with
     | some d => pure d
     | none => throw (.fail s!"invalid date literal {s}"))
@@ -395,7 +396,9 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .real => throw (.unsupported "operator mod on real")
     | _ => pure ⟨_, _, .mod⟩
   | "concat", [_, _] => pure ⟨_, _, .concat⟩
+  | "like", [some .bpchar, _] => pure ⟨_, _, .likeBpchar⟩
   | "like", [_, _] => pure ⟨_, _, .like⟩
+  | "like_escape", [some .bpchar, _, _] => pure ⟨_, _, .likeBpcharEscape⟩
   | "like_escape", [_, _, _] => pure ⟨_, _, .likeEscape⟩
   | "substring_from", [_, _] => pure ⟨_, _, .substringFrom⟩
   | "substring_from_for", [_, _, _] => pure ⟨_, _, .substringFromFor⟩

@@ -1066,9 +1066,9 @@ def ivLit {Γ : Ctx P} (m d u : Int) : Expr P Γ .interval := .lit (viv m d u)
 #guard runE (.call (.extractTimestamp .minute) (.cons (tsLit (14 * usecPerHour + 35 * usecPerMin + 42 * usecPerSec + 250000)) .nil))
   = some [["35"]]
 #guard runE (.call (.extractTimestamp .second) (.cons (tsLit (14 * usecPerHour + 35 * usecPerMin + 42 * usecPerSec + 250000)) .nil))
-  = some [["42.25"]]
+  = some [["42.250000"]]
 #guard runE (.call (.extractTimestamp .second) (.cons (tsLit (14 * usecPerHour + 35 * usecPerMin + 42 * usecPerSec)) .nil))
-  = some [["42"]]
+  = some [["42.000000"]]
 
 -- `interval` grouping: `1 day` and `24 hours` share a grouping key (`keyIsId .interval = false`)
 def ivPlan : Plan P [] [.interval] :=
@@ -1111,7 +1111,8 @@ def call3 {Γ : Ctx P} {a b c r : Postgres.Ty} (f : Postgres.Op [a, b, c] r)
 #guard runE (call2 .like (txt "a_b") (txt "a\\_b")) = some [["true"]]
 #guard runE (call2 .like (txt "axb") (txt "a\\_b")) = some [["false"]]
 #guard runE (call2 .like (txt "a\\b") (txt "a\\\\b")) = some [["true"]]
-#guard runE (call2 .like (txt "a") (txt "a\\")) = none
+#guard runE (call2 .like (txt "a") (txt "a\\")) = some [["false"]]
+#guard runE (call2 .like (txt "ab") (txt "a\\")) = none
 #guard runE (call2 .like (null .text) (txt "%")) = some [["NULL"]]
 #guard runE (call2 .like (txt "a") (null .text)) = some [["NULL"]]
 #guard runE (call2 .like (null .text) (txt "a\\")) = some [["NULL"]]
@@ -1119,7 +1120,8 @@ def call3 {Γ : Ctx P} {a b c r : Postgres.Ty} (f : Postgres.Op [a, b, c] r)
 -- `LIKE ... ESCAPE`: custom escape, empty escape (disables escaping), invalid multi-char escape, `NULL`s
 #guard runE (call3 .likeEscape (txt "a%b") (txt "a!%b") (txt "!")) = some [["true"]]
 #guard runE (call3 .likeEscape (txt "axb") (txt "a!%b") (txt "!")) = some [["false"]]
-#guard runE (call3 .likeEscape (txt "a") (txt "a!") (txt "!")) = none
+#guard runE (call3 .likeEscape (txt "a") (txt "a!") (txt "!")) = some [["false"]]
+#guard runE (call3 .likeEscape (txt "ab") (txt "a!") (txt "!")) = none
 #guard runE (call3 .likeEscape (txt "a\\b") (txt "a\\%") (txt "")) = some [["true"]]
 #guard runE (call3 .likeEscape (txt "a\\") (txt "a\\") (txt "")) = some [["true"]]
 #guard runE (call3 .likeEscape (txt "a") (txt "a") (txt "ab")) = none
@@ -1428,20 +1430,47 @@ def errAggDialect : Dialect := { Postgres with
   [.cons (some (1e160 : Float)) .nil, .cons (some (1e160 : Float)) .nil] with
   | .ok (some (v : Float)) => v == 0.0 | _ => false)
 
--- `select_div_scale` matches PostgreSQL `numeric.c` (caught by `diff-pg` `fuzz_1_81`)
+-- `select_div_scale` matches PostgreSQL `numeric.c` (`f1 ≤ f2` gives 20 decimals for `1 / 1`)
 #guard (Postgres.divNumericNonZero (.finite 5 3) (.finite 3 0)).toString = "0.00166666666666666667"
 #guard (Postgres.divNumericNonZero (.finite 1 0) (.finite 3 0)).toString = "0.33333333333333333333"
+#guard (Postgres.divNumericNonZero (.finite 1 0) (.finite 1 0)).toString = "1.00000000000000000000"
+#guard (Postgres.divNumericNonZero (.finite 2 0) (.finite 1 0)).toString = "2.0000000000000000"
 #guard (Postgres.divNumericNonZero (.finite 10 0) (.finite 3 0)).toString = "3.3333333333333333"
 #guard (Postgres.divNumericNonZero (.finite 1 4) (.finite 3 0)).toString = "0.000033333333333333333333"
 
--- Dragon4 shortest-round-trip `floatToNumeric` (matching PostgreSQL `float8_numeric`)
+-- `floatToNumeric` matches PostgreSQL `float8_numeric` (`DBL_DIG = 15` significant digits)
 #guard (Postgres.floatToNumeric (0.1 : Float)).toString = "0.1"
+#guard (Postgres.floatToNumeric (1.0 / 3.0)).toString = "0.333333333333333"
+#guard (Postgres.floatToNumeric (0.30000000000000004 : Float)).toString = "0.3"
 #guard Postgres.floatToNumeric (1e-100 : Float) = .finite 1 100
 #guard Postgres.floatToNumeric (1e100 : Float) = .finite (Int.ofNat (10 ^ 100)) 0
+#guard (Postgres.floatToNumeric (5e-324 : Float)) = .finite 494065645841247 338
 #guard (Postgres.floatToNumeric (1.5 : Float)).toString = "1.5"
 #guard Postgres.floatToNumeric (1.0 / 0.0) = .posInf
 #guard Postgres.floatToNumeric (-1.0 / 0.0) = .negInf
 #guard Postgres.floatToNumeric (0.0 / 0.0) = .nan
+
+-- `EXTRACT(SECOND FROM timestamp)` preserves microsecond scale 6 (`0.000000`, `59.500000`)
+#guard (Postgres.evalExtractTimestamp .second 0).toString = "0.000000"
+#guard (Postgres.evalExtractTimestamp .second 59500000).toString = "59.500000"
+
+-- `LIKE` trailing escape errors only when reached with remaining input (`like_match.c`)
+#guard Postgres.evalLike "a" "a\\" matches .ok (some false)
+#guard Postgres.evalLike "" "\\" matches .ok (some false)
+#guard Postgres.evalLike "ab" "a\\" matches .error ()
+#guard Postgres.evalLike "a" "%\\" matches .error ()
+
+-- `bpchar LIKE text` preserves trailing spaces on `CHAR(n)` (`bpcharlike`)
+#guard runE (call2 .likeBpchar (bpchar "ab  ") (txt "ab")) = some [["false"]]
+#guard runE (call2 .likeBpchar (bpchar "ab  ") (txt "ab  ")) = some [["true"]]
+
+-- Exact `Numeric` statistical aggregates return `"0"` (scale 0) when variance is zero (`numeric_stddev_internal`)
+#guard (match Postgres.evalAgg () (.stat4 .stddevSamp)
+  [.cons (some (2 : Int32)) .nil, .cons (some (2 : Int32)) .nil] with
+  | .ok (some n) => n.toString == "0" | _ => false)
+#guard (match Postgres.evalAgg () (.stat4 .varSamp)
+  [.cons (some (2 : Int32)) .nil, .cons (some (2 : Int32)) .nil] with
+  | .ok (some n) => n.toString == "0" | _ => false)
 
 -- `NUMERIC` special values (`NaN`, `±Infinity`): ordering, arithmetic, casts, and aggregates
 #guard Postgres.cmpNumeric .nan .nan = .eq

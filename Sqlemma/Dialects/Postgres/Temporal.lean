@@ -219,7 +219,7 @@ def evalExtractTimestamp (p : DatePart) (ts : Int) : Numeric :=
   | .doy => .finite (day - daysFromCivil y 1 1 + 1) 0
   | .hour => .finite (Int.ofNat (tod / 3600000000)) 0
   | .minute => .finite (Int.ofNat ((tod / 60000000) % 60)) 0
-  | .second => Numeric.normalize (.finite (Int.ofNat (tod % 60000000)) 6)
+  | .second => .finite (Int.ofNat (tod % 60000000)) 6
 
 /-- Evaluate `CAST(s AS DATE)` (`date_in`, ISO `YYYY-M-D` / `YYYY-MM-DD` with optional
 leading/trailing ASCII whitespace). Invalid strings raise `invalid_datetime_format`

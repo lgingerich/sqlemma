@@ -121,17 +121,14 @@ impl PsqlOracle {
     }
 
     /// Parse `psql -A -t -P fieldsep=\x1f -P recordsep=\x1e -P null=__SQLEMMA_PG_NULL__` stdout.
-    /// `psql` separates rows with `recordsep` and terminates the result set with a trailing `\n`.
+    /// `psql` separates rows with `recordsep` (never trailing) and terminates non-empty output
+    /// with a single `\n`, so a trailing empty-string row appears as `...<recordsep>\n`.
     #[must_use]
     pub fn parse_output(stdout: &str) -> Vec<Vec<Option<String>>> {
-        let body = stdout.strip_suffix('\n').unwrap_or(stdout);
-        let body = body.strip_suffix(PSQL_RECORD_SEP).unwrap_or(body);
-        if body.is_empty() && !stdout.contains(PSQL_RECORD_SEP) && stdout.is_empty() {
-            return Vec::new();
-        }
         if stdout.is_empty() {
             return Vec::new();
         }
+        let body = stdout.strip_suffix('\n').unwrap_or(stdout);
         body.split(PSQL_RECORD_SEP)
             .map(|row| {
                 row.split(PSQL_FIELD_SEP)
@@ -954,6 +951,72 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "SELECT var_samp(x), stddev_samp(x), var_pop(x), stddev_pop(x), var_samp(y), stddev_samp(y) FROM t",
             false,
         ),
+        // Correlated & nested multi-stage plan boundaries
+        case(
+            "two_level_correlated_subquery",
+            &[
+                "CREATE TABLE t1(a INT, b BIGINT, s TEXT)",
+                "CREATE TABLE t2(a INT, s TEXT)",
+                "INSERT INTO t1 VALUES (1, 10, 'x'), (2, 20, 'y'), (NULL, 5, 'x')",
+                "INSERT INTO t2 VALUES (1, 'x'), (2, 'z'), (NULL, 'x')",
+            ],
+            "SELECT t1.a, t1.s FROM t1 WHERE EXISTS \
+             (SELECT 1 FROM t2 WHERE t2.a = t1.a AND EXISTS \
+              (SELECT 1 FROM t1 AS t3 WHERE t3.s = t2.s AND t3.b >= t1.b)) ORDER BY t1.a",
+            true,
+        ),
+        case(
+            "correlated_subquery_in_having_and_case",
+            &[
+                "CREATE TABLE t1(a INT, s TEXT)",
+                "CREATE TABLE t2(a INT, s TEXT)",
+                "INSERT INTO t1 VALUES (1, 'x'), (2, 'x'), (3, 'y'), (4, NULL)",
+                "INSERT INTO t2 VALUES (10, 'x'), (20, 'z')",
+            ],
+            "SELECT t1.s, \
+             CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s) \
+                  THEN (SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s) \
+                  ELSE max(t1.a) END \
+             FROM t1 GROUP BY t1.s \
+             HAVING count(*) >= (SELECT count(*) FROM t2 WHERE t2.s = t1.s) \
+             ORDER BY t1.s",
+            true,
+        ),
+        case(
+            "cte_rollup_into_window",
+            &[
+                "CREATE TABLE t(s TEXT, n NUMERIC)",
+                "INSERT INTO t VALUES ('a', 1.50), ('a', 2.50), ('b', 3.00), (NULL, 4.00)",
+            ],
+            "WITH grp AS (SELECT s, GROUPING(s) AS g, sum(n) AS sn, count(*) AS cnt FROM t GROUP BY ROLLUP(s)) \
+             SELECT s, g, sn, cnt, \
+             sum(sn) OVER (PARTITION BY g ORDER BY s ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
+             rank() OVER (ORDER BY cnt DESC, s ASC NULLS LAST) \
+             FROM grp ORDER BY g, s",
+            true,
+        ),
+        case(
+            "window_over_group_by_aggregate",
+            &[
+                "CREATE TABLE t(s TEXT, n NUMERIC)",
+                "INSERT INTO t VALUES ('a', 1.50), ('a', 2.50), ('b', 3.00), ('c', NULL)",
+            ],
+            "SELECT s, sum(n), \
+             sum(sum(n)) OVER (ORDER BY s ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
+             dense_rank() OVER (ORDER BY count(*) DESC) \
+             FROM t GROUP BY s ORDER BY s",
+            true,
+        ),
+        case(
+            "order_by_unprojected_expression",
+            &[
+                "CREATE TABLE t(a INT, s TEXT)",
+                "INSERT INTO t VALUES (2, 'b'), (1, 'A'), (3, 'a'), (NULL, 'c')",
+            ],
+            "SELECT sub.s FROM (SELECT DISTINCT a, s FROM t) AS sub \
+             ORDER BY a DESC NULLS LAST, upper(sub.s) ASC, sub.s ASC LIMIT 3 OFFSET 1",
+            true,
+        ),
     ]
 }
 
@@ -1097,8 +1160,16 @@ mod tests {
             vec![vec![None]]
         );
         assert_eq!(
-            PsqlOracle::parse_output(&format!("{PSQL_RECORD_SEP}")),
+            PsqlOracle::parse_output("\n"),
             vec![vec![Some(String::new())]]
+        );
+        assert_eq!(
+            PsqlOracle::parse_output(&format!("café{PSQL_RECORD_SEP}\n")),
+            vec![vec![Some("café".into())], vec![Some(String::new())]]
+        );
+        assert_eq!(
+            PsqlOracle::parse_output(&format!("{PSQL_RECORD_SEP}\n")),
+            vec![vec![Some(String::new())], vec![Some(String::new())]]
         );
         assert_eq!(
             PsqlOracle::parse_output(&format!(

@@ -328,7 +328,7 @@ fn gen_expr(rng: &mut Rng, scope: &Scope, ty: ExprTy, depth: usize) -> String {
 }
 
 fn gen_int4(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(8) {
+    match rng.gen_range(9) {
         0 => format!("(+({}))", gen_expr(rng, scope, ExprTy::Int4, d)),
         1 => format!("(-({}))", gen_expr(rng, scope, ExprTy::Int4, d)),
         2 => format!("abs({})", gen_expr(rng, scope, ExprTy::Int4, d)),
@@ -351,6 +351,11 @@ fn gen_int4(rng: &mut Rng, scope: &Scope, d: usize) -> String {
             let b = gen_expr(rng, scope, ExprTy::Date, d);
             format!("({a} - {b})")
         }
+        7 if scope.allow_subquery => match rng.gen_range(3) {
+            0 => "(SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s)".to_owned(),
+            1 => "(SELECT min(t2.a) FROM t2 WHERE t2.a >= t1.a AND EXISTS (SELECT 1 FROM t1 AS t3 WHERE t3.s = t2.s))".to_owned(),
+            _ => "(SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s AND t2.a IN (SELECT t3.a FROM t1 AS t3 WHERE t3.flag = t1.flag))".to_owned(),
+        },
         _ => {
             let key = gen_expr(rng, scope, ExprTy::Int4, d);
             let a = gen_expr(rng, scope, ExprTy::Int4, d);
@@ -614,13 +619,17 @@ fn gen_bool(rng: &mut Rng, scope: &Scope, d: usize) -> String {
             let kw = if rng.gen_bool() { "IN" } else { "NOT IN" };
             format!("({a} {kw} ({b}, 1, NULL))")
         }
-        10 if scope.allow_subquery => match rng.gen_range(6) {
+        10 if scope.allow_subquery => match rng.gen_range(10) {
             0 => "EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a)".to_owned(),
             1 => "NOT EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s)".to_owned(),
             2 => "t1.a IN (SELECT t2.a FROM t2)".to_owned(),
             3 => "t1.a NOT IN (SELECT t2.a FROM t2)".to_owned(),
             4 => "t1.a < ANY (SELECT t2.a FROM t2)".to_owned(),
-            _ => "t1.a >= ALL (SELECT t2.a FROM t2)".to_owned(),
+            5 => "t1.a >= ALL (SELECT t2.a FROM t2)".to_owned(),
+            6 => "EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a AND EXISTS (SELECT 1 FROM t1 AS t3 WHERE t3.s = t2.s AND t3.b >= t1.b))".to_owned(),
+            7 => "NOT EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s AND t2.a NOT IN (SELECT t3.a FROM t1 AS t3 WHERE t3.flag = t1.flag))".to_owned(),
+            8 => "t1.a IN (SELECT t2.a FROM t2 WHERE t2.n >= (SELECT min(t3.n) FROM t1 AS t3 WHERE t3.s = t2.s))".to_owned(),
+            _ => "t1.a < ANY (SELECT t2.a FROM t2 WHERE EXISTS (SELECT 1 FROM t1 AS t3 WHERE t3.a = t2.a AND t3.s = t1.s))".to_owned(),
         },
         _ => gen_leaf(rng, scope, ExprTy::Bool),
     }
@@ -721,7 +730,9 @@ fn gen_window_fn(rng: &mut Rng, scope: &Scope) -> String {
         ""
     };
     match rng.gen_range(7) {
-        0 => format!("row_number() OVER ({part}ORDER BY t1.a {dir} {nulls})"),
+        0 => format!(
+            "row_number() OVER ({part}ORDER BY t1.a {dir} {nulls}, t1.s ASC NULLS LAST, t1.b ASC NULLS LAST, t1.n ASC NULLS LAST)"
+        ),
         1 => format!("rank() OVER ({part}ORDER BY t1.a {dir} {nulls})"),
         2 => format!("dense_rank() OVER ({part}ORDER BY t1.a {dir} {nulls})"),
         3 => {
@@ -841,10 +852,13 @@ fn gen_group_query(rng: &mut Rng) -> String {
     let agg1 = gen_agg(rng, &scope, 1);
     let agg2 = gen_agg(rng, &scope, 1);
     let wh = gen_where(rng, &scope, 1);
-    let having = if rng.gen_bool() {
-        " HAVING count(*) >= 1"
-    } else {
-        ""
+    let having = match rng.gen_range(6) {
+        0 => "",
+        1 => " HAVING count(*) >= 1",
+        2 => " HAVING count(*) > (SELECT count(*) FROM t2 WHERE t2.s = t1.s)",
+        3 => " HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s)",
+        4 => " HAVING NOT EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s AND t2.a > 0)",
+        _ => " HAVING t1.s IN (SELECT t2.s FROM t2)",
     };
     match rng.gen_range(4) {
         0 => format!(
@@ -860,10 +874,113 @@ fn gen_group_query(rng: &mut Rng) -> String {
     }
 }
 
+fn gen_nested_cte_rollup_window(rng: &mut Rng) -> String {
+    let scope = Scope::table_t1(false);
+    let wh = gen_where(rng, &scope, 1);
+    let e_n = gen_expr(rng, &scope, ExprTy::Numeric, 1);
+    if rng.gen_bool() {
+        format!(
+            "WITH base AS (SELECT t1.a, t1.s, {e_n} AS n FROM t1{wh}), \
+             grp AS (SELECT s, GROUPING(s) AS g, sum(n) AS sn, count(*) AS cnt FROM base GROUP BY ROLLUP(s)) \
+             SELECT s, g, sn, cnt, \
+             sum(sn) OVER (PARTITION BY g ORDER BY s ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
+             rank() OVER (ORDER BY cnt DESC, s ASC NULLS LAST) \
+             FROM grp"
+        )
+    } else {
+        format!(
+            "SELECT t1.s, sum(t1.n), \
+             sum(sum(t1.n)) OVER (ORDER BY t1.s ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
+             dense_rank() OVER (ORDER BY count(*) DESC) \
+             FROM t1{wh} GROUP BY t1.s"
+        )
+    }
+}
+
+fn gen_nested_derived_join(rng: &mut Rng) -> String {
+    let scope = Scope::table_t1(false);
+    let wh = gen_where(rng, &scope, 1);
+    match rng.gen_range(3) {
+        0 => {
+            let join = rng.pick(&["INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"]);
+            format!(
+                "SELECT d1.s, d1.val, d2.cnt \
+                 FROM (SELECT t1.s, sum(t1.a) AS val FROM t1{wh} GROUP BY t1.s) AS d1 \
+                 {join} (SELECT t2.s, count(*) AS cnt FROM t2 GROUP BY t2.s) AS d2 \
+                 ON d1.s = d2.s"
+            )
+        }
+        1 => {
+            let op = rng.pick(&["UNION", "UNION ALL", "INTERSECT", "EXCEPT"]);
+            format!(
+                "SELECT u.a, u.s, (SELECT count(*) FROM t2 WHERE t2.a = u.a) \
+                 FROM (SELECT t1.a, t1.s FROM t1{wh} {op} SELECT t2.a, t2.s FROM t2) AS u"
+            )
+        }
+        _ => {
+            let e1 = gen_expr(rng, &scope, ExprTy::Numeric, 2);
+            format!(
+                "SELECT sub.a, sub.s, sub.x, (SELECT max(t2.a) FROM t2 WHERE t2.s = sub.s) \
+                 FROM (SELECT t1.a, t1.s, {e1} AS x FROM t1{wh}) AS sub"
+            )
+        }
+    }
+}
+
+fn gen_correlated_case_having(rng: &mut Rng) -> String {
+    let scope = Scope::table_t1(true);
+    let wh = gen_where(rng, &scope, 1);
+    if rng.gen_bool() {
+        format!(
+            "SELECT t1.s, \
+             CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s) \
+                  THEN (SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s) \
+                  ELSE max(t1.a) END, \
+             COALESCE((SELECT min(t2.n) FROM t2 WHERE t2.s = t1.s), sum(t1.n)) \
+             FROM t1{wh} GROUP BY t1.s \
+             HAVING count(*) >= (SELECT count(*) FROM t2 WHERE t2.s = t1.s)"
+        )
+    } else {
+        format!(
+            "SELECT t1.a, t1.s, \
+             CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a AND EXISTS (SELECT 1 FROM t1 AS t3 WHERE t3.s = t2.s)) \
+                  THEN (SELECT max(t2.a) FROM t2 WHERE t2.a = t1.a) \
+                  ELSE t1.a END \
+             FROM t1{wh}"
+        )
+    }
+}
+
+fn gen_order_by_unprojected(rng: &mut Rng) -> (String, bool) {
+    let scope = Scope::table_t1(false);
+    let wh = gen_where(rng, &scope, 1);
+    let limit = 1 + rng.gen_range(4);
+    let offset = rng.gen_range(2);
+    let nulls = if rng.gen_bool() {
+        "NULLS FIRST"
+    } else {
+        "NULLS LAST"
+    };
+    let dir = if rng.gen_bool() { "ASC" } else { "DESC" };
+    let q = if rng.gen_bool() {
+        format!(
+            "SELECT sub.s FROM (SELECT DISTINCT t1.a, t1.s FROM t1{wh}) AS sub \
+             ORDER BY sub.a {dir} {nulls}, upper(sub.s) ASC {nulls}, sub.s ASC {nulls} \
+             LIMIT {limit} OFFSET {offset}"
+        )
+    } else {
+        format!(
+            "SELECT sub.s FROM (SELECT DISTINCT t1.s FROM t1{wh}) AS sub \
+             ORDER BY upper(sub.s) {dir} {nulls}, sub.s ASC {nulls} LIMIT {limit} OFFSET {offset}"
+        )
+    };
+    (q, true)
+}
+
 /// Generate a multi-stage relational query and whether its output order is deterministic.
 fn gen_query(rng: &mut Rng) -> (String, bool) {
     let scope = Scope::table_t1(false);
-    match rng.gen_range(9) {
+    match rng.gen_range(12) {
         0..=1 => (gen_select_query(rng), false),
         2 => (gen_group_query(rng), false),
         3 => {
@@ -912,23 +1029,10 @@ fn gen_query(rng: &mut Rng) -> (String, bool) {
                 (format!("{left} {op1} {right}"), false)
             }
         }
-        7 => {
-            let wh = gen_where(rng, &scope, 1);
-            let e1 = gen_expr(rng, &scope, ExprTy::Numeric, 2);
-            let q = if rng.gen_bool() {
-                format!(
-                    "SELECT sub.a, sub.s, sub.x, (SELECT max(t2.a) FROM t2 WHERE t2.s = sub.s) \
-                     FROM (SELECT t1.a, t1.s, {e1} AS x FROM t1{wh}) AS sub"
-                )
-            } else {
-                format!(
-                    "SELECT sub.a, sub.s, sub.x, sub2.b \
-                     FROM (SELECT t1.a, t1.s, {e1} AS x FROM t1{wh}) AS sub \
-                     CROSS JOIN (SELECT t2.b FROM t2) AS sub2"
-                )
-            };
-            (q, false)
-        }
+        7 => (gen_nested_derived_join(rng), false),
+        8 => (gen_nested_cte_rollup_window(rng), false),
+        9 => (gen_correlated_case_having(rng), false),
+        10 => gen_order_by_unprojected(rng),
         _ => {
             let wh = gen_where(rng, &scope, 1);
             let limit = 1 + rng.gen_range(4);

@@ -1559,6 +1559,11 @@ fn type_modifier_and_aggregate_regressions() {
         column_type_of("FLOAT(24)"),
         Err(Reject::Unsupported(_))
     ));
+    // CAST(a AS T) inherits implicit output column name `a`, making `ORDER BY a` ambiguous
+    assert!(
+        fails("SELECT a, CAST(a AS NUMERIC(5, 2)) FROM t1 ORDER BY a").contains("ambiguous"),
+        "expected ambiguous ORDER BY error"
+    );
 }
 
 #[test]

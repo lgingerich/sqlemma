@@ -77,11 +77,37 @@ def roundHalfAwayFromZero (num : Int) (den : Nat) : Int :=
   let rounded := if 2 * r ≥ den then q + 1 else q
   if num < 0 then -(Int.ofNat rounded) else Int.ofNat rounded
 
-/-- Exact `numeric` division for a non-zero divisor `b`, using result scale
-`max 16 (a.scale + 4)` (PostgreSQL `select_div_scale`) and rounding half away
-from zero. -/
+/-- Base-10000 (`NBASE`, `DEC_DIGITS = 4`) weight and leading base-10000 digit of a `Numeric`,
+matching PostgreSQL's `NumericVar` representation (`src/backend/utils/adt/numeric.c`).
+Returns `(0, 0)` for zero. -/
+def numericWeightAndFirstDigit (x : Numeric) : Int × Nat :=
+  if x.coeff == 0 then (0, 0)
+  else
+    let mag := x.coeff.natAbs
+    let d := (Nat.repr mag).length
+    let msd10 : Int := Int.ofNat d - 1 - Int.ofNat x.scale
+    let w : Int := Int.ediv msd10 4
+    let shift : Int := 4 * w + Int.ofNat x.scale
+    let firstDigit : Nat :=
+      if shift ≥ 0 then mag / (10 ^ shift.toNat)
+      else mag * (10 ^ (-shift).toNat)
+    (w, firstDigit)
+
+/-- Result display scale for `a / b` (`b ≠ 0`), matching PostgreSQL's `select_div_scale`
+(`src/backend/utils/adt/numeric.c`): guarantees at least `NUMERIC_MIN_SIG_DIGITS` (16)
+significant digits, at least `max(16, a.scale, b.scale)`, capped at `1000`. -/
+def selectDivScale (a b : Numeric) : Nat :=
+  let (w1, f1) := numericWeightAndFirstDigit a
+  let (w2, f2) := numericWeightAndFirstDigit b
+  let qweight : Int := w1 - w2 - (if f1 < f2 then 1 else 0)
+  let sigScale : Int := 16 - 4 * qweight
+  let baseScale : Nat := max 16 (max a.scale b.scale)
+  if sigScale > Int.ofNat baseScale then min 1000 sigScale.toNat else baseScale
+
+/-- Exact `numeric` division for a non-zero divisor `b`, using PostgreSQL's
+`select_div_scale` and rounding half away from zero. -/
 def divNumericNonZero (a b : Numeric) : Numeric :=
-  let rscale := max 16 (a.scale + 4)
+  let rscale := selectDivScale a b
   let signedNum := if b.coeff < 0 then -a.coeff else a.coeff
   let num := signedNum * Int.ofNat (10 ^ (b.scale + rscale))
   let den := b.coeff.natAbs * (10 ^ a.scale)

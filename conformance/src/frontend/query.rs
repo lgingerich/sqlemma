@@ -992,6 +992,10 @@ fn implicit_name(e: &Expr) -> Option<Name> {
         Some(ident_name(ident))
     } else if let Expr::CompoundIdentifier(parts) = e {
         parts.last().map(ident_name)
+    } else if let Expr::Cast { expr, .. } | Expr::Nested(expr) = e {
+        // PostgreSQL `FigureColnameInternal` (`parse_target.c`) inherits the column name through
+        // `CAST(x AS T)` and parenthesized expressions `(x)`.
+        implicit_name(expr)
     } else {
         None
     }

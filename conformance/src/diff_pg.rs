@@ -557,8 +557,14 @@ pub fn boundary_cases() -> Vec<DiffCase> {
                 "CREATE TABLE t(x NUMERIC)",
                 "INSERT INTO t VALUES (1.2345), (1.235), (-1.235), (NULL)",
             ],
-            "SELECT x, CAST(x AS NUMERIC(5, 2)) FROM t ORDER BY x",
+            "SELECT x, CAST(x AS NUMERIC(5, 2)) AS rounded FROM t ORDER BY x",
             true,
+        ),
+        case(
+            "numeric_cast_order_by_ambiguous",
+            &["CREATE TABLE t(x NUMERIC)", "INSERT INTO t VALUES (1.2345)"],
+            "SELECT x, CAST(x AS NUMERIC(5, 2)) FROM t ORDER BY x",
+            false,
         ),
         case(
             "numeric_cast_overflow",
@@ -1153,8 +1159,10 @@ mod tests {
             }
             let stmt = parse_statement(&c.query)
                 .unwrap_or_else(|rej| panic!("{}: parse `{}`: {rej:?}", c.name, c.query));
-            if let Err(rej) = query_of(&cat, &stmt) {
-                panic!("{}: query `{}` rejected: {rej:?}", c.name, c.query);
+            match query_of(&cat, &stmt) {
+                Ok(_) => {}
+                Err(Reject::Fail(_)) if !c.expect_error_free => {}
+                Err(rej) => panic!("{}: query `{}` rejected: {rej:?}", c.name, c.query),
             }
         }
     }

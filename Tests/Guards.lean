@@ -929,9 +929,9 @@ def bpcharPlan : Plan P [] [.bpchar] :=
 #guard runE (call2 .addN (num 10 1) (num 25 2)) = some [["1.25"]]
 #guard runE (call2 .subN (num 10 1) (num 25 2)) = some [["0.75"]]
 #guard runE (call2 .mulN (num 12 1) (num 345 2)) = some [["4.140"]]
-#guard runE (call2 .divN (num 1 0) (num 3 0)) = some [["0.3333333333333333"]]
-#guard runE (call2 .divN (num 2 0) (num 3 0)) = some [["0.6666666666666667"]]
-#guard runE (call2 .divN (num (-1) 0) (num 2 0)) = some [["-0.5000000000000000"]]
+#guard runE (call2 .divN (num 1 0) (num 3 0)) = some [["0.33333333333333333333"]]
+#guard runE (call2 .divN (num 2 0) (num 3 0)) = some [["0.66666666666666666667"]]
+#guard runE (call2 .divN (num (-1) 0) (num 2 0)) = some [["-0.50000000000000000000"]]
 #guard runE (call2 .divN (num 1 0) (num 0 2)) = none
 #guard runE (call2 .divN (null .numeric) (num 0 0)) = some [["NULL"]]
 #guard runE (call2 .modN (num (-75) 1) (num 20 1)) = some [["-1.5"]]
@@ -1415,5 +1415,11 @@ def errAggDialect : Dialect := { Postgres with
 #guard (match Postgres.evalAgg () (.statR .varPop)
   [.cons (some (1e160 : Float)) .nil, .cons (some (1e160 : Float)) .nil] with
   | .ok (some (v : Float)) => v == 0.0 | _ => false)
+
+-- `select_div_scale` matches PostgreSQL `numeric.c` (caught by `diff-pg` `fuzz_1_81`)
+#guard (Postgres.divNumericNonZero ⟨5, 3⟩ ⟨3, 0⟩).toString = "0.00166666666666666667"
+#guard (Postgres.divNumericNonZero ⟨1, 0⟩ ⟨3, 0⟩).toString = "0.33333333333333333333"
+#guard (Postgres.divNumericNonZero ⟨10, 0⟩ ⟨3, 0⟩).toString = "3.3333333333333333"
+#guard (Postgres.divNumericNonZero ⟨1, 4⟩ ⟨3, 0⟩).toString = "0.000033333333333333333333"
 
 end Sqlemma.Tests

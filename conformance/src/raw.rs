@@ -17,6 +17,7 @@ pub enum TypeName {
     Text,
     Bool,
     Real,
+    Bpchar,
 }
 
 /// The wire name, as serde writes it, so that it is spelled in one place.
@@ -36,6 +37,7 @@ pub enum Literal {
     Text(String),
     Bool(bool),
     Real(String),
+    Bpchar(String),
 }
 
 /// An operator of SQL syntax, by canonical name. Operators are not SQL functions: a function
@@ -427,5 +429,6 @@ mod tests {
         assert_eq!(TypeName::Int.to_string(), "int");
         assert_eq!(TypeName::Int4.to_string(), "int4");
         assert_eq!(TypeName::Real.to_string(), "real");
+        assert_eq!(TypeName::Bpchar.to_string(), "bpchar");
     }
 }

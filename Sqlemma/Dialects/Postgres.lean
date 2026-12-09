@@ -9,6 +9,7 @@ PostgreSQL as parsed by the `sqlparser` crate's `PostgreSqlDialect` (`SPEC.md` �
 M1 introduced 64-bit integers (`bigint`/`int8`), text (`C` collation) and Booleans.
 M2 adds 32-bit integers (`integer`/`int4`) and 64-bit IEEE-754 floating-point
 numbers (`float8`/`double precision`/`real`), together with explicit numeric casts.
+M5.1 adds blank-padded character strings (`CHAR(n)` / `bpchar`, PostgreSQL manual §8.3).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -48,6 +49,19 @@ conformance corpus (`testdata/sqllogictest`):
 * **Text (`C` collation):** strings compare lexicographically by Unicode scalar
   value (matching UTF-8 byte order in the `C`/`POSIX` collation). Grouping
   equality is value identity, so `keyIsId` and `eqIsKeyEq` hold.
+* **Blank-padded text (`bpchar`, `CHAR(n)`):** follows PostgreSQL manual §8.3
+  and `varchar.c` (`bcTruelen` / `bpchar_text`):
+  - Comparison (`cmp`), SQL `=`, and grouping (`gkey`) strip trailing ASCII
+    spaces (`' '`, `0x20`) before comparing by Unicode scalar value (`C`
+    collation), while `Val .bpchar` keeps the full padded `String`, so `'a'`
+    and `'a  '` share a grouping key yet remain distinct values
+    (`eqIsKeyEq .bpchar = true`, `keyIsId .bpchar = false`).
+  - `bpcharToText` strips trailing ASCII spaces (`bpchar_text` / `rtrim1`,
+    implicit cast); `textToBpchar` preserves the string as unbounded `bpchar`
+    (assignment/explicit cast); `padBpchar n` models assignment to `CHAR(n)`:
+    strips trailing ASCII spaces, raises `string_data_right_truncation`
+    (SQLSTATE 22001) if remaining length exceeds `n`, and otherwise right-pads
+    with ASCII spaces to `n` characters.
 * **Booleans:** `FALSE` sorts before `TRUE`.
 * **Default `NULL` ordering:** `NULL` sorts as larger than any non-null value
   (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`), set explicitly on every
@@ -76,23 +90,26 @@ namespace Sqlemma
 namespace Postgres
 
 /-- The column types of `Postgres`: 64-bit `int` (`bigint`/`int8`), `text`,
-`bool`, 32-bit `int4` (`integer`/`int`), and 64-bit IEEE-754 `real` (`float8`). -/
+`bool`, 32-bit `int4` (`integer`/`int`), 64-bit IEEE-754 `real` (`float8`),
+and blank-padded character strings `bpchar` (`CHAR(n)`). -/
 inductive Ty where
   | int
   | text
   | bool
   | int4
   | real
+  | bpchar
   deriving DecidableEq, Repr
 
-/-- Non-null values: 64-bit integers, strings, Booleans, 32-bit integers, and
-64-bit IEEE-754 floats. -/
+/-- Non-null values: 64-bit integers, strings, Booleans, 32-bit integers,
+64-bit IEEE-754 floats, and blank-padded strings. -/
 def Val : Ty → Type
   | .int => Int64
   | .text => String
   | .bool => Bool
   | .int4 => Int32
   | .real => Float
+  | .bpchar => String
 
 /-- Decidable identity on IEEE-754 `Float` via `Float.toBits` (exact bit-pattern
 equality, distinguishing `-0.0` from `+0.0`). -/
@@ -113,6 +130,18 @@ instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .bool => inferInstanceAs (DecidableEq Bool)
   | .int4 => inferInstanceAs (DecidableEq Int32)
   | .real => floatDecEq
+  | .bpchar => inferInstanceAs (DecidableEq String)
+
+/-- Drop trailing ASCII space (`' '`) characters from a character list,
+matching PostgreSQL `bpchar` trailing-space semantics (`bcTruelen` in
+`varchar.c`, PostgreSQL manual §8.3). -/
+def dropTrailingSpaces (cs : List Char) : List Char :=
+  (cs.reverse.dropWhile (· == ' ')).reverse
+
+/-- Strip trailing ASCII spaces (`' '`) from a string (`bpchar` comparison,
+grouping and `bpchar → text` cast). -/
+def stripTrailingSpaces (s : String) : String :=
+  String.ofList (dropTrailingSpaces s.toList)
 
 /-- Exact order- and equality-preserving key for IEEE-754 binary64 matching
 PostgreSQL `float8` (`SPEC.md` §5, PostgreSQL manual §8.1.3):
@@ -132,14 +161,16 @@ def realOrderKey (x : Float) : Int :=
   else if (bits >>> 63) == 0 then Int.ofNat mag.toNat
   else -(Int.ofNat mag.toNat)
 
-/-- Grouping-key type: value identity for `int`, `text`, `bool`, `int4`, and
-`realOrderKey` (`Int`) for `real` (identifying `-0.0` with `+0.0` and all `NaN`s). -/
+/-- Grouping-key type: value identity for `int`, `text`, `bool`, `int4`,
+`realOrderKey` (`Int`) for `real` (identifying `-0.0` with `+0.0` and all `NaN`s),
+and `stripTrailingSpaces` (`String`) for `bpchar`. -/
 def GKey : Ty → Type
   | .int => Int64
   | .text => String
   | .bool => Bool
   | .int4 => Int32
   | .real => Int
+  | .bpchar => String
 
 instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .int => inferInstanceAs (DecidableEq Int64)
@@ -147,6 +178,7 @@ instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .bool => inferInstanceAs (DecidableEq Bool)
   | .int4 => inferInstanceAs (DecidableEq Int32)
   | .real => inferInstanceAs (DecidableEq Int)
+  | .bpchar => inferInstanceAs (DecidableEq String)
 
 /-- The grouping key of a non-null value. -/
 def gkey : (t : Ty) → Val t → GKey t
@@ -155,6 +187,7 @@ def gkey : (t : Ty) → Val t → GKey t
   | .bool, v => v
   | .int4, v => v
   | .real, v => realOrderKey v
+  | .bpchar, v => stripTrailingSpaces v
 
 /-- Lexicographic comparison of strings by Unicode scalar value (`C` collation). -/
 def cmpText : List Char → List Char → Ordering
@@ -165,13 +198,14 @@ def cmpText : List Char → List Char → Ordering
 
 /-- Ordering of non-null values: integers numerically, text by code point (`C`
 collation), `FALSE` before `TRUE`, `real` by `realOrderKey` (`-Inf < finite < +Inf < NaN`,
-`-0.0 = +0.0`). -/
+`-0.0 = +0.0`), and `bpchar` by code point after stripping trailing ASCII spaces. -/
 def cmp : (t : Ty) → Val t → Val t → Ordering
   | .int, x, y => compare (Int64.toInt x) (Int64.toInt y)
   | .text, x, y => cmpText (String.toList x) (String.toList y)
   | .bool, x, y => compare (α := Bool) x y
   | .int4, x, y => compare (Int32.toInt x) (Int32.toInt y)
   | .real, x, y => compare (realOrderKey x) (realOrderKey y)
+  | .bpchar, x, y => cmpText (String.toList (stripTrailingSpaces x)) (String.toList (stripTrailingSpaces y))
 
 /-- The scalar functions of `Postgres`. -/
 inductive Op : List Ty → Ty → Type where
@@ -239,6 +273,12 @@ inductive Op : List Ty → Ty → Type where
   | realToInt4 : Op [.real] .int4
   /-- Narrowing cast `real → int` (round-half-to-even, checked for 64-bit range). -/
   | realToInt : Op [.real] .int
+  /-- Implicit cast `bpchar → text` (strips trailing ASCII spaces, PostgreSQL `bpchar_text`). -/
+  | bpcharToText : Op [.bpchar] .text
+  /-- Assignment/explicit cast `text → bpchar` (preserves string as unbounded `bpchar`). -/
+  | textToBpchar : Op [.text] .bpchar
+  /-- Assignment cast to `CHAR(n)` (strips trailing spaces, errors on length `> n`, else pads). -/
+  | padBpchar (n : Nat) : Op [.bpchar] .bpchar
   deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
@@ -334,6 +374,15 @@ def floatToIntEven (x : Float) : Option Int :=
       some (if sign then -(Int.ofNat mag) else Int.ofNat mag)
     else none
 
+/-- Assignment cast to `CHAR(n)` (PostgreSQL manual §8.3, `bpchar` with `isExplicit = false`):
+strips trailing ASCII spaces; if the remaining length exceeds `n`, raises an error
+(`string_data_right_truncation`, SQLSTATE 22001); otherwise right-pads with ASCII spaces to
+length `n`. -/
+def evalPadBpchar (n : Nat) (s : String) : Except Unit (Option String) :=
+  let trimmed := dropTrailingSpaces s.toList
+  if trimmed.length > n then .error ()
+  else .ok (some (String.ofList (trimmed ++ List.replicate (n - trimmed.length) ' ')))
+
 /-- The row type of `evalOp`'s arguments. -/
 abbrev Args (ts : List Ty) := HList (fun t => Option (Val t)) ts
 
@@ -412,30 +461,39 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
   | .realToInt, xs =>
     strict1 (a := .real) (r := .int) (fun x =>
       match floatToIntEven x with | some n => checked n | none => .error ()) xs
+  | .bpcharToText, xs =>
+    strict1 (a := .bpchar) (r := .text) (fun x => .ok (some (stripTrailingSpaces x))) xs
+  | .textToBpchar, xs =>
+    strict1 (a := .text) (r := .bpchar) (fun x => .ok (some x)) xs
+  | .padBpchar n, xs =>
+    strict1 (a := .bpchar) (r := .bpchar) (evalPadBpchar n) xs
 
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
 
-/-- Unary plus, `negR`, widening casts, comparisons and concatenation never fail;
-other arithmetic and narrowing casts can overflow, underflow or divide by zero. -/
+/-- Unary plus, `negR`, widening casts, `bpchar ↔ text` casts, comparisons and
+concatenation never fail; other arithmetic, narrowing casts and `padBpchar` can
+overflow, underflow, divide by zero or fail length checking. -/
 def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .neg | .add | .sub | .mul | .div | .mod
   | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4
   | .addR | .subR | .mulR | .divR
-  | .intToInt4 | .realToInt4 | .realToInt => false
+  | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _ => false
   | .pos | .pos4 | .posR | .negR
-  | .int4ToInt | .int4ToReal | .intToReal
+  | .int4ToInt | .int4ToReal | .intToReal | .bpcharToText | .textToBpchar
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
 
 /-- SQL `=` on non-null values coincides with grouping-key equality at every
-`Postgres` type (`NaN = NaN` and `-0.0 = +0.0` at `real`). -/
+`Postgres` type (`NaN = NaN` and `-0.0 = +0.0` at `real`; trailing ASCII spaces
+ignored at `bpchar`). -/
 def evalEq (t : Ty) (x y : Val t) : Except Unit (Option Bool) :=
   .ok (some (decide (gkey t x = gkey t y)))
 
 /-- `gkey` is injective on `int`, `int4`, `text` and `bool`, but not on `real`
-(`-0.0` and `+0.0` share grouping key `0`). -/
+(`-0.0` and `+0.0` share grouping key `0`) or `bpchar` (`'a'` and `'a '` share
+grouping key `'a'`). -/
 def keyIsId : Ty → Bool
-  | .real => false
+  | .real | .bpchar => false
   | .int | .text | .bool | .int4 => true
 
 /-- Aggregate functions of `Postgres` (`SPEC.md` §5):
@@ -556,11 +614,11 @@ def aggOnEmpty {args : List Ty} {ret : Ty} : AggOp args ret → Option (Val ret)
 def aggPermInvariant {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .countStar | .count _ | .sum4 | .sum8 | .avg4 | .avg8 => true
   | .sumR | .avgR => false
-  | .min t | .max t => t != .real
+  | .min t | .max t => keyIsId t
 
 /-- Whether `evalAgg` depends only on the set of input rows (insensitive to duplicates and order). -/
 def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
-  | .min t | .max t => t != .real
+  | .min t | .max t => keyIsId t
   | .countStar | .count _ | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR => false
 
 /-- Whether `evalAgg` never fails. -/

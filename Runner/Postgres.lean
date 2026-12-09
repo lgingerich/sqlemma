@@ -7,10 +7,11 @@ import Sqlemma.Dialects.Postgres
 Type names, literals, implicit widening casts, explicit numeric casts, overload
 resolution and value rendering for the `Postgres` dialect.
 
-Numeric widening follows PostgreSQL's hierarchy `int4 < int (int8) < real (float8)`.
+Numeric widening follows PostgreSQL's hierarchy `int4 < int (int8) < real (float8)`,
+and `bpchar` implicitly widens to `text` via `bpcharToText` (stripping trailing ASCII spaces).
 Explicit casts (`CAST(e AS T)`, `e::T`) and `INSERT` assignment casts additionally
-allow narrowing casts (`int → int4`, `real → int4`, `real → int`). Non-numeric
-casts remain `unsupported`.
+allow narrowing numeric casts (`int → int4`, `real → int4`, `real → int`) and `text → bpchar`.
+Other casts remain `unsupported`.
 
 Floating-point values are rendered on the wire as `{"real": <u64 IEEE-754 bits>}`
 so every bit pattern (including `-0.0`, `+0.0`, `±Infinity`, `NaN`) round-trips
@@ -30,6 +31,7 @@ def ty : String → ElabM Ty
   | "text" => pure .text
   | "bool" => pure .bool
   | "real" => pure .real
+  | "bpchar" => pure .bpchar
   | n => throw (.fail s!"unknown type name {n}")
 
 /-- The canonical name of a type. -/
@@ -39,6 +41,7 @@ def tyName : Ty → String
   | .text => "text"
   | .bool => "bool"
   | .real => "real"
+  | .bpchar => "bpchar"
 
 /-- Parse ASCII decimal digits into `(value, digitCount)`. -/
 def parseDigits (cs : List Char) : Nat × Nat × List Char :=
@@ -119,17 +122,22 @@ def lit : (t : Ty) → Json → ElabM (Val t)
         else pure f
       | none => throw (.fail s!"invalid real literal {s}")
     | .error _ => throw (.fail "a real literal needs a JSON string")
+  | .bpchar, j => match j.getStr? with
+    | .ok s => pure s
+    | .error _ => throw (.fail "a bpchar literal needs a JSON string")
 
-/-- Implicit widening casts of `Postgres`: `int4 → int`, `int4 → real`, `int → real`. -/
+/-- Implicit widening casts of `Postgres`: numeric hierarchy `int4 → int → real`,
+plus `bpchar → text` (strips trailing ASCII spaces, PostgreSQL `bpchar_text`). -/
 def promote : (t u : Ty) → Option (Op [t] u)
   | .int4, .int => some .int4ToInt
   | .int4, .real => some .int4ToReal
   | .int, .real => some .intToReal
+  | .bpchar, .text => some .bpcharToText
   | _, _ => none
 
-/-- Explicit (`CAST`) and assignment (`INSERT`) numeric casts of `Postgres`:
-all widening casts plus checked narrowing casts (`int → int4`, `real → int4`,
-`real → int`). -/
+/-- Explicit (`CAST`) and assignment (`INSERT`) casts of `Postgres`:
+all widening casts plus checked numeric narrowing (`int → int4`, `real → int4`,
+`real → int`) and `text → bpchar`. -/
 def explicitCast : (t u : Ty) → Option (Op [t] u)
   | .int4, .int => some .int4ToInt
   | .int4, .real => some .int4ToReal
@@ -137,6 +145,8 @@ def explicitCast : (t u : Ty) → Option (Op [t] u)
   | .int, .int4 => some .intToInt4
   | .real, .int4 => some .realToInt4
   | .real, .int => some .realToInt
+  | .bpchar, .text => some .bpcharToText
+  | .text, .bpchar => some .textToBpchar
   | _, _ => none
 
 /-- Numeric promotion rank (`int4 < int < real`), or `none` for non-numeric types. -/
@@ -144,7 +154,7 @@ def numRank : Ty → Option Nat
   | .int4 => some 0
   | .int => some 1
   | .real => some 2
-  | .text | .bool => none
+  | .text | .bool | .bpchar => none
 
 /-- The common type of two operands of a comparison: widens numeric pairs via
 `promote`, else picks the first known type (so a non-numeric mismatch reports
@@ -264,6 +274,7 @@ def render : (t : Ty) → Val t → Json
   | .text, v => .str v
   | .bool, v => .bool v
   | .real, v => Json.mkObj [("real", .num v.toBits.toNat)]
+  | .bpchar, v => .str v
 
 end Postgres
 

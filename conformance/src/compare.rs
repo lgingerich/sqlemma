@@ -38,11 +38,15 @@ fn letter_type(letter: TypeLetter) -> TypeName {
 }
 
 /// Whether a column of type `ty` is compared under `letter`: its letter's type (`int` or `int4`
-/// for `I`), or an integer (`int` or `int4`) under `T`, whose rendering is the same decimal text.
+/// for `I`, `text` or `bpchar` for `T`, `real` for `R`), or an integer (`int` or `int4`) under
+/// `T`, whose rendering is the same decimal text.
 fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
     match letter {
         TypeLetter::Integer => matches!(ty, TypeName::Int | TypeName::Int4),
-        TypeLetter::Text => matches!(ty, TypeName::Text | TypeName::Int | TypeName::Int4),
+        TypeLetter::Text => matches!(
+            ty,
+            TypeName::Text | TypeName::Bpchar | TypeName::Int | TypeName::Int4
+        ),
         TypeLetter::Real => ty == TypeName::Real,
     }
 }
@@ -106,8 +110,10 @@ fn render(value: &Value, ty: TypeName) -> Option<String> {
         (Value::Real(RealBits { real }), TypeName::Real) => {
             Some(format!("{:.3}", f64::from_bits(*real)))
         }
-        (Value::Text(s), TypeName::Text) if s.is_empty() => Some("(empty)".to_owned()),
-        (Value::Text(s), TypeName::Text) => Some(
+        (Value::Text(s), TypeName::Text | TypeName::Bpchar) if s.is_empty() => {
+            Some("(empty)".to_owned())
+        }
+        (Value::Text(s), TypeName::Text | TypeName::Bpchar) => Some(
             s.bytes()
                 .map(|b| {
                     if (b' '..=b'~').contains(&b) {

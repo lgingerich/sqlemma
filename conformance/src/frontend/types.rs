@@ -2,12 +2,12 @@
 
 use sqlparser::ast::{CharLengthUnits, CharacterLength, DataType};
 
-use super::{Result, unsupported};
+use super::{CharLimit, Result, unsupported};
 use crate::raw::TypeName;
 use crate::util::variant_name;
 
-/// The canonical type of a column declared with `ty`, and its length limit in characters if it
-/// is a `VARCHAR(n)`.
+/// The canonical type of a column declared with `ty`, and its character length constraint if it
+/// is a `VARCHAR(n)` or `CHAR(n)`.
 ///
 /// `INTEGER`, `INT`, and `INT4` without a display width are `int4` (PostgreSQL's 32-bit signed
 /// integer); `BIGINT` and `INT8` without a display width are `int` (PostgreSQL's 64-bit signed
@@ -19,7 +19,13 @@ use crate::util::variant_name;
 /// `VARCHAR(3)` stores `abc`; neither is modelled, and an `INSERT` of a string literal longer
 /// than `n` into the column is `unsupported` (`statement.rs`). A value computed by an expression
 /// or by `INSERT ... SELECT` is not length-checked: an over-length computed value is stored
-/// whole where PostgreSQL rejects or truncates it. `CHAR(n)` pads, so it is not `text`.
+/// whole where PostgreSQL rejects or truncates it.
+///
+/// `CHAR(n)` and `CHARACTER(n)` (defaulting to `n = 1` when `(n)` is omitted, per SQL standard
+/// and PostgreSQL manual §8.3) map to `bpchar`. `INSERT ... VALUES` string literals are padded
+/// with trailing ASCII spaces to `n` (or trailing spaces truncated); non-space characters beyond
+/// `n` are `unsupported` (`statement.rs`). Computed values and `INSERT ... SELECT` are not
+/// padded or length-checked.
 ///
 /// Floating-point names (`REAL`, `FLOAT4`, `FLOAT`, `DOUBLE PRECISION`, `FLOAT8`) are mapped to
 /// `real` (modelled as IEEE-754 binary64 / `float8` in `Postgres`, a deliberate M2
@@ -28,7 +34,7 @@ use crate::util::variant_name;
     clippy::too_many_lines,
     reason = "the exhaustive list of unsupported variants"
 )]
-pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<u64>)> {
+pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<CharLimit>)> {
     match ty {
         DataType::Int(None) | DataType::Integer(None) | DataType::Int4(None) => {
             Ok((TypeName::Int4, None))
@@ -42,7 +48,14 @@ pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<u64>)> {
         DataType::Text => Ok((TypeName::Text, None)),
         DataType::Varchar(length)
         | DataType::CharacterVarying(length)
-        | DataType::CharVarying(length) => Ok((TypeName::Text, varchar_limit(length.as_ref())?)),
+        | DataType::CharVarying(length) => Ok((
+            TypeName::Text,
+            varchar_limit(length.as_ref())?.map(CharLimit::Varchar),
+        )),
+        DataType::Char(length) | DataType::Character(length) => Ok((
+            TypeName::Bpchar,
+            Some(CharLimit::Bpchar(char_limit(length.as_ref())?)),
+        )),
         DataType::Bool | DataType::Boolean => Ok((TypeName::Bool, None)),
         DataType::Float(_)
         | DataType::Real
@@ -52,8 +65,6 @@ pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<u64>)> {
         | DataType::Float8 => Ok((TypeName::Real, None)),
         DataType::Table(..)
         | DataType::NamedTable { .. }
-        | DataType::Character(..)
-        | DataType::Char(..)
         | DataType::Nvarchar(..)
         | DataType::Uuid
         | DataType::CharacterLargeObject(..)
@@ -170,5 +181,22 @@ fn varchar_limit(length: Option<&CharacterLength>) -> Result<Option<u64>> {
             ..
         }) => unsupported("varchar length in octets"),
         Some(CharacterLength::Max) => unsupported("varchar(max)"),
+    }
+}
+
+/// The width of `CHAR(n)` / `CHARACTER(n)`, in characters as PostgreSQL counts it; defaults to 1
+/// when `(n)` is omitted (PostgreSQL manual §8.3). Octet lengths and `MAX` are refused.
+fn char_limit(length: Option<&CharacterLength>) -> Result<u64> {
+    match length {
+        None => Ok(1),
+        Some(CharacterLength::IntegerLength {
+            length,
+            unit: None | Some(CharLengthUnits::Characters),
+        }) => Ok(*length),
+        Some(CharacterLength::IntegerLength {
+            unit: Some(CharLengthUnits::Octets),
+            ..
+        }) => unsupported("char length in octets"),
+        Some(CharacterLength::Max) => unsupported("char(max)"),
     }
 }

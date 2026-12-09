@@ -279,8 +279,8 @@ pub(crate) fn expr_in(
                     return unsupported(format!("cast {}", variant_name(kind)));
                 }
             }
-            let (ty, max_chars) = column_type(data_type)?;
-            refuse(max_chars.is_some(), "cast with length limit")?;
+            let (ty, char_limit) = column_type(data_type)?;
+            refuse(char_limit.is_some(), "cast with length limit")?;
             Ok(RawExpr::Cast {
                 expr: Box::new(expr_in(cat, scope, mode, inner)?),
                 ty,

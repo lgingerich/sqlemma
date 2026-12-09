@@ -15,7 +15,7 @@ fn columns(names: &[&str]) -> Vec<Column> {
         .iter()
         .map(|n| Column {
             name: (*n).to_owned(),
-            max_chars: None,
+            char_limit: None,
         })
         .collect()
 }
@@ -788,7 +788,7 @@ fn create_table_and_insert() {
     let cat = catalog();
     let mut t3 = columns(&["x", "y", "z", "w"]);
     if let Some(z) = t3.get_mut(2) {
-        z.max_chars = Some(10);
+        z.char_limit = Some(CharLimit::Varchar(10));
     }
     assert_eq!(
         plan(
@@ -966,6 +966,78 @@ fn a_string_literal_longer_than_its_varchar_column_is_unsupported() {
     assert_eq!(
         column_type_of("VARCHAR(MAX)"),
         Err(Reject::Unsupported("varchar(max)".into()))
+    );
+}
+
+#[test]
+fn char_columns_map_to_bpchar_and_pad_insert_literals() {
+    for ty in ["CHAR", "CHAR(1)", "CHAR(25)", "CHARACTER", "CHARACTER(10)"] {
+        assert_eq!(column_type_of(ty), Ok(TypeName::Bpchar), "{ty}");
+    }
+    assert_eq!(
+        column_type_of("CHAR(MAX)"),
+        Err(Reject::Unsupported("char(max)".into()))
+    );
+    assert_eq!(
+        column_type_of("CHAR(4 OCTETS)"),
+        Err(Reject::Unsupported("char length in octets".into()))
+    );
+    let mut cat = catalog();
+    let StatementPlan {
+        action: Action::Apply { edit, .. },
+        ..
+    } = plan(&cat, "CREATE TABLE c(id INTEGER, code CHAR(4), flag CHAR)")
+    else {
+        panic!("not applied")
+    };
+    cat.apply(edit);
+    // Shorter literals are padded with spaces; trailing spaces beyond `n` are truncated.
+    assert_eq!(
+        plan(
+            &cat,
+            "INSERT INTO c VALUES (1, 'ab', 'x'), (2, 'ab    ', 'y  ')"
+        )
+        .action,
+        Action::Apply {
+            change: Some(Change::Insert {
+                table: "c".into(),
+                columns: vec![0, 1, 2],
+                query: root(
+                    RawPlan::Values {
+                        arity: 3,
+                        rows: vec![
+                            vec![
+                                int(1),
+                                RawExpr::Lit(Literal::Bpchar("ab  ".into())),
+                                RawExpr::Lit(Literal::Bpchar("x".into())),
+                            ],
+                            vec![
+                                int(2),
+                                RawExpr::Lit(Literal::Bpchar("ab  ".into())),
+                                RawExpr::Lit(Literal::Bpchar("y".into())),
+                            ],
+                        ],
+                    },
+                    3
+                ),
+            }),
+            edit: Edit::Nothing,
+        }
+    );
+    // Non-space characters exceeding `n` are unsupported.
+    assert_eq!(
+        plan(&cat, "INSERT INTO c VALUES (1, 'abcde', 'x')").action,
+        skipped(Reject::Unsupported(
+            "string longer than its char(n) column".into()
+        ))
+    );
+    // Explicit cast to `CHAR(n)` / `CHAR` stays unsupported ("cast with length limit").
+    assert_eq!(
+        query_of(
+            &cat,
+            &parse_statement("SELECT CAST('ab' AS CHAR(4))").unwrap()
+        ),
+        Err(Reject::Unsupported("cast with length limit".into()))
     );
 }
 

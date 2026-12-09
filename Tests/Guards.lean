@@ -38,6 +38,8 @@ def vb (b : Bool) : Option (Postgres.Val .bool) := some b
 def vi4 (n : Int) : Option (Postgres.Val .int4) := some (Int32.ofInt n)
 /-- A non-null floating-point value. -/
 def vr (x : Float) : Option (Postgres.Val .real) := some x
+/-- A non-null blank-padded character string value. -/
+def vbpc (s : String) : Option (Postgres.Val .bpchar) := some s
 
 def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | _, none => "NULL"
@@ -46,6 +48,7 @@ def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | .bool, some x => toString (α := Bool) x
   | .int4, some x => toString (Int32.toInt x)
   | .real, some x => toString (α := Float) x
+  | .bpchar, some x => x
 
 def showRow : {s : Schema P} → Row P s → List String
   | [], .nil => []
@@ -87,6 +90,7 @@ def txt {Γ : Ctx P} (s : String) : Expr P Γ .text := .lit (vt s)
 def bool {Γ : Ctx P} (b : Bool) : Expr P Γ .bool := .lit (vb b)
 def int4 {Γ : Ctx P} (n : Int) : Expr P Γ .int4 := .lit (vi4 n)
 def real {Γ : Ctx P} (x : Float) : Expr P Γ .real := .lit (vr x)
+def bpchar {Γ : Ctx P} (s : String) : Expr P Γ .bpchar := .lit (vbpc s)
 def null {Γ : Ctx P} (t : Postgres.Ty) : Expr P Γ t := .lit none
 
 def call2 {Γ : Ctx P} {a b r : Postgres.Ty} (f : Postgres.Op [a, b] r) (x : Expr P Γ a)
@@ -593,9 +597,10 @@ def CI : Dialect := { Postgres with
       | .int, v => v
       | .bool, v => v
       | .int4, v => v
-      | .real, v => Postgres.realOrderKey v : Postgres.GKey t)
+      | .real, v => Postgres.realOrderKey v
+      | .bpchar, v => Postgres.stripTrailingSpaces v : Postgres.GKey t)
   eqIsKeyEq := fun (t : Postgres.Ty) => t != .text
-  keyIsId := fun (t : Postgres.Ty) => t != .text && t != .real }
+  keyIsId := fun (t : Postgres.Ty) => t != .text && t != .real && t != .bpchar }
 
 abbrev ITci : Schema CI := [Postgres.Ty.int, Postgres.Ty.text]
 
@@ -827,5 +832,60 @@ def cols01 : Cols IT IT := Cols.id IT
   (.cons .here .nil) (.cons (.there .here) .nil) = true
 #guard (Plan.join .left scanT scanT (.eq key0 key2)).funcDeps cPk0
   (.cons (.there (.there .here)) .nil) (.cons (.there (.there (.there .here))) .nil) = false
+
+/-! ## Blank-padded text (`bpchar` / `CHAR(n)`, M5.1) -/
+
+-- Trailing-space-insensitive equality and ordering
+#guard runE (.eq (bpchar "a") (bpchar "a   ")) = some [["true"]]
+#guard runE (.eq (bpchar "   ") (bpchar "")) = some [["true"]]
+#guard runE (.eq (bpchar "a\t") (bpchar "a  ")) = some [["false"]]
+#guard runE (.eq (bpchar "a ") (null .bpchar)) = some [["NULL"]]
+#guard runE (call2 (.ne .bpchar) (bpchar "a") (bpchar "a  ")) = some [["false"]]
+#guard runE (call2 (.lt .bpchar) (bpchar "a  ") (bpchar "b")) = some [["true"]]
+#guard runE (call2 (.lt .bpchar) (bpchar "a  ") (bpchar "a")) = some [["false"]]
+#guard runE (call2 (.le .bpchar) (bpchar "a  ") (bpchar "a")) = some [["true"]]
+#guard runE (call2 (.gt .bpchar) (bpchar "b") (bpchar "a   ")) = some [["true"]]
+#guard runE (call2 (.ge .bpchar) (bpchar "a") (bpchar "a  ")) = some [["true"]]
+#guard runE (call2 (.lt .bpchar) (bpchar "a") (null .bpchar)) = some [["NULL"]]
+
+-- Casts: `bpcharToText`, `textToBpchar`, `padBpchar`
+#guard runE (.call .bpcharToText (.cons (bpchar "a   ") .nil)) = some [["a"]]
+#guard runE (.call .bpcharToText (.cons (bpchar "a b  ") .nil)) = some [["a b"]]
+#guard runE (.call .bpcharToText (.cons (bpchar "   ") .nil)) = some [[""]]
+#guard runE (.call .bpcharToText (.cons (null .bpchar) .nil)) = some [["NULL"]]
+#guard runE (.call .textToBpchar (.cons (txt "a ") .nil)) = some [["a "]]
+#guard runE (.call .textToBpchar (.cons (null .text) .nil)) = some [["NULL"]]
+#guard runE (.call (.padBpchar 5) (.cons (bpchar "ab") .nil)) = some [["ab   "]]
+#guard runE (.call (.padBpchar 3) (.cons (bpchar "ab    ") .nil)) = some [["ab "]]
+#guard runE (.call (.padBpchar 2) (.cons (bpchar "abc") .nil)) = none
+#guard runE (.call (.padBpchar 2) (.cons (null .bpchar) .nil)) = some [["NULL"]]
+
+-- `DISTINCT`, `GROUP BY`, and aggregates on `bpchar`
+def bpcharPlan : Plan P [] [.bpchar] :=
+  .values (.cons (.cons (bpchar "a") .nil)
+    (.cons (.cons (bpchar "a  ") .nil)
+    (.cons (.cons (bpchar "b ") .nil)
+    (.cons (.cons (null .bpchar) .nil) .nil))))
+
+#guard (run (.distinct bpcharPlan)).map List.length = some 3
+#guard run (.aggregate bpcharPlan (.keys (.cons .here .nil))
+  (.cons { args := [], op := .countStar, argCols := .nil, distinct := false, filter := none, order := [] } .nil))
+  = some [["a", "2"], ["b ", "1"], ["NULL", "1"]]
+#guard run (.aggregate bpcharPlan .scalar
+  (.cons { args := [.bpchar], op := .count .bpchar, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+  (.cons { args := [.bpchar], op := .min .bpchar, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+  (.cons { args := [.bpchar], op := .max .bpchar, argCols := .cons .here .nil, distinct := false, filter := none, order := [] } .nil))))
+  = some [["3", "a", "b "]]
+
+-- Flags: non-injective `gkey`, `min`/`max` not perm-invariant or dup-insensitive, `padBpchar` fallible
+#guard Postgres.keyIsId .bpchar = false
+#guard Postgres.aggPermInvariant (.min .bpchar) = false
+#guard Postgres.aggDupInsensitive (.min .bpchar) = false
+#guard Postgres.aggPermInvariant (.max .bpchar) = false
+#guard Postgres.aggDupInsensitive (.max .bpchar) = false
+#guard Postgres.opErrorFree .bpcharToText = true
+#guard Postgres.opErrorFree .textToBpchar = true
+#guard Postgres.opErrorFree (.padBpchar 5) = false
+#guard (Plan.distinct bpcharPlan).deterministic = false
 
 end Sqlemma.Tests

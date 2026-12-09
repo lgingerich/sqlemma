@@ -287,30 +287,35 @@ fn state_requests_and_type_names() {
     runner
         .apply(&Change::CreateTable {
             name: "r".into(),
-            columns: vec![TypeName::Int4, TypeName::Real],
+            columns: vec![TypeName::Int4, TypeName::Real, TypeName::Bpchar],
         })
         .unwrap();
     runner
         .apply(&Change::Insert {
             table: "r".into(),
-            columns: vec![0, 1],
+            columns: vec![0, 1, 2],
             query: query(
                 RawPlan::Values {
-                    arity: 2,
+                    arity: 3,
                     rows: vec![vec![
                         RawExpr::Lit(Literal::Int4(7)),
                         RawExpr::Lit(Literal::Real("1.5".into())),
+                        RawExpr::Lit(Literal::Bpchar("ab  ".into())),
                     ]],
                 },
-                2,
+                3,
             ),
         })
         .unwrap();
     assert_eq!(
-        runner.query(&query(RawPlan::Scan("r".into()), 2)),
+        runner.query(&query(RawPlan::Scan("r".into()), 3)),
         Ok(result(
-            &[TypeName::Int4, TypeName::Real],
-            vec![vec![Value::Int(7), Value::real(1.5)]]
+            &[TypeName::Int4, TypeName::Real, TypeName::Bpchar],
+            vec![vec![
+                Value::Int(7),
+                Value::real(1.5),
+                Value::Text("ab  ".into()),
+            ]]
         ))
     );
     runner

@@ -31,6 +31,7 @@ def int4 (n : Int) : Json := lit "int4" n
 def real (s : String) : Json := lit "real" s
 def cast (e : Json) (ty : String) : Json := json% {"cast": {"expr": $(e), "ty": $(ty)}}
 def txt (s : String) : Json := lit "text" s
+def bpchar (s : String) : Json := lit "bpchar" s
 def bool (b : Bool) : Json := lit "bool" b
 def col (i : Nat) : Json := json% {"col": {"depth": 0, "index": $(i)}}
 def nul : Json := json% {"null": null}
@@ -632,5 +633,33 @@ registered names in order. -/
   = fail "unknown probe joinComm@lhs"
 #guard answer r#"{"op":"probeNames"}"# = r#"{"probeNames":["joinComm","dropFilter"]}"#
 #guard answer r#"{"op":"probeNames","all":true}"# = malformed "unknown field `all` in request `probeNames`"
+
+/-! ### `bpchar` (`CHAR(n)`, M5.1) -/
+
+def setupBpchar : List String :=
+  [create "b" ["bpchar", "text"],
+   insert "b" [0, 1] (values 2 [[bpchar "ab   ", txt "x"]]) 2,
+   insert "b" [0, 1] (values 2 [[txt "ab", txt "y"], [nul, txt "z"]]) 2]
+
+-- `bpchar` table creation, `text → bpchar` assignment cast on `INSERT`, rendering
+#guard last (setupBpchar ++ [query (scan "b") 2])
+  = r#"{"rows":{"rows":[["ab   ","x"],["ab","y"],[null,"z"]],"types":["bpchar","text"]}}"#
+-- `bpchar` = `text` promotes `bpchar` to `text` via `bpcharToText` (stripping trailing spaces)
+#guard last (setupBpchar ++ [query (project (scan "b") [bin "eq" (col 0) (txt "ab")]) 1])
+  = r#"{"rows":{"rows":[[true],[true],[null]],"types":["bool"]}}"#
+-- `bpchar || text` strips trailing spaces from `bpchar` via `bpcharToText`
+#guard last (setupBpchar ++ [query (project (scan "b") [op "concat" [col 0, col 1]]) 1])
+  = r#"{"rows":{"rows":[["abx"],["aby"],[null]],"types":["text"]}}"#
+-- `COALESCE(bpchar, text)` widens to `text`
+#guard last (setupBpchar ++ [query (project (scan "b") [bin "coalesce" (col 0) (txt "none")]) 1])
+  = r#"{"rows":{"rows":[["ab"],["ab"],["none"]],"types":["text"]}}"#
+-- `DISTINCT` and `GROUP BY` on `bpchar` collapse trailing-space variants
+#guard last (setupBpchar ++ [query (distinct (project (scan "b") [col 0])) 1])
+  = r#"{"rows":{"rows":[["ab   "],[null]],"types":["bpchar"]}}"#
+-- `COUNT`, `MIN`, `MAX` on `bpchar`; `SUM` rejected
+#guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "count" [0], aggCall "min" [0], aggCall "max" [0]]) 3])
+  = r#"{"rows":{"rows":[[2,"ab   ","ab   "]],"types":["int","bpchar","bpchar"]}}"#
+#guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "sum" [0]]) 1])
+  = unsupported "aggregate sum on bpchar"
 
 end Sqlemma.Tests.Runner

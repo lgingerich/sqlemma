@@ -5,12 +5,22 @@ use std::collections::HashMap;
 
 use super::{Changes, Edit, Name, Result, fail, unsupported};
 
+/// Character length constraint on a string column (`VARCHAR(n)` or `CHAR(n)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CharLimit {
+    /// `VARCHAR(n)`: at most `n` characters; no padding.
+    Varchar(u64),
+    /// `CHAR(n)` (or `CHAR`, defaulting to `n = 1`): fixed width `n` characters,
+    /// right-padded with ASCII spaces on `INSERT ... VALUES`.
+    Bpchar(u64),
+}
+
 /// A column of a table the runner holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
     pub name: Name,
-    /// For a `VARCHAR(n)` column, `n`: the most characters PostgreSQL stores in it.
-    pub max_chars: Option<u64>,
+    /// For a `VARCHAR(n)` or `CHAR(n)` column, its length limit and padding rule.
+    pub char_limit: Option<CharLimit>,
 }
 
 /// The front end's knowledge of one relation name.

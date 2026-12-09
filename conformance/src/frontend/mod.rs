@@ -18,7 +18,7 @@ mod types;
 
 use sqlparser::ast::{Ident, ObjectName, ObjectNamePart};
 
-pub use catalog::{Catalog, CatalogEntry, Column};
+pub use catalog::{Catalog, CatalogEntry, CharLimit, Column};
 pub use statement::{
     Action, Changes, Edit, PARSER_STACK, StatementPlan, parse_statement, parse_statements,
     plan_statement, query_of,

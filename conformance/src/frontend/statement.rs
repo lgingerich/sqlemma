@@ -16,11 +16,11 @@ use super::expr::string_literal;
 use super::query::root;
 use super::types::column_type;
 use super::{
-    Catalog, CatalogEntry, Column, Name, Reject, Result, fail, ident_name, object_name, refuse,
-    unsupported,
+    Catalog, CatalogEntry, CharLimit, Column, Name, Reject, Result, fail, ident_name, object_name,
+    refuse, unsupported,
 };
 use crate::protocol::Change;
-use crate::raw::RawQuery;
+use crate::raw::{Literal, RawExpr, RawPlan, RawQuery};
 use crate::util::variant_name;
 
 /// The tables a statement may change.
@@ -456,10 +456,10 @@ fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> 
         if columns.iter().any(|c| c.name == column) {
             return fail(format!("duplicate column {column}"));
         }
-        let (ty, max_chars) = column_type(data_type)?;
+        let (ty, char_limit) = column_type(data_type)?;
         columns.push(Column {
             name: column,
-            max_chars,
+            char_limit,
         });
         types.push(ty);
     }
@@ -587,7 +587,7 @@ fn insert_rows(cat: &Catalog, table: &Name, insert: &Insert) -> Result<Action> {
     // The column list is resolved before the source is translated, so that a fail in it is
     // never hidden behind an `unsupported` source.
     let listed = listed_columns(table, table_columns, columns)?;
-    let query = root(cat, source)?;
+    let mut query = root(cat, source)?;
     let positions = if columns.is_empty() {
         if query.width > table_columns.len() {
             return fail("insert has more expressions than target columns");
@@ -599,7 +599,7 @@ fn insert_rows(cat: &Catalog, table: &Name, insert: &Insert) -> Result<Action> {
         }
         listed
     };
-    check_lengths(source, table_columns, &positions)?;
+    check_lengths(source, &mut query, table_columns, &positions)?;
     Ok(send(
         Change::Insert {
             table: table.clone(),
@@ -632,20 +632,55 @@ fn listed_columns(
     Ok(listed)
 }
 
-/// Refuses an `INSERT ... VALUES` that stores a string literal longer than its `VARCHAR(n)`
-/// column, column `i` of each row going to `table_columns[positions[i]]`. Only literals of a
-/// `VALUES` source are checked; a computed value is not (`types.rs`).
-fn check_lengths(source: &Query, table_columns: &[Column], positions: &[usize]) -> Result<()> {
+/// Checks string literals in `INSERT ... VALUES` against `VARCHAR(n)` and `CHAR(n)` column
+/// limits, column `i` of each row going to `table_columns[positions[i]]`.
+///
+/// * `VARCHAR(n)`: refuses a string literal longer than `n` characters (`types.rs`).
+/// * `CHAR(n)`: strips trailing ASCII spaces; refuses if the remaining length exceeds `n`, else
+///   right-pads with ASCII spaces to `n` characters and rewrites the literal as `Literal::Bpchar`.
+///
+/// Only literals of a `VALUES` source are checked/padded; a computed value is not (`types.rs`).
+fn check_lengths(
+    source: &Query,
+    query: &mut RawQuery,
+    table_columns: &[Column],
+    positions: &[usize],
+) -> Result<()> {
     let SetExpr::Values(values) = source.body.as_ref() else {
         return Ok(());
     };
-    for row in &values.rows {
-        for (e, position) in row.content.iter().zip(positions) {
-            let limit = table_columns.get(*position).and_then(|c| c.max_chars);
-            if let (Some(limit), Some(text)) = (limit, string_literal(e))
-                && usize::try_from(limit).is_ok_and(|limit| text.chars().count() > limit)
-            {
-                return unsupported("string longer than its varchar(n) column");
+    let RawPlan::Values { rows: raw_rows, .. } = &mut query.plan else {
+        return Ok(());
+    };
+    for (row, raw_row) in values.rows.iter().zip(raw_rows.iter_mut()) {
+        for ((e, raw_e), position) in row.content.iter().zip(raw_row.iter_mut()).zip(positions) {
+            let limit = table_columns.get(*position).and_then(|c| c.char_limit);
+            let Some(text) = string_literal(e) else {
+                continue;
+            };
+            match limit {
+                Some(CharLimit::Varchar(n)) => {
+                    if usize::try_from(n).is_ok_and(|n| text.chars().count() > n) {
+                        return unsupported("string longer than its varchar(n) column");
+                    }
+                }
+                Some(CharLimit::Bpchar(n)) => {
+                    let Ok(n) = usize::try_from(n) else {
+                        return unsupported("char length too large");
+                    };
+                    let trimmed = text.trim_end_matches(' ');
+                    let len = trimmed.chars().count();
+                    if len > n {
+                        return unsupported("string longer than its char(n) column");
+                    }
+                    let mut padded = String::with_capacity(trimmed.len() + (n - len));
+                    padded.push_str(trimmed);
+                    for _ in 0..(n - len) {
+                        padded.push(' ');
+                    }
+                    *raw_e = RawExpr::Lit(Literal::Bpchar(padded));
+                }
+                None => {}
             }
         }
     }

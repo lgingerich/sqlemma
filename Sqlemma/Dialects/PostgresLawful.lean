@@ -85,6 +85,7 @@ private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x :
   | bool => cases x <;> cases y <;> rfl
   | int4 => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
   | real => exact (Std.OrientedOrd.eq_swap (a := realOrderKey y) (b := realOrderKey x)).symm
+  | bpchar => exact cmpText_swap (stripTrailingSpaces x).toList (stripTrailingSpaces y).toList
 
 private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
     cmp t x y ≠ .gt → cmp t y z ≠ .gt → cmp t x z ≠ .gt := by
@@ -94,6 +95,9 @@ private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
   | bool => cases x <;> cases y <;> cases z <;> decide
   | int4 => exact compareInt_le_trans x.toInt y.toInt z.toInt
   | real => exact compareInt_le_trans (realOrderKey x) (realOrderKey y) (realOrderKey z)
+  | bpchar =>
+    exact cmpText_le_trans (stripTrailingSpaces x).toList
+      (stripTrailingSpaces y).toList (stripTrailingSpaces z).toList
 
 private theorem strict1_of_hasNull {a r : Ty}
     (f : Val a → Except Unit (Option (Val r)))
@@ -166,7 +170,8 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
         cases x with
         | none => rfl
         | some _ => cases h
-  | neg | neg4 | negR | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt =>
+  | neg | neg4 | negR | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
+  | bpcharToText | textToBpchar | padBpchar _ =>
     exact strict1_of_hasNull _ xs h
   | add | sub | mul | div | mod
   | add4 | sub4 | mul4 | div4 | mod4
@@ -181,13 +186,13 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | neg | add | sub | mul | div | mod
   | neg4 | add4 | sub4 | mul4 | div4 | mod4
   | addR | subR | mulR | divR
-  | intToInt4 | realToInt4 | realToInt => cases hf
+  | intToInt4 | realToInt4 | realToInt | padBpchar _ => cases hf
   | pos | pos4 | posR =>
     cases xs with
     | cons x xs =>
       cases xs with
       | nil => intro h; cases h
-  | negR | int4ToInt | int4ToReal | intToReal =>
+  | negR | int4ToInt | int4ToReal | intToReal | bpcharToText | textToBpchar =>
     exact strict1_ne_error _ (fun _ h => by cases h) xs
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_ne_error _ (fun _ _ h => by cases h) xs
@@ -196,7 +201,7 @@ private theorem keyIsId_spec (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : gkey t x = gkey t y) : x = y := by
   cases t with
   | int | text | bool | int4 => exact h
-  | real => cases ht
+  | real | bpchar => cases ht
 
 private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs = ys
   | [], [], _ => rfl
@@ -214,10 +219,10 @@ private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs
       have hc : c = d := Char.ext hval
       rw [hc, cmpText_eq cs ds h]
 
-private theorem cmp_eq_of_ne_real (t : Ty) (ht : t ≠ .real) (x y : Val t)
+private theorem cmp_eq_of_keyIsId (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : cmp t x y = .eq) : x = y := by
   cases t with
-  | real => exact absurd rfl ht
+  | real | bpchar => cases ht
   | bool => cases x <;> cases y <;> first | rfl | cases h
   | int =>
     simp only [cmp] at h
@@ -464,7 +469,7 @@ private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp ar
   cases f with
   | countStar | count _ | sum4 | sum8 | sumR | avg4 | avg8 | avgR => cases hf
   | min =>
-    have ht : ret ≠ .real := by simpa only [aggDupInsensitive, bne_iff_ne, ne_eq] using hf
+    have ht : keyIsId ret = true := hf
     simp only [evalAgg]
     congr 1
     cases h1 : foldNonNull (fun x y => if cmp ret x y == .gt then y else x) xs with
@@ -489,9 +494,9 @@ private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp ar
             have hsw := cmp_swap ret m₁ m₂
             rw [hc] at hsw
             exact absurd hsw.symm h21
-        exact congrArg some (cmp_eq_of_ne_real ret ht m₁ m₂ heq)
+        exact congrArg some (cmp_eq_of_keyIsId ret ht m₁ m₂ heq)
   | max =>
-    have ht : ret ≠ .real := by simpa only [aggDupInsensitive, bne_iff_ne, ne_eq] using hf
+    have ht : keyIsId ret = true := hf
     simp only [evalAgg]
     congr 1
     cases h1 : foldNonNull (fun x y => if cmp ret x y == .lt then y else x) xs with
@@ -516,7 +521,7 @@ private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp ar
             have hsw := cmp_swap ret m₁ m₂
             rw [hc] at hsw
             exact absurd hsw.symm h21
-        exact congrArg some (cmp_eq_of_ne_real ret ht m₁ m₂ heq)
+        exact congrArg some (cmp_eq_of_keyIsId ret ht m₁ m₂ heq)
 
 private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
     (hf : aggPermInvariant f = true) (env : Unit) (xs ys : List (Args args))
@@ -591,6 +596,24 @@ even though `keyIsId .real = false` (`-0.0` and `+0.0` share a grouping key). -/
 example : Equiv (Γ := []) [] (.filter (.distinct (.scan realTable)) xIsZero)
     (.distinct (.filter (.scan realTable) xIsZero)) :=
   filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
+
+/-- A base table `b` with one `bpchar` column `s`, for the example. -/
+private abbrev bpcharTable : Table Postgres := ⟨"b", [.bpchar]⟩
+
+/-- The predicate `s = 'a'` on a row of `bpcharTable`. -/
+private abbrev sIsA : Expr Postgres [.row [.bpchar]] Postgres.boolTy :=
+  .eq (.var (.here .here)) (.lit (some ("a" : String)))
+
+/-- Concrete example at `bpchar`: `s = 'a'` still respects keys (`eqIsKeyEq .bpchar = true`),
+even though `keyIsId .bpchar = false` (`'a'` and `'a  '` share a grouping key). -/
+example : Equiv (Γ := []) [] (.filter (.distinct (.scan bpcharTable)) sIsA)
+    (.distinct (.filter (.scan bpcharTable) sIsA)) :=
+  filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
+
+/-- Witness that `gkey .bpchar` is not injective (`keyIsId .bpchar = false`). -/
+example : Postgres.gkey .bpchar "a" = Postgres.gkey .bpchar "a  " ∧
+    ("a" : Postgres.Val .bpchar) ≠ "a  " :=
+  ⟨rfl, by decide⟩
 
 /-! ## Expressions that hold a plan need not be deterministic
 

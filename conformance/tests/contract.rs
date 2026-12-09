@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use conformance::protocol::{Change, FalsifyReport, Relation, ResultSet, Value};
 use conformance::raw::{
-    AggOp, JoinKind, Literal, Operator, Quant, RawAggCall, RawExpr, RawPlan, RawQuery, ScalarMode,
-    SetOpKind, SortKey, TypeName,
+    AggOp, IntervalParts, JoinKind, Literal, Operator, Quant, RawAggCall, RawExpr, RawPlan,
+    RawQuery, ScalarMode, SetOpKind, SortKey, TypeName,
 };
 use conformance::runner::{Engine, EngineError, Runner, default_program};
 
@@ -292,41 +292,57 @@ fn state_requests_and_type_names() {
                 TypeName::Real,
                 TypeName::Bpchar,
                 TypeName::Numeric,
+                TypeName::Date,
+                TypeName::Timestamp,
+                TypeName::Interval,
             ],
         })
         .unwrap();
     runner
         .apply(&Change::Insert {
             table: "r".into(),
-            columns: vec![0, 1, 2, 3],
+            columns: vec![0, 1, 2, 3, 4, 5, 6],
             query: query(
                 RawPlan::Values {
-                    arity: 4,
+                    arity: 7,
                     rows: vec![vec![
                         RawExpr::Lit(Literal::Int4(7)),
                         RawExpr::Lit(Literal::Real("1.5".into())),
                         RawExpr::Lit(Literal::Bpchar("ab  ".into())),
                         RawExpr::Lit(Literal::Numeric("12.30".into())),
+                        RawExpr::Lit(Literal::Date("1998-09-02".into())),
+                        RawExpr::Lit(Literal::Timestamp("2024-01-31 12:30:00".into())),
+                        RawExpr::Lit(Literal::Interval(IntervalParts {
+                            months: 0,
+                            days: 90,
+                            usec: 0,
+                        })),
                     ]],
                 },
-                4,
+                7,
             ),
         })
         .unwrap();
     assert_eq!(
-        runner.query(&query(RawPlan::Scan("r".into()), 4)),
+        runner.query(&query(RawPlan::Scan("r".into()), 7)),
         Ok(result(
             &[
                 TypeName::Int4,
                 TypeName::Real,
                 TypeName::Bpchar,
                 TypeName::Numeric,
+                TypeName::Date,
+                TypeName::Timestamp,
+                TypeName::Interval,
             ],
             vec![vec![
                 Value::Int(7),
                 Value::real(1.5),
                 Value::Text("ab  ".into()),
                 Value::numeric("12.30"),
+                Value::date("1998-09-02"),
+                Value::timestamp("2024-01-31 12:30:00"),
+                Value::interval(0, 90, 0),
             ]]
         ))
     );

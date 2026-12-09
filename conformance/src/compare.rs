@@ -15,7 +15,9 @@
 
 use md5::{Digest, Md5};
 
-use crate::protocol::{NumericText, RealBits, ResultSet, Value};
+use crate::protocol::{
+    DateText, IntervalValue, NumericText, RealBits, ResultSet, TimestampText, Value,
+};
 use crate::raw::TypeName;
 use crate::status::Status;
 use crate::suite::{QueryRecord, SortMode, TypeLetter};
@@ -45,7 +47,14 @@ fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
         TypeLetter::Integer => matches!(ty, TypeName::Int | TypeName::Int4),
         TypeLetter::Text => matches!(
             ty,
-            TypeName::Text | TypeName::Bpchar | TypeName::Int | TypeName::Int4 | TypeName::Numeric
+            TypeName::Text
+                | TypeName::Bpchar
+                | TypeName::Int
+                | TypeName::Int4
+                | TypeName::Numeric
+                | TypeName::Date
+                | TypeName::Timestamp
+                | TypeName::Interval
         ),
         TypeLetter::Real => matches!(ty, TypeName::Real | TypeName::Numeric),
     }
@@ -131,8 +140,23 @@ fn render(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
                 .collect(),
         ),
         (Value::Bool(b), TypeName::Bool) => Some(b.to_string()),
+        (Value::Date(DateText { date }), TypeName::Date) => Some(date.clone()),
+        (Value::Timestamp(TimestampText { timestamp }), TypeName::Timestamp) => {
+            Some(timestamp.clone())
+        }
+        (Value::Interval(IntervalValue { interval }), TypeName::Interval) => Some(format!(
+            "{}m {}d {}us",
+            interval.months, interval.days, interval.usec
+        )),
         (
-            Value::Int(_) | Value::Text(_) | Value::Bool(_) | Value::Real(_) | Value::Numeric(_),
+            Value::Int(_)
+            | Value::Text(_)
+            | Value::Bool(_)
+            | Value::Real(_)
+            | Value::Numeric(_)
+            | Value::Date(_)
+            | Value::Timestamp(_)
+            | Value::Interval(_),
             _,
         ) => None,
     }

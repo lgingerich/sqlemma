@@ -133,6 +133,9 @@ private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x :
     exact (Std.OrientedOrd.eq_swap
       (a := y.coeff * Int.ofNat (10 ^ x.scale))
       (b := x.coeff * Int.ofNat (10 ^ y.scale))).symm
+  | date => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
+  | timestamp => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
+  | interval => exact (Std.OrientedOrd.eq_swap (a := intervalKey y) (b := intervalKey x)).symm
 
 private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
     cmp t x y ≠ .gt → cmp t y z ≠ .gt → cmp t x z ≠ .gt := by
@@ -146,6 +149,9 @@ private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
     exact cmpText_le_trans (stripTrailingSpaces x).toList
       (stripTrailingSpaces y).toList (stripTrailingSpaces z).toList
   | numeric => exact cmpNumeric_le_trans x y z
+  | date => exact compareInt_le_trans x y z
+  | timestamp => exact compareInt_le_trans x y z
+  | interval => exact compareInt_le_trans (intervalKey x) (intervalKey y) (intervalKey z)
 
 private theorem strict1_of_hasNull {a r : Ty}
     (f : Val a → Except Unit (Option (Val r)))
@@ -221,12 +227,15 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | neg | neg4 | negR | negN | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
   | bpcharToText | textToBpchar | padBpchar _
   | int4ToNumeric | intToNumeric | numericToReal | numericToInt4 | numericToInt | realToNumeric
-  | castNumeric _ _ =>
+  | castNumeric _ _
+  | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _ =>
     exact strict1_of_hasNull _ xs h
   | add | sub | mul | div | mod
   | add4 | sub4 | mul4 | div4 | mod4
   | addR | subR | mulR | divR
   | addN | subN | mulN | divN | modN
+  | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
+  | dateAddInt4 | dateSubInt4 | dateSubDate | addInterval | subInterval
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_of_hasNull _ xs h
 
@@ -239,23 +248,28 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | addR | subR | mulR | divR
   | divN | modN
   | intToInt4 | realToInt4 | realToInt | padBpchar _
-  | numericToInt4 | numericToInt | realToNumeric | castNumeric _ _ => cases hf
+  | numericToInt4 | numericToInt | realToNumeric | castNumeric _ _
+  | dateSubDate => cases hf
   | pos | pos4 | posR | posN =>
     cases xs with
     | cons x xs =>
       cases xs with
       | nil => intro h; cases h
   | negR | negN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | numericToReal
-  | bpcharToText | textToBpchar =>
+  | bpcharToText | textToBpchar
+  | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _ =>
     exact strict1_ne_error _ (fun _ h => by cases h) xs
-  | addN | subN | mulN | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
+  | addN | subN | mulN
+  | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
+  | dateAddInt4 | dateSubInt4 | addInterval | subInterval
+  | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_ne_error _ (fun _ _ h => by cases h) xs
 
 private theorem keyIsId_spec (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : gkey t x = gkey t y) : x = y := by
   cases t with
-  | int | text | bool | int4 => exact h
-  | real | bpchar | numeric => cases ht
+  | int | text | bool | int4 | date | timestamp => exact h
+  | real | bpchar | numeric | interval => cases ht
 
 private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs = ys
   | [], [], _ => rfl
@@ -276,7 +290,7 @@ private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs
 private theorem cmp_eq_of_keyIsId (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : cmp t x y = .eq) : x = y := by
   cases t with
-  | real | bpchar | numeric => cases ht
+  | real | bpchar | numeric | interval => cases ht
   | bool => cases x <;> cases y <;> first | rfl | cases h
   | int =>
     simp only [cmp] at h
@@ -290,6 +304,12 @@ private theorem cmp_eq_of_keyIsId (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     exact Int32.toInt_inj.mp hi
   | text =>
     exact String.toList_injective (cmpText_eq x.toList y.toList h)
+  | date =>
+    simp only [cmp] at h
+    exact (Std.LawfulEqCmp.compare_eq_iff_eq (α := Int) (a := x) (b := y)).mp h
+  | timestamp =>
+    simp only [cmp] at h
+    exact (Std.LawfulEqCmp.compare_eq_iff_eq (α := Int) (a := x) (b := y)).mp h
 
 private theorem countNonNull_perm {t : Ty} {xs ys : List (Args [t])}
     (h : xs.Perm ys) : countNonNull xs = countNonNull ys := by
@@ -741,6 +761,37 @@ example : Equiv (Γ := []) [] (.filter (.distinct (.scan numericTable)) vIsOne)
 /-- Witness that `gkey .numeric` is not injective (`keyIsId .numeric = false`). -/
 example : Postgres.gkey .numeric ⟨10, 1⟩ = Postgres.gkey .numeric ⟨100, 2⟩ ∧
     (⟨10, 1⟩ : Postgres.Val .numeric) ≠ ⟨100, 2⟩ :=
+  ⟨rfl, by decide⟩
+
+/-- A base table `d` with one `date` column, for the example. -/
+private abbrev dateTable : Table Postgres := ⟨"d", [.date]⟩
+
+/-- The predicate `d = 2000-01-01` on a row of `dateTable`. -/
+private abbrev dIsEpoch : Expr Postgres [.row [.date]] Postgres.boolTy :=
+  .eq (.var (.here .here)) (.lit (some (0 : Int)))
+
+/-- Concrete example at `date`: `d = 2000-01-01` respects keys and `keyIsId .date = true`. -/
+example : Equiv (Γ := []) [] (.filter (.distinct (.scan dateTable)) dIsEpoch)
+    (.distinct (.filter (.scan dateTable) dIsEpoch)) :=
+  filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
+
+/-- A base table `iv` with one `interval` column, for the example. -/
+private abbrev intervalTable : Table Postgres := ⟨"iv", [.interval]⟩
+
+/-- The predicate `iv = 1 day` on a row of `intervalTable`. -/
+private abbrev ivIsOneDay : Expr Postgres [.row [.interval]] Postgres.boolTy :=
+  .eq (.var (.here .here)) (.lit (some (⟨0, 1, 0⟩ : Postgres.Interval)))
+
+/-- Concrete example at `interval`: `iv = 1 day` still respects keys (`eqIsKeyEq .interval = true`),
+even though `keyIsId .interval = false` (`1 day` and `24 hours` share a grouping key). -/
+example : Equiv (Γ := []) [] (.filter (.distinct (.scan intervalTable)) ivIsOneDay)
+    (.distinct (.filter (.scan intervalTable) ivIsOneDay)) :=
+  filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
+
+/-- Witness that `gkey .interval` is not injective (`keyIsId .interval = false`):
+`1 day` (`⟨0, 1, 0⟩`) and `24 hours` (`⟨0, 0, 86400000000⟩`) share a grouping key. -/
+example : Postgres.gkey .interval ⟨0, 1, 0⟩ = Postgres.gkey .interval ⟨0, 0, 86400000000⟩ ∧
+    (⟨0, 1, 0⟩ : Postgres.Val .interval) ≠ ⟨0, 0, 86400000000⟩ :=
   ⟨rfl, by decide⟩
 
 /-! ## Expressions that hold a plan need not be deterministic

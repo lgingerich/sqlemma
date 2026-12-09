@@ -12,6 +12,8 @@ numbers (`float8`/`double precision`/`real`), together with explicit numeric cas
 M5.1 adds blank-padded character strings (`CHAR(n)` / `bpchar`, PostgreSQL manual §8.3).
 M5.2 adds arbitrary-precision exact decimal numbers (`NUMERIC`/`DECIMAL`, PostgreSQL
 manual §8.1.2).
+M5.3 adds temporal types (`DATE`, `TIMESTAMP` without time zone, `INTERVAL`, PostgreSQL
+manual §8.5) and `EXTRACT` (PostgreSQL manual §9.9.1).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -85,6 +87,22 @@ conformance corpus (`testdata/sqllogictest`):
     (SQLSTATE 22001) if remaining length exceeds `n`, and otherwise right-pads
     with ASCII spaces to `n` characters.
 * **Booleans:** `FALSE` sorts before `TRUE`.
+* **Temporal types (`date`, `timestamp`, `interval`, PostgreSQL manual §8.5, §9.9):**
+  - `date` is proleptic Gregorian days since `2000-01-01` (PostgreSQL `DateADT` epoch).
+    `gkey` is identity (`keyIsId .date = true`, `eqIsKeyEq .date = true`).
+  - `timestamp` (without time zone) is microseconds since `2000-01-01 00:00:00`
+    (PostgreSQL `Timestamp`). `gkey` is identity (`keyIsId .timestamp = true`,
+    `eqIsKeyEq .timestamp = true`).
+  - `interval` is a 3-component structure `⟨months, days, usec⟩` (PostgreSQL `Interval`).
+    Grouping and comparison use `intervalKey i = months * 30 * 86400000000 + days * 86400000000 + usec`
+    (PostgreSQL `interval_cmp_internal`: 1 month = 30 days, 1 day = 24 hours), so
+    `1 day` (`⟨0, 1, 0⟩`) and `24 hours` (`⟨0, 0, 86400000000⟩`) share a grouping key
+    yet remain distinct values (`keyIsId .interval = false`, `eqIsKeyEq .interval = true`).
+  - `date ± interval` and `timestamp ± interval` add months first with end-of-month
+    clamping (e.g., `2024-01-31 + 1 month = 2024-02-29`), then days, then microseconds,
+    returning `timestamp`. `date ± int4` adds/subtracts days returning `date`.
+    `date - date` returns `int4` (checked for 32-bit signed range).
+  - `EXTRACT(field FROM date/timestamp)` returns exact `numeric` (PostgreSQL 14+ §9.9.1).
 * **Default `NULL` ordering:** `NULL` sorts as larger than any non-null value
   (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`), set explicitly on every
   `SortKey` by the conformance front end.
@@ -157,10 +175,162 @@ def Numeric.toString (x : Numeric) : String :=
 def cmpNumeric (a b : Numeric) : Ordering :=
   compare (a.coeff * Int.ofNat (10 ^ b.scale)) (b.coeff * Int.ofNat (10 ^ a.scale))
 
+/-- Microseconds per second, minute, hour, and day. -/
+def usecPerSec : Int := 1000000
+def usecPerMin : Int := 60 * usecPerSec
+def usecPerHour : Int := 3600 * usecPerSec
+def usecPerDay : Int := 86400 * usecPerSec
+
+/-- A PostgreSQL `INTERVAL` value with three components: months, days, and microseconds
+(PostgreSQL manual §8.5.4, `Interval` in `datatype/timestamp.h`). Grouping and comparison
+convert 1 month to 30 days and 1 day to 24 hours (`interval_cmp_internal`), so `1 day`
+(`⟨0, 1, 0⟩`) and `24 hours` (`⟨0, 0, 86400000000⟩`) share a grouping key yet remain
+distinct values (`keyIsId .interval = false`, `eqIsKeyEq .interval = true`). -/
+structure Interval where
+  months : Int
+  days : Int
+  usec : Int
+  deriving DecidableEq, Repr
+
+/-- Total microsecond key of an `Interval` for grouping and comparison
+(`interval_cmp_internal`: 1 month = 30 days, 1 day = 24 hours). -/
+def intervalKey (i : Interval) : Int :=
+  i.months * (30 * usecPerDay) + i.days * usecPerDay + i.usec
+
+/-- Negate all three components of an `Interval`. -/
+def negInterval (i : Interval) : Interval :=
+  ⟨-i.months, -i.days, -i.usec⟩
+
+/-- Proleptic Gregorian leap-year predicate. -/
+def isLeapYear (y : Int) : Bool :=
+  Int.emod y 4 == 0 && (Int.emod y 100 != 0 || Int.emod y 400 == 0)
+
+/-- Number of days in month `m` (1..12) of proleptic Gregorian year `y`. -/
+def daysInMonth (y : Int) (m : Nat) : Nat :=
+  match m with
+  | 1 | 3 | 5 | 7 | 8 | 10 | 12 => 31
+  | 4 | 6 | 9 | 11 => 30
+  | 2 => if isLeapYear y then 29 else 28
+  | _ => 0
+
+/-- Proleptic Gregorian days since `2000-01-01` (PostgreSQL `DateADT` epoch) for
+civil date `(y, m, d)`, using Howard Hinnant's civil-date algorithm. -/
+def daysFromCivil (y : Int) (m d : Nat) : Int :=
+  let y' : Int := if m ≤ 2 then y - 1 else y
+  let era : Int := Int.ediv y' 400
+  let yoe : Nat := (y' - era * 400).toNat
+  let m' : Nat := if m > 2 then m - 3 else m + 9
+  let doy : Nat := (153 * m' + 2) / 5 + d - 1
+  let doe : Nat := yoe * 365 + yoe / 4 - yoe / 100 + doy
+  era * 146097 + Int.ofNat doe - 730425
+
+/-- Civil date `(year, month, day)` in the proleptic Gregorian calendar for `z` days
+since `2000-01-01`, inverse of `daysFromCivil`. -/
+def civilFromDays (z : Int) : Int × Nat × Nat :=
+  let z' : Int := z + 730425
+  let era : Int := Int.ediv z' 146097
+  let doe : Nat := (z' - era * 146097).toNat
+  let yoe : Nat := (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+  let y : Int := Int.ofNat yoe + era * 400
+  let doy : Nat := doe - (365 * yoe + yoe / 4 - yoe / 100)
+  let mp : Nat := (5 * doy + 2) / 153
+  let d : Nat := doy - (153 * mp + 2) / 5 + 1
+  let m : Nat := if mp < 10 then mp + 3 else mp - 9
+  let year : Int := if m ≤ 2 then y + 1 else y
+  (year, m, d)
+
+/-- Add `deltaMonths` to a `date` (days since `2000-01-01`), clamping the day of month
+to the target month's length (e.g. `2024-01-31 + 1 month = 2024-02-29`). -/
+def addMonthsClamped (days : Int) (deltaMonths : Int) : Int :=
+  let (y, m, d) := civilFromDays days
+  let totalMonths : Int := y * 12 + Int.ofNat (m - 1) + deltaMonths
+  let newY : Int := Int.ediv totalMonths 12
+  let newM : Nat := (Int.emod totalMonths 12).toNat + 1
+  let newD : Nat := min d (daysInMonth newY newM)
+  daysFromCivil newY newM newD
+
+/-- Add an `Interval` to a `timestamp` (microseconds since `2000-01-01 00:00:00`):
+adds `months` with end-of-month clamping, then `days`, then `usec`. -/
+def addIntervalToTimestamp (ts : Int) (iv : Interval) : Int :=
+  let day : Int := Int.ediv ts usecPerDay
+  let tod : Int := Int.emod ts usecPerDay
+  let day' : Int := addMonthsClamped day iv.months + iv.days
+  day' * usecPerDay + tod + iv.usec
+
+/-- Pad a natural number with leading `'0'`s to at least `width` characters. -/
+def padNat (width n : Nat) : String :=
+  let s := Nat.repr n
+  if s.length < width then String.ofList (List.replicate (width - s.length) '0') ++ s
+  else s
+
+/-- Format a `date` (days since `2000-01-01`) as `YYYY-MM-DD`. Injective on `Int`. -/
+def formatDate (days : Int) : String :=
+  let (y, m, d) := civilFromDays days
+  let yStr := if y < 0 then "-" ++ padNat 4 y.natAbs else padNat 4 y.toNat
+  s!"{yStr}-{padNat 2 m}-{padNat 2 d}"
+
+/-- Strip trailing `'0'` characters from a character list. -/
+def dropTrailingZeros (cs : List Char) : List Char :=
+  (cs.reverse.dropWhile (· == '0')).reverse
+
+/-- Format a `timestamp` (microseconds since `2000-01-01 00:00:00`) as
+`YYYY-MM-DD HH:MM:SS` (or `YYYY-MM-DD HH:MM:SS.ffffff` with trailing fractional zeros
+stripped when sub-second microseconds are non-zero). Injective on `Int`. -/
+def formatTimestamp (ts : Int) : String :=
+  let day : Int := Int.ediv ts usecPerDay
+  let tod : Nat := (Int.emod ts usecPerDay).toNat
+  let hh : Nat := tod / 3600000000
+  let mm : Nat := (tod / 60000000) % 60
+  let ss : Nat := (tod / 1000000) % 60
+  let us : Nat := tod % 1000000
+  let base := s!"{formatDate day} {padNat 2 hh}:{padNat 2 mm}:{padNat 2 ss}"
+  if us == 0 then base
+  else
+    let frac := String.ofList (dropTrailingZeros (padNat 6 us).toList)
+    s!"{base}.{frac}"
+
+/-- Fields supported by `EXTRACT(field FROM date/timestamp)` (PostgreSQL manual §9.9.1). -/
+inductive DatePart where
+  | year
+  | month
+  | day
+  | quarter
+  | dow
+  | doy
+  | hour
+  | minute
+  | second
+  deriving DecidableEq, Repr
+
+/-- Extract a `DatePart` from a `date` (days since `2000-01-01`), returning exact
+`Numeric` (PostgreSQL 14+ manual §9.9.1). `2000-01-01` is Saturday (`dow = 6`). -/
+def evalExtractDate (p : DatePart) (days : Int) : Numeric :=
+  let (y, m, d) := civilFromDays days
+  match p with
+  | .year => ⟨y, 0⟩
+  | .month => ⟨Int.ofNat m, 0⟩
+  | .day => ⟨Int.ofNat d, 0⟩
+  | .quarter => ⟨Int.ofNat ((m - 1) / 3 + 1), 0⟩
+  | .dow => ⟨Int.emod (days + 6) 7, 0⟩
+  | .doy => ⟨days - daysFromCivil y 1 1 + 1, 0⟩
+  | .hour | .minute | .second => ⟨0, 0⟩
+
+/-- Extract a `DatePart` from a `timestamp` (microseconds since `2000-01-01 00:00:00`),
+returning exact `Numeric` (PostgreSQL 14+ manual §9.9.1). -/
+def evalExtractTimestamp (p : DatePart) (ts : Int) : Numeric :=
+  let day : Int := Int.ediv ts usecPerDay
+  let tod : Nat := (Int.emod ts usecPerDay).toNat
+  match p with
+  | .year | .month | .day | .quarter | .dow | .doy => evalExtractDate p day
+  | .hour => ⟨Int.ofNat (tod / 3600000000), 0⟩
+  | .minute => ⟨Int.ofNat ((tod / 60000000) % 60), 0⟩
+  | .second => Numeric.normalize ⟨Int.ofNat (tod % 60000000), 6⟩
+
 /-- The column types of `Postgres`: 64-bit `int` (`bigint`/`int8`), `text`,
 `bool`, 32-bit `int4` (`integer`/`int`), 64-bit IEEE-754 `real` (`float8`),
-blank-padded character strings `bpchar` (`CHAR(n)`), and exact decimals
-`numeric` (`NUMERIC`/`DECIMAL`). -/
+blank-padded character strings `bpchar` (`CHAR(n)`), exact decimals `numeric`
+(`NUMERIC`/`DECIMAL`), and temporal types `date`, `timestamp` (without time zone),
+and `interval`. -/
 inductive Ty where
   | int
   | text
@@ -169,10 +339,14 @@ inductive Ty where
   | real
   | bpchar
   | numeric
+  | date
+  | timestamp
+  | interval
   deriving DecidableEq, Repr
 
 /-- Non-null values: 64-bit integers, strings, Booleans, 32-bit integers,
-64-bit IEEE-754 floats, blank-padded strings, and exact decimals. -/
+64-bit IEEE-754 floats, blank-padded strings, exact decimals, proleptic Gregorian
+days since `2000-01-01`, microseconds since `2000-01-01 00:00:00`, and intervals. -/
 def Val : Ty → Type
   | .int => Int64
   | .text => String
@@ -181,6 +355,9 @@ def Val : Ty → Type
   | .real => Float
   | .bpchar => String
   | .numeric => Numeric
+  | .date => Int
+  | .timestamp => Int
+  | .interval => Interval
 
 /-- Decidable identity on IEEE-754 `Float` via `Float.toBits` (exact bit-pattern
 equality, distinguishing `-0.0` from `+0.0`). -/
@@ -203,6 +380,9 @@ instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .real => floatDecEq
   | .bpchar => inferInstanceAs (DecidableEq String)
   | .numeric => inferInstanceAs (DecidableEq Numeric)
+  | .date => inferInstanceAs (DecidableEq Int)
+  | .timestamp => inferInstanceAs (DecidableEq Int)
+  | .interval => inferInstanceAs (DecidableEq Interval)
 
 /-- Drop trailing ASCII space (`' '`) characters from a character list,
 matching PostgreSQL `bpchar` trailing-space semantics (`bcTruelen` in
@@ -233,10 +413,11 @@ def realOrderKey (x : Float) : Int :=
   else if (bits >>> 63) == 0 then Int.ofNat mag.toNat
   else -(Int.ofNat mag.toNat)
 
-/-- Grouping-key type: value identity for `int`, `text`, `bool`, `int4`,
-`realOrderKey` (`Int`) for `real` (identifying `-0.0` with `+0.0` and all `NaN`s),
-`stripTrailingSpaces` (`String`) for `bpchar`, and `Numeric.normalize` (`Numeric`)
-for `numeric` (identifying `1.0` with `1.00`). -/
+/-- Grouping-key type: value identity for `int`, `text`, `bool`, `int4`, `date`, `timestamp`;
+`realOrderKey` (`Int`) for `real` (identifying `-0.0` with `+0.0` and all `NaN`s);
+`stripTrailingSpaces` (`String`) for `bpchar`; `Numeric.normalize` (`Numeric`) for `numeric`
+(identifying `1.0` with `1.00`); and `intervalKey` (`Int`) for `interval` (identifying
+`1 day` with `24 hours`). -/
 def GKey : Ty → Type
   | .int => Int64
   | .text => String
@@ -245,6 +426,9 @@ def GKey : Ty → Type
   | .real => Int
   | .bpchar => String
   | .numeric => Numeric
+  | .date => Int
+  | .timestamp => Int
+  | .interval => Int
 
 instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .int => inferInstanceAs (DecidableEq Int64)
@@ -254,6 +438,9 @@ instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .real => inferInstanceAs (DecidableEq Int)
   | .bpchar => inferInstanceAs (DecidableEq String)
   | .numeric => inferInstanceAs (DecidableEq Numeric)
+  | .date => inferInstanceAs (DecidableEq Int)
+  | .timestamp => inferInstanceAs (DecidableEq Int)
+  | .interval => inferInstanceAs (DecidableEq Int)
 
 /-- The grouping key of a non-null value. -/
 def gkey : (t : Ty) → Val t → GKey t
@@ -264,6 +451,9 @@ def gkey : (t : Ty) → Val t → GKey t
   | .real, v => realOrderKey v
   | .bpchar, v => stripTrailingSpaces v
   | .numeric, v => Numeric.normalize v
+  | .date, v => v
+  | .timestamp, v => v
+  | .interval, v => intervalKey v
 
 /-- Lexicographic comparison of strings by Unicode scalar value (`C` collation). -/
 def cmpText : List Char → List Char → Ordering
@@ -283,6 +473,9 @@ def cmp : (t : Ty) → Val t → Val t → Ordering
   | .real, x, y => compare (realOrderKey x) (realOrderKey y)
   | .bpchar, x, y => cmpText (String.toList (stripTrailingSpaces x)) (String.toList (stripTrailingSpaces y))
   | .numeric, x, y => cmpNumeric x y
+  | .date, (x : Int), (y : Int) => compare x y
+  | .timestamp, (x : Int), (y : Int) => compare x y
+  | .interval, x, y => compare (intervalKey x) (intervalKey y)
 
 /-- The scalar functions of `Postgres`. -/
 inductive Op : List Ty → Ty → Type where
@@ -384,6 +577,34 @@ inductive Op : List Ty → Ty → Type where
   | realToNumeric : Op [.real] .numeric
   /-- Precision/scale cast `NUMERIC(p, s)` (round half away from zero to scale `s`, checked). -/
   | castNumeric (p s : Nat) : Op [.numeric] .numeric
+  /-- Widening cast `date → timestamp` (midnight `00:00:00`). -/
+  | dateToTimestamp : Op [.date] .timestamp
+  /-- Narrowing cast `timestamp → date` (floor division by microseconds per day). -/
+  | timestampToDate : Op [.timestamp] .date
+  /-- `date + interval → timestamp`. -/
+  | dateAddInterval : Op [.date, .interval] .timestamp
+  /-- `date - interval → timestamp`. -/
+  | dateSubInterval : Op [.date, .interval] .timestamp
+  /-- `timestamp + interval → timestamp`. -/
+  | timestampAddInterval : Op [.timestamp, .interval] .timestamp
+  /-- `timestamp - interval → timestamp`. -/
+  | timestampSubInterval : Op [.timestamp, .interval] .timestamp
+  /-- `date + int4 → date` (add days). -/
+  | dateAddInt4 : Op [.date, .int4] .date
+  /-- `date - int4 → date` (subtract days). -/
+  | dateSubInt4 : Op [.date, .int4] .date
+  /-- `date - date → int4` (difference in days, checked for 32-bit range). -/
+  | dateSubDate : Op [.date, .date] .int4
+  /-- Unary `-` on `interval`. -/
+  | negIntervalOp : Op [.interval] .interval
+  /-- `+` on `interval`. -/
+  | addInterval : Op [.interval, .interval] .interval
+  /-- `-` on `interval`. -/
+  | subInterval : Op [.interval, .interval] .interval
+  /-- `EXTRACT(p FROM date) → numeric`. -/
+  | extractDate (p : DatePart) : Op [.date] .numeric
+  /-- `EXTRACT(p FROM timestamp) → numeric`. -/
+  | extractTimestamp (p : DatePart) : Op [.timestamp] .numeric
   deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
@@ -691,6 +912,43 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
     strict1 (a := .real) (r := .numeric) floatToNumeric xs
   | .castNumeric p s, xs =>
     strict1 (a := .numeric) (r := .numeric) (evalCastNumeric p s) xs
+  | .dateToTimestamp, xs =>
+    strict1 (a := .date) (r := .timestamp) (fun (d : Int) => .ok (some (d * usecPerDay))) xs
+  | .timestampToDate, xs =>
+    strict1 (a := .timestamp) (r := .date) (fun (ts : Int) => .ok (some (Int.ediv ts usecPerDay))) xs
+  | .dateAddInterval, xs =>
+    strict2 (a := .date) (b := .interval) (r := .timestamp)
+      (fun (d : Int) (iv : Interval) => .ok (some (addIntervalToTimestamp (d * usecPerDay) iv))) xs
+  | .dateSubInterval, xs =>
+    strict2 (a := .date) (b := .interval) (r := .timestamp)
+      (fun (d : Int) (iv : Interval) => .ok (some (addIntervalToTimestamp (d * usecPerDay) (negInterval iv)))) xs
+  | .timestampAddInterval, xs =>
+    strict2 (a := .timestamp) (b := .interval) (r := .timestamp)
+      (fun (ts : Int) (iv : Interval) => .ok (some (addIntervalToTimestamp ts iv))) xs
+  | .timestampSubInterval, xs =>
+    strict2 (a := .timestamp) (b := .interval) (r := .timestamp)
+      (fun (ts : Int) (iv : Interval) => .ok (some (addIntervalToTimestamp ts (negInterval iv)))) xs
+  | .dateAddInt4, xs =>
+    strict2 (a := .date) (b := .int4) (r := .date)
+      (fun (d : Int) (n : Int32) => .ok (some (d + n.toInt))) xs
+  | .dateSubInt4, xs =>
+    strict2 (a := .date) (b := .int4) (r := .date)
+      (fun (d : Int) (n : Int32) => .ok (some (d - n.toInt))) xs
+  | .dateSubDate, xs =>
+    strict2 (a := .date) (b := .date) (r := .int4)
+      (fun (x y : Int) => checked4 (x - y)) xs
+  | .negIntervalOp, xs =>
+    strict1 (a := .interval) (r := .interval) (fun (iv : Interval) => .ok (some (negInterval iv))) xs
+  | .addInterval, xs =>
+    strict2 (a := .interval) (b := .interval) (r := .interval)
+      (fun (x y : Interval) => .ok (some ⟨x.months + y.months, x.days + y.days, x.usec + y.usec⟩)) xs
+  | .subInterval, xs =>
+    strict2 (a := .interval) (b := .interval) (r := .interval)
+      (fun (x y : Interval) => .ok (some ⟨x.months - y.months, x.days - y.days, x.usec - y.usec⟩)) xs
+  | .extractDate p, xs =>
+    strict1 (a := .date) (r := .numeric) (fun (d : Int) => .ok (some (evalExtractDate p d))) xs
+  | .extractTimestamp p, xs =>
+    strict1 (a := .timestamp) (r := .numeric) (fun (ts : Int) => .ok (some (evalExtractTimestamp p ts))) xs
 
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
@@ -705,11 +963,17 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .addR | .subR | .mulR | .divR
   | .divN | .modN
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
-  | .numericToInt4 | .numericToInt | .realToNumeric | .castNumeric _ _ => false
+  | .numericToInt4 | .numericToInt | .realToNumeric | .castNumeric _ _
+  | .dateSubDate => false
   | .pos | .pos4 | .posR | .negR
   | .posN | .negN | .addN | .subN | .mulN
   | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .numericToReal
   | .bpcharToText | .textToBpchar
+  | .dateToTimestamp | .timestampToDate
+  | .dateAddInterval | .dateSubInterval | .timestampAddInterval | .timestampSubInterval
+  | .dateAddInt4 | .dateSubInt4
+  | .negIntervalOp | .addInterval | .subInterval
+  | .extractDate _ | .extractTimestamp _
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
 
 /-- SQL `=` on non-null values coincides with grouping-key equality at every
@@ -718,12 +982,13 @@ ignored at `bpchar`; trailing fractional zeros ignored at `numeric`). -/
 def evalEq (t : Ty) (x y : Val t) : Except Unit (Option Bool) :=
   .ok (some (decide (gkey t x = gkey t y)))
 
-/-- `gkey` is injective on `int`, `int4`, `text` and `bool`, but not on `real`
-(`-0.0` and `+0.0` share grouping key `0`), `bpchar` (`'a'` and `'a '` share
-grouping key `'a'`), or `numeric` (`1.0` and `1.00` share grouping key `1`). -/
+/-- `gkey` is injective on `int`, `int4`, `text`, `bool`, `date`, and `timestamp`,
+but not on `real` (`-0.0` and `+0.0` share grouping key `0`), `bpchar` (`'a'` and
+`'a '` share grouping key `'a'`), `numeric` (`1.0` and `1.00` share grouping key `1`),
+or `interval` (`1 day` and `24 hours` share grouping key `86400000000`). -/
 def keyIsId : Ty → Bool
-  | .real | .bpchar | .numeric => false
-  | .int | .text | .bool | .int4 => true
+  | .real | .bpchar | .numeric | .interval => false
+  | .int | .text | .bool | .int4 | .date | .timestamp => true
 
 /-- Aggregate functions of `Postgres` (`SPEC.md` §5):
 * `countStar` (`COUNT(*)`) and `count t` (`COUNT(x)`) return 64-bit `int` (`bigint`).

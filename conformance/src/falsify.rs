@@ -187,6 +187,12 @@ fn show_value(value: &Value) -> String {
         Value::Text(s) => format!("'{s}'"),
         Value::Real(bits) => format!("{}", f64::from_bits(bits.real)),
         Value::Numeric(n) => n.numeric.clone(),
+        Value::Date(d) => format!("DATE '{}'", d.date),
+        Value::Timestamp(ts) => format!("TIMESTAMP '{}'", ts.timestamp),
+        Value::Interval(iv) => format!(
+            "INTERVAL '{}m {}d {}us'",
+            iv.interval.months, iv.interval.days, iv.interval.usec
+        ),
     }
 }
 

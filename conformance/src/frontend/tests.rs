@@ -866,8 +866,8 @@ fn create_table_and_insert() {
             Reject::Unsupported("column option Default".into()),
         ),
         (
-            "CREATE TABLE t5(x DATE)",
-            Reject::Unsupported("type Date".into()),
+            "CREATE TABLE t5(x TIME)",
+            Reject::Unsupported("type Time".into()),
         ),
         (
             "CREATE TABLE t5 AS SELECT 1",

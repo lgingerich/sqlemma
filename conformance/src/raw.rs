@@ -19,6 +19,9 @@ pub enum TypeName {
     Real,
     Bpchar,
     Numeric,
+    Date,
+    Timestamp,
+    Interval,
 }
 
 /// The wire name, as serde writes it, so that it is spelled in one place.
@@ -26,6 +29,15 @@ impl fmt::Display for TypeName {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_wire_name(self, f)
     }
+}
+
+/// The three components of a PostgreSQL `INTERVAL` on the wire: months, days, and microseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntervalParts {
+    pub months: i64,
+    pub days: i64,
+    pub usec: i64,
 }
 
 /// A literal: its canonical type and value. A real literal carries its source text, because the
@@ -40,6 +52,9 @@ pub enum Literal {
     Real(String),
     Bpchar(String),
     Numeric(String),
+    Date(String),
+    Timestamp(String),
+    Interval(IntervalParts),
 }
 
 /// An operator of SQL syntax, by canonical name. Operators are not SQL functions: a function
@@ -64,6 +79,24 @@ pub enum Operator {
     Ge,
     /// `<>`.
     Ne,
+    #[serde(rename = "extract_year")]
+    ExtractYear,
+    #[serde(rename = "extract_month")]
+    ExtractMonth,
+    #[serde(rename = "extract_day")]
+    ExtractDay,
+    #[serde(rename = "extract_quarter")]
+    ExtractQuarter,
+    #[serde(rename = "extract_dow")]
+    ExtractDow,
+    #[serde(rename = "extract_doy")]
+    ExtractDoy,
+    #[serde(rename = "extract_hour")]
+    ExtractHour,
+    #[serde(rename = "extract_minute")]
+    ExtractMinute,
+    #[serde(rename = "extract_second")]
+    ExtractSecond,
 }
 
 /// A positional, untyped scalar expression.

@@ -424,7 +424,7 @@ mod tests {
     fn creates_tables_skips_loading_and_poisons_unrepresentable_tables() {
         let w = workload(
             "create table a (x integer not null);\n\
-             create table b (y date);\n\
+             create table b (y time);\n\
              copy a from 'a.tbl' delimiter '|';",
             &[
                 ("1", "select x from a"),

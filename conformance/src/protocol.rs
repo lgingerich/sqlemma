@@ -9,13 +9,13 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::raw::{RawQuery, TypeName};
+use crate::raw::{IntervalParts, RawQuery, TypeName};
 use crate::util::write_wire_name;
 
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 9;
+pub const PROTOCOL_VERSION: u64 = 10;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -82,10 +82,33 @@ pub struct NumericText {
     pub numeric: String,
 }
 
+/// A `DATE` value on the wire, formatted as `YYYY-MM-DD`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DateText {
+    pub date: String,
+}
+
+/// A `TIMESTAMP` value on the wire, formatted as `YYYY-MM-DD HH:MM:SS[.ffffff]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimestampText {
+    pub timestamp: String,
+}
+
+/// An `INTERVAL` value on the wire, carrying its three components.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IntervalValue {
+    pub interval: IntervalParts,
+}
+
 /// A result value. Floating-point values carry their exact IEEE-754 bit pattern as
-/// `{"real": <u64>}` and exact decimals carry their scale-preserving text as
-/// `{"numeric": "<text>"}` so `-0.0` vs `+0.0`, `1.0` vs `1.00`, `±Infinity` and `NaN`
-/// round-trip losslessly.
+/// `{"real": <u64>}`, exact decimals carry their scale-preserving text as
+/// `{"numeric": "<text>"}`, dates as `{"date": "YYYY-MM-DD"}`, timestamps as
+/// `{"timestamp": "YYYY-MM-DD HH:MM:SS[.ffffff]"}`, and intervals as
+/// `{"interval": {"months": ..., "days": ..., "usec": ...}}` so every value round-trips
+/// losslessly and injectively.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
@@ -95,6 +118,9 @@ pub enum Value {
     Text(String),
     Real(RealBits),
     Numeric(NumericText),
+    Date(DateText),
+    Timestamp(TimestampText),
+    Interval(IntervalValue),
 }
 
 impl Value {
@@ -106,6 +132,25 @@ impl Value {
     /// An exact decimal result value from its scale-preserving text.
     pub fn numeric(s: impl Into<String>) -> Value {
         Value::Numeric(NumericText { numeric: s.into() })
+    }
+
+    /// A `DATE` result value from its `YYYY-MM-DD` text.
+    pub fn date(s: impl Into<String>) -> Value {
+        Value::Date(DateText { date: s.into() })
+    }
+
+    /// A `TIMESTAMP` result value from its `YYYY-MM-DD HH:MM:SS[.ffffff]` text.
+    pub fn timestamp(s: impl Into<String>) -> Value {
+        Value::Timestamp(TimestampText {
+            timestamp: s.into(),
+        })
+    }
+
+    /// An `INTERVAL` result value from its `(months, days, usec)` components.
+    pub fn interval(months: i64, days: i64, usec: i64) -> Value {
+        Value::Interval(IntervalValue {
+            interval: IntervalParts { months, days, usec },
+        })
     }
 }
 

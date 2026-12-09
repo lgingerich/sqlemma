@@ -33,6 +33,10 @@ def cast (e : Json) (ty : String) : Json := json% {"cast": {"expr": $(e), "ty": 
 def txt (s : String) : Json := lit "text" s
 def bpchar (s : String) : Json := lit "bpchar" s
 def numeric (s : String) : Json := lit "numeric" s
+def date (s : String) : Json := lit "date" s
+def timestamp (s : String) : Json := lit "timestamp" s
+def interval (m d u : Int) : Json :=
+  lit "interval" (json% {"months": $(m), "days": $(d), "usec": $(u)})
 def bool (b : Bool) : Json := lit "bool" b
 def col (i : Nat) : Json := json% {"col": {"depth": 0, "index": $(i)}}
 def nul : Json := json% {"null": null}
@@ -194,7 +198,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":9}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":10}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -415,7 +419,7 @@ def quantQ (q : String) (p pred : Json) : Json :=
 #guard answer (query (values 2 [[int 1]]) 1) = fail "a row of 1 values in VALUES of arity 2"
 #guard answer (query (setOp "union" true (select [int 1]) (select [int 1, int 2])) 1)
   = fail "set operation sides have 1 and 2 columns"
-#guard answer (query (select [lit "date" "2020-01-01"]) 1) = fail "unknown type name date"
+#guard answer (query (select [lit "uuid" "00000000-0000-0000-0000-000000000000"]) 1) = fail "unknown type name uuid"
 #guard answer (query (select [lit "int" "1"]) 1) = fail "an int literal needs a JSON integer"
 #guard answer (query (select [int 9223372036854775808]) 1)
   = fail "integer literal 9223372036854775808 is outside the 64-bit range"
@@ -685,5 +689,27 @@ def setupNumeric : List String :=
 -- `SUM` and `AVG` on `numeric`
 #guard last (setupNumeric ++ [query (aggregate (scan "n") none [aggCall "sum" [0], aggCall "avg" [0]]) 2])
   = r#"{"rows":{"rows":[[{"numeric":"2.00"},{"numeric":"1.0000000000000000"}]],"types":["numeric","numeric"]}}"#
+
+/-! ### `date`, `timestamp`, `interval`, and `extract` (M5.3) -/
+
+def setupTemporal : List String :=
+  [create "d" ["date", "timestamp", "interval"],
+   insert "d" [0, 1, 2]
+     (values 3 [[date "1998-09-02", timestamp "2024-01-31 12:30:00", interval 0 90 0],
+                [date "1998-09-03", nul, interval 0 0 86400000000]]) 3]
+
+-- Rendering of `date`, `timestamp`, and `interval`
+#guard last (setupTemporal ++ [query (scan "d") 3])
+  = r#"{"rows":{"rows":[[{"date":"1998-09-02"},{"timestamp":"2024-01-31 12:30:00"},{"interval":{"days":90,"months":0,"usec":0}}],[{"date":"1998-09-03"},null,{"interval":{"days":0,"months":0,"usec":86400000000}}]],"types":["date","timestamp","interval"]}}"#
+-- TPC-H Q1 pattern: `date <= date '1998-12-01' - interval '90' day` (implicit `date → timestamp` promotion)
+#guard last (setupTemporal ++ [query (project (scan "d")
+    [op "le" [col 0, op "sub" [date "1998-12-01", interval 0 90 0]]]) 1])
+  = r#"{"rows":{"rows":[[true],[false]],"types":["bool"]}}"#
+-- `EXTRACT(YEAR FROM date)` returns `numeric`
+#guard last (setupTemporal ++ [query (project (scan "d") [op "extract_year" [col 0]]) 1])
+  = r#"{"rows":{"rows":[[{"numeric":"1998"}],[{"numeric":"1998"}]],"types":["numeric"]}}"#
+-- Explicit `CAST(timestamp AS date)`
+#guard last (setupTemporal ++ [query (project (scan "d") [cast (col 1) "date"]) 1])
+  = r#"{"rows":{"rows":[[{"date":"2024-01-31"}],[null]],"types":["date"]}}"#
 
 end Sqlemma.Tests.Runner

@@ -1,6 +1,6 @@
 //! SQL type names to the canonical type names of the wire protocol.
 
-use sqlparser::ast::{CharLengthUnits, CharacterLength, DataType, ExactNumberInfo};
+use sqlparser::ast::{CharLengthUnits, CharacterLength, DataType, ExactNumberInfo, TimezoneInfo};
 
 use super::{CharLimit, Result, unsupported};
 use crate::raw::TypeName;
@@ -70,6 +70,14 @@ pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<CharLimit>)
         | DataType::DoublePrecision
         | DataType::Float4
         | DataType::Float8 => Ok((TypeName::Real, None)),
+        DataType::Date => Ok((TypeName::Date, None)),
+        DataType::Timestamp(_, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
+            Ok((TypeName::Timestamp, None))
+        }
+        DataType::Timestamp(_, TimezoneInfo::WithTimeZone | TimezoneInfo::Tz) => {
+            unsupported("type Timestamp with time zone")
+        }
+        DataType::Interval { .. } => Ok((TypeName::Interval, None)),
         DataType::Table(..)
         | DataType::NamedTable { .. }
         | DataType::Nvarchar(..)
@@ -128,14 +136,11 @@ pub(crate) fn column_type(ty: &DataType) -> Result<(TypeName, Option<CharLimit>)
         | DataType::DoubleUnsigned(..)
         | DataType::DoublePrecisionUnsigned
         | DataType::Zerofill(..)
-        | DataType::Date
         | DataType::Date32
         | DataType::Time(..)
         | DataType::Datetime(..)
         | DataType::Datetime64(..)
-        | DataType::Timestamp(..)
         | DataType::TimestampNtz(..)
-        | DataType::Interval { .. }
         | DataType::JSON
         | DataType::JSONB
         | DataType::Regclass

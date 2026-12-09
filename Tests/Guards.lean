@@ -42,6 +42,12 @@ def vr (x : Float) : Option (Postgres.Val .real) := some x
 def vbpc (s : String) : Option (Postgres.Val .bpchar) := some s
 /-- A non-null exact decimal value (`coeff * 10^(-scale)`). -/
 def vnum (c : Int) (s : Nat) : Option (Postgres.Val .numeric) := some ⟨c, s⟩
+/-- A non-null date value (civil `(y, m, d)`). -/
+def vdate (y : Int) (m d : Nat) : Option (Postgres.Val .date) := some (daysFromCivil y m d)
+/-- A non-null timestamp value (microseconds since `2000-01-01 00:00:00`). -/
+def vts (us : Int) : Option (Postgres.Val .timestamp) := some us
+/-- A non-null interval value (`months`, `days`, `usec`). -/
+def viv (m d u : Int) : Option (Postgres.Val .interval) := some ⟨m, d, u⟩
 
 def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | _, none => "NULL"
@@ -52,6 +58,9 @@ def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | .real, some x => toString (α := Float) x
   | .bpchar, some x => x
   | .numeric, some x => x.toString
+  | .date, some x => formatDate x
+  | .timestamp, some x => formatTimestamp x
+  | .interval, some x => s!"{x.months}m {x.days}d {x.usec}us"
 
 def showRow : {s : Schema P} → Row P s → List String
   | [], .nil => []
@@ -603,9 +612,13 @@ def CI : Dialect := { Postgres with
       | .int4, v => v
       | .real, v => Postgres.realOrderKey v
       | .bpchar, v => Postgres.stripTrailingSpaces v
-      | .numeric, v => Postgres.Numeric.normalize v : Postgres.GKey t)
+      | .numeric, v => Postgres.Numeric.normalize v
+      | .date, v => v
+      | .timestamp, v => v
+      | .interval, v => Postgres.intervalKey v : Postgres.GKey t)
   eqIsKeyEq := fun (t : Postgres.Ty) => t != .text
-  keyIsId := fun (t : Postgres.Ty) => t != .text && t != .real && t != .bpchar && t != .numeric }
+  keyIsId := fun (t : Postgres.Ty) =>
+    t != .text && t != .real && t != .bpchar && t != .numeric && t != .interval }
 
 abbrev ITci : Schema CI := [Postgres.Ty.int, Postgres.Ty.text]
 
@@ -981,5 +994,88 @@ def numPlan : Plan P [] [.numeric] :=
 #guard Postgres.opErrorFree .numericToReal = true
 #guard Postgres.opErrorFree .numericToInt4 = false
 #guard (Plan.distinct numPlan).deterministic = false
+
+/-! ### M5.3: `DATE`, `TIMESTAMP`, `INTERVAL`, and `EXTRACT` (`Postgres`) -/
+
+def dt {Γ : Ctx P} (y : Int) (m d : Nat) : Expr P Γ .date := .lit (vdate y m d)
+def tsLit {Γ : Ctx P} (us : Int) : Expr P Γ .timestamp := .lit (vts us)
+def ivLit {Γ : Ctx P} (m d u : Int) : Expr P Γ .interval := .lit (viv m d u)
+
+-- Calendar round-trip and epoch
+#guard daysFromCivil 2000 1 1 = 0
+#guard civilFromDays 0 = (2000, 1, 1)
+#guard formatDate (daysFromCivil 1998 12 1) = "1998-12-01"
+#guard formatDate (daysFromCivil 2024 2 29) = "2024-02-29"
+#guard formatDate (daysFromCivil 1970 1 1) = "1970-01-01"
+
+-- `date ± interval`: leap-year clamping, TPC-H Q1 (`1998-12-01 - 90 days`), Q12 (`1994-01-01 + 1 year`)
+#guard runE (call2 .dateAddInterval (dt 2024 1 31) (ivLit 1 0 0)) = some [["2024-02-29 00:00:00"]]
+#guard runE (call2 .dateAddInterval (dt 2023 1 31) (ivLit 1 0 0)) = some [["2023-02-28 00:00:00"]]
+#guard runE (call2 .dateSubInterval (dt 1998 12 1) (ivLit 0 90 0)) = some [["1998-09-02 00:00:00"]]
+#guard runE (call2 .dateAddInterval (dt 1994 1 1) (ivLit 12 0 0)) = some [["1995-01-01 00:00:00"]]
+#guard runE (call2 .dateAddInterval (dt 2024 1 1) (null .interval)) = some [["NULL"]]
+#guard runE (call2 .dateSubInterval (null .date) (ivLit 0 1 0)) = some [["NULL"]]
+
+-- `date ± int4` and `date - date`
+#guard runE (call2 .dateAddInt4 (dt 2024 2 28) (int4 1)) = some [["2024-02-29"]]
+#guard runE (call2 .dateSubInt4 (dt 2024 3 1) (int4 1)) = some [["2024-02-29"]]
+#guard runE (call2 .dateSubDate (dt 2024 3 1) (dt 2024 2 28)) = some [["2"]]
+#guard runE (call2 .dateSubDate (dt 2024 1 1) (null .date)) = some [["NULL"]]
+
+-- `date ↔ timestamp` casts and `date ≤ timestamp` implicit widening
+#guard runE (.call .dateToTimestamp (.cons (dt 1998 9 2) .nil)) = some [["1998-09-02 00:00:00"]]
+#guard runE (.call .timestampToDate (.cons (tsLit (daysFromCivil 1998 9 2 * usecPerDay + 3600000000)) .nil))
+  = some [["1998-09-02"]]
+#guard runE (call2 (.le .timestamp) (.call .dateToTimestamp (.cons (dt 1998 9 2) .nil))
+  (call2 .dateSubInterval (dt 1998 12 1) (ivLit 0 90 0))) = some [["true"]]
+#guard runE (call2 (.le .timestamp) (.call .dateToTimestamp (.cons (dt 1998 9 3) .nil))
+  (call2 .dateSubInterval (dt 1998 12 1) (ivLit 0 90 0))) = some [["false"]]
+
+-- `timestamp ± interval` and `interval` arithmetic
+#guard runE (call2 .timestampAddInterval (tsLit (12 * usecPerHour + 500000)) (ivLit 0 1 (30 * usecPerMin)))
+  = some [["2000-01-02 12:30:00.5"]]
+#guard runE (call2 .timestampSubInterval (tsLit (12 * usecPerHour)) (ivLit 0 0 (13 * usecPerHour)))
+  = some [["1999-12-31 23:00:00"]]
+#guard runE (.call .negIntervalOp (.cons (ivLit 1 2 3) .nil)) = some [["-1m -2d -3us"]]
+#guard runE (call2 .addInterval (ivLit 1 2 3) (ivLit 4 5 6)) = some [["5m 7d 9us"]]
+#guard runE (call2 .subInterval (ivLit 5 7 9) (ivLit 1 2 3)) = some [["4m 5d 6us"]]
+
+-- `EXTRACT` on `date` and `timestamp`
+#guard runE (.call (.extractDate .year) (.cons (dt 1995 7 15) .nil)) = some [["1995"]]
+#guard runE (.call (.extractDate .month) (.cons (dt 1995 7 15) .nil)) = some [["7"]]
+#guard runE (.call (.extractDate .day) (.cons (dt 1995 7 15) .nil)) = some [["15"]]
+#guard runE (.call (.extractDate .quarter) (.cons (dt 1995 7 15) .nil)) = some [["3"]]
+#guard runE (.call (.extractDate .dow) (.cons (dt 2000 1 1) .nil)) = some [["6"]]
+#guard runE (.call (.extractDate .dow) (.cons (dt 2000 1 2) .nil)) = some [["0"]]
+#guard runE (.call (.extractDate .doy) (.cons (dt 2000 12 31) .nil)) = some [["366"]]
+#guard runE (.call (.extractDate .year) (.cons (null .date) .nil)) = some [["NULL"]]
+#guard runE (.call (.extractTimestamp .hour) (.cons (tsLit (14 * usecPerHour + 35 * usecPerMin + 42 * usecPerSec + 250000)) .nil))
+  = some [["14"]]
+#guard runE (.call (.extractTimestamp .minute) (.cons (tsLit (14 * usecPerHour + 35 * usecPerMin + 42 * usecPerSec + 250000)) .nil))
+  = some [["35"]]
+#guard runE (.call (.extractTimestamp .second) (.cons (tsLit (14 * usecPerHour + 35 * usecPerMin + 42 * usecPerSec + 250000)) .nil))
+  = some [["42.25"]]
+#guard runE (.call (.extractTimestamp .second) (.cons (tsLit (14 * usecPerHour + 35 * usecPerMin + 42 * usecPerSec)) .nil))
+  = some [["42"]]
+
+-- `interval` grouping: `1 day` and `24 hours` share a grouping key (`keyIsId .interval = false`)
+def ivPlan : Plan P [] [.interval] :=
+  .values (.cons (.cons (ivLit 0 1 0) .nil)
+    (.cons (.cons (ivLit 0 0 usecPerDay) .nil)
+    (.cons (.cons (ivLit 1 0 0) .nil)
+    (.cons (.cons (null .interval) .nil) .nil))))
+
+#guard runE (.eq (ivLit 0 1 0) (ivLit 0 0 usecPerDay)) = some [["true"]]
+#guard (run (.distinct ivPlan)).map List.length = some 3
+#guard run (.aggregate ivPlan (.keys (.cons .here .nil))
+  (.cons { args := [], op := .countStar, argCols := .nil, distinct := false, filter := none, order := [] } .nil))
+  = some [["0m 1d 0us", "2"], ["1m 0d 0us", "1"], ["NULL", "1"]]
+#guard Postgres.keyIsId .date = true
+#guard Postgres.keyIsId .timestamp = true
+#guard Postgres.keyIsId .interval = false
+#guard Postgres.opErrorFree .dateSubDate = false
+#guard Postgres.opErrorFree .dateAddInterval = true
+#guard Postgres.opErrorFree (.extractDate .year) = true
+#guard (Plan.distinct ivPlan).deterministic = false
 
 end Sqlemma.Tests

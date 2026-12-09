@@ -8,16 +8,20 @@ Type names, literals, implicit widening casts, explicit numeric casts, overload
 resolution and value rendering for the `Postgres` dialect.
 
 Numeric widening follows PostgreSQL's hierarchy `int4 < int (int8) < numeric < real (float8)`,
-and `bpchar` implicitly widens to `text` via `bpcharToText` (stripping trailing ASCII spaces).
+`bpchar` implicitly widens to `text` via `bpcharToText` (stripping trailing ASCII spaces),
+and `date` implicitly widens to `timestamp` via `dateToTimestamp`.
 Explicit casts (`CAST(e AS T)`, `e::T`) and `INSERT` assignment casts additionally
 allow narrowing numeric casts (`int → int4`, `numeric → int4`, `numeric → int`,
-`real → int4`, `real → int`, `real → numeric`) and `text → bpchar`.
+`real → int4`, `real → int`, `real → numeric`), `text → bpchar`, and `timestamp → date`.
 Other casts remain `unsupported`.
 
-Floating-point values are rendered on the wire as `{"real": <u64 IEEE-754 bits>}`
-and exact decimals as `{"numeric": "<decimal string>"}` so every value (including
-`-0.0` vs `+0.0`, `1.0` vs `1.00`, `±Infinity`, `NaN`) round-trips losslessly and
-injectively (which `Runner/Falsify/Check.lean` requires for bag comparison).
+Floating-point values are rendered on the wire as `{"real": <u64 IEEE-754 bits>}`,
+exact decimals as `{"numeric": "<decimal string>"}`, dates as `{"date": "YYYY-MM-DD"}`,
+timestamps as `{"timestamp": "YYYY-MM-DD HH:MM:SS[.ffffff]"}`, and intervals as
+`{"interval": {"months": <int>, "days": <int>, "usec": <int>}}` so every value
+(including `-0.0` vs `+0.0`, `1.0` vs `1.00`, `1 day` vs `24 hours`, `±Infinity`, `NaN`)
+round-trips losslessly and injectively (which `Runner/Falsify/Check.lean` requires for
+bag comparison).
 -/
 
 namespace Sqlemma.Runner.Postgres
@@ -34,6 +38,9 @@ def ty : String → ElabM Ty
   | "real" => pure .real
   | "bpchar" => pure .bpchar
   | "numeric" => pure .numeric
+  | "date" => pure .date
+  | "timestamp" => pure .timestamp
+  | "interval" => pure .interval
   | n => throw (.fail s!"unknown type name {n}")
 
 /-- The canonical name of a type. -/
@@ -45,6 +52,9 @@ def tyName : Ty → String
   | .real => "real"
   | .bpchar => "bpchar"
   | .numeric => "numeric"
+  | .date => "date"
+  | .timestamp => "timestamp"
+  | .interval => "interval"
 
 /-- Parse ASCII decimal digits into `(value, digitCount)`. -/
 def parseDigits (cs : List Char) : Nat × Nat × List Char :=
@@ -140,8 +150,85 @@ def parseNumeric (s : String) : Option Numeric :=
           let coeff : Int := if neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
           some ⟨coeff, (-netExp).toNat⟩
 
+/-- Parse a `YYYY-MM-DD` date prefix into `(daysSince2000, rest)`, validating month
+`1..12` and day `1..daysInMonth`. -/
+def parseDateChars (cs : List Char) : Option (Int × List Char) :=
+  let (neg, cs) := match cs with
+    | '-' :: r => (true, r)
+    | r => (false, r)
+  let (yVal, yDigits, cs) := parseDigits cs
+  if yDigits == 0 then none
+  else match cs with
+    | '-' :: r =>
+      let (mVal, mDigits, r) := parseDigits r
+      if mDigits == 0 || mDigits > 2 then none
+      else match r with
+        | '-' :: r' =>
+          let (dVal, dDigits, rest) := parseDigits r'
+          if dDigits == 0 || dDigits > 2 then none
+          else
+            let y : Int := if neg then -(Int.ofNat yVal) else Int.ofNat yVal
+            if 1 ≤ mVal && mVal ≤ 12 && 1 ≤ dVal && dVal ≤ daysInMonth y mVal then
+              some (daysFromCivil y mVal dVal, rest)
+            else none
+        | _ => none
+    | _ => none
+
+/-- Parse a `DATE` literal `"YYYY-MM-DD"` into days since `2000-01-01`. -/
+def parseDate (s : String) : Option Int :=
+  match parseDateChars s.toList with
+  | some (days, []) => some days
+  | _ => none
+
+/-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]]"` (or ISO `'T'`/`'t'`
+separator) into microseconds since `2000-01-01 00:00:00`. -/
+def parseTimestamp (s : String) : Option Int :=
+  match parseDateChars s.toList with
+  | some (days, []) => some (days * usecPerDay)
+  | some (days, sep :: r) =>
+    if sep != ' ' && sep != 'T' && sep != 't' then none
+    else
+      let (hh, hDigits, r) := parseDigits r
+      if hDigits == 0 || hDigits > 2 || hh ≥ 24 then none
+      else match r with
+        | ':' :: r =>
+          let (mm, mDigits, r) := parseDigits r
+          if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
+          else match r with
+            | ':' :: r =>
+              let (ss, sDigits, r) := parseDigits r
+              if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
+              else
+                let fracOpt : Option Nat := match r with
+                  | [] => some 0
+                  | '.' :: r' =>
+                    let (fVal, fDigits, rest) := parseDigits r'
+                    if fDigits == 0 || fDigits > 6 || !rest.isEmpty then none
+                    else some (fVal * (10 ^ (6 - fDigits)))
+                  | _ => none
+                match fracOpt with
+                | some us =>
+                  some (days * usecPerDay + Int.ofNat hh * usecPerHour +
+                    Int.ofNat mm * usecPerMin + Int.ofNat ss * usecPerSec + Int.ofNat us)
+                | none => none
+            | _ => none
+        | _ => none
+  | none => none
+
+/-- Parse an `INTERVAL` literal JSON object `{"months": ..., "days": ..., "usec": ...}`. -/
+def parseInterval (j : Json) : ElabM Interval := do
+  match j.getObj? with
+  | .error _ => throw (.fail "an interval literal needs a JSON object")
+  | .ok obj =>
+    if obj.size != 3 then
+      throw (.fail "an interval literal needs exactly months, days, and usec")
+    match j.getObjValAs? Int "months", j.getObjValAs? Int "days", j.getObjValAs? Int "usec" with
+    | .ok m, .ok d, .ok u => pure ⟨m, d, u⟩
+    | _, _, _ => throw (.fail "an interval literal needs integer months, days, and usec")
+
 /-- A literal's value: a 64-bit or 32-bit JSON integer, a string, a Boolean, a
-decimal/scientific float string, or an exact decimal string. -/
+decimal/scientific float string, an exact decimal string, a date/timestamp string,
+or an interval object. -/
 def lit : (t : Ty) → Json → ElabM (Val t)
   | .int, j => match j.getInt? with
     | .ok n =>
@@ -174,9 +261,21 @@ def lit : (t : Ty) → Json → ElabM (Val t)
       | some n => pure n
       | none => throw (.fail s!"invalid numeric literal {s}")
     | .error _ => throw (.fail "a numeric literal needs a JSON string")
+  | .date, j => match j.getStr? with
+    | .ok s => match parseDate s with
+      | some d => pure d
+      | none => throw (.fail s!"invalid date literal {s}")
+    | .error _ => throw (.fail "a date literal needs a JSON string")
+  | .timestamp, j => match j.getStr? with
+    | .ok s => match parseTimestamp s with
+      | some ts => pure ts
+      | none => throw (.fail s!"invalid timestamp literal {s}")
+    | .error _ => throw (.fail "a timestamp literal needs a JSON string")
+  | .interval, j => parseInterval j
 
 /-- Implicit widening casts of `Postgres`: numeric hierarchy `int4 → int → numeric → real`,
-plus `bpchar → text` (strips trailing ASCII spaces, PostgreSQL `bpchar_text`). -/
+`bpchar → text` (strips trailing ASCII spaces, PostgreSQL `bpchar_text`), and
+`date → timestamp`. -/
 def promote : (t u : Ty) → Option (Op [t] u)
   | .int4, .int => some .int4ToInt
   | .int4, .numeric => some .int4ToNumeric
@@ -185,11 +284,13 @@ def promote : (t u : Ty) → Option (Op [t] u)
   | .int, .real => some .intToReal
   | .numeric, .real => some .numericToReal
   | .bpchar, .text => some .bpcharToText
+  | .date, .timestamp => some .dateToTimestamp
   | _, _ => none
 
 /-- Explicit (`CAST`) and assignment (`INSERT`) casts of `Postgres`:
 all widening casts plus checked numeric narrowing (`int → int4`, `numeric → int4`,
-`numeric → int`, `real → int4`, `real → int`, `real → numeric`) and `text → bpchar`. -/
+`numeric → int`, `real → int4`, `real → int`, `real → numeric`), `text → bpchar`,
+and `timestamp → date`. -/
 def explicitCast : (t u : Ty) → Option (Op [t] u)
   | .int4, .int => some .int4ToInt
   | .int4, .numeric => some .int4ToNumeric
@@ -205,6 +306,8 @@ def explicitCast : (t u : Ty) → Option (Op [t] u)
   | .real, .numeric => some .realToNumeric
   | .bpchar, .text => some .bpcharToText
   | .text, .bpchar => some .textToBpchar
+  | .date, .timestamp => some .dateToTimestamp
+  | .timestamp, .date => some .timestampToDate
   | _, _ => none
 
 /-- Numeric promotion rank (`int4 < int < numeric < real`), or `none` for non-numeric types. -/
@@ -213,7 +316,7 @@ def numRank : Ty → Option Nat
   | .int => some 1
   | .numeric => some 2
   | .real => some 3
-  | .text | .bool | .bpchar => none
+  | .text | .bool | .bpchar | .date | .timestamp | .interval => none
 
 /-- The common type of two operands of a comparison: widens numeric pairs via
 `promote`, else picks the first known type (so a non-numeric mismatch reports
@@ -241,10 +344,24 @@ def arithTy (args : List (Option Ty)) : ElabM Ty := do
   | (t, r) :: rest =>
     pure (rest.foldl (fun (bestT, bestR) (u, ur) => if ur > bestR then (u, ur) else (bestT, bestR)) (t, r)).1
 
+/-- Map an `extract_<part>` operator wire name to its `DatePart`. -/
+def parseDatePart : String → Option DatePart
+  | "extract_year" => some .year
+  | "extract_month" => some .month
+  | "extract_day" => some .day
+  | "extract_quarter" => some .quarter
+  | "extract_dow" => some .dow
+  | "extract_doy" => some .doy
+  | "extract_hour" => some .hour
+  | "extract_minute" => some .minute
+  | "extract_second" => some .second
+  | _ => none
+
 /-- Operator resolution by canonical name and number of arguments. Numeric
 operators resolve across `int4`, `int` (`int8`), `numeric`, and `real` (`float8`)
 using PostgreSQL's numeric promotion hierarchy (`int4 < int < numeric < real`);
-`%` (`mod`) is defined on integer types (`int4`, `int`) and `numeric`. `concat` is
+`%` (`mod`) is defined on integer types (`int4`, `int`) and `numeric`. Temporal
+operators resolve `date`/`timestamp`/`interval` arithmetic and `extract_*`. `concat` is
 on `text`, and comparisons use `cmpTy`. Any other name or arity is a protocol error;
 `IN (list)` is not an operator but a derived form the elaborator expands (`inList`). -/
 def resolveOp (name : String) (args : List (Option Ty)) :
@@ -257,6 +374,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .numeric => pure ⟨_, _, .posN⟩
     | .real => pure ⟨_, _, .posR⟩
     | _ => pure ⟨_, _, .pos⟩
+  | "neg", [some .interval] => pure ⟨_, _, .negIntervalOp⟩
   | "neg", [_] => do
     match ← arithTy args with
     | .int4 => pure ⟨_, _, .neg4⟩
@@ -264,6 +382,10 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .numeric => pure ⟨_, _, .negN⟩
     | .real => pure ⟨_, _, .negR⟩
     | _ => pure ⟨_, _, .neg⟩
+  | "add", [some .date, some .interval] => pure ⟨_, _, .dateAddInterval⟩
+  | "add", [some .timestamp, some .interval] => pure ⟨_, _, .timestampAddInterval⟩
+  | "add", [some .date, some .int4] => pure ⟨_, _, .dateAddInt4⟩
+  | "add", [some .interval, some .interval] => pure ⟨_, _, .addInterval⟩
   | "add", [_, _] => do
     match ← arithTy args with
     | .int4 => pure ⟨_, _, .add4⟩
@@ -271,6 +393,11 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .numeric => pure ⟨_, _, .addN⟩
     | .real => pure ⟨_, _, .addR⟩
     | _ => pure ⟨_, _, .add⟩
+  | "sub", [some .date, some .interval] => pure ⟨_, _, .dateSubInterval⟩
+  | "sub", [some .timestamp, some .interval] => pure ⟨_, _, .timestampSubInterval⟩
+  | "sub", [some .date, some .int4] => pure ⟨_, _, .dateSubInt4⟩
+  | "sub", [some .date, some .date] => pure ⟨_, _, .dateSubDate⟩
+  | "sub", [some .interval, some .interval] => pure ⟨_, _, .subInterval⟩
   | "sub", [_, _] => do
     match ← arithTy args with
     | .int4 => pure ⟨_, _, .sub4⟩
@@ -305,6 +432,14 @@ def resolveOp (name : String) (args : List (Option Ty)) :
   | "gt", [a, b] => pure ⟨_, _, .gt (cmpTy a b)⟩
   | "ge", [a, b] => pure ⟨_, _, .ge (cmpTy a b)⟩
   | "ne", [a, b] => pure ⟨_, _, .ne (cmpTy a b)⟩
+  | opName, [arg] =>
+    match parseDatePart opName with
+    | some p =>
+      match arg with
+      | some .date => pure ⟨_, _, .extractDate p⟩
+      | some .timestamp | none => pure ⟨_, _, .extractTimestamp p⟩
+      | some t => throw (.unsupported s!"extract on {tyName t}")
+    | none => throw (.fail s!"unknown operator {opName}/1")
   | _, _ => throw (.fail s!"unknown operator {name}/{args.length}")
 
 /-- Function resolution. `Postgres` has no scalar SQL functions yet, so every call
@@ -336,7 +471,9 @@ def resolveAgg (name : String) (args : List Ty) :
   | _, _ => throw (.fail s!"unknown aggregate {name}/{args.length}")
 
 /-- A value as JSON: an integer, a string, a Boolean, `{"real": <IEEE-754 bits>}`,
-or `{"numeric": "<decimal string>"}`. -/
+`{"numeric": "<decimal string>"}`, `{"date": "YYYY-MM-DD"}`,
+`{"timestamp": "YYYY-MM-DD HH:MM:SS[.ffffff]"}`, or
+`{"interval": {"months": ..., "days": ..., "usec": ...}}`. -/
 def render : (t : Ty) → Val t → Json
   | .int, v => .num (Int64.toInt v)
   | .int4, v => .num (Int32.toInt v)
@@ -345,6 +482,12 @@ def render : (t : Ty) → Val t → Json
   | .real, v => Json.mkObj [("real", .num v.toBits.toNat)]
   | .bpchar, v => .str v
   | .numeric, v => Json.mkObj [("numeric", .str v.toString)]
+  | .date, v => Json.mkObj [("date", .str (formatDate v))]
+  | .timestamp, v => Json.mkObj [("timestamp", .str (formatTimestamp v))]
+  | .interval, v => Json.mkObj [("interval", Json.mkObj [
+      ("months", .num v.months),
+      ("days", .num v.days),
+      ("usec", .num v.usec)])]
 
 end Postgres
 

@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use sqlparser::ast::{
-    BinaryOperator, CaseWhen, CastKind, DuplicateTreatment, Expr, Function, FunctionArg,
-    FunctionArgExpr, FunctionArgumentClause, FunctionArguments, InTarget, ObjectNamePart, Query,
-    UnaryOperator, Value,
+    BinaryOperator, CaseWhen, CastKind, DateTimeField, DuplicateTreatment, Expr, Function,
+    FunctionArg, FunctionArgExpr, FunctionArgumentClause, FunctionArguments, InTarget, Interval,
+    ObjectNamePart, Query, TypedString, UnaryOperator, Value,
 };
 
 use super::agg::{AggBuilder, is_aggregate_call, is_aggregate_name, outer_aggregate};
@@ -13,7 +13,7 @@ use super::query;
 use super::scope::Scope;
 use super::types::column_type;
 use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
-use crate::raw::{Literal, Operator, Quant, RawExpr, RawPlan, ScalarMode};
+use crate::raw::{IntervalParts, Literal, Operator, Quant, RawExpr, RawPlan, ScalarMode, TypeName};
 use crate::util::variant_name;
 
 /// Translation context for scalar expressions: plain row-level expressions, or post-aggregation
@@ -72,7 +72,9 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
         | Expr::IsNull(a)
         | Expr::IsNotNull(a)
         | Expr::UnaryOp { expr: a, .. }
-        | Expr::Cast { expr: a, .. } => contains_aggregate(a),
+        | Expr::Cast { expr: a, .. }
+        | Expr::Extract { expr: a, .. } => contains_aggregate(a),
+        Expr::Interval(iv) => contains_aggregate(&iv.value),
         Expr::IsNotDistinctFrom(a, b)
         | Expr::IsDistinctFrom(a, b)
         | Expr::BinaryOp {
@@ -119,7 +121,6 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
         | Expr::RLike { .. }
         | Expr::Convert { .. }
         | Expr::AtTimeZone { .. }
-        | Expr::Extract { .. }
         | Expr::Ceil { .. }
         | Expr::Floor { .. }
         | Expr::Position { .. }
@@ -141,7 +142,6 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
         | Expr::Dictionary(_)
         | Expr::Map(_)
         | Expr::Array(_)
-        | Expr::Interval(_)
         | Expr::MatchAgainst { .. }
         | Expr::Wildcard(_)
         | Expr::QualifiedWildcard(..)
@@ -384,6 +384,17 @@ pub(crate) fn expr_in(
             compare_op,
             right,
         } => quantified_comparison(cat, scope, mode, Quant::All, left, compare_op, right),
+        Expr::TypedString(ts) => typed_string(ts),
+        Expr::Interval(iv) => interval_literal(iv),
+        Expr::Extract {
+            field,
+            syntax: _,
+            expr: inner,
+        } => {
+            let op = extract_op(field)?;
+            let arg = expr_in(cat, scope, mode, inner)?;
+            Ok(RawExpr::op(op, vec![arg]))
+        }
         Expr::CompoundFieldAccess { .. }
         | Expr::JsonAccess { .. }
         | Expr::IsFalse(..)
@@ -400,7 +411,6 @@ pub(crate) fn expr_in(
         | Expr::RLike { .. }
         | Expr::Convert { .. }
         | Expr::AtTimeZone { .. }
-        | Expr::Extract { .. }
         | Expr::Ceil { .. }
         | Expr::Floor { .. }
         | Expr::Position { .. }
@@ -409,7 +419,6 @@ pub(crate) fn expr_in(
         | Expr::Overlay { .. }
         | Expr::Collate { .. }
         | Expr::Prefixed { .. }
-        | Expr::TypedString(..)
         | Expr::GroupingSets(..)
         | Expr::Cube(..)
         | Expr::Rollup(..)
@@ -419,7 +428,6 @@ pub(crate) fn expr_in(
         | Expr::Dictionary(..)
         | Expr::Map(..)
         | Expr::Array(..)
-        | Expr::Interval(..)
         | Expr::MatchAgainst { .. }
         | Expr::Wildcard(..)
         | Expr::QualifiedWildcard(..)
@@ -499,6 +507,209 @@ fn negate_if(negated: bool, e: RawExpr) -> RawExpr {
         RawExpr::Not(Box::new(e))
     } else {
         e
+    }
+}
+
+/// Typed string literal (`DATE 'YYYY-MM-DD'`, `TIMESTAMP 'YYYY-MM-DD HH:MM:SS'`).
+fn typed_string(ts: &TypedString) -> Result<RawExpr> {
+    let Value::SingleQuotedString(s) = &ts.value.value else {
+        return unsupported(format!(
+            "typed string value {}",
+            variant_name(&ts.value.value)
+        ));
+    };
+    let (ty, limit) = column_type(&ts.data_type)?;
+    refuse(limit.is_some(), "typed string with length limit")?;
+    match ty {
+        TypeName::Date => Ok(RawExpr::Lit(Literal::Date(s.clone()))),
+        TypeName::Timestamp => Ok(RawExpr::Lit(Literal::Timestamp(s.clone()))),
+        TypeName::Int
+        | TypeName::Int4
+        | TypeName::Text
+        | TypeName::Bool
+        | TypeName::Real
+        | TypeName::Bpchar
+        | TypeName::Numeric
+        | TypeName::Interval => {
+            unsupported(format!("typed string {}", variant_name(&ts.data_type)))
+        }
+    }
+}
+
+/// Convert a signed integer count and a single unit into [`IntervalParts`].
+fn single_unit_interval(n: i64, unit: &str) -> Result<IntervalParts> {
+    const USEC_PER_SEC: i64 = 1_000_000;
+    const USEC_PER_MIN: i64 = 60 * USEC_PER_SEC;
+    const USEC_PER_HOUR: i64 = 3600 * USEC_PER_SEC;
+    match unit {
+        "year" | "years" => n
+            .checked_mul(12)
+            .map(|months| IntervalParts {
+                months,
+                days: 0,
+                usec: 0,
+            })
+            .ok_or_else(|| super::Reject::Unsupported("interval literal overflow".into())),
+        "month" | "months" => Ok(IntervalParts {
+            months: n,
+            days: 0,
+            usec: 0,
+        }),
+        "day" | "days" => Ok(IntervalParts {
+            months: 0,
+            days: n,
+            usec: 0,
+        }),
+        "hour" | "hours" => n
+            .checked_mul(USEC_PER_HOUR)
+            .map(|usec| IntervalParts {
+                months: 0,
+                days: 0,
+                usec,
+            })
+            .ok_or_else(|| super::Reject::Unsupported("interval literal overflow".into())),
+        "minute" | "minutes" => n
+            .checked_mul(USEC_PER_MIN)
+            .map(|usec| IntervalParts {
+                months: 0,
+                days: 0,
+                usec,
+            })
+            .ok_or_else(|| super::Reject::Unsupported("interval literal overflow".into())),
+        "second" | "seconds" => n
+            .checked_mul(USEC_PER_SEC)
+            .map(|usec| IntervalParts {
+                months: 0,
+                days: 0,
+                usec,
+            })
+            .ok_or_else(|| super::Reject::Unsupported("interval literal overflow".into())),
+        _ => unsupported(format!("interval unit {unit}")),
+    }
+}
+
+/// Map a `sqlparser` `DateTimeField` used as an `INTERVAL` unit to its unit name.
+fn interval_field_unit(field: &DateTimeField) -> Result<&'static str> {
+    match field {
+        DateTimeField::Year | DateTimeField::Years => Ok("year"),
+        DateTimeField::Month | DateTimeField::Months => Ok("month"),
+        DateTimeField::Day | DateTimeField::Days => Ok("day"),
+        DateTimeField::Hour | DateTimeField::Hours => Ok("hour"),
+        DateTimeField::Minute | DateTimeField::Minutes => Ok("minute"),
+        DateTimeField::Second | DateTimeField::Seconds => Ok("second"),
+        DateTimeField::Week(_)
+        | DateTimeField::Weeks
+        | DateTimeField::DayOfWeek
+        | DateTimeField::DayOfYear
+        | DateTimeField::Date
+        | DateTimeField::Datetime
+        | DateTimeField::Century
+        | DateTimeField::Decade
+        | DateTimeField::Dow
+        | DateTimeField::Doy
+        | DateTimeField::Epoch
+        | DateTimeField::Isodow
+        | DateTimeField::Isoyear
+        | DateTimeField::IsoWeek
+        | DateTimeField::Julian
+        | DateTimeField::Microsecond
+        | DateTimeField::Microseconds
+        | DateTimeField::Millenium
+        | DateTimeField::Millennium
+        | DateTimeField::Millisecond
+        | DateTimeField::Milliseconds
+        | DateTimeField::Nanosecond
+        | DateTimeField::Nanoseconds
+        | DateTimeField::Quarter
+        | DateTimeField::Time
+        | DateTimeField::Timezone
+        | DateTimeField::TimezoneAbbr
+        | DateTimeField::TimezoneHour
+        | DateTimeField::TimezoneMinute
+        | DateTimeField::TimezoneRegion
+        | DateTimeField::NoDateTime
+        | DateTimeField::Custom(_) => {
+            unsupported(format!("interval field {}", variant_name(field)))
+        }
+    }
+}
+
+/// Translate single-unit SQL `INTERVAL` literals (`INTERVAL '90' DAY`, `INTERVAL '1' YEAR`,
+/// `INTERVAL '90 days'`). Unhandled compound or fractional forms remain `unsupported`.
+fn interval_literal(iv: &Interval) -> Result<RawExpr> {
+    refuse(
+        iv.leading_precision.is_some()
+            || iv.last_field.is_some()
+            || iv.fractional_seconds_precision.is_some(),
+        "interval precision or range",
+    )?;
+    let Expr::Value(v) = iv.value.as_ref() else {
+        return unsupported("non-literal interval");
+    };
+    let Value::SingleQuotedString(s) = &v.value else {
+        return unsupported("non-string interval");
+    };
+    let parts = if let Some(field) = &iv.leading_field {
+        let unit = interval_field_unit(field)?;
+        let Ok(n) = s.trim().parse::<i64>() else {
+            return unsupported("interval literal syntax");
+        };
+        single_unit_interval(n, unit)?
+    } else {
+        let mut tokens = s.split_whitespace();
+        let (Some(num_s), Some(unit_s), None) = (tokens.next(), tokens.next(), tokens.next())
+        else {
+            return unsupported("interval literal syntax");
+        };
+        let Ok(n) = num_s.parse::<i64>() else {
+            return unsupported("interval literal syntax");
+        };
+        single_unit_interval(n, &unit_s.to_ascii_lowercase())?
+    };
+    Ok(RawExpr::Lit(Literal::Interval(parts)))
+}
+
+/// Map `EXTRACT(field FROM ...)` to its canonical wire operator.
+fn extract_op(field: &DateTimeField) -> Result<Operator> {
+    match field {
+        DateTimeField::Year | DateTimeField::Years => Ok(Operator::ExtractYear),
+        DateTimeField::Month | DateTimeField::Months => Ok(Operator::ExtractMonth),
+        DateTimeField::Day | DateTimeField::Days => Ok(Operator::ExtractDay),
+        DateTimeField::Quarter => Ok(Operator::ExtractQuarter),
+        DateTimeField::Dow => Ok(Operator::ExtractDow),
+        DateTimeField::Doy => Ok(Operator::ExtractDoy),
+        DateTimeField::Hour | DateTimeField::Hours => Ok(Operator::ExtractHour),
+        DateTimeField::Minute | DateTimeField::Minutes => Ok(Operator::ExtractMinute),
+        DateTimeField::Second | DateTimeField::Seconds => Ok(Operator::ExtractSecond),
+        DateTimeField::Week(_)
+        | DateTimeField::Weeks
+        | DateTimeField::DayOfWeek
+        | DateTimeField::DayOfYear
+        | DateTimeField::Date
+        | DateTimeField::Datetime
+        | DateTimeField::Century
+        | DateTimeField::Decade
+        | DateTimeField::Epoch
+        | DateTimeField::Isodow
+        | DateTimeField::Isoyear
+        | DateTimeField::IsoWeek
+        | DateTimeField::Julian
+        | DateTimeField::Microsecond
+        | DateTimeField::Microseconds
+        | DateTimeField::Millenium
+        | DateTimeField::Millennium
+        | DateTimeField::Millisecond
+        | DateTimeField::Milliseconds
+        | DateTimeField::Nanosecond
+        | DateTimeField::Nanoseconds
+        | DateTimeField::Time
+        | DateTimeField::Timezone
+        | DateTimeField::TimezoneAbbr
+        | DateTimeField::TimezoneHour
+        | DateTimeField::TimezoneMinute
+        | DateTimeField::TimezoneRegion
+        | DateTimeField::NoDateTime
+        | DateTimeField::Custom(_) => unsupported(format!("extract {}", variant_name(field))),
     }
 }
 
@@ -661,7 +872,16 @@ impl Binary {
                 | Operator::Mul
                 | Operator::Div
                 | Operator::Mod
-                | Operator::Concat,
+                | Operator::Concat
+                | Operator::ExtractYear
+                | Operator::ExtractMonth
+                | Operator::ExtractDay
+                | Operator::ExtractQuarter
+                | Operator::ExtractDow
+                | Operator::ExtractDoy
+                | Operator::ExtractHour
+                | Operator::ExtractMinute
+                | Operator::ExtractSecond,
             ) => false,
         }
     }

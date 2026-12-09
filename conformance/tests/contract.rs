@@ -955,21 +955,20 @@ fn statistical_aggregates_wire_contract() {
             agg_call(AggOp::StddevSamp),
         ],
     };
-    let var_samp = 256.0_f64 / 56.0_f64;
     assert_eq!(
         runner.query(&query(agg_plan, 4)),
         Ok(result(
             &[
-                TypeName::Real,
-                TypeName::Real,
-                TypeName::Real,
-                TypeName::Real,
+                TypeName::Numeric,
+                TypeName::Numeric,
+                TypeName::Numeric,
+                TypeName::Numeric,
             ],
             vec![vec![
-                Value::real(4.0),
-                Value::real(2.0),
-                Value::real(var_samp),
-                Value::real(var_samp.sqrt()),
+                Value::numeric("4.0000000000000000"),
+                Value::numeric("2.0000000000000000"),
+                Value::numeric("4.5714285714285714"),
+                Value::numeric("2.1380899352993951"),
             ]]
         ))
     );

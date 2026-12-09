@@ -758,9 +758,9 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   | avg4 => simp only [evalAgg, sumCount4_perm hperm]
   | avg8 => simp only [evalAgg, sumCount8_perm hperm]
   | avgN => simp only [evalAgg, sumCountN_perm hperm]
-  | stat4 _ => simp only [evalAgg, statCountInt_perm (t := .int4) Int32.toInt hperm]; rfl
-  | stat8 _ => simp only [evalAgg, statCountInt_perm (t := .int) Int64.toInt hperm]; rfl
-  | statN _ => simp only [evalAgg, statCountN_perm hperm]; rfl
+  | stat4 _ => simp only [evalAgg, statCountInt_perm (t := .int4) Int32.toInt hperm]
+  | stat8 _ => simp only [evalAgg, statCountInt_perm (t := .int) Int64.toInt hperm]
+  | statN _ => simp only [evalAgg, statCountN_perm hperm]
   | sumR | avgR | statR _ => cases hf
   | min => exact aggDupInsensitive_spec (.min ret) hf env xs ys (fun _ => hperm.mem_iff)
   | max => exact aggDupInsensitive_spec (.max ret) hf env xs ys (fun _ => hperm.mem_iff)
@@ -769,11 +769,11 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
     (hf : aggErrorFree f = true) (env : Unit) (xs : List (Args args)) :
     evalAgg env f xs ≠ .error () := by
   cases f with
-  | sum4 | sum8 | sumR | avg4 | avg8 | avgR | stat4 _ | stat8 _ | statN _ | statR _ => cases hf
+  | sum4 | sum8 | sumR | avg4 | avg8 | avgR | statR _ => cases hf
   | sumN | avgN =>
     simp only [evalAgg]
     split <;> (intro h; cases h)
-  | countStar | count _ | min | max => intro h; cases h
+  | countStar | count _ | min | max | stat4 _ | stat8 _ | statN _ => intro h; cases h
 
 end Postgres
 

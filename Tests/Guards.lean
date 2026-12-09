@@ -1199,7 +1199,7 @@ def call3 {Γ : Ctx P} {a b c r : Postgres.Ty} (f : Postgres.Op [a, b, c] r)
 
 /-! ### M5.7: Statistical aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`) -/
 
-def statCall {t : Postgres.Ty} (op : Postgres.AggOp [t] .real) : AggCall P [t] .real :=
+def statCall {t ret : Postgres.Ty} (op : Postgres.AggOp [t] ret) : AggCall P [t] ret :=
   { args := [t], op := op, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
 
 def statEmpty (t : Postgres.Ty) : Plan P [] [t] := .values .nil
@@ -1260,41 +1260,41 @@ def statSampleR : Plan P [] [.real] :=
   (.cons (statCall (.stat4 .stddevSamp)) .nil)))))
   = some [["NULL", "NULL", "NULL", "NULL"]]
 
--- Single non-null row: `var_pop` / `stddev_pop` return `0.0`, `var_samp` / `stddev_samp` return `NULL`
+-- Single non-null row: `var_pop` / `stddev_pop` return `0`, `var_samp` / `stddev_samp` return `NULL`
 #guard run (.aggregate statOne4 .scalar
   (.cons (statCall (.stat4 .varPop))
   (.cons (statCall (.stat4 .stddevPop))
   (.cons (statCall (.stat4 .varSamp))
   (.cons (statCall (.stat4 .stddevSamp)) .nil)))))
-  = some [["0.000000", "0.000000", "NULL", "NULL"]]
+  = some [["0", "0", "NULL", "NULL"]]
 
--- `[2, 4, 4, 4, 5, 5, 7, 9]` (+ `NULL` ignored): `var_pop = 4.0`, `stddev_pop = 2.0`
+-- `[2, 4, 4, 4, 5, 5, 7, 9]` (+ `NULL` ignored): `var_pop = 4`, `stddev_pop = 2` (exact `Numeric` for int4/int8/numeric, `float8` for real)
 #guard run (.aggregate statSample8 .scalar
   (.cons (statCall (.stat8 .varPop))
   (.cons (statCall (.stat8 .stddevPop)) .nil)))
-  = some [["4.000000", "2.000000"]]
+  = some [["4.0000000000000000", "2.0000000000000000"]]
 
 #guard run (.aggregate statSample4 .scalar
   (.cons (statCall (.stat4 .varPop))
   (.cons (statCall (.stat4 .stddevPop)) .nil)))
-  = some [["4.000000", "2.000000"]]
+  = some [["4.0000000000000000", "2.0000000000000000"]]
 
 #guard run (.aggregate statSampleN .scalar
   (.cons (statCall (.statN .varPop))
   (.cons (statCall (.statN .stddevPop)) .nil)))
-  = some [["4.000000", "2.000000"]]
+  = some [["4.0000000000000000", "2.0000000000000000"]]
 
 #guard run (.aggregate statSampleR .scalar
   (.cons (statCall (.statR .varPop))
   (.cons (statCall (.statR .stddevPop)) .nil)))
   = some [["4.000000", "2.000000"]]
 
--- Sample variance & stddev on `[0, 2]`: `var_samp = 2.0`, `stddev_samp = sqrt(2)` (and `[0, 4]` → `var_samp = 8.0`, `var_pop = 4.0`, `stddev_pop = 2.0`)
+-- Sample variance & stddev on `[0, 4]` → `var_samp = 8`, `var_pop = 4`, `stddev_pop = 2`
 #guard run (.aggregate (.values (.cons (.cons (int4 0) .nil) (.cons (.cons (int4 4) .nil) .nil))) .scalar
   (.cons (statCall (.stat4 .varSamp))
   (.cons (statCall (.stat4 .varPop))
   (.cons (statCall (.stat4 .stddevPop)) .nil))))
-  = some [["8.000000", "4.000000", "2.000000"]]
+  = some [["8.0000000000000000", "4.0000000000000000", "2.0000000000000000"]]
 
 -- Flags
 #guard Postgres.aggOnEmpty (.stat4 .stddevSamp) = none
@@ -1303,8 +1303,8 @@ def statSampleR : Plan P [] [.real] :=
 #guard Postgres.aggPermInvariant (.statN .varPop) = true
 #guard Postgres.aggPermInvariant (.statR .stddevPop) = false
 #guard Postgres.aggDupInsensitive (.stat4 .varPop) = false
-#guard Postgres.aggErrorFree (.stat4 .varPop) = false
-#guard Postgres.aggErrorFree (.statN .varPop) = false
+#guard Postgres.aggErrorFree (.stat4 .varPop) = true
+#guard Postgres.aggErrorFree (.statN .varPop) = true
 #guard Postgres.aggErrorFree (.statR .varPop) = false
 
 /-! ## Window functions (`Plan.window`) and `abs` (M5.9) -/
@@ -1421,5 +1421,16 @@ def errAggDialect : Dialect := { Postgres with
 #guard (Postgres.divNumericNonZero ⟨1, 0⟩ ⟨3, 0⟩).toString = "0.33333333333333333333"
 #guard (Postgres.divNumericNonZero ⟨10, 0⟩ ⟨3, 0⟩).toString = "3.3333333333333333"
 #guard (Postgres.divNumericNonZero ⟨1, 4⟩ ⟨3, 0⟩).toString = "0.000033333333333333333333"
+
+-- Dragon4 shortest-round-trip `floatToNumeric` (matching PostgreSQL `float8_numeric`)
+#guard (match Postgres.floatToNumeric (0.1 : Float) with | .ok (some n) => n.toString == "0.1" | _ => false)
+#guard (match Postgres.floatToNumeric (1e-100 : Float) with | .ok (some n) => n == ⟨1, 100⟩ | _ => false)
+#guard (match Postgres.floatToNumeric (1e100 : Float) with | .ok (some n) => n == ⟨Int.ofNat (10 ^ 100), 0⟩ | _ => false)
+#guard (match Postgres.floatToNumeric (1.5 : Float) with | .ok (some n) => n.toString == "1.5" | _ => false)
+
+-- Exact `Numeric` `stddev_samp` on extreme `int4` matches PostgreSQL (`2147483647`)
+#guard (match Postgres.evalAgg () (.stat4 .stddevSamp)
+  [.cons (some (-1 : Int32)) .nil, .cons (some (2147483647 : Int32)) .nil, .cons (some (-2147483648 : Int32)) .nil] with
+  | .ok (some n) => n.toString == "2147483647" | _ => false)
 
 end Sqlemma.Tests

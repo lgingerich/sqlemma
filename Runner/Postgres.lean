@@ -465,9 +465,9 @@ def resolveAgg (name : String) (args : List Ty) :
     match parseStatKind name with
     | some k =>
       match t with
-      | .int4 => pure ⟨.real, .stat4 k⟩
-      | .int => pure ⟨.real, .stat8 k⟩
-      | .numeric => pure ⟨.real, .statN k⟩
+      | .int4 => pure ⟨.numeric, .stat4 k⟩
+      | .int => pure ⟨.numeric, .stat8 k⟩
+      | .numeric => pure ⟨.numeric, .statN k⟩
       | .real => pure ⟨.real, .statR k⟩
       | _ => throw (.unsupported s!"aggregate {name} on {tyName t}")
     | none => throw (.fail s!"unknown aggregate {name}/1")

@@ -7,6 +7,7 @@ pub mod check;
 pub mod checkpoint;
 pub mod compare;
 pub mod cursor;
+pub mod diff_pg;
 pub mod exclusions;
 pub mod falsify;
 pub mod file;

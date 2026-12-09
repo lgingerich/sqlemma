@@ -18,6 +18,7 @@ use clap::{Args, Parser, Subcommand};
 use conformance::baseline::Baseline;
 use conformance::check::{self, Check};
 use conformance::checkpoint::{FORMAT, Fingerprint, Results, md5_hex, md5_of_names};
+use conformance::diff_pg::{self, DiffSuite, PsqlOracle};
 use conformance::exclusions::{self, Exclusions};
 use conformance::falsify::{self, DEFAULT_FALSIFY_ROWS, Falsified, Falsify, select_probes};
 use conformance::file::Work;
@@ -155,6 +156,28 @@ enum Command {
         #[command(flatten)]
         engine: EngineArgs,
     },
+    /// Opt-in differential test against a live PostgreSQL instance (`--pg-url` or `DATABASE_URL`).
+    /// Runs boundary tests, `opErrorFree`/`aggErrorFree` soundness checks, and/or seeded grammar
+    /// fuzzing through both `sqlemma-run` and `psql`, exiting nonzero on any discrepancy.
+    DiffPg {
+        #[command(flatten)]
+        engine: EngineArgs,
+        /// PostgreSQL connection URL (falls back to `DATABASE_URL`).
+        #[arg(long)]
+        pg_url: Option<String>,
+        /// Which suite to run: `all`, `boundary`, `error-free`, or `fuzz`.
+        #[arg(long, default_value = "all", value_parser = parse_diff_suite)]
+        suite: DiffSuite,
+        /// PRNG seed for the `fuzz` suite.
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Number of random queries to generate for the `fuzz` suite.
+        #[arg(long, default_value_t = 100)]
+        count: usize,
+        /// Path to the `psql` executable.
+        #[arg(long, default_value_os_t = diff_pg::default_psql())]
+        psql: PathBuf,
+    },
 }
 
 /// The runner of a coverage report (`sqltest`, `tpc`).
@@ -263,7 +286,63 @@ fn main() -> Result<ExitCode> {
         ),
         Command::Sqltest { engine } => run_sqltest(&engine),
         Command::Tpc { engine } => run_tpc(&engine),
+        Command::DiffPg {
+            engine,
+            pg_url,
+            suite,
+            seed,
+            count,
+            psql,
+        } => run_diff_pg(&engine, pg_url, suite, seed, count, psql),
     }
+}
+
+fn parse_diff_suite(s: &str) -> Result<DiffSuite, String> {
+    match s {
+        "all" => Ok(DiffSuite::All),
+        "boundary" => Ok(DiffSuite::Boundary),
+        "error-free" => Ok(DiffSuite::ErrorFree),
+        "fuzz" => Ok(DiffSuite::Fuzz),
+        other => Err(format!(
+            "unknown suite `{other}`: expected all, boundary, error-free, or fuzz"
+        )),
+    }
+}
+
+/// `diff-pg`: runs differential checks against a live PostgreSQL instance via `psql`.
+fn run_diff_pg(
+    args: &EngineArgs,
+    pg_url: Option<String>,
+    suite: DiffSuite,
+    seed: u64,
+    count: usize,
+    psql: PathBuf,
+) -> Result<ExitCode> {
+    let pg_url = pg_url.or_else(|| std::env::var("DATABASE_URL").ok());
+    let Some(url) = pg_url.filter(|u| !u.trim().is_empty()) else {
+        bail!("diff-pg requires --pg-url <URL> or DATABASE_URL (opt-in live PostgreSQL oracle)");
+    };
+    let started = Instant::now();
+    let mut engine = args.start()?;
+    let mut oracle = PsqlOracle::new(psql, url);
+    let cases = diff_pg::collect_cases(suite, seed, count);
+    let report = diff_pg::run_cases(&mut engine, &mut oracle, &cases)?;
+    println!("suite                {suite:?}");
+    println!("cases                {}", cases.len());
+    println!("passed               {}", report.passed);
+    println!("skipped unsupported  {}", report.skipped_unsupported);
+    println!("mismatches           {}", report.mismatches.len());
+    for m in &report.mismatches {
+        println!("\n[{}] {}", m.kind, m.case.name);
+        for s in &m.case.setup {
+            println!("  setup:    {s}");
+        }
+        println!("  query:    {}", m.case.query);
+        println!("  sqlemma:  {}", m.sqlemma);
+        println!("  postgres: {}", m.postgres);
+    }
+    print_wall_time(started);
+    Ok(exit_code(report.mismatches.is_empty()))
 }
 
 /// `sqltest`: loads the pinned SQL:2016 standard suite and prints a per-feature coverage report.

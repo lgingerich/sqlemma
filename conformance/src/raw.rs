@@ -273,7 +273,7 @@ impl RawPlan {
     /// row as one more frame, and `VALUES` rows see none (`SPEC.md` §4.3).
     fn walk_mut(&mut self, frames: usize, f: &mut impl FnMut(&mut usize, usize)) {
         match self {
-            RawPlan::Scan(_) => {}
+            RawPlan::Scan(_) | RawPlan::RelRef { .. } => {}
             RawPlan::Values { rows, .. } => {
                 for e in rows.iter_mut().flatten() {
                     e.walk_mut(frames, f);
@@ -303,6 +303,10 @@ impl RawPlan {
             RawPlan::Distinct(input)
             | RawPlan::Limit { input, .. }
             | RawPlan::Aggregate { input, .. } => input.walk_mut(frames, f),
+            RawPlan::LetRel { bound, body } => {
+                bound.walk_mut(frames, f);
+                body.walk_mut(frames, f);
+            }
         }
     }
 }
@@ -387,6 +391,13 @@ pub enum RawPlan {
         input: Box<RawPlan>,
         group: Option<Vec<usize>>,
         calls: Vec<RawAggCall>,
+    },
+    LetRel {
+        bound: Box<RawPlan>,
+        body: Box<RawPlan>,
+    },
+    RelRef {
+        depth: usize,
     },
 }
 

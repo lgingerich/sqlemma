@@ -730,10 +730,13 @@ fn unsupported_constructs_name_the_construct() {
         ("SELECT string_agg(a, ',') FROM t1", "aggregate"),
         ("SELECT a FROM t1 GROUP BY ROLLUP(a)", "expression Rollup"),
         ("SELECT a FROM t1 GROUP BY ALL", "group by all"),
-        ("WITH w AS (SELECT 1) SELECT * FROM w", "with"),
         (
-            "SELECT a FROM t1 WHERE EXISTS (WITH w AS (SELECT 1) SELECT * FROM w)",
-            "with",
+            "WITH RECURSIVE w AS (SELECT 1) SELECT * FROM w",
+            "recursive with",
+        ),
+        (
+            "SELECT a FROM t1 WHERE EXISTS (WITH RECURSIVE w AS (SELECT 1) SELECT * FROM w)",
+            "recursive with",
         ),
         ("SELECT * FROM t1, LATERAL (SELECT t1.a) AS l(x)", "lateral"),
         (
@@ -1542,5 +1545,155 @@ fn like_and_substring() {
     assert_eq!(
         expr_of("SUBSTRING(a, 2)"),
         op(Operator::SubstringFrom, vec![c(0), int(2)])
+    );
+}
+
+#[test]
+fn non_recursive_with_ctes() {
+    let cat = catalog();
+    let bx = Box::new;
+    // Single CTE referenced twice (self-join) with table aliases.
+    let self_join = query_of(
+        &cat,
+        &parse_statement("WITH c AS (SELECT a FROM t1) SELECT x.a, y.a FROM c x, c y").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        self_join,
+        root(
+            RawPlan::LetRel {
+                bound: bx(RawPlan::Project {
+                    input: scan("t1"),
+                    exprs: vec![c(0)],
+                }),
+                body: bx(RawPlan::Project {
+                    input: bx(RawPlan::Join {
+                        kind: JoinKind::Inner,
+                        left: bx(RawPlan::RelRef { depth: 0 }),
+                        right: bx(RawPlan::RelRef { depth: 0 }),
+                        on: RawExpr::Lit(Literal::Bool(true)),
+                    }),
+                    exprs: vec![c(0), c(1)],
+                }),
+            },
+            2
+        )
+    );
+
+    // Chained CTEs: second CTE sees first (`depth: 0`); body sees second (`depth: 0`) and first (`depth: 1`).
+    let chained = query_of(
+        &cat,
+        &parse_statement(
+            "WITH c1 AS (SELECT a FROM t1), c2 AS (SELECT a FROM c1) \
+             SELECT c1.a, c2.a FROM c1, c2",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        chained,
+        root(
+            RawPlan::LetRel {
+                bound: bx(RawPlan::Project {
+                    input: scan("t1"),
+                    exprs: vec![c(0)],
+                }),
+                body: bx(RawPlan::LetRel {
+                    bound: bx(RawPlan::Project {
+                        input: bx(RawPlan::RelRef { depth: 0 }),
+                        exprs: vec![c(0)],
+                    }),
+                    body: bx(RawPlan::Project {
+                        input: bx(RawPlan::Join {
+                            kind: JoinKind::Inner,
+                            left: bx(RawPlan::RelRef { depth: 1 }),
+                            right: bx(RawPlan::RelRef { depth: 0 }),
+                            on: RawExpr::Lit(Literal::Bool(true)),
+                        }),
+                        exprs: vec![c(0), c(1)],
+                    }),
+                }),
+            },
+            2
+        )
+    );
+
+    // CTE column aliases (partial prefix override, matching PostgreSQL) and scalar subquery reference.
+}
+
+#[test]
+fn with_cte_aliases_shadowing_subqueries_and_errors() {
+    let cat = catalog();
+    let aliased_and_subq = query_of(
+        &cat,
+        &parse_statement(
+            "WITH rev(x) AS (SELECT a, b FROM t1) \
+             SELECT rev.x, rev.b FROM rev WHERE rev.x = (SELECT MAX(x) FROM rev) ORDER BY rev.x",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(aliased_and_subq.width, 2);
+    assert_eq!(aliased_and_subq.order.len(), 1);
+    assert!(matches!(aliased_and_subq.plan, RawPlan::LetRel { .. }));
+
+    // CTE shadows a base table of the same name (`t1`).
+    let shadow = query_of(
+        &cat,
+        &parse_statement("WITH t1(k) AS (SELECT 1) SELECT k FROM t1").unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        shadow.plan,
+        RawPlan::LetRel {
+            body: ref b,
+            ..
+        } if matches!(
+            b.as_ref(),
+            RawPlan::Project { input, .. } if matches!(input.as_ref(), RawPlan::RelRef { depth: 0 })
+        )
+    ));
+
+    // CTE inside a derived table / correlated subquery.
+    let nested_with = query_of(
+        &cat,
+        &parse_statement(
+            "SELECT a FROM t1 WHERE EXISTS \
+             (WITH inner_c AS (SELECT d FROM t2 WHERE t2.a = t1.a) SELECT d FROM inner_c)",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(nested_with.width, 1);
+
+    // Duplicate CTE name in the same `WITH` clause fails.
+    assert_eq!(
+        query_of(
+            &cat,
+            &parse_statement("WITH c AS (SELECT 1), c AS (SELECT 2) SELECT * FROM c").unwrap()
+        ),
+        Err(Reject::Fail(
+            "WITH query name c specified more than once".into()
+        ))
+    );
+
+    // More column aliases than CTE output columns fails.
+    assert_eq!(
+        query_of(
+            &cat,
+            &parse_statement("WITH c(x, y) AS (SELECT 1) SELECT * FROM c").unwrap()
+        ),
+        Err(Reject::Fail(
+            "WITH query c has 1 columns available but 2 columns specified".into()
+        ))
+    );
+
+    // `WITH RECURSIVE` is unsupported.
+    assert_eq!(
+        query_of(
+            &cat,
+            &parse_statement("WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c").unwrap()
+        ),
+        Err(Reject::Unsupported("recursive with".into()))
     );
 }

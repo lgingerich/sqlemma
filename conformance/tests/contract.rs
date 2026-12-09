@@ -883,3 +883,45 @@ fn set_ops_and_inner_limit_wire_contract() {
         Ok(result(&[TypeName::Int], vec![vec![Value::Int(2)]]))
     );
 }
+
+#[test]
+fn let_rel_and_rel_ref_wire_contract() {
+    let mut runner = runner_with_t();
+    let c = RawExpr::col;
+    // `WITH cte AS (SELECT a FROM t) SELECT a FROM cte WHERE a = (SELECT MAX(a) FROM cte)`
+    let cte_plan = RawPlan::LetRel {
+        bound: bx(RawPlan::Project {
+            input: bx(scan_t()),
+            exprs: vec![c(0)],
+        }),
+        body: bx(RawPlan::Filter {
+            input: bx(RawPlan::RelRef { depth: 0 }),
+            pred: RawExpr::Eq(
+                bx(c(0)),
+                bx(RawExpr::Scalar {
+                    mode: ScalarMode::ErrorOnMany,
+                    plan: bx(RawPlan::Aggregate {
+                        input: bx(RawPlan::RelRef { depth: 0 }),
+                        group: None,
+                        calls: vec![RawAggCall {
+                            op: AggOp::Max,
+                            args: vec![0],
+                            distinct: false,
+                            filter: None,
+                            order: vec![],
+                        }],
+                    }),
+                }),
+            ),
+        }),
+    };
+    assert_eq!(
+        runner.query(&query(cte_plan, 1)),
+        Ok(result(&[TypeName::Int], vec![vec![Value::Int(2)]]))
+    );
+    // Out-of-range `relRef` fails.
+    assert_eq!(
+        runner.query(&query(RawPlan::RelRef { depth: 0 }, 0)),
+        Err(EngineError::Fail("relation 0 is out of range".into()))
+    );
+}

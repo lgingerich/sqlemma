@@ -7,6 +7,13 @@ use std::rc::Rc;
 use super::{Name, Reject, Result, fail};
 use crate::raw::RawExpr;
 
+/// One non-recursive CTE in scope: its name and its output column names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CteBinding {
+    pub(crate) name: Name,
+    pub(crate) columns: Vec<Option<Name>>,
+}
+
 /// One relation in a `FROM` clause.
 #[derive(Clone, Debug)]
 struct Rel {
@@ -30,6 +37,8 @@ pub(crate) struct Scope {
     /// The scope of the enclosing query level, whose row is one frame further out: a name not
     /// found here is looked up there (ISO 9075-2, 6.6 <identifier chain>).
     outer: Option<Rc<Scope>>,
+    /// The non-recursive CTEs in scope (outermost first), propagated into expression subqueries.
+    ctes: Rc<[CteBinding]>,
 }
 
 /// The columns of one scope that a name matches, and whether its qualifier names a relation
@@ -59,6 +68,7 @@ impl Scope {
             rels: vec![Rel { qualifier, columns }],
             grouped: None,
             outer: None,
+            ctes: Rc::default(),
         }
     }
 
@@ -68,6 +78,7 @@ impl Scope {
             rels: Vec::new(),
             grouped: None,
             outer,
+            ctes: Rc::default(),
         }
     }
 
@@ -75,6 +86,17 @@ impl Scope {
     pub(crate) fn with_outer(mut self, outer: Option<Rc<Scope>>) -> Scope {
         self.outer = outer;
         self
+    }
+
+    /// The scope with `ctes` as its enclosing CTE bindings (outermost first).
+    pub(crate) fn with_ctes(mut self, ctes: Rc<[CteBinding]>) -> Scope {
+        self.ctes = ctes;
+        self
+    }
+
+    /// The CTE bindings in scope (outermost first).
+    pub(crate) fn ctes(&self) -> &[CteBinding] {
+        &self.ctes
     }
 
     /// The scope as an `Aggregate`'s output row sees it: position `p` of the `FROM` row is group

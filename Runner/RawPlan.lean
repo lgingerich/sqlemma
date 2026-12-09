@@ -110,6 +110,10 @@ inductive RawPlan where
   | limit (input : RawPlan) (order : List RawSortKey) (fetch : Option Nat) (offset : Nat)
   /-- Grouping and aggregation: `group = none` for scalar aggregation, `some cols` for `GROUP BY`. -/
   | aggregate (input : RawPlan) (group : Option (List Nat)) (calls : List RawAggCall)
+  /-- Non-recursive CTE binding: `bound` is bound as the innermost relation frame for `body`. -/
+  | letRel (bound body : RawPlan)
+  /-- Reference to the relation variable `depth` relation frames out (skipping row frames). -/
+  | relRef (depth : Nat)
 
 end
 
@@ -151,6 +155,8 @@ def RawPlan.readsFrame (depth : Nat) : RawPlan → Bool
   | .distinct p | .limit p _ _ _ | .aggregate p _ _ => p.readsFrame depth
   | .join _ l r c => l.readsFrame depth || r.readsFrame depth || c.readsFrame (depth + 1)
   | .setOp _ _ l r => l.readsFrame depth || r.readsFrame depth
+  | .letRel b body => b.readsFrame depth || body.readsFrame depth
+  | .relRef _ => false
 
 end
 
@@ -334,6 +340,12 @@ def plan : Nat → Json → M RawPlan
         | g => some <$> nats g
       let calls ← (← elems (← field v "calls")).mapM aggCall
       return .aggregate (← sub (← field v "input")) group calls
+    | "letRel" =>
+      onlyFields "`letRel`" v ["bound", "body"]
+      return .letRel (← sub (← field v "bound")) (← sub (← field v "body"))
+    | "relRef" =>
+      onlyFields "`relRef`" v ["depth"]
+      return .relRef (← natField v "depth")
     | _ => throw s!"unknown plan `{k}`"
 
 end

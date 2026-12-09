@@ -1,17 +1,19 @@
 //! Queries: `SELECT`, `FROM`, `UNION ALL`, `VALUES` and the root's `ORDER BY`/`LIMIT`/`OFFSET`.
 
-use sqlparser::ast::{
-    Distinct, Expr, Fetch, GroupByExpr, Join, JoinConstraint, JoinOperator, LimitClause, Offset,
-    OrderBy, OrderByExpr, OrderByKind, OrderByOptions, OrderBySort, Query, Select, SelectFlavor,
-    SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator, SetQuantifier, TableAlias,
-    TableAliasColumnDef, TableFactor, TableWithJoins, Values, WildcardAdditionalOptions,
-};
-
+use std::collections::HashSet;
 use std::rc::Rc;
+
+use sqlparser::ast::{
+    Cte, Distinct, Expr, Fetch, GroupByExpr, Join, JoinConstraint, JoinOperator, LimitClause,
+    Offset, OrderBy, OrderByExpr, OrderByKind, OrderByOptions, OrderBySort, Query, Select,
+    SelectFlavor, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator, SetQuantifier,
+    TableAlias, TableAliasColumnDef, TableFactor, TableWithJoins, Values,
+    WildcardAdditionalOptions, With,
+};
 
 use super::agg::AggBuilder;
 use super::expr::{contains_aggregate, expr, integer_constant, is_non_integer_constant};
-use super::scope::{Expanded, Scope};
+use super::scope::{CteBinding, Expanded, Scope};
 use super::{Catalog, Name, Result, fail, ident_name, object_name, refuse, unsupported};
 use crate::raw::{JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
 use crate::util::variant_name;
@@ -46,6 +48,7 @@ impl Translated {
 
 /// The clauses of a `Query` that Core knows, after refusing the others.
 struct Clauses<'a> {
+    with: Option<&'a With>,
     body: &'a SetExpr,
     order_by: Option<&'a OrderBy>,
     limit_clause: Option<&'a LimitClause>,
@@ -65,13 +68,13 @@ fn clauses(q: &Query) -> Result<Clauses<'_>> {
         format_clause,
         pipe_operators,
     } = q;
-    refuse(with.is_some(), "with")?;
     refuse(!locks.is_empty(), "locking clause")?;
     refuse(for_clause.is_some(), "for clause")?;
     refuse(settings.is_some(), "settings")?;
     refuse(format_clause.is_some(), "format clause")?;
     refuse(!pipe_operators.is_empty(), "pipe operator")?;
     Ok(Clauses {
+        with: with.as_ref(),
         body,
         order_by: order_by.as_ref(),
         limit_clause: limit_clause.as_ref(),
@@ -79,21 +82,124 @@ fn clauses(q: &Query) -> Result<Clauses<'_>> {
     })
 }
 
-/// What a query level is translated in: the catalog, and the scope of the enclosing query level
-/// when the query is a subquery of an expression (`None` at the root and in statements).
+/// What a query level is translated in: the catalog, the scope of the enclosing query level when
+/// the query is a subquery of an expression (`None` at the root and in statements), and the
+/// non-recursive CTEs in scope (outermost first).
 struct Env<'a> {
     cat: &'a Catalog,
     outer: Option<Rc<Scope>>,
+    ctes: Vec<CteBinding>,
+}
+
+impl Env<'_> {
+    fn ctes_rc(&self) -> Rc<[CteBinding]> {
+        self.ctes.clone().into()
+    }
+
+    /// Look up a CTE by name, innermost first. Returns `(depth, columns)` where `depth = 0` is
+    /// the innermost CTE in scope.
+    fn lookup_cte(&self, name: &str) -> Option<(usize, &[Option<Name>])> {
+        self.ctes
+            .iter()
+            .rev()
+            .enumerate()
+            .find(|(_, cte)| cte.name == name)
+            .map(|(depth, cte)| (depth, cte.columns.as_slice()))
+    }
+}
+
+/// Wraps `body` in nested `RawPlan::LetRel` nodes for `bound_plans` (outermost first).
+fn wrap_ctes(bound_plans: Vec<RawPlan>, mut body: RawPlan) -> RawPlan {
+    for bound in bound_plans.into_iter().rev() {
+        body = RawPlan::LetRel {
+            bound: Box::new(bound),
+            body: Box::new(body),
+        };
+    }
+    body
+}
+
+/// Translates an optional `WITH` clause into `(bound_plans, inner_env)`.
+///
+/// Refuses `WITH RECURSIVE` and unsupported CTE clauses as `unsupported`; rejects duplicate CTE
+/// names within one `WITH` clause and CTE column alias lists wider than the CTE query as `fail`
+/// (matching PostgreSQL).
+fn translate_with<'a>(env: &Env<'a>, with: Option<&With>) -> Result<(Vec<RawPlan>, Env<'a>)> {
+    let mut inner_env = Env {
+        cat: env.cat,
+        outer: env.outer.clone(),
+        ctes: env.ctes.clone(),
+    };
+    let Some(With {
+        with_token: _,
+        recursive,
+        cte_tables,
+    }) = with
+    else {
+        return Ok((Vec::new(), inner_env));
+    };
+    refuse(*recursive, "recursive with")?;
+    let mut bound_plans = Vec::with_capacity(cte_tables.len());
+    let mut seen: HashSet<Name> = HashSet::with_capacity(cte_tables.len());
+    for cte in cte_tables {
+        let Cte {
+            alias,
+            query,
+            from,
+            closing_paren_token: _,
+            materialized: _,
+        } = cte;
+        refuse(from.is_some(), "cte FROM")?;
+        let TableAlias {
+            explicit: _,
+            name,
+            columns: alias_cols,
+            at,
+        } = alias;
+        refuse(at.is_some(), "cte alias AT")?;
+        let cte_name = ident_name(name);
+        if !seen.insert(cte_name.clone()) {
+            return fail(format!(
+                "WITH query name {cte_name} specified more than once"
+            ));
+        }
+        let body = subquery(&inner_env, query)?;
+        let mut columns = body.names;
+        if alias_cols.len() > columns.len() {
+            return fail(format!(
+                "WITH query {cte_name} has {} columns available but {} columns specified",
+                columns.len(),
+                alias_cols.len()
+            ));
+        }
+        for (slot, TableAliasColumnDef { name, data_type }) in
+            columns.iter_mut().zip(alias_cols.iter())
+        {
+            refuse(data_type.is_some(), "typed column alias")?;
+            *slot = Some(ident_name(name));
+        }
+        bound_plans.push(body.plan);
+        inner_env.ctes.push(CteBinding {
+            name: cte_name,
+            columns,
+        });
+    }
+    Ok((bound_plans, inner_env))
 }
 
 /// Translates a query at the root, where `ORDER BY`, `LIMIT` and `OFFSET` are allowed.
 pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
-    let env = &Env { cat, outer: None };
+    let env = Env {
+        cat,
+        outer: None,
+        ctes: Vec::new(),
+    };
     let c = clauses(q)?;
+    let (bound_plans, inner_env) = translate_with(&env, c.with)?;
     let (fetch, offset) = window(c.limit_clause, c.fetch)?;
     let items = order_items(c.order_by)?;
     let mut order = Vec::with_capacity(items.len());
-    let (plan, width) = match translate(env, c.body)? {
+    let (plan, width) = match translate(&inner_env, c.body)? {
         Translated::Select(mut parts) => {
             let mut extra = Vec::new();
             for (e, options) in items {
@@ -114,6 +220,7 @@ pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
             (body.plan, body.names.len())
         }
     };
+    let plan = wrap_ctes(bound_plans, plan);
     Ok(RawQuery {
         plan,
         order,
@@ -126,13 +233,16 @@ pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
 /// Translates a query below the root (a derived table or a parenthesized set operand).
 fn subquery(env: &Env<'_>, q: &Query) -> Result<Body> {
     let c = clauses(q)?;
+    let (bound_plans, inner_env) = translate_with(env, c.with)?;
     let (fetch, offset) = window(c.limit_clause, c.fetch)?;
     let items = order_items(c.order_by)?;
     if items.is_empty() && fetch.is_none() && offset == 0 {
-        return Ok(translate(env, c.body)?.finish());
+        let mut body = translate(&inner_env, c.body)?.finish();
+        body.plan = wrap_ctes(bound_plans, body.plan);
+        return Ok(body);
     }
     let mut order = Vec::with_capacity(items.len());
-    let (plan, names, has_extra) = match translate(env, c.body)? {
+    let (plan, names, has_extra) = match translate(&inner_env, c.body)? {
         Translated::Select(mut parts) => {
             let mut extra = Vec::new();
             for (e, options) in items {
@@ -170,6 +280,7 @@ fn subquery(env: &Env<'_>, q: &Query) -> Result<Body> {
     } else {
         limited
     };
+    let plan = wrap_ctes(bound_plans, plan);
     Ok(Body { plan, names })
 }
 
@@ -180,10 +291,12 @@ pub(crate) fn expression_subquery(
     outer: Rc<Scope>,
     q: &Query,
 ) -> Result<(RawPlan, usize)> {
+    let ctes = outer.ctes().to_vec();
     let body = subquery(
         &Env {
             cat,
             outer: Some(outer),
+            ctes,
         },
         q,
     )?;
@@ -265,7 +378,8 @@ fn values_plan(env: &Env<'_>, values: &Values) -> Result<(RawPlan, usize)> {
     let context = env
         .outer
         .as_deref()
-        .map_or_else(Scope::default, Clone::clone);
+        .map_or_else(Scope::default, Clone::clone)
+        .with_ctes(env.ctes_rc());
     let mut raw = Vec::with_capacity(rows.len());
     for row in rows {
         if row.content.len() != arity {
@@ -785,7 +899,7 @@ fn from_clause(env: &Env<'_>, from: &[TableWithJoins]) -> Result<(RawPlan, Scope
                 arity: 0,
                 rows: vec![Vec::new()],
             },
-            Scope::empty(env.outer.clone()),
+            Scope::empty(env.outer.clone()).with_ctes(env.ctes_rc()),
         )
     }))
 }
@@ -926,6 +1040,15 @@ fn factor(env: &Env<'_>, f: &TableFactor) -> Result<(RawPlan, Scope)> {
                 "table reference options",
             )?;
             let table = object_name(name)?;
+            if let Some((depth, cte_cols)) = env.lookup_cte(&table) {
+                let (qualifier, columns) = aliased(alias.as_ref(), Some(table), cte_cols.to_vec())?;
+                return Ok((
+                    RawPlan::RelRef { depth },
+                    Scope::single(qualifier, columns)
+                        .with_outer(env.outer.clone())
+                        .with_ctes(env.ctes_rc()),
+                ));
+            }
             let columns = env
                 .cat
                 .table(&table)?
@@ -935,7 +1058,9 @@ fn factor(env: &Env<'_>, f: &TableFactor) -> Result<(RawPlan, Scope)> {
             let (qualifier, columns) = aliased(alias.as_ref(), Some(table.clone()), columns)?;
             Ok((
                 RawPlan::Scan(table),
-                Scope::single(qualifier, columns).with_outer(env.outer.clone()),
+                Scope::single(qualifier, columns)
+                    .with_outer(env.outer.clone())
+                    .with_ctes(env.ctes_rc()),
             ))
         }
         TableFactor::Derived {
@@ -950,7 +1075,9 @@ fn factor(env: &Env<'_>, f: &TableFactor) -> Result<(RawPlan, Scope)> {
             let (qualifier, columns) = aliased(alias.as_ref(), None, body.names)?;
             Ok((
                 body.plan,
-                Scope::single(qualifier, columns).with_outer(env.outer.clone()),
+                Scope::single(qualifier, columns)
+                    .with_outer(env.outer.clone())
+                    .with_ctes(env.ctes_rc()),
             ))
         }
         TableFactor::NestedJoin {

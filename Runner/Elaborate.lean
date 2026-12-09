@@ -148,6 +148,14 @@ def varAt : (Γ : Ctx D) → Nat → Nat → Option (Σ t, Var Γ t)
   | .row _ :: Γ, d + 1, i => (varAt Γ d i).map fun ⟨t, v⟩ => ⟨t, .there v⟩
   | .rel _ :: Γ, d, i => (varAt Γ d i).map fun ⟨t, v⟩ => ⟨t, .there v⟩
 
+/-- The relation variable `depth` relation frames out. Row frames are not counted,
+since `depth` counts relation frames only. -/
+def relVarAt : (Γ : Ctx D) → Nat → Option (Σ s, RelVar Γ s)
+  | [], _ => none
+  | .rel s :: _, 0 => some ⟨s, .here⟩
+  | .rel _ :: Γ, d + 1 => (relVarAt Γ d).map fun ⟨s, v⟩ => ⟨s, .there v⟩
+  | .row _ :: Γ, d => (relVarAt Γ d).map fun ⟨s, v⟩ => ⟨s, .there v⟩
+
 /-- The type of an elaborated operand, if it has one. -/
 def typeOf? {Γ : Ctx D} : Option (Σ t, Expr D Γ t) → Option D.Ty :=
   Option.map (·.1)
@@ -546,6 +554,13 @@ def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) :
     | some gs =>
       let ⟨ks, cols⟩ ← colsAt s gs
       pure ⟨ks ++ as, .aggregate p (.keys cols) aggs⟩
+  | .letRel bound body => do
+    let ⟨a, b⟩ ← elabPlan Γ [] bound
+    let ⟨s, p⟩ ← elabPlan (.rel a :: Γ) expected body
+    return ⟨s, .letRel b p⟩
+  | .relRef depth => match relVarAt Γ depth with
+    | some ⟨s, v⟩ => pure ⟨s, .relRef v⟩
+    | none => throw (.fail s!"relation {depth} is out of range")
 
 end
 

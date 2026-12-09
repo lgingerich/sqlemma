@@ -92,7 +92,11 @@ fn scanned(plan: &RawPlan) -> Option<&str> {
         | RawPlan::Distinct(input)
         | RawPlan::Limit { input, .. }
         | RawPlan::Aggregate { input, .. } => scanned(input),
-        RawPlan::Values { .. } | RawPlan::Join { .. } | RawPlan::SetOp { .. } => None,
+        RawPlan::Values { .. }
+        | RawPlan::Join { .. }
+        | RawPlan::SetOp { .. }
+        | RawPlan::LetRel { .. }
+        | RawPlan::RelRef { .. } => None,
     }
 }
 

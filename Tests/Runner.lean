@@ -64,6 +64,10 @@ def aggCall (op : String) (args : List Nat) (distinct : Bool := false)
   json% {"op": $(op), "args": $(args), "distinct": $(distinct), "filter": $(filter), "order": $(order)}
 def aggregate (p : Json) (group : Option (List Nat)) (calls : List Json) : Json :=
   json% {"aggregate": {"input": $(p), "group": $(group), "calls": $(calls)}}
+def letRel (bound body : Json) : Json :=
+  json% {"letRel": {"bound": $(bound), "body": $(body)}}
+def relRef (depth : Nat) : Json :=
+  json% {"relRef": {"depth": $(depth)}}
 /-- `SELECT es` with no `FROM`. -/
 def select (es : List Json) : Json := project (values 0 [[]]) es
 
@@ -198,7 +202,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":10}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":11}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -725,5 +729,43 @@ def setupTemporal : List String :=
 #guard answer (query (select [op "like" [txt "a", txt "a\\"]]) 1) = r#"{"error":null}"#
 #guard answer (query (select [op "like_escape" [txt "a", txt "a", txt "ab"]]) 1) = r#"{"error":null}"#
 #guard answer (query (select [op "substring_from_for" [txt "abc", int4 1, int4 (-1)]]) 1) = r#"{"error":null}"#
+
+/-! ### Non-recursive `WITH` CTEs (`letRel` / `relRef`, M5.5) -/
+
+-- Decoding and strict field checks
+#guard parseRequest (query (letRel (scan "t") (relRef 0)) 2)
+  matches .ok (.query ⟨.letRel (.scan "t") (.relRef 0), [], none, 0, 2⟩)
+#guard answer (query (json% {"letRel": {"bound": $(scan "t"), "body": $(relRef 0), "extra": 1}}) 0)
+  = malformed "unknown field `extra` in `letRel`"
+#guard answer (query (json% {"relRef": {"depth": 0, "extra": 1}}) 0)
+  = malformed "unknown field `extra` in `relRef`"
+#guard answer (query (relRef 0) 0) = fail "relation 0 is out of range"
+-- A CTE referenced twice (self-join on column 0)
+#guard withT (query (letRel (filter (scan "t") (un "not" (un "isNull" (col 0))))
+    (project (join "inner" (relRef 0) (relRef 0) (bin "eq" (col 0) (col 2))) [col 0, col 3])) 2
+    [key 0 false false])
+  = r#"{"rows":{"rows":[[1,"a"],[1,"a"],[1,"a"],[1,"a"],[3,null]],"types":["int","text"]}}"#
+-- Chained CTEs: second CTE references first (`relRef 0`), body references both (`relRef 0` and `relRef 1`)
+#guard answer (query (letRel (values 1 [[int 1], [int 2]])
+    (letRel (project (relRef 0) [op "add" [col 0, int 10]])
+      (setOp "union" true (relRef 1) (relRef 0)))) 1 [key 0 false false])
+  = r#"{"rows":{"rows":[[1],[2],[11],[12]],"types":["int"]}}"#
+-- TPC-H Q15 shape: CTE referenced in outer `FROM` and inside a scalar subquery in `WHERE`
+-- (skipping the `.row` frame introduced by `filter`)
+#guard withT (query (letRel (project (filter (scan "t") (un "not" (un "isNull" (col 0)))) [col 0])
+    (filter (relRef 0)
+      (bin "eq" (col 0) (scalarQ (aggregate (relRef 0) none [aggCall "max" [0]]))))) 1)
+  = r#"{"rows":{"rows":[[3]],"types":["int"]}}"#
+-- `WITH` inside a correlated subquery: `relRef 0` resolves to inner CTE while `colAt 1 0`
+-- skips the `.rel` frame to read the outer row of `t`
+#guard withT (query (project (scan "t")
+    [scalarQ (letRel (values 1 [[int 1], [int 3]])
+      (filter (relRef 0) (bin "eq" (colAt 0 0) (colAt 1 0))))]) 1)
+  = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
+-- Expected types propagate through `letRel` to its body
+#guard withT (insert "t" [0] (letRel (values 1 [[int 1]]) (project (relRef 0) [nul])) 1) = ok
+-- Strictness: a runtime error in an unreferenced CTE still errors
+#guard answer (query (letRel (select [op "div" [int 1, int 0]]) (select [int 42])) 1)
+  = r#"{"error":null}"#
 
 end Sqlemma.Tests.Runner

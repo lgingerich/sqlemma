@@ -5,7 +5,8 @@ Read `SPEC.md` before non-trivial changes. Priority: soundness, then a small tru
 Lean checks proofs, not statements. A green build says nothing about whether a theorem states what it should, or whether the semantics models SQL. Most rules below guard those two things.
 
 ## Workflow & Behavior
-- **Scope:** Work only on the current milestone's constructs (`SPEC.md` §2, §12). Stay in scope; note unrelated follow-ups instead of making them.
+- **Scope:** Work only on the current milestone's constructs (`SPEC.md` §2, §12). Stay in scope; note unrelated follow-ups instead of making them. Pre-1.0: breaking internal/public API changes are fine.
+- **Small increments & doc hygiene:** Work in small chunks and commit per verified increment; delete completed temporary audit/plan `.md` files in the final commit.
 - **`SPEC.md` is the plan:** If the work shows the spec is wrong or unworkable, think critically about the optimal fix and update `SPEC.md` in the same change; never diverge silently.
 - **Autonomous judgment, high scrutiny:** Do not stop to ask for approval before proceeding — think deeply and critically, weigh trade-offs carefully, and make the optimal design decision. Apply extra scrutiny and document the rationale in `SPEC.md` and your report whenever changing anything already in a trusted file or trusted helper (`Core/Semantics.lean`, the statements in `Core/Lawful.lean`, `Guarantee` in `Core/Guarantee.lean`, `truthOf`/`ofTruth`/`kleeneAnd`/`kleeneOr`/`kleeneNot`/`Row.key` in `Core/Dialect.lean`, `SortKey.cmpVal`/`cmpRows`/`sliceRows` in `Core/Plan.lean`), changing an existing theorem's statement, changing a constructor's shape or an index type, adding a dependency (Lean or Rust), bumping a toolchain, Mathlib or a pinned suite, touching `conformance/exclusions.toml`, or lowering `conformance/baseline.toml`. Never weaken CI, lints or options, and avoid destructive actions.
 - **Be direct and honest:** Admit uncertainty instead of guessing or fabricating claims. No filler openers. Start with the answer or action.
@@ -19,7 +20,7 @@ Lean checks proofs, not statements. A green build says nothing about whether a t
 - **A false statement is a result:** If a law fails, stop and report a concrete counterexample (database, plan, both outcomes). Add it as a `#guard` regression test.
 - **No vacuous laws:** Every law comes with an `example` applying it to a concrete plan that satisfies its hypotheses.
 - **Strongest relation:** State each law at the strongest relation that holds (`SPEC.md` §6.5).
-- **Stuck protocol:** After three materially different approaches fail, stop. Report the exact goal state, what was tried, and whether falsification suggests the statement is wrong. Unfinished proofs stay in scratch, never in the tree.
+- **Stuck protocol (hard stop after 3):** After **3 failed `lake build` approaches** on the same lemma, **STOP immediately**—do not burn 8–12 turns looping. Report the exact goal state, what was tried, and whether falsification suggests the statement is wrong. Unfinished proofs stay in scratch, never in the tree.
 
 ## Minimum Proof That Works
 Stop at the first rung that holds:
@@ -63,6 +64,8 @@ The suites under `testdata/` are the evidence that the semantics is SQL (`SPEC.m
 - The crate is test tooling: suite readers, the `sqlparser` front end, result comparison. No proof depends on it.
 - Lints come from `Cargo.toml` and `clippy.toml`; do not weaken them. Typed `thiserror` errors in the library, `anyhow` in the binary; no `unsafe`; no panics on suite input.
 - `match` on `sqlparser` AST enums exhaustively, with no catch-all arm that returns a result. An unhandled variant returns `unsupported` naming the variant, so a parser upgrade surfaces every new case.
+- Never discard `sqlparser` AST payload modifiers with `_` or `..` in an accepted (`Ok(...)`) arm; destructure every modifier field explicitly and refuse unmodeled modifiers as `unsupported`.
+- Keep live-Postgres differential checks (`conformance diff-pg`) opt-in behind `--pg-url` / `DATABASE_URL` so `cargo test` and default CI stay zero-dependency.
 
 ## Verification
 The Lake package, the test driver and the conformance harness exist under these names. Run after every change:

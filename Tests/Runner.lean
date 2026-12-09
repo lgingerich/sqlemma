@@ -768,4 +768,32 @@ def setupTemporal : List String :=
 #guard answer (query (letRel (select [op "div" [int 1, int 0]]) (select [int 42])) 1)
   = r#"{"error":null}"#
 
+/-! ### `text → date`, date-string literal comparisons, `ROUND`, `UPPER`, `LOWER` (M5.6) -/
+
+-- Explicit `CAST(text AS date)` including 1-digit month (TPC-DS Q94/Q95) and invalid date error
+#guard answer (query (select [cast (txt "1999-2-01") "date", cast (txt " 2024-02-29 ") "date"]) 2)
+  = r#"{"rows":{"rows":[[{"date":"1999-02-01"},{"date":"2024-02-29"}]],"types":["date","date"]}}"#
+#guard answer (query (select [cast (txt "not-a-date") "date"]) 1) = r#"{"error":null}"#
+-- Untyped string literal compared with `date` column (`>=`, `<=`, `=`, `IN`)
+#guard last (setupTemporal ++ [query (project (scan "d")
+    [op "ge" [col 0, txt "1998-9-03"],
+     op "le" [txt "1998-09-03", col 0],
+     bin "eq" (col 0) (txt "1998-09-02"),
+     inList (col 0) [txt "1998-09-02", txt "1998-09-05"]]) 4])
+  = r#"{"rows":{"rows":[[false,false,true,true],[true,true,false,false]],"types":["bool","bool","bool","bool"]}}"#
+-- Non-literal `text` column is NOT implicitly cast to `date`
+#guard last [create "td" ["date", "text"],
+    query (project (scan "td") [bin "eq" (col 0) (col 1)]) 1]
+  = unsupported "implicit cast text to date"
+-- `ROUND`: 1-arg (`numeric`, `int4`, `real`) and 2-arg (`numeric`, `int` widened to `numeric`, TPC-DS Q78)
+#guard answer (query (select
+    [call "round" [numeric "42.5"],
+     call "round" [numeric "42.435", int4 2],
+     cast (call "round" [int 5, int4 2]) "int4"]) 3)
+  = r#"{"rows":{"rows":[[{"numeric":"43"},{"numeric":"42.44"},5]],"types":["numeric","numeric","int4"]}}"#
+-- `UPPER` and `LOWER` on `text` and `bpchar` (promoted to `text`, TPC-DS Q24a/b)
+#guard last (setupBpchar ++ [query (project (scan "b")
+    [call "upper" [col 0], call "lower" [txt "AbC"]]) 2])
+  = r#"{"rows":{"rows":[["AB","abc"],["AB","abc"],[null,"abc"]],"types":["text","text"]}}"#
+
 end Sqlemma.Tests.Runner

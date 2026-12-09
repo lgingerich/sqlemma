@@ -250,7 +250,8 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | bpcharToText | textToBpchar | padBpchar _
   | int4ToNumeric | intToNumeric | numericToReal | numericToInt4 | numericToInt | realToNumeric
   | castNumeric _ _
-  | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _ =>
+  | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _
+  | textToDate | roundN1 | roundR1 | upper | lower =>
     exact strict1_of_hasNull _ xs h
   | add | sub | mul | div | mod
   | add4 | sub4 | mul4 | div4 | mod4
@@ -258,7 +259,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | addN | subN | mulN | divN | modN
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
   | dateAddInt4 | dateSubInt4 | dateSubDate | addInterval | subInterval
-  | like | substringFrom
+  | like | substringFrom | roundN2
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_of_hasNull _ xs h
   | likeEscape | substringFromFor =>
@@ -275,7 +276,8 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | intToInt4 | realToInt4 | realToInt | padBpchar _
   | numericToInt4 | numericToInt | realToNumeric | castNumeric _ _
   | dateSubDate
-  | like | likeEscape | substringFromFor => cases hf
+  | like | likeEscape | substringFromFor
+  | textToDate | roundN2 => cases hf
   | pos | pos4 | posR | posN =>
     cases xs with
     | cons x xs =>
@@ -283,7 +285,8 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
       | nil => intro h; cases h
   | negR | negN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | numericToReal
   | bpcharToText | textToBpchar
-  | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _ =>
+  | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _
+  | roundN1 | roundR1 | upper | lower =>
     exact strict1_ne_error _ (fun _ h => by cases h) xs
   | addN | subN | mulN
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval

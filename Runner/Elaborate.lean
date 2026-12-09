@@ -98,6 +98,7 @@ structure FrontEnd (D : Dialect) where
   lit : (t : D.Ty) → Json → ElabM (D.Val t)
   promote : (t u : D.Ty) → Option (D.Op [t] u)
   explicitCast : (t u : D.Ty) → Option (D.Op [t] u)
+  coerceLit : (t u : D.Ty) → D.Val t → Option (ElabM (D.Val u)) := fun _ _ _ => none
   resolveOp : Resolver D
   resolveFn : Resolver D
   resolveAgg : AggResolver D
@@ -117,14 +118,23 @@ def commonType (a b : D.Ty) : Option D.Ty :=
   else if (fe.promote b a).isSome then some a
   else none
 
+/-- Whether `e` is a non-null literal that `fe.coerceLit` can resolve to type `u`. -/
+def canCoerceLit {Γ : Ctx D} (u : D.Ty) : (Σ t, Expr D Γ t) → Bool
+  | ⟨t, .lit (some v)⟩ => (fe.coerceLit t u v).isSome
+  | _ => false
+
 /-- Use an expression of some type at type `u`, inserting an implicit widening
-cast from `fe.promote` when needed. -/
+cast from `fe.promote` when needed, or resolving a literal via `fe.coerceLit`. -/
 def coerce {Γ : Ctx D} (u : D.Ty) : (Σ t, Expr D Γ t) → ElabM (Expr D Γ u)
   | ⟨t, e⟩ =>
     if h : t = u then pure (h ▸ e)
     else match fe.promote t u with
       | some op => pure (.call op (.cons e .nil))
-      | none => throw (castError fe t u)
+      | none => match e with
+        | .lit (some v) => match fe.coerceLit t u v with
+          | some res => return .lit (some (← res))
+          | none => throw (castError fe t u)
+        | _ => throw (castError fe t u)
 
 /-- Explicitly cast an expression of some type to type `u` (`CAST(e AS u)`). -/
 def castExpr {Γ : Ctx D} (u : D.Ty) : (Σ t, Expr D Γ t) → ElabM (Expr D Γ u)
@@ -173,7 +183,13 @@ def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D �
     | some b =>
       match commonType fe a.1 b.1 with
       | some c => return ⟨c, ← coerce fe c a, ← coerce fe c b⟩
-      | none => throw (castError fe b.1 a.1)
+      | none =>
+        if canCoerceLit fe a.1 b then
+          return ⟨a.1, a.2, ← coerce fe a.1 b⟩
+        else if canCoerceLit fe b.1 a then
+          return ⟨b.1, ← coerce fe b.1 a, b.2⟩
+        else
+          throw (castError fe b.1 a.1)
     | none =>
       let b ← coerce fe a.1 (← elabB (some a.1))
       pure ⟨a.1, a.2, b⟩

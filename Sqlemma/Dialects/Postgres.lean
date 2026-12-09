@@ -16,6 +16,8 @@ M5.3 adds temporal types (`DATE`, `TIMESTAMP` without time zone, `INTERVAL`, Pos
 manual §8.5) and `EXTRACT` (PostgreSQL manual §9.9.1).
 M5.4 adds `LIKE` / `LIKE ... ESCAPE` (PostgreSQL manual §9.7.1, `C` collation) and
 `SUBSTRING` (PostgreSQL manual §9.4, 1-based character indexing).
+M5.6 adds `text → date` casts (`parseDate`), `ROUND` (PostgreSQL manual §9.3), and
+`UPPER` / `LOWER` (PostgreSQL manual §9.4, `C` collation).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -86,6 +88,13 @@ conformance corpus (`testdata/sqllogictest`):
     characters (error-free); `substringFromFor s start len` raises
     `substring error: negative substring length not allowed` (`SQLSTATE 22011`)
     when `len < 0`, else returns the characters in `[max 1 start, start + len - 1]`.
+  - `UPPER` / `LOWER` (PostgreSQL manual §9.4, `C` collation): map ASCII
+    `'a'..'z' ↔ 'A'..'Z'` (error-free).
+  - `ROUND` (PostgreSQL manual §9.3): `round(numeric)` rounds half away from
+    zero to scale `0` (error-free); `round(numeric, int4)` rounds half away from
+    zero to `s` decimal places (`scale = max 0 s`, erroring if `|s| > 1000` to
+    prevent unbounded decimal expansion); `round(real)` rounds half to even
+    (`dround`, error-free).
 * **Blank-padded text (`bpchar`, `CHAR(n)`):** follows PostgreSQL manual §8.3
   and `varchar.c` (`bcTruelen` / `bpchar_text`):
   - Comparison (`cmp`), SQL `=`, and grouping (`gkey`) strip trailing ASCII
@@ -116,6 +125,9 @@ conformance corpus (`testdata/sqllogictest`):
     returning `timestamp`. `date ± int4` adds/subtracts days returning `date`.
     `date - date` returns `int4` (checked for 32-bit signed range).
   - `EXTRACT(field FROM date/timestamp)` returns exact `numeric` (PostgreSQL 14+ §9.9.1).
+  - `text → date` (`textToDate`) parses ISO `YYYY-M-D` / `YYYY-MM-DD` strings
+    with optional leading/trailing ASCII whitespace, validating month and day,
+    and raises `invalid_datetime_format` (`SQLSTATE 22007`) on invalid input.
 * **Default `NULL` ordering:** `NULL` sorts as larger than any non-null value
   (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`), set explicitly on every
   `SortKey` by the conformance front end.
@@ -281,6 +293,53 @@ def formatDate (days : Int) : String :=
   let (y, m, d) := civilFromDays days
   let yStr := if y < 0 then "-" ++ padNat 4 y.natAbs else padNat 4 y.toNat
   s!"{yStr}-{padNat 2 m}-{padNat 2 d}"
+
+/-- Whether `c` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`). -/
+def isAsciiSpace (c : Char) : Bool :=
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+/-- Parse ASCII decimal digits into `(value, digitCount, rest)`. -/
+def parseDigits (cs : List Char) : Nat × Nat × List Char :=
+  go 0 0 cs
+where
+  go (acc count : Nat) : List Char → Nat × Nat × List Char
+    | c :: rest =>
+      if '0' ≤ c ∧ c ≤ '9' then
+        go (acc * 10 + (c.toNat - '0'.toNat)) (count + 1) rest
+      else (acc, count, c :: rest)
+    | [] => (acc, count, [])
+
+/-- Parse an ISO date prefix `YYYY-M-D` / `YYYY-MM-DD` (1-or-2-digit month and day)
+into `(daysSince2000, rest)`, validating month `1..12` and day `1..daysInMonth y m`. -/
+def parseDateChars (cs : List Char) : Option (Int × List Char) :=
+  let (neg, cs) := match cs with
+    | '-' :: r => (true, r)
+    | r => (false, r)
+  let (yVal, yDigits, cs) := parseDigits cs
+  if yDigits == 0 then none
+  else match cs with
+    | '-' :: r =>
+      let (mVal, mDigits, r) := parseDigits r
+      if mDigits == 0 || mDigits > 2 then none
+      else match r with
+        | '-' :: r' =>
+          let (dVal, dDigits, rest) := parseDigits r'
+          if dDigits == 0 || dDigits > 2 then none
+          else
+            let y : Int := if neg then -(Int.ofNat yVal) else Int.ofNat yVal
+            if 1 ≤ mVal && mVal ≤ 12 && 1 ≤ dVal && dVal ≤ daysInMonth y mVal then
+              some (daysFromCivil y mVal dVal, rest)
+            else none
+        | _ => none
+    | _ => none
+
+/-- Parse an ISO `DATE` string `YYYY-M-D` / `YYYY-MM-DD` (with optional leading/trailing
+ASCII whitespace) into proleptic Gregorian days since `2000-01-01` (PostgreSQL `date_in`). -/
+def parseDate (s : String) : Option Int :=
+  match parseDateChars (s.toList.dropWhile isAsciiSpace) with
+  | some (days, rest) =>
+    if (rest.dropWhile isAsciiSpace).isEmpty then some days else none
+  | none => none
 
 /-- Strip trailing `'0'` characters from a character list. -/
 def dropTrailingZeros (cs : List Char) : List Char :=
@@ -626,6 +685,18 @@ inductive Op : List Ty → Ty → Type where
   | substringFrom : Op [.text, .int4] .text
   /-- `SUBSTRING(s FROM start FOR len)` on text (PostgreSQL manual §9.4, 1-based indexing). -/
   | substringFromFor : Op [.text, .int4, .int4] .text
+  /-- Explicit cast `text → date` (PostgreSQL `date_in`, ISO `YYYY-M-D` / `YYYY-MM-DD`). -/
+  | textToDate : Op [.text] .date
+  /-- `ROUND(numeric) → numeric` (round half away from zero to scale 0, PostgreSQL §9.3). -/
+  | roundN1 : Op [.numeric] .numeric
+  /-- `ROUND(numeric, int4) → numeric` (round half away from zero to `s` decimal places, PostgreSQL §9.3). -/
+  | roundN2 : Op [.numeric, .int4] .numeric
+  /-- `ROUND(real) → real` (round half to even, PostgreSQL `dround`, §9.3). -/
+  | roundR1 : Op [.real] .real
+  /-- `UPPER(text) → text` (ASCII `C` collation, PostgreSQL §9.4). -/
+  | upper : Op [.text] .text
+  /-- `LOWER(text) → text` (ASCII `C` collation, PostgreSQL §9.4). -/
+  | lower : Op [.text] .text
   deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
@@ -932,6 +1003,71 @@ def evalSubstringFromFor (s : String) (start len : Int32) : Except Unit (Option 
       let count : Nat := (hi - lo + 1).toNat
       .ok (some (String.ofList ((s.toList.drop startIdx).take count)))
 
+/-- Evaluate `CAST(s AS DATE)` (`date_in`, ISO `YYYY-M-D` / `YYYY-MM-DD` with optional
+leading/trailing ASCII whitespace). Invalid strings raise `invalid_datetime_format`
+(`SQLSTATE 22007`). -/
+def evalTextToDate (s : String) : Except Unit (Option Int) :=
+  match parseDate s with
+  | some d => .ok (some d)
+  | none => .error ()
+
+/-- Evaluate `ROUND(x)` on `numeric`: rounds half away from zero to scale `0`
+(PostgreSQL manual §9.3). -/
+def evalRoundN1 (x : Numeric) : Numeric :=
+  ⟨roundHalfAwayFromZero x.coeff (10 ^ x.scale), 0⟩
+
+/-- Evaluate `ROUND(x, s)` on `(numeric, int4)`: rounds half away from zero to `s`
+decimal places (PostgreSQL manual §9.3). If `s ≥ 0`, result has scale `s`; if `s < 0`,
+rounds to `|s|` digits left of the decimal point with scale `0`. Raises an error if
+`|s| > 1000` to prevent unbounded decimal expansion. -/
+def evalRoundN2 (x : Numeric) (s : Int32) : Except Unit (Option Numeric) :=
+  let si := s.toInt
+  if si > 1000 || si < -1000 then .error ()
+  else if si ≥ 0 then
+    let sn := si.toNat
+    if sn ≥ x.scale then
+      .ok (some ⟨x.coeff * Int.ofNat (10 ^ (sn - x.scale)), sn⟩)
+    else
+      .ok (some ⟨roundHalfAwayFromZero x.coeff (10 ^ (x.scale - sn)), sn⟩)
+  else
+    let k := (-si).toNat
+    let q := roundHalfAwayFromZero x.coeff (10 ^ (x.scale + k))
+    .ok (some ⟨q * Int.ofNat (10 ^ k), 0⟩)
+
+/-- Evaluate `ROUND(x)` on IEEE-754 `float8`: rounds to nearest integer, ties to even
+(PostgreSQL `dround`, manual §9.3). `NaN`, `±Infinity`, and finite values with `|x| ≥ 2^52`
+are returned unchanged; values in `(-0.5, 0.0]` preserve `-0.0`. -/
+def evalRoundR1 (x : Float) : Float :=
+  let bits := x.toBits
+  let sign := (bits >>> 63) != 0
+  let expBits := ((bits >>> 52) &&& 0x7ff).toNat
+  if expBits == 0x7ff then x
+  else if expBits == 0 then if sign then -0.0 else 0.0
+  else
+    let e : Int := (expBits : Int) - 1023
+    if e ≥ 52 then x
+    else
+      match floatToIntEven x with
+      | some 0 => if sign then -0.0 else 0.0
+      | some n => Float.ofInt n
+      | none => x
+
+/-- Map ASCII lowercase `'a'..'z'` to `'A'..'Z'` (`C` collation). -/
+def asciiUpperChar (c : Char) : Char :=
+  if 'a' ≤ c && c ≤ 'z' then Char.ofNat (c.toNat - 32) else c
+
+/-- Map ASCII uppercase `'A'..'Z'` to `'a'..'z'` (`C` collation). -/
+def asciiLowerChar (c : Char) : Char :=
+  if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
+
+/-- Convert ASCII lowercase letters to uppercase (PostgreSQL `upper(text)`, `C` collation). -/
+def evalUpper (s : String) : String :=
+  String.ofList (s.toList.map asciiUpperChar)
+
+/-- Convert ASCII uppercase letters to lowercase (PostgreSQL `lower(text)`, `C` collation). -/
+def evalLower (s : String) : String :=
+  String.ofList (s.toList.map asciiLowerChar)
+
 /-- The row type of `evalOp`'s arguments. -/
 abbrev Args (ts : List Ty) := HList (fun t => Option (Val t)) ts
 
@@ -1096,14 +1232,27 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
     strict2 (a := .text) (b := .int4) (r := .text) evalSubstringFrom xs
   | .substringFromFor, xs =>
     strict3 (a := .text) (b := .int4) (c := .int4) (r := .text) evalSubstringFromFor xs
+  | .textToDate, xs =>
+    strict1 (a := .text) (r := .date) evalTextToDate xs
+  | .roundN1, xs =>
+    strict1 (a := .numeric) (r := .numeric) (fun x => .ok (some (evalRoundN1 x))) xs
+  | .roundN2, xs =>
+    strict2 (a := .numeric) (b := .int4) (r := .numeric) evalRoundN2 xs
+  | .roundR1, xs =>
+    strict1 (a := .real) (r := .real) (fun x => .ok (some (evalRoundR1 x))) xs
+  | .upper, xs =>
+    strict1 (a := .text) (r := .text) (fun s => .ok (some (evalUpper s))) xs
+  | .lower, xs =>
+    strict1 (a := .text) (r := .text) (fun s => .ok (some (evalLower s))) xs
 
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
 
 /-- Unary plus, `negR`, exact `numeric` arithmetic (`posN`, `negN`, `addN`, `subN`, `mulN`),
-widening casts, `bpchar ↔ text` casts, comparisons, concatenation and 2-argument `SUBSTRING`
-never fail; other arithmetic, narrowing casts, `padBpchar`, `castNumeric`, `LIKE` (invalid
-escape sequence or character), and 3-argument `SUBSTRING` (negative length) can fail. -/
+widening casts, `bpchar ↔ text` casts, comparisons, concatenation, 2-argument `SUBSTRING`,
+1-argument `ROUND`, and `UPPER`/`LOWER` never fail; other arithmetic, narrowing casts,
+`padBpchar`, `castNumeric`, `textToDate`, `roundN2` (scale outside `±1000`), `LIKE`
+(invalid escape sequence or character), and 3-argument `SUBSTRING` (negative length) can fail. -/
 def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .neg | .add | .sub | .mul | .div | .mod
   | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4
@@ -1112,7 +1261,8 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
   | .numericToInt4 | .numericToInt | .realToNumeric | .castNumeric _ _
   | .dateSubDate
-  | .like | .likeEscape | .substringFromFor => false
+  | .like | .likeEscape | .substringFromFor
+  | .textToDate | .roundN2 => false
   | .pos | .pos4 | .posR | .negR
   | .posN | .negN | .addN | .subN | .mulN
   | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .numericToReal
@@ -1123,6 +1273,7 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .negIntervalOp | .addInterval | .subInterval
   | .extractDate _ | .extractTimestamp _
   | .substringFrom
+  | .roundN1 | .roundR1 | .upper | .lower
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
 
 /-- SQL `=` on non-null values coincides with grouping-key equality at every

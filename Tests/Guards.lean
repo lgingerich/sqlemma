@@ -1143,4 +1143,58 @@ def call3 {Γ : Ctx P} {a b c r : Postgres.Ty} (f : Postgres.Op [a, b, c] r)
 #guard Postgres.opErrorFree .substringFrom = true
 #guard Postgres.opErrorFree .substringFromFor = false
 
+/-! ### M5.6: `text → date`, `ROUND`, `UPPER`, `LOWER` (`Postgres`) -/
+
+-- `textToDate`: ISO `YYYY-MM-DD`, 1-digit month/day (TPC-DS Q94/Q95), whitespace, errors, `NULL`
+#guard runE (.call .textToDate (.cons (txt "2000-01-01") .nil)) = some [["2000-01-01"]]
+#guard runE (.call .textToDate (.cons (txt "1999-2-01") .nil)) = some [["1999-02-01"]]
+#guard runE (.call .textToDate (.cons (txt "2000-1-5") .nil)) = some [["2000-01-05"]]
+#guard runE (.call .textToDate (.cons (txt "  2024-02-29 \t ") .nil)) = some [["2024-02-29"]]
+#guard runE (.call .textToDate (.cons (txt "2023-02-29") .nil)) = none
+#guard runE (.call .textToDate (.cons (txt "2000-13-01") .nil)) = none
+#guard runE (.call .textToDate (.cons (txt "not-a-date") .nil)) = none
+#guard runE (.call .textToDate (.cons (txt "") .nil)) = none
+#guard runE (.call .textToDate (.cons (null .text) .nil)) = some [["NULL"]]
+
+-- `ROUND`: `roundN1` (half away from zero, scale 0), `roundN2` (pos/zero/neg scale, bounds, `NULL`), `roundR1` (half to even)
+#guard runE (.call .roundN1 (.cons (num 424 1) .nil)) = some [["42"]]
+#guard runE (.call .roundN1 (.cons (num 425 1) .nil)) = some [["43"]]
+#guard runE (.call .roundN1 (.cons (num (-425) 1) .nil)) = some [["-43"]]
+#guard runE (.call .roundN1 (.cons (num 4200 2) .nil)) = some [["42"]]
+#guard runE (.call .roundN1 (.cons (null .numeric) .nil)) = some [["NULL"]]
+#guard runE (call2 .roundN2 (num 424382 4) (int4 2)) = some [["42.44"]]
+#guard runE (call2 .roundN2 (num 42435 3) (int4 2)) = some [["42.44"]]
+#guard runE (call2 .roundN2 (num (-42435) 3) (int4 2)) = some [["-42.44"]]
+#guard runE (call2 .roundN2 (num 424 1) (int4 2)) = some [["42.40"]]
+#guard runE (call2 .roundN2 (num 425 1) (int4 0)) = some [["43"]]
+#guard runE (call2 .roundN2 (num 1234 0) (int4 (-2))) = some [["1200"]]
+#guard runE (call2 .roundN2 (num 1250 0) (int4 (-2))) = some [["1300"]]
+#guard runE (call2 .roundN2 (num (-12500) 1) (int4 (-2))) = some [["-1300"]]
+#guard runE (call2 .roundN2 (num 499 1) (int4 (-2))) = some [["0"]]
+#guard runE (call2 .roundN2 (num 1 0) (int4 1001)) = none
+#guard runE (call2 .roundN2 (num 1 0) (int4 (-1001))) = none
+#guard runE (call2 .roundN2 (null .numeric) (int4 1001)) = some [["NULL"]]
+#guard runE (call2 .roundN2 (num 1 0) (null .int4)) = some [["NULL"]]
+#guard runE (.call .roundR1 (.cons (real 2.5) .nil)) = some [["2.000000"]]
+#guard runE (.call .roundR1 (.cons (real 3.5) .nil)) = some [["4.000000"]]
+#guard runE (.call .roundR1 (.cons (real (-2.5)) .nil)) = some [["-2.000000"]]
+#guard runE (.call .roundR1 (.cons (null .real) .nil)) = some [["NULL"]]
+
+-- `UPPER` and `LOWER`: ASCII `C` collation, `bpchar` promotion, `NULL`
+#guard runE (.call .upper (.cons (txt "hello World! 123") .nil)) = some [["HELLO WORLD! 123"]]
+#guard runE (.call .lower (.cons (txt "HELLO World! 123") .nil)) = some [["hello world! 123"]]
+#guard runE (.call .upper (.cons (txt "café") .nil)) = some [["CAFé"]]
+#guard runE (.call .lower (.cons (txt "CAFÉ") .nil)) = some [["cafÉ"]]
+#guard runE (.call .upper (.cons (.call .bpcharToText (.cons (bpchar "us  ") .nil)) .nil)) = some [["US"]]
+#guard runE (.call .upper (.cons (null .text) .nil)) = some [["NULL"]]
+#guard runE (.call .lower (.cons (null .text) .nil)) = some [["NULL"]]
+
+-- Flags
+#guard Postgres.opErrorFree .textToDate = false
+#guard Postgres.opErrorFree .roundN1 = true
+#guard Postgres.opErrorFree .roundN2 = false
+#guard Postgres.opErrorFree .roundR1 = true
+#guard Postgres.opErrorFree .upper = true
+#guard Postgres.opErrorFree .lower = true
+
 end Sqlemma.Tests

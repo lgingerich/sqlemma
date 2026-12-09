@@ -12,7 +12,9 @@ Numeric widening follows PostgreSQL's hierarchy `int4 < int (int8) < numeric < r
 and `date` implicitly widens to `timestamp` via `dateToTimestamp`.
 Explicit casts (`CAST(e AS T)`, `e::T`) and `INSERT` assignment casts additionally
 allow narrowing numeric casts (`int → int4`, `numeric → int4`, `numeric → int`,
-`real → int4`, `real → int`, `real → numeric`), `text → bpchar`, and `timestamp → date`.
+`real → int4`, `real → int`, `real → numeric`), `text → bpchar`, `timestamp → date`,
+and `text → date`. Untyped string literals coerce to `date` or `timestamp` when
+compared with or paired against a `date` or `timestamp` expression (`coerceLit`).
 Other casts remain `unsupported`.
 
 Floating-point values are rendered on the wire as `{"real": <u64 IEEE-754 bits>}`,
@@ -55,17 +57,6 @@ def tyName : Ty → String
   | .date => "date"
   | .timestamp => "timestamp"
   | .interval => "interval"
-
-/-- Parse ASCII decimal digits into `(value, digitCount)`. -/
-def parseDigits (cs : List Char) : Nat × Nat × List Char :=
-  go 0 0 cs
-where
-  go (acc count : Nat) : List Char → Nat × Nat × List Char
-    | c :: rest =>
-      if '0' ≤ c ∧ c ≤ '9' then
-        go (acc * 10 + (c.toNat - '0'.toNat)) (count + 1) rest
-      else (acc, count, c :: rest)
-    | [] => (acc, count, [])
 
 /-- Parse a decimal or scientific floating-point literal (`[+-]? (d+ ('.' d*)? | '.' d+) ([eE] [+-]? d+)?`).
 Returns `none` on malformed syntax; returns `some f` (possibly `±Infinity` on overflow,
@@ -150,69 +141,44 @@ def parseNumeric (s : String) : Option Numeric :=
           let coeff : Int := if neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
           some ⟨coeff, (-netExp).toNat⟩
 
-/-- Parse a `YYYY-MM-DD` date prefix into `(daysSince2000, rest)`, validating month
-`1..12` and day `1..daysInMonth`. -/
-def parseDateChars (cs : List Char) : Option (Int × List Char) :=
-  let (neg, cs) := match cs with
-    | '-' :: r => (true, r)
-    | r => (false, r)
-  let (yVal, yDigits, cs) := parseDigits cs
-  if yDigits == 0 then none
-  else match cs with
-    | '-' :: r =>
-      let (mVal, mDigits, r) := parseDigits r
-      if mDigits == 0 || mDigits > 2 then none
-      else match r with
-        | '-' :: r' =>
-          let (dVal, dDigits, rest) := parseDigits r'
-          if dDigits == 0 || dDigits > 2 then none
-          else
-            let y : Int := if neg then -(Int.ofNat yVal) else Int.ofNat yVal
-            if 1 ≤ mVal && mVal ≤ 12 && 1 ≤ dVal && dVal ≤ daysInMonth y mVal then
-              some (daysFromCivil y mVal dVal, rest)
-            else none
-        | _ => none
-    | _ => none
-
-/-- Parse a `DATE` literal `"YYYY-MM-DD"` into days since `2000-01-01`. -/
-def parseDate (s : String) : Option Int :=
-  match parseDateChars s.toList with
-  | some (days, []) => some days
-  | _ => none
-
 /-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]]"` (or ISO `'T'`/`'t'`
 separator) into microseconds since `2000-01-01 00:00:00`. -/
 def parseTimestamp (s : String) : Option Int :=
-  match parseDateChars s.toList with
-  | some (days, []) => some (days * usecPerDay)
-  | some (days, sep :: r) =>
-    if sep != ' ' && sep != 'T' && sep != 't' then none
-    else
-      let (hh, hDigits, r) := parseDigits r
-      if hDigits == 0 || hDigits > 2 || hh ≥ 24 then none
-      else match r with
-        | ':' :: r =>
-          let (mm, mDigits, r) := parseDigits r
-          if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
+  match parseDateChars (s.toList.dropWhile isAsciiSpace) with
+  | some (days, rest) =>
+    if (rest.dropWhile isAsciiSpace).isEmpty then some (days * usecPerDay)
+    else match rest with
+      | sep :: r =>
+        if sep != ' ' && sep != 'T' && sep != 't' then none
+        else
+          let (hh, hDigits, r) := parseDigits r
+          if hDigits == 0 || hDigits > 2 || hh ≥ 24 then none
           else match r with
             | ':' :: r =>
-              let (ss, sDigits, r) := parseDigits r
-              if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
-              else
-                let fracOpt : Option Nat := match r with
-                  | [] => some 0
-                  | '.' :: r' =>
-                    let (fVal, fDigits, rest) := parseDigits r'
-                    if fDigits == 0 || fDigits > 6 || !rest.isEmpty then none
-                    else some (fVal * (10 ^ (6 - fDigits)))
-                  | _ => none
-                match fracOpt with
-                | some us =>
-                  some (days * usecPerDay + Int.ofNat hh * usecPerHour +
-                    Int.ofNat mm * usecPerMin + Int.ofNat ss * usecPerSec + Int.ofNat us)
-                | none => none
+              let (mm, mDigits, r) := parseDigits r
+              if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
+              else match r with
+                | ':' :: r =>
+                  let (ss, sDigits, r) := parseDigits r
+                  if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
+                  else
+                    let fracOpt : Option Nat := match r with
+                      | r' =>
+                        if (r'.dropWhile isAsciiSpace).isEmpty then some 0
+                        else match r' with
+                          | '.' :: r'' =>
+                            let (fVal, fDigits, tail) := parseDigits r''
+                            if fDigits == 0 || fDigits > 6 || !(tail.dropWhile isAsciiSpace).isEmpty then none
+                            else some (fVal * (10 ^ (6 - fDigits)))
+                          | _ => none
+                    match fracOpt with
+                    | some us =>
+                      some (days * usecPerDay + Int.ofNat hh * usecPerHour +
+                        Int.ofNat mm * usecPerMin + Int.ofNat ss * usecPerSec + Int.ofNat us)
+                    | none => none
+                | _ => none
             | _ => none
-        | _ => none
+      | [] => some (days * usecPerDay)
   | none => none
 
 /-- Parse an `INTERVAL` literal JSON object `{"months": ..., "days": ..., "usec": ...}`. -/
@@ -308,7 +274,19 @@ def explicitCast : (t u : Ty) → Option (Op [t] u)
   | .text, .bpchar => some .textToBpchar
   | .date, .timestamp => some .dateToTimestamp
   | .timestamp, .date => some .timestampToDate
+  | .text, .date => some .textToDate
   | _, _ => none
+
+/-- Resolve untyped string literals (`text`) to `date` or `timestamp` when required by
+context (matching PostgreSQL's `unknown` literal resolution, manual §10.1–§10.5). -/
+def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
+  | .text, .date, (s : String) => some (match parseDate s with
+    | some d => pure d
+    | none => throw (.fail s!"invalid date literal {s}"))
+  | .text, .timestamp, (s : String) => some (match parseTimestamp s with
+    | some ts => pure ts
+    | none => throw (.fail s!"invalid timestamp literal {s}"))
+  | _, _, _ => none
 
 /-- Numeric promotion rank (`int4 < int < numeric < real`), or `none` for non-numeric types. -/
 def numRank : Ty → Option Nat
@@ -329,6 +307,7 @@ def cmpTy (a b : Option Ty) : Ty :=
     if t = u then t
     else if (promote t u).isSome then u
     else if (promote u t).isSome then t
+    else if t == .text && (u == .date || u == .timestamp) then u
     else t
 
 /-- Pick the numeric overload type for an arithmetic operator from its argument types.
@@ -446,11 +425,16 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | none => throw (.fail s!"unknown operator {opName}/1")
   | _, _ => throw (.fail s!"unknown operator {name}/{args.length}")
 
-/-- Function resolution. `Postgres` has no scalar SQL functions yet, so every call
-is `unsupported`, named by the function and its arity. -/
+/-- Function resolution by SQL function name and argument types. -/
 def resolveFn (fn : String) (args : List (Option Ty)) :
     ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
-  throw (.unsupported s!"function {fn}/{args.length}")
+  match fn, args with
+  | "round", [some .real] => pure ⟨_, _, .roundR1⟩
+  | "round", [_] => pure ⟨_, _, .roundN1⟩
+  | "round", [_, _] => pure ⟨_, _, .roundN2⟩
+  | "upper", [_] => pure ⟨_, _, .upper⟩
+  | "lower", [_] => pure ⟨_, _, .lower⟩
+  | _, _ => throw (.unsupported s!"function {fn}/{args.length}")
 
 /-- Aggregate resolution by canonical wire name and argument types. -/
 def resolveAgg (name : String) (args : List Ty) :
@@ -502,6 +486,7 @@ def postgres : FrontEnd Sqlemma.Postgres where
   lit := Postgres.lit
   promote := Postgres.promote
   explicitCast := Postgres.explicitCast
+  coerceLit := Postgres.coerceLit
   resolveOp := Postgres.resolveOp
   resolveFn := Postgres.resolveFn
   resolveAgg := Postgres.resolveAgg

@@ -672,119 +672,136 @@ pass = 11043
 pass = 3747
 
 [files."test/index/random/10/slt_good_0.test".unsupported]
-"implicit cast real to int" = 5225
+"implicit cast numeric to int" = 45
+"implicit cast real to int" = 5180
 "implicit cast text to int" = 540
 
 [files."test/index/random/10/slt_good_1.test"]
 pass = 3884
 
 [files."test/index/random/10/slt_good_1.test".unsupported]
-"implicit cast real to int" = 5135
+"implicit cast numeric to int" = 30
+"implicit cast real to int" = 5105
 "implicit cast text to int" = 505
 
 [files."test/index/random/10/slt_good_10.test"]
 pass = 3794
 
 [files."test/index/random/10/slt_good_10.test".unsupported]
-"implicit cast real to int" = 5220
+"implicit cast numeric to int" = 65
+"implicit cast real to int" = 5155
 "implicit cast text to int" = 535
 
 [files."test/index/random/10/slt_good_11.test"]
 pass = 3791
 
 [files."test/index/random/10/slt_good_11.test".unsupported]
-"implicit cast real to int" = 5090
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 5055
 "implicit cast text to int" = 600
 
 [files."test/index/random/10/slt_good_12.test"]
 pass = 3958
 
 [files."test/index/random/10/slt_good_12.test".unsupported]
-"implicit cast real to int" = 4965
+"implicit cast numeric to int" = 45
+"implicit cast real to int" = 4920
 "implicit cast text to int" = 520
 
 [files."test/index/random/10/slt_good_13.test"]
 pass = 3872
 
 [files."test/index/random/10/slt_good_13.test".unsupported]
-"implicit cast real to int" = 5105
+"implicit cast numeric to int" = 25
+"implicit cast real to int" = 5080
 "implicit cast text to int" = 515
 
 [files."test/index/random/10/slt_good_14.test"]
 pass = 3776
 
 [files."test/index/random/10/slt_good_14.test".unsupported]
-"implicit cast real to int" = 5080
+"implicit cast numeric to int" = 15
+"implicit cast real to int" = 5065
 "implicit cast text to int" = 600
 
 [files."test/index/random/10/slt_good_2.test"]
 pass = 3779
 
 [files."test/index/random/10/slt_good_2.test".unsupported]
-"implicit cast real to int" = 5210
+"implicit cast numeric to int" = 25
+"implicit cast real to int" = 5185
 "implicit cast text to int" = 580
 
 [files."test/index/random/10/slt_good_3.test"]
 pass = 3714
 
 [files."test/index/random/10/slt_good_3.test".unsupported]
-"implicit cast real to int" = 5460
+"implicit cast numeric to int" = 45
+"implicit cast real to int" = 5415
 "implicit cast text to int" = 470
 
 [files."test/index/random/10/slt_good_4.test"]
 pass = 3938
 
 [files."test/index/random/10/slt_good_4.test".unsupported]
-"implicit cast real to int" = 5030
+"implicit cast numeric to int" = 15
+"implicit cast real to int" = 5015
 "implicit cast text to int" = 500
 
 [files."test/index/random/10/slt_good_5.test"]
 pass = 3604
 
 [files."test/index/random/10/slt_good_5.test".unsupported]
-"implicit cast real to int" = 5425
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 5390
 "implicit cast text to int" = 620
 
 [files."test/index/random/10/slt_good_6.test"]
 pass = 3769
 
 [files."test/index/random/10/slt_good_6.test".unsupported]
-"implicit cast real to int" = 5175
+"implicit cast numeric to int" = 45
+"implicit cast real to int" = 5130
 "implicit cast text to int" = 630
 
 [files."test/index/random/10/slt_good_7.test"]
 pass = 3756
 
 [files."test/index/random/10/slt_good_7.test".unsupported]
-"implicit cast real to int" = 5150
+"implicit cast numeric to int" = 30
+"implicit cast real to int" = 5120
 "implicit cast text to int" = 630
 
 [files."test/index/random/10/slt_good_8.test"]
 pass = 3847
 
 [files."test/index/random/10/slt_good_8.test".unsupported]
-"implicit cast real to int" = 5165
+"implicit cast numeric to int" = 55
+"implicit cast real to int" = 5110
 "implicit cast text to int" = 510
 
 [files."test/index/random/10/slt_good_9.test"]
 pass = 3811
 
 [files."test/index/random/10/slt_good_9.test".unsupported]
-"implicit cast real to int" = 5155
+"implicit cast numeric to int" = 30
+"implicit cast real to int" = 5125
 "implicit cast text to int" = 565
 
 [files."test/index/random/100/slt_good_0.test"]
 pass = 3528
 
 [files."test/index/random/100/slt_good_0.test".unsupported]
-"implicit cast real to int" = 5555
+"implicit cast numeric to int" = 25
+"implicit cast real to int" = 5530
 "implicit cast text to int" = 560
 
 [files."test/index/random/100/slt_good_1.test"]
 pass = 3878
 
 [files."test/index/random/100/slt_good_1.test".unsupported]
-"implicit cast real to int" = 5130
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 5095
 "implicit cast text to int" = 595
 
 [files."test/index/random/1000/slt_good_0.test"]
@@ -819,28 +836,32 @@ pass = 1022
 pass = 2258
 
 [files."test/index/random/1000/slt_good_5.test".unsupported]
-"implicit cast real to int" = 1740
+"implicit cast numeric to int" = 5
+"implicit cast real to int" = 1735
 "implicit cast text to int" = 175
 
 [files."test/index/random/1000/slt_good_6.test"]
 pass = 4676
 
 [files."test/index/random/1000/slt_good_6.test".unsupported]
-"implicit cast real to int" = 5205
+"implicit cast numeric to int" = 45
+"implicit cast real to int" = 5160
 "implicit cast text to int" = 610
 
 [files."test/index/random/1000/slt_good_7.test"]
 pass = 4802
 
 [files."test/index/random/1000/slt_good_7.test".unsupported]
-"implicit cast real to int" = 5210
+"implicit cast numeric to int" = 55
+"implicit cast real to int" = 5155
 "implicit cast text to int" = 545
 
 [files."test/index/random/1000/slt_good_8.test"]
 pass = 2427
 
 [files."test/index/random/1000/slt_good_8.test".unsupported]
-"implicit cast real to int" = 2074
+"implicit cast numeric to int" = 15
+"implicit cast real to int" = 2059
 "implicit cast text to int" = 185
 
 [files."test/index/view/10/slt_good_1.test"]
@@ -959,775 +980,904 @@ pass = 9005
 pass = 9037
 
 [files."test/random/aggregates/slt_good_1.test".unsupported]
-"implicit cast real to int" = 103
+"implicit cast numeric to int" = 26
+"implicit cast real to int" = 77
 
 [files."test/random/aggregates/slt_good_10.test"]
 pass = 8933
 
 [files."test/random/aggregates/slt_good_10.test".unsupported]
-"implicit cast real to int" = 144
+"implicit cast numeric to int" = 49
+"implicit cast real to int" = 95
 
 [files."test/random/aggregates/slt_good_100.test"]
 pass = 8953
 
 [files."test/random/aggregates/slt_good_100.test".unsupported]
-"implicit cast real to int" = 129
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 88
 
 [files."test/random/aggregates/slt_good_101.test"]
 pass = 8997
 
 [files."test/random/aggregates/slt_good_101.test".unsupported]
-"implicit cast real to int" = 141
+"implicit cast numeric to int" = 36
+"implicit cast real to int" = 105
 
 [files."test/random/aggregates/slt_good_102.test"]
 pass = 8935
 
 [files."test/random/aggregates/slt_good_102.test".unsupported]
-"implicit cast real to int" = 123
+"implicit cast numeric to int" = 46
+"implicit cast real to int" = 77
 
 [files."test/random/aggregates/slt_good_103.test"]
 pass = 8956
 
 [files."test/random/aggregates/slt_good_103.test".unsupported]
-"implicit cast real to int" = 135
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 96
 
 [files."test/random/aggregates/slt_good_104.test"]
 pass = 8976
 
 [files."test/random/aggregates/slt_good_104.test".unsupported]
-"implicit cast real to int" = 121
+"implicit cast numeric to int" = 31
+"implicit cast real to int" = 90
 
 [files."test/random/aggregates/slt_good_105.test"]
 pass = 8972
 
 [files."test/random/aggregates/slt_good_105.test".unsupported]
-"implicit cast real to int" = 131
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 89
 
 [files."test/random/aggregates/slt_good_106.test"]
 pass = 8944
 
 [files."test/random/aggregates/slt_good_106.test".unsupported]
-"implicit cast real to int" = 131
+"implicit cast numeric to int" = 43
+"implicit cast real to int" = 88
 
 [files."test/random/aggregates/slt_good_107.test"]
 pass = 9009
 
 [files."test/random/aggregates/slt_good_107.test".unsupported]
-"implicit cast real to int" = 125
+"implicit cast numeric to int" = 31
+"implicit cast real to int" = 94
 
 [files."test/random/aggregates/slt_good_108.test"]
 pass = 9027
 
 [files."test/random/aggregates/slt_good_108.test".unsupported]
-"implicit cast real to int" = 134
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 93
 
 [files."test/random/aggregates/slt_good_109.test"]
 pass = 8947
 
 [files."test/random/aggregates/slt_good_109.test".unsupported]
-"implicit cast real to int" = 124
+"implicit cast numeric to int" = 38
+"implicit cast real to int" = 86
 
 [files."test/random/aggregates/slt_good_11.test"]
 pass = 8988
 
 [files."test/random/aggregates/slt_good_11.test".unsupported]
-"implicit cast real to int" = 121
+"implicit cast numeric to int" = 38
+"implicit cast real to int" = 83
 
 [files."test/random/aggregates/slt_good_110.test"]
 pass = 9024
 
 [files."test/random/aggregates/slt_good_110.test".unsupported]
-"implicit cast real to int" = 121
+"implicit cast numeric to int" = 34
+"implicit cast real to int" = 87
 
 [files."test/random/aggregates/slt_good_111.test"]
 pass = 8903
 
 [files."test/random/aggregates/slt_good_111.test".unsupported]
-"implicit cast real to int" = 135
+"implicit cast numeric to int" = 49
+"implicit cast real to int" = 86
 
 [files."test/random/aggregates/slt_good_112.test"]
 pass = 8957
 
 [files."test/random/aggregates/slt_good_112.test".unsupported]
-"implicit cast real to int" = 159
+"implicit cast numeric to int" = 56
+"implicit cast real to int" = 103
 
 [files."test/random/aggregates/slt_good_113.test"]
 pass = 8945
 
 [files."test/random/aggregates/slt_good_113.test".unsupported]
-"implicit cast real to int" = 141
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 99
 
 [files."test/random/aggregates/slt_good_114.test"]
 pass = 8961
 
 [files."test/random/aggregates/slt_good_114.test".unsupported]
-"implicit cast real to int" = 120
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 85
 
 [files."test/random/aggregates/slt_good_115.test"]
 pass = 8982
 
 [files."test/random/aggregates/slt_good_115.test".unsupported]
-"implicit cast real to int" = 141
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 99
 
 [files."test/random/aggregates/slt_good_116.test"]
 pass = 8981
 
 [files."test/random/aggregates/slt_good_116.test".unsupported]
-"implicit cast real to int" = 135
+"implicit cast numeric to int" = 37
+"implicit cast real to int" = 98
 
 [files."test/random/aggregates/slt_good_117.test"]
 pass = 8940
 
 [files."test/random/aggregates/slt_good_117.test".unsupported]
-"implicit cast real to int" = 135
+"implicit cast numeric to int" = 44
+"implicit cast real to int" = 91
 
 [files."test/random/aggregates/slt_good_118.test"]
 pass = 9003
 
 [files."test/random/aggregates/slt_good_118.test".unsupported]
-"implicit cast real to int" = 117
+"implicit cast numeric to int" = 43
+"implicit cast real to int" = 74
 
 [files."test/random/aggregates/slt_good_119.test"]
 pass = 8949
 
 [files."test/random/aggregates/slt_good_119.test".unsupported]
-"implicit cast real to int" = 131
+"implicit cast numeric to int" = 30
+"implicit cast real to int" = 101
 
 [files."test/random/aggregates/slt_good_12.test"]
 pass = 8897
 
 [files."test/random/aggregates/slt_good_12.test".unsupported]
-"implicit cast real to int" = 124
+"implicit cast numeric to int" = 34
+"implicit cast real to int" = 90
 
 [files."test/random/aggregates/slt_good_120.test"]
 pass = 8938
 
 [files."test/random/aggregates/slt_good_120.test".unsupported]
-"implicit cast real to int" = 134
+"implicit cast numeric to int" = 37
+"implicit cast real to int" = 97
 
 [files."test/random/aggregates/slt_good_121.test"]
 pass = 8929
 
 [files."test/random/aggregates/slt_good_121.test".unsupported]
-"implicit cast real to int" = 124
+"implicit cast numeric to int" = 37
+"implicit cast real to int" = 87
 
 [files."test/random/aggregates/slt_good_122.test"]
 pass = 8966
 
 [files."test/random/aggregates/slt_good_122.test".unsupported]
-"implicit cast real to int" = 150
+"implicit cast numeric to int" = 47
+"implicit cast real to int" = 103
 
 [files."test/random/aggregates/slt_good_123.test"]
 pass = 8932
 
 [files."test/random/aggregates/slt_good_123.test".unsupported]
-"implicit cast real to int" = 148
+"implicit cast numeric to int" = 44
+"implicit cast real to int" = 104
 
 [files."test/random/aggregates/slt_good_124.test"]
 pass = 8969
 
 [files."test/random/aggregates/slt_good_124.test".unsupported]
-"implicit cast real to int" = 145
+"implicit cast numeric to int" = 52
+"implicit cast real to int" = 93
 
 [files."test/random/aggregates/slt_good_125.test"]
 pass = 8951
 
 [files."test/random/aggregates/slt_good_125.test".unsupported]
-"implicit cast real to int" = 150
+"implicit cast numeric to int" = 33
+"implicit cast real to int" = 117
 
 [files."test/random/aggregates/slt_good_126.test"]
 pass = 8971
 
 [files."test/random/aggregates/slt_good_126.test".unsupported]
-"implicit cast real to int" = 122
+"implicit cast numeric to int" = 28
+"implicit cast real to int" = 94
 
 [files."test/random/aggregates/slt_good_127.test"]
 pass = 8989
 
 [files."test/random/aggregates/slt_good_127.test".unsupported]
-"implicit cast real to int" = 148
+"implicit cast numeric to int" = 38
+"implicit cast real to int" = 110
 
 [files."test/random/aggregates/slt_good_128.test"]
 pass = 8939
 
 [files."test/random/aggregates/slt_good_128.test".unsupported]
-"implicit cast real to int" = 121
+"implicit cast numeric to int" = 28
+"implicit cast real to int" = 93
 
 [files."test/random/aggregates/slt_good_129.test"]
 pass = 717
 
 [files."test/random/aggregates/slt_good_129.test".unsupported]
-"implicit cast real to int" = 14
+"implicit cast numeric to int" = 1
+"implicit cast real to int" = 13
 
 [files."test/random/aggregates/slt_good_13.test"]
 pass = 9018
 
 [files."test/random/aggregates/slt_good_13.test".unsupported]
-"implicit cast real to int" = 110
+"implicit cast numeric to int" = 30
+"implicit cast real to int" = 80
 
 [files."test/random/aggregates/slt_good_14.test"]
 pass = 8933
 
 [files."test/random/aggregates/slt_good_14.test".unsupported]
-"implicit cast real to int" = 141
+"implicit cast numeric to int" = 27
+"implicit cast real to int" = 114
 
 [files."test/random/aggregates/slt_good_15.test"]
 pass = 8979
 
 [files."test/random/aggregates/slt_good_15.test".unsupported]
-"implicit cast real to int" = 115
+"implicit cast numeric to int" = 40
+"implicit cast real to int" = 75
 
 [files."test/random/aggregates/slt_good_16.test"]
 pass = 8973
 
 [files."test/random/aggregates/slt_good_16.test".unsupported]
-"implicit cast real to int" = 107
+"implicit cast numeric to int" = 32
+"implicit cast real to int" = 75
 
 [files."test/random/aggregates/slt_good_17.test"]
 pass = 8925
 
 [files."test/random/aggregates/slt_good_17.test".unsupported]
-"implicit cast real to int" = 126
+"implicit cast numeric to int" = 51
+"implicit cast real to int" = 75
 
 [files."test/random/aggregates/slt_good_18.test"]
 pass = 9051
 
 [files."test/random/aggregates/slt_good_18.test".unsupported]
-"implicit cast real to int" = 129
+"implicit cast numeric to int" = 38
+"implicit cast real to int" = 91
 
 [files."test/random/aggregates/slt_good_19.test"]
 pass = 8999
 
 [files."test/random/aggregates/slt_good_19.test".unsupported]
-"implicit cast real to int" = 147
+"implicit cast numeric to int" = 47
+"implicit cast real to int" = 100
 
 [files."test/random/aggregates/slt_good_2.test"]
 pass = 8985
 
 [files."test/random/aggregates/slt_good_2.test".unsupported]
-"implicit cast real to int" = 121
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 86
 
 [files."test/random/aggregates/slt_good_20.test"]
 pass = 8903
 
 [files."test/random/aggregates/slt_good_20.test".unsupported]
-"implicit cast real to int" = 148
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 109
 
 [files."test/random/aggregates/slt_good_21.test"]
 pass = 8997
 
 [files."test/random/aggregates/slt_good_21.test".unsupported]
-"implicit cast real to int" = 123
+"implicit cast numeric to int" = 37
+"implicit cast real to int" = 86
 
 [files."test/random/aggregates/slt_good_22.test"]
 pass = 8971
 
 [files."test/random/aggregates/slt_good_22.test".unsupported]
-"implicit cast real to int" = 132
+"implicit cast numeric to int" = 40
+"implicit cast real to int" = 92
 
 [files."test/random/aggregates/slt_good_23.test"]
 pass = 8937
 
 [files."test/random/aggregates/slt_good_23.test".unsupported]
-"implicit cast real to int" = 147
+"implicit cast numeric to int" = 36
+"implicit cast real to int" = 111
 
 [files."test/random/aggregates/slt_good_24.test"]
 pass = 8966
 
 [files."test/random/aggregates/slt_good_24.test".unsupported]
-"implicit cast real to int" = 142
+"implicit cast numeric to int" = 40
+"implicit cast real to int" = 102
 
 [files."test/random/aggregates/slt_good_25.test"]
 pass = 8937
 
 [files."test/random/aggregates/slt_good_25.test".unsupported]
-"implicit cast real to int" = 131
+"implicit cast numeric to int" = 34
+"implicit cast real to int" = 97
 
 [files."test/random/aggregates/slt_good_26.test"]
 pass = 8989
 
 [files."test/random/aggregates/slt_good_26.test".unsupported]
-"implicit cast real to int" = 109
+"implicit cast numeric to int" = 34
+"implicit cast real to int" = 75
 
 [files."test/random/aggregates/slt_good_27.test"]
 pass = 9003
 
 [files."test/random/aggregates/slt_good_27.test".unsupported]
-"implicit cast real to int" = 130
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 88
 
 [files."test/random/aggregates/slt_good_28.test"]
 pass = 8959
 
 [files."test/random/aggregates/slt_good_28.test".unsupported]
-"implicit cast real to int" = 129
+"implicit cast numeric to int" = 43
+"implicit cast real to int" = 86
 
 [files."test/random/aggregates/slt_good_29.test"]
 pass = 9001
 
 [files."test/random/aggregates/slt_good_29.test".unsupported]
-"implicit cast real to int" = 154
+"implicit cast numeric to int" = 45
+"implicit cast real to int" = 109
 
 [files."test/random/aggregates/slt_good_3.test"]
 pass = 8943
 
 [files."test/random/aggregates/slt_good_3.test".unsupported]
-"implicit cast real to int" = 148
+"implicit cast numeric to int" = 38
+"implicit cast real to int" = 110
 
 [files."test/random/aggregates/slt_good_30.test"]
 pass = 8961
 
 [files."test/random/aggregates/slt_good_30.test".unsupported]
-"implicit cast real to int" = 141
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 99
 
 [files."test/random/aggregates/slt_good_31.test"]
 pass = 8914
 
 [files."test/random/aggregates/slt_good_31.test".unsupported]
-"implicit cast real to int" = 145
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 103
 
 [files."test/random/aggregates/slt_good_32.test"]
 pass = 8981
 
 [files."test/random/aggregates/slt_good_32.test".unsupported]
-"implicit cast real to int" = 120
+"implicit cast numeric to int" = 30
+"implicit cast real to int" = 90
 
 [files."test/random/aggregates/slt_good_33.test"]
 pass = 8996
 
 [files."test/random/aggregates/slt_good_33.test".unsupported]
-"implicit cast real to int" = 142
+"implicit cast numeric to int" = 49
+"implicit cast real to int" = 93
 
 [files."test/random/aggregates/slt_good_34.test"]
 pass = 8953
 
 [files."test/random/aggregates/slt_good_34.test".unsupported]
-"implicit cast real to int" = 148
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 109
 
 [files."test/random/aggregates/slt_good_35.test"]
 pass = 9004
 
 [files."test/random/aggregates/slt_good_35.test".unsupported]
-"implicit cast real to int" = 128
+"implicit cast numeric to int" = 40
+"implicit cast real to int" = 88
 
 [files."test/random/aggregates/slt_good_36.test"]
 pass = 9027
 
 [files."test/random/aggregates/slt_good_36.test".unsupported]
-"implicit cast real to int" = 110
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 75
 
 [files."test/random/aggregates/slt_good_37.test"]
 pass = 8959
 
 [files."test/random/aggregates/slt_good_37.test".unsupported]
-"implicit cast real to int" = 140
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 101
 
 [files."test/random/aggregates/slt_good_38.test"]
 pass = 8981
 
 [files."test/random/aggregates/slt_good_38.test".unsupported]
-"implicit cast real to int" = 146
+"implicit cast numeric to int" = 51
+"implicit cast real to int" = 95
 
 [files."test/random/aggregates/slt_good_39.test"]
 pass = 9005
 
 [files."test/random/aggregates/slt_good_39.test".unsupported]
-"implicit cast real to int" = 114
+"implicit cast numeric to int" = 31
+"implicit cast real to int" = 83
 
 [files."test/random/aggregates/slt_good_4.test"]
 pass = 8960
 
 [files."test/random/aggregates/slt_good_4.test".unsupported]
-"implicit cast real to int" = 129
+"implicit cast numeric to int" = 33
+"implicit cast real to int" = 96
 
 [files."test/random/aggregates/slt_good_40.test"]
 pass = 9010
 
 [files."test/random/aggregates/slt_good_40.test".unsupported]
-"implicit cast real to int" = 132
+"implicit cast numeric to int" = 37
+"implicit cast real to int" = 95
 
 [files."test/random/aggregates/slt_good_41.test"]
 pass = 8957
 
 [files."test/random/aggregates/slt_good_41.test".unsupported]
-"implicit cast real to int" = 129
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 88
 
 [files."test/random/aggregates/slt_good_42.test"]
 pass = 8902
 
 [files."test/random/aggregates/slt_good_42.test".unsupported]
-"implicit cast real to int" = 143
+"implicit cast numeric to int" = 51
+"implicit cast real to int" = 92
 
 [files."test/random/aggregates/slt_good_43.test"]
 pass = 8997
 
 [files."test/random/aggregates/slt_good_43.test".unsupported]
-"implicit cast real to int" = 123
+"implicit cast numeric to int" = 28
+"implicit cast real to int" = 95
 
 [files."test/random/aggregates/slt_good_44.test"]
 pass = 9044
 
 [files."test/random/aggregates/slt_good_44.test".unsupported]
-"implicit cast real to int" = 107
+"implicit cast numeric to int" = 28
+"implicit cast real to int" = 79
 
 [files."test/random/aggregates/slt_good_45.test"]
 pass = 8981
 
 [files."test/random/aggregates/slt_good_45.test".unsupported]
-"implicit cast real to int" = 155
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 114
 
 [files."test/random/aggregates/slt_good_46.test"]
 pass = 8955
 
 [files."test/random/aggregates/slt_good_46.test".unsupported]
-"implicit cast real to int" = 147
+"implicit cast numeric to int" = 40
+"implicit cast real to int" = 107
 
 [files."test/random/aggregates/slt_good_47.test"]
 pass = 8980
 
 [files."test/random/aggregates/slt_good_47.test".unsupported]
-"implicit cast real to int" = 136
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 94
 
 [files."test/random/aggregates/slt_good_48.test"]
 pass = 8939
 
 [files."test/random/aggregates/slt_good_48.test".unsupported]
-"implicit cast real to int" = 136
+"implicit cast numeric to int" = 44
+"implicit cast real to int" = 92
 
 [files."test/random/aggregates/slt_good_49.test"]
 pass = 8976
 
 [files."test/random/aggregates/slt_good_49.test".unsupported]
-"implicit cast real to int" = 119
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 78
 
 [files."test/random/aggregates/slt_good_5.test"]
 pass = 8979
 
 [files."test/random/aggregates/slt_good_5.test".unsupported]
-"implicit cast real to int" = 133
+"implicit cast numeric to int" = 32
+"implicit cast real to int" = 101
 
 [files."test/random/aggregates/slt_good_50.test"]
 pass = 8969
 
 [files."test/random/aggregates/slt_good_50.test".unsupported]
-"implicit cast real to int" = 128
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 89
 
 [files."test/random/aggregates/slt_good_51.test"]
 pass = 8954
 
 [files."test/random/aggregates/slt_good_51.test".unsupported]
-"implicit cast real to int" = 132
+"implicit cast numeric to int" = 46
+"implicit cast real to int" = 86
 
 [files."test/random/aggregates/slt_good_52.test"]
 pass = 8988
 
 [files."test/random/aggregates/slt_good_52.test".unsupported]
-"implicit cast real to int" = 111
+"implicit cast numeric to int" = 28
+"implicit cast real to int" = 83
 
 [files."test/random/aggregates/slt_good_53.test"]
 pass = 9005
 
 [files."test/random/aggregates/slt_good_53.test".unsupported]
-"implicit cast real to int" = 108
+"implicit cast numeric to int" = 32
+"implicit cast real to int" = 76
 
 [files."test/random/aggregates/slt_good_54.test"]
 pass = 9017
 
 [files."test/random/aggregates/slt_good_54.test".unsupported]
-"implicit cast real to int" = 105
+"implicit cast numeric to int" = 30
+"implicit cast real to int" = 75
 
 [files."test/random/aggregates/slt_good_55.test"]
 pass = 8970
 
 [files."test/random/aggregates/slt_good_55.test".unsupported]
-"implicit cast real to int" = 107
+"implicit cast numeric to int" = 32
+"implicit cast real to int" = 75
 
 [files."test/random/aggregates/slt_good_56.test"]
 pass = 8958
 
 [files."test/random/aggregates/slt_good_56.test".unsupported]
-"implicit cast real to int" = 125
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 86
 
 [files."test/random/aggregates/slt_good_57.test"]
 pass = 8983
 
 [files."test/random/aggregates/slt_good_57.test".unsupported]
-"implicit cast real to int" = 118
+"implicit cast numeric to int" = 29
+"implicit cast real to int" = 89
 
 [files."test/random/aggregates/slt_good_58.test"]
 pass = 8926
 
 [files."test/random/aggregates/slt_good_58.test".unsupported]
-"implicit cast real to int" = 112
+"implicit cast numeric to int" = 33
+"implicit cast real to int" = 79
 
 [files."test/random/aggregates/slt_good_59.test"]
 pass = 8913
 
 [files."test/random/aggregates/slt_good_59.test".unsupported]
-"implicit cast real to int" = 134
+"implicit cast numeric to int" = 33
+"implicit cast real to int" = 101
 
 [files."test/random/aggregates/slt_good_6.test"]
 pass = 8950
 
 [files."test/random/aggregates/slt_good_6.test".unsupported]
-"implicit cast real to int" = 153
+"implicit cast numeric to int" = 52
+"implicit cast real to int" = 101
 
 [files."test/random/aggregates/slt_good_60.test"]
 pass = 8982
 
 [files."test/random/aggregates/slt_good_60.test".unsupported]
-"implicit cast real to int" = 130
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 95
 
 [files."test/random/aggregates/slt_good_61.test"]
 pass = 8971
 
 [files."test/random/aggregates/slt_good_61.test".unsupported]
-"implicit cast real to int" = 119
+"implicit cast numeric to int" = 33
+"implicit cast real to int" = 86
 
 [files."test/random/aggregates/slt_good_62.test"]
 pass = 8985
 
 [files."test/random/aggregates/slt_good_62.test".unsupported]
-"implicit cast real to int" = 131
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 96
 
 [files."test/random/aggregates/slt_good_63.test"]
 pass = 8986
 
 [files."test/random/aggregates/slt_good_63.test".unsupported]
-"implicit cast real to int" = 112
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 77
 
 [files."test/random/aggregates/slt_good_64.test"]
 pass = 8947
 
 [files."test/random/aggregates/slt_good_64.test".unsupported]
-"implicit cast real to int" = 123
+"implicit cast numeric to int" = 36
+"implicit cast real to int" = 87
 
 [files."test/random/aggregates/slt_good_65.test"]
 pass = 8965
 
 [files."test/random/aggregates/slt_good_65.test".unsupported]
-"implicit cast real to int" = 142
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 100
 
 [files."test/random/aggregates/slt_good_66.test"]
 pass = 8967
 
 [files."test/random/aggregates/slt_good_66.test".unsupported]
-"implicit cast real to int" = 121
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 82
 
 [files."test/random/aggregates/slt_good_67.test"]
 pass = 8965
 
 [files."test/random/aggregates/slt_good_67.test".unsupported]
-"implicit cast real to int" = 116
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 81
 
 [files."test/random/aggregates/slt_good_68.test"]
 pass = 8939
 
 [files."test/random/aggregates/slt_good_68.test".unsupported]
-"implicit cast real to int" = 132
+"implicit cast numeric to int" = 44
+"implicit cast real to int" = 88
 
 [files."test/random/aggregates/slt_good_69.test"]
 pass = 9003
 
 [files."test/random/aggregates/slt_good_69.test".unsupported]
-"implicit cast real to int" = 106
+"implicit cast numeric to int" = 34
+"implicit cast real to int" = 72
 
 [files."test/random/aggregates/slt_good_7.test"]
 pass = 8964
 
 [files."test/random/aggregates/slt_good_7.test".unsupported]
-"implicit cast real to int" = 127
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 92
 
 [files."test/random/aggregates/slt_good_70.test"]
 pass = 8955
 
 [files."test/random/aggregates/slt_good_70.test".unsupported]
-"implicit cast real to int" = 127
+"implicit cast numeric to int" = 31
+"implicit cast real to int" = 96
 
 [files."test/random/aggregates/slt_good_71.test"]
 pass = 8957
 
 [files."test/random/aggregates/slt_good_71.test".unsupported]
-"implicit cast real to int" = 140
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 101
 
 [files."test/random/aggregates/slt_good_72.test"]
 pass = 8993
 
 [files."test/random/aggregates/slt_good_72.test".unsupported]
-"implicit cast real to int" = 135
+"implicit cast numeric to int" = 46
+"implicit cast real to int" = 89
 
 [files."test/random/aggregates/slt_good_73.test"]
 pass = 8959
 
 [files."test/random/aggregates/slt_good_73.test".unsupported]
-"implicit cast real to int" = 153
+"implicit cast numeric to int" = 52
+"implicit cast real to int" = 101
 
 [files."test/random/aggregates/slt_good_74.test"]
 pass = 8962
 
 [files."test/random/aggregates/slt_good_74.test".unsupported]
-"implicit cast real to int" = 115
+"implicit cast numeric to int" = 44
+"implicit cast real to int" = 71
 
 [files."test/random/aggregates/slt_good_75.test"]
 pass = 8960
 
 [files."test/random/aggregates/slt_good_75.test".unsupported]
-"implicit cast real to int" = 144
+"implicit cast numeric to int" = 48
+"implicit cast real to int" = 96
 
 [files."test/random/aggregates/slt_good_76.test"]
 pass = 8933
 
 [files."test/random/aggregates/slt_good_76.test".unsupported]
-"implicit cast real to int" = 139
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 97
 
 [files."test/random/aggregates/slt_good_77.test"]
 pass = 8895
 
 [files."test/random/aggregates/slt_good_77.test".unsupported]
-"implicit cast real to int" = 132
+"implicit cast numeric to int" = 43
+"implicit cast real to int" = 89
 
 [files."test/random/aggregates/slt_good_78.test"]
 pass = 8969
 
 [files."test/random/aggregates/slt_good_78.test".unsupported]
-"implicit cast real to int" = 126
+"implicit cast numeric to int" = 29
+"implicit cast real to int" = 97
 
 [files."test/random/aggregates/slt_good_79.test"]
 pass = 8959
 
 [files."test/random/aggregates/slt_good_79.test".unsupported]
-"implicit cast real to int" = 111
+"implicit cast numeric to int" = 32
+"implicit cast real to int" = 79
 
 [files."test/random/aggregates/slt_good_8.test"]
 pass = 8971
 
 [files."test/random/aggregates/slt_good_8.test".unsupported]
-"implicit cast real to int" = 121
+"implicit cast numeric to int" = 36
+"implicit cast real to int" = 85
 
 [files."test/random/aggregates/slt_good_80.test"]
 pass = 8970
 
 [files."test/random/aggregates/slt_good_80.test".unsupported]
-"implicit cast real to int" = 147
+"implicit cast numeric to int" = 46
+"implicit cast real to int" = 101
 
 [files."test/random/aggregates/slt_good_81.test"]
 pass = 8952
 
 [files."test/random/aggregates/slt_good_81.test".unsupported]
-"implicit cast real to int" = 126
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 85
 
 [files."test/random/aggregates/slt_good_82.test"]
 pass = 8878
 
 [files."test/random/aggregates/slt_good_82.test".unsupported]
-"implicit cast real to int" = 159
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 118
 
 [files."test/random/aggregates/slt_good_83.test"]
 pass = 8978
 
 [files."test/random/aggregates/slt_good_83.test".unsupported]
-"implicit cast real to int" = 135
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 94
 
 [files."test/random/aggregates/slt_good_84.test"]
 pass = 9001
 
 [files."test/random/aggregates/slt_good_84.test".unsupported]
-"implicit cast real to int" = 136
+"implicit cast numeric to int" = 32
+"implicit cast real to int" = 104
 
 [files."test/random/aggregates/slt_good_85.test"]
 pass = 9026
 
 [files."test/random/aggregates/slt_good_85.test".unsupported]
-"implicit cast real to int" = 117
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 76
 
 [files."test/random/aggregates/slt_good_86.test"]
 pass = 8948
 
 [files."test/random/aggregates/slt_good_86.test".unsupported]
-"implicit cast real to int" = 130
+"implicit cast numeric to int" = 30
+"implicit cast real to int" = 100
 
 [files."test/random/aggregates/slt_good_87.test"]
 pass = 8953
 
 [files."test/random/aggregates/slt_good_87.test".unsupported]
-"implicit cast real to int" = 155
+"implicit cast numeric to int" = 53
+"implicit cast real to int" = 102
 
 [files."test/random/aggregates/slt_good_88.test"]
 pass = 8986
 
 [files."test/random/aggregates/slt_good_88.test".unsupported]
-"implicit cast real to int" = 130
+"implicit cast numeric to int" = 38
+"implicit cast real to int" = 92
 
 [files."test/random/aggregates/slt_good_89.test"]
 pass = 9024
 
 [files."test/random/aggregates/slt_good_89.test".unsupported]
-"implicit cast real to int" = 136
+"implicit cast numeric to int" = 43
+"implicit cast real to int" = 93
 
 [files."test/random/aggregates/slt_good_9.test"]
 pass = 8950
 
 [files."test/random/aggregates/slt_good_9.test".unsupported]
-"implicit cast real to int" = 150
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 111
 
 [files."test/random/aggregates/slt_good_90.test"]
 pass = 8965
 
 [files."test/random/aggregates/slt_good_90.test".unsupported]
-"implicit cast real to int" = 133
+"implicit cast numeric to int" = 49
+"implicit cast real to int" = 84
 
 [files."test/random/aggregates/slt_good_91.test"]
 pass = 8954
 
 [files."test/random/aggregates/slt_good_91.test".unsupported]
-"implicit cast real to int" = 130
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 95
 
 [files."test/random/aggregates/slt_good_92.test"]
 pass = 8909
 
 [files."test/random/aggregates/slt_good_92.test".unsupported]
-"implicit cast real to int" = 151
+"implicit cast numeric to int" = 46
+"implicit cast real to int" = 105
 
 [files."test/random/aggregates/slt_good_93.test"]
 pass = 8931
 
 [files."test/random/aggregates/slt_good_93.test".unsupported]
-"implicit cast real to int" = 113
+"implicit cast numeric to int" = 36
+"implicit cast real to int" = 77
 
 [files."test/random/aggregates/slt_good_94.test"]
 pass = 9012
 
 [files."test/random/aggregates/slt_good_94.test".unsupported]
-"implicit cast real to int" = 126
+"implicit cast numeric to int" = 43
+"implicit cast real to int" = 83
 
 [files."test/random/aggregates/slt_good_95.test"]
 pass = 9006
 
 [files."test/random/aggregates/slt_good_95.test".unsupported]
-"implicit cast real to int" = 133
+"implicit cast numeric to int" = 39
+"implicit cast real to int" = 94
 
 [files."test/random/aggregates/slt_good_96.test"]
 pass = 8954
 
 [files."test/random/aggregates/slt_good_96.test".unsupported]
-"implicit cast real to int" = 137
+"implicit cast numeric to int" = 40
+"implicit cast real to int" = 97
 
 [files."test/random/aggregates/slt_good_97.test"]
 pass = 8944
 
 [files."test/random/aggregates/slt_good_97.test".unsupported]
-"implicit cast real to int" = 153
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 111
 
 [files."test/random/aggregates/slt_good_98.test"]
 pass = 8942
 
 [files."test/random/aggregates/slt_good_98.test".unsupported]
-"implicit cast real to int" = 136
+"implicit cast numeric to int" = 33
+"implicit cast real to int" = 103
 
 [files."test/random/aggregates/slt_good_99.test"]
 pass = 8958
 
 [files."test/random/aggregates/slt_good_99.test".unsupported]
-"implicit cast real to int" = 115
+"implicit cast numeric to int" = 40
+"implicit cast real to int" = 75
 
 [files."test/random/expr/slt_good_0.test"]
 pass = 9826
@@ -1747,181 +1897,211 @@ pass = 9844
 pass = 9793
 
 [files."test/random/expr/slt_good_10.test".unsupported]
-"implicit cast real to int" = 219
+"implicit cast numeric to int" = 78
+"implicit cast real to int" = 141
 
 [files."test/random/expr/slt_good_100.test"]
 pass = 9782
 
 [files."test/random/expr/slt_good_100.test".unsupported]
-"implicit cast real to int" = 229
+"implicit cast numeric to int" = 75
+"implicit cast real to int" = 154
 
 [files."test/random/expr/slt_good_101.test"]
 pass = 9824
 
 [files."test/random/expr/slt_good_101.test".unsupported]
-"implicit cast real to int" = 187
+"implicit cast numeric to int" = 61
+"implicit cast real to int" = 126
 
 [files."test/random/expr/slt_good_102.test"]
 pass = 9774
 
 [files."test/random/expr/slt_good_102.test".unsupported]
-"implicit cast real to int" = 236
+"implicit cast numeric to int" = 85
+"implicit cast real to int" = 151
 
 [files."test/random/expr/slt_good_103.test"]
 pass = 9811
 
 [files."test/random/expr/slt_good_103.test".unsupported]
-"implicit cast real to int" = 200
+"implicit cast numeric to int" = 73
+"implicit cast real to int" = 127
 
 [files."test/random/expr/slt_good_104.test"]
 pass = 9815
 
 [files."test/random/expr/slt_good_104.test".unsupported]
-"implicit cast real to int" = 197
+"implicit cast numeric to int" = 68
+"implicit cast real to int" = 129
 
 [files."test/random/expr/slt_good_105.test"]
 pass = 9790
 
 [files."test/random/expr/slt_good_105.test".unsupported]
-"implicit cast real to int" = 222
+"implicit cast numeric to int" = 87
+"implicit cast real to int" = 135
 
 [files."test/random/expr/slt_good_106.test"]
 pass = 9813
 
 [files."test/random/expr/slt_good_106.test".unsupported]
-"implicit cast real to int" = 198
+"implicit cast numeric to int" = 65
+"implicit cast real to int" = 133
 
 [files."test/random/expr/slt_good_107.test"]
 pass = 9808
 
 [files."test/random/expr/slt_good_107.test".unsupported]
-"implicit cast real to int" = 204
+"implicit cast numeric to int" = 60
+"implicit cast real to int" = 144
 
 [files."test/random/expr/slt_good_108.test"]
 pass = 9821
 
 [files."test/random/expr/slt_good_108.test".unsupported]
-"implicit cast real to int" = 191
+"implicit cast numeric to int" = 71
+"implicit cast real to int" = 120
 
 [files."test/random/expr/slt_good_109.test"]
 pass = 9808
 
 [files."test/random/expr/slt_good_109.test".unsupported]
-"implicit cast real to int" = 203
+"implicit cast numeric to int" = 72
+"implicit cast real to int" = 131
 
 [files."test/random/expr/slt_good_11.test"]
 pass = 9819
 
 [files."test/random/expr/slt_good_11.test".unsupported]
-"implicit cast real to int" = 193
+"implicit cast numeric to int" = 60
+"implicit cast real to int" = 133
 
 [files."test/random/expr/slt_good_110.test"]
 pass = 9779
 
 [files."test/random/expr/slt_good_110.test".unsupported]
-"implicit cast real to int" = 233
+"implicit cast numeric to int" = 92
+"implicit cast real to int" = 141
 
 [files."test/random/expr/slt_good_111.test"]
 pass = 9806
 
 [files."test/random/expr/slt_good_111.test".unsupported]
-"implicit cast real to int" = 205
+"implicit cast numeric to int" = 62
+"implicit cast real to int" = 143
 
 [files."test/random/expr/slt_good_112.test"]
 pass = 9821
 
 [files."test/random/expr/slt_good_112.test".unsupported]
-"implicit cast real to int" = 191
+"implicit cast numeric to int" = 65
+"implicit cast real to int" = 126
 
 [files."test/random/expr/slt_good_113.test"]
 pass = 9793
 
 [files."test/random/expr/slt_good_113.test".unsupported]
-"implicit cast real to int" = 219
+"implicit cast numeric to int" = 86
+"implicit cast real to int" = 133
 
 [files."test/random/expr/slt_good_114.test"]
 pass = 9812
 
 [files."test/random/expr/slt_good_114.test".unsupported]
-"implicit cast real to int" = 199
+"implicit cast numeric to int" = 69
+"implicit cast real to int" = 130
 
 [files."test/random/expr/slt_good_115.test"]
 pass = 9790
 
 [files."test/random/expr/slt_good_115.test".unsupported]
-"implicit cast real to int" = 220
+"implicit cast numeric to int" = 76
+"implicit cast real to int" = 144
 
 [files."test/random/expr/slt_good_116.test"]
 pass = 9791
 
 [files."test/random/expr/slt_good_116.test".unsupported]
-"implicit cast real to int" = 220
+"implicit cast numeric to int" = 66
+"implicit cast real to int" = 154
 
 [files."test/random/expr/slt_good_117.test"]
 pass = 9790
 
 [files."test/random/expr/slt_good_117.test".unsupported]
-"implicit cast real to int" = 221
+"implicit cast numeric to int" = 77
+"implicit cast real to int" = 144
 
 [files."test/random/expr/slt_good_118.test"]
 pass = 9795
 
 [files."test/random/expr/slt_good_118.test".unsupported]
-"implicit cast real to int" = 216
+"implicit cast numeric to int" = 82
+"implicit cast real to int" = 134
 
 [files."test/random/expr/slt_good_119.test"]
 pass = 8754
 
 [files."test/random/expr/slt_good_119.test".unsupported]
-"implicit cast real to int" = 184
+"implicit cast numeric to int" = 76
+"implicit cast real to int" = 108
 
 [files."test/random/expr/slt_good_12.test"]
 pass = 9810
 
 [files."test/random/expr/slt_good_12.test".unsupported]
-"implicit cast real to int" = 201
+"implicit cast numeric to int" = 78
+"implicit cast real to int" = 123
 
 [files."test/random/expr/slt_good_13.test"]
 pass = 9847
 
 [files."test/random/expr/slt_good_13.test".unsupported]
-"implicit cast real to int" = 165
+"implicit cast numeric to int" = 55
+"implicit cast real to int" = 110
 
 [files."test/random/expr/slt_good_14.test"]
 pass = 9802
 
 [files."test/random/expr/slt_good_14.test".unsupported]
-"implicit cast real to int" = 209
+"implicit cast numeric to int" = 79
+"implicit cast real to int" = 130
 
 [files."test/random/expr/slt_good_15.test"]
 pass = 9763
 
 [files."test/random/expr/slt_good_15.test".unsupported]
-"implicit cast real to int" = 247
+"implicit cast numeric to int" = 102
+"implicit cast real to int" = 145
 
 [files."test/random/expr/slt_good_16.test"]
 pass = 9792
 
 [files."test/random/expr/slt_good_16.test".unsupported]
-"implicit cast real to int" = 220
+"implicit cast numeric to int" = 88
+"implicit cast real to int" = 132
 
 [files."test/random/expr/slt_good_17.test"]
 pass = 9796
 
 [files."test/random/expr/slt_good_17.test".unsupported]
-"implicit cast real to int" = 215
+"implicit cast numeric to int" = 75
+"implicit cast real to int" = 140
 
 [files."test/random/expr/slt_good_18.test"]
 pass = 9781
 
 [files."test/random/expr/slt_good_18.test".unsupported]
-"implicit cast real to int" = 231
+"implicit cast numeric to int" = 87
+"implicit cast real to int" = 144
 
 [files."test/random/expr/slt_good_19.test"]
 pass = 9805
 
 [files."test/random/expr/slt_good_19.test".unsupported]
-"implicit cast real to int" = 207
+"implicit cast numeric to int" = 63
+"implicit cast real to int" = 144
 
 [files."test/random/expr/slt_good_2.test"]
 pass = 9848
@@ -1934,523 +2114,610 @@ pass = 9848
 pass = 9834
 
 [files."test/random/expr/slt_good_20.test".unsupported]
-"implicit cast real to int" = 176
+"implicit cast numeric to int" = 54
+"implicit cast real to int" = 122
 
 [files."test/random/expr/slt_good_21.test"]
 pass = 9821
 
 [files."test/random/expr/slt_good_21.test".unsupported]
-"implicit cast real to int" = 191
+"implicit cast numeric to int" = 67
+"implicit cast real to int" = 124
 
 [files."test/random/expr/slt_good_22.test"]
 pass = 9809
 
 [files."test/random/expr/slt_good_22.test".unsupported]
-"implicit cast real to int" = 203
+"implicit cast numeric to int" = 77
+"implicit cast real to int" = 126
 
 [files."test/random/expr/slt_good_23.test"]
 pass = 9809
 
 [files."test/random/expr/slt_good_23.test".unsupported]
-"implicit cast real to int" = 202
+"implicit cast numeric to int" = 73
+"implicit cast real to int" = 129
 
 [files."test/random/expr/slt_good_24.test"]
 pass = 9828
 
 [files."test/random/expr/slt_good_24.test".unsupported]
-"implicit cast real to int" = 182
+"implicit cast numeric to int" = 59
+"implicit cast real to int" = 123
 
 [files."test/random/expr/slt_good_25.test"]
 pass = 9820
 
 [files."test/random/expr/slt_good_25.test".unsupported]
-"implicit cast real to int" = 192
+"implicit cast numeric to int" = 65
+"implicit cast real to int" = 127
 
 [files."test/random/expr/slt_good_26.test"]
 pass = 9826
 
 [files."test/random/expr/slt_good_26.test".unsupported]
-"implicit cast real to int" = 186
+"implicit cast numeric to int" = 60
+"implicit cast real to int" = 126
 
 [files."test/random/expr/slt_good_27.test"]
 pass = 9821
 
 [files."test/random/expr/slt_good_27.test".unsupported]
-"implicit cast real to int" = 190
+"implicit cast numeric to int" = 66
+"implicit cast real to int" = 124
 
 [files."test/random/expr/slt_good_28.test"]
 pass = 9824
 
 [files."test/random/expr/slt_good_28.test".unsupported]
-"implicit cast real to int" = 187
+"implicit cast numeric to int" = 73
+"implicit cast real to int" = 114
 
 [files."test/random/expr/slt_good_29.test"]
 pass = 9868
 
 [files."test/random/expr/slt_good_29.test".unsupported]
-"implicit cast real to int" = 144
+"implicit cast numeric to int" = 47
+"implicit cast real to int" = 97
 
 [files."test/random/expr/slt_good_3.test"]
 pass = 9802
 
 [files."test/random/expr/slt_good_3.test".unsupported]
-"implicit cast real to int" = 210
+"implicit cast numeric to int" = 77
+"implicit cast real to int" = 133
 
 [files."test/random/expr/slt_good_30.test"]
 pass = 9843
 
 [files."test/random/expr/slt_good_30.test".unsupported]
-"implicit cast real to int" = 167
+"implicit cast numeric to int" = 52
+"implicit cast real to int" = 115
 
 [files."test/random/expr/slt_good_31.test"]
 pass = 9831
 
 [files."test/random/expr/slt_good_31.test".unsupported]
-"implicit cast real to int" = 181
+"implicit cast numeric to int" = 60
+"implicit cast real to int" = 121
 
 [files."test/random/expr/slt_good_32.test"]
 pass = 9822
 
 [files."test/random/expr/slt_good_32.test".unsupported]
-"implicit cast real to int" = 190
+"implicit cast numeric to int" = 28
+"implicit cast real to int" = 162
 
 [files."test/random/expr/slt_good_33.test"]
 pass = 9822
 
 [files."test/random/expr/slt_good_33.test".unsupported]
-"implicit cast real to int" = 190
+"implicit cast numeric to int" = 63
+"implicit cast real to int" = 127
 
 [files."test/random/expr/slt_good_34.test"]
 pass = 9794
 
 [files."test/random/expr/slt_good_34.test".unsupported]
-"implicit cast real to int" = 218
+"implicit cast numeric to int" = 68
+"implicit cast real to int" = 150
 
 [files."test/random/expr/slt_good_35.test"]
 pass = 9834
 
 [files."test/random/expr/slt_good_35.test".unsupported]
-"implicit cast real to int" = 178
+"implicit cast numeric to int" = 52
+"implicit cast real to int" = 126
 
 [files."test/random/expr/slt_good_36.test"]
 pass = 9820
 
 [files."test/random/expr/slt_good_36.test".unsupported]
-"implicit cast real to int" = 192
+"implicit cast numeric to int" = 70
+"implicit cast real to int" = 122
 
 [files."test/random/expr/slt_good_37.test"]
 pass = 9793
 
 [files."test/random/expr/slt_good_37.test".unsupported]
-"implicit cast real to int" = 219
+"implicit cast numeric to int" = 78
+"implicit cast real to int" = 141
 
 [files."test/random/expr/slt_good_38.test"]
 pass = 9789
 
 [files."test/random/expr/slt_good_38.test".unsupported]
-"implicit cast real to int" = 223
+"implicit cast numeric to int" = 86
+"implicit cast real to int" = 137
 
 [files."test/random/expr/slt_good_39.test"]
 pass = 9793
 
 [files."test/random/expr/slt_good_39.test".unsupported]
-"implicit cast real to int" = 219
+"implicit cast numeric to int" = 86
+"implicit cast real to int" = 133
 
 [files."test/random/expr/slt_good_4.test"]
 pass = 9783
 
 [files."test/random/expr/slt_good_4.test".unsupported]
-"implicit cast real to int" = 229
+"implicit cast numeric to int" = 80
+"implicit cast real to int" = 149
 
 [files."test/random/expr/slt_good_40.test"]
 pass = 9784
 
 [files."test/random/expr/slt_good_40.test".unsupported]
-"implicit cast real to int" = 228
+"implicit cast numeric to int" = 87
+"implicit cast real to int" = 141
 
 [files."test/random/expr/slt_good_41.test"]
 pass = 9804
 
 [files."test/random/expr/slt_good_41.test".unsupported]
-"implicit cast real to int" = 208
+"implicit cast numeric to int" = 76
+"implicit cast real to int" = 132
 
 [files."test/random/expr/slt_good_42.test"]
 pass = 9826
 
 [files."test/random/expr/slt_good_42.test".unsupported]
-"implicit cast real to int" = 185
+"implicit cast numeric to int" = 57
+"implicit cast real to int" = 128
 
 [files."test/random/expr/slt_good_43.test"]
 pass = 9816
 
 [files."test/random/expr/slt_good_43.test".unsupported]
-"implicit cast real to int" = 196
+"implicit cast numeric to int" = 38
+"implicit cast real to int" = 158
 
 [files."test/random/expr/slt_good_44.test"]
 pass = 9827
 
 [files."test/random/expr/slt_good_44.test".unsupported]
-"implicit cast real to int" = 185
+"implicit cast numeric to int" = 72
+"implicit cast real to int" = 113
 
 [files."test/random/expr/slt_good_45.test"]
 pass = 9794
 
 [files."test/random/expr/slt_good_45.test".unsupported]
-"implicit cast real to int" = 218
+"implicit cast numeric to int" = 78
+"implicit cast real to int" = 140
 
 [files."test/random/expr/slt_good_46.test"]
 pass = 9791
 
 [files."test/random/expr/slt_good_46.test".unsupported]
-"implicit cast real to int" = 221
+"implicit cast numeric to int" = 80
+"implicit cast real to int" = 141
 
 [files."test/random/expr/slt_good_47.test"]
 pass = 9808
 
 [files."test/random/expr/slt_good_47.test".unsupported]
-"implicit cast real to int" = 204
+"implicit cast numeric to int" = 82
+"implicit cast real to int" = 122
 
 [files."test/random/expr/slt_good_48.test"]
 pass = 9817
 
 [files."test/random/expr/slt_good_48.test".unsupported]
-"implicit cast real to int" = 194
+"implicit cast numeric to int" = 56
+"implicit cast real to int" = 138
 
 [files."test/random/expr/slt_good_49.test"]
 pass = 9787
 
 [files."test/random/expr/slt_good_49.test".unsupported]
-"implicit cast real to int" = 223
+"implicit cast numeric to int" = 82
+"implicit cast real to int" = 141
 
 [files."test/random/expr/slt_good_5.test"]
 pass = 9790
 
 [files."test/random/expr/slt_good_5.test".unsupported]
-"implicit cast real to int" = 222
+"implicit cast numeric to int" = 66
+"implicit cast real to int" = 156
 
 [files."test/random/expr/slt_good_50.test"]
 pass = 9799
 
 [files."test/random/expr/slt_good_50.test".unsupported]
-"implicit cast real to int" = 211
+"implicit cast numeric to int" = 63
+"implicit cast real to int" = 148
 
 [files."test/random/expr/slt_good_51.test"]
 pass = 9805
 
 [files."test/random/expr/slt_good_51.test".unsupported]
-"implicit cast real to int" = 207
+"implicit cast numeric to int" = 73
+"implicit cast real to int" = 134
 
 [files."test/random/expr/slt_good_52.test"]
 pass = 9801
 
 [files."test/random/expr/slt_good_52.test".unsupported]
-"implicit cast real to int" = 211
+"implicit cast numeric to int" = 76
+"implicit cast real to int" = 135
 
 [files."test/random/expr/slt_good_53.test"]
 pass = 9814
 
 [files."test/random/expr/slt_good_53.test".unsupported]
-"implicit cast real to int" = 196
+"implicit cast numeric to int" = 69
+"implicit cast real to int" = 127
 
 [files."test/random/expr/slt_good_54.test"]
 pass = 9804
 
 [files."test/random/expr/slt_good_54.test".unsupported]
-"implicit cast real to int" = 208
+"implicit cast numeric to int" = 37
+"implicit cast real to int" = 171
 
 [files."test/random/expr/slt_good_55.test"]
 pass = 9820
 
 [files."test/random/expr/slt_good_55.test".unsupported]
-"implicit cast real to int" = 191
+"implicit cast numeric to int" = 68
+"implicit cast real to int" = 123
 
 [files."test/random/expr/slt_good_56.test"]
 pass = 9791
 
 [files."test/random/expr/slt_good_56.test".unsupported]
-"implicit cast real to int" = 221
+"implicit cast numeric to int" = 90
+"implicit cast real to int" = 131
 
 [files."test/random/expr/slt_good_57.test"]
 pass = 9829
 
 [files."test/random/expr/slt_good_57.test".unsupported]
-"implicit cast real to int" = 183
+"implicit cast numeric to int" = 63
+"implicit cast real to int" = 120
 
 [files."test/random/expr/slt_good_58.test"]
 pass = 9822
 
 [files."test/random/expr/slt_good_58.test".unsupported]
-"implicit cast real to int" = 190
+"implicit cast numeric to int" = 63
+"implicit cast real to int" = 127
 
 [files."test/random/expr/slt_good_59.test"]
 pass = 9820
 
 [files."test/random/expr/slt_good_59.test".unsupported]
-"implicit cast real to int" = 192
+"implicit cast numeric to int" = 68
+"implicit cast real to int" = 124
 
 [files."test/random/expr/slt_good_6.test"]
 pass = 9789
 
 [files."test/random/expr/slt_good_6.test".unsupported]
-"implicit cast real to int" = 220
+"implicit cast numeric to int" = 81
+"implicit cast real to int" = 139
 
 [files."test/random/expr/slt_good_60.test"]
 pass = 9790
 
 [files."test/random/expr/slt_good_60.test".unsupported]
-"implicit cast real to int" = 222
+"implicit cast numeric to int" = 90
+"implicit cast real to int" = 132
 
 [files."test/random/expr/slt_good_61.test"]
 pass = 9788
 
 [files."test/random/expr/slt_good_61.test".unsupported]
-"implicit cast real to int" = 223
+"implicit cast numeric to int" = 75
+"implicit cast real to int" = 148
 
 [files."test/random/expr/slt_good_62.test"]
 pass = 9809
 
 [files."test/random/expr/slt_good_62.test".unsupported]
-"implicit cast real to int" = 203
+"implicit cast numeric to int" = 76
+"implicit cast real to int" = 127
 
 [files."test/random/expr/slt_good_63.test"]
 pass = 9809
 
 [files."test/random/expr/slt_good_63.test".unsupported]
-"implicit cast real to int" = 203
+"implicit cast numeric to int" = 84
+"implicit cast real to int" = 119
 
 [files."test/random/expr/slt_good_64.test"]
 pass = 9803
 
 [files."test/random/expr/slt_good_64.test".unsupported]
-"implicit cast real to int" = 208
+"implicit cast numeric to int" = 67
+"implicit cast real to int" = 141
 
 [files."test/random/expr/slt_good_65.test"]
 pass = 9794
 
 [files."test/random/expr/slt_good_65.test".unsupported]
-"implicit cast real to int" = 218
+"implicit cast numeric to int" = 41
+"implicit cast real to int" = 177
 
 [files."test/random/expr/slt_good_66.test"]
 pass = 9776
 
 [files."test/random/expr/slt_good_66.test".unsupported]
-"implicit cast real to int" = 235
+"implicit cast numeric to int" = 83
+"implicit cast real to int" = 152
 
 [files."test/random/expr/slt_good_67.test"]
 pass = 9817
 
 [files."test/random/expr/slt_good_67.test".unsupported]
-"implicit cast real to int" = 195
+"implicit cast numeric to int" = 60
+"implicit cast real to int" = 135
 
 [files."test/random/expr/slt_good_68.test"]
 pass = 9777
 
 [files."test/random/expr/slt_good_68.test".unsupported]
-"implicit cast real to int" = 235
+"implicit cast numeric to int" = 81
+"implicit cast real to int" = 154
 
 [files."test/random/expr/slt_good_69.test"]
 pass = 9821
 
 [files."test/random/expr/slt_good_69.test".unsupported]
-"implicit cast real to int" = 190
+"implicit cast numeric to int" = 65
+"implicit cast real to int" = 125
 
 [files."test/random/expr/slt_good_7.test"]
 pass = 9787
 
 [files."test/random/expr/slt_good_7.test".unsupported]
-"implicit cast real to int" = 224
+"implicit cast numeric to int" = 72
+"implicit cast real to int" = 152
 
 [files."test/random/expr/slt_good_70.test"]
 pass = 9790
 
 [files."test/random/expr/slt_good_70.test".unsupported]
-"implicit cast real to int" = 222
+"implicit cast numeric to int" = 74
+"implicit cast real to int" = 148
 
 [files."test/random/expr/slt_good_71.test"]
 pass = 9794
 
 [files."test/random/expr/slt_good_71.test".unsupported]
-"implicit cast real to int" = 217
+"implicit cast numeric to int" = 80
+"implicit cast real to int" = 137
 
 [files."test/random/expr/slt_good_72.test"]
 pass = 9811
 
 [files."test/random/expr/slt_good_72.test".unsupported]
-"implicit cast real to int" = 200
+"implicit cast numeric to int" = 77
+"implicit cast real to int" = 123
 
 [files."test/random/expr/slt_good_73.test"]
 pass = 9806
 
 [files."test/random/expr/slt_good_73.test".unsupported]
-"implicit cast real to int" = 206
+"implicit cast numeric to int" = 72
+"implicit cast real to int" = 134
 
 [files."test/random/expr/slt_good_74.test"]
 pass = 9807
 
 [files."test/random/expr/slt_good_74.test".unsupported]
-"implicit cast real to int" = 205
+"implicit cast numeric to int" = 83
+"implicit cast real to int" = 122
 
 [files."test/random/expr/slt_good_75.test"]
 pass = 9801
 
 [files."test/random/expr/slt_good_75.test".unsupported]
-"implicit cast real to int" = 210
+"implicit cast numeric to int" = 78
+"implicit cast real to int" = 132
 
 [files."test/random/expr/slt_good_76.test"]
 pass = 9790
 
 [files."test/random/expr/slt_good_76.test".unsupported]
-"implicit cast real to int" = 222
+"implicit cast numeric to int" = 45
+"implicit cast real to int" = 177
 
 [files."test/random/expr/slt_good_77.test"]
 pass = 9818
 
 [files."test/random/expr/slt_good_77.test".unsupported]
-"implicit cast real to int" = 194
+"implicit cast numeric to int" = 74
+"implicit cast real to int" = 120
 
 [files."test/random/expr/slt_good_78.test"]
 pass = 9812
 
 [files."test/random/expr/slt_good_78.test".unsupported]
-"implicit cast real to int" = 200
+"implicit cast numeric to int" = 64
+"implicit cast real to int" = 136
 
 [files."test/random/expr/slt_good_79.test"]
 pass = 9810
 
 [files."test/random/expr/slt_good_79.test".unsupported]
-"implicit cast real to int" = 201
+"implicit cast numeric to int" = 65
+"implicit cast real to int" = 136
 
 [files."test/random/expr/slt_good_8.test"]
 pass = 9780
 
 [files."test/random/expr/slt_good_8.test".unsupported]
-"implicit cast real to int" = 231
+"implicit cast numeric to int" = 83
+"implicit cast real to int" = 148
 
 [files."test/random/expr/slt_good_80.test"]
 pass = 9805
 
 [files."test/random/expr/slt_good_80.test".unsupported]
-"implicit cast real to int" = 206
+"implicit cast numeric to int" = 67
+"implicit cast real to int" = 139
 
 [files."test/random/expr/slt_good_81.test"]
 pass = 9806
 
 [files."test/random/expr/slt_good_81.test".unsupported]
-"implicit cast real to int" = 206
+"implicit cast numeric to int" = 66
+"implicit cast real to int" = 140
 
 [files."test/random/expr/slt_good_82.test"]
 pass = 9781
 
 [files."test/random/expr/slt_good_82.test".unsupported]
-"implicit cast real to int" = 231
+"implicit cast numeric to int" = 84
+"implicit cast real to int" = 147
 
 [files."test/random/expr/slt_good_83.test"]
 pass = 9812
 
 [files."test/random/expr/slt_good_83.test".unsupported]
-"implicit cast real to int" = 200
+"implicit cast numeric to int" = 74
+"implicit cast real to int" = 126
 
 [files."test/random/expr/slt_good_84.test"]
 pass = 9803
 
 [files."test/random/expr/slt_good_84.test".unsupported]
-"implicit cast real to int" = 208
+"implicit cast numeric to int" = 79
+"implicit cast real to int" = 129
 
 [files."test/random/expr/slt_good_85.test"]
 pass = 9806
 
 [files."test/random/expr/slt_good_85.test".unsupported]
-"implicit cast real to int" = 206
+"implicit cast numeric to int" = 73
+"implicit cast real to int" = 133
 
 [files."test/random/expr/slt_good_86.test"]
 pass = 9826
 
 [files."test/random/expr/slt_good_86.test".unsupported]
-"implicit cast real to int" = 186
+"implicit cast numeric to int" = 76
+"implicit cast real to int" = 110
 
 [files."test/random/expr/slt_good_87.test"]
 pass = 9824
 
 [files."test/random/expr/slt_good_87.test".unsupported]
-"implicit cast real to int" = 188
+"implicit cast numeric to int" = 43
+"implicit cast real to int" = 145
 
 [files."test/random/expr/slt_good_88.test"]
 pass = 9774
 
 [files."test/random/expr/slt_good_88.test".unsupported]
-"implicit cast real to int" = 238
+"implicit cast numeric to int" = 93
+"implicit cast real to int" = 145
 
 [files."test/random/expr/slt_good_89.test"]
 pass = 9797
 
 [files."test/random/expr/slt_good_89.test".unsupported]
-"implicit cast real to int" = 215
+"implicit cast numeric to int" = 77
+"implicit cast real to int" = 138
 
 [files."test/random/expr/slt_good_9.test"]
 pass = 9795
 
 [files."test/random/expr/slt_good_9.test".unsupported]
-"implicit cast real to int" = 217
+"implicit cast numeric to int" = 79
+"implicit cast real to int" = 138
 
 [files."test/random/expr/slt_good_90.test"]
 pass = 9794
 
 [files."test/random/expr/slt_good_90.test".unsupported]
-"implicit cast real to int" = 218
+"implicit cast numeric to int" = 83
+"implicit cast real to int" = 135
 
 [files."test/random/expr/slt_good_91.test"]
 pass = 9802
 
 [files."test/random/expr/slt_good_91.test".unsupported]
-"implicit cast real to int" = 209
+"implicit cast numeric to int" = 76
+"implicit cast real to int" = 133
 
 [files."test/random/expr/slt_good_92.test"]
 pass = 9808
 
 [files."test/random/expr/slt_good_92.test".unsupported]
-"implicit cast real to int" = 204
+"implicit cast numeric to int" = 76
+"implicit cast real to int" = 128
 
 [files."test/random/expr/slt_good_93.test"]
 pass = 9822
 
 [files."test/random/expr/slt_good_93.test".unsupported]
-"implicit cast real to int" = 190
+"implicit cast numeric to int" = 78
+"implicit cast real to int" = 112
 
 [files."test/random/expr/slt_good_94.test"]
 pass = 9802
 
 [files."test/random/expr/slt_good_94.test".unsupported]
-"implicit cast real to int" = 210
+"implicit cast numeric to int" = 82
+"implicit cast real to int" = 128
 
 [files."test/random/expr/slt_good_95.test"]
 pass = 9808
 
 [files."test/random/expr/slt_good_95.test".unsupported]
-"implicit cast real to int" = 204
+"implicit cast numeric to int" = 79
+"implicit cast real to int" = 125
 
 [files."test/random/expr/slt_good_96.test"]
 pass = 9803
 
 [files."test/random/expr/slt_good_96.test".unsupported]
-"implicit cast real to int" = 208
+"implicit cast numeric to int" = 72
+"implicit cast real to int" = 136
 
 [files."test/random/expr/slt_good_97.test"]
 pass = 9790
 
 [files."test/random/expr/slt_good_97.test".unsupported]
-"implicit cast real to int" = 222
+"implicit cast numeric to int" = 89
+"implicit cast real to int" = 133
 
 [files."test/random/expr/slt_good_98.test"]
 pass = 9807
 
 [files."test/random/expr/slt_good_98.test".unsupported]
-"implicit cast real to int" = 205
+"implicit cast numeric to int" = 42
+"implicit cast real to int" = 163
 
 [files."test/random/expr/slt_good_99.test"]
 pass = 9817
 
 [files."test/random/expr/slt_good_99.test".unsupported]
-"implicit cast real to int" = 193
+"implicit cast numeric to int" = 59
+"implicit cast real to int" = 134
 
 [files."test/random/groupby/slt_good_0.test"]
 pass = 9021
@@ -2468,19 +2735,21 @@ pass = 8948
 pass = 8605
 
 [files."test/random/groupby/slt_good_10.test".unsupported]
-"implicit cast real to int" = 227
+"implicit cast numeric to int" = 227
 
 [files."test/random/groupby/slt_good_11.test"]
 pass = 8681
 
 [files."test/random/groupby/slt_good_11.test".unsupported]
-"implicit cast real to int" = 191
+"implicit cast numeric to int" = 130
+"implicit cast real to int" = 61
 
 [files."test/random/groupby/slt_good_12.test"]
 pass = 8826
 
 [files."test/random/groupby/slt_good_12.test".unsupported]
-"implicit cast real to int" = 148
+"implicit cast numeric to int" = 67
+"implicit cast real to int" = 81
 
 [files."test/random/groupby/slt_good_13.test"]
 pass = 2875
@@ -2528,13 +2797,15 @@ pass = 8894
 pass = 8852
 
 [files."test/random/groupby/slt_good_8.test".unsupported]
-"implicit cast real to int" = 68
+"implicit cast numeric to int" = 49
+"implicit cast real to int" = 19
 
 [files."test/random/groupby/slt_good_9.test"]
 pass = 8612
 
 [files."test/random/groupby/slt_good_9.test".unsupported]
-"implicit cast real to int" = 169
+"implicit cast numeric to int" = 166
+"implicit cast real to int" = 3
 
 [files."test/random/select/slt_good_0.test"]
 pass = 9114

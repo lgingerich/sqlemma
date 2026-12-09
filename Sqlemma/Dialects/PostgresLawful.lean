@@ -211,6 +211,28 @@ private theorem strict2_ne_error {a b r : Ty}
           | none => intro h; cases h
           | some y => exact hf x y
 
+private theorem strict3_of_hasNull {a b c r : Ty}
+    (f : Val a → Val b → Val c → Except Unit (Option (Val r)))
+    (xs : Args [a, b, c]) (h : Row.hasNull (D := Postgres) xs = true) :
+    strict3 f xs = .ok none := by
+  cases xs with
+  | cons x xs =>
+    cases xs with
+    | cons y xs =>
+      cases xs with
+      | cons z xs =>
+        cases xs with
+        | nil =>
+          cases x with
+          | none => rfl
+          | some x =>
+            cases y with
+            | none => rfl
+            | some y =>
+              cases z with
+              | none => rfl
+              | some z => cases h
+
 private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     (_ : opStrict f = true) (env : Unit) (xs : Args args)
     (h : Row.hasNull (D := Postgres) xs = true) :
@@ -236,8 +258,11 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | addN | subN | mulN | divN | modN
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
   | dateAddInt4 | dateSubInt4 | dateSubDate | addInterval | subInterval
+  | like | substringFrom
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_of_hasNull _ xs h
+  | likeEscape | substringFromFor =>
+    exact strict3_of_hasNull _ xs h
 
 private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     (hf : opErrorFree f = true) (env : Unit) (xs : Args args) :
@@ -249,7 +274,8 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | divN | modN
   | intToInt4 | realToInt4 | realToInt | padBpchar _
   | numericToInt4 | numericToInt | realToNumeric | castNumeric _ _
-  | dateSubDate => cases hf
+  | dateSubDate
+  | like | likeEscape | substringFromFor => cases hf
   | pos | pos4 | posR | posN =>
     cases xs with
     | cons x xs =>
@@ -262,6 +288,7 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | addN | subN | mulN
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
   | dateAddInt4 | dateSubInt4 | addInterval | subInterval
+  | substringFrom
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_ne_error _ (fun _ _ h => by cases h) xs
 

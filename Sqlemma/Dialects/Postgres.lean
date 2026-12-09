@@ -14,6 +14,8 @@ M5.2 adds arbitrary-precision exact decimal numbers (`NUMERIC`/`DECIMAL`, Postgr
 manual §8.1.2).
 M5.3 adds temporal types (`DATE`, `TIMESTAMP` without time zone, `INTERVAL`, PostgreSQL
 manual §8.5) and `EXTRACT` (PostgreSQL manual §9.9.1).
+M5.4 adds `LIKE` / `LIKE ... ESCAPE` (PostgreSQL manual §9.7.1, `C` collation) and
+`SUBSTRING` (PostgreSQL manual §9.4, 1-based character indexing).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -73,6 +75,17 @@ conformance corpus (`testdata/sqllogictest`):
 * **Text (`C` collation):** strings compare lexicographically by Unicode scalar
   value (matching UTF-8 byte order in the `C`/`POSIX` collation). Grouping
   equality is value identity, so `keyIsId` and `eqIsKeyEq` hold.
+  - `LIKE` / `LIKE ... ESCAPE` (PostgreSQL manual §9.7.1, `C` collation):
+    `%` matches any sequence of zero or more characters, `_` matches any single
+    character, default escape is `'\\'`. A trailing escape raises
+    `invalid_escape_sequence` (`SQLSTATE 22025`), an empty escape string disables
+    escaping, and a multi-character escape string raises `invalid_escape_character`
+    (`SQLSTATE 22019`).
+  - `SUBSTRING` (PostgreSQL manual §9.4, 1-based character indexing):
+    `substringFrom s start` clamps `lo := max 1 start` and drops `lo - 1`
+    characters (error-free); `substringFromFor s start len` raises
+    `substring error: negative substring length not allowed` (`SQLSTATE 22011`)
+    when `len < 0`, else returns the characters in `[max 1 start, start + len - 1]`.
 * **Blank-padded text (`bpchar`, `CHAR(n)`):** follows PostgreSQL manual §8.3
   and `varchar.c` (`bcTruelen` / `bpchar_text`):
   - Comparison (`cmp`), SQL `=`, and grouping (`gkey`) strip trailing ASCII
@@ -605,6 +618,14 @@ inductive Op : List Ty → Ty → Type where
   | extractDate (p : DatePart) : Op [.date] .numeric
   /-- `EXTRACT(p FROM timestamp) → numeric`. -/
   | extractTimestamp (p : DatePart) : Op [.timestamp] .numeric
+  /-- `LIKE` on text with default escape `'\\'` (PostgreSQL manual §9.7.1, `C` collation). -/
+  | like : Op [.text, .text] .bool
+  /-- `LIKE ... ESCAPE` on text (PostgreSQL manual §9.7.1, `C` collation). -/
+  | likeEscape : Op [.text, .text, .text] .bool
+  /-- `SUBSTRING(s FROM start)` on text (PostgreSQL manual §9.4, 1-based indexing). -/
+  | substringFrom : Op [.text, .int4] .text
+  /-- `SUBSTRING(s FROM start FOR len)` on text (PostgreSQL manual §9.4, 1-based indexing). -/
+  | substringFromFor : Op [.text, .int4, .int4] .text
   deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
@@ -799,6 +820,118 @@ def evalCastNumeric (p s : Nat) (x : Numeric) : Except Unit (Option Numeric) :=
   if c.natAbs < 10 ^ p then .ok (some ⟨c, s⟩)
   else .error ()
 
+/-- A compiled token of a SQL `LIKE` pattern (PostgreSQL manual §9.7.1). -/
+inductive LikeToken where
+  /-- `%`: matches any sequence of zero or more characters. -/
+  | anySeq
+  /-- `_`: matches any single character. -/
+  | anyChar
+  /-- A literal character (escaped or ordinary). -/
+  | lit (c : Char)
+  deriving DecidableEq, Repr
+
+/-- Compile a `LIKE` pattern into tokens under escape character `esc`
+(PostgreSQL manual §9.7.1). A trailing escape character raises
+`invalid_escape_sequence` (`SQLSTATE 22025`). -/
+def compileLikePattern (esc : Option Char) : List Char → Except Unit (List LikeToken)
+  | [] => .ok []
+  | c :: rest =>
+    match esc with
+    | some e =>
+      if c == e then
+        match rest with
+        | [] => .error ()
+        | d :: rest' => do
+          let tail ← compileLikePattern esc rest'
+          .ok (.lit d :: tail)
+      else if c == '%' then do
+        let tail ← compileLikePattern esc rest
+        .ok (.anySeq :: tail)
+      else if c == '_' then do
+        let tail ← compileLikePattern esc rest
+        .ok (.anyChar :: tail)
+      else do
+        let tail ← compileLikePattern esc rest
+        .ok (.lit c :: tail)
+    | none =>
+      if c == '%' then do
+        let tail ← compileLikePattern esc rest
+        .ok (.anySeq :: tail)
+      else if c == '_' then do
+        let tail ← compileLikePattern esc rest
+        .ok (.anyChar :: tail)
+      else do
+        let tail ← compileLikePattern esc rest
+        .ok (.lit c :: tail)
+
+/-- Propagate reachability across `.anySeq` (`%`) tokens without consuming a character. -/
+def likeEpsilon : List LikeToken → List Bool → List Bool
+  | [], bs => bs
+  | t :: ts, b :: b' :: bs =>
+    let bNext := match t with
+      | .anySeq => b || b'
+      | .anyChar | .lit _ => b'
+    b :: likeEpsilon ts (bNext :: bs)
+  | _ :: _, bs => bs
+
+/-- Advance the `LIKE` NFA state vector across one input character `c` (before ε-closure). -/
+def likeStepAux (c : Char) : List LikeToken → List Bool → List Bool
+  | [], _ => []
+  | t :: ts, b :: b' :: bs =>
+    let hit := match t with
+      | .anySeq => b || b'
+      | .anyChar => b
+      | .lit d => b && (c == d)
+    hit :: likeStepAux c ts (b' :: bs)
+  | _ :: _, _ => []
+
+/-- Advance the `LIKE` NFA state vector across one input character `c`, including ε-closure. -/
+def likeStep (tokens : List LikeToken) (dp : List Bool) (c : Char) : List Bool :=
+  likeEpsilon tokens (false :: likeStepAux c tokens dp)
+
+/-- Match a character list against compiled `LIKE` tokens in `O(|str| * |tokens|)` time. -/
+def matchLikeTokens (tokens : List LikeToken) (str : List Char) : Bool :=
+  let init := likeEpsilon tokens (true :: List.replicate tokens.length false)
+  let final := str.foldl (likeStep tokens) init
+  final.getLast?.getD false
+
+/-- Evaluate `s LIKE pat` with PostgreSQL's default escape character `'\\'`
+(PostgreSQL manual §9.7.1, `C` collation). -/
+def evalLike (s pat : String) : Except Unit (Option Bool) := do
+  let tokens ← compileLikePattern (some '\\') pat.toList
+  .ok (some (matchLikeTokens tokens s.toList))
+
+/-- Evaluate `s LIKE pat ESCAPE escStr` (PostgreSQL manual §9.7.1, `C` collation).
+An empty `escStr` disables escaping; a multi-character `escStr` raises
+`invalid_escape_character` (`SQLSTATE 22019`). -/
+def evalLikeEscape (s pat escStr : String) : Except Unit (Option Bool) := do
+  let esc : Option Char ← match escStr.toList with
+    | [] => .ok none
+    | [c] => .ok (some c)
+    | _ :: _ :: _ => .error ()
+  let tokens ← compileLikePattern esc pat.toList
+  .ok (some (matchLikeTokens tokens s.toList))
+
+/-- Evaluate `SUBSTRING(s FROM start)` (PostgreSQL manual §9.4, 1-based character indexing).
+Non-positive `start` clamps to `1`. -/
+def evalSubstringFrom (s : String) (start : Int32) : Except Unit (Option String) :=
+  let lo : Int := max 1 start.toInt
+  .ok (some (String.ofList (s.toList.drop (lo - 1).toNat)))
+
+/-- Evaluate `SUBSTRING(s FROM start FOR len)` (PostgreSQL manual §9.4, 1-based character
+indexing). Negative `len` raises `substring error: negative substring length not allowed`
+(`SQLSTATE 22011`). -/
+def evalSubstringFromFor (s : String) (start len : Int32) : Except Unit (Option String) :=
+  if len.toInt < 0 then .error ()
+  else
+    let lo : Int := max 1 start.toInt
+    let hi : Int := start.toInt + len.toInt - 1
+    if hi < lo then .ok (some "")
+    else
+      let startIdx : Nat := (lo - 1).toNat
+      let count : Nat := (hi - lo + 1).toNat
+      .ok (some (String.ofList ((s.toList.drop startIdx).take count)))
+
 /-- The row type of `evalOp`'s arguments. -/
 abbrev Args (ts : List Ty) := HList (fun t => Option (Val t)) ts
 
@@ -812,6 +945,12 @@ def strict1 {a r : Ty} (f : Val a → Except Unit (Option (Val r))) :
 def strict2 {a b r : Ty} (f : Val a → Val b → Except Unit (Option (Val r))) :
     Args [a, b] → Except Unit (Option (Val r))
   | .cons (some x) (.cons (some y) .nil) => f x y
+  | _ => .ok none
+
+/-- Apply a strict ternary function: `NULL` if any argument is `NULL`. -/
+def strict3 {a b c r : Ty} (f : Val a → Val b → Val c → Except Unit (Option (Val r))) :
+    Args [a, b, c] → Except Unit (Option (Val r))
+  | .cons (some x) (.cons (some y) (.cons (some z) .nil)) => f x y z
   | _ => .ok none
 
 /-- A strict binary 64-bit integer function. -/
@@ -949,14 +1088,22 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
     strict1 (a := .date) (r := .numeric) (fun (d : Int) => .ok (some (evalExtractDate p d))) xs
   | .extractTimestamp p, xs =>
     strict1 (a := .timestamp) (r := .numeric) (fun (ts : Int) => .ok (some (evalExtractTimestamp p ts))) xs
+  | .like, xs =>
+    strict2 (a := .text) (b := .text) (r := .bool) evalLike xs
+  | .likeEscape, xs =>
+    strict3 (a := .text) (b := .text) (c := .text) (r := .bool) evalLikeEscape xs
+  | .substringFrom, xs =>
+    strict2 (a := .text) (b := .int4) (r := .text) evalSubstringFrom xs
+  | .substringFromFor, xs =>
+    strict3 (a := .text) (b := .int4) (c := .int4) (r := .text) evalSubstringFromFor xs
 
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
 
 /-- Unary plus, `negR`, exact `numeric` arithmetic (`posN`, `negN`, `addN`, `subN`, `mulN`),
-widening casts, `bpchar ↔ text` casts, comparisons and concatenation never fail; other
-arithmetic, narrowing casts, `padBpchar` and `castNumeric` can overflow, underflow, divide
-by zero or fail range/length checking. -/
+widening casts, `bpchar ↔ text` casts, comparisons, concatenation and 2-argument `SUBSTRING`
+never fail; other arithmetic, narrowing casts, `padBpchar`, `castNumeric`, `LIKE` (invalid
+escape sequence or character), and 3-argument `SUBSTRING` (negative length) can fail. -/
 def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .neg | .add | .sub | .mul | .div | .mod
   | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4
@@ -964,7 +1111,8 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .divN | .modN
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
   | .numericToInt4 | .numericToInt | .realToNumeric | .castNumeric _ _
-  | .dateSubDate => false
+  | .dateSubDate
+  | .like | .likeEscape | .substringFromFor => false
   | .pos | .pos4 | .posR | .negR
   | .posN | .negN | .addN | .subN | .mulN
   | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .numericToReal
@@ -974,6 +1122,7 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .dateAddInt4 | .dateSubInt4
   | .negIntervalOp | .addInterval | .subInterval
   | .extractDate _ | .extractTimestamp _
+  | .substringFrom
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
 
 /-- SQL `=` on non-null values coincides with grouping-key equality at every

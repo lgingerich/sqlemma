@@ -196,7 +196,40 @@ fn expression_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
         ),
     ];
     cases.extend(subquery_cases());
+    cases.extend(like_and_substring_cases());
     cases
+}
+
+/// `LIKE`, `LIKE ... ESCAPE`, and `SUBSTRING` cases over `t`.
+fn like_and_substring_cases() -> Vec<(RawExpr, TypeName, [Value; 2])> {
+    use TypeName::{Bool, Text};
+    use Value::Null;
+    let c = RawExpr::col;
+    let truth = Value::Bool;
+    let txt = |s: &str| Value::Text(s.into());
+    let i4 = |n: i32| RawExpr::Lit(Literal::Int4(n));
+    vec![
+        (
+            op(Operator::Like, vec![c(1), text("a%")]),
+            Bool,
+            [truth(true), Null],
+        ),
+        (
+            op(Operator::LikeEscape, vec![c(1), text("!a"), text("!")]),
+            Bool,
+            [truth(true), Null],
+        ),
+        (
+            op(Operator::SubstringFrom, vec![c(1), i4(1)]),
+            Text,
+            [txt("a"), Null],
+        ),
+        (
+            op(Operator::SubstringFromFor, vec![c(1), i4(1), i4(1)]),
+            Text,
+            [txt("a"), Null],
+        ),
+    ]
 }
 
 /// The subquery expressions over `t`, as `expression_cases`. Correlated: inside a node of the

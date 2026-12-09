@@ -103,6 +103,26 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
                     .any(|w| contains_aggregate(&w.condition) || contains_aggregate(&w.result))
                 || else_result.as_deref().is_some_and(contains_aggregate)
         }
+        Expr::Like {
+            expr: a,
+            pattern,
+            escape_char,
+            ..
+        } => {
+            contains_aggregate(a)
+                || contains_aggregate(pattern)
+                || escape_char.as_deref().is_some_and(contains_aggregate)
+        }
+        Expr::Substring {
+            expr: a,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            contains_aggregate(a)
+                || substring_from.as_deref().is_some_and(contains_aggregate)
+                || substring_for.as_deref().is_some_and(contains_aggregate)
+        }
         Expr::Identifier(_)
         | Expr::CompoundIdentifier(_)
         | Expr::CompoundFieldAccess { .. }
@@ -115,7 +135,6 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
         | Expr::IsNotUnknown(_)
         | Expr::IsJson { .. }
         | Expr::IsNormalized { .. }
-        | Expr::Like { .. }
         | Expr::ILike { .. }
         | Expr::SimilarTo { .. }
         | Expr::RLike { .. }
@@ -124,7 +143,6 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
         | Expr::Ceil { .. }
         | Expr::Floor { .. }
         | Expr::Position { .. }
-        | Expr::Substring { .. }
         | Expr::Trim { .. }
         | Expr::Overlay { .. }
         | Expr::Collate { .. }
@@ -395,6 +413,57 @@ pub(crate) fn expr_in(
             let arg = expr_in(cat, scope, mode, inner)?;
             Ok(RawExpr::op(op, vec![arg]))
         }
+        Expr::Like {
+            negated,
+            any,
+            expr: inner,
+            pattern,
+            escape_char,
+        } => {
+            refuse(*any, "like any")?;
+            let lhs = expr_in(cat, scope, mode, inner)?;
+            let pat = expr_in(cat, scope, mode, pattern)?;
+            let like_expr = match escape_char {
+                Some(esc) => RawExpr::op(
+                    Operator::LikeEscape,
+                    vec![lhs, pat, expr_in(cat, scope, mode, esc)?],
+                ),
+                None => RawExpr::op(Operator::Like, vec![lhs, pat]),
+            };
+            Ok(negate_if(*negated, like_expr))
+        }
+        Expr::Substring {
+            expr: inner,
+            substring_from,
+            substring_for,
+            special: _,
+            shorthand: _,
+        } => {
+            let s = expr_in(cat, scope, mode, inner)?;
+            match (substring_from, substring_for) {
+                (Some(from), None) => Ok(RawExpr::op(
+                    Operator::SubstringFrom,
+                    vec![s, expr_in(cat, scope, mode, from)?],
+                )),
+                (Some(from), Some(for_len)) => Ok(RawExpr::op(
+                    Operator::SubstringFromFor,
+                    vec![
+                        s,
+                        expr_in(cat, scope, mode, from)?,
+                        expr_in(cat, scope, mode, for_len)?,
+                    ],
+                )),
+                (None, Some(for_len)) => Ok(RawExpr::op(
+                    Operator::SubstringFromFor,
+                    vec![
+                        s,
+                        RawExpr::Lit(Literal::Int4(1)),
+                        expr_in(cat, scope, mode, for_len)?,
+                    ],
+                )),
+                (None, None) => unsupported("substring without bounds"),
+            }
+        }
         Expr::CompoundFieldAccess { .. }
         | Expr::JsonAccess { .. }
         | Expr::IsFalse(..)
@@ -405,7 +474,6 @@ pub(crate) fn expr_in(
         | Expr::IsNotUnknown(..)
         | Expr::IsJson { .. }
         | Expr::IsNormalized { .. }
-        | Expr::Like { .. }
         | Expr::ILike { .. }
         | Expr::SimilarTo { .. }
         | Expr::RLike { .. }
@@ -414,7 +482,6 @@ pub(crate) fn expr_in(
         | Expr::Ceil { .. }
         | Expr::Floor { .. }
         | Expr::Position { .. }
-        | Expr::Substring { .. }
         | Expr::Trim { .. }
         | Expr::Overlay { .. }
         | Expr::Collate { .. }
@@ -881,7 +948,11 @@ impl Binary {
                 | Operator::ExtractDoy
                 | Operator::ExtractHour
                 | Operator::ExtractMinute
-                | Operator::ExtractSecond,
+                | Operator::ExtractSecond
+                | Operator::Like
+                | Operator::LikeEscape
+                | Operator::SubstringFrom
+                | Operator::SubstringFromFor,
             ) => false,
         }
     }

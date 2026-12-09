@@ -427,6 +427,10 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .real => throw (.unsupported "operator mod on real")
     | _ => pure ⟨_, _, .mod⟩
   | "concat", [_, _] => pure ⟨_, _, .concat⟩
+  | "like", [_, _] => pure ⟨_, _, .like⟩
+  | "like_escape", [_, _, _] => pure ⟨_, _, .likeEscape⟩
+  | "substring_from", [_, _] => pure ⟨_, _, .substringFrom⟩
+  | "substring_from_for", [_, _, _] => pure ⟨_, _, .substringFromFor⟩
   | "lt", [a, b] => pure ⟨_, _, .lt (cmpTy a b)⟩
   | "le", [a, b] => pure ⟨_, _, .le (cmpTy a b)⟩
   | "gt", [a, b] => pure ⟨_, _, .gt (cmpTy a b)⟩

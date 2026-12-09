@@ -751,7 +751,7 @@ fn unsupported_constructs_name_the_construct() {
             "cast with length limit",
         ),
         ("SELECT TRY_CAST(a AS INT) FROM t1", "cast TryCast"),
-        ("SELECT a LIKE 'x' FROM t1", "expression Like"),
+        ("SELECT a ILIKE 'x' FROM t1", "expression ILike"),
         ("SELECT ~a FROM t1", "unary operator BitwiseNot"),
         ("SELECT a & b FROM t1", "binary operator BitwiseAnd"),
         ("SELECT row_number() OVER () FROM t1", "window function"),
@@ -1501,5 +1501,46 @@ fn numeric_types_and_literals() {
             expr: Box::new(int(1)),
             ty: TypeName::Numeric,
         }
+    );
+}
+
+#[test]
+fn like_and_substring() {
+    let s = |v: &str| RawExpr::Lit(Literal::Text(v.into()));
+    assert_eq!(
+        expr_of("a LIKE '%foo%'"),
+        op(Operator::Like, vec![c(0), s("%foo%")])
+    );
+    assert_eq!(
+        expr_of("a NOT LIKE '%foo%'"),
+        not(op(Operator::Like, vec![c(0), s("%foo%")]))
+    );
+    assert_eq!(
+        expr_of("a LIKE '%!%%' ESCAPE '!'"),
+        op(Operator::LikeEscape, vec![c(0), s("%!%%"), s("!")])
+    );
+    assert_eq!(
+        expr_of("a NOT LIKE '%!%%' ESCAPE '!'"),
+        not(op(Operator::LikeEscape, vec![c(0), s("%!%%"), s("!")]))
+    );
+    assert_eq!(
+        expr_of("SUBSTRING(a FROM 2)"),
+        op(Operator::SubstringFrom, vec![c(0), int(2)])
+    );
+    assert_eq!(
+        expr_of("SUBSTRING(a FROM 1 FOR 2)"),
+        op(Operator::SubstringFromFor, vec![c(0), int(1), int(2)])
+    );
+    assert_eq!(
+        expr_of("SUBSTRING(a FOR 3)"),
+        op(Operator::SubstringFromFor, vec![c(0), int(1), int(3)])
+    );
+    assert_eq!(
+        expr_of("SUBSTRING(a, 1, 2)"),
+        op(Operator::SubstringFromFor, vec![c(0), int(1), int(2)])
+    );
+    assert_eq!(
+        expr_of("SUBSTRING(a, 2)"),
+        op(Operator::SubstringFrom, vec![c(0), int(2)])
     );
 }

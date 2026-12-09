@@ -712,4 +712,18 @@ def setupTemporal : List String :=
 #guard last (setupTemporal ++ [query (project (scan "d") [cast (col 1) "date"]) 1])
   = r#"{"rows":{"rows":[[{"date":"2024-01-31"}],[null]],"types":["date"]}}"#
 
+/-! ### `LIKE` and `SUBSTRING` (M5.4) -/
+
+-- `LIKE` / `LIKE ... ESCAPE` and `SUBSTRING` on `bpchar` (implicitly promoted to `text`)
+#guard last (setupBpchar ++ [query (project (scan "b")
+    [op "like" [col 0, txt "%b"],
+     op "like_escape" [col 0, txt "a!b", txt "!"],
+     op "substring_from" [col 0, int4 2],
+     op "substring_from_for" [col 0, int4 1, int4 2]]) 4])
+  = r#"{"rows":{"rows":[[true,true,"b","ab"],[true,true,"b","ab"],[null,null,null,null]],"types":["bool","bool","text","text"]}}"#
+-- Errors: trailing escape, multi-character escape, negative substring length
+#guard answer (query (select [op "like" [txt "a", txt "a\\"]]) 1) = r#"{"error":null}"#
+#guard answer (query (select [op "like_escape" [txt "a", txt "a", txt "ab"]]) 1) = r#"{"error":null}"#
+#guard answer (query (select [op "substring_from_for" [txt "abc", int4 1, int4 (-1)]]) 1) = r#"{"error":null}"#
+
 end Sqlemma.Tests.Runner

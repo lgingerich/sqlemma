@@ -1078,4 +1078,69 @@ def ivPlan : Plan P [] [.interval] :=
 #guard Postgres.opErrorFree (.extractDate .year) = true
 #guard (Plan.distinct ivPlan).deterministic = false
 
+/-! ### M5.4: `LIKE` / `LIKE ... ESCAPE` and `SUBSTRING` (`Postgres`) -/
+
+def call3 {Γ : Ctx P} {a b c r : Postgres.Ty} (f : Postgres.Op [a, b, c] r)
+    (x : Expr P Γ a) (y : Expr P Γ b) (z : Expr P Γ c) : Expr P Γ r :=
+  .call f (.cons x (.cons y (.cons z .nil)))
+
+-- `LIKE`: `%`, `_`, literal match/mismatch, multiple `%` (TPC-H Q13), default backslash escape, errors, `NULL`s
+#guard runE (call2 .like (txt "hello") (txt "hello")) = some [["true"]]
+#guard runE (call2 .like (txt "hello") (txt "hell")) = some [["false"]]
+#guard runE (call2 .like (txt "hello") (txt "h%o")) = some [["true"]]
+#guard runE (call2 .like (txt "hello") (txt "h_llo")) = some [["true"]]
+#guard runE (call2 .like (txt "hello") (txt "h_lo")) = some [["false"]]
+#guard runE (call2 .like (txt "") (txt "%")) = some [["true"]]
+#guard runE (call2 .like (txt "") (txt "_")) = some [["false"]]
+#guard runE (call2 .like (txt "unusual special customer requests!") (txt "%special%requests%")) = some [["true"]]
+#guard runE (call2 .like (txt "unusual requests special") (txt "%special%requests%")) = some [["false"]]
+#guard runE (call2 .like (txt "a%b") (txt "a\\%b")) = some [["true"]]
+#guard runE (call2 .like (txt "axxb") (txt "a\\%b")) = some [["false"]]
+#guard runE (call2 .like (txt "a_b") (txt "a\\_b")) = some [["true"]]
+#guard runE (call2 .like (txt "axb") (txt "a\\_b")) = some [["false"]]
+#guard runE (call2 .like (txt "a\\b") (txt "a\\\\b")) = some [["true"]]
+#guard runE (call2 .like (txt "a") (txt "a\\")) = none
+#guard runE (call2 .like (null .text) (txt "%")) = some [["NULL"]]
+#guard runE (call2 .like (txt "a") (null .text)) = some [["NULL"]]
+#guard runE (call2 .like (null .text) (txt "a\\")) = some [["NULL"]]
+
+-- `LIKE ... ESCAPE`: custom escape, empty escape (disables escaping), invalid multi-char escape, `NULL`s
+#guard runE (call3 .likeEscape (txt "a%b") (txt "a!%b") (txt "!")) = some [["true"]]
+#guard runE (call3 .likeEscape (txt "axb") (txt "a!%b") (txt "!")) = some [["false"]]
+#guard runE (call3 .likeEscape (txt "a") (txt "a!") (txt "!")) = none
+#guard runE (call3 .likeEscape (txt "a\\b") (txt "a\\%") (txt "")) = some [["true"]]
+#guard runE (call3 .likeEscape (txt "a\\") (txt "a\\") (txt "")) = some [["true"]]
+#guard runE (call3 .likeEscape (txt "a") (txt "a") (txt "ab")) = none
+#guard runE (call3 .likeEscape (txt "a") (txt "a") (null .text)) = some [["NULL"]]
+#guard runE (call3 .likeEscape (null .text) (txt "a") (txt "ab")) = some [["NULL"]]
+
+-- `SUBSTRING`: 1-based indexing (TPC-H Q22), non-positive `start` clamping, `len = 0`, negative `len` error,
+-- out-of-bounds `start`/`len`, 2-arg `substringFrom`, `bpchar` promotion, and `NULL`s
+#guard runE (call3 .substringFromFor (txt "13-555") (int4 1) (int4 2)) = some [["13"]]
+#guard runE (call3 .substringFromFor (txt "abc") (int4 0) (int4 2)) = some [["a"]]
+#guard runE (call3 .substringFromFor (txt "abc") (int4 (-1)) (int4 3)) = some [["a"]]
+#guard runE (call3 .substringFromFor (txt "abc") (int4 (-1)) (int4 2)) = some [[""]]
+#guard runE (call3 .substringFromFor (txt "abc") (int4 2) (int4 0)) = some [[""]]
+#guard runE (call3 .substringFromFor (txt "abc") (int4 2) (int4 10)) = some [["bc"]]
+#guard runE (call3 .substringFromFor (txt "abc") (int4 10) (int4 2)) = some [[""]]
+#guard runE (call3 .substringFromFor (txt "abc") (int4 1) (int4 (-1))) = none
+#guard runE (call3 .substringFromFor (null .text) (int4 1) (int4 (-1))) = some [["NULL"]]
+#guard runE (call3 .substringFromFor (txt "abc") (null .int4) (int4 2)) = some [["NULL"]]
+#guard runE (call3 .substringFromFor (txt "abc") (int4 1) (null .int4)) = some [["NULL"]]
+#guard runE (call2 .substringFrom (txt "abc") (int4 2)) = some [["bc"]]
+#guard runE (call2 .substringFrom (txt "abc") (int4 0)) = some [["abc"]]
+#guard runE (call2 .substringFrom (txt "abc") (int4 (-5))) = some [["abc"]]
+#guard runE (call2 .substringFrom (txt "abc") (int4 10)) = some [[""]]
+#guard runE (call2 .substringFrom (null .text) (int4 2)) = some [["NULL"]]
+#guard runE (call2 .substringFrom (txt "abc") (null .int4)) = some [["NULL"]]
+-- `bpchar` promotion strips trailing spaces before `LIKE` / `SUBSTRING`
+#guard runE (call2 .like (.call .bpcharToText (.cons (bpchar "BRASS   ") .nil)) (txt "%BRASS")) = some [["true"]]
+#guard runE (call3 .substringFromFor (.call .bpcharToText (.cons (bpchar "13-555   ") .nil)) (int4 1) (int4 2)) = some [["13"]]
+
+-- Flags
+#guard Postgres.opErrorFree .like = false
+#guard Postgres.opErrorFree .likeEscape = false
+#guard Postgres.opErrorFree .substringFrom = true
+#guard Postgres.opErrorFree .substringFromFor = false
+
 end Sqlemma.Tests

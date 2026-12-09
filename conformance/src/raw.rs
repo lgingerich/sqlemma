@@ -97,6 +97,13 @@ pub enum Operator {
     ExtractMinute,
     #[serde(rename = "extract_second")]
     ExtractSecond,
+    Like,
+    #[serde(rename = "like_escape")]
+    LikeEscape,
+    #[serde(rename = "substring_from")]
+    SubstringFrom,
+    #[serde(rename = "substring_from_for")]
+    SubstringFromFor,
 }
 
 /// A positional, untyped scalar expression.

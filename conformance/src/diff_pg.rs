@@ -371,7 +371,18 @@ pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
                 false
             }
         }
-        (Value::Numeric(n), Some(s)) => canonical_decimal(&n.numeric) == canonical_decimal(s),
+        (Value::Numeric(n), Some(s)) => {
+            let trimmed = s.trim();
+            if n.numeric == "NaN" {
+                trimmed.eq_ignore_ascii_case("nan")
+            } else if n.numeric == "Infinity" {
+                trimmed.eq_ignore_ascii_case("infinity") || trimmed == "inf"
+            } else if n.numeric == "-Infinity" {
+                trimmed.eq_ignore_ascii_case("-infinity") || trimmed == "-inf"
+            } else {
+                canonical_decimal(&n.numeric) == canonical_decimal(trimmed)
+            }
+        }
         (Value::Text(t), Some(s)) => {
             let _ = ty;
             t == s
@@ -671,6 +682,51 @@ pub fn boundary_cases() -> Vec<DiffCase> {
                 "INSERT INTO t VALUES (123.456), (-123.456), (NULL)",
             ],
             "SELECT round(x, 2), round(x, -1), round(x) FROM t ORDER BY x",
+            true,
+        ),
+        case(
+            "numeric_special_values_order_and_ops",
+            &[
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (NUMERIC 'NaN'), (NUMERIC 'Infinity'), (NUMERIC '-Infinity'), (1.5), (0), (NULL)",
+            ],
+            "SELECT x, -x, abs(x), round(x), round(x, 2), CAST(x AS DOUBLE PRECISION), x = NUMERIC 'NaN' FROM t ORDER BY x",
+            true,
+        ),
+        case(
+            "numeric_special_values_arith",
+            &[],
+            "SELECT NUMERIC 'Infinity' + NUMERIC '-Infinity', NUMERIC 'Infinity' * 0, \
+             NUMERIC 'NaN' / 0, NUMERIC 'NaN' % 0, 1.23 % NUMERIC 'Infinity', \
+             1.23 / NUMERIC 'Infinity', NUMERIC 'Infinity' / -2, \
+             CAST(NUMERIC 'NaN' AS NUMERIC(5, 2))",
+            false,
+        ),
+        case(
+            "numeric_inf_div_zero_errors",
+            &[],
+            "SELECT NUMERIC 'Infinity' / 0",
+            false,
+        ),
+        case(
+            "numeric_inf_cast_typmod_errors",
+            &[],
+            "SELECT CAST(NUMERIC 'Infinity' AS NUMERIC(5, 2))",
+            false,
+        ),
+        case(
+            "numeric_nan_cast_int4_errors",
+            &[],
+            "SELECT CAST(NUMERIC 'NaN' AS INT)",
+            false,
+        ),
+        case(
+            "numeric_special_values_aggregates",
+            &[
+                "CREATE TABLE t(g INT, x NUMERIC)",
+                "INSERT INTO t VALUES (1, NUMERIC 'Infinity'), (2, NUMERIC 'Infinity'), (2, NUMERIC '-Infinity'), (3, NUMERIC 'NaN'), (3, 1.5)",
+            ],
+            "SELECT g, sum(x), avg(x), var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x) FROM t GROUP BY g ORDER BY g",
             true,
         ),
         // Integer overflow & abs boundaries

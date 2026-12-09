@@ -693,8 +693,7 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
   | .abs4, xs => strict1 (a := .int4) (r := .int4) (fun x => checked4 (Int.ofNat x.toInt.natAbs)) xs
   | .absR, xs => strict1 (a := .real) (r := .real) (fun (x : Float) => .ok (some x.abs)) xs
   | .absN, xs =>
-    strict1 (a := .numeric) (r := .numeric)
-      (fun x => .ok (some { x with coeff := Int.ofNat x.coeff.natAbs })) xs
+    strict1 (a := .numeric) (r := .numeric) (fun x => .ok (some (absNumeric x))) xs
   | .add4, xs => int4_2 (fun x y => checked4 (x.toInt + y.toInt)) xs
   | .sub4, xs => int4_2 (fun x y => checked4 (x.toInt - y.toInt)) xs
   | .mul4, xs => int4_2 (fun x y => checked4 (x.toInt * y.toInt)) xs
@@ -728,26 +727,30 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
     strict1 (a := .bpchar) (r := .bpchar) (evalPadBpchar n) xs
   | .posN, .cons x .nil => .ok x
   | .negN, xs =>
-    strict1 (a := .numeric) (r := .numeric) (fun x => .ok (some ⟨-x.coeff, x.scale⟩)) xs
+    strict1 (a := .numeric) (r := .numeric) (fun x => .ok (some (negNumeric x))) xs
   | .addN, xs => num2 (fun x y => .ok (some (addNumeric x y))) xs
   | .subN, xs => num2 (fun x y => .ok (some (subNumeric x y))) xs
   | .mulN, xs => num2 (fun x y => .ok (some (mulNumeric x y))) xs
   | .divN, xs => num2 divNumeric xs
   | .modN, xs => num2 modNumeric xs
   | .int4ToNumeric, xs =>
-    strict1 (a := .int4) (r := .numeric) (fun x => .ok (some ⟨x.toInt, 0⟩)) xs
+    strict1 (a := .int4) (r := .numeric) (fun x => .ok (some (.finite x.toInt 0))) xs
   | .intToNumeric, xs =>
-    strict1 (a := .int) (r := .numeric) (fun x => .ok (some ⟨x.toInt, 0⟩)) xs
+    strict1 (a := .int) (r := .numeric) (fun x => .ok (some (.finite x.toInt 0))) xs
   | .numericToReal, xs =>
     strict1 (a := .numeric) (r := .real) evalNumericToReal xs
   | .numericToInt4, xs =>
     strict1 (a := .numeric) (r := .int4)
-      (fun x => checked4 (roundHalfAwayFromZero x.coeff (10 ^ x.scale))) xs
+      (fun x => match x with
+        | .finite c s => checked4 (roundHalfAwayFromZero c (10 ^ s))
+        | .posInf | .negInf | .nan => .error ()) xs
   | .numericToInt, xs =>
     strict1 (a := .numeric) (r := .int)
-      (fun x => checked (roundHalfAwayFromZero x.coeff (10 ^ x.scale))) xs
+      (fun x => match x with
+        | .finite c s => checked (roundHalfAwayFromZero c (10 ^ s))
+        | .posInf | .negInf | .nan => .error ()) xs
   | .realToNumeric, xs =>
-    strict1 (a := .real) (r := .numeric) floatToNumeric xs
+    strict1 (a := .real) (r := .numeric) (fun x => .ok (some (floatToNumeric x))) xs
   | .castNumeric p s, xs =>
     strict1 (a := .numeric) (r := .numeric) (evalCastNumeric p s) xs
   | .dateToTimestamp, xs =>
@@ -824,7 +827,7 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .addR | .subR | .mulR | .divR
   | .divN | .modN
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
-  | .numericToReal | .numericToInt4 | .numericToInt | .realToNumeric | .castNumeric _ _
+  | .numericToReal | .numericToInt4 | .numericToInt | .castNumeric _ _
   | .dateSubDate
   | .like | .likeEscape | .substringFromFor
   | .textToDate | .roundN2 => false
@@ -833,7 +836,7 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
     | .year | .month | .day | .quarter | .dow | .doy => true
   | .pos | .pos4 | .posR | .negR | .absR
   | .posN | .negN | .absN | .addN | .subN | .mulN
-  | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric
+  | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .realToNumeric
   | .bpcharToText | .textToBpchar
   | .dateToTimestamp | .timestampToDate
   | .dateAddInterval | .dateSubInterval | .timestampAddInterval | .timestampSubInterval
@@ -944,7 +947,7 @@ def sumCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Nat)
 
 /-- Exact decimal sum and non-`NULL` count of `numeric` arguments. -/
 def sumCountN : List (Args [.numeric]) → Numeric × Nat
-  | [] => (⟨0, 0⟩, 0)
+  | [] => (.finite 0 0, 0)
   | .cons none .nil :: xs => sumCountN xs
   | .cons (some x) .nil :: xs =>
     let (s, n) := sumCountN xs
@@ -970,7 +973,7 @@ def statCountInt {t : Ty} (toInt : Val t → Int) : List (Args [t]) → Int × I
 
 /-- Exact decimal `(sum, sumSq, count)` of non-`NULL` `numeric` arguments. -/
 def statCountN : List (Args [.numeric]) → Numeric × Numeric × Nat
-  | [] => (⟨0, 0⟩, ⟨0, 0⟩, 0)
+  | [] => (.finite 0 0, .finite 0 0, 0)
   | .cons none .nil :: xs => statCountN xs
   | .cons (some x) .nil :: xs =>
     let (s1, s2, n) := statCountN xs
@@ -1023,11 +1026,14 @@ def exactStatToNumeric (k : StatKind) (n : Nat) (num : Unit → Numeric) : Optio
   else if n == 1 then
     match k with
     | .varSamp | .stddevSamp => none
-    | .varPop | .stddevPop => some ⟨0, 0⟩
+    | .varPop | .stddevPop =>
+      match num () with
+      | .finite _ _ => some (.finite 0 0)
+      | .posInf | .negInf | .nan => some .nan
   else
     let den : Numeric := match k with
-      | .varSamp | .stddevSamp => ⟨Int.ofNat (n * (n - 1)), 0⟩
-      | .varPop | .stddevPop => ⟨Int.ofNat (n * n), 0⟩
+      | .varSamp | .stddevSamp => .finite (Int.ofNat (n * (n - 1))) 0
+      | .varPop | .stddevPop => .finite (Int.ofNat (n * n)) 0
     let v := divNumericNonZero (num ()) den
     match k with
     | .varSamp | .varPop => some v
@@ -1035,12 +1041,12 @@ def exactStatToNumeric (k : StatKind) (n : Nat) (num : Unit → Numeric) : Optio
 
 /-- Statistical aggregate from exact integer `(sum, sumSq, count)` as `Numeric`. -/
 def intStatToNumeric (k : StatKind) (s1 s2 : Int) (n : Nat) : Option Numeric :=
-  exactStatToNumeric k n fun () => ⟨Int.ofNat n * s2 - s1 * s1, 0⟩
+  exactStatToNumeric k n fun () => .finite (Int.ofNat n * s2 - s1 * s1) 0
 
 /-- Statistical aggregate from exact `Numeric` `(sum, sumSq, count)` as `Numeric`. -/
 def numStatToNumeric (k : StatKind) (s1 s2 : Numeric) (n : Nat) : Option Numeric :=
   exactStatToNumeric k n fun () =>
-    let nNum : Numeric := ⟨Int.ofNat n, 0⟩
+    let nNum : Numeric := .finite (Int.ofNat n) 0
     subNumeric (mulNumeric nNum s2) (mulNumeric s1 s1)
 
 /-- Statistical aggregate from Welford `float8` `(mean, m2, count)`. -/
@@ -1070,7 +1076,7 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     if n == 0 then .ok none else checked s
   | .sum8, xs =>
     let (s, n) := sumCount8 xs
-    if n == 0 then .ok none else .ok (some ⟨s, 0⟩)
+    if n == 0 then .ok none else .ok (some (.finite s 0))
   | .sumR, xs => do
     match ← sumCountReal xs with
     | none => .ok none
@@ -1080,17 +1086,17 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     if n == 0 then .ok none else .ok (some s)
   | .avg4, xs =>
     let (s, n) := sumCount4 xs
-    if n == 0 then .ok none else .ok (some (divNumericNonZero ⟨s, 0⟩ ⟨Int.ofNat n, 0⟩))
+    if n == 0 then .ok none else .ok (some (divNumericNonZero (.finite s 0) (.finite (Int.ofNat n) 0)))
   | .avg8, xs =>
     let (s, n) := sumCount8 xs
-    if n == 0 then .ok none else .ok (some (divNumericNonZero ⟨s, 0⟩ ⟨Int.ofNat n, 0⟩))
+    if n == 0 then .ok none else .ok (some (divNumericNonZero (.finite s 0) (.finite (Int.ofNat n) 0)))
   | .avgR, xs => do
     match ← sumCountReal xs with
     | none => .ok none
     | some (s, n) => divReal s (Float.ofNat n)
   | .avgN, xs =>
     let (s, n) := sumCountN xs
-    if n == 0 then .ok none else .ok (some (divNumericNonZero s ⟨Int.ofNat n, 0⟩))
+    if n == 0 then .ok none else .ok (some (divNumericNonZero s (.finite (Int.ofNat n) 0)))
   | .min t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs)
   | .max t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs)
   | .stat4 k, xs =>

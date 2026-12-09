@@ -682,13 +682,13 @@ fn typed_string(ts: &TypedString) -> Result<RawExpr> {
     match ct.ty {
         TypeName::Date => Ok(RawExpr::Lit(Literal::Date(s.clone()))),
         TypeName::Timestamp => Ok(RawExpr::Lit(Literal::Timestamp(s.clone()))),
+        TypeName::Numeric => Ok(RawExpr::Lit(Literal::Numeric(s.clone()))),
         TypeName::Int
         | TypeName::Int4
         | TypeName::Text
         | TypeName::Bool
         | TypeName::Real
         | TypeName::Bpchar
-        | TypeName::Numeric
         | TypeName::Interval => {
             unsupported(format!("typed string {}", variant_name(&ts.data_type)))
         }

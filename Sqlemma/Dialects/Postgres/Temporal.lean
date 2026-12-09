@@ -196,12 +196,12 @@ Time-of-day parts (`hour`, `minute`, `second`) raise `feature_not_supported`
 def evalExtractDate (p : DatePart) (days : Int) : Except Unit (Option Numeric) :=
   let (y, m, d) := civilFromDays days
   match p with
-  | .year => .ok (some ⟨y, 0⟩)
-  | .month => .ok (some ⟨Int.ofNat m, 0⟩)
-  | .day => .ok (some ⟨Int.ofNat d, 0⟩)
-  | .quarter => .ok (some ⟨Int.ofNat ((m - 1) / 3 + 1), 0⟩)
-  | .dow => .ok (some ⟨Int.emod (days + 6) 7, 0⟩)
-  | .doy => .ok (some ⟨days - daysFromCivil y 1 1 + 1, 0⟩)
+  | .year => .ok (some (.finite y 0))
+  | .month => .ok (some (.finite (Int.ofNat m) 0))
+  | .day => .ok (some (.finite (Int.ofNat d) 0))
+  | .quarter => .ok (some (.finite (Int.ofNat ((m - 1) / 3 + 1)) 0))
+  | .dow => .ok (some (.finite (Int.emod (days + 6) 7) 0))
+  | .doy => .ok (some (.finite (days - daysFromCivil y 1 1 + 1) 0))
   | .hour | .minute | .second => .error ()
 
 /-- Extract a `DatePart` from a `timestamp` (microseconds since `2000-01-01 00:00:00`),
@@ -211,15 +211,15 @@ def evalExtractTimestamp (p : DatePart) (ts : Int) : Numeric :=
   let tod : Nat := (Int.emod ts usecPerDay).toNat
   let (y, m, d) := civilFromDays day
   match p with
-  | .year => ⟨y, 0⟩
-  | .month => ⟨Int.ofNat m, 0⟩
-  | .day => ⟨Int.ofNat d, 0⟩
-  | .quarter => ⟨Int.ofNat ((m - 1) / 3 + 1), 0⟩
-  | .dow => ⟨Int.emod (day + 6) 7, 0⟩
-  | .doy => ⟨day - daysFromCivil y 1 1 + 1, 0⟩
-  | .hour => ⟨Int.ofNat (tod / 3600000000), 0⟩
-  | .minute => ⟨Int.ofNat ((tod / 60000000) % 60), 0⟩
-  | .second => Numeric.normalize ⟨Int.ofNat (tod % 60000000), 6⟩
+  | .year => .finite y 0
+  | .month => .finite (Int.ofNat m) 0
+  | .day => .finite (Int.ofNat d) 0
+  | .quarter => .finite (Int.ofNat ((m - 1) / 3 + 1)) 0
+  | .dow => .finite (Int.emod (day + 6) 7) 0
+  | .doy => .finite (day - daysFromCivil y 1 1 + 1) 0
+  | .hour => .finite (Int.ofNat (tod / 3600000000)) 0
+  | .minute => .finite (Int.ofNat ((tod / 60000000) % 60)) 0
+  | .second => Numeric.normalize (.finite (Int.ofNat (tod % 60000000)) 6)
 
 /-- Evaluate `CAST(s AS DATE)` (`date_in`, ISO `YYYY-M-D` / `YYYY-MM-DD` with optional
 leading/trailing ASCII whitespace). Invalid strings raise `invalid_datetime_format`

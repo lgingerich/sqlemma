@@ -114,22 +114,28 @@ def parseReal (s : String) : Option Float := do
       else Float.ofScientific mantissa true (-netExp).toNat
     some (if p.neg then -mag else mag)
 
-/-- Parse an exact decimal or scientific literal (`[+-]? (d+ ('.' d*)? | '.' d+) ([eE] [+-]? d+)?`)
+/-- Parse an exact decimal, scientific, or special (`NaN`, `±Infinity`, `±Inf`) literal
 into a `Numeric`, preserving scale. Returns `none` on malformed syntax or absurdly large
 exponents (`|netExp| > 1000`). -/
-def parseNumeric (s : String) : Option Numeric := do
-  let p ← parseDecimalParts s
-  let netExp : Int := p.exp - Int.ofNat p.fracDigits
-  if netExp > 1000 || netExp < -1000 then none
-  else
-    let mantissa : Nat := p.intPart * (10 ^ p.fracDigits) + p.fracPart
-    if netExp ≥ 0 then
-      let mag : Nat := mantissa * (10 ^ netExp.toNat)
-      let coeff : Int := if p.neg then -(Int.ofNat mag) else Int.ofNat mag
-      some ⟨coeff, 0⟩
+def parseNumeric (s : String) : Option Numeric :=
+  let trimmed := String.ofList ((s.toList.dropWhile isAsciiSpace).reverse.dropWhile isAsciiSpace).reverse
+  let low := trimmed.toLower
+  if low == "nan" then some .nan
+  else if low == "infinity" || low == "+infinity" || low == "inf" || low == "+inf" then some .posInf
+  else if low == "-infinity" || low == "-inf" then some .negInf
+  else do
+    let p ← parseDecimalParts trimmed
+    let netExp : Int := p.exp - Int.ofNat p.fracDigits
+    if netExp > 1000 || netExp < -1000 then none
     else
-      let coeff : Int := if p.neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
-      some ⟨coeff, (-netExp).toNat⟩
+      let mantissa : Nat := p.intPart * (10 ^ p.fracDigits) + p.fracPart
+      if netExp ≥ 0 then
+        let mag : Nat := mantissa * (10 ^ netExp.toNat)
+        let coeff : Int := if p.neg then -(Int.ofNat mag) else Int.ofNat mag
+        some (.finite coeff 0)
+      else
+        let coeff : Int := if p.neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
+        some (.finite coeff (-netExp).toNat)
 
 /-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]]"` (or ISO `'T'`/`'t'`
 separator) into microseconds since `2000-01-01 00:00:00`. -/

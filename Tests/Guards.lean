@@ -41,7 +41,7 @@ def vr (x : Float) : Option (Postgres.Val .real) := some x
 /-- A non-null blank-padded character string value. -/
 def vbpc (s : String) : Option (Postgres.Val .bpchar) := some s
 /-- A non-null exact decimal value (`coeff * 10^(-scale)`). -/
-def vnum (c : Int) (s : Nat) : Option (Postgres.Val .numeric) := some ⟨c, s⟩
+def vnum (c : Int) (s : Nat) : Option (Postgres.Val .numeric) := some (.finite c s)
 /-- A non-null date value (civil `(y, m, d)`). -/
 def vdate (y : Int) (m d : Nat) : Option (Postgres.Val .date) := some (daysFromCivil y m d)
 /-- A non-null timestamp value (microseconds since `2000-01-01 00:00:00`). -/
@@ -960,8 +960,10 @@ def bpcharPlan : Plan P [] [.bpchar] :=
 #guard runE (.call .numericToInt (.cons (num 3000000000 0) .nil)) = some [["3000000000"]]
 #guard runE (.call .realToNumeric (.cons (real 1.5) .nil)) = some [["1.5"]]
 #guard runE (.call .realToNumeric (.cons (real (-0.0)) .nil)) = some [["0"]]
-#guard runE (.call .realToNumeric (.cons (real posInf) .nil)) = none
-#guard runE (.call .realToNumeric (.cons (real nanVal) .nil)) = none
+#guard runE (.call .realToNumeric (.cons (real posInf) .nil)) = some [["Infinity"]]
+#guard runE (.call .realToNumeric (.cons (real (-posInf)) .nil)) = some [["-Infinity"]]
+#guard runE (.call .realToNumeric (.cons (real nanVal) .nil)) = some [["NaN"]]
+#guard Postgres.opErrorFree .realToNumeric = true
 #guard runE (.call (.castNumeric 5 2) (.cons (num 12345 3) .nil)) = some [["12.35"]]
 #guard runE (.call (.castNumeric 4 2) (.cons (num 12345 2) .nil)) = none
 
@@ -1327,7 +1329,7 @@ def statSampleR : Plan P [] [.real] :=
 #guard runE (.call .abs4 (.cons (int4 (-7)) .nil)) = some [["7"]]
 #guard runE (.call .abs4 (.cons (int4 (-2147483648)) .nil)) = none
 #guard runE (.call .absR (.cons (.lit (some (-3.5 : Float))) .nil)) = some [["3.500000"]]
-#guard runE (.call .absN (.cons (.lit (some (Postgres.Numeric.mk (-125) 2))) .nil)) = some [["1.25"]]
+#guard runE (.call .absN (.cons (.lit (some (Postgres.Numeric.finite (-125) 2))) .nil)) = some [["1.25"]]
 
 -- Schema `[int, int]` = `(grp, val)` with ties, duplicates, and `NULL`s
 abbrev II : Schema P := [.int, .int]
@@ -1413,9 +1415,9 @@ def errAggDialect : Dialect := { Postgres with
 #guard Postgres.opErrorFree (.extractDate .year) = true
 
 -- `numericToReal` raises an error on overflow (`1e400`) and underflow (`1e-400`)
-#guard Postgres.evalNumericToReal ⟨Int.ofNat (10 ^ 400), 0⟩ matches .error ()
-#guard Postgres.evalNumericToReal ⟨1, 400⟩ matches .error ()
-#guard Postgres.evalNumericToReal ⟨0, 400⟩ matches .ok (some 0.0)
+#guard Postgres.evalNumericToReal (.finite (Int.ofNat (10 ^ 400)) 0) matches .error ()
+#guard Postgres.evalNumericToReal (.finite 1 400) matches .error ()
+#guard Postgres.evalNumericToReal (.finite 0 400) matches .ok (some 0.0)
 #guard Postgres.opErrorFree .numericToReal = false
 
 -- Welford `statCountReal`: finite values whose square would underflow/overflow succeed
@@ -1427,16 +1429,35 @@ def errAggDialect : Dialect := { Postgres with
   | .ok (some (v : Float)) => v == 0.0 | _ => false)
 
 -- `select_div_scale` matches PostgreSQL `numeric.c` (caught by `diff-pg` `fuzz_1_81`)
-#guard (Postgres.divNumericNonZero ⟨5, 3⟩ ⟨3, 0⟩).toString = "0.00166666666666666667"
-#guard (Postgres.divNumericNonZero ⟨1, 0⟩ ⟨3, 0⟩).toString = "0.33333333333333333333"
-#guard (Postgres.divNumericNonZero ⟨10, 0⟩ ⟨3, 0⟩).toString = "3.3333333333333333"
-#guard (Postgres.divNumericNonZero ⟨1, 4⟩ ⟨3, 0⟩).toString = "0.000033333333333333333333"
+#guard (Postgres.divNumericNonZero (.finite 5 3) (.finite 3 0)).toString = "0.00166666666666666667"
+#guard (Postgres.divNumericNonZero (.finite 1 0) (.finite 3 0)).toString = "0.33333333333333333333"
+#guard (Postgres.divNumericNonZero (.finite 10 0) (.finite 3 0)).toString = "3.3333333333333333"
+#guard (Postgres.divNumericNonZero (.finite 1 4) (.finite 3 0)).toString = "0.000033333333333333333333"
 
 -- Dragon4 shortest-round-trip `floatToNumeric` (matching PostgreSQL `float8_numeric`)
-#guard (match Postgres.floatToNumeric (0.1 : Float) with | .ok (some n) => n.toString == "0.1" | _ => false)
-#guard (match Postgres.floatToNumeric (1e-100 : Float) with | .ok (some n) => n == ⟨1, 100⟩ | _ => false)
-#guard (match Postgres.floatToNumeric (1e100 : Float) with | .ok (some n) => n == ⟨Int.ofNat (10 ^ 100), 0⟩ | _ => false)
-#guard (match Postgres.floatToNumeric (1.5 : Float) with | .ok (some n) => n.toString == "1.5" | _ => false)
+#guard (Postgres.floatToNumeric (0.1 : Float)).toString = "0.1"
+#guard Postgres.floatToNumeric (1e-100 : Float) = .finite 1 100
+#guard Postgres.floatToNumeric (1e100 : Float) = .finite (Int.ofNat (10 ^ 100)) 0
+#guard (Postgres.floatToNumeric (1.5 : Float)).toString = "1.5"
+#guard Postgres.floatToNumeric (1.0 / 0.0) = .posInf
+#guard Postgres.floatToNumeric (-1.0 / 0.0) = .negInf
+#guard Postgres.floatToNumeric (0.0 / 0.0) = .nan
+
+-- `NUMERIC` special values (`NaN`, `±Infinity`): ordering, arithmetic, casts, and aggregates
+#guard Postgres.cmpNumeric .nan .nan = .eq
+#guard Postgres.cmpNumeric .nan .posInf = .gt
+#guard Postgres.cmpNumeric .posInf (.finite 999999 0) = .gt
+#guard Postgres.cmpNumeric .negInf (.finite (-999999) 0) = .lt
+#guard Postgres.addNumeric .posInf .negInf = .nan
+#guard Postgres.mulNumeric .posInf (.finite 0 0) = .nan
+#guard Postgres.divNumeric .nan (.finite 0 0) matches .ok (some .nan)
+#guard Postgres.modNumeric .nan (.finite 0 0) matches .ok (some .nan)
+#guard Postgres.divNumeric .posInf (.finite 0 0) matches .error ()
+#guard Postgres.modNumeric (.finite 123 2) .posInf matches .ok (some (.finite 123 2))
+#guard Postgres.evalCastNumeric 5 2 .nan matches .ok (some .nan)
+#guard Postgres.evalCastNumeric 5 2 .posInf matches .error ()
+#guard Postgres.evalAgg () (.statN .varPop) [.cons (some .posInf) .nil] matches .ok (some .nan)
+#guard Postgres.evalAgg () (.statN .varSamp) [.cons (some .posInf) .nil] matches .ok none
 
 -- Exact `Numeric` `stddev_samp` on extreme `int4` matches PostgreSQL (`2147483647`)
 #guard (match Postgres.evalAgg () (.stat4 .stddevSamp)

@@ -1,10 +1,10 @@
-//! Recursive typed SQL expression and multi-stage plan generator for `conformance diff-pg`.
+//! Recursive typed SQL expression and relational plan generator for `conformance diff-pg`.
 //!
-//! Uses a deterministic xorshift64 PRNG (zero external dependencies) to generate arbitrary
-//! nested expressions (depth 0..3) and composed relational plans (joins, CTEs, derived tables,
-//! `GROUP BY`/`ROLLUP`/`CUBE`/`GROUPING SETS`/`HAVING`, window functions/frames, set operations,
-//! correlated subqueries, `DISTINCT`, `ORDER BY`/`LIMIT`/`OFFSET`) over 10-type tables with
-//! adversarial boundary values.
+//! Uses a deterministic xorshift64 PRNG (zero external dependencies) to recursively compose
+//! arbitrary relational plans (`Scan`, `VALUES`, `Filter`, `Join`, `GroupBy`/`ROLLUP`/`CUBE`/
+//! `GROUPING SETS`/`HAVING`, `Window`, `SetOp`, `With`, `Distinct`, `OrderBy`/`Limit`/`Offset`)
+//! with true `k`-level correlated scope threading (`outer_scopes`) and unique table aliases
+//! (`q0`, `q1`, ...) over 10-type tables with adversarial boundary values.
 
 use super::DiffCase;
 
@@ -48,7 +48,37 @@ impl Rng {
     }
 }
 
-/// Target SQL type for recursive typed expression generation.
+/// Generator state: deterministic PRNG plus monotonic unique alias and CTE counters so nested
+/// subqueries and derived tables never shadow outer aliases.
+struct GenCtx {
+    rng: Rng,
+    next_alias: usize,
+    next_cte: usize,
+}
+
+impl GenCtx {
+    fn new(seed: u64) -> Self {
+        Self {
+            rng: Rng::new(seed),
+            next_alias: 0,
+            next_cte: 0,
+        }
+    }
+
+    fn fresh_alias(&mut self) -> String {
+        let id = self.next_alias;
+        self.next_alias += 1;
+        format!("q{id}")
+    }
+
+    fn fresh_cte(&mut self) -> String {
+        let id = self.next_cte;
+        self.next_cte += 1;
+        format!("c{id}")
+    }
+}
+
+/// Target SQL type for recursive typed expression and plan generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExprTy {
     Int4,
@@ -89,6 +119,8 @@ impl ExprTy {
         Self::Interval,
     ];
 
+    const SUBQ_SCALAR: [Self; 4] = [Self::Int4, Self::Int8, Self::Numeric, Self::Text];
+
     const fn sql_name(self) -> &'static str {
         match self {
             Self::Int4 => "INT",
@@ -103,46 +135,67 @@ impl ExprTy {
             Self::Interval => "INTERVAL",
         }
     }
+
+    /// True when equal values have a single canonical display representation (excluding `NUMERIC`
+    /// `0.0` vs `0.00`, `DOUBLE PRECISION` `-0.0` vs `0.0`, and `CHAR(4)` trailing-space ties).
+    const fn is_canonical_order(self) -> bool {
+        !matches!(self, Self::Numeric | Self::Real | Self::Bpchar)
+    }
 }
 
-/// Available columns in the current `FROM` scope.
+/// Columns in scope (either qualified `q0.a` for `FROM` scopes, or unqualified `c0` for plan outputs).
+#[derive(Clone, Debug)]
 struct Scope {
     cols: Vec<(String, ExprTy)>,
-    allow_subquery: bool,
 }
 
 impl Scope {
-    fn table_t1(allow_subquery: bool) -> Self {
+    fn t1(alias: &str) -> Self {
         Self {
             cols: vec![
-                ("t1.a".into(), ExprTy::Int4),
-                ("t1.b".into(), ExprTy::Int8),
-                ("t1.n".into(), ExprTy::Numeric),
-                ("t1.r".into(), ExprTy::Real),
-                ("t1.s".into(), ExprTy::Text),
-                ("t1.c".into(), ExprTy::Bpchar),
-                ("t1.flag".into(), ExprTy::Bool),
-                ("t1.d".into(), ExprTy::Date),
-                ("t1.ts".into(), ExprTy::Timestamp),
-                ("t1.iv".into(), ExprTy::Interval),
+                (format!("{alias}.a"), ExprTy::Int4),
+                (format!("{alias}.b"), ExprTy::Int8),
+                (format!("{alias}.n"), ExprTy::Numeric),
+                (format!("{alias}.r"), ExprTy::Real),
+                (format!("{alias}.s"), ExprTy::Text),
+                (format!("{alias}.c"), ExprTy::Bpchar),
+                (format!("{alias}.flag"), ExprTy::Bool),
+                (format!("{alias}.d"), ExprTy::Date),
+                (format!("{alias}.ts"), ExprTy::Timestamp),
+                (format!("{alias}.iv"), ExprTy::Interval),
             ],
-            allow_subquery,
         }
     }
 
-    fn joined_t1_t2(allow_subquery: bool) -> Self {
-        let mut s = Self::table_t1(allow_subquery);
-        s.cols.extend([
-            ("t2.a".into(), ExprTy::Int4),
-            ("t2.b".into(), ExprTy::Int8),
-            ("t2.n".into(), ExprTy::Numeric),
-            ("t2.r".into(), ExprTy::Real),
-            ("t2.s".into(), ExprTy::Text),
-            ("t2.d".into(), ExprTy::Date),
-            ("t2.ts".into(), ExprTy::Timestamp),
-            ("t2.iv".into(), ExprTy::Interval),
-        ]);
-        s
+    fn t2(alias: &str) -> Self {
+        Self {
+            cols: vec![
+                (format!("{alias}.a"), ExprTy::Int4),
+                (format!("{alias}.b"), ExprTy::Int8),
+                (format!("{alias}.n"), ExprTy::Numeric),
+                (format!("{alias}.r"), ExprTy::Real),
+                (format!("{alias}.s"), ExprTy::Text),
+                (format!("{alias}.d"), ExprTy::Date),
+                (format!("{alias}.ts"), ExprTy::Timestamp),
+                (format!("{alias}.iv"), ExprTy::Interval),
+            ],
+        }
+    }
+
+    fn qualify(&self, alias: &str) -> Self {
+        Self {
+            cols: self
+                .cols
+                .iter()
+                .map(|(name, ty)| (format!("{alias}.{name}"), *ty))
+                .collect(),
+        }
+    }
+
+    fn concat(&self, other: &Self) -> Self {
+        let mut cols = self.cols.clone();
+        cols.extend(other.cols.iter().cloned());
+        Self { cols }
     }
 
     fn pick_col(&self, rng: &mut Rng, ty: ExprTy) -> Option<String> {
@@ -158,6 +211,47 @@ impl Scope {
             matches.get(idx).map(|s| (*s).to_owned())
         }
     }
+
+    fn pick_canonical(&self, rng: &mut Rng) -> Option<(String, ExprTy)> {
+        let matches: Vec<(String, ExprTy)> = self
+            .cols
+            .iter()
+            .filter(|(_, ty)| ty.is_canonical_order())
+            .cloned()
+            .collect();
+        if matches.is_empty() {
+            None
+        } else {
+            let idx = rng.gen_range(matches.len());
+            matches.get(idx).cloned()
+        }
+    }
+
+    /// Find an equi-joinable pair `(left_col, right_col)` of the same type between two scopes.
+    fn pick_equijoin_pair(&self, other: &Self, rng: &mut Rng) -> Option<(String, String)> {
+        let mut pairs = Vec::new();
+        for (l_name, l_ty) in &self.cols {
+            for (r_name, r_ty) in &other.cols {
+                if l_ty == r_ty && *l_ty != ExprTy::Bpchar {
+                    pairs.push((l_name.clone(), r_name.clone()));
+                }
+            }
+        }
+        if pairs.is_empty() {
+            None
+        } else {
+            let idx = rng.gen_range(pairs.len());
+            pairs.get(idx).cloned()
+        }
+    }
+}
+
+/// An in-scope non-recursive CTE definition.
+#[derive(Clone, Debug)]
+struct CteDef {
+    name: String,
+    /// Unqualified output columns of the CTE.
+    output: Scope,
 }
 
 const INT4_VALS: &[&str] = &[
@@ -273,304 +367,549 @@ fn gen_lit(rng: &mut Rng, ty: ExprTy) -> String {
         format!("CAST({raw} AS DOUBLE PRECISION)")
     } else if ty == ExprTy::Int8 {
         format!("CAST({raw} AS BIGINT)")
+    } else if ty == ExprTy::Int4 && raw == "-2147483648" {
+        "CAST(-2147483648 AS INT)".to_owned()
+    } else if ty == ExprTy::Numeric && raw == "0" {
+        "CAST(0 AS NUMERIC)".to_owned()
     } else {
         raw.to_owned()
     }
 }
 
-fn gen_leaf(rng: &mut Rng, scope: &Scope, ty: ExprTy) -> String {
-    if rng.gen_range(4) != 0
-        && let Some(col) = scope.pick_col(rng, ty)
+/// Pick a column from any enclosing outer scope `0..k`, from the current scope, or a literal.
+fn gen_leaf(ctx: &mut GenCtx, scope: &Scope, outer_scopes: &[Scope], ty: ExprTy) -> String {
+    if !outer_scopes.is_empty() && ctx.rng.gen_range(3) == 0 {
+        let level = ctx.rng.gen_range(outer_scopes.len());
+        if let Some(outer) = outer_scopes.get(level)
+            && let Some(col) = outer.pick_col(&mut ctx.rng, ty)
+        {
+            return col;
+        }
+    }
+    if ctx.rng.gen_range(4) != 0
+        && let Some(col) = scope.pick_col(&mut ctx.rng, ty)
     {
         return col;
     }
-    gen_lit(rng, ty)
+    gen_lit(&mut ctx.rng, ty)
 }
 
-fn gen_expr(rng: &mut Rng, scope: &Scope, ty: ExprTy, depth: usize) -> String {
-    if depth == 0 || rng.gen_range(3) == 0 {
-        return gen_leaf(rng, scope, ty);
+fn push_scope(outer_scopes: &[Scope], current: &Scope) -> Vec<Scope> {
+    let mut next = outer_scopes.to_vec();
+    next.push(current.clone());
+    next
+}
+
+fn gen_expr(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    ty: ExprTy,
+    depth: usize,
+    subq_depth: usize,
+) -> String {
+    if depth == 0 || ctx.rng.gen_range(3) == 0 {
+        return gen_leaf(ctx, scope, outer_scopes, ty);
     }
     let d = depth - 1;
-    // Generic polymorphic combinators (COALESCE, NULLIF, CASE).
-    match rng.gen_range(12) {
+    match ctx.rng.gen_range(12) {
         0 if ty != ExprTy::Bpchar => {
-            let a = gen_expr(rng, scope, ty, d);
-            let b = gen_expr(rng, scope, ty, d);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
             return format!("COALESCE({a}, {b})");
         }
         1 if ty != ExprTy::Bpchar => {
-            let a = gen_expr(rng, scope, ty, d);
-            let b = gen_expr(rng, scope, ty, d);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
             return format!("NULLIF({a}, {b})");
         }
         2 if ty != ExprTy::Bpchar => {
-            let cond = gen_expr(rng, scope, ExprTy::Bool, d);
-            let t_branch = gen_expr(rng, scope, ty, d);
-            let e_branch = gen_expr(rng, scope, ty, d);
-            return format!("CASE WHEN {cond} THEN {t_branch} ELSE {e_branch} END");
+            let cond = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Bool, d, subq_depth);
+            let t_br = gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+            let e_br = gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+            return format!("CASE WHEN {cond} THEN {t_br} ELSE {e_br} END");
         }
         _ => {}
     }
 
     match ty {
-        ExprTy::Int4 => gen_int4(rng, scope, d),
-        ExprTy::Int8 => gen_int8(rng, scope, d),
-        ExprTy::Numeric => gen_numeric(rng, scope, d),
-        ExprTy::Real => gen_real(rng, scope, d),
-        ExprTy::Text => gen_text(rng, scope, d),
-        ExprTy::Bpchar => gen_leaf(rng, scope, ExprTy::Bpchar),
-        ExprTy::Bool => gen_bool(rng, scope, d),
-        ExprTy::Date => gen_date(rng, scope, d),
-        ExprTy::Timestamp => gen_timestamp(rng, scope, d),
-        ExprTy::Interval => gen_interval(rng, scope, d),
+        ExprTy::Int4 => gen_int4(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Int8 => gen_int8(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Numeric => gen_numeric(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Real => gen_real(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Text => gen_text(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Bpchar => gen_leaf(ctx, scope, outer_scopes, ExprTy::Bpchar),
+        ExprTy::Bool => gen_bool(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Date => gen_date(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Timestamp => gen_timestamp(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Interval => gen_interval(ctx, scope, outer_scopes, ctes, d, subq_depth),
     }
 }
 
-fn gen_int4(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(9) {
-        0 => format!("(+({}))", gen_expr(rng, scope, ExprTy::Int4, d)),
-        1 => format!("(-({}))", gen_expr(rng, scope, ExprTy::Int4, d)),
-        2 => format!("abs({})", gen_expr(rng, scope, ExprTy::Int4, d)),
+fn gen_int4(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(9) {
+        0 => format!(
+            "(+({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth)
+        ),
+        1 => format!(
+            "(-({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth)
+        ),
+        2 => format!(
+            "abs({})",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth)
+        ),
         3..=4 => {
-            let op = rng.pick(&["+", "-", "*", "/", "%"]);
-            let a = gen_expr(rng, scope, ExprTy::Int4, d);
-            let b = gen_expr(rng, scope, ExprTy::Int4, d);
+            let op = ctx.rng.pick(&["+", "-", "*", "/", "%"]);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
             format!("({a} {op} {b})")
         }
         5 => {
-            let src = match rng.gen_range(3) {
-                0 => gen_expr(rng, scope, ExprTy::Int8, d),
-                1 => gen_expr(rng, scope, ExprTy::Numeric, d),
-                _ => gen_expr(rng, scope, ExprTy::Real, d),
+            let src_ty = match ctx.rng.gen_range(3) {
+                0 => ExprTy::Int8,
+                1 => ExprTy::Numeric,
+                _ => ExprTy::Real,
             };
+            let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
             format!("CAST({src} AS INT)")
         }
         6 => {
-            let a = gen_expr(rng, scope, ExprTy::Date, d);
-            let b = gen_expr(rng, scope, ExprTy::Date, d);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
             format!("({a} - {b})")
         }
-        7 if scope.allow_subquery => match rng.gen_range(3) {
-            0 => "(SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s)".to_owned(),
-            1 => "(SELECT min(t2.a) FROM t2 WHERE t2.a >= t1.a AND EXISTS (SELECT 1 FROM t1 AS t3 WHERE t3.s = t2.s))".to_owned(),
-            _ => "(SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s AND t2.a IN (SELECT t3.a FROM t1 AS t3 WHERE t3.flag = t1.flag))".to_owned(),
-        },
+        7 if subq_depth > 0 => {
+            let next_outer = push_scope(outer_scopes, scope);
+            gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Int4, subq_depth - 1)
+        }
         _ => {
-            let key = gen_expr(rng, scope, ExprTy::Int4, d);
-            let a = gen_expr(rng, scope, ExprTy::Int4, d);
-            let b = gen_expr(rng, scope, ExprTy::Int4, d);
+            let key = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
             format!("CASE {key} WHEN 0 THEN {a} WHEN 1 THEN {b} ELSE -1 END")
         }
     }
 }
 
-fn gen_int8(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(6) {
-        0 => format!("(+({}))", gen_expr(rng, scope, ExprTy::Int8, d)),
-        1 => format!("(-({}))", gen_expr(rng, scope, ExprTy::Int8, d)),
-        2 => format!("abs({})", gen_expr(rng, scope, ExprTy::Int8, d)),
+fn gen_int8(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(7) {
+        0 => format!(
+            "(+({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int8, d, subq_depth)
+        ),
+        1 => format!(
+            "(-({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int8, d, subq_depth)
+        ),
+        2 => format!(
+            "abs({})",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int8, d, subq_depth)
+        ),
         3..=4 => {
-            let op = rng.pick(&["+", "-", "*", "/", "%"]);
-            let a = gen_expr(rng, scope, ExprTy::Int8, d);
-            let b = gen_expr(rng, scope, ExprTy::Int8, d);
+            let op = ctx.rng.pick(&["+", "-", "*", "/", "%"]);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int8, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int8, d, subq_depth);
             format!("({a} {op} {b})")
         }
+        5 if subq_depth > 0 => {
+            let next_outer = push_scope(outer_scopes, scope);
+            gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Int8, subq_depth - 1)
+        }
         _ => {
-            let src = match rng.gen_range(3) {
-                0 => gen_expr(rng, scope, ExprTy::Int4, d),
-                1 => gen_expr(rng, scope, ExprTy::Numeric, d),
-                _ => gen_expr(rng, scope, ExprTy::Real, d),
+            let src_ty = match ctx.rng.gen_range(3) {
+                0 => ExprTy::Int4,
+                1 => ExprTy::Numeric,
+                _ => ExprTy::Real,
             };
+            let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
             format!("CAST({src} AS BIGINT)")
         }
     }
 }
 
-fn gen_numeric(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(10) {
-        0 => format!("(+({}))", gen_expr(rng, scope, ExprTy::Numeric, d)),
-        1 => format!("(-({}))", gen_expr(rng, scope, ExprTy::Numeric, d)),
-        2 => format!("abs({})", gen_expr(rng, scope, ExprTy::Numeric, d)),
+fn gen_numeric(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    let rec = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+    match ctx.rng.gen_range(11) {
+        0 => format!("(+({}))", rec(ctx, ExprTy::Numeric)),
+        1 => format!("(-({}))", rec(ctx, ExprTy::Numeric)),
+        2 => format!("abs({})", rec(ctx, ExprTy::Numeric)),
         3..=4 => {
-            let op = rng.pick(&["+", "-", "*", "/", "%"]);
-            let a = gen_expr(rng, scope, ExprTy::Numeric, d);
-            let b = gen_expr(rng, scope, ExprTy::Numeric, d);
+            let op = ctx.rng.pick(&["+", "-", "*", "/", "%"]);
+            let a = rec(ctx, ExprTy::Numeric);
+            let b = rec(ctx, ExprTy::Numeric);
             format!("({a} {op} {b})")
         }
-        5 => format!("round({})", gen_expr(rng, scope, ExprTy::Numeric, d)),
+        5 => format!("round({})", rec(ctx, ExprTy::Numeric)),
         6 => {
-            let scale = rng.pick(&["-2", "-1", "0", "1", "2", "3"]);
-            format!(
-                "round({}, {scale})",
-                gen_expr(rng, scope, ExprTy::Numeric, d)
-            )
+            let scale = ctx.rng.pick(&["-2", "-1", "0", "1", "2", "3"]);
+            format!("round({}, {scale})", rec(ctx, ExprTy::Numeric))
         }
-        7 => format!(
-            "CAST({} AS NUMERIC(9, 2))",
-            gen_expr(rng, scope, ExprTy::Numeric, d)
-        ),
+        7 => format!("CAST({} AS NUMERIC(9, 2))", rec(ctx, ExprTy::Numeric)),
         8 => {
-            let src = match rng.gen_range(3) {
-                0 => gen_expr(rng, scope, ExprTy::Int4, d),
-                1 => gen_expr(rng, scope, ExprTy::Int8, d),
-                _ => gen_expr(rng, scope, ExprTy::Real, d),
+            let src_ty = match ctx.rng.gen_range(3) {
+                0 => ExprTy::Int4,
+                1 => ExprTy::Int8,
+                _ => ExprTy::Real,
             };
-            format!("CAST({src} AS NUMERIC)")
+            format!("CAST({} AS NUMERIC)", rec(ctx, src_ty))
+        }
+        9 if subq_depth > 0 => {
+            let next_outer = push_scope(outer_scopes, scope);
+            gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Numeric, subq_depth - 1)
         }
         _ => {
-            if rng.gen_bool() {
-                let part = rng.pick(DATE_PARTS);
-                format!(
-                    "EXTRACT({part} FROM {})",
-                    gen_expr(rng, scope, ExprTy::Date, d)
-                )
+            if ctx.rng.gen_bool() {
+                let part = ctx.rng.pick(DATE_PARTS);
+                format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Date))
             } else {
-                let part = rng.pick(TS_PARTS);
-                format!(
-                    "EXTRACT({part} FROM {})",
-                    gen_expr(rng, scope, ExprTy::Timestamp, d)
-                )
+                let part = ctx.rng.pick(TS_PARTS);
+                format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Timestamp))
             }
         }
     }
 }
 
-fn gen_real(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(7) {
-        0 => format!("(+({}))", gen_expr(rng, scope, ExprTy::Real, d)),
-        1 => format!("(-({}))", gen_expr(rng, scope, ExprTy::Real, d)),
-        2 => format!("abs({})", gen_expr(rng, scope, ExprTy::Real, d)),
-        3 => format!("round({})", gen_expr(rng, scope, ExprTy::Real, d)),
+fn gen_real(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(7) {
+        0 => format!(
+            "(+({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
+        ),
+        1 => format!(
+            "(-({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
+        ),
+        2 => format!(
+            "abs({})",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
+        ),
+        3 => format!(
+            "round({})",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
+        ),
         4..=5 => {
-            let op = rng.pick(&["+", "-", "*", "/"]);
-            let a = gen_expr(rng, scope, ExprTy::Real, d);
-            let b = gen_expr(rng, scope, ExprTy::Real, d);
+            let op = ctx.rng.pick(&["+", "-", "*", "/"]);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth);
             format!("({a} {op} {b})")
         }
         _ => {
-            let src = match rng.gen_range(3) {
-                0 => gen_expr(rng, scope, ExprTy::Int4, d),
-                1 => gen_expr(rng, scope, ExprTy::Int8, d),
-                _ => gen_expr(rng, scope, ExprTy::Numeric, d),
+            let src_ty = match ctx.rng.gen_range(3) {
+                0 => ExprTy::Int4,
+                1 => ExprTy::Int8,
+                _ => ExprTy::Numeric,
             };
+            let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
             format!("CAST({src} AS DOUBLE PRECISION)")
         }
     }
 }
 
-fn gen_text(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(7) {
-        0 => format!("upper({})", gen_expr(rng, scope, ExprTy::Text, d)),
-        1 => format!("lower({})", gen_expr(rng, scope, ExprTy::Text, d)),
+fn gen_text(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(8) {
+        0 => format!(
+            "upper({})",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth)
+        ),
+        1 => format!(
+            "lower({})",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth)
+        ),
         2 => {
-            let a = gen_expr(rng, scope, ExprTy::Text, d);
-            let b = gen_expr(rng, scope, ExprTy::Text, d);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
             format!("({a} || {b})")
         }
         3 => {
-            let s = gen_expr(rng, scope, ExprTy::Text, d);
-            let start = rng.pick(&["-5", "0", "1", "2", "10", "2147483647", "-2147483648"]);
+            let s = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
+            let start = ctx
+                .rng
+                .pick(&["-5", "0", "1", "2", "10", "2147483647", "-2147483648"]);
             format!("substring({s} FROM {start})")
         }
         4 => {
-            let s = gen_expr(rng, scope, ExprTy::Text, d);
-            let start = rng.pick(&["-2", "0", "1", "2", "2147483647", "-2147483648"]);
-            let len = rng.pick(&["0", "1", "2", "5", "2147483647"]);
+            let s = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
+            let start = ctx
+                .rng
+                .pick(&["-2", "0", "1", "2", "2147483647", "-2147483648"]);
+            let len = ctx.rng.pick(&["0", "1", "2", "5", "2147483647"]);
             format!("substring({s} FROM {start} FOR {len})")
         }
-        5 => format!("CAST({} AS TEXT)", gen_expr(rng, scope, ExprTy::Bpchar, d)),
+        5 => format!(
+            "CAST({} AS TEXT)",
+            gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Bpchar,
+                d,
+                subq_depth
+            )
+        ),
+        6 if subq_depth > 0 => {
+            let next_outer = push_scope(outer_scopes, scope);
+            gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Text, subq_depth - 1)
+        }
         _ => {
-            let a = gen_expr(rng, scope, ExprTy::Bpchar, d);
-            let b = gen_expr(rng, scope, ExprTy::Text, d);
+            let a = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Bpchar,
+                d,
+                subq_depth,
+            );
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
             format!("({a} || {b})")
         }
     }
 }
 
-fn gen_date(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(4) {
+fn gen_date(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(4) {
         0 => {
-            let dt = gen_expr(rng, scope, ExprTy::Date, d);
-            let delta = rng.pick(&["-365", "-1", "0", "1", "31"]);
+            let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
+            let delta = ctx.rng.pick(&["-365", "-1", "0", "1", "31"]);
             format!("({dt} + {delta})")
         }
         1 => {
-            let dt = gen_expr(rng, scope, ExprTy::Date, d);
-            let delta = rng.pick(&["-10", "0", "1", "29"]);
+            let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
+            let delta = ctx.rng.pick(&["-10", "0", "1", "29"]);
             format!("({dt} - {delta})")
         }
         2 => format!(
             "CAST({} AS DATE)",
-            gen_expr(rng, scope, ExprTy::Timestamp, d)
+            gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Timestamp,
+                d,
+                subq_depth
+            )
         ),
         _ => "CAST('2024-02-29' AS DATE)".to_owned(),
     }
 }
 
-fn gen_timestamp(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(4) {
+fn gen_timestamp(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(4) {
         0 => {
-            let ts = gen_expr(rng, scope, ExprTy::Timestamp, d);
-            let iv = gen_expr(rng, scope, ExprTy::Interval, d);
+            let ts = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Timestamp,
+                d,
+                subq_depth,
+            );
+            let iv = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Interval,
+                d,
+                subq_depth,
+            );
             format!("({ts} + {iv})")
         }
         1 => {
-            let ts = gen_expr(rng, scope, ExprTy::Timestamp, d);
-            let iv = gen_expr(rng, scope, ExprTy::Interval, d);
+            let ts = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Timestamp,
+                d,
+                subq_depth,
+            );
+            let iv = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Interval,
+                d,
+                subq_depth,
+            );
             format!("({ts} - {iv})")
         }
         2 => {
-            let dt = gen_expr(rng, scope, ExprTy::Date, d);
-            let iv = gen_expr(rng, scope, ExprTy::Interval, d);
-            let op = if rng.gen_bool() { "+" } else { "-" };
+            let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
+            let iv = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Interval,
+                d,
+                subq_depth,
+            );
+            let op = if ctx.rng.gen_bool() { "+" } else { "-" };
             format!("({dt} {op} {iv})")
         }
         _ => format!(
             "CAST({} AS TIMESTAMP)",
-            gen_expr(rng, scope, ExprTy::Date, d)
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth)
         ),
     }
 }
 
-fn gen_interval(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(3) {
-        0 => format!("(-({}))", gen_expr(rng, scope, ExprTy::Interval, d)),
+fn gen_interval(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(3) {
+        0 => format!(
+            "(-({}))",
+            gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Interval,
+                d,
+                subq_depth
+            )
+        ),
         1 => {
-            let a = gen_expr(rng, scope, ExprTy::Interval, d);
-            let b = gen_expr(rng, scope, ExprTy::Interval, d);
+            let a = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Interval,
+                d,
+                subq_depth,
+            );
+            let b = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Interval,
+                d,
+                subq_depth,
+            );
             format!("({a} + {b})")
         }
         _ => {
-            let a = gen_expr(rng, scope, ExprTy::Interval, d);
-            let b = gen_expr(rng, scope, ExprTy::Interval, d);
+            let a = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Interval,
+                d,
+                subq_depth,
+            );
+            let b = gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Interval,
+                d,
+                subq_depth,
+            );
             format!("({a} - {b})")
         }
     }
 }
 
-fn gen_bool(rng: &mut Rng, scope: &Scope, d: usize) -> String {
-    match rng.gen_range(12) {
-        0 => format!("(NOT ({}))", gen_expr(rng, scope, ExprTy::Bool, d)),
+fn gen_bool(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(13) {
+        0 => format!(
+            "(NOT ({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Bool, d, subq_depth)
+        ),
         1 => {
-            let op = if rng.gen_bool() { "AND" } else { "OR" };
-            let a = gen_expr(rng, scope, ExprTy::Bool, d);
-            let b = gen_expr(rng, scope, ExprTy::Bool, d);
+            let op = if ctx.rng.gen_bool() { "AND" } else { "OR" };
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Bool, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Bool, d, subq_depth);
             format!("({a} {op} {b})")
         }
         2..=4 => {
-            let idx = rng.gen_range(ExprTy::ORDERABLE.len());
+            let idx = ctx.rng.gen_range(ExprTy::ORDERABLE.len());
             let t = ExprTy::ORDERABLE.get(idx).copied().unwrap_or(ExprTy::Int4);
-            let cmp = rng.pick(&["<", "<=", ">", ">=", "=", "<>"]);
-            let a = gen_expr(rng, scope, t, d);
-            let b = gen_expr(rng, scope, t, d);
+            let cmp = ctx.rng.pick(&["<", "<=", ">", ">=", "=", "<>"]);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, t, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, t, d, subq_depth);
             format!("({a} {cmp} {b})")
         }
         5 => {
-            let idx = rng.gen_range(ExprTy::ALL.len());
+            let idx = ctx.rng.gen_range(ExprTy::ALL.len());
             let t = ExprTy::ALL.get(idx).copied().unwrap_or(ExprTy::Int4);
-            let e = gen_expr(rng, scope, t, d);
-            let kw = if rng.gen_bool() {
+            let e = gen_expr(ctx, scope, outer_scopes, ctes, t, d, subq_depth);
+            let kw = if ctx.rng.gen_bool() {
                 "IS NULL"
             } else {
                 "IS NOT NULL"
@@ -578,11 +917,11 @@ fn gen_bool(rng: &mut Rng, scope: &Scope, d: usize) -> String {
             format!("({e} {kw})")
         }
         6 => {
-            let idx = rng.gen_range(ExprTy::ALL.len());
+            let idx = ctx.rng.gen_range(ExprTy::ALL.len());
             let t = ExprTy::ALL.get(idx).copied().unwrap_or(ExprTy::Int4);
-            let a = gen_expr(rng, scope, t, d);
-            let b = gen_expr(rng, scope, t, d);
-            let kw = if rng.gen_bool() {
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, t, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, t, d, subq_depth);
+            let kw = if ctx.rng.gen_bool() {
                 "IS DISTINCT FROM"
             } else {
                 "IS NOT DISTINCT FROM"
@@ -590,10 +929,10 @@ fn gen_bool(rng: &mut Rng, scope: &Scope, d: usize) -> String {
             format!("({a} {kw} {b})")
         }
         7 => {
-            let a = gen_expr(rng, scope, ExprTy::Int4, d);
-            let l = gen_expr(rng, scope, ExprTy::Int4, d);
-            let h = gen_expr(rng, scope, ExprTy::Int4, d);
-            let kw = if rng.gen_bool() {
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+            let l = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+            let h = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+            let kw = if ctx.rng.gen_bool() {
                 "BETWEEN"
             } else {
                 "NOT BETWEEN"
@@ -601,508 +940,1152 @@ fn gen_bool(rng: &mut Rng, scope: &Scope, d: usize) -> String {
             format!("({a} {kw} {l} AND {h})")
         }
         8 => {
-            let s = if rng.gen_bool() {
-                gen_expr(rng, scope, ExprTy::Text, d)
+            let s_ty = if ctx.rng.gen_bool() {
+                ExprTy::Text
             } else {
-                gen_expr(rng, scope, ExprTy::Bpchar, d)
+                ExprTy::Bpchar
             };
-            let pat = rng.pick(&["'a%'", "'%b%'", "'a_'", "'a!%'", "'%'", "'_'"]);
-            match rng.gen_range(3) {
+            let s = gen_expr(ctx, scope, outer_scopes, ctes, s_ty, d, subq_depth);
+            let pat = ctx
+                .rng
+                .pick(&["'a%'", "'%b%'", "'a_'", "'a!%'", "'%'", "'_'"]);
+            match ctx.rng.gen_range(3) {
                 0 => format!("({s} LIKE {pat})"),
                 1 => format!("({s} NOT LIKE {pat})"),
                 _ => format!("({s} LIKE {pat} ESCAPE '!')"),
             }
         }
         9 => {
-            let a = gen_expr(rng, scope, ExprTy::Int4, d);
-            let b = gen_expr(rng, scope, ExprTy::Int4, d);
-            let kw = if rng.gen_bool() { "IN" } else { "NOT IN" };
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+            let kw = if ctx.rng.gen_bool() { "IN" } else { "NOT IN" };
             format!("({a} {kw} ({b}, 1, NULL))")
         }
-        10 if scope.allow_subquery => match rng.gen_range(10) {
-            0 => "EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a)".to_owned(),
-            1 => "NOT EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s)".to_owned(),
-            2 => "t1.a IN (SELECT t2.a FROM t2)".to_owned(),
-            3 => "t1.a NOT IN (SELECT t2.a FROM t2)".to_owned(),
-            4 => "t1.a < ANY (SELECT t2.a FROM t2)".to_owned(),
-            5 => "t1.a >= ALL (SELECT t2.a FROM t2)".to_owned(),
-            6 => "EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a AND EXISTS (SELECT 1 FROM t1 AS t3 WHERE t3.s = t2.s AND t3.b >= t1.b))".to_owned(),
-            7 => "NOT EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s AND t2.a NOT IN (SELECT t3.a FROM t1 AS t3 WHERE t3.flag = t1.flag))".to_owned(),
-            8 => "t1.a IN (SELECT t2.a FROM t2 WHERE t2.n >= (SELECT min(t3.n) FROM t1 AS t3 WHERE t3.s = t2.s))".to_owned(),
-            _ => "t1.a < ANY (SELECT t2.a FROM t2 WHERE EXISTS (SELECT 1 FROM t1 AS t3 WHERE t3.a = t2.a AND t3.s = t1.s))".to_owned(),
-        },
-        _ => gen_leaf(rng, scope, ExprTy::Bool),
+        10..=11 if subq_depth > 0 => {
+            gen_bool_subquery(ctx, scope, outer_scopes, ctes, subq_depth - 1)
+        }
+        _ => gen_leaf(ctx, scope, outer_scopes, ExprTy::Bool),
     }
 }
 
-fn gen_agg(rng: &mut Rng, scope: &Scope, depth: usize) -> String {
-    let distinct = if rng.gen_range(4) == 0 {
+/// Generate a correlated boolean predicate (`EXISTS`, `NOT EXISTS`, `IN`, `NOT IN`, `<cmp> ANY`,
+/// `<cmp> ALL`) whose subquery body is recursively generated via `gen_plan` / `gen_col_plan`.
+fn gen_bool_subquery(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    next_subq_depth: usize,
+) -> String {
+    let next_outer = push_scope(outer_scopes, scope);
+    let plan_depth = usize::from(ctx.rng.gen_range(3) == 0);
+    match ctx.rng.gen_range(6) {
+        0 => {
+            let (body, _) = gen_plan(ctx, &next_outer, ctes, plan_depth, next_subq_depth);
+            format!("EXISTS ({body})")
+        }
+        1 => {
+            let (body, _) = gen_plan(ctx, &next_outer, ctes, plan_depth, next_subq_depth);
+            format!("NOT EXISTS ({body})")
+        }
+        2..=3 => {
+            let idx = ctx.rng.gen_range(ExprTy::SUBQ_SCALAR.len());
+            let ty = ExprTy::SUBQ_SCALAR
+                .get(idx)
+                .copied()
+                .unwrap_or(ExprTy::Int4);
+            let lhs = gen_expr(ctx, scope, outer_scopes, ctes, ty, 1, 0);
+            let kw = if ctx.rng.gen_bool() { "IN" } else { "NOT IN" };
+            let sub = gen_col_plan(ctx, &next_outer, ctes, ty, plan_depth, next_subq_depth);
+            format!("({lhs} {kw} ({sub}))")
+        }
+        _ => {
+            let idx = ctx.rng.gen_range(ExprTy::SUBQ_SCALAR.len());
+            let ty = ExprTy::SUBQ_SCALAR
+                .get(idx)
+                .copied()
+                .unwrap_or(ExprTy::Int4);
+            let lhs = gen_expr(ctx, scope, outer_scopes, ctes, ty, 1, 0);
+            let cmp = ctx.rng.pick(&["=", "<>", "<", "<=", ">", ">="]);
+            let quant = if ctx.rng.gen_bool() { "ANY" } else { "ALL" };
+            let sub = gen_col_plan(ctx, &next_outer, ctes, ty, plan_depth, next_subq_depth);
+            format!("({lhs} {cmp} {quant} ({sub}))")
+        }
+    }
+}
+
+/// Generate a correlated 1-row scalar aggregate subquery of type `ty`.
+fn gen_scalar_subquery(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    ty: ExprTy,
+    next_subq_depth: usize,
+) -> String {
+    let from_depth = usize::from(ctx.rng.gen_range(4) == 0);
+    let (from_sql, from_scope) = gen_from_source(ctx, ctes, from_depth, 0);
+    let wh = gen_correlated_where(ctx, &from_scope, outer_scopes, ctes, next_subq_depth);
+    let agg = match ty {
+        ExprTy::Int8 => {
+            if ctx.rng.gen_bool() {
+                "count(*)".to_owned()
+            } else {
+                let fn_name = if ctx.rng.gen_bool() { "max" } else { "min" };
+                let arg = gen_expr(ctx, &from_scope, &[], ctes, ExprTy::Int8, 1, 0);
+                format!("{fn_name}({arg})")
+            }
+        }
+        ExprTy::Numeric => {
+            let fn_name = ctx.rng.pick(&["sum", "min", "max"]);
+            let arg = gen_expr(ctx, &from_scope, &[], ctes, ExprTy::Numeric, 1, 0);
+            format!("{fn_name}({arg})")
+        }
+        ExprTy::Int4
+        | ExprTy::Real
+        | ExprTy::Text
+        | ExprTy::Bpchar
+        | ExprTy::Bool
+        | ExprTy::Date
+        | ExprTy::Timestamp
+        | ExprTy::Interval => {
+            let fn_name = if ctx.rng.gen_bool() { "max" } else { "min" };
+            let arg = gen_expr(ctx, &from_scope, &[], ctes, ty, 1, 0);
+            format!("{fn_name}({arg})")
+        }
+    };
+    format!("(SELECT {agg} FROM {from_sql}{wh})")
+}
+
+/// Generate a recursive 1-column plan of type `ty` (for `IN` / `ANY` / `ALL` subqueries).
+fn gen_col_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    ty: ExprTy,
+    depth: usize,
+    subq_depth: usize,
+) -> String {
+    if depth > 0 && ctx.rng.gen_range(3) == 0 {
+        let op = ctx.rng.pick(&["UNION", "UNION ALL", "INTERSECT", "EXCEPT"]);
+        let left = gen_col_plan(ctx, outer_scopes, ctes, ty, depth - 1, subq_depth);
+        let right = gen_col_plan(ctx, outer_scopes, ctes, ty, depth - 1, 0);
+        return format!("{left} {op} {right}");
+    }
+    let (from_sql, from_scope) = gen_from_source(ctx, ctes, depth, 0);
+    let wh = gen_correlated_where(ctx, &from_scope, outer_scopes, ctes, subq_depth);
+    let expr = gen_expr(ctx, &from_scope, outer_scopes, ctes, ty, 1, 0);
+    let distinct = if ctx.rng.gen_range(4) == 0 {
         "DISTINCT "
     } else {
         ""
     };
-    let filter = if rng.gen_range(4) == 0 {
-        format!(" FILTER (WHERE {})", gen_expr(rng, scope, ExprTy::Bool, 1))
+    format!("SELECT {distinct}{expr} FROM {from_sql}{wh}")
+}
+
+/// Generate a `WHERE` clause that prefers referencing `outer_scopes` when non-empty.
+fn gen_correlated_where(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    subq_depth: usize,
+) -> String {
+    if outer_scopes.is_empty() {
+        return gen_where(ctx, scope, outer_scopes, ctes, 1, subq_depth);
+    }
+    // Pick an outer level (0..k) and correlate on a shared column type if available.
+    let level = ctx.rng.gen_range(outer_scopes.len());
+    let corr = outer_scopes.get(level).and_then(|outer| {
+        scope
+            .pick_equijoin_pair(outer, &mut ctx.rng)
+            .map(|(inner_c, outer_c)| {
+                let cmp = ctx.rng.pick(&["=", "=", "<=", ">="]);
+                format!("({inner_c} {cmp} {outer_c})")
+            })
+    });
+    match (corr, ctx.rng.gen_bool()) {
+        (Some(c), true) => {
+            let extra = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Bool, 1, subq_depth);
+            format!(" WHERE ({c} AND {extra})")
+        }
+        (Some(c), false) => format!(" WHERE {c}"),
+        (None, _) => format!(
+            " WHERE {}",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Bool, 1, subq_depth)
+        ),
+    }
+}
+
+fn gen_where(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    expr_depth: usize,
+    subq_depth: usize,
+) -> String {
+    if ctx.rng.gen_bool() {
+        format!(
+            " WHERE {}",
+            gen_expr(
+                ctx,
+                scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Bool,
+                expr_depth,
+                subq_depth
+            )
+        )
+    } else {
+        String::new()
+    }
+}
+
+/// Generate an aggregate call over `scope` (never referencing outer scopes or subqueries) and its
+/// exact PostgreSQL return type.
+fn gen_agg(ctx: &mut GenCtx, scope: &Scope, ctes: &[CteDef], depth: usize) -> (String, ExprTy) {
+    let distinct = if ctx.rng.gen_range(4) == 0 {
+        "DISTINCT "
+    } else {
+        ""
+    };
+    let filter = if ctx.rng.gen_range(4) == 0 {
+        let pred = gen_expr(ctx, scope, &[], ctes, ExprTy::Bool, 1, 0);
+        format!(" FILTER (WHERE {pred})")
     } else {
         String::new()
     };
-    let call = match rng.gen_range(16) {
-        0 => "count(*)".to_owned(),
-        1 => format!(
-            "count({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Int4, depth)
+    let arg = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, &[], ctes, ty, depth, 0);
+    let (call, ret_ty) = match ctx.rng.gen_range(16) {
+        0 => ("count(*)".to_owned(), ExprTy::Int8),
+        1 => (
+            format!("count({distinct}{})", arg(ctx, ExprTy::Int4)),
+            ExprTy::Int8,
         ),
-        2 => format!(
-            "sum({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Int4, depth)
+        2 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Int4)),
+            ExprTy::Int8,
         ),
-        3 => format!(
-            "sum({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Int8, depth)
+        3 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Int8)),
+            ExprTy::Numeric,
         ),
-        4 => format!(
-            "sum({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Numeric, depth)
+        4 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Numeric)),
+            ExprTy::Numeric,
         ),
-        5 => format!(
-            "sum({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Real, depth)
+        5 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Real)),
+            ExprTy::Real,
         ),
-        6 => format!(
-            "avg({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Int4, depth)
+        6 => (
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Int4)),
+            ExprTy::Numeric,
         ),
-        7 => format!(
-            "avg({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Int8, depth)
+        7 => (
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Int8)),
+            ExprTy::Numeric,
         ),
-        8 => format!(
-            "avg({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Numeric, depth)
+        8 => (
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Numeric)),
+            ExprTy::Numeric,
         ),
-        9 => format!(
-            "avg({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Real, depth)
+        9 => (
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Real)),
+            ExprTy::Real,
         ),
         10 => {
-            let idx = rng.gen_range(ExprTy::ORDERABLE.len());
+            let idx = ctx.rng.gen_range(ExprTy::ORDERABLE.len());
             let t = ExprTy::ORDERABLE.get(idx).copied().unwrap_or(ExprTy::Int4);
-            let fn_name = if rng.gen_bool() { "min" } else { "max" };
-            format!("{fn_name}({distinct}{})", gen_expr(rng, scope, t, depth))
+            let fn_name = if ctx.rng.gen_bool() { "min" } else { "max" };
+            (format!("{fn_name}({distinct}{})", arg(ctx, t)), t)
         }
-        11 => {
-            let fn_name = rng.pick(&["stddev_samp", "stddev_pop", "var_samp", "var_pop"]);
-            format!("{fn_name}({})", gen_expr(rng, scope, ExprTy::Int4, depth))
-        }
-        12 => {
-            let fn_name = rng.pick(&["stddev", "stddev_pop", "variance", "var_pop"]);
-            format!("{fn_name}({})", gen_expr(rng, scope, ExprTy::Int8, depth))
-        }
-        13 => {
-            let fn_name = rng.pick(&["stddev_samp", "stddev_pop", "var_samp", "var_pop"]);
-            format!(
-                "{fn_name}({})",
-                gen_expr(rng, scope, ExprTy::Numeric, depth)
-            )
-        }
-        14 => {
-            let fn_name = rng.pick(&["stddev_samp", "stddev_pop", "var_samp", "var_pop"]);
-            format!("{fn_name}({})", gen_expr(rng, scope, ExprTy::Real, depth))
-        }
-        _ => format!(
-            "count({distinct}{})",
-            gen_expr(rng, scope, ExprTy::Text, depth)
+        11..=14 => gen_stat_agg(ctx, scope, ctes, depth),
+        _ => (
+            format!("count({distinct}{})", arg(ctx, ExprTy::Text)),
+            ExprTy::Int8,
         ),
     };
-    format!("{call}{filter}")
+    (format!("{call}{filter}"), ret_ty)
 }
 
-fn gen_window_fn(rng: &mut Rng, scope: &Scope) -> String {
-    let dir = if rng.gen_bool() { "ASC" } else { "DESC" };
-    let nulls = if rng.gen_bool() {
+fn gen_stat_agg(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    ctes: &[CteDef],
+    depth: usize,
+) -> (String, ExprTy) {
+    let (arg_ty, ret_ty, fns): (ExprTy, ExprTy, &[&str]) = match ctx.rng.gen_range(4) {
+        0 => (
+            ExprTy::Int4,
+            ExprTy::Numeric,
+            &["stddev_samp", "stddev_pop", "var_samp", "var_pop"],
+        ),
+        1 => (
+            ExprTy::Int8,
+            ExprTy::Numeric,
+            &["stddev", "stddev_pop", "variance", "var_pop"],
+        ),
+        2 => (
+            ExprTy::Numeric,
+            ExprTy::Numeric,
+            &["stddev_samp", "stddev_pop", "var_samp", "var_pop"],
+        ),
+        _ => (
+            ExprTy::Real,
+            ExprTy::Real,
+            &["stddev_samp", "stddev_pop", "var_samp", "var_pop"],
+        ),
+    };
+    let fn_name = ctx.rng.pick(fns);
+    let expr = gen_expr(ctx, scope, &[], ctes, arg_ty, depth, 0);
+    (format!("{fn_name}({expr})"), ret_ty)
+}
+
+/// Build a deterministic `ORDER BY` list from `order_col` followed by `tie_cols`.
+fn build_win_order(order_col: &str, dir: &str, nulls: &str, tie_cols: &[String]) -> String {
+    let mut parts = vec![format!("{order_col} {dir} {nulls}")];
+    for c in tie_cols {
+        if c != order_col {
+            parts.push(format!("{c} ASC NULLS LAST"));
+        }
+    }
+    parts.join(", ")
+}
+
+/// Generate a deterministic window function expression and its exact PostgreSQL return type.
+///
+/// `allow_row_dependent` is `true` only when `tie_cols` uniquely distinguish all rows that could
+/// differ in any projected column or window argument (preventing nondeterministic tie-breaking on
+/// `row_number()` and bounded `ROWS` frames).
+fn gen_window_fn(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    ctes: &[CteDef],
+    tie_cols: &[String],
+    allow_row_dependent: bool,
+) -> (String, ExprTy) {
+    let dir = if ctx.rng.gen_bool() { "ASC" } else { "DESC" };
+    let nulls = if ctx.rng.gen_bool() {
         "NULLS FIRST"
     } else {
         "NULLS LAST"
     };
-    let part = if rng.gen_bool() {
-        "PARTITION BY t1.s "
+    let part = if ctx.rng.gen_bool()
+        && let Some((p_col, _)) = scope.pick_canonical(&mut ctx.rng)
+    {
+        format!("PARTITION BY {p_col} ")
     } else {
-        ""
+        String::new()
     };
-    match rng.gen_range(7) {
-        0 => format!(
-            "row_number() OVER ({part}ORDER BY t1.a {dir} {nulls}, t1.s ASC NULLS LAST, t1.b ASC NULLS LAST, t1.n ASC NULLS LAST)"
+    let ord_col = scope
+        .pick_canonical(&mut ctx.rng)
+        .map_or_else(|| "1".to_owned(), |(c, _)| c);
+    let full_order = build_win_order(&ord_col, dir, nulls, tie_cols);
+    let kind = if allow_row_dependent {
+        ctx.rng.gen_range(7)
+    } else {
+        1 + ctx.rng.gen_range(5)
+    };
+    match kind {
+        0 => (
+            format!("row_number() OVER ({part}ORDER BY {full_order})"),
+            ExprTy::Int8,
         ),
-        1 => format!("rank() OVER ({part}ORDER BY t1.a {dir} {nulls})"),
-        2 => format!("dense_rank() OVER ({part}ORDER BY t1.a {dir} {nulls})"),
+        1 => (
+            format!("rank() OVER ({part}ORDER BY {ord_col} {dir} {nulls})"),
+            ExprTy::Int8,
+        ),
+        2 => (
+            format!("dense_rank() OVER ({part}ORDER BY {ord_col} {dir} {nulls})"),
+            ExprTy::Int8,
+        ),
         3 => {
-            let frame = rng.pick(&[
+            let e = gen_expr(ctx, scope, &[], ctes, ExprTy::Numeric, 1, 0);
+            let frame = ctx.rng.pick(&[
+                "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
+                "RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING",
+                "ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING",
+            ]);
+            (
+                format!("sum({e}) OVER ({part}ORDER BY {ord_col} {dir} {nulls} {frame})"),
+                ExprTy::Numeric,
+            )
+        }
+        4 => {
+            let f = gen_expr(ctx, scope, &[], ctes, ExprTy::Bool, 1, 0);
+            let arg = gen_expr(ctx, scope, &[], ctes, ExprTy::Int4, 1, 0);
+            (
+                format!(
+                    "count({arg}) FILTER (WHERE {f}) OVER ({part}ORDER BY {ord_col} {dir} {nulls} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"
+                ),
+                ExprTy::Int8,
+            )
+        }
+        5 if allow_row_dependent => {
+            let frame = ctx.rng.pick(&[
                 "ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
                 "ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING",
                 "ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING",
                 "ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING",
-                "RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW",
-                "RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING",
             ]);
-            let e = gen_expr(rng, scope, ExprTy::Numeric, 1);
-            let tie = if frame.starts_with("ROWS") {
-                ", t1.s ASC NULLS LAST, t1.b ASC NULLS LAST, t1.n ASC NULLS LAST"
-            } else {
-                ""
-            };
-            format!("sum({e}) OVER ({part}ORDER BY t1.a {dir} {nulls}{tie} {frame})")
-        }
-        4 => {
-            let e = gen_expr(rng, scope, ExprTy::Int4, 1);
-            format!(
-                "avg({e}) OVER ({part}ORDER BY t1.a {dir} {nulls}, t1.s ASC NULLS LAST, t1.b ASC NULLS LAST ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)"
+            let e = gen_expr(ctx, scope, &[], ctes, ExprTy::Int4, 1, 0);
+            (
+                format!("avg({e}) OVER ({part}ORDER BY {full_order} {frame})"),
+                ExprTy::Numeric,
             )
         }
-        5 => {
-            let f = gen_expr(rng, scope, ExprTy::Bool, 1);
-            format!(
-                "count(t1.a) FILTER (WHERE {f}) OVER ({part}ORDER BY t1.a {dir} {nulls} ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)"
+        _ if allow_row_dependent => {
+            let fn_name = if ctx.rng.gen_bool() { "min" } else { "max" };
+            let e = gen_expr(ctx, scope, &[], ctes, ExprTy::Int4, 1, 0);
+            (
+                format!(
+                    "{fn_name}({e}) OVER ({part}ORDER BY {full_order} ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+                ),
+                ExprTy::Int4,
             )
         }
         _ => {
-            let fn_name = if rng.gen_bool() { "min" } else { "max" };
-            let e = gen_expr(rng, scope, ExprTy::Int4, 1);
-            format!(
-                "{fn_name}({e}) OVER ({part}ORDER BY t1.a {dir} {nulls}, t1.s ASC NULLS LAST, t1.b ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+            let fn_name = if ctx.rng.gen_bool() { "min" } else { "max" };
+            let e = gen_expr(ctx, scope, &[], ctes, ExprTy::Int4, 1, 0);
+            (
+                format!(
+                    "{fn_name}({e}) OVER ({part}ORDER BY {ord_col} {dir} {nulls} RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)"
+                ),
+                ExprTy::Int4,
             )
         }
     }
 }
 
-/// Generate one 3-column `(INT, NUMERIC, TEXT)` subquery/branch for set operations.
-fn gen_setop_branch(rng: &mut Rng, use_t2: bool) -> String {
-    let tbl = if use_t2 { "t2" } else { "t1" };
-    let scope = if use_t2 {
-        Scope {
-            cols: vec![
-                ("t2.a".into(), ExprTy::Int4),
-                ("t2.b".into(), ExprTy::Int8),
-                ("t2.n".into(), ExprTy::Numeric),
-                ("t2.r".into(), ExprTy::Real),
-                ("t2.s".into(), ExprTy::Text),
-                ("t2.d".into(), ExprTy::Date),
-                ("t2.ts".into(), ExprTy::Timestamp),
-                ("t2.iv".into(), ExprTy::Interval),
-            ],
-            allow_subquery: false,
+/// Generate a typed `VALUES (...) AS qk(a, n, s)` table factor and its qualified `Scope`.
+fn gen_values_factor(ctx: &mut GenCtx) -> (String, Scope) {
+    let alias = ctx.fresh_alias();
+    let n_rows = 1 + ctx.rng.gen_range(3);
+    let mut rows = Vec::with_capacity(n_rows);
+    for row_idx in 0..n_rows {
+        let v_int = gen_lit(&mut ctx.rng, ExprTy::Int4);
+        let v_num = gen_lit(&mut ctx.rng, ExprTy::Numeric);
+        let v_txt = gen_lit(&mut ctx.rng, ExprTy::Text);
+        if row_idx == 0 {
+            rows.push(format!(
+                "(CAST({v_int} AS INT), CAST({v_num} AS NUMERIC), CAST({v_txt} AS TEXT))"
+            ));
+        } else {
+            rows.push(format!("({v_int}, {v_num}, {v_txt})"));
         }
-    } else {
-        Scope::table_t1(false)
+    }
+    let scope = Scope {
+        cols: vec![
+            (format!("{alias}.a"), ExprTy::Int4),
+            (format!("{alias}.n"), ExprTy::Numeric),
+            (format!("{alias}.s"), ExprTy::Text),
+        ],
     };
-    let e1 = gen_expr(rng, &scope, ExprTy::Int4, 1);
-    let e2 = gen_expr(rng, &scope, ExprTy::Numeric, 1);
-    let e3 = gen_expr(rng, &scope, ExprTy::Text, 1);
-    let wh = if rng.gen_bool() {
-        format!(" WHERE {}", gen_expr(rng, &scope, ExprTy::Bool, 1))
-    } else {
-        String::new()
-    };
-    format!("SELECT {e1}, {e2}, {e3} FROM {tbl}{wh}")
+    (
+        format!("(VALUES {}) AS {alias}(a, n, s)", rows.join(", ")),
+        scope,
+    )
 }
 
-fn gen_where(rng: &mut Rng, scope: &Scope, depth: usize) -> String {
-    if rng.gen_bool() {
-        format!(" WHERE {}", gen_expr(rng, scope, ExprTy::Bool, depth))
-    } else {
-        String::new()
+/// Generate a single `FROM` table factor: base table (`t1`/`t2`), `VALUES`, in-scope CTE, or
+/// recursively generated derived table `(<gen_plan>) AS qk`.
+fn gen_from_source(
+    ctx: &mut GenCtx,
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    if !ctes.is_empty() && ctx.rng.gen_range(3) == 0 {
+        let idx = ctx.rng.gen_range(ctes.len());
+        if let Some(cte) = ctes.get(idx) {
+            let alias = ctx.fresh_alias();
+            return (
+                format!("{} AS {alias}", cte.name),
+                cte.output.qualify(&alias),
+            );
+        }
+    }
+    if depth > 0 && ctx.rng.gen_range(3) != 0 {
+        let (sub_sql, sub_out) = gen_plan(ctx, &[], ctes, depth - 1, subq_depth.min(1));
+        let alias = ctx.fresh_alias();
+        return (format!("({sub_sql}) AS {alias}"), sub_out.qualify(&alias));
+    }
+    match ctx.rng.gen_range(5) {
+        0..=1 => {
+            let alias = ctx.fresh_alias();
+            (format!("t1 AS {alias}"), Scope::t1(&alias))
+        }
+        2..=3 => {
+            let alias = ctx.fresh_alias();
+            (format!("t2 AS {alias}"), Scope::t2(&alias))
+        }
+        _ => gen_values_factor(ctx),
     }
 }
 
-fn gen_select_query(rng: &mut Rng) -> String {
-    let joined = rng.gen_bool();
-    let scope = if joined {
-        Scope::joined_t1_t2(true)
-    } else {
-        Scope::table_t1(true)
-    };
-    let from = if joined {
-        let kind = rng.pick(&["INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"]);
-        let on_pred = if kind == "FULL JOIN" || rng.gen_bool() {
-            "t1.a = t2.a".to_owned()
-        } else {
-            gen_expr(rng, &Scope::joined_t1_t2(false), ExprTy::Bool, 1)
+/// Project 3..4 typed expressions from `scope` with unique aliases `c0`, `c1`, ...
+fn gen_projection_list(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    expr_depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    let n_cols = 3 + ctx.rng.gen_range(2);
+    let mut items = Vec::with_capacity(n_cols);
+    let mut out_cols = Vec::with_capacity(n_cols);
+    for i in 0..n_cols {
+        let ty = match i {
+            0 => ExprTy::Int4,
+            1 => ExprTy::Text,
+            _ => {
+                let idx = ctx.rng.gen_range(ExprTy::ALL.len());
+                ExprTy::ALL.get(idx).copied().unwrap_or(ExprTy::Numeric)
+            }
         };
-        format!("t1 {kind} t2 ON {on_pred}")
-    } else {
-        "t1".to_owned()
-    };
-    let distinct = if rng.gen_range(4) == 0 {
+        let e = gen_expr(ctx, scope, outer_scopes, ctes, ty, expr_depth, subq_depth);
+        let col_name = format!("c{i}");
+        items.push(format!("{e} AS {col_name}"));
+        out_cols.push((col_name, ty));
+    }
+    (items.join(", "), Scope { cols: out_cols })
+}
+
+/// Leaf or single-source `SELECT [DISTINCT] <projs> FROM <source> [WHERE ...]`.
+fn gen_filter_project_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    let (from_sql, from_scope) = gen_from_source(ctx, ctes, depth, subq_depth);
+    let wh = gen_correlated_where(ctx, &from_scope, outer_scopes, ctes, subq_depth);
+    let distinct = if ctx.rng.gen_range(5) == 0 {
         "DISTINCT "
     } else {
         ""
     };
-    let mut projs = Vec::with_capacity(4);
-    for _ in 0..4 {
-        let idx = rng.gen_range(ExprTy::ALL.len());
-        let t = ExprTy::ALL.get(idx).copied().unwrap_or(ExprTy::Int4);
-        let depth = 1 + rng.gen_range(3);
-        projs.push(gen_expr(rng, &scope, t, depth));
-    }
-    let wh = gen_where(rng, &scope, 2);
-    format!("SELECT {distinct}{} FROM {from}{wh}", projs.join(", "))
+    let expr_depth = 1 + ctx.rng.gen_range(2);
+    let (projs, out_scope) =
+        gen_projection_list(ctx, &from_scope, outer_scopes, ctes, expr_depth, subq_depth);
+    (
+        format!("SELECT {distinct}{projs} FROM {from_sql}{wh}"),
+        out_scope,
+    )
 }
 
-fn gen_group_query(rng: &mut Rng) -> String {
-    let scope = Scope::table_t1(false);
-    let agg1 = gen_agg(rng, &scope, 1);
-    let agg2 = gen_agg(rng, &scope, 1);
-    let wh = gen_where(rng, &scope, 1);
-    let having = match rng.gen_range(6) {
-        0 => "",
-        1 => " HAVING count(*) >= 1",
-        2 => " HAVING count(*) > (SELECT count(*) FROM t2 WHERE t2.s = t1.s)",
-        3 => " HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s)",
-        4 => " HAVING NOT EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s AND t2.a > 0)",
-        _ => " HAVING t1.s IN (SELECT t2.s FROM t2)",
-    };
-    match rng.gen_range(4) {
-        0 => format!(
-            "SELECT t1.s, GROUPING(t1.s), {agg1}, {agg2} FROM t1{wh} GROUP BY ROLLUP(t1.s){having}"
-        ),
-        1 => format!(
-            "SELECT t1.a, t1.s, GROUPING(t1.a, t1.s), {agg1} FROM t1{wh} GROUP BY CUBE(t1.a, t1.s){having}"
-        ),
-        2 => format!(
-            "SELECT t1.a, t1.s, GROUPING(t1.a, t1.s), {agg1} FROM t1{wh} GROUP BY GROUPING SETS ((t1.a), (t1.s), ()){having}"
-        ),
-        _ => format!("SELECT t1.s, {agg1}, {agg2} FROM t1{wh} GROUP BY t1.s{having}"),
-    }
-}
+/// Recursive `Join` (`INNER`, `LEFT`, `RIGHT`, `FULL` with equi-join `ON`, or `CROSS`) joining two
+/// recursively generated `FROM` sources (derived tables, CTEs, `VALUES`, or base tables).
+fn gen_join_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    let child_depth = depth.saturating_sub(1);
+    let (left_sql, left_scope) = gen_from_source(ctx, ctes, child_depth, 0);
+    let (right_sql, right_scope) = gen_from_source(ctx, ctes, child_depth, 0);
+    let combined = left_scope.concat(&right_scope);
 
-fn gen_nested_cte_rollup_window(rng: &mut Rng) -> String {
-    let scope = Scope::table_t1(false);
-    let wh = gen_where(rng, &scope, 1);
-    let e_n = gen_expr(rng, &scope, ExprTy::Numeric, 1);
-    if rng.gen_bool() {
-        format!(
-            "WITH base AS (SELECT t1.a, t1.s, {e_n} AS n FROM t1{wh}), \
-             grp AS (SELECT s, GROUPING(s) AS g, sum(n) AS sn, count(*) AS cnt FROM base GROUP BY ROLLUP(s)) \
-             SELECT s, g, sn, cnt, \
-             sum(sn) OVER (PARTITION BY g ORDER BY s ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
-             rank() OVER (ORDER BY cnt DESC, s ASC NULLS LAST) \
-             FROM grp"
-        )
-    } else {
-        format!(
-            "SELECT t1.s, sum(t1.n), \
-             sum(sum(t1.n)) OVER (ORDER BY t1.s ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
-             dense_rank() OVER (ORDER BY count(*) DESC) \
-             FROM t1{wh} GROUP BY t1.s"
-        )
-    }
-}
-
-fn gen_nested_derived_join(rng: &mut Rng) -> String {
-    let scope = Scope::table_t1(false);
-    let wh = gen_where(rng, &scope, 1);
-    match rng.gen_range(3) {
-        0 => {
-            let join = rng.pick(&["INNER JOIN", "LEFT JOIN", "RIGHT JOIN", "FULL JOIN"]);
-            format!(
-                "SELECT d1.s, d1.val, d2.cnt \
-                 FROM (SELECT t1.s, sum(t1.a) AS val FROM t1{wh} GROUP BY t1.s) AS d1 \
-                 {join} (SELECT t2.s, count(*) AS cnt FROM t2 GROUP BY t2.s) AS d2 \
-                 ON d1.s = d2.s"
-            )
+    let join_sql = match (
+        ctx.rng.gen_range(5),
+        left_scope.pick_equijoin_pair(&right_scope, &mut ctx.rng),
+    ) {
+        (4, _) | (_, None) => format!("{left_sql} CROSS JOIN {right_sql}"),
+        (kind_idx, Some((l_col, r_col))) => {
+            let kind = match kind_idx {
+                0 => "INNER JOIN",
+                1 => "LEFT JOIN",
+                2 => "RIGHT JOIN",
+                _ => "FULL JOIN",
+            };
+            let on_pred = if kind == "FULL JOIN" || ctx.rng.gen_bool() {
+                format!("{l_col} = {r_col}")
+            } else {
+                let extra = gen_expr(ctx, &combined, &[], ctes, ExprTy::Bool, 1, 0);
+                format!("({l_col} = {r_col} AND {extra})")
+            };
+            format!("{left_sql} {kind} {right_sql} ON {on_pred}")
         }
-        1 => {
-            let op = rng.pick(&["UNION", "UNION ALL", "INTERSECT", "EXCEPT"]);
-            format!(
-                "SELECT u.a, u.s, (SELECT count(*) FROM t2 WHERE t2.a = u.a) \
-                 FROM (SELECT t1.a, t1.s FROM t1{wh} {op} SELECT t2.a, t2.s FROM t2) AS u"
-            )
+    };
+
+    let wh = gen_correlated_where(ctx, &combined, outer_scopes, ctes, subq_depth);
+    let (projs, out_scope) = gen_projection_list(ctx, &combined, outer_scopes, ctes, 1, subq_depth);
+    (format!("SELECT {projs} FROM {join_sql}{wh}"), out_scope)
+}
+
+/// Build a `HAVING` clause referencing aggregates, group keys, and enclosing `outer_scopes`.
+fn gen_having(
+    ctx: &mut GenCtx,
+    from_scope: &Scope,
+    key_scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    subq_depth: usize,
+) -> String {
+    match ctx.rng.gen_range(5) {
+        0 => String::new(),
+        1 => " HAVING count(*) >= 1".to_owned(),
+        2 => {
+            let (agg, agg_ty) = gen_agg(ctx, from_scope, ctes, 1);
+            let rhs = gen_expr(ctx, key_scope, outer_scopes, ctes, agg_ty, 1, 0);
+            let cmp = ctx.rng.pick(&["=", "<>", "<", "<=", ">", ">="]);
+            format!(" HAVING ({agg} {cmp} {rhs})")
+        }
+        3 if subq_depth > 0 => {
+            let sub = gen_bool_subquery(ctx, key_scope, outer_scopes, ctes, subq_depth - 1);
+            format!(" HAVING {sub}")
         }
         _ => {
-            let e1 = gen_expr(rng, &scope, ExprTy::Numeric, 2);
-            format!(
-                "SELECT sub.a, sub.s, sub.x, (SELECT max(t2.a) FROM t2 WHERE t2.s = sub.s) \
-                 FROM (SELECT t1.a, t1.s, {e1} AS x FROM t1{wh}) AS sub"
+            let pred = gen_expr(
+                ctx,
+                key_scope,
+                outer_scopes,
+                ctes,
+                ExprTy::Bool,
+                1,
+                subq_depth,
+            );
+            format!(" HAVING {pred}")
+        }
+    }
+}
+
+struct GroupingParts {
+    key_cols: Vec<(String, ExprTy)>,
+    group_clause: String,
+    select_items: Vec<String>,
+    out_cols: Vec<(String, ExprTy)>,
+}
+
+fn build_grouping_clause(
+    rng: &mut Rng,
+    k1: &(String, ExprTy),
+    k2: Option<&(String, ExprTy)>,
+) -> GroupingParts {
+    let mode = if k2.is_some() {
+        rng.gen_range(4)
+    } else {
+        rng.gen_range(2)
+    };
+    let (k1_col, k1_ty) = k1;
+    let (key_cols, group_clause, select_items, out_cols) = match (mode, k2) {
+        (1, _) => (
+            vec![(k1_col.clone(), *k1_ty)],
+            format!("GROUP BY ROLLUP({k1_col})"),
+            vec![
+                format!("{k1_col} AS c0"),
+                format!("GROUPING({k1_col}) AS c1"),
+            ],
+            vec![("c0".to_owned(), *k1_ty), ("c1".to_owned(), ExprTy::Int4)],
+        ),
+        (2, Some((k2_col, k2_ty))) => (
+            vec![(k1_col.clone(), *k1_ty), (k2_col.clone(), *k2_ty)],
+            format!("GROUP BY CUBE({k1_col}, {k2_col})"),
+            vec![
+                format!("{k1_col} AS c0"),
+                format!("{k2_col} AS c1"),
+                format!("GROUPING({k1_col}, {k2_col}) AS c2"),
+            ],
+            vec![
+                ("c0".to_owned(), *k1_ty),
+                ("c1".to_owned(), *k2_ty),
+                ("c2".to_owned(), ExprTy::Int4),
+            ],
+        ),
+        (3, Some((k2_col, k2_ty))) => (
+            vec![(k1_col.clone(), *k1_ty), (k2_col.clone(), *k2_ty)],
+            format!("GROUP BY GROUPING SETS (({k1_col}), ({k2_col}), ())"),
+            vec![
+                format!("{k1_col} AS c0"),
+                format!("{k2_col} AS c1"),
+                format!("GROUPING({k1_col}, {k2_col}) AS c2"),
+            ],
+            vec![
+                ("c0".to_owned(), *k1_ty),
+                ("c1".to_owned(), *k2_ty),
+                ("c2".to_owned(), ExprTy::Int4),
+            ],
+        ),
+        _ => (
+            vec![(k1_col.clone(), *k1_ty)],
+            format!("GROUP BY {k1_col}"),
+            vec![format!("{k1_col} AS c0")],
+            vec![("c0".to_owned(), *k1_ty)],
+        ),
+    };
+    GroupingParts {
+        key_cols,
+        group_clause,
+        select_items,
+        out_cols,
+    }
+}
+
+/// Recursive `GROUP BY` / `ROLLUP` / `CUBE` / `GROUPING SETS` + `HAVING` over a child source.
+fn gen_group_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    let child_depth = depth.saturating_sub(1);
+    let (from_sql, from_scope) = gen_from_source(ctx, ctes, child_depth, 0);
+    let wh = gen_correlated_where(ctx, &from_scope, outer_scopes, ctes, subq_depth);
+    let (agg1, agg1_ty) = gen_agg(ctx, &from_scope, ctes, 1);
+    let (agg2, agg2_ty) = gen_agg(ctx, &from_scope, ctes, 1);
+
+    let k1 = from_scope.pick_canonical(&mut ctx.rng);
+    let k2 = k1.as_ref().and_then(|(c1, _)| {
+        let others: Vec<(String, ExprTy)> = from_scope
+            .cols
+            .iter()
+            .filter(|(c, ty)| c != c1 && ty.is_canonical_order())
+            .cloned()
+            .collect();
+        let idx = ctx.rng.gen_range(others.len());
+        others.get(idx).cloned()
+    });
+
+    if k1.is_none() || ctx.rng.gen_range(5) == 0 {
+        let empty_keys = Scope { cols: Vec::new() };
+        let having = gen_having(
+            ctx,
+            &from_scope,
+            &empty_keys,
+            outer_scopes,
+            ctes,
+            subq_depth,
+        );
+        let out = Scope {
+            cols: vec![("c0".into(), agg1_ty), ("c1".into(), agg2_ty)],
+        };
+        return (
+            format!("SELECT {agg1} AS c0, {agg2} AS c1 FROM {from_sql}{wh}{having}"),
+            out,
+        );
+    }
+
+    let Some(ref k1_pair) = k1 else {
+        return (
+            format!("SELECT {agg1} AS c0 FROM {from_sql}{wh}"),
+            Scope {
+                cols: vec![("c0".into(), agg1_ty)],
+            },
+        );
+    };
+
+    let mut parts = build_grouping_clause(&mut ctx.rng, k1_pair, k2.as_ref());
+
+    let idx1 = parts.out_cols.len();
+    parts.select_items.push(format!("{agg1} AS c{idx1}"));
+    parts.out_cols.push((format!("c{idx1}"), agg1_ty));
+    let idx2 = parts.out_cols.len();
+    parts.select_items.push(format!("{agg2} AS c{idx2}"));
+    parts.out_cols.push((format!("c{idx2}"), agg2_ty));
+
+    let key_scope = Scope {
+        cols: parts.key_cols,
+    };
+    let having = gen_having(ctx, &from_scope, &key_scope, outer_scopes, ctes, subq_depth);
+    (
+        format!(
+            "SELECT {} FROM {from_sql}{wh} {}{having}",
+            parts.select_items.join(", "),
+            parts.group_clause
+        ),
+        Scope {
+            cols: parts.out_cols,
+        },
+    )
+}
+
+/// Recursive `Window` plan: either over a recursively generated child source or directly over a
+/// `GROUP BY` aggregate in the same `SELECT`.
+fn gen_window_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    let child_depth = depth.saturating_sub(1);
+    let (from_sql, from_scope) = gen_from_source(ctx, ctes, child_depth, 0);
+    let wh = gen_correlated_where(ctx, &from_scope, outer_scopes, ctes, subq_depth);
+
+    // Flavor B: Window directly over GROUP BY aggregates (unique group key => 100% deterministic).
+    if ctx.rng.gen_range(3) == 0
+        && let Some((k_col, k_ty)) = from_scope.pick_canonical(&mut ctx.rng)
+    {
+        let e_num = gen_expr(ctx, &from_scope, &[], ctes, ExprTy::Numeric, 1, 0);
+        let sql = format!(
+            "SELECT {k_col} AS c0, sum({e_num}) AS c1, \
+             sum(sum({e_num})) OVER (ORDER BY {k_col} ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS c2, \
+             dense_rank() OVER (ORDER BY count(*) DESC) AS c3 \
+             FROM {from_sql}{wh} GROUP BY {k_col}"
+        );
+        let out = Scope {
+            cols: vec![
+                ("c0".into(), k_ty),
+                ("c1".into(), ExprTy::Numeric),
+                ("c2".into(), ExprTy::Numeric),
+                ("c3".into(), ExprTy::Int8),
+            ],
+        };
+        return (sql, out);
+    }
+
+    // Flavor A: Window over recursive child source. Project up to 2 canonical columns so that
+    // putting all projected columns in the window ORDER BY tie-breaker keeps ROWS/row_number()
+    // 100% deterministic.
+    let canonical_cols: Vec<(String, ExprTy)> = from_scope
+        .cols
+        .iter()
+        .filter(|(_, ty)| ty.is_canonical_order())
+        .take(2)
+        .cloned()
+        .collect();
+    let tie_cols: Vec<String> = canonical_cols.iter().map(|(c, _)| c.clone()).collect();
+    let canonical_scope = Scope {
+        cols: canonical_cols.clone(),
+    };
+    let allow_row_dep = !tie_cols.is_empty();
+    let win_scope = if allow_row_dep {
+        &canonical_scope
+    } else {
+        &from_scope
+    };
+    let (wf1, wf1_ty) = gen_window_fn(ctx, win_scope, ctes, &tie_cols, allow_row_dep);
+    let (wf2, wf2_ty) = gen_window_fn(ctx, win_scope, ctes, &tie_cols, false);
+
+    let mut select_items = Vec::new();
+    let mut out_cols = Vec::new();
+    for (i, (c, ty)) in canonical_cols.iter().enumerate() {
+        select_items.push(format!("{c} AS c{i}"));
+        out_cols.push((format!("c{i}"), *ty));
+    }
+    let w1_idx = out_cols.len();
+    select_items.push(format!("{wf1} AS c{w1_idx}"));
+    out_cols.push((format!("c{w1_idx}"), wf1_ty));
+    let w2_idx = out_cols.len();
+    select_items.push(format!("{wf2} AS c{w2_idx}"));
+    out_cols.push((format!("c{w2_idx}"), wf2_ty));
+
+    (
+        format!("SELECT {} FROM {from_sql}{wh}", select_items.join(", ")),
+        Scope { cols: out_cols },
+    )
+}
+
+/// Generate a recursive plan aligned to the 3-column `(c0: INT, c1: NUMERIC, c2: TEXT)` schema.
+///
+/// When `canonical_numeric` is `true`, wraps `c1` in `round(..., 2)` so equal `NUMERIC` values
+/// share a single display scale (avoiding PostgreSQL `HashSetOp` build-side scale nondeterminism).
+fn gen_aligned_triple_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+    canonical_numeric: bool,
+) -> String {
+    let (from_sql, from_scope) = gen_from_source(ctx, ctes, depth, 0);
+    let wh = gen_correlated_where(ctx, &from_scope, outer_scopes, ctes, subq_depth);
+    let e0 = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Int4, 1, 0);
+    let e1_raw = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Numeric, 1, 0);
+    let e1 = if canonical_numeric {
+        format!("round({e1_raw}, 2)")
+    } else {
+        e1_raw
+    };
+    let e2 = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Text, 1, 0);
+    format!("SELECT {e0} AS c0, {e1} AS c1, {e2} AS c2 FROM {from_sql}{wh}")
+}
+
+/// Recursive `SetOp` (`UNION`/`INTERSECT`/`EXCEPT` with `ALL` or `DISTINCT`) over 2 or 3 branches.
+fn gen_setop_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    let child_depth = depth.saturating_sub(1);
+    let op1 = ctx.rng.pick(&[
+        "UNION ALL",
+        "UNION",
+        "INTERSECT",
+        "INTERSECT ALL",
+        "EXCEPT",
+        "EXCEPT ALL",
+    ]);
+    let has_third = ctx.rng.gen_bool();
+    let op2 = if has_third {
+        ctx.rng.pick(&["UNION ALL", "UNION", "EXCEPT", "INTERSECT"])
+    } else {
+        ""
+    };
+    let canonical_num = op1 != "UNION ALL" || (has_third && op2 != "UNION ALL");
+    let left = gen_aligned_triple_plan(
+        ctx,
+        outer_scopes,
+        ctes,
+        child_depth,
+        subq_depth,
+        canonical_num,
+    );
+    let right = gen_aligned_triple_plan(ctx, outer_scopes, ctes, child_depth, 0, canonical_num);
+    let sql = if has_third {
+        let third = gen_aligned_triple_plan(ctx, outer_scopes, ctes, 0, 0, canonical_num);
+        format!("(({left}) {op1} ({right})) {op2} ({third})")
+    } else {
+        format!("({left}) {op1} ({right})")
+    };
+    let out = Scope {
+        cols: vec![
+            ("c0".into(), ExprTy::Int4),
+            ("c1".into(), ExprTy::Numeric),
+            ("c2".into(), ExprTy::Text),
+        ],
+    };
+    (sql, out)
+}
+
+/// Recursive `WITH` plan defining 1–2 non-recursive CTEs feeding a recursively generated main plan.
+fn gen_with_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    let child_depth = depth.saturating_sub(1);
+    let mut local_ctes = ctes.to_vec();
+    let n_ctes = 1 + ctx.rng.gen_range(2);
+    let mut defs = Vec::with_capacity(n_ctes);
+    for _ in 0..n_ctes {
+        let name = ctx.fresh_cte();
+        let (cte_sql, cte_out) = gen_plan(ctx, &[], &local_ctes, child_depth, subq_depth.min(1));
+        defs.push(format!("{name} AS ({cte_sql})"));
+        local_ctes.push(CteDef {
+            name,
+            output: cte_out,
+        });
+    }
+    let (body_sql, body_out) = gen_plan_body(
+        ctx,
+        outer_scopes,
+        &local_ctes,
+        child_depth,
+        subq_depth,
+        false,
+    );
+    (format!("WITH {} {body_sql}", defs.join(", ")), body_out)
+}
+
+/// True recursive relational plan generator with `k`-level correlated scope threading.
+///
+/// Returns `(sql, output_scope)` where `output_scope` lists the unique unqualified output column
+/// names and their exact PostgreSQL types.
+fn gen_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    gen_plan_body(ctx, outer_scopes, ctes, depth, subq_depth, true)
+}
+
+fn gen_plan_body(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+    allow_with: bool,
+) -> (String, Scope) {
+    if depth == 0 {
+        return gen_filter_project_plan(ctx, outer_scopes, ctes, 0, subq_depth);
+    }
+    let choice = ctx.rng.gen_range(if allow_with { 7 } else { 6 });
+    match choice {
+        0 => gen_filter_project_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        1 => gen_join_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        2 => gen_group_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        3 => gen_window_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        4 => gen_setop_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        5 if allow_with => gen_with_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        _ => {
+            // Double-nested derived table with outer filter / distinct.
+            let (inner_sql, inner_out) =
+                gen_plan(ctx, &[], ctes, depth - 1, subq_depth.saturating_sub(1));
+            let alias = ctx.fresh_alias();
+            let qual = inner_out.qualify(&alias);
+            let wh = gen_correlated_where(ctx, &qual, outer_scopes, ctes, subq_depth);
+            let distinct = if ctx.rng.gen_bool() { "DISTINCT " } else { "" };
+            let (projs, out) = gen_projection_list(ctx, &qual, outer_scopes, ctes, 1, subq_depth);
+            (
+                format!("SELECT {distinct}{projs} FROM ({inner_sql}) AS {alias}{wh}"),
+                out,
             )
         }
     }
 }
 
-fn gen_correlated_case_having(rng: &mut Rng) -> String {
-    let scope = Scope::table_t1(true);
-    let wh = gen_where(rng, &scope, 1);
-    if rng.gen_bool() {
-        format!(
-            "SELECT t1.s, \
-             CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s) \
-                  THEN (SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s) \
-                  ELSE max(t1.a) END, \
-             COALESCE((SELECT min(t2.n) FROM t2 WHERE t2.s = t1.s), sum(t1.n)) \
-             FROM t1{wh} GROUP BY t1.s \
-             HAVING count(*) >= (SELECT count(*) FROM t2 WHERE t2.s = t1.s)"
-        )
-    } else {
-        format!(
-            "SELECT t1.a, t1.s, \
-             CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a AND EXISTS (SELECT 1 FROM t1 AS t3 WHERE t3.s = t2.s)) \
-                  THEN (SELECT max(t2.a) FROM t2 WHERE t2.a = t1.a) \
-                  ELSE t1.a END \
-             FROM t1{wh}"
-        )
+/// Optionally wrap a generated plan with outer `DISTINCT`, `ORDER BY` (including unprojected
+/// expressions), `LIMIT`, and `OFFSET`. Returns `(sql, ordered)` where `ordered = true` only when
+/// the outer `ORDER BY` is 100% deterministic across all projected columns.
+fn maybe_wrap_order_limit(ctx: &mut GenCtx, plan_sql: String, plan_out: &Scope) -> (String, bool) {
+    if ctx.rng.gen_range(4) != 0 {
+        return (plan_sql, false);
     }
-}
+    let alias = ctx.fresh_alias();
+    let qual = plan_out.qualify(&alias);
+    let canonical: Vec<(String, ExprTy)> = qual
+        .cols
+        .iter()
+        .filter(|(_, ty)| ty.is_canonical_order())
+        .cloned()
+        .collect();
+    if canonical.is_empty() {
+        return (plan_sql, false);
+    }
 
-fn gen_order_by_unprojected(rng: &mut Rng) -> (String, bool) {
-    let scope = Scope::table_t1(false);
-    let wh = gen_where(rng, &scope, 1);
-    let limit = 1 + rng.gen_range(4);
-    let offset = rng.gen_range(2);
-    let nulls = if rng.gen_bool() {
+    let dir = if ctx.rng.gen_bool() { "ASC" } else { "DESC" };
+    let nulls = if ctx.rng.gen_bool() {
         "NULLS FIRST"
     } else {
         "NULLS LAST"
     };
-    let dir = if rng.gen_bool() { "ASC" } else { "DESC" };
-    let q = if rng.gen_bool() {
-        format!(
-            "SELECT sub.s FROM (SELECT DISTINCT t1.a, t1.s FROM t1{wh}) AS sub \
-             ORDER BY sub.a {dir} {nulls}, upper(sub.s) ASC {nulls}, sub.s ASC {nulls} \
-             LIMIT {limit} OFFSET {offset}"
-        )
+    let distinct = if ctx.rng.gen_bool() { "DISTINCT " } else { "" };
+
+    // Project a subset of canonical columns; if there's an unprojected canonical column or TEXT
+    // column, use an unprojected expression as the primary ORDER BY key!
+    let proj_count = 1 + ctx.rng.gen_range(canonical.len().min(3));
+    let projected: Vec<(String, ExprTy)> = canonical.iter().take(proj_count).cloned().collect();
+    let proj_sql: Vec<String> = projected.iter().map(|(c, _)| c.clone()).collect();
+
+    let mut order_keys = Vec::new();
+    if let Some((unproj_col, unproj_ty)) = canonical.get(proj_count) {
+        if *unproj_ty == ExprTy::Text {
+            order_keys.push(format!("upper({unproj_col}) {dir} {nulls}"));
+        } else {
+            order_keys.push(format!("{unproj_col} {dir} {nulls}"));
+        }
+    } else if let Some((first_c, first_ty)) = projected.first()
+        && *first_ty == ExprTy::Text
+    {
+        order_keys.push(format!("upper({first_c}) {dir} {nulls}"));
+    }
+
+    // Break all remaining ties using every projected column so LIMIT/OFFSET and ordered comparison
+    // are 100% deterministic.
+    for (c, _) in &projected {
+        order_keys.push(format!("{c} ASC {nulls}"));
+    }
+
+    let limit_clause = if ctx.rng.gen_bool() {
+        let limit = 1 + ctx.rng.gen_range(5);
+        let offset = ctx.rng.gen_range(2);
+        format!(" LIMIT {limit} OFFSET {offset}")
     } else {
-        format!(
-            "SELECT sub.s FROM (SELECT DISTINCT t1.s FROM t1{wh}) AS sub \
-             ORDER BY upper(sub.s) {dir} {nulls}, sub.s ASC {nulls} LIMIT {limit} OFFSET {offset}"
-        )
+        String::new()
     };
-    (q, true)
+
+    // Note: SQL forbids ORDER BY on an unprojected column when DISTINCT is present!
+    let (distinct_kw, order_sql) = if distinct.is_empty() {
+        ("", order_keys.join(", "))
+    } else {
+        let mut dist_keys: Vec<String> = projected
+            .iter()
+            .enumerate()
+            .map(|(i, (c, _))| {
+                if i == 0 {
+                    format!("{c} {dir} {nulls}")
+                } else {
+                    format!("{c} ASC {nulls}")
+                }
+            })
+            .collect();
+        if dist_keys.is_empty() {
+            dist_keys.push(format!("1 {dir} {nulls}"));
+        }
+        (distinct, dist_keys.join(", "))
+    };
+
+    (
+        format!(
+            "SELECT {distinct_kw}{} FROM ({plan_sql}) AS {alias} ORDER BY {order_sql}{limit_clause}",
+            proj_sql.join(", ")
+        ),
+        true,
+    )
 }
 
-/// Generate a multi-stage relational query and whether its output order is deterministic.
-fn gen_query(rng: &mut Rng) -> (String, bool) {
-    let scope = Scope::table_t1(false);
-    match rng.gen_range(12) {
-        0..=1 => (gen_select_query(rng), false),
-        2 => (gen_group_query(rng), false),
-        3 => {
-            let agg1 = gen_agg(rng, &scope, 2);
-            let agg2 = gen_agg(rng, &scope, 2);
-            let wh = gen_where(rng, &scope, 1);
-            (format!("SELECT {agg1}, {agg2} FROM t1{wh}"), false)
-        }
-        4 => {
-            let wf1 = gen_window_fn(rng, &scope);
-            let wf2 = gen_window_fn(rng, &scope);
-            let wh = gen_where(rng, &scope, 1);
-            (
-                format!("SELECT t1.a, t1.s, {wf1}, {wf2} FROM t1{wh}"),
-                false,
-            )
-        }
-        5 => {
-            let wh = gen_where(rng, &scope, 1);
-            let agg = gen_agg(rng, &scope, 1);
-            let e_n = gen_expr(rng, &scope, ExprTy::Numeric, 1);
-            let q = format!(
-                "WITH c1(a, b, n, r, s, c, flag, d, ts, iv) AS \
-                 (SELECT t1.a, t1.b, {e_n}, t1.r, t1.s, t1.c, t1.flag, t1.d, t1.ts, t1.iv FROM t1{wh}), \
-                 c2 AS (SELECT a, b, n, r, upper(s) AS s, c, flag, d, ts, iv FROM c1) \
-                 SELECT t1.s, {agg} FROM c2 AS t1 GROUP BY t1.s"
-            );
-            (q, false)
-        }
-        6 => {
-            let op1 = rng.pick(&[
-                "UNION ALL",
-                "UNION",
-                "INTERSECT",
-                "INTERSECT ALL",
-                "EXCEPT",
-                "EXCEPT ALL",
-            ]);
-            let left = gen_setop_branch(rng, false);
-            let right = gen_setop_branch(rng, true);
-            if rng.gen_bool() {
-                let op2 = rng.pick(&["UNION ALL", "UNION", "EXCEPT", "INTERSECT"]);
-                let third = gen_setop_branch(rng, false);
-                (format!("({left} {op1} {right}) {op2} ({third})"), false)
-            } else {
-                (format!("{left} {op1} {right}"), false)
-            }
-        }
-        7 => (gen_nested_derived_join(rng), false),
-        8 => (gen_nested_cte_rollup_window(rng), false),
-        9 => (gen_correlated_case_having(rng), false),
-        10 => gen_order_by_unprojected(rng),
-        _ => {
-            let wh = gen_where(rng, &scope, 1);
-            let limit = 1 + rng.gen_range(4);
-            let offset = rng.gen_range(2);
-            let nulls = if rng.gen_bool() {
-                "NULLS FIRST"
-            } else {
-                "NULLS LAST"
-            };
-            let dir = if rng.gen_bool() { "ASC" } else { "DESC" };
-            (
-                format!(
-                    "SELECT DISTINCT t1.a, t1.s FROM t1{wh} \
-                     ORDER BY t1.a {dir} {nulls}, t1.s ASC {nulls} LIMIT {limit} OFFSET {offset}"
-                ),
-                true,
-            )
-        }
-    }
+/// Generate a recursive multi-stage relational query and whether its output order is deterministic.
+fn gen_query(ctx: &mut GenCtx) -> (String, bool) {
+    let plan_depth = 1 + ctx.rng.gen_range(3); // 1..=3
+    let subq_depth = if ctx.rng.gen_range(3) == 0 { 3 } else { 2 };
+    let (sql, out_scope) = gen_plan(ctx, &[], &[], plan_depth, subq_depth);
+    maybe_wrap_order_limit(ctx, sql, &out_scope)
 }
 
 /// Generate `count` deterministic recursive differential test cases from `seed`.
 pub(super) fn generate_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
-    let mut rng = Rng::new(seed);
+    let mut ctx = GenCtx::new(seed);
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let mut setup = vec![
             "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
             "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
         ];
-        let n1 = rng.gen_range(6);
+        let n1 = ctx.rng.gen_range(6);
         if n1 > 0 {
             let mut rows = Vec::with_capacity(n1);
             for _ in 0..n1 {
                 rows.push(format!(
                     "({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                    rng.pick(INT4_VALS),
-                    rng.pick(INT8_VALS),
-                    rng.pick(NUMERIC_VALS),
-                    rng.pick(REAL_VALS),
-                    rng.pick(TEXT_VALS),
-                    rng.pick(BPCHAR_VALS),
-                    rng.pick(BOOL_VALS),
-                    rng.pick(DATE_VALS),
-                    rng.pick(TS_VALS),
-                    rng.pick(IV_VALS),
+                    ctx.rng.pick(INT4_VALS),
+                    ctx.rng.pick(INT8_VALS),
+                    ctx.rng.pick(NUMERIC_VALS),
+                    ctx.rng.pick(REAL_VALS),
+                    ctx.rng.pick(TEXT_VALS),
+                    ctx.rng.pick(BPCHAR_VALS),
+                    ctx.rng.pick(BOOL_VALS),
+                    ctx.rng.pick(DATE_VALS),
+                    ctx.rng.pick(TS_VALS),
+                    ctx.rng.pick(IV_VALS),
                 ));
             }
             setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
         }
-        let n2 = rng.gen_range(5);
+        let n2 = ctx.rng.gen_range(5);
         if n2 > 0 {
             let mut rows = Vec::with_capacity(n2);
             for _ in 0..n2 {
                 rows.push(format!(
                     "({}, {}, {}, {}, {}, {}, {}, {})",
-                    rng.pick(INT4_VALS),
-                    rng.pick(INT8_VALS),
-                    rng.pick(NUMERIC_VALS),
-                    rng.pick(REAL_VALS),
-                    rng.pick(TEXT_VALS),
-                    rng.pick(DATE_VALS),
-                    rng.pick(TS_VALS),
-                    rng.pick(IV_VALS),
+                    ctx.rng.pick(INT4_VALS),
+                    ctx.rng.pick(INT8_VALS),
+                    ctx.rng.pick(NUMERIC_VALS),
+                    ctx.rng.pick(REAL_VALS),
+                    ctx.rng.pick(TEXT_VALS),
+                    ctx.rng.pick(DATE_VALS),
+                    ctx.rng.pick(TS_VALS),
+                    ctx.rng.pick(IV_VALS),
                 ));
             }
             setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
         }
 
-        let (query, ordered) = gen_query(&mut rng);
+        let (query, ordered) = gen_query(&mut ctx);
         out.push(DiffCase {
             name: format!("fuzz_{seed}_{i}"),
             setup,

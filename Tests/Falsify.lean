@@ -502,8 +502,8 @@ def witnesses : List (Σ s, Plan P [] s) :=
     -- unique-key `DISTINCT` drop, and duplicate-insensitive `MIN(DISTINCT ...)`.
   , ⟨_, .filter (.aggregate scanA (.keys (.cons .here .nil))
       (.cons ⟨[.int], .count .int, .cons .here .nil, false, none, []⟩ .nil)) (.eq c0 (int 1))⟩
-  , ⟨_, .filter (.aggregate scanA (.keys (.cons .here .nil))
-      (.cons ⟨[.int], .sum8, .cons .here .nil, false, none, []⟩ .nil)) (.eq c0 (int 1))⟩
+  , ⟨_, .filter (.aggregate realValues (.keys (.cons .here .nil))
+      (.cons ⟨[.real], .sumR, .cons .here .nil, false, none, []⟩ .nil)) (.isNull (.var (.here .here)))⟩
   , ⟨_, .aggregate (.distinct scanA) (.keys (.cons .here .nil)) .nil⟩
   , ⟨_, .aggregate (.distinct scanA) (.keys (.cons .here .nil))
       (.cons ⟨[.int], .count .int, .cons .here .nil, true, none, []⟩ .nil)⟩

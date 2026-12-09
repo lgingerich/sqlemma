@@ -1198,7 +1198,7 @@ fn window_functions_end_to_end() {
                avg(val) OVER (PARTITION BY grp) \
                FROM w ORDER BY grp, ord, val";
     let q = query_of(&cat, &parse_statement(sql).unwrap()).unwrap();
-    let row = |g: &str, o, v, rn, r, dr, s_rows, s_range, avg| {
+    let row = |g: &str, o, v, rn, r, dr, s_rows, s_range, avg: &str| {
         vec![
             Value::Text(g.into()),
             Value::Int(o),
@@ -1208,7 +1208,7 @@ fn window_functions_end_to_end() {
             Value::Int(dr),
             Value::Int(s_rows),
             Value::Int(s_range),
-            Value::real(avg),
+            Value::numeric(avg),
         ]
     };
     assert_eq!(
@@ -1223,13 +1223,13 @@ fn window_functions_end_to_end() {
                 TypeName::Int,
                 TypeName::Int,
                 TypeName::Int,
-                TypeName::Real,
+                TypeName::Numeric,
             ],
             vec![
-                row("a", 1, 10, 1, 1, 1, 10, 30, 20.0),
-                row("a", 1, 20, 2, 1, 1, 30, 30, 20.0),
-                row("a", 2, 30, 3, 3, 2, 60, 60, 20.0),
-                row("b", 1, 5, 1, 1, 1, 5, 5, 5.0),
+                row("a", 1, 10, 1, 1, 1, 10, 30, "20.0000000000000000"),
+                row("a", 1, 20, 2, 1, 1, 30, 30, "20.0000000000000000"),
+                row("a", 2, 30, 3, 3, 2, 60, 60, "20.0000000000000000"),
+                row("b", 1, 5, 1, 1, 1, 5, 5, "5.0000000000000000"),
             ]
         ))
     );

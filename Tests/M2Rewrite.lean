@@ -209,18 +209,26 @@ def aggMinReal : Plan P [] ([] ++ [.real]) :=
   .aggregate pReal .scalar (.cons ⟨[.real], .min .real, .cons .here .nil, true, none, []⟩ .nil)
 #guard (aggDupInsensitiveDrop aggMinReal).isNone = true
 
--- `filterPushAggregate`: pushes key-only filter; `.equiv` for `count`, `.refinesRemoveErr` for `sum8`
+-- `filterPushAggregate`: pushes key-only filter; `.equiv` for `count` and `sum8` (exact `Numeric`), `.refinesRemoveErr` for `sum4`
 def filterOverCountAgg : Plan P [] ([.int] ++ [.int]) :=
   .filter (.aggregate pL (.keys (.cons .here .nil))
       (.cons ⟨[.int], .count .int, .cons .here .nil, false, none, []⟩ .nil))
     (.eq c0 (int 1))
 #guard fires filterPushAggregate filterOverCountAgg = some (runBag filterOverCountAgg, .equiv)
 
-def filterOverSumAgg : Plan P [] ([.int] ++ [.real]) :=
+def filterOverSumAgg : Plan P [] ([.int] ++ [.numeric]) :=
   .filter (.aggregate pL (.keys (.cons .here .nil))
       (.cons ⟨[.int], .sum8, .cons .here .nil, false, none, []⟩ .nil))
     (.eq c0 (int 1))
-#guard (filterPushAggregate filterOverSumAgg).map Prod.snd = some .refinesRemoveErr
+#guard fires filterPushAggregate filterOverSumAgg = some (runBag filterOverSumAgg, .equiv)
+
+def pL4 : Plan P [] [.int4] :=
+  .values (.cons (.cons (int4 1) .nil) (.cons (.cons (int4 2) .nil) .nil))
+def filterOverSum4Agg : Plan P [] ([.int4] ++ [.int]) :=
+  .filter (.aggregate pL4 (.keys (.cons .here .nil))
+      (.cons ⟨[.int4], .sum4, .cons .here .nil, false, none, []⟩ .nil))
+    (.eq (.var (.here .here)) (int4 1))
+#guard (filterPushAggregate filterOverSum4Agg).map Prod.snd = some .refinesRemoveErr
 -- Refused when filter mentions aggregate output column (`c1`)
 def filterOnAggOut : Plan P [] ([.int] ++ [.int]) :=
   .filter (.aggregate pL (.keys (.cons .here .nil))

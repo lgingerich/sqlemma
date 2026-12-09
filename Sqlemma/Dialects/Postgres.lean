@@ -873,8 +873,8 @@ inductive StatKind where
   raising overflow at `2^63` rows, so `aggErrorFree` holds for `count`, `min` and `max`.
 * `sum4` (`SUM(int4)`) returns 64-bit `int` (`bigint`), checked for 64-bit overflow.
 * `sum8` (`SUM(int8)`), `avg4` (`AVG(int4)`), and `avg8` (`AVG(int8)`) compute exact
-  integer sums and counts and return `real` (`float8`) — a deliberate M2 simplification
-  for PostgreSQL's `numeric` (exact `Int` accumulation preserves `aggPermInvariant`).
+  unbounded `Int` sums and counts and return exact `Numeric` (matching PostgreSQL manual
+  §9.21, Table 9.59), preserving both `aggPermInvariant = true` and `aggErrorFree = true`.
 * `sumR` (`SUM(real)`) and `avgR` (`AVG(real)`) accumulate left-to-right with checked
   `float8` arithmetic (`aggPermInvariant = false`, `aggErrorFree = false`).
 * `min t` and `max t` return `t` using `cmp t`; `aggPermInvariant` and
@@ -892,11 +892,11 @@ inductive AggOp : List Ty → Ty → Type where
   | countStar : AggOp [] .int
   | count (t : Ty) : AggOp [t] .int
   | sum4 : AggOp [.int4] .int
-  | sum8 : AggOp [.int] .real
+  | sum8 : AggOp [.int] .numeric
   | sumR : AggOp [.real] .real
   | sumN : AggOp [.numeric] .numeric
-  | avg4 : AggOp [.int4] .real
-  | avg8 : AggOp [.int] .real
+  | avg4 : AggOp [.int4] .numeric
+  | avg8 : AggOp [.int] .numeric
   | avgR : AggOp [.real] .real
   | avgN : AggOp [.numeric] .numeric
   | min (t : Ty) : AggOp [t] t
@@ -958,16 +958,6 @@ def foldNonNull {t : Ty} (pick : Val t → Val t → Val t) : List (Args [t]) �
     match foldNonNull pick xs with
     | none => some x
     | some y => some (pick x y)
-
-/-- Convert an exact integer sum to `float8`, erroring if it overflows to `±Infinity`. -/
-def intSumToReal (s : Int) : Except Unit (Option Float) :=
-  let f := Float.ofInt s
-  if f.isInf then .error () else .ok (some f)
-
-/-- Average of an exact integer sum and positive count as `float8`. -/
-def intAvgToReal (s : Int) (n : Nat) : Except Unit (Option Float) :=
-  let f := Float.ofInt s
-  if f.isInf then .error () else divReal f (Float.ofNat n)
 
 /-- Exact integer `(sum, sumSq, count)` of non-`NULL` integer-valued arguments. -/
 def statCountInt {t : Ty} (toInt : Val t → Int) : List (Args [t]) → Int × Int × Nat
@@ -1080,7 +1070,7 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     if n == 0 then .ok none else checked s
   | .sum8, xs =>
     let (s, n) := sumCount8 xs
-    if n == 0 then .ok none else intSumToReal s
+    if n == 0 then .ok none else .ok (some ⟨s, 0⟩)
   | .sumR, xs => do
     match ← sumCountReal xs with
     | none => .ok none
@@ -1090,10 +1080,10 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     if n == 0 then .ok none else .ok (some s)
   | .avg4, xs =>
     let (s, n) := sumCount4 xs
-    if n == 0 then .ok none else intAvgToReal s n
+    if n == 0 then .ok none else .ok (some (divNumericNonZero ⟨s, 0⟩ ⟨Int.ofNat n, 0⟩))
   | .avg8, xs =>
     let (s, n) := sumCount8 xs
-    if n == 0 then .ok none else intAvgToReal s n
+    if n == 0 then .ok none else .ok (some (divNumericNonZero ⟨s, 0⟩ ⟨Int.ofNat n, 0⟩))
   | .avgR, xs => do
     match ← sumCountReal xs with
     | none => .ok none
@@ -1138,9 +1128,9 @@ def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
 
 /-- Whether `evalAgg` never fails. -/
 def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
-  | .countStar | .count _ | .sumN | .avgN | .min _ | .max _
+  | .countStar | .count _ | .sum8 | .sumN | .avg4 | .avg8 | .avgN | .min _ | .max _
   | .stat4 _ | .stat8 _ | .statN _ => true
-  | .sum4 | .sum8 | .sumR | .avg4 | .avg8 | .avgR | .statR _ => false
+  | .sum4 | .sumR | .avgR | .statR _ => false
 
 end Postgres
 

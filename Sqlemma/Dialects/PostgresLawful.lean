@@ -769,8 +769,8 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
     (hf : aggErrorFree f = true) (env : Unit) (xs : List (Args args)) :
     evalAgg env f xs ≠ .error () := by
   cases f with
-  | sum4 | sum8 | sumR | avg4 | avg8 | avgR | statR _ => cases hf
-  | sumN | avgN =>
+  | sum4 | sumR | avgR | statR _ => cases hf
+  | sum8 | sumN | avg4 | avg8 | avgN =>
     simp only [evalAgg]
     split <;> (intro h; cases h)
   | countStar | count _ | min | max | stat4 _ | stat8 _ | statN _ => intro h; cases h

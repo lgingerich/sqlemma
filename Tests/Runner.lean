@@ -484,9 +484,9 @@ def quantQ (q : String) (p pred : Json) : Json :=
   = r#"{"rows":{"rows":[[0]],"types":["int"]}}"#
 #guard withT (query (aggregate (scan "t") none [aggCall "sum" [1]]) 1) = unsupported "aggregate sum on text"
 #guard answer (query (aggregate (select [bool true]) none [aggCall "min" [0]]) 1) = unsupported "aggregate min on bool"
--- `SUM(int4)` returns `int`, `AVG(int4)` / `SUM(int)` return `real`.
+-- `SUM(int4)` returns `int`, `AVG(int4)` / `SUM(int)` return `numeric`.
 #guard answer (query (aggregate (values 1 [[int4 1], [int4 2], [nul]]) none [aggCall "sum" [0], aggCall "avg" [0]]) 2)
-  = r#"{"rows":{"rows":[[3,{"real":4609434218613702656}]],"types":["int","real"]}}"#
+  = r#"{"rows":{"rows":[[3,{"numeric":"1.5000000000000000"}]],"types":["int","numeric"]}}"#
 -- Ordering on a column that is not returned, with `NULLS LAST`, offset and fetch.
 #guard withT (query (project (scan "t") [col 1, col 0]) 1 [key 1 true false] (some 2) 1)
   = r#"{"rows":{"rows":[["a"],["a"]],"types":["text"]}}"#

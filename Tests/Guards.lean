@@ -692,7 +692,7 @@ def aggCount0 {s : Schema P} {t : Postgres.Ty} (c : Col s t) (dist : Bool := fal
   { args := [t], op := .count t, argCols := .cons c .nil, distinct := dist, filter := flt, order := [] }
 def aggSum4 {s : Schema P} (c : Col s .int4) (dist : Bool := false) : AggCall P s .int :=
   { args := [.int4], op := .sum4, argCols := .cons c .nil, distinct := dist, filter := none, order := [] }
-def aggAvg4 {s : Schema P} (c : Col s .int4) : AggCall P s .real :=
+def aggAvg4 {s : Schema P} (c : Col s .int4) : AggCall P s .numeric :=
   { args := [.int4], op := .avg4, argCols := .cons c .nil, distinct := false, filter := none, order := [] }
 def aggMin {s : Schema P} {t : Postgres.Ty} (c : Col s t) : AggCall P s t :=
   { args := [t], op := .min t, argCols := .cons c .nil, distinct := false, filter := none, order := [] }
@@ -734,7 +734,17 @@ def i4Plan : Plan P [] [.int4] :=
         (.cons (.cons (.lit none) .nil) .nil))))
 #guard run (.aggregate i4Plan .scalar
   (.cons (aggSum4 .here false) (.cons (aggSum4 .here true) (.cons (aggAvg4 .here) .nil))))
-  = some [["6", "5", "2.000000"]]
+  = some [["6", "5", "2.0000000000000000"]]
+-- `SUM(int8)` stays exact as `numeric` past `2^53` and `INT64_MAX`.
+def bigInt8Plan : Plan P [] [.int] :=
+  .values (.cons (.cons (.lit (some (9223372036854775807 : Int64))) .nil)
+    (.cons (.cons (.lit (some (1 : Int64))) .nil) .nil))
+#guard run (.aggregate bigInt8Plan .scalar
+  (.cons { args := [.int], op := .sum8, argCols := .cons .here .nil,
+           distinct := false, filter := none, order := [] }
+    (.cons { args := [.int], op := .avg8, argCols := .cons .here .nil,
+             distinct := false, filter := none, order := [] } .nil)))
+  = some [["9223372036854775808", "4611686018427387904"]]
 -- `SUM(real)` overflow propagates `.error ()`.
 def bigRealPlan : Plan P [] [.real] :=
   .values (.cons (.cons (.lit (some (1.0e308 : Float))) .nil)
@@ -1363,12 +1373,12 @@ def rowsWin11 : WinFrame := .rows (.preceding 1) (.following 1)
   (.cons ⟨.agg .sum8 (.cons colVal .nil) none, [.int], .cons colGrp .nil, [skValAsc], rowsUnbCur⟩
   (.cons ⟨.agg .sum8 (.cons colVal .nil) none, [.int], .cons colGrp .nil, [skValAsc], defaultFrame⟩ .nil)))
   = some [
-      ["1", "10", "10.000000", "20.000000"],
-      ["1", "10", "20.000000", "20.000000"],
-      ["1", "20", "40.000000", "40.000000"],
-      ["2", "5", "5.000000", "5.000000"],
-      ["NULL", "7", "7.000000", "7.000000"],
-      ["NULL", "NULL", "7.000000", "7.000000"]]
+      ["1", "10", "10", "20"],
+      ["1", "10", "20", "20"],
+      ["1", "20", "40", "40"],
+      ["2", "5", "5", "5"],
+      ["NULL", "7", "7", "7"],
+      ["NULL", "NULL", "7", "7"]]
 
 -- Sliding frame `ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING` and multiple calls with different
 -- `PARTITION BY` / `ORDER BY` re-attached to the same input row

@@ -952,7 +952,8 @@ view = 240
 pass = 9005
 
 [files."test/random/aggregates/slt_good_0.test".unsupported]
-"implicit cast real to int" = 125
+"implicit cast numeric to int" = 35
+"implicit cast real to int" = 90
 
 [files."test/random/aggregates/slt_good_1.test"]
 pass = 9037
@@ -1732,13 +1733,15 @@ pass = 8958
 pass = 9826
 
 [files."test/random/expr/slt_good_0.test".unsupported]
-"implicit cast real to int" = 185
+"implicit cast numeric to int" = 61
+"implicit cast real to int" = 124
 
 [files."test/random/expr/slt_good_1.test"]
 pass = 9844
 
 [files."test/random/expr/slt_good_1.test".unsupported]
-"implicit cast real to int" = 168
+"implicit cast numeric to int" = 22
+"implicit cast real to int" = 146
 
 [files."test/random/expr/slt_good_10.test"]
 pass = 9793
@@ -1924,7 +1927,8 @@ pass = 9805
 pass = 9848
 
 [files."test/random/expr/slt_good_2.test".unsupported]
-"implicit cast real to int" = 164
+"implicit cast numeric to int" = 54
+"implicit cast real to int" = 110
 
 [files."test/random/expr/slt_good_20.test"]
 pass = 9834
@@ -3289,22 +3293,13 @@ pass = 8861
 "implicit cast real to int" = 116
 
 [files."test/select1.test"]
-pass = 701
-
-[files."test/select1.test".unsupported]
-"function abs/1" = 330
+pass = 1031
 
 [files."test/select2.test"]
-pass = 704
-
-[files."test/select2.test".unsupported]
-"function abs/1" = 327
+pass = 1031
 
 [files."test/select3.test"]
-pass = 2261
-
-[files."test/select3.test".unsupported]
-"function abs/1" = 1090
+pass = 3351
 
 [files."test/select4.test"]
 pass = 2874

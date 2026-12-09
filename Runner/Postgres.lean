@@ -448,12 +448,12 @@ def resolveAgg (name : String) (args : List Ty) :
   | "countStar", [] => pure ⟨.int, .countStar⟩
   | "count", [t] => pure ⟨.int, .count t⟩
   | "sum", [.int4] => pure ⟨.int, .sum4⟩
-  | "sum", [.int] => pure ⟨.real, .sum8⟩
+  | "sum", [.int] => pure ⟨.numeric, .sum8⟩
   | "sum", [.real] => pure ⟨.real, .sumR⟩
   | "sum", [.numeric] => pure ⟨.numeric, .sumN⟩
   | "sum", [t] => throw (.unsupported s!"aggregate sum on {tyName t}")
-  | "avg", [.int4] => pure ⟨.real, .avg4⟩
-  | "avg", [.int] => pure ⟨.real, .avg8⟩
+  | "avg", [.int4] => pure ⟨.numeric, .avg4⟩
+  | "avg", [.int] => pure ⟨.numeric, .avg8⟩
   | "avg", [.real] => pure ⟨.real, .avgR⟩
   | "avg", [.numeric] => pure ⟨.numeric, .avgN⟩
   | "avg", [t] => throw (.unsupported s!"aggregate avg on {tyName t}")

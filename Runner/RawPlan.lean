@@ -253,13 +253,7 @@ def aggCall (j : Json) : M RawAggCall := do
            distinct := ← boolField j "distinct", filter := filt,
            order := ← (← elems (← field j "order")).mapM sortKey }
 
-/-- Decode a window frame mode. -/
-def frameMode : String → M FrameMode
-  | "rows" => pure .rows
-  | "range" => pure .range
-  | m => throw s!"unknown frame mode `{m}`"
-
-/-- Decode a window frame bound. -/
+/-- Decode a `ROWS` window frame bound. -/
 def frameBound (j : Json) : M FrameBound :=
   match j with
   | .str "unboundedPreceding" => pure .unboundedPreceding
@@ -273,12 +267,24 @@ def frameBound (j : Json) : M FrameBound :=
     | "following" => return .following (← v.getNat?)
     | _ => throw s!"unknown frame bound `{k}`"
 
+/-- Decode a `RANGE` window frame bound (value-offset bounds are not representable). -/
+def rangeBound (j : Json) : M RangeBound :=
+  match j with
+  | .str "unboundedPreceding" => pure .unboundedPreceding
+  | .str "currentRow" => pure .currentRow
+  | .str "unboundedFollowing" => pure .unboundedFollowing
+  | .str s => throw s!"unknown range frame bound `{s}`"
+  | _ => throw "range frame does not support offset bounds"
+
 /-- Decode a window frame. -/
 def winFrame (j : Json) : M WinFrame := do
   onlyFields "a window frame" j ["mode", "startBound", "endBound"]
-  return { mode := ← frameMode (← strField j "mode"),
-           startBound := ← frameBound (← field j "startBound"),
-           endBound := ← frameBound (← field j "endBound") }
+  match ← strField j "mode" with
+  | "rows" =>
+    return .rows (← frameBound (← field j "startBound")) (← frameBound (← field j "endBound"))
+  | "range" =>
+    return .range (← rangeBound (← field j "startBound")) (← rangeBound (← field j "endBound"))
+  | m => throw s!"unknown frame mode `{m}`"
 
 /-- Decode a window function. -/
 def winFn (j : Json) : M RawWinFn :=

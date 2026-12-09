@@ -1335,9 +1335,9 @@ def colGrp : Col II .int := .here
 def colVal : Col II .int := .there .here
 def skValAsc : SortKey II := ⟨.int, colVal, false, false⟩
 def skGrpAsc : SortKey II := ⟨.int, colGrp, false, false⟩
-def defaultFrame : WinFrame := ⟨.range, .unboundedPreceding, .currentRow⟩
-def rowsUnbCur : WinFrame := ⟨.rows, .unboundedPreceding, .currentRow⟩
-def rowsWin11 : WinFrame := ⟨.rows, .preceding 1, .following 1⟩
+def defaultFrame : WinFrame := .range .unboundedPreceding .currentRow
+def rowsUnbCur : WinFrame := .rows .unboundedPreceding .currentRow
+def rowsWin11 : WinFrame := .rows (.preceding 1) (.following 1)
 
 -- Empty input produces empty output
 #guard run (.window winEmpty

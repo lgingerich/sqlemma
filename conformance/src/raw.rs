@@ -371,15 +371,7 @@ pub struct RawAggCall {
     pub order: Vec<SortKey>,
 }
 
-/// The framing mode of a window specification (`FrameMode` in Core).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RawFrameMode {
-    Rows,
-    Range,
-}
-
-/// One endpoint of a window frame (`FrameBound` in Core).
+/// One endpoint of a `ROWS` window frame (`FrameBound` in Core).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RawFrameBound {
@@ -390,13 +382,29 @@ pub enum RawFrameBound {
     UnboundedFollowing,
 }
 
-/// A window frame specification (`WinFrame` in Core).
+/// One endpoint of a `RANGE` window frame (`RangeBound` in Core).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RawWinFrame {
-    pub mode: RawFrameMode,
-    pub start_bound: RawFrameBound,
-    pub end_bound: RawFrameBound,
+pub enum RawRangeBound {
+    UnboundedPreceding,
+    CurrentRow,
+    UnboundedFollowing,
+}
+
+/// A window frame specification (`WinFrame` in Core).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "mode", rename_all = "lowercase")]
+pub enum RawWinFrame {
+    #[serde(rename_all = "camelCase")]
+    Rows {
+        start_bound: RawFrameBound,
+        end_bound: RawFrameBound,
+    },
+    #[serde(rename_all = "camelCase")]
+    Range {
+        start_bound: RawRangeBound,
+        end_bound: RawRangeBound,
+    },
 }
 
 /// A window function over columns of the window node's input plan (`RawWinFn` in Runner).

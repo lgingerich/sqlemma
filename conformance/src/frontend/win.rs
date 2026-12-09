@@ -12,7 +12,7 @@ use super::query::sort_key;
 use super::scope::Scope;
 use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
 use crate::raw::{
-    AggOp, RawExpr, RawFrameBound, RawFrameMode, RawPlan, RawWinCall, RawWinFn, RawWinFrame,
+    AggOp, RawExpr, RawFrameBound, RawPlan, RawRangeBound, RawWinCall, RawWinFn, RawWinFrame,
 };
 
 /// Sentinel offset for placeholder window-column references while `SELECT` and `ORDER BY`
@@ -150,16 +150,13 @@ fn translate_win_subexpr(
     }
 }
 
-/// Translate a window frame bound in `mode`.
-fn translate_frame_bound(mode: RawFrameMode, b: &WindowFrameBound) -> Result<RawFrameBound> {
+/// Translate a `ROWS` window frame bound.
+fn translate_rows_bound(b: &WindowFrameBound) -> Result<RawFrameBound> {
     match b {
         WindowFrameBound::CurrentRow => Ok(RawFrameBound::CurrentRow),
         WindowFrameBound::Preceding(None) => Ok(RawFrameBound::UnboundedPreceding),
         WindowFrameBound::Following(None) => Ok(RawFrameBound::UnboundedFollowing),
         WindowFrameBound::Preceding(Some(e)) => {
-            if mode == RawFrameMode::Range {
-                return unsupported("range frame with offset");
-            }
             let Some(k) = integer_constant(e) else {
                 return unsupported("non-constant frame offset");
             };
@@ -169,9 +166,6 @@ fn translate_frame_bound(mode: RawFrameMode, b: &WindowFrameBound) -> Result<Raw
             Ok(RawFrameBound::Preceding(n))
         }
         WindowFrameBound::Following(Some(e)) => {
-            if mode == RawFrameMode::Range {
-                return unsupported("range frame with offset");
-            }
             let Some(k) = integer_constant(e) else {
                 return unsupported("non-constant frame offset");
             };
@@ -179,6 +173,18 @@ fn translate_frame_bound(mode: RawFrameMode, b: &WindowFrameBound) -> Result<Raw
                 return fail("frame offset must not be negative");
             };
             Ok(RawFrameBound::Following(n))
+        }
+    }
+}
+
+/// Translate a `RANGE` window frame bound (value-offset bounds are unsupported).
+fn translate_range_bound(b: &WindowFrameBound) -> Result<RawRangeBound> {
+    match b {
+        WindowFrameBound::CurrentRow => Ok(RawRangeBound::CurrentRow),
+        WindowFrameBound::Preceding(None) => Ok(RawRangeBound::UnboundedPreceding),
+        WindowFrameBound::Following(None) => Ok(RawRangeBound::UnboundedFollowing),
+        WindowFrameBound::Preceding(Some(_)) | WindowFrameBound::Following(Some(_)) => {
+            unsupported("range frame with offset")
         }
     }
 }
@@ -192,41 +198,56 @@ fn translate_frame(frame: Option<&WindowFrame>) -> Result<RawWinFrame> {
         end_bound,
     }) = frame
     else {
-        return Ok(RawWinFrame {
-            mode: RawFrameMode::Range,
-            start_bound: RawFrameBound::UnboundedPreceding,
-            end_bound: RawFrameBound::CurrentRow,
+        return Ok(RawWinFrame::Range {
+            start_bound: RawRangeBound::UnboundedPreceding,
+            end_bound: RawRangeBound::CurrentRow,
         });
     };
-    let mode = match units {
-        WindowFrameUnits::Rows => RawFrameMode::Rows,
-        WindowFrameUnits::Range => RawFrameMode::Range,
-        WindowFrameUnits::Groups => return unsupported("window frame groups"),
-    };
-    let start = translate_frame_bound(mode, start_bound)?;
-    let end = match end_bound {
-        Some(eb) => translate_frame_bound(mode, eb)?,
-        None => RawFrameBound::CurrentRow,
-    };
-    if start == RawFrameBound::UnboundedFollowing {
-        return fail("frame start cannot be UNBOUNDED FOLLOWING");
+    match units {
+        WindowFrameUnits::Rows => {
+            let start = translate_rows_bound(start_bound)?;
+            let end = match end_bound {
+                Some(eb) => translate_rows_bound(eb)?,
+                None => RawFrameBound::CurrentRow,
+            };
+            if start == RawFrameBound::UnboundedFollowing {
+                return fail("frame start cannot be UNBOUNDED FOLLOWING");
+            }
+            if end == RawFrameBound::UnboundedPreceding {
+                return fail("frame end cannot be UNBOUNDED PRECEDING");
+            }
+            if start == RawFrameBound::CurrentRow && matches!(end, RawFrameBound::Preceding(_)) {
+                return fail("frame starting from current row cannot have preceding rows");
+            }
+            if matches!(start, RawFrameBound::Following(_))
+                && matches!(end, RawFrameBound::Preceding(_) | RawFrameBound::CurrentRow)
+            {
+                return fail("frame starting from following row cannot have preceding rows");
+            }
+            Ok(RawWinFrame::Rows {
+                start_bound: start,
+                end_bound: end,
+            })
+        }
+        WindowFrameUnits::Range => {
+            let start = translate_range_bound(start_bound)?;
+            let end = match end_bound {
+                Some(eb) => translate_range_bound(eb)?,
+                None => RawRangeBound::CurrentRow,
+            };
+            if start == RawRangeBound::UnboundedFollowing {
+                return fail("frame start cannot be UNBOUNDED FOLLOWING");
+            }
+            if end == RawRangeBound::UnboundedPreceding {
+                return fail("frame end cannot be UNBOUNDED PRECEDING");
+            }
+            Ok(RawWinFrame::Range {
+                start_bound: start,
+                end_bound: end,
+            })
+        }
+        WindowFrameUnits::Groups => unsupported("window frame groups"),
     }
-    if end == RawFrameBound::UnboundedPreceding {
-        return fail("frame end cannot be UNBOUNDED PRECEDING");
-    }
-    if start == RawFrameBound::CurrentRow && matches!(end, RawFrameBound::Preceding(_)) {
-        return fail("frame starting from current row cannot have preceding rows");
-    }
-    if matches!(start, RawFrameBound::Following(_))
-        && matches!(end, RawFrameBound::Preceding(_) | RawFrameBound::CurrentRow)
-    {
-        return fail("frame starting from following row cannot have preceding rows");
-    }
-    Ok(RawWinFrame {
-        mode,
-        start_bound: start,
-        end_bound: end,
-    })
 }
 
 /// Translate the window function name, arguments, and optional `FILTER` clause into a [`RawWinFn`].

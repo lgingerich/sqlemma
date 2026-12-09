@@ -824,7 +824,9 @@ def windowPlan (input : Json) (calls : List Json) : Json :=
 def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
 
 #guard parseRequest (query (windowPlan (scan "t") [winCall "rowNumber" [0] [] defWinFrame]) 3)
-  matches .ok (.query ⟨.window (.scan "t") [⟨.rowNumber, [0], [], ⟨.range, .unboundedPreceding, .currentRow⟩⟩], [], none, 0, 3⟩)
+  matches .ok (.query ⟨.window (.scan "t") [⟨.rowNumber, [0], [], .range .unboundedPreceding .currentRow⟩], [], none, 0, 3⟩)
+#guard answer (query (windowPlan (scan "t") [winCall "rowNumber" [] [] (winFrame "range" (json% {"preceding": 1}) "currentRow")]) 3)
+  = malformed "range frame does not support offset bounds"
 #guard answer (query (json% {"window": {"input": $(scan "t"), "calls": [], "extra": 1}}) 2)
   = malformed "unknown field `extra` in `window`"
 #guard answer (query (windowPlan (scan "t") [json% {"fn": "rank", "partitionBy": [], "orderBy": [], "frame": $(defWinFrame), "extra": 1}]) 3)

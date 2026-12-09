@@ -234,14 +234,7 @@ inductive AggCalls (D : Dialect) (s : Schema D) : Schema D → Type where
   | nil : AggCalls D s []
   | cons {r : D.Ty} {rs : Schema D} : AggCall D s r → AggCalls D s rs → AggCalls D s (r :: rs)
 
-/-- The framing mode of a window specification (`SPEC.md` §4.2): physical row
-offsets (`rows`) or peer-group ordering (`range`). -/
-inductive FrameMode where
-  | rows
-  | range
-  deriving DecidableEq, Repr
-
-/-- One endpoint of a window frame (`SPEC.md` §4.2). -/
+/-- One endpoint of a `ROWS` window frame (`SPEC.md` §4.2). -/
 inductive FrameBound where
   | unboundedPreceding
   | preceding (n : Nat)
@@ -250,11 +243,20 @@ inductive FrameBound where
   | unboundedFollowing
   deriving DecidableEq, Repr
 
-/-- A window frame specification: mode and start/end bounds (`SPEC.md` §4.2). -/
-structure WinFrame where
-  mode : FrameMode
-  startBound : FrameBound
-  endBound : FrameBound
+/-- One endpoint of a `RANGE` window frame (`SPEC.md` §4.2). Value-offset `RANGE`
+bounds (`<expr> PRECEDING`/`FOLLOWING`) are not yet modeled, so they are
+unrepresentable here rather than silently treated as peer-group boundaries. -/
+inductive RangeBound where
+  | unboundedPreceding
+  | currentRow
+  | unboundedFollowing
+  deriving DecidableEq, Repr
+
+/-- A window frame specification (`SPEC.md` §4.2): either row-offset (`rows`)
+or peer-group (`range`) framing with mode-appropriate bounds. -/
+inductive WinFrame where
+  | rows (startBound endBound : FrameBound)
+  | range (startBound endBound : RangeBound)
   deriving DecidableEq, Repr
 
 /-- A window function applied to columns of schema `s`, returning type `ret`
@@ -312,33 +314,29 @@ def groupPeerRuns {s : Schema D} (keys : List (SortKey s)) :
 /-- Compute the half-open frame slice `[lo, hiEnd)` for row `i` within a
 partition of length `n` whose current peer group occupies `[peerStart, peerEnd)`. -/
 def winFrameRange (frame : WinFrame) (n i peerStart peerEnd : Nat) : Nat × Nat :=
-  match frame.mode with
-  | .rows =>
-    let lo := match frame.startBound with
+  match frame with
+  | .rows startBound endBound =>
+    let lo := match startBound with
       | .unboundedPreceding => 0
       | .preceding k => i - k
       | .currentRow => i
       | .following k => i + k
       | .unboundedFollowing => n
-    let hiEnd := match frame.endBound with
+    let hiEnd := match endBound with
       | .unboundedPreceding => 0
       | .preceding k => if k ≤ i then i + 1 - k else 0
       | .currentRow => i + 1
       | .following k => min n (i + 1 + k)
       | .unboundedFollowing => n
     (lo, hiEnd)
-  | .range =>
-    let lo := match frame.startBound with
+  | .range startBound endBound =>
+    let lo := match startBound with
       | .unboundedPreceding => 0
-      | .preceding _ => peerStart
       | .currentRow => peerStart
-      | .following _ => peerEnd
       | .unboundedFollowing => n
-    let hiEnd := match frame.endBound with
+    let hiEnd := match endBound with
       | .unboundedPreceding => 0
-      | .preceding _ => peerStart
       | .currentRow => peerEnd
-      | .following _ => peerEnd
       | .unboundedFollowing => n
     (lo, hiEnd)
 

@@ -885,74 +885,124 @@ impl Rng {
     }
 }
 
-/// **Layer 3:** Deterministic seeded grammar-based SQL query generator over small tables with
-/// `NULL`s and duplicates, covering joins, `GROUP BY` / `ROLLUP` / `GROUPING SETS`, `OVER`
-/// windows, `WITH` CTEs, and `UNION ALL`.
+/// **Layer 3:** Deterministic seeded grammar-based SQL query generator over small multi-type
+/// tables with `NULL`s, duplicates, and boundary values. Covers 12 query families: joins,
+/// `GROUP BY` / `ROLLUP` / `CUBE` / `GROUPING SETS` / `FILTER`, `OVER` windows + frames,
+/// chained `WITH` CTEs, set operations with type widening, correlated/uncorrelated subqueries,
+/// temporal arithmetic + `EXTRACT`, `CHAR(n)` / `bpchar`, `NUMERIC` arithmetic + casts, `float8`
+/// stats, `DISTINCT` + `LIMIT`/`OFFSET`, and nested `CASE` / 3VL / `LIKE ... ESCAPE`.
 #[must_use]
 #[expect(
     clippy::too_many_lines,
-    reason = "grammar templates for 5 query shapes"
+    reason = "grammar templates for 12 rich SQL query families"
 )]
 pub fn fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
     let mut rng = Rng::new(seed);
     let mut out = Vec::with_capacity(count);
-    let int_vals = ["NULL", "0", "1", "-1", "2", "10", "-10"];
-    let num_vals = ["NULL", "0.0", "1.50", "-2.25", "10.00", "0.005"];
-    let txt_vals = ["NULL", "'a'", "'b'", "'ab'", "''", "'A'"];
+    let int_vals = [
+        "NULL",
+        "0",
+        "1",
+        "-1",
+        "2",
+        "10",
+        "-10",
+        "2147483647",
+        "-2147483648",
+    ];
+    let big_vals = ["NULL", "0", "1", "-1", "10000000000", "-10000000000"];
+    let num_vals = [
+        "NULL", "0.0", "1.50", "-2.25", "0.005", "0.0001", "100.00", "-0.005", "123.456",
+    ];
+    let real_vals = ["NULL", "0.0", "-0.0", "1.5", "-2.5", "1e-100", "1e100"];
+    let txt_vals = [
+        "NULL", "'a'", "'b'", "'ab'", "''", "'A'", "'a%'", "'a_'", "'  a  '",
+    ];
+    let chr_vals = ["NULL", "'a'", "'a '", "'ab'", "'ab  '", "''"];
+    let date_vals = [
+        "NULL",
+        "DATE '2000-01-01'",
+        "DATE '2024-02-29'",
+        "DATE '2024-01-31'",
+        "DATE '1999-12-31'",
+    ];
     let preds = [
         "t1.a > 0",
         "t1.a IS NULL",
         "t1.a IS NOT NULL",
         "t1.a BETWEEN -1 AND 2",
         "t1.s LIKE 'a%'",
+        "t1.s LIKE 'a!%' ESCAPE '!'",
         "t1.n >= 0",
         "t1.a = 1 OR t1.s = 'b'",
         "NOT (t1.a < 0)",
+        "t1.c = 'a'",
+        "t1.d >= DATE '2024-01-01'",
     ];
     let aggs = [
         "count(*)",
         "count(t1.a)",
+        "count(DISTINCT t1.a)",
         "sum(t1.a)",
+        "sum(t1.n)",
         "avg(t1.n)",
         "min(t1.s)",
         "max(t1.a)",
         "stddev_samp(t1.n)",
-        "var_pop(t1.a)",
+        "stddev_pop(t1.r)",
+        "var_samp(t1.a)",
+        "var_pop(t1.r)",
+        "count(t1.a) FILTER (WHERE t1.a > 0)",
     ];
     let win_fns = [
-        "row_number() OVER (PARTITION BY t1.s ORDER BY t1.a)",
-        "rank() OVER (PARTITION BY t1.s ORDER BY t1.a)",
+        "row_number() OVER (PARTITION BY t1.s ORDER BY t1.a DESC NULLS FIRST)",
+        "rank() OVER (PARTITION BY t1.s ORDER BY t1.a ASC NULLS LAST)",
         "dense_rank() OVER (ORDER BY t1.a)",
-        "sum(t1.a) OVER (PARTITION BY t1.s ORDER BY t1.a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)",
-        "count(t1.a) OVER (PARTITION BY t1.s)",
+        "sum(t1.n) OVER (PARTITION BY t1.s ORDER BY t1.a ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING)",
+        "sum(t1.n) OVER (PARTITION BY t1.s ORDER BY t1.a RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+        "count(t1.a) FILTER (WHERE t1.a IS NOT NULL) OVER (PARTITION BY t1.s ORDER BY t1.a ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING)",
+        "avg(t1.n) OVER (PARTITION BY t1.s ORDER BY t1.a ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING)",
+    ];
+    let date_parts = ["YEAR", "MONTH", "DAY", "QUARTER", "DOW", "DOY"];
+    let intervals = [
+        "INTERVAL '1 month'",
+        "INTERVAL '2 days'",
+        "INTERVAL '1 year 1 month'",
+        "INTERVAL '-1 month'",
     ];
 
     for i in 0..count {
         let mut setup = vec![
-            "CREATE TABLE t1(a INT, n NUMERIC, s TEXT)".to_owned(),
-            "CREATE TABLE t2(a INT, s TEXT)".to_owned(),
+            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), d DATE)".to_owned(),
+            "CREATE TABLE t2(a INT, n NUMERIC, s TEXT, d DATE)".to_owned(),
         ];
-        let n1 = (rng.next_u64() % 5) as usize;
+        let n1 = (rng.next_u64() % 6) as usize;
         if n1 > 0 {
             let mut rows = Vec::with_capacity(n1);
             for _ in 0..n1 {
                 rows.push(format!(
-                    "({}, {}, {})",
+                    "({}, {}, {}, {}, {}, {}, {})",
                     rng.pick(&int_vals),
+                    rng.pick(&big_vals),
                     rng.pick(&num_vals),
-                    rng.pick(&txt_vals)
+                    rng.pick(&real_vals),
+                    rng.pick(&txt_vals),
+                    rng.pick(&chr_vals),
+                    rng.pick(&date_vals),
                 ));
             }
             setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
         }
-        let n2 = (rng.next_u64() % 4) as usize;
+        let n2 = (rng.next_u64() % 5) as usize;
         if n2 > 0 {
             let mut rows = Vec::with_capacity(n2);
             for _ in 0..n2 {
                 rows.push(format!(
-                    "({}, {})",
+                    "({}, {}, {}, {})",
                     rng.pick(&int_vals),
-                    rng.pick(&txt_vals)
+                    rng.pick(&num_vals),
+                    rng.pick(&txt_vals),
+                    rng.pick(&date_vals),
                 ));
             }
             setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
@@ -964,62 +1014,138 @@ pub fn fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
             String::new()
         };
 
-        let query = match i % 5 {
+        let query = match i % 12 {
             0 => {
-                // Plain select with join & expressions
-                let join = if rng.gen_bool() {
-                    "LEFT JOIN"
-                } else {
-                    "INNER JOIN"
-                };
+                // Joins + scalar functions + COALESCE/NULLIF/CASE
+                let join = rng.pick(&["INNER JOIN", "LEFT JOIN", "FULL JOIN"]);
                 format!(
-                    "SELECT t1.a, upper(t1.s), round(t1.n, 1), t2.s FROM t1 {join} t2 ON t1.a = t2.a{where_clause}"
+                    "SELECT t1.a, COALESCE(t1.s, t2.s, 'none'), NULLIF(t1.a, 0), \
+                     upper(t1.s), lower(t2.s), substring(t1.s FROM 1 FOR 2), \
+                     round(t1.n, 1) FROM t1 {join} t2 ON t1.a = t2.a{where_clause}"
                 )
             }
             1 => {
-                // GROUP BY / ROLLUP / GROUPING SETS
+                // GROUP BY / ROLLUP / CUBE / GROUPING SETS + HAVING
                 let agg = rng.pick(&aggs);
-                if rng.gen_bool() {
-                    format!(
-                        "SELECT t1.s, GROUPING(t1.s), {agg} FROM t1{where_clause} GROUP BY ROLLUP(t1.s)"
-                    )
+                let having = if rng.gen_bool() {
+                    " HAVING count(*) >= 1"
                 } else {
-                    format!(
-                        "SELECT t1.a, t1.s, GROUPING(t1.a, t1.s), {agg} FROM t1{where_clause} GROUP BY GROUPING SETS ((t1.a), (t1.s), ())"
-                    )
+                    ""
+                };
+                match rng.next_u64() % 3 {
+                    0 => format!(
+                        "SELECT t1.s, GROUPING(t1.s), {agg} FROM t1{where_clause} GROUP BY ROLLUP(t1.s){having}"
+                    ),
+                    1 => format!(
+                        "SELECT t1.a, t1.s, GROUPING(t1.a, t1.s), {agg} FROM t1{where_clause} GROUP BY CUBE(t1.a, t1.s){having}"
+                    ),
+                    _ => format!(
+                        "SELECT t1.a, t1.s, GROUPING(t1.a, t1.s), {agg} FROM t1{where_clause} GROUP BY GROUPING SETS ((t1.a), (t1.s), ()){having}"
+                    ),
                 }
             }
             2 => {
-                // Window functions
+                // Window functions + frames + FILTER
                 let wf = rng.pick(&win_fns);
                 format!("SELECT t1.a, t1.s, {wf} FROM t1{where_clause}")
             }
             3 => {
-                // Non-recursive WITH CTE + aggregate
+                // Chained non-recursive WITH CTEs + aggregate
                 let agg = rng.pick(&aggs);
                 format!(
-                    "WITH c AS (SELECT t1.a, t1.n, t1.s FROM t1{where_clause}) \
-                     SELECT t1.s, {agg} FROM c AS t1 GROUP BY t1.s"
+                    "WITH c1 AS (SELECT t1.a, t1.n, t1.r, t1.s FROM t1{where_clause}), \
+                     c2 AS (SELECT a, n, r, upper(s) AS s FROM c1) \
+                     SELECT t1.s, {agg} FROM c2 AS t1 GROUP BY t1.s"
+                )
+            }
+            4 => {
+                // Set operations with type widening & complementary NULLs
+                let set_op = rng.pick(&["UNION ALL", "UNION", "INTERSECT", "EXCEPT"]);
+                if rng.gen_bool() {
+                    format!(
+                        "SELECT t1.a, t1.n, t1.s FROM t1{where_clause} {set_op} SELECT t2.a, t2.n, t2.s FROM t2"
+                    )
+                } else {
+                    format!(
+                        "SELECT t1.a, CAST(NULL AS TEXT) FROM t1{where_clause} {set_op} SELECT NULL, t2.s FROM t2"
+                    )
+                }
+            }
+            5 => {
+                // Correlated and uncorrelated subqueries (EXISTS, IN, NOT IN, scalar)
+                match rng.next_u64() % 5 {
+                    0 => "SELECT t1.a, t1.s FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a)".to_owned(),
+                    1 => "SELECT t1.a, t1.s FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s)".to_owned(),
+                    2 => "SELECT t1.a, t1.s FROM t1 WHERE t1.a IN (SELECT t2.a FROM t2)".to_owned(),
+                    3 => "SELECT t1.a, t1.s FROM t1 WHERE t1.a NOT IN (SELECT t2.a FROM t2)".to_owned(),
+                    _ => format!(
+                        "SELECT t1.a, (SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s) FROM t1{where_clause}"
+                    ),
+                }
+            }
+            6 => {
+                // Temporal arithmetic & EXTRACT
+                let part = rng.pick(&date_parts);
+                let iv = rng.pick(&intervals);
+                format!(
+                    "SELECT t1.d, t1.d + 5, t1.d - 3, t1.d + {iv}, \
+                     EXTRACT({part} FROM t1.d), EXTRACT(HOUR FROM CAST(t1.d AS TIMESTAMP)) \
+                     FROM t1{where_clause}"
+                )
+            }
+            7 => {
+                // CHAR(4) / bpchar comparisons, grouping, concatenation
+                format!(
+                    "SELECT t1.c, count(*), min(t1.c || t1.s) FROM t1{where_clause} GROUP BY t1.c"
+                )
+            }
+            8 => {
+                // NUMERIC arithmetic, division, modulo, rounding, and NUMERIC(p, s) casts
+                let op = rng.pick(&["+", "-", "*", "/", "%"]);
+                format!(
+                    "SELECT t1.n, t1.n {op} t2.n, round(t1.n, 2), round(t1.n, -1), \
+                     CAST(t1.n AS NUMERIC(7, 2)) AS num72 \
+                     FROM t1 INNER JOIN t2 ON t1.a = t2.a{where_clause}"
+                )
+            }
+            9 => {
+                // float8 (real) arithmetic, round, and casts
+                format!(
+                    "SELECT round(t1.r), abs(t1.r), CAST(t1.b AS DOUBLE PRECISION) \
+                     FROM t1{where_clause}"
+                )
+            }
+            10 => {
+                // DISTINCT + deterministic ORDER BY ... LIMIT ... OFFSET
+                let limit = (rng.next_u64() % 4) + 1;
+                let offset = rng.next_u64() % 2;
+                let nulls = if rng.gen_bool() {
+                    "NULLS FIRST"
+                } else {
+                    "NULLS LAST"
+                };
+                format!(
+                    "SELECT DISTINCT t1.a, t1.s FROM t1{where_clause} \
+                     ORDER BY t1.a DESC {nulls}, t1.s ASC {nulls} LIMIT {limit} OFFSET {offset}"
                 )
             }
             _ => {
-                // Set operation
-                let set_op = if rng.gen_bool() {
-                    "UNION ALL"
-                } else {
-                    "EXCEPT"
-                };
+                // Nested CASE WHEN + 3VL + LIKE ESCAPE
                 format!(
-                    "SELECT t1.a, t1.s FROM t1{where_clause} {set_op} SELECT t2.a, t2.s FROM t2"
+                    "SELECT t1.a, \
+                     CASE WHEN t1.a > 0 THEN 'pos' WHEN t1.a < 0 THEN 'neg' WHEN t1.a = 0 THEN 'zero' ELSE 'null' END, \
+                     t1.s LIKE 'a!%' ESCAPE '!', t1.s NOT LIKE '%b%' \
+                     FROM t1{where_clause}"
                 )
             }
         };
 
+        let ordered = i % 12 == 10;
         out.push(DiffCase {
             name: format!("fuzz_{seed}_{i}"),
             setup,
             query,
-            ordered: false,
+            ordered,
             expect_error_free: false,
         });
     }

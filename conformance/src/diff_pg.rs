@@ -115,32 +115,30 @@ impl PsqlOracle {
     }
 
     /// Parse `psql -A -t -P fieldsep=\x1f -P recordsep=\x1e -P null=__SQLEMMA_PG_NULL__` stdout.
+    /// `psql` separates rows with `recordsep` and terminates the result set with a trailing `\n`.
     #[must_use]
     pub fn parse_output(stdout: &str) -> Vec<Vec<Option<String>>> {
+        let body = stdout.strip_suffix('\n').unwrap_or(stdout);
+        let body = body.strip_suffix(PSQL_RECORD_SEP).unwrap_or(body);
+        if body.is_empty() && !stdout.contains(PSQL_RECORD_SEP) && stdout.is_empty() {
+            return Vec::new();
+        }
         if stdout.is_empty() {
             return Vec::new();
         }
-        let mut rows = Vec::new();
-        for raw_row in stdout.split(PSQL_RECORD_SEP) {
-            // `psql` terminates the last row with a trailing record separator.
-            if raw_row.is_empty() && rows.len() == stdout.matches(PSQL_RECORD_SEP).count() {
-                continue;
-            }
-            // Strip a single leading/trailing newline if `psql` emitted one around the separator.
-            let row = raw_row.strip_prefix('\n').unwrap_or(raw_row);
-            let cols = row
-                .split(PSQL_FIELD_SEP)
-                .map(|cell| {
-                    if cell == PSQL_NULL_SENTINEL {
-                        None
-                    } else {
-                        Some(cell.to_owned())
-                    }
-                })
-                .collect();
-            rows.push(cols);
-        }
-        rows
+        body.split(PSQL_RECORD_SEP)
+            .map(|row| {
+                row.split(PSQL_FIELD_SEP)
+                    .map(|cell| {
+                        if cell == PSQL_NULL_SENTINEL {
+                            None
+                        } else {
+                            Some(cell.to_owned())
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -730,7 +728,7 @@ pub fn boundary_cases() -> Vec<DiffCase> {
                 "CREATE TABLE t(a INT, b TEXT, v INT)",
                 "INSERT INTO t VALUES (1, 'x', 10), (1, 'y', 20), (NULL, 'x', 5)",
             ],
-            "SELECT a, b, GROUPING(a, b), sum(v) FROM t GROUP BY GROUPING SETS ((a), (b), ()) ORDER BY a, b",
+            "SELECT a, b, GROUPING(a, b), sum(v) FROM t GROUP BY GROUPING SETS ((a), (b), ()) ORDER BY a, b, GROUPING(a, b)",
             true,
         ),
         case(
@@ -1064,7 +1062,7 @@ mod tests {
             Vec::<Vec<Option<String>>>::new()
         );
         assert_eq!(
-            PsqlOracle::parse_output(&format!("{PSQL_NULL_SENTINEL}{PSQL_RECORD_SEP}")),
+            PsqlOracle::parse_output(&format!("{PSQL_NULL_SENTINEL}\n")),
             vec![vec![None]]
         );
         assert_eq!(
@@ -1073,7 +1071,7 @@ mod tests {
         );
         assert_eq!(
             PsqlOracle::parse_output(&format!(
-                "1{PSQL_FIELD_SEP}abc{PSQL_RECORD_SEP}{PSQL_NULL_SENTINEL}{PSQL_FIELD_SEP}t{PSQL_RECORD_SEP}"
+                "1{PSQL_FIELD_SEP}abc{PSQL_RECORD_SEP}{PSQL_NULL_SENTINEL}{PSQL_FIELD_SEP}t\n"
             )),
             vec![
                 vec![Some("1".into()), Some("abc".into())],

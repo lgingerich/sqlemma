@@ -331,6 +331,12 @@ fn run_diff_pg(
     println!("cases                {}", cases.len());
     println!("passed               {}", report.passed);
     println!("skipped unsupported  {}", report.skipped_unsupported);
+    if !report.skipped_by_reason.is_empty() {
+        println!("skipped by reason:");
+        for (reason, count) in &report.skipped_by_reason {
+            println!("  {count:>6}  {reason}");
+        }
+    }
     println!("mismatches           {}", report.mismatches.len());
     for m in &report.mismatches {
         println!("\n[{}] {}", m.kind, m.case.name);

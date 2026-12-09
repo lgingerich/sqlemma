@@ -43,10 +43,11 @@ pub(crate) fn outer_aggregate(cat: &Catalog, scope: &Scope, f: &Function) -> boo
 }
 
 /// Whether a SQL function call is an aggregate function (`COUNT`, `SUM`, `AVG`, `MIN`, `MAX`, or
-/// an unsupported aggregate such as `TOTAL`, `GROUP_CONCAT`, `STRING_AGG`).
+/// an unsupported aggregate such as `TOTAL`, `GROUP_CONCAT`, `STRING_AGG`, `STDDEV_SAMP`).
 pub(crate) fn is_aggregate_name(name: &str, arity: usize) -> bool {
     match name {
-        "count" | "sum" | "avg" | "total" | "group_concat" | "string_agg" => true,
+        "count" | "sum" | "avg" | "total" | "group_concat" | "string_agg" | "stddev"
+        | "stddev_samp" | "stddev_pop" | "variance" | "var_samp" | "var_pop" => true,
         // With several arguments `min` and `max` are scalar functions in some engines.
         "min" | "max" => arity == 1,
         _ => false,

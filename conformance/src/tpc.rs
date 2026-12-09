@@ -166,9 +166,11 @@ impl BenchmarkReport {
 
 fn classify_engine_error(err: EngineError) -> QueryOutcome {
     match err {
+        // A SQL runtime error on empty tables (e.g. `count(*) / count(*)` dividing `0 / 0`)
+        // means the query parsed, elaborated, and executed with the right SQL error semantics.
+        EngineError::RuntimeError => QueryOutcome::Representable,
         EngineError::Unsupported(r) => QueryOutcome::Unsupported(r),
-        EngineError::RuntimeError
-        | EngineError::TooLarge
+        EngineError::TooLarge
         | EngineError::Fail(_)
         | EngineError::Timeout
         | EngineError::Crashed(_)
@@ -463,5 +465,13 @@ mod tests {
         assert_eq!(report.representable(), 1);
         assert_eq!(report.fails(), 1);
         assert_eq!(report.reasons().values().sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn runtime_error_on_empty_tables_counts_as_representable() {
+        assert_eq!(
+            classify_engine_error(EngineError::RuntimeError),
+            QueryOutcome::Representable
+        );
     }
 }

@@ -1697,3 +1697,13 @@ fn with_cte_aliases_shadowing_subqueries_and_errors() {
         Err(Reject::Unsupported("recursive with".into()))
     );
 }
+
+#[test]
+fn unsupported_statistical_aggregate_does_not_fail_as_ungrouped_column() {
+    let cat = catalog();
+    let res = query_of(
+        &cat,
+        &parse_statement("SELECT a, stddev_samp(b) FROM t1 GROUP BY a").unwrap(),
+    );
+    assert_eq!(res, Err(Reject::Unsupported("aggregate".into())));
+}

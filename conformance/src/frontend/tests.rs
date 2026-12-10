@@ -2112,3 +2112,31 @@ fn bare_values_assigns_default_column_names() {
     assert_eq!(q3.width, 2);
     assert!(fails("SELECT column1 FROM (VALUES (1, 2)) AS v(x, y)").contains("unknown column"));
 }
+
+#[test]
+fn trailing_junk_after_numeric_literal_fails() {
+    for sql in [
+        "SELECT 123abc",
+        "SELECT 0.a",
+        "SELECT 0.0a",
+        "SELECT .0a",
+        "SELECT 0.0e1a",
+        "SELECT 0.0e",
+        "SELECT 1b",
+        "SELECT 1o",
+        "SELECT 1x",
+        "SELECT 123L",
+    ] {
+        assert_eq!(fails(sql), "trailing junk after numeric literal", "{sql}");
+    }
+    for sql in [
+        "SELECT 1e5",
+        "SELECT 1::int",
+        "SELECT 1 a",
+        "SELECT 1 + a FROM t1",
+        "SELECT 1, a FROM t1",
+        "SELECT 1.5e-2",
+    ] {
+        assert!(parse_statement(sql).is_ok(), "{sql}");
+    }
+}

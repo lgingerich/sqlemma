@@ -170,7 +170,10 @@ def simplifyRules : List String :=
   , "aggUniqueSimplify"
   , "aggDupInsensitiveDrop"
   , "limitZero"
-  , "limitNoneZero"
+  -- `limitNoneZero` is intentionally excluded from `normalize`: in PostgreSQL,
+  -- an inner subquery `ORDER BY` (modeled as `Plan.limit p keys none 0`) is
+  -- preserved under outer `LIMIT`, `DISTINCT ON`, and aggregates, so dropping
+  -- it changes the returned rows.
   , "projectId"
   ]
 

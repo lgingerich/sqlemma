@@ -11,6 +11,7 @@ use sqlparser::ast::{
 };
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::Parser;
+use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
 
 use super::expr::string_literal;
 use super::query::root;
@@ -125,13 +126,34 @@ const RECURSION_LIMIT: usize = 1000;
 /// The stack size a thread parsing corpus SQL needs at [`RECURSION_LIMIT`].
 pub const PARSER_STACK: usize = 256 << 20;
 
+/// Rejects trailing identifier characters immediately following a numeric literal (e.g. `123abc`,
+/// `0.a`, `0.0e`, `123L`), which PostgreSQL rejects as a syntax error but `sqlparser` splits into
+/// `Token::Number` followed immediately by `Token::Word` (or parses as a Hive/Spark `L` suffix).
+fn reject_trailing_numeric_junk(tokens: &[TokenWithSpan]) -> std::result::Result<(), Reject> {
+    let mut prev_was_number = false;
+    for tws in tokens {
+        if matches!(tws.token, Token::Number(_, true))
+            || (prev_was_number && matches!(tws.token, Token::Word(_)))
+        {
+            return Err(Reject::Fail("trailing junk after numeric literal".into()));
+        }
+        prev_was_number = matches!(tws.token, Token::Number(_, _));
+    }
+    Ok(())
+}
+
 /// Parses the SQL statements of a record with the PostgreSQL dialect. A `statement` record may
 /// hold several, separated by `;`, which the reference engine runs in order.
 pub fn parse_statements(sql: &str) -> std::result::Result<Vec<Statement>, Reject> {
-    let statements = Parser::new(&PostgreSqlDialect {})
+    let dialect = PostgreSqlDialect {};
+    let tokens = Tokenizer::new(&dialect, sql)
+        .tokenize_with_location()
+        .map_err(|e| Reject::Fail(format!("parse error: {e}")))?;
+    reject_trailing_numeric_junk(&tokens)?;
+    let statements = Parser::new(&dialect)
         .with_recursion_limit(RECURSION_LIMIT)
-        .try_with_sql(sql)
-        .and_then(|mut parser| parser.parse_statements())
+        .with_tokens_with_locations(tokens)
+        .parse_statements()
         .map_err(|e| Reject::Fail(format!("parse error: {e}")))?;
     if statements.is_empty() {
         return Err(Reject::Fail("no statement".into()));

@@ -167,6 +167,15 @@ private def corrExists : Plan P [] [.int] :=
 #guard (normalize [] .equiv 20 corrExists).1.hasDepJoin 20 = false
 #guard (normalize [] .equiv 20 corrExists).1 ≠ corrExists
 
+-- `normalize` preserves subquery `ORDER BY` (`Plan.limit p keys none 0`) at all guarantee levels
+-- so PostgreSQL queries whose outer `LIMIT` relies on inner ordering are not changed.
+private def orderedSubquery : Plan P [] [.int] :=
+  .limit scanA [⟨.int, .here, false, false⟩] none 0
+
+#guard (normalize [] .equiv 20 orderedSubquery).1 = orderedSubquery
+#guard (normalize [] .refines 20 orderedSubquery).1 = orderedSubquery
+#guard (normalize [] .refinesRemoveErr 20 orderedSubquery).1 = orderedSubquery
+
 /-! ## `checkEquiv` (M4.3) -/
 
 #guard checkEquiv [] 20 messyPlan (.distinct (.filter scanA isOne)) = .equal

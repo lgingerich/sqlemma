@@ -1278,7 +1278,7 @@ fn factor(env: &Env<'_>, f: &TableFactor) -> Result<(RawPlan, Scope)> {
             let (qualifier, columns) = aliased(alias.as_ref(), Some(table.clone()), columns)?;
             Ok((
                 RawPlan::Scan(table),
-                Scope::single(qualifier, columns)
+                Scope::table(qualifier, columns)
                     .with_outer(env.outer.clone())
                     .with_ctes(env.ctes_rc()),
             ))

@@ -14,6 +14,13 @@ pub(crate) struct CteBinding {
     pub(crate) columns: Vec<Option<Name>>,
 }
 
+/// PostgreSQL system columns present on every base table (`pg_attribute`, PG manual §5.5).
+const SYSTEM_COLUMNS: &[&str] = &["ctid", "tableoid", "xmin", "xmax", "cmin", "cmax"];
+
+fn is_system_column(name: &str) -> bool {
+    SYSTEM_COLUMNS.contains(&name)
+}
+
 /// One relation in a `FROM` clause.
 #[derive(Clone, Debug)]
 struct Rel {
@@ -22,6 +29,8 @@ struct Rel {
     qualifier: Option<Name>,
     /// Its column names; `None` for an unnamed derived column, which cannot be referenced.
     columns: Vec<Option<Name>>,
+    /// `true` for a base table (`RawPlan::Scan`), `false` for CTEs, derived tables, and `VALUES`.
+    is_table: bool,
 }
 
 /// The relations in scope, in `FROM` order; their columns are concatenated left to right. No
@@ -62,10 +71,23 @@ impl Rel {
 }
 
 impl Scope {
-    /// A scope holding one relation.
+    /// A scope holding one non-table relation (CTE or derived table).
     pub(crate) fn single(qualifier: Option<Name>, columns: Vec<Option<Name>>) -> Scope {
+        Self::one(qualifier, columns, false)
+    }
+
+    /// A scope holding one base table relation (which exposes PostgreSQL system columns).
+    pub(crate) fn table(qualifier: Option<Name>, columns: Vec<Option<Name>>) -> Scope {
+        Self::one(qualifier, columns, true)
+    }
+
+    fn one(qualifier: Option<Name>, columns: Vec<Option<Name>>, is_table: bool) -> Scope {
         Scope {
-            rels: vec![Rel { qualifier, columns }],
+            rels: vec![Rel {
+                qualifier,
+                columns,
+                is_table,
+            }],
             grouped: None,
             outer: None,
             ctes: Rc::default(),
@@ -155,12 +177,50 @@ impl Scope {
         }
     }
 
+    /// Whether this scope has a base table (`is_table = true`), matching `qualifier` if given.
+    fn has_base_table(&self, qualifier: Option<&str>) -> bool {
+        self.rels.iter().any(|rel| {
+            rel.is_table
+                && match qualifier {
+                    Some(q) => rel.qualifier.as_deref() == Some(q),
+                    None => true,
+                }
+        })
+    }
+
+    /// Whether `self` or any enclosing scope has a base table.
+    fn has_base_table_in_chain(&self) -> bool {
+        let mut scope = Some(self);
+        while let Some(s) = scope {
+            if s.has_base_table(None) {
+                return true;
+            }
+            scope = s.outer.as_deref();
+        }
+        false
+    }
+
+    /// Whether `self` or any enclosing scope has a relation whose qualifier is `name`.
+    fn has_qualifier_in_chain(&self, name: &str) -> bool {
+        let mut scope = Some(self);
+        while let Some(s) = scope {
+            if s.rels.iter().any(|r| r.qualifier.as_deref() == Some(name)) {
+                return true;
+            }
+            scope = s.outer.as_deref();
+        }
+        false
+    }
+
     /// The position of column `column` in this scope's own row, qualified by `qualifier` if
     /// given; enclosing query levels are not searched.
     pub(crate) fn resolve(&self, qualifier: Option<&str>, column: &str) -> Result<usize> {
         let lookup = self.lookup(qualifier, column);
         match lookup.found.as_slice() {
             [position] => Ok(*position),
+            [] if is_system_column(column) && self.has_base_table(qualifier) => {
+                Err(Reject::Unsupported(format!("system column {column}")))
+            }
             _ => Err(not_found(qualifier, column, &lookup)),
         }
     }
@@ -180,6 +240,20 @@ impl Scope {
                 ([], Some(outer)) if qualifier.is_none() || !lookup.qualifier_seen => {
                     scope = outer;
                     depth += 1;
+                }
+                ([], _) => {
+                    if is_system_column(column)
+                        && match qualifier {
+                            Some(_) => scope.has_base_table(qualifier),
+                            None => self.has_base_table_in_chain(),
+                        }
+                    {
+                        return Err(Reject::Unsupported(format!("system column {column}")));
+                    }
+                    if qualifier.is_none() && self.has_qualifier_in_chain(column) {
+                        return Err(Reject::Unsupported("whole-row reference".into()));
+                    }
+                    return Err(not_found(qualifier, column, &lookup));
                 }
                 _ => return Err(not_found(qualifier, column, &lookup)),
             }

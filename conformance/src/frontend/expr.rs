@@ -29,6 +29,17 @@ pub(crate) struct ExprCtx<'a> {
     pub(crate) order_aliases: &'a [(Option<Name>, RawExpr)],
 }
 
+/// PostgreSQL niladic SQL-value / session functions that parse as bare identifiers
+/// (PG manual §9.26).
+const NILADIC_SESSION_FUNCTIONS: &[&str] = &[
+    "current_schema",
+    "current_user",
+    "session_user",
+    "current_catalog",
+    "current_role",
+    "user",
+];
+
 /// Resolve an unqualified identifier `name` against `SELECT` output aliases (used as a fallback in
 /// compound `ORDER BY` expressions when `name` is not in `FROM`). Returns `Ok(None)` if no alias
 /// matches, `Ok(Some(expr))` if all matching aliases compute the same expression, and `Err(fail)`
@@ -289,6 +300,11 @@ pub(crate) fn expr_in(
                 Err(err) => {
                     if let Some(raw) = resolve_order_alias(mode.order_aliases, &name)? {
                         return Ok(raw);
+                    }
+                    if ident.quote_style.is_none()
+                        && NILADIC_SESSION_FUNCTIONS.contains(&name.as_str())
+                    {
+                        return unsupported(format!("niladic session function {name}"));
                     }
                     Err(err)
                 }

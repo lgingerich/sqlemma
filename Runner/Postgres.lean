@@ -218,6 +218,13 @@ def parseInterval (j : Json) : ElabM Interval := do
       else throw (.fail s!"interval literal ({m}m, {d}d, {u}us) is out of range")
     | _, _, _ => throw (.fail "an interval literal needs integer months, days, and usec")
 
+/-- Non-finite or wall-clock PostgreSQL temporal keywords outside the current stage. -/
+def isUnsupportedTemporalKeyword (s : String) : Bool :=
+  let low := (trimAscii s).toLower
+  low == "infinity" || low == "+infinity" || low == "-infinity" ||
+    low == "today" || low == "yesterday" || low == "tomorrow" ||
+    low == "now" || low == "allballs"
+
 /-- A literal's value: a 64-bit or 32-bit JSON integer, a string, a Boolean, a
 decimal/scientific float string, an exact decimal string, a date/timestamp string,
 or an interval object. -/
@@ -256,12 +263,20 @@ def lit : (t : Ty) → Json → ElabM (Val t)
   | .date, j => match j.getStr? with
     | .ok s => match parseDate s with
       | some d => pure d
-      | none => throw (.fail s!"invalid date literal {s}")
+      | none =>
+        if isUnsupportedTemporalKeyword s then
+          throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
+        else
+          throw (.fail s!"invalid date literal {s}")
     | .error _ => throw (.fail "a date literal needs a JSON string")
   | .timestamp, j => match j.getStr? with
     | .ok s => match parseTimestamp s with
       | some ts => pure ts
-      | none => throw (.fail s!"invalid timestamp literal {s}")
+      | none =>
+        if isUnsupportedTemporalKeyword s then
+          throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
+        else
+          throw (.fail s!"invalid timestamp literal {s}")
     | .error _ => throw (.fail "a timestamp literal needs a JSON string")
   | .interval, j => parseInterval j
 
@@ -302,10 +317,18 @@ def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
   | .text, .bpchar, (s : String) => some (pure s)
   | .text, .date, (s : String) => some (match parseDate s with
     | some d => pure d
-    | none => throw (.fail s!"invalid date literal {s}"))
+    | none =>
+      if isUnsupportedTemporalKeyword s then
+        throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
+      else
+        throw (.fail s!"invalid date literal {s}"))
   | .text, .timestamp, (s : String) => some (match parseTimestamp s with
     | some ts => pure ts
-    | none => throw (.fail s!"invalid timestamp literal {s}"))
+    | none =>
+      if isUnsupportedTemporalKeyword s then
+        throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
+      else
+        throw (.fail s!"invalid timestamp literal {s}"))
   | _, _, _ => none
 
 /-- Numeric promotion rank (`int4 < int < numeric < real`), or `none` for non-numeric types. -/

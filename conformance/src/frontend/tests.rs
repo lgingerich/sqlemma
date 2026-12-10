@@ -2224,3 +2224,51 @@ fn correlated_grouping_row_constructor_and_whole_row_agg_are_unsupported() {
         "whole-row aggregate argument"
     );
 }
+
+#[test]
+fn whole_row_refs_system_columns_and_niladic_session_functions_are_unsupported() {
+    assert_eq!(
+        unsupported_reason("SELECT t1 FROM t1"),
+        "whole-row reference"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT s FROM (SELECT 1 AS a) s"),
+        "whole-row reference"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT (SELECT t1 FROM t2) FROM t1"),
+        "whole-row reference"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT ctid FROM t1"),
+        "system column ctid"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT t1.tableoid FROM t1"),
+        "system column tableoid"
+    );
+    assert_eq!(
+        fails("SELECT ctid FROM (SELECT 1 AS a) s"),
+        "unknown column ctid"
+    );
+    assert_eq!(
+        fails("SELECT s.tableoid FROM (SELECT 1 AS a) s"),
+        "unknown column s.tableoid"
+    );
+    assert_eq!(
+        fails("WITH w AS (SELECT 1 AS a) SELECT ctid FROM w"),
+        "unknown column ctid"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT current_schema"),
+        "niladic session function current_schema"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT CURRENT_SCHEMA FROM t1"),
+        "niladic session function current_schema"
+    );
+    assert_eq!(
+        fails(r#"SELECT "current_schema" FROM t1"#),
+        "unknown column current_schema"
+    );
+}

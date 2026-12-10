@@ -898,6 +898,16 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
   = some (Sqlemma.Postgres.daysFromCivil 1970 1 1 * Sqlemma.Postgres.usecPerDay)
 #guard answer (query (select [date "epoch", timestamp "epoch"]) 2)
   = r#"{"rows":{"errorFree":true,"rows":[[{"date":"1970-01-01"},{"timestamp":"1970-01-01 00:00:00"}]],"types":["date","timestamp"]}}"#
+-- Non-finite and wall-clock temporal keywords are `unsupported`, while invalid dates remain `fail`
+#guard answer (query (select [date "infinity"]) 1) = unsupported "temporal keyword infinity"
+#guard answer (query (select [date "-Infinity"]) 1) = unsupported "temporal keyword -infinity"
+#guard answer (query (select [timestamp "today"]) 1) = unsupported "temporal keyword today"
+#guard answer (query (select [bin "eq" (date "2020-01-01") (txt "now")]) 1)
+  = unsupported "temporal keyword now"
+#guard answer (query (select [bin "eq" (timestamp "2020-01-01 00:00:00") (txt "tomorrow")]) 1)
+  = unsupported "temporal keyword tomorrow"
+#guard answer (query (select [date "5874898-01-01"]) 1) = fail "invalid date literal 5874898-01-01"
+#guard answer (query (select [date "2024-02-30"]) 1) = fail "invalid date literal 2024-02-30"
 -- `parseNumeric` with real PostgreSQL `NUMERIC` bounds (checked before `10 ^ exp`)
 #guard Sqlemma.Runner.Postgres.parseNumeric "4.4e131071"
   = some (.finite (44 * (10 : Int) ^ 131070) 0)

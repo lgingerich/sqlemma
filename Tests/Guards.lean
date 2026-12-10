@@ -58,6 +58,7 @@ def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | .bool, some x => toString (α := Bool) x
   | .int2, some x => toString (Int16.toInt x)
   | .int4, some x => toString (Int32.toInt x)
+  | .float4, some x => toString (α := Float) x.toFloat
   | .real, some x => toString (α := Float) x
   | .bpchar, some x => x
   | .numeric, some x => x.toString
@@ -105,6 +106,7 @@ def txt {Γ : Ctx P} (s : String) : Expr P Γ .text := .lit (vt s)
 def bool {Γ : Ctx P} (b : Bool) : Expr P Γ .bool := .lit (vb b)
 def int2 {Γ : Ctx P} (n : Int) : Expr P Γ .int2 := .lit (vi2 n)
 def int4 {Γ : Ctx P} (n : Int) : Expr P Γ .int4 := .lit (vi4 n)
+def f4 {Γ : Ctx P} (x : Float32) : Expr P Γ .float4 := .lit (some x)
 def real {Γ : Ctx P} (x : Float) : Expr P Γ .real := .lit (vr x)
 def bpchar {Γ : Ctx P} (s : String) : Expr P Γ .bpchar := .lit (vbpc s)
 def num {Γ : Ctx P} (c : Int) (s : Nat) : Expr P Γ .numeric := .lit (vnum c s)
@@ -615,6 +617,7 @@ def CI : Dialect := { Postgres with
       | .bool, v => v
       | .int2, v => v
       | .int4, v => v
+      | .float4, v => Postgres.float4OrderKey v
       | .real, v => Postgres.realOrderKey v
       | .bpchar, v => Postgres.stripTrailingSpaces v
       | .numeric, v => Postgres.Numeric.normalize v
@@ -623,7 +626,7 @@ def CI : Dialect := { Postgres with
       | .interval, v => Postgres.intervalKey v : Postgres.GKey t)
   eqIsKeyEq := fun (t : Postgres.Ty) => t != .text
   keyIsId := fun (t : Postgres.Ty) =>
-    t != .text && t != .real && t != .bpchar && t != .numeric && t != .interval }
+    t != .text && t != .float4 && t != .real && t != .bpchar && t != .numeric && t != .interval }
 
 abbrev ITci : Schema CI := [Postgres.Ty.int, Postgres.Ty.text]
 
@@ -1640,5 +1643,65 @@ private def int2Vals : Plan P [] [.int2] :=
       (.cons ⟨[.int2], .avg2, .cons .here .nil, false, none, []⟩
         (.cons ⟨[.int2], .stat2 .varPop, .cons .here .nil, false, none, []⟩ .nil))))
   = some [["30", "15.0000000000000000", "25.0000000000000000"]]
+
+-- `FLOAT4` (`float4` / 32-bit IEEE-754 `Float32`, M5.12): equality/ordering (`NaN`/`±Inf`/`-0.0`),
+-- overflow/underflow, casts (including `CAST(4567890123456789 AS float4)`), aggregates, `opErrorFree`.
+#guard runE (.eq (f4 (0.0 : Float32)) (f4 (-(0.0 : Float32)))) = some [["true"]]
+#guard runE (.eq (f4 ((0.0 : Float32) / (0.0 : Float32))) (f4 ((0.0 : Float32) / (0.0 : Float32)))) = some [["true"]]
+#guard Postgres.cmp .float4 ((1.0 : Float32) / (0.0 : Float32)) ((0.0 : Float32) / (0.0 : Float32)) = .lt
+#guard Postgres.cmp .float4 ((-1.0 : Float32) / (0.0 : Float32)) ((1.0 : Float32) / (0.0 : Float32)) = .lt
+#guard Postgres.keyIsId .float4 = false
+#guard runE (.call .posF4 (.cons (f4 (-1.5 : Float32)) .nil)) = some [["-1.500000"]]
+#guard runE (.call .negF4 (.cons (f4 (1.5 : Float32)) .nil)) = some [["-1.500000"]]
+#guard runE (.call .absF4 (.cons (f4 (-2.5 : Float32)) .nil)) = some [["2.500000"]]
+#guard runE (call2 .addF4 (f4 (3.0e38 : Float32)) (f4 (3.0e38 : Float32))) = none
+#guard runE (call2 .mulF4 (f4 (1.0e-30 : Float32)) (f4 (1.0e-30 : Float32))) = none
+#guard runE (call2 .divF4 (f4 (1.0 : Float32)) (f4 (0.0 : Float32))) = none
+#guard runE (call2 .addF4 (f4 (1.0 : Float32)) (null .float4)) = some [["NULL"]]
+#guard runE (.call .realToFloat4 (.cons (real 1.0e40) .nil)) = none
+#guard runE (.call .realToFloat4 (.cons (real 1.0e-46) .nil)) = none
+#guard runE (.call .realToFloat4 (.cons (real 0.0) .nil)) = some [["0.000000"]]
+#guard runE (.call .numericToFloat4 (.cons (num 1 46) .nil)) = none
+#guard runE (.call .float4ToInt4 (.cons (f4 (2.5 : Float32)) .nil)) = some [["2"]]
+#guard runE (.call .float4ToInt4 (.cons (f4 (3.5 : Float32)) .nil)) = some [["4"]]
+#guard runE (.call .float4ToInt4 (.cons (f4 ((0.0 : Float32) / (0.0 : Float32))) .nil)) = none
+#guard runE (.call .float4ToNumeric (.cons (f4 (1.5 : Float32)) .nil)) = some [["1.5"]]
+#guard runE (.call .float4ToNumeric (.cons (f4 ((0.0 : Float32) / (0.0 : Float32))) .nil)) = some [["NaN"]]
+#guard (Float32.ofInt 4567890123456789).toBits = 1501680582
+#guard Postgres.opErrorFree .posF4 = true
+#guard Postgres.opErrorFree .negF4 = true
+#guard Postgres.opErrorFree .absF4 = true
+#guard Postgres.opErrorFree .int2ToFloat4 = true
+#guard Postgres.opErrorFree .int4ToFloat4 = true
+#guard Postgres.opErrorFree .intToFloat4 = true
+#guard Postgres.opErrorFree .float4ToReal = true
+#guard Postgres.opErrorFree .float4ToNumeric = true
+#guard Postgres.opErrorFree .addF4 = false
+#guard Postgres.opErrorFree .subF4 = false
+#guard Postgres.opErrorFree .mulF4 = false
+#guard Postgres.opErrorFree .divF4 = false
+#guard Postgres.opErrorFree .realToFloat4 = false
+#guard Postgres.opErrorFree .numericToFloat4 = false
+#guard Postgres.opErrorFree .float4ToInt2 = false
+#guard Postgres.opErrorFree .float4ToInt4 = false
+#guard Postgres.opErrorFree .float4ToInt = false
+#guard Postgres.aggErrorFree .sumF4 = false
+#guard Postgres.aggErrorFree .avgF4 = false
+#guard Postgres.aggErrorFree (.statF4 .varPop) = false
+#guard Postgres.aggPermInvariant .sumF4 = false
+#guard Postgres.aggPermInvariant .avgF4 = false
+#guard Postgres.aggPermInvariant (.statF4 .stddevSamp) = false
+
+private def float4Vals : Plan P [] [.float4] :=
+  .values (.cons (.cons (f4 (1.5 : Float32)) .nil)
+    (.cons (.cons (f4 (2.5 : Float32)) .nil)
+      (.cons (.cons (f4 (3.5 : Float32)) .nil)
+        (.cons (.cons (null .float4) .nil) .nil))))
+
+#guard run (.aggregate float4Vals .scalar
+    (.cons ⟨[.float4], .sumF4, .cons .here .nil, false, none, []⟩
+      (.cons ⟨[.float4], .avgF4, .cons .here .nil, false, none, []⟩
+        (.cons ⟨[.float4], .statF4 .varSamp, .cons .here .nil, false, none, []⟩ .nil))))
+  = some [["7.500000", "2.500000", "1.000000"]]
 
 end Sqlemma.Tests

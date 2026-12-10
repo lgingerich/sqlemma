@@ -205,7 +205,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":16}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":17}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -1010,5 +1010,22 @@ private def withInt2 (req : String) : String :=
 -- `sum(int2)` returns `int`, `avg(int2)` and `stddev_pop(int2)` return `numeric`.
 #guard withInt2 (query (aggregate (scan "s") none [aggCall "sum" [0], aggCall "avg" [0], aggCall "var_pop" [0]]) 3)
   = r#"{"rows":{"errorFree":false,"rows":[[-1,{"numeric":"-0.20000000000000000000"},{"numeric":"430092724.96000000"}]],"types":["int","numeric","numeric"]}}"#
+
+/-! ### `FLOAT4` (`float4`, protocol 17) -/
+
+-- `CAST(4567890123456789 AS float4)` (`int8.sql #86`): rounds to IEEE-754 binary32 (`1501680582`).
+#guard answer (query (select [cast (int 4567890123456789) "float4"]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"float4":1501680582}]],"types":["float4"]}}"#
+-- `round(float4)` promotes to `real` (`float8`), matching PostgreSQL.
+#guard answer (query (select [call "round" [cast (numeric "1.5") "float4"]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[{"real":4611686018427387904}]],"types":["real"]}}"#
+-- Mixed `float4 = int4` compares at `real` (`float8`), so `16777217::float4 = 16777217` is `false`.
+#guard answer (query (select [bin "eq" (cast (int4 16777217) "float4") (int4 16777217)]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[false]],"types":["bool"]}}"#
+-- `sum(float4) → float4`, `avg(float4) → real`, `var_samp(float4) → real`.
+#guard last [create "f" ["float4"],
+    insert "f" [0] (values 1 [[numeric "1.5"], [numeric "2.5"], [numeric "3.5"]]) 1,
+    query (aggregate (scan "f") none [aggCall "sum" [0], aggCall "avg" [0], aggCall "var_samp" [0]]) 3]
+  = r#"{"rows":{"errorFree":false,"rows":[[{"float4":1089470464},{"real":4612811918334230528},{"real":4607182418800017408}]],"types":["float4","real","real"]}}"#
 
 end Sqlemma.Tests.Runner

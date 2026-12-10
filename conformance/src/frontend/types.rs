@@ -51,10 +51,10 @@ use crate::util::variant_name;
 /// `n` are `unsupported` (`statement.rs`). Computed values and `INSERT ... SELECT` are not
 /// padded or length-checked.
 ///
-/// Floating-point names (`REAL`, `FLOAT`, `DOUBLE PRECISION`, `FLOAT8`) are mapped to `real`
-/// (modelled as IEEE-754 binary64 / `float8` in `Postgres`, a deliberate M2 simplification for
-/// `REAL` to keep `sqllogictest` coverage; see `SPEC.md` §5). Explicit 32-bit `FLOAT4` is
-/// rejected as `unsupported` until `float4` is modelled.
+/// Floating-point names: explicit `FLOAT4` maps to `float4` (32-bit IEEE-754 binary32,
+/// M5.12), while `REAL`, `FLOAT`, `DOUBLE PRECISION`, and `FLOAT8` map to `real` (64-bit
+/// IEEE-754 binary64 / `float8`, keeping `REAL` as `float8` for `sqllogictest` compatibility;
+/// see `SPEC.md` §5).
 #[expect(
     clippy::too_many_lines,
     reason = "the exhaustive list of unsupported variants"
@@ -97,6 +97,7 @@ pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
                 numeric_column_type(*p, s)
             }
         },
+        DataType::Float4 => Ok(ColumnType::plain(TypeName::Float4)),
         DataType::Float(ExactNumberInfo::None)
         | DataType::Real
         | DataType::Double(ExactNumberInfo::None)
@@ -173,7 +174,6 @@ pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
         | DataType::SignedInteger
         | DataType::Unsigned
         | DataType::UnsignedInteger
-        | DataType::Float4
         | DataType::Float32
         | DataType::Float64
         | DataType::RealUnsigned

@@ -160,6 +160,7 @@ private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x :
   | bool => cases x <;> cases y <;> rfl
   | int2 => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
   | int4 => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
+  | float4 => exact (Std.OrientedOrd.eq_swap (a := float4OrderKey y) (b := float4OrderKey x)).symm
   | real => exact (Std.OrientedOrd.eq_swap (a := realOrderKey y) (b := realOrderKey x)).symm
   | bpchar => exact cmpText_swap (stripTrailingSpaces x).toList (stripTrailingSpaces y).toList
   | numeric => exact cmpNumeric_swap x y
@@ -175,6 +176,7 @@ private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
   | bool => cases x <;> cases y <;> cases z <;> decide
   | int2 => exact compareInt_le_trans x.toInt y.toInt z.toInt
   | int4 => exact compareInt_le_trans x.toInt y.toInt z.toInt
+  | float4 => exact compareInt_le_trans (float4OrderKey x) (float4OrderKey y) (float4OrderKey z)
   | real => exact compareInt_le_trans (realOrderKey x) (realOrderKey y) (realOrderKey z)
   | bpchar =>
     exact cmpText_le_trans (stripTrailingSpaces x).toList
@@ -269,7 +271,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     (h : Row.hasNull (D := Postgres) xs = true) :
     evalOp env f xs = .ok none := by
   cases f with
-  | pos | pos2 | pos4 | posR | posN =>
+  | pos | pos2 | pos4 | posF4 | posR | posN =>
     cases xs with
     | cons x xs =>
       cases xs with
@@ -277,10 +279,13 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
         cases x with
         | none => rfl
         | some _ => cases h
-  | neg | neg2 | neg4 | negR | negN | abs | abs2 | abs4 | absR | absN
-  | int2ToInt4 | int2ToInt | int2ToNumeric | int2ToReal
+  | neg | neg2 | neg4 | negF4 | negR | negN | abs | abs2 | abs4 | absF4 | absR | absN
+  | int2ToInt4 | int2ToInt | int2ToNumeric | int2ToFloat4 | int2ToReal
   | int4ToInt2 | intToInt2 | numericToInt2 | realToInt2
-  | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
+  | int4ToInt | int4ToFloat4 | int4ToReal | intToFloat4 | intToReal
+  | float4ToReal | float4ToNumeric | realToFloat4 | numericToFloat4
+  | float4ToInt2 | float4ToInt4 | float4ToInt
+  | intToInt4 | realToInt4 | realToInt
   | bpcharToText | textToBpchar | padBpchar _
   | int4ToNumeric | intToNumeric | numericToReal | numericToInt4 | numericToInt | realToNumeric
   | castNumeric _ _
@@ -290,6 +295,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | add | sub | mul | div | mod
   | add2 | sub2 | mul2 | div2 | mod2
   | add4 | sub4 | mul4 | div4 | mod4
+  | addF4 | subF4 | mulF4 | divF4
   | addR | subR | mulR | divR
   | addN | subN | mulN | divN | modN
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
@@ -307,9 +313,11 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | neg | add | sub | mul | div | mod
   | neg2 | add2 | sub2 | mul2 | div2 | mod2 | abs2
   | neg4 | add4 | sub4 | mul4 | div4 | mod4 | abs | abs4
+  | addF4 | subF4 | mulF4 | divF4
   | addR | subR | mulR | divR
   | addN | subN | mulN | divN | modN
   | int4ToInt2 | intToInt2 | numericToInt2 | realToInt2
+  | realToFloat4 | numericToFloat4 | float4ToInt2 | float4ToInt4 | float4ToInt
   | intToInt4 | realToInt4 | realToInt | padBpchar _
   | numericToReal | numericToInt4 | numericToInt | castNumeric _ _
   | dateToTimestamp
@@ -323,14 +331,15 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     | hour | minute | second => cases hf
     | year | month | day | quarter | dow | doy =>
       exact strict1_ne_error _ (fun _ h => by cases h) xs
-  | pos | pos2 | pos4 | posR | posN =>
+  | pos | pos2 | pos4 | posF4 | posR | posN =>
     cases xs with
     | cons x xs =>
       cases xs with
       | nil => intro h; cases h
-  | negR | negN | absR | absN
-  | int2ToInt4 | int2ToInt | int2ToNumeric | int2ToReal
-  | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | realToNumeric
+  | negF4 | absF4 | negR | negN | absR | absN
+  | int2ToInt4 | int2ToInt | int2ToNumeric | int2ToFloat4 | int2ToReal
+  | int4ToInt | int4ToFloat4 | int4ToReal | intToFloat4 | intToReal
+  | int4ToNumeric | intToNumeric | float4ToReal | float4ToNumeric | realToNumeric
   | bpcharToText | textToBpchar
   | timestampToDate | extractTimestamp _
   | roundR1 | upper | lower =>
@@ -343,7 +352,7 @@ private theorem keyIsId_spec (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : gkey t x = gkey t y) : x = y := by
   cases t with
   | int | text | bool | int2 | int4 | date | timestamp => exact h
-  | real | bpchar | numeric | interval => cases ht
+  | float4 | real | bpchar | numeric | interval => cases ht
 
 private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs = ys
   | [], [], _ => rfl
@@ -364,7 +373,7 @@ private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs
 private theorem cmp_eq_of_keyIsId (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : cmp t x y = .eq) : x = y := by
   cases t with
-  | real | bpchar | numeric | interval => cases ht
+  | float4 | real | bpchar | numeric | interval => cases ht
   | bool => cases x <;> cases y <;> first | rfl | cases h
   | int =>
     simp only [cmp] at h
@@ -773,8 +782,9 @@ private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp ar
     (hf : aggDupInsensitive f = true) (env : Unit) (xs ys : List (Args args))
     (hmem : ∀ r, r ∈ xs ↔ r ∈ ys) : evalAgg env f xs = evalAgg env f ys := by
   cases f with
-  | countStar | count _ | sum2 | sum4 | sum8 | sumR | sumN | avg2 | avg4 | avg8 | avgR | avgN
-  | stat2 _ | stat4 _ | stat8 _ | statN _ | statR _ => cases hf
+  | countStar | count _ | sum2 | sum4 | sum8 | sumF4 | sumR | sumN
+  | avg2 | avg4 | avg8 | avgF4 | avgR | avgN
+  | stat2 _ | stat4 _ | stat8 _ | statN _ | statF4 _ | statR _ => cases hf
   | min =>
     have ht : keyIsId ret = true := hf
     simp only [evalAgg]
@@ -848,7 +858,7 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   | stat4 _ => simp only [evalAgg, statCountInt_perm (t := .int4) Int32.toInt hperm]
   | stat8 _ => simp only [evalAgg, statCountInt_perm (t := .int) Int64.toInt hperm]
   | statN _ => simp only [evalAgg, statCountN_perm hperm]
-  | sumR | avgR | statR _ => cases hf
+  | sumF4 | sumR | avgF4 | avgR | statF4 _ | statR _ => cases hf
   | min => exact aggDupInsensitive_spec (.min ret) hf env xs ys (fun _ => hperm.mem_iff)
   | max => exact aggDupInsensitive_spec (.max ret) hf env xs ys (fun _ => hperm.mem_iff)
 
@@ -856,7 +866,8 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
     (hf : aggErrorFree f = true) (env : Unit) (xs : List (Args args)) :
     evalAgg env f xs ≠ .error () := by
   cases f with
-  | sum2 | sum4 | sumR | sumN | avgR | avgN | statN _ | statR _ => cases hf
+  | sum2 | sum4 | sumF4 | sumR | sumN | avgF4 | avgR | avgN
+  | statN _ | statF4 _ | statR _ => cases hf
   | sum8 | avg2 | avg4 | avg8 =>
     simp only [evalAgg]
     split <;> (intro h; cases h)
@@ -913,6 +924,19 @@ private abbrev xIsZero : Expr Postgres [.row [.real]] Postgres.boolTy :=
 even though `keyIsId .real = false` (`-0.0` and `+0.0` share a grouping key). -/
 example : Equiv (Γ := []) [] (.filter (.distinct (.scan realTable)) xIsZero)
     (.distinct (.filter (.scan realTable) xIsZero)) :=
+  filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
+
+/-- A base table `f4` with one `float4` column `x`, for the example. -/
+private abbrev float4Table : Table Postgres := ⟨"f4", [.float4]⟩
+
+/-- The predicate `x = 0.0` on a row of `float4Table`. -/
+private abbrev x4IsZero : Expr Postgres [.row [.float4]] Postgres.boolTy :=
+  .eq (.var (.here .here)) (.lit (some (0.0 : Float32)))
+
+/-- Concrete example at `float4`: `x = 0.0` still respects keys (`eqIsKeyEq .float4 = true`),
+even though `keyIsId .float4 = false` (`-0.0` and `+0.0` share a grouping key). -/
+example : Equiv (Γ := []) [] (.filter (.distinct (.scan float4Table)) x4IsZero)
+    (.distinct (.filter (.scan float4Table) x4IsZero)) :=
   filter_push_distinct_equiv _ _ (Expr.respectsKeys_sound rfl) rfl
 
 /-- A base table `b` with one `bpchar` column `s`, for the example. -/

@@ -455,6 +455,28 @@ pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
             _ => false,
         },
         (Value::Int(n), Some(s)) => s.trim().parse::<i64>().is_ok_and(|p| p == *n),
+        (Value::Float4(bits), Some(s)) => {
+            let r = f32::from_bits(bits.float4);
+            let trimmed = s.trim();
+            if r.is_nan() {
+                trimmed.eq_ignore_ascii_case("nan")
+            } else if r.is_infinite() {
+                if r.is_sign_positive() {
+                    trimmed.eq_ignore_ascii_case("infinity") || trimmed == "inf"
+                } else {
+                    trimmed.eq_ignore_ascii_case("-infinity") || trimmed == "-inf"
+                }
+            } else if let Ok(p) = trimmed.parse::<f32>() {
+                if p.is_nan() || p.is_infinite() {
+                    false
+                } else {
+                    let tol = 1e-6_f32 * r.abs().max(p.abs()).max(1.0);
+                    (r - p).abs() <= tol
+                }
+            } else {
+                false
+            }
+        }
         (Value::Real(bits), Some(s)) => {
             let r = f64::from_bits(bits.real);
             let trimmed = s.trim();
@@ -1422,6 +1444,71 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "SELECT d + x, d - x, round(n, x), substring(s FROM x FOR x) FROM t",
             false,
         ),
+        case(
+            "float4_arithmetic_casts_and_specials",
+            &[
+                "CREATE TABLE t(x FLOAT4, y FLOAT4)",
+                "INSERT INTO t VALUES (0.0, 1.5), (-0.0, 2.5), (1.5, -2.5), (1e-45, 2.0), (3e38, 1.0), (NULL, 1.0)",
+            ],
+            "SELECT x, +x, -x, abs(x), round(x), x + y, x - y, x * y, x / y, \
+             CAST(x AS DOUBLE PRECISION), CAST(x AS NUMERIC), \
+             CAST(4567890123456789 AS FLOAT4) FROM t ORDER BY x NULLS LAST",
+            true,
+        ),
+        case(
+            "float4_add_overflow",
+            &[
+                "CREATE TABLE t(x FLOAT4, y FLOAT4)",
+                "INSERT INTO t VALUES (3e38, 3e38)",
+            ],
+            "SELECT x + y FROM t",
+            false,
+        ),
+        case(
+            "float4_mul_underflow",
+            &[
+                "CREATE TABLE t(x FLOAT4, y FLOAT4)",
+                "INSERT INTO t VALUES (1e-30, 1e-30)",
+            ],
+            "SELECT x * y FROM t",
+            false,
+        ),
+        case(
+            "float4_real_cast_overflow_and_underflow",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (1e40)",
+            ],
+            "SELECT CAST(x AS FLOAT4) FROM t",
+            false,
+        ),
+        case(
+            "float4_real_cast_underflow",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (1e-46)",
+            ],
+            "SELECT CAST(x AS FLOAT4) FROM t",
+            false,
+        ),
+        case(
+            "float4_mixed_numeric_promotion_and_comparison",
+            &[
+                "CREATE TABLE t(f FLOAT4, i INT, b BIGINT)",
+                "INSERT INTO t VALUES (16777217, 16777217, 4567890123456789)",
+            ],
+            "SELECT f = i, f < i, f + i, CAST(b AS FLOAT4) = b, COALESCE(f, i) FROM t",
+            false,
+        ),
+        case(
+            "float4_aggregates",
+            &[
+                "CREATE TABLE t(x FLOAT4)",
+                "INSERT INTO t VALUES (1.5), (2.5), (3.5), (NULL)",
+            ],
+            "SELECT sum(x), avg(x), var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x), min(x), max(x), count(x) FROM t",
+            false,
+        ),
     ]
 }
 
@@ -1545,6 +1632,15 @@ pub fn error_free_cases() -> Vec<DiffCase> {
                 "INSERT INTO t VALUES (-32768), (32767), (0), (NULL)",
             ],
             "SELECT count(x), avg(x), stddev_samp(x), stddev_pop(x), var_samp(x), var_pop(x), min(x), max(x) FROM t",
+        ),
+        ef_case(
+            "ef_float4_unary_widening_and_int_casts",
+            &[
+                "CREATE TABLE t(x FLOAT4, i2 SMALLINT, i4 INT, i8 BIGINT)",
+                "INSERT INTO t VALUES (-0.0, -32768, -2147483648, -9223372036854775808), (3.4e38, 32767, 2147483647, 9223372036854775807), (1e-45, 0, 0, 0), (NULL, NULL, NULL, NULL)",
+            ],
+            "SELECT +x, -x, abs(x), round(x), CAST(x AS DOUBLE PRECISION), CAST(x AS NUMERIC), \
+             CAST(i2 AS FLOAT4), CAST(i4 AS FLOAT4), CAST(i8 AS FLOAT4) FROM t",
         ),
     ]
 }

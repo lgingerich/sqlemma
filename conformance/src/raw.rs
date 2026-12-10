@@ -17,6 +17,7 @@ pub enum TypeName {
     Int4,
     Text,
     Bool,
+    Float4,
     Real,
     Bpchar,
     Numeric,

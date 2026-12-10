@@ -24,6 +24,7 @@ M5.6 adds `text → date` casts (`parseDate`), `ROUND` (PostgreSQL manual §9.3)
 M5.7 adds statistical aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`,
 PostgreSQL manual §9.21, Table 9.60).
 M5.11 adds 16-bit signed integers (`SMALLINT` / `int2`, PostgreSQL manual §8.1.1).
+M5.12 adds 32-bit IEEE-754 floating-point numbers (`FLOAT4` / `float4`, PostgreSQL manual §8.1.3).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -157,13 +158,14 @@ conformance corpus (`testdata/sqllogictest`):
 Known gaps from PostgreSQL (`SPEC.md` §5, §6.3):
 
 * **`REAL` is evaluated as `float8` (deliberate M2 simplification).**
-  PostgreSQL types `REAL` and `FLOAT4` as 32-bit IEEE-754 binary32 (`float4`),
-  while `FLOAT`, `DOUBLE PRECISION` and `FLOAT8` are 64-bit (`float8`). `Postgres`
-  uses one 64-bit floating-point type `.real` (the front end rejects `FLOAT4` as
-  unsupported and maps `REAL` to `.real` for `sqllogictest` compatibility). *Ceiling:*
-  32-bit rounding differences and overflows between `±3.4e38` and `±1.8e308` are not
-  reproduced. *Upgrade path:* add a separate `float4` type and `float4 ↔ float8`
-  casts.
+  PostgreSQL types both `REAL` and `FLOAT4` as 32-bit IEEE-754 binary32 (`float4`),
+  while `FLOAT`, `DOUBLE PRECISION` and `FLOAT8` are 64-bit (`float8`). Explicit
+  `FLOAT4` uses `.float4` (`Float32`, added in M5.12), while the SQL keyword `REAL`
+  stays mapped to `.real` (`float8`) in the front end to preserve `sqllogictest`
+  compatibility (`conformance/baseline.toml`). *Ceiling:* queries spelling `REAL`
+  instead of `FLOAT4` do not reproduce 32-bit rounding or overflows between
+  `±3.4e38` and `±1.8e308`. *Upgrade path:* map `REAL` to `.float4` once
+  `sqllogictest` baseline expectations are updated.
 * **Plan-time constant folding is not modelled.** PostgreSQL evaluates constant
   subexpressions when it plans a query (manual §4.2.14, §9.18.1), so it fails on
   `SELECT COALESCE(x, 1/0) FROM u` with no `NULL` in `x`, or on `SELECT 1/0 FROM e`
@@ -188,6 +190,7 @@ inductive Ty where
   | bool
   | int2
   | int4
+  | float4
   | real
   | bpchar
   | numeric
@@ -197,14 +200,16 @@ inductive Ty where
   deriving DecidableEq, Repr
 
 /-- Non-null values: 64-bit integers, strings, Booleans, 16-bit integers, 32-bit integers,
-64-bit IEEE-754 floats, blank-padded strings, exact decimals, proleptic Gregorian
-days since `2000-01-01`, microseconds since `2000-01-01 00:00:00`, and intervals. -/
+32-bit IEEE-754 floats, 64-bit IEEE-754 floats, blank-padded strings, exact decimals,
+proleptic Gregorian days since `2000-01-01`, microseconds since `2000-01-01 00:00:00`,
+and intervals. -/
 def Val : Ty → Type
   | .int => Int64
   | .text => String
   | .bool => Bool
   | .int2 => Int16
   | .int4 => Int32
+  | .float4 => Float32
   | .real => Float
   | .bpchar => String
   | .numeric => Numeric
@@ -225,12 +230,26 @@ def floatDecEq (x y : Float) : Decidable (x = y) :=
   else
     isFalse (fun heq => h (congrArg Float.toBits heq))
 
+/-- Decidable identity on IEEE-754 `Float32` via `Float32.toBits` (exact bit-pattern
+equality, distinguishing `-0.0` from `+0.0`). -/
+def float32DecEq (x y : Float32) : Decidable (x = y) :=
+  if h : x.toBits = y.toBits then
+    isTrue (by
+      cases x with | ofModel mx =>
+      cases y with | ofModel my =>
+      cases mx; cases my
+      simp only [Float32.toBits] at h
+      subst h; rfl)
+  else
+    isFalse (fun heq => h (congrArg Float32.toBits heq))
+
 instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .int => inferInstanceAs (DecidableEq Int64)
   | .text => inferInstanceAs (DecidableEq String)
   | .bool => inferInstanceAs (DecidableEq Bool)
   | .int2 => inferInstanceAs (DecidableEq Int16)
   | .int4 => inferInstanceAs (DecidableEq Int32)
+  | .float4 => float32DecEq
   | .real => floatDecEq
   | .bpchar => inferInstanceAs (DecidableEq String)
   | .numeric => inferInstanceAs (DecidableEq Numeric)
@@ -267,17 +286,36 @@ def realOrderKey (x : Float) : Int :=
   else if (bits >>> 63) == 0 then Int.ofNat mag.toNat
   else -(Int.ofNat mag.toNat)
 
+/-- Exact order- and equality-preserving key for IEEE-754 binary32 matching
+PostgreSQL `float4` (`SPEC.md` §5, PostgreSQL manual §8.1.3):
+* `-Infinity` maps to `-0x7f800000`;
+* negative finite values map to `-(magnitude bits)`, strictly increasing toward `0`;
+* both `-0.0` and `+0.0` map to `0`;
+* positive finite values map to `+(magnitude bits)`, strictly increasing;
+* `+Infinity` maps to `+0x7f800000`;
+* every `NaN` maps to `2^32`, strictly greater than `+Infinity` and equal to every `NaN`. -/
+def float4OrderKey (x : Float32) : Int :=
+  let bits := x.toBits
+  let mag := bits &&& 0x7fffffff
+  let exp := (bits >>> 23) &&& 0xff
+  let frac := bits &&& 0x7fffff
+  if exp == 0xff && frac != 0 then (2 : Int) ^ 32
+  else if mag == 0 then 0
+  else if (bits >>> 31) == 0 then Int.ofNat mag.toNat
+  else -(Int.ofNat mag.toNat)
+
 /-- Grouping-key type: value identity for `int`, `text`, `bool`, `int2`, `int4`, `date`, `timestamp`;
-`realOrderKey` (`Int`) for `real` (identifying `-0.0` with `+0.0` and all `NaN`s);
-`stripTrailingSpaces` (`String`) for `bpchar`; `Numeric.normalize` (`Numeric`) for `numeric`
-(identifying `1.0` with `1.00`); and `intervalKey` (`Int`) for `interval` (identifying
-`1 day` with `24 hours`). -/
+`float4OrderKey` / `realOrderKey` (`Int`) for `float4` / `real` (identifying `-0.0` with `+0.0`
+and all `NaN`s); `stripTrailingSpaces` (`String`) for `bpchar`; `Numeric.normalize` (`Numeric`)
+for `numeric` (identifying `1.0` with `1.00`); and `intervalKey` (`Int`) for `interval`
+(identifying `1 day` with `24 hours`). -/
 def GKey : Ty → Type
   | .int => Int64
   | .text => String
   | .bool => Bool
   | .int2 => Int16
   | .int4 => Int32
+  | .float4 => Int
   | .real => Int
   | .bpchar => String
   | .numeric => Numeric
@@ -291,6 +329,7 @@ instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .bool => inferInstanceAs (DecidableEq Bool)
   | .int2 => inferInstanceAs (DecidableEq Int16)
   | .int4 => inferInstanceAs (DecidableEq Int32)
+  | .float4 => inferInstanceAs (DecidableEq Int)
   | .real => inferInstanceAs (DecidableEq Int)
   | .bpchar => inferInstanceAs (DecidableEq String)
   | .numeric => inferInstanceAs (DecidableEq Numeric)
@@ -305,6 +344,7 @@ def gkey : (t : Ty) → Val t → GKey t
   | .bool, v => v
   | .int2, v => v
   | .int4, v => v
+  | .float4, v => float4OrderKey v
   | .real, v => realOrderKey v
   | .bpchar, v => stripTrailingSpaces v
   | .numeric, v => Numeric.normalize v
@@ -320,14 +360,16 @@ def cmpText : List Char → List Char → Ordering
   | c :: cs, d :: ds => (compare c.val d.val).then (cmpText cs ds)
 
 /-- Ordering of non-null values: integers numerically, text by code point (`C`
-collation), `FALSE` before `TRUE`, `real` by `realOrderKey` (`-Inf < finite < +Inf < NaN`,
-`-0.0 = +0.0`), and `bpchar` by code point after stripping trailing ASCII spaces. -/
+collation), `FALSE` before `TRUE`, `float4`/`real` by `float4OrderKey`/`realOrderKey`
+(`-Inf < finite < +Inf < NaN`, `-0.0 = +0.0`), and `bpchar` by code point after stripping
+trailing ASCII spaces. -/
 def cmp : (t : Ty) → Val t → Val t → Ordering
   | .int, x, y => compare (Int64.toInt x) (Int64.toInt y)
   | .text, x, y => cmpText (String.toList x) (String.toList y)
   | .bool, x, y => compare (α := Bool) x y
   | .int2, x, y => compare (Int16.toInt x) (Int16.toInt y)
   | .int4, x, y => compare (Int32.toInt x) (Int32.toInt y)
+  | .float4, x, y => compare (float4OrderKey x) (float4OrderKey y)
   | .real, x, y => compare (realOrderKey x) (realOrderKey y)
   | .bpchar, x, y => cmpText (String.toList (stripTrailingSpaces x)) (String.toList (stripTrailingSpaces y))
   | .numeric, x, y => cmpNumeric x y
@@ -524,6 +566,40 @@ inductive Op : List Ty → Ty → Type where
   | numericToInt2 : Op [.numeric] .int2
   /-- Narrowing cast `real → int2` (round-half-to-even, checked for 16-bit range). -/
   | realToInt2 : Op [.real] .int2
+  /-- Unary plus on 32-bit floats (`float4`). -/
+  | posF4 : Op [.float4] .float4
+  /-- Unary minus on 32-bit floats (`float4`). -/
+  | negF4 : Op [.float4] .float4
+  /-- `ABS` on 32-bit floats (`float4`). -/
+  | absF4 : Op [.float4] .float4
+  /-- `+` on 32-bit floats (`float4`). -/
+  | addF4 : Op [.float4, .float4] .float4
+  /-- `-` on 32-bit floats (`float4`). -/
+  | subF4 : Op [.float4, .float4] .float4
+  /-- `*` on 32-bit floats (`float4`). -/
+  | mulF4 : Op [.float4, .float4] .float4
+  /-- `/` on 32-bit floats (`float4`). -/
+  | divF4 : Op [.float4, .float4] .float4
+  /-- Widening cast `int2 → float4`. -/
+  | int2ToFloat4 : Op [.int2] .float4
+  /-- Widening cast `int4 → float4`. -/
+  | int4ToFloat4 : Op [.int4] .float4
+  /-- Widening cast `int → float4`. -/
+  | intToFloat4 : Op [.int] .float4
+  /-- Widening cast `float4 → real` (`float8`). -/
+  | float4ToReal : Op [.float4] .real
+  /-- Cast `float4 → numeric` (`FLT_DIG = 6` significant digits, preserving `NaN`/`±Infinity`). -/
+  | float4ToNumeric : Op [.float4] .numeric
+  /-- Narrowing cast `real → float4` (checked for overflow and underflow, PostgreSQL `dtof`). -/
+  | realToFloat4 : Op [.real] .float4
+  /-- Checked cast `numeric → float4` (checked for overflow and underflow, PostgreSQL `numeric_float4`). -/
+  | numericToFloat4 : Op [.numeric] .float4
+  /-- Narrowing cast `float4 → int2` (round-half-to-even, checked for 16-bit range). -/
+  | float4ToInt2 : Op [.float4] .int2
+  /-- Narrowing cast `float4 → int4` (round-half-to-even, checked for 32-bit range). -/
+  | float4ToInt4 : Op [.float4] .int4
+  /-- Narrowing cast `float4 → int` (round-half-to-even, checked for 64-bit range). -/
+  | float4ToInt : Op [.float4] .int
   deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
@@ -599,6 +675,50 @@ def divReal (x y : Float) : Except Unit (Option Float) :=
     let r := x / y
     if r.isInf && !x.isInf then .error ()
     else if floatIsZero r && !floatIsZero x && !y.isInf then .error ()
+    else .ok (some r)
+
+/-- Whether a `Float32` is `+0.0` or `-0.0`. -/
+def float4IsZero (x : Float32) : Bool :=
+  (x.toBits &&& 0x7fffffff) == 0
+
+/-- Checked `float4` addition (`float4_pl` in PostgreSQL `float.c`): finite
+inputs that overflow to `±Infinity` raise `numeric_value_out_of_range`. -/
+def addFloat4 (x y : Float32) : Except Unit (Option Float32) :=
+  let r := x + y
+  if r.isInf && !x.isInf && !y.isInf then .error () else .ok (some r)
+
+/-- Checked `float4` subtraction (`float4_mi` in PostgreSQL `float.c`). -/
+def subFloat4 (x y : Float32) : Except Unit (Option Float32) :=
+  let r := x - y
+  if r.isInf && !x.isInf && !y.isInf then .error () else .ok (some r)
+
+/-- Checked `float4` multiplication (`float4_mul` in PostgreSQL `float.c`):
+overflow from finite inputs or underflow from non-zero inputs raises an error. -/
+def mulFloat4 (x y : Float32) : Except Unit (Option Float32) :=
+  let r := x * y
+  if r.isInf && !x.isInf && !y.isInf then .error ()
+  else if float4IsZero r && !float4IsZero x && !float4IsZero y then .error ()
+  else .ok (some r)
+
+/-- Checked `float4` division (`float4_div` in PostgreSQL `float.c`): division
+by zero (with non-`NaN` dividend), overflow from finite inputs, or underflow
+from non-zero finite dividend with finite divisor raises an error. -/
+def divFloat4 (x y : Float32) : Except Unit (Option Float32) :=
+  if float4IsZero y && !x.isNaN then .error ()
+  else
+    let r := x / y
+    if r.isInf && !x.isInf then .error ()
+    else if float4IsZero r && !float4IsZero x && !y.isInf then .error ()
+    else .ok (some r)
+
+/-- Checked `float8 → float4` narrowing cast (`dtof` in PostgreSQL `float.c`):
+preserves `NaN`, `±Infinity`, and `±0.0`; raises `numeric_value_out_of_range`
+(`SQLSTATE 22003`) on overflow to `±Infinity` or underflow from non-zero finite to `±0.0`. -/
+def evalRealToFloat4 (x : Float) : Except Unit (Option Float32) :=
+  if x.isNaN || x.isInf || floatIsZero x then .ok (some x.toFloat32)
+  else
+    let r := x.toFloat32
+    if r.isInf || float4IsZero r then .error ()
     else .ok (some r)
 
 /-- Exact IEEE-754 round-to-nearest-even (`rint`) of a `Float` into `Int`, or
@@ -731,10 +851,15 @@ def int2_2 (f : Int16 → Int16 → Except Unit (Option Int16)) :
     Args [.int2, .int2] → Except Unit (Option (Val .int2)) :=
   strict2 (a := .int2) (b := .int2) (r := .int2) f
 
-/-- A strict binary floating-point function. -/
+/-- A strict binary floating-point function (`float8`). -/
 def real2 (f : Float → Float → Except Unit (Option Float)) :
     Args [.real, .real] → Except Unit (Option (Val .real)) :=
   strict2 (a := .real) (b := .real) (r := .real) f
+
+/-- A strict binary 32-bit floating-point function (`float4`). -/
+def float4_2 (f : Float32 → Float32 → Except Unit (Option Float32)) :
+    Args [.float4, .float4] → Except Unit (Option (Val .float4)) :=
+  strict2 (a := .float4) (b := .float4) (r := .float4) f
 
 /-- A strict binary `numeric` function. -/
 def num2 (f : Numeric → Numeric → Except Unit (Option Numeric)) :
@@ -928,6 +1053,36 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
   | .realToInt2, xs =>
     strict1 (a := .real) (r := .int2) (fun x =>
       match floatToIntEven x with | some n => checked2 n | none => .error ()) xs
+  | .posF4, .cons x .nil => .ok x
+  | .negF4, xs => strict1 (a := .float4) (r := .float4) (fun (x : Float32) => .ok (some (-x))) xs
+  | .absF4, xs => strict1 (a := .float4) (r := .float4) (fun (x : Float32) => .ok (some x.abs)) xs
+  | .addF4, xs => float4_2 addFloat4 xs
+  | .subF4, xs => float4_2 subFloat4 xs
+  | .mulF4, xs => float4_2 mulFloat4 xs
+  | .divF4, xs => float4_2 divFloat4 xs
+  | .int2ToFloat4, xs =>
+    strict1 (a := .int2) (r := .float4) (fun x => .ok (some (Float32.ofInt x.toInt))) xs
+  | .int4ToFloat4, xs =>
+    strict1 (a := .int4) (r := .float4) (fun x => .ok (some (Float32.ofInt x.toInt))) xs
+  | .intToFloat4, xs =>
+    strict1 (a := .int) (r := .float4) (fun x => .ok (some (Float32.ofInt x.toInt))) xs
+  | .float4ToReal, xs =>
+    strict1 (a := .float4) (r := .real) (fun (x : Float32) => .ok (some x.toFloat)) xs
+  | .float4ToNumeric, xs =>
+    strict1 (a := .float4) (r := .numeric) (fun (x : Float32) => .ok (some (float4ToNumeric x))) xs
+  | .realToFloat4, xs =>
+    strict1 (a := .real) (r := .float4) evalRealToFloat4 xs
+  | .numericToFloat4, xs =>
+    strict1 (a := .numeric) (r := .float4) evalNumericToFloat4 xs
+  | .float4ToInt2, xs =>
+    strict1 (a := .float4) (r := .int2) (fun (x : Float32) =>
+      match floatToIntEven x.toFloat with | some n => checked2 n | none => .error ()) xs
+  | .float4ToInt4, xs =>
+    strict1 (a := .float4) (r := .int4) (fun (x : Float32) =>
+      match floatToIntEven x.toFloat with | some n => checked4 n | none => .error ()) xs
+  | .float4ToInt, xs =>
+    strict1 (a := .float4) (r := .int) (fun (x : Float32) =>
+      match floatToIntEven x.toFloat with | some n => checked n | none => .error ()) xs
 
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
@@ -945,9 +1100,11 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .neg | .add | .sub | .mul | .div | .mod
   | .neg2 | .add2 | .sub2 | .mul2 | .div2 | .mod2 | .abs2
   | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4 | .abs | .abs4
+  | .addF4 | .subF4 | .mulF4 | .divF4
   | .addR | .subR | .mulR | .divR
   | .addN | .subN | .mulN | .divN | .modN
   | .int4ToInt2 | .intToInt2 | .numericToInt2 | .realToInt2
+  | .realToFloat4 | .numericToFloat4 | .float4ToInt2 | .float4ToInt4 | .float4ToInt
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
   | .numericToReal | .numericToInt4 | .numericToInt | .castNumeric _ _
   | .dateToTimestamp
@@ -959,10 +1116,11 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .extractDate p => match p with
     | .hour | .minute | .second => false
     | .year | .month | .day | .quarter | .dow | .doy => true
-  | .pos | .pos2 | .pos4 | .posR | .negR | .absR
+  | .pos | .pos2 | .pos4 | .posF4 | .negF4 | .absF4 | .posR | .negR | .absR
   | .posN | .negN | .absN
-  | .int2ToInt4 | .int2ToInt | .int2ToNumeric | .int2ToReal
-  | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .realToNumeric
+  | .int2ToInt4 | .int2ToInt | .int2ToNumeric | .int2ToFloat4 | .int2ToReal
+  | .int4ToInt | .int4ToFloat4 | .int4ToReal | .intToFloat4 | .intToReal
+  | .int4ToNumeric | .intToNumeric | .float4ToReal | .float4ToNumeric | .realToNumeric
   | .bpcharToText | .textToBpchar
   | .timestampToDate
   | .extractTimestamp _
@@ -971,17 +1129,17 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
 
 /-- SQL `=` on non-null values coincides with grouping-key equality at every
-`Postgres` type (`NaN = NaN` and `-0.0 = +0.0` at `real`; trailing ASCII spaces
+`Postgres` type (`NaN = NaN` and `-0.0 = +0.0` at `float4`/`real`; trailing ASCII spaces
 ignored at `bpchar`; trailing fractional zeros ignored at `numeric`). -/
 def evalEq (t : Ty) (x y : Val t) : Except Unit (Option Bool) :=
   .ok (some (decide (gkey t x = gkey t y)))
 
 /-- `gkey` is injective on `int`, `int2`, `int4`, `text`, `bool`, `date`, and `timestamp`,
-but not on `real` (`-0.0` and `+0.0` share grouping key `0`), `bpchar` (`'a'` and
+but not on `float4`/`real` (`-0.0` and `+0.0` share grouping key `0`), `bpchar` (`'a'` and
 `'a '` share grouping key `'a'`), `numeric` (`1.0` and `1.00` share grouping key `1`),
 or `interval` (`1 day` and `24 hours` share grouping key `86400000000`). -/
 def keyIsId : Ty → Bool
-  | .real | .bpchar | .numeric | .interval => false
+  | .float4 | .real | .bpchar | .numeric | .interval => false
   | .int | .text | .bool | .int2 | .int4 | .date | .timestamp => true
 
 /-- Statistical aggregate variants (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`,
@@ -1021,11 +1179,13 @@ inductive AggOp : List Ty → Ty → Type where
   | sum2 : AggOp [.int2] .int
   | sum4 : AggOp [.int4] .int
   | sum8 : AggOp [.int] .numeric
+  | sumF4 : AggOp [.float4] .float4
   | sumR : AggOp [.real] .real
   | sumN : AggOp [.numeric] .numeric
   | avg2 : AggOp [.int2] .numeric
   | avg4 : AggOp [.int4] .numeric
   | avg8 : AggOp [.int] .numeric
+  | avgF4 : AggOp [.float4] .real
   | avgR : AggOp [.real] .real
   | avgN : AggOp [.numeric] .numeric
   | min (t : Ty) : AggOp [t] t
@@ -1034,6 +1194,7 @@ inductive AggOp : List Ty → Ty → Type where
   | stat4 (k : StatKind) : AggOp [.int4] .numeric
   | stat8 (k : StatKind) : AggOp [.int] .numeric
   | statN (k : StatKind) : AggOp [.numeric] .numeric
+  | statF4 (k : StatKind) : AggOp [.float4] .real
   | statR (k : StatKind) : AggOp [.real] .real
   deriving DecidableEq
 
@@ -1066,6 +1227,26 @@ def sumCount8 : List (Args [.int]) → Int × Nat
   | .cons (some x) .nil :: xs =>
     let (s, n) := sumCount8 xs
     (x.toInt + s, n + 1)
+
+/-- Left-to-right checked `float4` sum and non-`NULL` count. -/
+def sumCountFloat4 (xs : List (Args [.float4])) : Except Unit (Option (Float32 × Nat)) :=
+  xs.foldlM (init := none) fun acc row =>
+    match row with
+    | .cons none .nil => .ok acc
+    | .cons (some (x : Float32)) .nil =>
+      match acc with
+      | none => .ok (some (x, 1))
+      | some (s, n) => do
+        match ← addFloat4 s x with
+        | some r => .ok (some (r, n + 1))
+        | none => .error ()
+
+/-- Widen `float4` aggregate argument rows to `float8` (`real`) rows, matching PostgreSQL's
+`float4_accum` for `avg(float4)` and statistical aggregates on `float4`. -/
+def widenFloat4Args (xs : List (Args [.float4])) : List (Args [.real]) :=
+  xs.map fun
+    | .cons none .nil => .cons none .nil
+    | .cons (some (x : Float32)) .nil => .cons (some x.toFloat) .nil
 
 /-- Left-to-right checked `float8` sum and non-`NULL` count. -/
 def sumCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Nat)) :=
@@ -1224,6 +1405,10 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
   | .sum8, xs =>
     let (s, n) := sumCount8 xs
     if n == 0 then .ok none else .ok (some (.finite s 0))
+  | .sumF4, xs => do
+    match ← sumCountFloat4 xs with
+    | none => .ok none
+    | some (s, _) => .ok (some s)
   | .sumR, xs => do
     match ← sumCountReal xs with
     | none => .ok none
@@ -1240,6 +1425,10 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
   | .avg8, xs =>
     let (s, n) := sumCount8 xs
     if n == 0 then .ok none else .ok (some (divNumericNonZero (.finite s 0) (.finite (Int.ofNat n) 0)))
+  | .avgF4, xs => do
+    match ← sumCountReal (widenFloat4Args xs) with
+    | none => .ok none
+    | some (s, n) => divReal s (Float.ofNat n)
   | .avgR, xs => do
     match ← sumCountReal xs with
     | none => .ok none
@@ -1263,6 +1452,10 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     match numStatToNumeric k s1 s2 n with
     | none => .ok none
     | some v => checkedNumeric v
+  | .statF4 k, xs => do
+    match ← statCountReal (widenFloat4Args xs) with
+    | none => .ok none
+    | some (s1, s2, n) => realStatToReal k s1 s2 n
   | .statR k, xs => do
     match ← statCountReal xs with
     | none => .ok none
@@ -1271,27 +1464,29 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
 /-- Value of each `Postgres` aggregate on an empty group (`0` for `count`, `NULL` for others). -/
 def aggOnEmpty {args : List Ty} {ret : Ty} : AggOp args ret → Option (Val ret)
   | .countStar | .count _ => some (Int64.ofInt 0)
-  | .sum2 | .sum4 | .sum8 | .sumR | .sumN | .avg2 | .avg4 | .avg8 | .avgR | .avgN
-  | .min _ | .max _ | .stat2 _ | .stat4 _ | .stat8 _ | .statN _ | .statR _ => none
+  | .sum2 | .sum4 | .sum8 | .sumF4 | .sumR | .sumN | .avg2 | .avg4 | .avg8 | .avgF4 | .avgR | .avgN
+  | .min _ | .max _ | .stat2 _ | .stat4 _ | .stat8 _ | .statN _ | .statF4 _ | .statR _ => none
 
 /-- Whether `evalAgg` is invariant under row permutations. -/
 def aggPermInvariant {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .countStar | .count _ | .sum2 | .sum4 | .sum8 | .sumN | .avg2 | .avg4 | .avg8 | .avgN
   | .stat2 _ | .stat4 _ | .stat8 _ | .statN _ => true
-  | .sumR | .avgR | .statR _ => false
+  | .sumF4 | .sumR | .avgF4 | .avgR | .statF4 _ | .statR _ => false
   | .min t | .max t => keyIsId t
 
 /-- Whether `evalAgg` depends only on the set of input rows (insensitive to duplicates and order). -/
 def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .min t | .max t => keyIsId t
-  | .countStar | .count _ | .sum2 | .sum4 | .sum8 | .sumR | .sumN | .avg2 | .avg4 | .avg8 | .avgR | .avgN
-  | .stat2 _ | .stat4 _ | .stat8 _ | .statN _ | .statR _ => false
+  | .countStar | .count _ | .sum2 | .sum4 | .sum8 | .sumF4 | .sumR | .sumN
+  | .avg2 | .avg4 | .avg8 | .avgF4 | .avgR | .avgN
+  | .stat2 _ | .stat4 _ | .stat8 _ | .statN _ | .statF4 _ | .statR _ => false
 
 /-- Whether `evalAgg` never fails. -/
 def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .countStar | .count _ | .sum8 | .avg2 | .avg4 | .avg8 | .min _ | .max _
   | .stat2 _ | .stat4 _ | .stat8 _ => true
-  | .sum2 | .sum4 | .sumR | .sumN | .avgR | .avgN | .statN _ | .statR _ => false
+  | .sum2 | .sum4 | .sumF4 | .sumR | .sumN | .avgF4 | .avgR | .avgN
+  | .statN _ | .statF4 _ | .statR _ => false
 
 end Postgres
 

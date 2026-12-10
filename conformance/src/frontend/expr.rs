@@ -707,6 +707,7 @@ fn typed_string(ts: &TypedString) -> Result<RawExpr> {
         | TypeName::Int4
         | TypeName::Text
         | TypeName::Bool
+        | TypeName::Float4
         | TypeName::Real
         | TypeName::Bpchar
         | TypeName::Interval => {

@@ -16,7 +16,7 @@
 use md5::{Digest, Md5};
 
 use crate::protocol::{
-    DateText, IntervalValue, NumericText, RealBits, ResultSet, TimestampText, Value,
+    DateText, Float4Bits, IntervalValue, NumericText, RealBits, ResultSet, TimestampText, Value,
 };
 use crate::raw::TypeName;
 use crate::status::Status;
@@ -57,7 +57,7 @@ fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
                 | TypeName::Timestamp
                 | TypeName::Interval
         ),
-        TypeLetter::Real => matches!(ty, TypeName::Real | TypeName::Numeric),
+        TypeLetter::Real => matches!(ty, TypeName::Real | TypeName::Float4 | TypeName::Numeric),
     }
 }
 
@@ -119,6 +119,9 @@ fn render(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
         (Value::Int(n), TypeName::Int) => Some(n.to_string()),
         (Value::Int(n), TypeName::Int2) => i16::try_from(*n).ok().map(|v| v.to_string()),
         (Value::Int(n), TypeName::Int4) => i32::try_from(*n).ok().map(|v| v.to_string()),
+        (Value::Float4(Float4Bits { float4 }), TypeName::Float4) => {
+            Some(format!("{:.3}", f32::from_bits(*float4)))
+        }
         (Value::Real(RealBits { real }), TypeName::Real) => {
             Some(format!("{:.3}", f64::from_bits(*real)))
         }
@@ -154,6 +157,7 @@ fn render(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
             Value::Int(_)
             | Value::Text(_)
             | Value::Bool(_)
+            | Value::Float4(_)
             | Value::Real(_)
             | Value::Numeric(_)
             | Value::Date(_)

@@ -220,6 +220,20 @@ def evalNumericToReal : Numeric → Except Unit (Option Float)
       if mag.isInf || (mag.toBits &&& 0x7fffffffffffffff == 0) then .error ()
       else .ok (some (if c < 0 then -mag else mag))
 
+/-- Checked conversion of a `Numeric` to IEEE-754 `float4` (PostgreSQL `numeric_float4`):
+preserves `NaN` and `±Infinity`, and raises `numeric_value_out_of_range` (`SQLSTATE 22003`)
+when a non-zero finite `Numeric` overflows to `±Infinity` or underflows to `±0.0`. -/
+def evalNumericToFloat4 : Numeric → Except Unit (Option Float32)
+  | .nan => .ok (some ((0.0 : Float32) / (0.0 : Float32)))
+  | .posInf => .ok (some ((1.0 : Float32) / (0.0 : Float32)))
+  | .negInf => .ok (some ((-1.0 : Float32) / (0.0 : Float32)))
+  | .finite c s =>
+    if c == 0 then .ok (some (0.0 : Float32))
+    else
+      let mag := Float32.ofScientific c.natAbs true s
+      if mag.isInf || (mag.toBits &&& 0x7fffffff == 0) then .error ()
+      else .ok (some (if c < 0 then -mag else mag))
+
 /-- Divide positive `r` by positive `s` with IEEE-754 round-half-to-even. -/
 def divRoundHalfToEven (r s : Nat) : Nat :=
   let q := r / s
@@ -243,11 +257,11 @@ def scaleSigDown : Nat → Nat → Nat → Int → Nat × Nat × Int
     if r < s then scaleSigDown fuel (r * 10) s (e10 - 1)
     else (r, s, e10)
 
-/-- Convert an IEEE-754 `Float` to `Numeric` matching PostgreSQL's `float8_numeric`
-(`src/backend/utils/adt/numeric.c`, which formats via `snprintf("%.*g", DBL_DIG, val)` with
-`DBL_DIG = 15` significant digits, round-half-to-even, and trailing fractional zeros
-stripped). Maps `NaN` to `.nan` and `±Infinity` to `.posInf`/`.negInf`. Error-free. -/
-def floatToNumeric (x : Float) : Numeric :=
+/-- Convert an IEEE-754 `Float` to `Numeric` with `dig` significant digits (`dig ≥ 2`,
+round-half-to-even, trailing fractional zeros stripped), matching PostgreSQL's
+`snprintf("%.*g", dig, val)` (`DBL_DIG = 15` for `float8_numeric`, `FLT_DIG = 6` for
+`float4_numeric`). Maps `NaN` to `.nan` and `±Infinity` to `.posInf`/`.negInf`. Error-free. -/
+def floatToNumericWithDig (x : Float) (dig : Nat) : Numeric :=
   let bits := x.toBits
   let sign := (bits >>> 63) != 0
   let expBits := ((bits >>> 52) &&& 0x7ff).toNat
@@ -271,11 +285,12 @@ def floatToNumeric (x : Float) : Numeric :=
       else (r0 * (10 ^ (-est).toNat), s0)
     let (r2, s2, e2) := scaleSigUp 8 r1 s1 est
     let (r3, s3, e3) := scaleSigDown 8 r2 s2 e2
-    -- Round `(r3 / s3) * 10^14` to 15 significant digits (`DBL_DIG = 15`), half-to-even.
-    let q0 := divRoundHalfToEven (r3 * (10 ^ 14)) s3
+    -- Round `(r3 / s3) * 10^(dig - 1)` to `dig` significant digits, half-to-even.
+    let p1 := dig - 1
+    let q0 := divRoundHalfToEven (r3 * (10 ^ p1)) s3
     let (digits, exp10) : Nat × Int :=
-      if q0 ≥ 10 ^ 15 then (q0 / 10, e3 - 13)
-      else (q0, e3 - 14)
+      if q0 ≥ 10 ^ dig then (q0 / 10, e3 - Int.ofNat (p1 - 1))
+      else (q0, e3 - Int.ofNat p1)
     let raw : Numeric :=
       if exp10 ≥ 0 then
         let mag := digits * (10 ^ exp10.toNat)
@@ -284,6 +299,16 @@ def floatToNumeric (x : Float) : Numeric :=
         let sc := (-exp10).toNat
         .finite (if sign then -(Int.ofNat digits) else Int.ofNat digits) sc
     Numeric.normalize raw
+
+/-- Convert an IEEE-754 `Float` to `Numeric` matching PostgreSQL's `float8_numeric`
+(`DBL_DIG = 15` significant digits). Error-free. -/
+def floatToNumeric (x : Float) : Numeric :=
+  floatToNumericWithDig x 15
+
+/-- Convert an IEEE-754 `Float32` to `Numeric` matching PostgreSQL's `float4_numeric`
+(`FLT_DIG = 6` significant digits). Error-free. -/
+def float4ToNumeric (x : Float32) : Numeric :=
+  floatToNumericWithDig x.toFloat 6
 
 /-- Cast a `Numeric` to `NUMERIC(p, s)`: preserves `NaN`, raises `numeric_value_out_of_range`
 (SQLSTATE 22003) on `±Infinity` or if finite `|coeff| ≥ 10^p`, else rounds half away from

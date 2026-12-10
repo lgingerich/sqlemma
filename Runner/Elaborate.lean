@@ -99,6 +99,7 @@ structure FrontEnd (D : Dialect) where
   promote : (t u : D.Ty) → Option (D.Op [t] u)
   explicitCast : (t u : D.Ty) → Option (D.Op [t] u)
   coerceLit : (t u : D.Ty) → D.Val t → Option (ElabM (D.Val u)) := fun _ _ _ => none
+  cmpCommon : D.Ty → D.Ty → Option D.Ty := fun _ _ => none
   resolveOp : Resolver D
   resolveFn : Resolver D
   resolveAgg : AggResolver D
@@ -218,15 +219,38 @@ def Comparison.build {Γ : Ctx D} {t : D.Ty} : Comparison → Expr D Γ t → Ex
   | .eq => .eq
   | .notDistinct => .notDistinct
 
-/-- A comparison of two operands at their common type (`sharedPair`); if both are
-untyped `NULL`s, at `D.boolTy`, since neither comparison inspects the type of a
-`NULL`. -/
+/-- A comparison of two operands at their comparison common type (`fe.cmpCommon`
+when defined, else `commonType` / `coerceLit`); if both are untyped `NULL`s, at
+`D.boolTy`, since neither comparison inspects the type of a `NULL`. -/
 def cmpPair {Γ : Ctx D} (c : Comparison) (a b : Option D.Ty → ElabM (Σ t, Expr D Γ t)) :
     ElabM (Expr D Γ D.boolTy) := do
-  let ⟨_, a, b⟩ ← match ← typed? (sharedPair fe a b none) with
-    | some v => pure v
-    | none => sharedPair fe a b (some D.boolTy)
-  pure (c.build a b)
+  match ← typed? (a none) with
+  | some va =>
+    match ← typed? (b none) with
+    | some vb =>
+      if h : va.1 = vb.1 then
+        pure (c.build va.2 (h ▸ vb.2))
+      else if let some ct := fe.cmpCommon va.1 vb.1 then
+        pure (c.build (← coerce fe ct va) (← coerce fe ct vb))
+      else if canCoerceLit fe va.1 vb then
+        pure (c.build va.2 (← coerce fe va.1 vb))
+      else if canCoerceLit fe vb.1 va then
+        pure (c.build (← coerce fe vb.1 va) vb.2)
+      else match commonType fe va.1 vb.1 with
+      | some ct => pure (c.build (← coerce fe ct va) (← coerce fe ct vb))
+      | none => throw (castError fe vb.1 va.1)
+    | none =>
+      let vb ← coerce fe va.1 (← b (some va.1))
+      pure (c.build va.2 vb)
+  | none =>
+    match ← typed? (b none) with
+    | some vb =>
+      let va ← coerce fe vb.1 (← a (some vb.1))
+      pure (c.build va vb.2)
+    | none =>
+      let va ← coerce fe D.boolTy (← a (some D.boolTy))
+      let vb ← coerce fe D.boolTy (← b (some D.boolTy))
+      pure (c.build va vb)
 
 /-- An operand at type `u`: widened if it has a type, else elaborated at `u`. -/
 def atType {Γ : Ctx D} (u : D.Ty) (e : Option D.Ty → ElabM (Σ t, Expr D Γ t)) :

@@ -39,6 +39,7 @@ def ty : String → ElabM Ty
   | "int4" => pure .int4
   | "text" => pure .text
   | "bool" => pure .bool
+  | "float4" => pure .float4
   | "real" => pure .real
   | "bpchar" => pure .bpchar
   | "numeric" => pure .numeric
@@ -54,6 +55,7 @@ def tyName : Ty → String
   | .int4 => "int4"
   | .text => "text"
   | .bool => "bool"
+  | .float4 => "float4"
   | .real => "real"
   | .bpchar => "bpchar"
   | .numeric => "numeric"
@@ -115,6 +117,23 @@ def parseReal (s : String) : Option Float := do
       else if netExp < -350 - Int.ofNat (p.intDigits + p.fracDigits) then 0.0
       else if netExp ≥ 0 then Float.ofScientific mantissa false netExp.toNat
       else Float.ofScientific mantissa true (-netExp).toNat
+    some (if p.neg then -mag else mag)
+
+/-- Parse a decimal or scientific 32-bit floating-point literal into a `Float32`.
+Returns `none` on malformed syntax; returns `some f` (possibly `±Infinity` on overflow
+or `0.0` on underflow, which the caller checks) otherwise. -/
+def parseFloat4 (s : String) : Option Float32 := do
+  let p ← parseDecimalParts s
+  let mantissa : Nat := p.intPart * (10 ^ p.fracDigits) + p.fracPart
+  if mantissa == 0 then
+    some (if p.neg then -(0.0 : Float32) else (0.0 : Float32))
+  else
+    let netExp : Int := p.exp - Int.ofNat p.fracDigits
+    let mag : Float32 :=
+      if netExp > 50 then (1.0 : Float32) / (0.0 : Float32)
+      else if netExp < -60 - Int.ofNat (p.intDigits + p.fracDigits) then (0.0 : Float32)
+      else if netExp ≥ 0 then Float32.ofScientific mantissa false netExp.toNat
+      else Float32.ofScientific mantissa true (-netExp).toNat
     some (if p.neg then -mag else mag)
 
 /-- Parse an exact decimal, scientific, or special (`NaN`, `±Infinity`, `±Inf`) literal
@@ -253,6 +272,13 @@ def lit : (t : Ty) → Json → ElabM (Val t)
   | .bool, j => match j.getBool? with
     | .ok b => pure b
     | .error _ => throw (.fail "a bool literal needs a JSON Boolean")
+  | .float4, j => match j.getStr? with
+    | .ok s => match parseFloat4 s with
+      | some f =>
+        if f.isInf then throw (.fail s!"float4 literal {s} is outside the float4 range")
+        else pure f
+      | none => throw (.fail s!"invalid float4 literal {s}")
+    | .error _ => throw (.fail "a float4 literal needs a JSON string")
   | .real, j => match j.getStr? with
     | .ok s => match parseReal s with
       | some f =>
@@ -288,38 +314,49 @@ def lit : (t : Ty) → Json → ElabM (Val t)
     | .error _ => throw (.fail "a timestamp literal needs a JSON string")
   | .interval, j => parseInterval j
 
-/-- Implicit widening casts of `Postgres`: numeric hierarchy `int2 → int4 → int → numeric → real`,
-`bpchar → text` (strips trailing ASCII spaces, PostgreSQL `bpchar_text`), and
-`date → timestamp`. -/
+/-- Implicit widening casts of `Postgres`: numeric hierarchy
+`int2 → int4 → int → numeric → float4 → real`, `bpchar → text` (strips trailing ASCII
+spaces, PostgreSQL `bpchar_text`), and `date → timestamp`. -/
 def promote : (t u : Ty) → Option (Op [t] u)
   | .int2, .int4 => some .int2ToInt4
   | .int2, .int => some .int2ToInt
   | .int2, .numeric => some .int2ToNumeric
+  | .int2, .float4 => some .int2ToFloat4
   | .int2, .real => some .int2ToReal
   | .int4, .int => some .int4ToInt
   | .int4, .numeric => some .int4ToNumeric
   | .int, .numeric => some .intToNumeric
+  | .int4, .float4 => some .int4ToFloat4
+  | .int, .float4 => some .intToFloat4
+  | .numeric, .float4 => some .numericToFloat4
   | .int4, .real => some .int4ToReal
   | .int, .real => some .intToReal
   | .numeric, .real => some .numericToReal
+  | .float4, .real => some .float4ToReal
   | .bpchar, .text => some .bpcharToText
   | .date, .timestamp => some .dateToTimestamp
   | _, _ => none
 
 /-- Explicit (`CAST`) and assignment (`INSERT`) casts of `Postgres`:
 all widening casts (`promote`) plus checked numeric narrowing (`int4 → int2`, `int → int2`,
-`numeric → int2`, `real → int2`, `int → int4`, `numeric → int4`,
-`numeric → int`, `real → int4`, `real → int`, `real → numeric`), `text → bpchar`,
-`timestamp → date`, and `text → date`. -/
+`numeric → int2`, `float4 → int2`, `real → int2`, `int → int4`, `numeric → int4`,
+`numeric → int`, `float4 → int4`, `float4 → int`, `float4 → numeric`, `real → float4`,
+`real → int4`, `real → int`, `real → numeric`), `text → bpchar`, `timestamp → date`,
+and `text → date`. -/
 def explicitCast (t u : Ty) : Option (Op [t] u) :=
   promote t u <|> match t, u with
     | .int4, .int2 => some .int4ToInt2
     | .int, .int2 => some .intToInt2
     | .numeric, .int2 => some .numericToInt2
+    | .float4, .int2 => some .float4ToInt2
     | .real, .int2 => some .realToInt2
     | .int, .int4 => some .intToInt4
     | .numeric, .int4 => some .numericToInt4
     | .numeric, .int => some .numericToInt
+    | .float4, .int4 => some .float4ToInt4
+    | .float4, .int => some .float4ToInt
+    | .float4, .numeric => some .float4ToNumeric
+    | .real, .float4 => some .realToFloat4
     | .real, .int4 => some .realToInt4
     | .real, .int => some .realToInt
     | .real, .numeric => some .realToNumeric
@@ -348,24 +385,38 @@ def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
         throw (.fail s!"invalid timestamp literal {s}"))
   | _, _, _ => none
 
-/-- Numeric promotion rank (`int2 < int4 < int < numeric < real`), or `none` for non-numeric types. -/
+/-- Numeric promotion rank (`int2 < int4 < int < numeric < float4 < real`), or `none` for
+non-numeric types. -/
 def numRank : Ty → Option Nat
   | .int2 => some 0
   | .int4 => some 1
   | .int => some 2
   | .numeric => some 3
-  | .real => some 4
+  | .float4 => some 4
+  | .real => some 5
   | .text | .bool | .bpchar | .date | .timestamp | .interval => none
 
-/-- The common type of two operands of a comparison: widens numeric pairs via
-`promote`, else picks the first known type (so a non-numeric mismatch reports
-`implicit cast <b_ty> to <a_ty>`), or `.bool` when both are untyped `NULL`s. -/
+/-- In PostgreSQL, binary operators (arithmetic and comparisons) mixing `float4` with any
+other numeric type (`int2`, `int4`, `int8`, `numeric`, `float8`) resolve to `float8` (`.real`),
+because `float8` is the preferred type of the numeric category and there is no mixed
+`float4`/`int*` or `float4`/`numeric` operator. -/
+def cmpCommon (t u : Ty) : Option Ty :=
+  if (t == .float4 && u != .float4 && (numRank u).isSome) ||
+     (u == .float4 && t != .float4 && (numRank t).isSome) then
+    some .real
+  else
+    none
+
+/-- The common type of two operands of a comparison: widens mixed `float4` + numeric pairs
+to `.real`, else widens via `promote`, else picks the first known type (so a non-numeric
+mismatch reports `implicit cast <b_ty> to <a_ty>`), or `.bool` when both are untyped `NULL`s. -/
 def cmpTy (a b : Option Ty) : Ty :=
   match a, b with
   | none, none => .bool
   | some t, none | none, some t => t
   | some t, some u =>
     if t = u then t
+    else if let some c := cmpCommon t u then c
     else if (promote t u).isSome then u
     else if (promote u t).isSome then t
     else if t == .text && (u == .date || u == .timestamp) then u
@@ -375,14 +426,19 @@ def cmpTy (a b : Option Ty) : Ty :=
 All-`none` raises `untypedNull` (PostgreSQL rejects `SELECT NULL + NULL` and
 `SELECT - NULL` with `SQLSTATE 42725`). Non-numeric operands fall back to the
 numeric operand's type (or `.int` if none is numeric), so `fitArgs` reports
-`implicit cast <non-numeric> to <numeric>`. -/
+`implicit cast <non-numeric> to <numeric>`. Mixed `float4` + other numeric operands
+promote to `.real` (`float8`), matching PostgreSQL operator resolution. -/
 def arithTy (args : List (Option Ty)) : ElabM Ty := do
   if args.all Option.isNone then throw .untypedNull
   let nums := args.filterMap fun o => o.bind fun t => (numRank t).map (t, ·)
   match nums with
   | [] => pure .int
   | (t, r) :: rest =>
-    pure (rest.foldl (fun (bestT, bestR) (u, ur) => if ur > bestR then (u, ur) else (bestT, bestR)) (t, r)).1
+    let best := (rest.foldl (fun (bestT, bestR) (u, ur) => if ur > bestR then (u, ur) else (bestT, bestR)) (t, r)).1
+    if best == .float4 && nums.any (fun (u, _) => u != .float4) then
+      pure .real
+    else
+      pure best
 
 /-- Map an `extract_<part>` operator wire name to its `DatePart`. -/
 def parseDatePart : String → Option DatePart
@@ -413,6 +469,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .int4 => pure ⟨_, _, .pos4⟩
     | .int => pure ⟨_, _, .pos⟩
     | .numeric => pure ⟨_, _, .posN⟩
+    | .float4 => pure ⟨_, _, .posF4⟩
     | .real => pure ⟨_, _, .posR⟩
     | _ => pure ⟨_, _, .pos⟩
   | "neg", [some .interval] => pure ⟨_, _, .negIntervalOp⟩
@@ -422,6 +479,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .int4 => pure ⟨_, _, .neg4⟩
     | .int => pure ⟨_, _, .neg⟩
     | .numeric => pure ⟨_, _, .negN⟩
+    | .float4 => pure ⟨_, _, .negF4⟩
     | .real => pure ⟨_, _, .negR⟩
     | _ => pure ⟨_, _, .neg⟩
   | "add", [some .date, some .interval] => pure ⟨_, _, .dateAddInterval⟩
@@ -435,6 +493,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .int4 => pure ⟨_, _, .add4⟩
     | .int => pure ⟨_, _, .add⟩
     | .numeric => pure ⟨_, _, .addN⟩
+    | .float4 => pure ⟨_, _, .addF4⟩
     | .real => pure ⟨_, _, .addR⟩
     | _ => pure ⟨_, _, .add⟩
   | "sub", [some .date, some .interval] => pure ⟨_, _, .dateSubInterval⟩
@@ -449,6 +508,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .int4 => pure ⟨_, _, .sub4⟩
     | .int => pure ⟨_, _, .sub⟩
     | .numeric => pure ⟨_, _, .subN⟩
+    | .float4 => pure ⟨_, _, .subF4⟩
     | .real => pure ⟨_, _, .subR⟩
     | _ => pure ⟨_, _, .sub⟩
   | "mul", [_, _] => do
@@ -457,6 +517,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .int4 => pure ⟨_, _, .mul4⟩
     | .int => pure ⟨_, _, .mul⟩
     | .numeric => pure ⟨_, _, .mulN⟩
+    | .float4 => pure ⟨_, _, .mulF4⟩
     | .real => pure ⟨_, _, .mulR⟩
     | _ => pure ⟨_, _, .mul⟩
   | "div", [_, _] => do
@@ -465,6 +526,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .int4 => pure ⟨_, _, .div4⟩
     | .int => pure ⟨_, _, .div⟩
     | .numeric => pure ⟨_, _, .divN⟩
+    | .float4 => pure ⟨_, _, .divF4⟩
     | .real => pure ⟨_, _, .divR⟩
     | _ => pure ⟨_, _, .div⟩
   | "mod", [_, _] => do
@@ -473,6 +535,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .int4 => pure ⟨_, _, .mod4⟩
     | .int => pure ⟨_, _, .mod⟩
     | .numeric => pure ⟨_, _, .modN⟩
+    | .float4 => throw (.unsupported "operator mod on float4")
     | .real => throw (.unsupported "operator mod on real")
     | _ => pure ⟨_, _, .mod⟩
   | "concat", [_, _] => pure ⟨_, _, .concat⟩
@@ -501,12 +564,13 @@ def resolveOp (name : String) (args : List (Option Ty)) :
 def resolveFn (fn : String) (args : List (Option Ty)) :
     ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
   match fn, args with
-  | "round", [some .real] => pure ⟨_, _, .roundR1⟩
+  | "round", [some .float4] | "round", [some .real] => pure ⟨_, _, .roundR1⟩
   | "round", [_] => pure ⟨_, _, .roundN1⟩
   | "round", [_, _] => pure ⟨_, _, .roundN2⟩
   | "abs", [some .int2] => pure ⟨_, _, .abs2⟩
   | "abs", [some .int4] => pure ⟨_, _, .abs4⟩
   | "abs", [some .int] => pure ⟨_, _, .abs⟩
+  | "abs", [some .float4] => pure ⟨_, _, .absF4⟩
   | "abs", [some .real] => pure ⟨_, _, .absR⟩
   | "abs", [some .numeric] => pure ⟨_, _, .absN⟩
   | "abs", [none] => pure ⟨_, _, .abs⟩
@@ -540,12 +604,14 @@ def resolveAgg (name : String) (args : List Ty) :
   | "sum", [.int2] => pure ⟨.int, .sum2⟩
   | "sum", [.int4] => pure ⟨.int, .sum4⟩
   | "sum", [.int] => pure ⟨.numeric, .sum8⟩
+  | "sum", [.float4] => pure ⟨.float4, .sumF4⟩
   | "sum", [.real] => pure ⟨.real, .sumR⟩
   | "sum", [.numeric] => pure ⟨.numeric, .sumN⟩
   | "sum", [t] => throw (.unsupported s!"aggregate sum on {tyName t}")
   | "avg", [.int2] => pure ⟨.numeric, .avg2⟩
   | "avg", [.int4] => pure ⟨.numeric, .avg4⟩
   | "avg", [.int] => pure ⟨.numeric, .avg8⟩
+  | "avg", [.float4] => pure ⟨.real, .avgF4⟩
   | "avg", [.real] => pure ⟨.real, .avgR⟩
   | "avg", [.numeric] => pure ⟨.numeric, .avgN⟩
   | "avg", [t] => throw (.unsupported s!"aggregate avg on {tyName t}")
@@ -561,13 +627,14 @@ def resolveAgg (name : String) (args : List Ty) :
       | .int4 => pure ⟨.numeric, .stat4 k⟩
       | .int => pure ⟨.numeric, .stat8 k⟩
       | .numeric => pure ⟨.numeric, .statN k⟩
+      | .float4 => pure ⟨.real, .statF4 k⟩
       | .real => pure ⟨.real, .statR k⟩
       | _ => throw (.unsupported s!"aggregate {name} on {tyName t}")
     | none => throw (.fail s!"unknown aggregate {name}/1")
   | _, _ => throw (.fail s!"unknown aggregate {name}/{args.length}")
 
-/-- A value as JSON: an integer, a string, a Boolean, `{"real": <IEEE-754 bits>}`,
-`{"numeric": "<decimal string>"}`, `{"date": "YYYY-MM-DD"}`,
+/-- A value as JSON: an integer, a string, a Boolean, `{"float4": <u32 IEEE-754 bits>}`,
+`{"real": <u64 IEEE-754 bits>}`, `{"numeric": "<decimal string>"}`, `{"date": "YYYY-MM-DD"}`,
 `{"timestamp": "YYYY-MM-DD HH:MM:SS[.ffffff]"}`, or
 `{"interval": {"months": ..., "days": ..., "usec": ...}}`. -/
 def render : (t : Ty) → Val t → Json
@@ -576,6 +643,7 @@ def render : (t : Ty) → Val t → Json
   | .int4, v => .num (Int32.toInt v)
   | .text, v => .str v
   | .bool, v => .bool v
+  | .float4, v => Json.mkObj [("float4", .num v.toBits.toNat)]
   | .real, v => Json.mkObj [("real", .num v.toBits.toNat)]
   | .bpchar, v => .str v
   | .numeric, v => Json.mkObj [("numeric", .str v.toString)]
@@ -596,6 +664,7 @@ def postgres : FrontEnd Sqlemma.Postgres where
   promote := Postgres.promote
   explicitCast := Postgres.explicitCast
   coerceLit := Postgres.coerceLit
+  cmpCommon := Postgres.cmpCommon
   resolveOp := Postgres.resolveOp
   resolveFn := Postgres.resolveFn
   resolveAgg := Postgres.resolveAgg

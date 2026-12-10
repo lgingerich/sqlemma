@@ -53,6 +53,7 @@ pub const DEFAULT_REGRESS_FILES: &[&str] = &[
     "int2.sql",
     "int4.sql",
     "int8.sql",
+    "float4.sql",
     "float8.sql",
     "numeric.sql",
     "numeric_big.sql",

@@ -2038,13 +2038,28 @@ fn window_functions_lowering_and_errors() {
 }
 
 #[test]
-fn float4_is_unsupported_while_real_remains_supported() {
+fn float4_maps_to_float4_while_real_remains_real() {
     assert_eq!(
-        query("SELECT CAST(1 AS float4)"),
-        Err(Reject::Unsupported("type Float4".into()))
+        expr_of("CAST(1 AS float4)"),
+        RawExpr::Cast {
+            expr: b(int(1)),
+            ty: TypeName::Float4,
+        }
     );
-    assert!(query("SELECT CAST(1 AS real)").is_ok());
-    assert!(query("SELECT CAST(1 AS float8)").is_ok());
+    assert_eq!(
+        expr_of("CAST(1 AS real)"),
+        RawExpr::Cast {
+            expr: b(int(1)),
+            ty: TypeName::Real,
+        }
+    );
+    assert_eq!(
+        expr_of("CAST(1 AS float8)"),
+        RawExpr::Cast {
+            expr: b(int(1)),
+            ty: TypeName::Real,
+        }
+    );
 }
 
 #[test]

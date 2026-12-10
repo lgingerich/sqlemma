@@ -189,6 +189,7 @@ fn show_value(value: &Value) -> String {
         Value::Bool(b) => b.to_string(),
         Value::Int(n) => n.to_string(),
         Value::Text(s) => format!("'{s}'"),
+        Value::Float4(bits) => format!("{}", f32::from_bits(bits.float4)),
         Value::Real(bits) => format!("{}", f64::from_bits(bits.real)),
         Value::Numeric(n) => n.numeric.clone(),
         Value::Date(d) => format!("DATE '{}'", d.date),

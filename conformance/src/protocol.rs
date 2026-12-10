@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 16;
+pub const PROTOCOL_VERSION: u64 = 17;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -65,6 +65,13 @@ pub enum Request<'a> {
     /// A change, written as [`Change`] writes it: its own `op` names it.
     #[serde(untagged)]
     Change(&'a Change),
+}
+
+/// An IEEE-754 binary32 value on the wire, carrying its exact 32-bit representation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Float4Bits {
+    pub float4: u32,
 }
 
 /// An IEEE-754 binary64 value on the wire, carrying its exact 64-bit representation.
@@ -118,6 +125,7 @@ pub enum Value {
     Bool(bool),
     Int(i64),
     Text(String),
+    Float4(Float4Bits),
     Real(RealBits),
     Numeric(NumericText),
     Date(DateText),
@@ -126,6 +134,13 @@ pub enum Value {
 }
 
 impl Value {
+    /// A 32-bit floating-point result value from an `f32`.
+    pub fn float4(x: f32) -> Value {
+        Value::Float4(Float4Bits {
+            float4: x.to_bits(),
+        })
+    }
+
     /// A floating-point result value from an `f64`.
     pub fn real(x: f64) -> Value {
         Value::Real(RealBits { real: x.to_bits() })

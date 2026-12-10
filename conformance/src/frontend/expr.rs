@@ -333,14 +333,17 @@ pub(crate) fn expr_in(
             UnaryOperator::Minus => {
                 // PostgreSQL's grammar folds `-2147483648` into `int4` `i32::MIN` and
                 // `-9223372036854775808` into `int8` `i64::MIN` (`doNegate` in `gram.y`),
-                // whereas `-(2147483648)` stays unary minus on `int8`.
+                // including non-decimal and underscored forms, whereas `-(2147483648)` stays
+                // unary minus on `int8`.
                 if let Expr::Value(v) = a.as_ref()
                     && let Value::Number(text, false) = &v.value
+                    && let Ok(ParsedNumber::Int(dec)) = parse_pg_number(text)
                 {
-                    if text == "2147483648" {
+                    let trimmed = dec.trim_start_matches('0');
+                    if trimmed == "2147483648" {
                         return Ok(RawExpr::Lit(Literal::Int4(i32::MIN)));
                     }
-                    if text == "9223372036854775808" {
+                    if trimmed == "9223372036854775808" {
                         return Ok(RawExpr::Lit(Literal::Int(i64::MIN)));
                     }
                 }
@@ -903,20 +906,169 @@ fn literal(value: &Value) -> Result<RawExpr> {
     }
 }
 
-/// A numeric literal: an exact `int4` if it is all digits and fits in signed 32-bit, an `int`
-/// (`int8`) if it fits in signed 64-bit, else `numeric` carrying its exact text when it has a
-/// decimal point or exponent (PostgreSQL manual §4.1.2.6).
-fn number(text: &str) -> Result<RawExpr> {
-    if text.bytes().all(|b| b.is_ascii_digit()) {
-        if let Ok(n) = text.parse::<i32>() {
-            Ok(RawExpr::Lit(Literal::Int4(n)))
-        } else if let Ok(n) = text.parse::<i64>() {
-            Ok(RawExpr::Lit(Literal::Int(n)))
-        } else {
-            unsupported("integer literal out of range")
+/// A parsed PostgreSQL 16+ numeric literal (PostgreSQL manual §4.1.2.6).
+enum ParsedNumber {
+    /// Non-negative integer literal (decimal, `0b`, `0o`, or `0x`), represented as its
+    /// exact unsigned decimal digit string.
+    Int(String),
+    /// Non-integer decimal or scientific-notation literal with underscores removed.
+    Numeric(String),
+}
+
+/// Convert validated base-`radix` digits (ignoring `_`) into an exact base-10 string.
+fn radix_to_decimal(digits: &str, radix: u32) -> String {
+    let mut dec: Vec<u8> = vec![0];
+    for b in digits.bytes() {
+        if b == b'_' {
+            continue;
         }
+        let d = match b {
+            b'0'..=b'9' => u32::from(b - b'0'),
+            b'a'..=b'f' => u32::from(b - b'a' + 10),
+            b'A'..=b'F' => u32::from(b - b'A' + 10),
+            _ => continue,
+        };
+        let mut carry = d;
+        for slot in &mut dec {
+            let val = u32::from(*slot) * radix + carry;
+            *slot = u8::try_from(val % 10).unwrap_or(0);
+            carry = val / 10;
+        }
+        while carry > 0 {
+            dec.push(u8::try_from(carry % 10).unwrap_or(0));
+            carry /= 10;
+        }
+    }
+    dec.iter().rev().map(|&d| char::from(b'0' + d)).collect()
+}
+
+/// Validate and parse a PostgreSQL 16 non-decimal integer literal body after its `0b`/`0o`/`0x`
+/// prefix: a single leading `_` is allowed immediately after the prefix, `_` is allowed between
+/// digits, no `__`, no trailing `_`, and at least one valid radix digit.
+fn parse_radix_int(rest: &str, radix: u32) -> Result<ParsedNumber> {
+    let mut saw_digit = false;
+    let mut prev_underscore = false;
+    for b in rest.bytes() {
+        if b == b'_' {
+            if prev_underscore {
+                return fail("invalid underscore in numeric literal");
+            }
+            prev_underscore = true;
+        } else {
+            let valid = match radix {
+                2 => matches!(b, b'0' | b'1'),
+                8 => matches!(b, b'0'..=b'7'),
+                16 => b.is_ascii_hexdigit(),
+                _ => false,
+            };
+            if !valid {
+                return fail("invalid digit in non-decimal integer literal");
+            }
+            saw_digit = true;
+            prev_underscore = false;
+        }
+    }
+    if !saw_digit || prev_underscore {
+        return fail("invalid non-decimal integer literal");
+    }
+    Ok(ParsedNumber::Int(radix_to_decimal(rest, radix)))
+}
+
+/// Consume a PostgreSQL 16 `decinteger` (`[0-9](_?[0-9])*`) starting at `*pos`, appending digits
+/// (without `_`) to `out`. Returns `Ok(true)` if at least one digit was consumed, `Ok(false)` if
+/// the next byte is neither a digit nor `_`, or `Err(Fail)` on invalid `_` placement.
+fn scan_dec_digits(bytes: &[u8], pos: &mut usize, out: &mut String) -> Result<bool> {
+    if bytes.get(*pos) == Some(&b'_') {
+        return fail("invalid underscore in numeric literal");
+    }
+    let mut saw_digit = false;
+    let mut prev_underscore = false;
+    while let Some(&b) = bytes.get(*pos) {
+        if b.is_ascii_digit() {
+            out.push(char::from(b));
+            saw_digit = true;
+            prev_underscore = false;
+            *pos += 1;
+        } else if b == b'_' {
+            if !saw_digit || prev_underscore {
+                return fail("invalid underscore in numeric literal");
+            }
+            prev_underscore = true;
+            *pos += 1;
+        } else {
+            break;
+        }
+    }
+    if prev_underscore {
+        return fail("invalid underscore in numeric literal");
+    }
+    Ok(saw_digit)
+}
+
+/// Validate and normalize a PostgreSQL 16+ numeric literal (`0b`/`0o`/`0x` integers, decimal
+/// integers, decimals, and scientific notation with optional `_` digit separators).
+fn parse_pg_number(text: &str) -> Result<ParsedNumber> {
+    if let Some(rest) = text.strip_prefix("0b").or_else(|| text.strip_prefix("0B")) {
+        return parse_radix_int(rest, 2);
+    }
+    if let Some(rest) = text.strip_prefix("0o").or_else(|| text.strip_prefix("0O")) {
+        return parse_radix_int(rest, 8);
+    }
+    if let Some(rest) = text.strip_prefix("0x").or_else(|| text.strip_prefix("0X")) {
+        return parse_radix_int(rest, 16);
+    }
+    let bytes = text.as_bytes();
+    let mut pos = 0;
+    let mut out = String::with_capacity(text.len());
+    let has_int = scan_dec_digits(bytes, &mut pos, &mut out)?;
+    let mut is_decimal = false;
+    let mut has_frac = false;
+    if bytes.get(pos) == Some(&b'.') {
+        is_decimal = true;
+        out.push('.');
+        pos += 1;
+        has_frac = scan_dec_digits(bytes, &mut pos, &mut out)?;
+    }
+    if !has_int && !has_frac {
+        return fail("invalid numeric literal");
+    }
+    if matches!(bytes.get(pos), Some(b'e' | b'E')) {
+        is_decimal = true;
+        out.push(char::from(*bytes.get(pos).unwrap_or(&b'e')));
+        pos += 1;
+        if let Some(&sign @ (b'+' | b'-')) = bytes.get(pos) {
+            out.push(char::from(sign));
+            pos += 1;
+        }
+        if !scan_dec_digits(bytes, &mut pos, &mut out)? {
+            return fail("invalid exponent in numeric literal");
+        }
+    }
+    if pos != bytes.len() {
+        return fail("invalid numeric literal");
+    }
+    if is_decimal {
+        Ok(ParsedNumber::Numeric(out))
     } else {
-        Ok(RawExpr::Lit(Literal::Numeric(text.to_owned())))
+        Ok(ParsedNumber::Int(out))
+    }
+}
+
+/// A numeric literal: an exact `int4` if it is an integer that fits in signed 32-bit, an `int`
+/// (`int8`) if it fits in signed 64-bit, else `numeric` carrying its normalized text (PostgreSQL
+/// manual §4.1.2.6).
+fn number(text: &str) -> Result<RawExpr> {
+    match parse_pg_number(text)? {
+        ParsedNumber::Int(dec) => {
+            if let Ok(n) = dec.parse::<i32>() {
+                Ok(RawExpr::Lit(Literal::Int4(n)))
+            } else if let Ok(n) = dec.parse::<i64>() {
+                Ok(RawExpr::Lit(Literal::Int(n)))
+            } else {
+                Ok(RawExpr::Lit(Literal::Numeric(dec)))
+            }
+        }
+        ParsedNumber::Numeric(s) => Ok(RawExpr::Lit(Literal::Numeric(s))),
     }
 }
 
@@ -926,9 +1078,9 @@ fn unsigned_integer(e: &Expr) -> Option<u64> {
         unsigned_integer(inner)
     } else if let Expr::Value(v) = e
         && let Value::Number(text, false) = &v.value
-        && text.bytes().all(|b| b.is_ascii_digit())
+        && let Ok(ParsedNumber::Int(dec)) = parse_pg_number(text)
     {
-        text.parse().ok()
+        dec.parse().ok()
     } else {
         None
     }
@@ -1195,6 +1347,9 @@ fn function(cat: &Catalog, scope: &Scope, mode: &mut ExprCtx<'_>, f: &Function) 
         _ => return unsupported("qualified function name"),
     };
     if name == "grouping" {
+        if outer_aggregate(cat, scope, f) {
+            return unsupported("outer grouping");
+        }
         return fail("GROUPING is not allowed here");
     }
     let list = match args {
@@ -1245,6 +1400,7 @@ fn function(cat: &Catalog, scope: &Scope, mode: &mut ExprCtx<'_>, f: &Function) 
         }
     }
     match name.as_str() {
+        "row" => unsupported("row constructor"),
         "coalesce" => coalesce(raw),
         "nullif" => match <[RawExpr; 2]>::try_from(raw) {
             // `NULLIF(a, b)` is `CASE WHEN a = b THEN NULL ELSE a END` (ISO 9075-2, 6.12).

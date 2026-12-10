@@ -1342,15 +1342,13 @@ fn aliased(
     if renamed.is_empty() {
         return Ok((Some(ident_name(name)), columns));
     }
-    if renamed.len() != columns.len() {
-        return fail("column alias count differs from the relation's arity");
+    if renamed.len() > columns.len() {
+        return fail("column alias count exceeds the relation's arity");
     }
-    let renamed = renamed
-        .iter()
-        .map(|TableAliasColumnDef { name, data_type }| {
-            refuse(data_type.is_some(), "typed column alias")?;
-            Ok(Some(ident_name(name)))
-        })
-        .collect::<Result<_>>()?;
-    Ok((Some(ident_name(name)), renamed))
+    let mut columns = columns;
+    for (slot, TableAliasColumnDef { name, data_type }) in columns.iter_mut().zip(renamed) {
+        refuse(data_type.is_some(), "typed column alias")?;
+        *slot = Some(ident_name(name));
+    }
+    Ok((Some(ident_name(name)), columns))
 }

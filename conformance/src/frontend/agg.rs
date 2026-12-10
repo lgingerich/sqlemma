@@ -131,11 +131,12 @@ where
             let col = translate_arg(a)?;
             Ok((op, vec![col]))
         }
+        [FunctionArg::Unnamed(FunctionArgExpr::QualifiedWildcard(_))] => {
+            unsupported("whole-row aggregate argument")
+        }
         [
             FunctionArg::Unnamed(
-                FunctionArgExpr::Wildcard
-                | FunctionArgExpr::QualifiedWildcard(_)
-                | FunctionArgExpr::WildcardWithOptions(_),
+                FunctionArgExpr::Wildcard | FunctionArgExpr::WildcardWithOptions(_),
             ),
         ] => fail(format!("wildcard argument not allowed in {name}")),
         _ => unsupported("aggregate"),
@@ -322,6 +323,9 @@ impl AggBuilder {
         scope: &Scope,
         f: &Function,
     ) -> Result<RawExpr> {
+        if outer_aggregate(cat, scope, f) {
+            return unsupported("outer grouping");
+        }
         let Function {
             name: _,
             uses_odbc_syntax,

@@ -768,7 +768,6 @@ fn unsupported_constructs_name_the_construct() {
             "SELECT * FROM p",
             "table changed by unsupported statement Update",
         ),
-        ("SELECT 9223372036854775808", "integer literal out of range"),
     ];
     for (sql, reason) in cases {
         assert_eq!(unsupported_reason(sql), reason, "{sql}");
@@ -2139,4 +2138,89 @@ fn trailing_junk_after_numeric_literal_fails() {
     ] {
         assert!(parse_statement(sql).is_ok(), "{sql}");
     }
+}
+
+#[test]
+fn partial_table_column_alias_list_renames_leading_columns() {
+    // `t2` has 2 columns `(a, d)`; aliasing only the first keeps `d`.
+    assert_eq!(
+        plan_of("SELECT x, d FROM t2 AS a(x)"),
+        project(scan("t2"), vec![c(0), c(1)])
+    );
+    assert_eq!(
+        plan_of("SELECT a.x, a.d FROM t2 AS a(x)"),
+        project(scan("t2"), vec![c(0), c(1)])
+    );
+    assert!(fails("SELECT a.a FROM t2 AS a(x)").contains("unknown column"));
+    assert!(fails("SELECT x FROM t2 AS a(x, y, z)").contains("column alias count"));
+}
+
+#[test]
+fn pg16_non_decimal_and_underscored_numeric_literals() {
+    assert_eq!(expr_of("0b_10_0101"), int(37));
+    assert_eq!(expr_of("0o_7_7"), int(63));
+    assert_eq!(expr_of("0o77"), int(63));
+    assert_eq!(expr_of("0x1f"), int(31));
+    assert_eq!(expr_of("0x1_0000_0000"), int8(4_294_967_296));
+    assert_eq!(
+        expr_of("0x8000000000000000"),
+        RawExpr::Lit(Literal::Numeric("9223372036854775808".into()))
+    );
+    assert_eq!(expr_of("-0x80000000"), int(i32::MIN));
+    assert_eq!(expr_of("-0x8000000000000000"), int8(i64::MIN));
+    assert_eq!(
+        expr_of("1_000.2_5e1_0"),
+        RawExpr::Lit(Literal::Numeric("1000.25e10".into()))
+    );
+    assert_eq!(
+        expr_of("1_000e1_0"),
+        RawExpr::Lit(Literal::Numeric("1000e10".into()))
+    );
+    assert_eq!(
+        expr_of("9223372036854775808"),
+        RawExpr::Lit(Literal::Numeric("9223372036854775808".into()))
+    );
+
+    for bad in [
+        "SELECT 1__0",
+        "SELECT 1_",
+        "SELECT 1_.0",
+        "SELECT 1._0",
+        "SELECT 1_e5",
+        "SELECT 1e_5",
+        "SELECT 1e+_5",
+        "SELECT 0x_",
+        "SELECT 0x",
+        "SELECT 0b2",
+        "SELECT 0o8",
+        "SELECT 0xg",
+    ] {
+        assert!(
+            matches!(query(bad), Err(Reject::Fail(_))),
+            "{bad}: {:?}",
+            query(bad)
+        );
+    }
+}
+
+#[test]
+fn correlated_grouping_row_constructor_and_whole_row_agg_are_unsupported() {
+    assert_eq!(
+        unsupported_reason("SELECT (SELECT GROUPING(t1.a) FROM t2) FROM t1 GROUP BY t1.a"),
+        "outer grouping"
+    );
+    assert_eq!(
+        unsupported_reason(
+            "SELECT (SELECT GROUPING(t1.a) FROM t2 GROUP BY t2.d) FROM t1 GROUP BY t1.a"
+        ),
+        "outer grouping"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT ROW(1, 2) = (SELECT a, d FROM t2)"),
+        "row constructor"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT count(t1.*) FROM t1"),
+        "whole-row aggregate argument"
+    );
 }

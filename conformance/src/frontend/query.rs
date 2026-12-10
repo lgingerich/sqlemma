@@ -18,7 +18,7 @@ use super::expr::{
 use super::scope::{CteBinding, Expanded, Scope};
 use super::win::WinBuilder;
 use super::{Catalog, Name, Result, fail, ident_name, object_name, refuse, unsupported};
-use crate::raw::{JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
+use crate::raw::{DepJoinKind, JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
 use crate::util::variant_name;
 
 /// A translated query expression: its plan and the names of its output columns.
@@ -1101,16 +1101,76 @@ fn plain_wildcard(options: &WildcardAdditionalOptions) -> Result<()> {
     )
 }
 
-/// `FROM a, b, ...`: comma joins are inner joins on `TRUE`. Without `FROM`, one empty row. Two
-/// items of one name (a table name or an alias), whether joined by a comma or a `JOIN`, are
-/// refused by [`Scope::concat`].
+/// Lateral enclosing scope for `LATERAL` derived tables inside a `FROM` clause.
+///
+/// `outer` chains `depth` lateral row frames above `env.outer` (so `LATERAL` subqueries see
+/// preceding `FROM` items at depth `0..depth` and `env.outer` at depth `>= depth`), while
+/// non-lateral siblings and `ON` clauses are translated in `env` and shifted by `depth`.
+struct LateralCtx {
+    outer: Rc<Scope>,
+    depth: usize,
+}
+
+/// Whether a `TableFactor` is a `LATERAL` derived table or a parenthesized join containing one.
+fn contains_lateral_factor(f: &TableFactor) -> bool {
+    match f {
+        TableFactor::Derived { lateral, .. } => *lateral,
+        TableFactor::NestedJoin {
+            table_with_joins, ..
+        } => contains_lateral_twj(table_with_joins),
+        TableFactor::Table { .. }
+        | TableFactor::TableFunction { .. }
+        | TableFactor::Function { .. }
+        | TableFactor::UNNEST { .. }
+        | TableFactor::JsonTable { .. }
+        | TableFactor::OpenJsonTable { .. }
+        | TableFactor::Pivot { .. }
+        | TableFactor::Unpivot { .. }
+        | TableFactor::UnpivotExpr { .. }
+        | TableFactor::MatchRecognize { .. }
+        | TableFactor::XmlTable { .. }
+        | TableFactor::SemanticView { .. } => false,
+    }
+}
+
+/// Whether a `TableWithJoins` contains a `LATERAL` derived table in its relation or any join RHS.
+fn contains_lateral_twj(item: &TableWithJoins) -> bool {
+    contains_lateral_factor(&item.relation)
+        || item
+            .joins
+            .iter()
+            .any(|j| contains_lateral_factor(&j.relation))
+}
+
+/// `FROM a, b, ...`: comma joins are inner joins on `TRUE` (or dependent inner joins when the
+/// right item contains a `LATERAL` derived table). Without `FROM`, one empty row. Two items of
+/// one name (a table name or an alias), whether joined by a comma or a `JOIN`, are refused by
+/// [`Scope::concat`].
 fn from_clause(env: &Env<'_>, from: &[TableWithJoins]) -> Result<(RawPlan, Scope)> {
     let mut acc: Option<(RawPlan, Scope)> = None;
     for item in from {
-        let (plan, scope) = table_with_joins(env, item)?;
         acc = Some(match acc {
-            None => (plan, scope),
-            Some((left, left_scope)) => (cross(left, plan), left_scope.concat(scope)?),
+            None => table_with_joins(env, item, None)?,
+            Some((left, left_scope)) => {
+                if contains_lateral_twj(item) {
+                    let lateral = LateralCtx {
+                        outer: Rc::new(left_scope.clone()),
+                        depth: 1,
+                    };
+                    let (right, right_scope) = table_with_joins(env, item, Some(&lateral))?;
+                    let scope_after = left_scope.concat(right_scope)?;
+                    let plan = RawPlan::DepJoin {
+                        kind: DepJoinKind::Inner,
+                        left: Box::new(left),
+                        right: Box::new(right),
+                        on: RawExpr::Lit(Literal::Bool(true)),
+                    };
+                    (plan, scope_after)
+                } else {
+                    let (plan, scope) = table_with_joins(env, item, None)?;
+                    (cross(left, plan), left_scope.concat(scope)?)
+                }
+            }
         });
     }
     Ok(acc.unwrap_or_else(|| {
@@ -1151,11 +1211,13 @@ fn right_outer_join(
     right: RawPlan,
     right_scope: Scope,
     constraint: &JoinConstraint,
+    lateral_depth: usize,
 ) -> Result<(RawPlan, Scope)> {
     let left_width = left_scope.len();
     let right_width = right_scope.len();
     let swapped_scope = right_scope.clone().concat(left_scope.clone())?;
-    let on = join_on(cat, &swapped_scope, constraint)?;
+    let mut on = join_on(cat, &swapped_scope, constraint)?;
+    on.shift_by(1, lateral_depth);
     let scope_after = left_scope.concat(right_scope)?;
     let joined = RawPlan::Join {
         kind: JoinKind::Left,
@@ -1176,8 +1238,108 @@ fn right_outer_join(
     ))
 }
 
-fn table_with_joins(env: &Env<'_>, item: &TableWithJoins) -> Result<(RawPlan, Scope)> {
-    let (mut plan, mut scope) = factor(env, &item.relation)?;
+/// The supported join shapes after refusing unsupported `JoinOperator` variants.
+#[derive(Clone, Copy)]
+enum JoinShape<'a> {
+    Inner(Option<&'a JoinConstraint>),
+    Left(&'a JoinConstraint),
+    Right(&'a JoinConstraint),
+    Full(&'a JoinConstraint),
+}
+
+fn classify_join(op: &JoinOperator) -> Result<JoinShape<'_>> {
+    match op {
+        JoinOperator::Right(c) | JoinOperator::RightOuter(c) => Ok(JoinShape::Right(c)),
+        JoinOperator::Join(c) | JoinOperator::Inner(c) => Ok(JoinShape::Inner(Some(c))),
+        JoinOperator::CrossJoin(JoinConstraint::None) => Ok(JoinShape::Inner(None)),
+        JoinOperator::CrossJoin(
+            JoinConstraint::On(_)
+            | JoinConstraint::Using(_)
+            | JoinConstraint::UsingAlias(..)
+            | JoinConstraint::Natural,
+        ) => unsupported("cross join with condition"),
+        JoinOperator::Left(c) | JoinOperator::LeftOuter(c) => Ok(JoinShape::Left(c)),
+        JoinOperator::FullOuter(c) => Ok(JoinShape::Full(c)),
+        JoinOperator::Semi(_) => unsupported("join semi"),
+        JoinOperator::LeftSemi(_) => unsupported("join left semi"),
+        JoinOperator::RightSemi(_) => unsupported("join right semi"),
+        JoinOperator::Anti(_) => unsupported("join anti"),
+        JoinOperator::LeftAnti(_) => unsupported("join left anti"),
+        JoinOperator::RightAnti(_) => unsupported("join right anti"),
+        JoinOperator::CrossApply => unsupported("cross apply"),
+        JoinOperator::OuterApply => unsupported("outer apply"),
+        JoinOperator::AsOf { .. } => unsupported("asof join"),
+        JoinOperator::StraightJoin(_) => unsupported("straight join"),
+        JoinOperator::ArrayJoin | JoinOperator::LeftArrayJoin | JoinOperator::InnerArrayJoin => {
+            unsupported("array join")
+        }
+    }
+}
+
+/// Combines `left` and `right` according to `shape`, emitting `DepJoin` when `use_dep_join`.
+#[allow(clippy::too_many_arguments)]
+fn combine_join(
+    cat: &Catalog,
+    shape: JoinShape<'_>,
+    left: RawPlan,
+    left_scope: Scope,
+    right: RawPlan,
+    right_scope: Scope,
+    use_dep_join: bool,
+    lateral_depth: usize,
+) -> Result<(RawPlan, Scope)> {
+    if let JoinShape::Right(constraint) = shape {
+        return right_outer_join(
+            cat,
+            left,
+            left_scope,
+            right,
+            right_scope,
+            constraint,
+            lateral_depth,
+        );
+    }
+    let scope_after = left_scope.concat(right_scope)?;
+    let (mut on, plan) = match shape {
+        JoinShape::Inner(constraint_on) => {
+            let on = match constraint_on {
+                Some(c) => join_on(cat, &scope_after, c)?,
+                None => RawExpr::Lit(Literal::Bool(true)),
+            };
+            (on, (JoinKind::Inner, Some(DepJoinKind::Inner)))
+        }
+        JoinShape::Left(c) => (
+            join_on(cat, &scope_after, c)?,
+            (JoinKind::Left, Some(DepJoinKind::Left)),
+        ),
+        JoinShape::Full(c) => (join_on(cat, &scope_after, c)?, (JoinKind::Full, None)),
+        JoinShape::Right(_) => return fail("unexpected right join"),
+    };
+    on.shift_by(1, lateral_depth);
+    let joined = match (use_dep_join, plan) {
+        (true, (_, Some(kind))) => RawPlan::DepJoin {
+            kind,
+            left: Box::new(left),
+            right: Box::new(right),
+            on,
+        },
+        (_, (kind, _)) => RawPlan::Join {
+            kind,
+            left: Box::new(left),
+            right: Box::new(right),
+            on,
+        },
+    };
+    Ok((joined, scope_after))
+}
+
+fn table_with_joins(
+    env: &Env<'_>,
+    item: &TableWithJoins,
+    lateral: Option<&LateralCtx>,
+) -> Result<(RawPlan, Scope)> {
+    let lateral_depth = lateral.map_or(0, |l| l.depth);
+    let (mut plan, mut scope) = factor(env, &item.relation, lateral)?;
     for Join {
         relation,
         global,
@@ -1185,54 +1347,78 @@ fn table_with_joins(env: &Env<'_>, item: &TableWithJoins) -> Result<(RawPlan, Sc
     } in &item.joins
     {
         refuse(*global, "join GLOBAL")?;
-        let (right, right_scope) = factor(env, relation)?;
-        let (kind, constraint_on) = match join_operator {
-            JoinOperator::Right(constraint) | JoinOperator::RightOuter(constraint) => {
-                (plan, scope) =
-                    right_outer_join(env.cat, plan, scope, right, right_scope, constraint)?;
-                continue;
+        let shape = classify_join(join_operator)?;
+        let (right, right_scope, use_dep_join) = if contains_lateral_factor(relation) {
+            let chained_outer =
+                lateral.map_or_else(|| env.outer.clone(), |l| Some(l.outer.clone()));
+            let next_lateral = LateralCtx {
+                outer: Rc::new(scope.clone().with_outer(chained_outer)),
+                depth: lateral_depth + 1,
+            };
+            let (mut r, rs) = factor(env, relation, Some(&next_lateral))?;
+            match shape {
+                JoinShape::Inner(_) | JoinShape::Left(_) => (r, rs, true),
+                JoinShape::Right(_) | JoinShape::Full(_) => {
+                    if r.reads_frame(0) {
+                        return fail(
+                            "the combining JOIN type must be INNER or LEFT for a LATERAL reference",
+                        );
+                    }
+                    r.unshift(0);
+                    (r, rs, false)
+                }
             }
-            JoinOperator::Join(c) | JoinOperator::Inner(c) => (JoinKind::Inner, Some(c)),
-            JoinOperator::CrossJoin(JoinConstraint::None) => (JoinKind::Inner, None),
-            JoinOperator::CrossJoin(
-                JoinConstraint::On(_)
-                | JoinConstraint::Using(_)
-                | JoinConstraint::UsingAlias(..)
-                | JoinConstraint::Natural,
-            ) => return unsupported("cross join with condition"),
-            JoinOperator::Left(c) | JoinOperator::LeftOuter(c) => (JoinKind::Left, Some(c)),
-            JoinOperator::FullOuter(c) => (JoinKind::Full, Some(c)),
-            JoinOperator::Semi(_) => return unsupported("join semi"),
-            JoinOperator::LeftSemi(_) => return unsupported("join left semi"),
-            JoinOperator::RightSemi(_) => return unsupported("join right semi"),
-            JoinOperator::Anti(_) => return unsupported("join anti"),
-            JoinOperator::LeftAnti(_) => return unsupported("join left anti"),
-            JoinOperator::RightAnti(_) => return unsupported("join right anti"),
-            JoinOperator::CrossApply => return unsupported("cross apply"),
-            JoinOperator::OuterApply => return unsupported("outer apply"),
-            JoinOperator::AsOf { .. } => return unsupported("asof join"),
-            JoinOperator::StraightJoin(_) => return unsupported("straight join"),
-            JoinOperator::ArrayJoin
-            | JoinOperator::LeftArrayJoin
-            | JoinOperator::InnerArrayJoin => return unsupported("array join"),
+        } else {
+            let (r, rs) = factor(env, relation, lateral)?;
+            (r, rs, false)
         };
-        let scope_after = scope.concat(right_scope)?;
-        let on = match constraint_on {
-            Some(c) => join_on(env.cat, &scope_after, c)?,
-            None => RawExpr::Lit(Literal::Bool(true)),
-        };
-        plan = RawPlan::Join {
-            kind,
-            left: Box::new(plan),
-            right: Box::new(right),
-            on,
-        };
-        scope = scope_after;
+        (plan, scope) = combine_join(
+            env.cat,
+            shape,
+            plan,
+            scope,
+            right,
+            right_scope,
+            use_dep_join,
+            lateral_depth,
+        )?;
     }
     Ok((plan, scope))
 }
 
-fn factor(env: &Env<'_>, f: &TableFactor) -> Result<(RawPlan, Scope)> {
+fn derived_factor(
+    env: &Env<'_>,
+    is_lateral: bool,
+    q: &Query,
+    alias: Option<&TableAlias>,
+    lateral: Option<&LateralCtx>,
+) -> Result<(RawPlan, Scope)> {
+    let body = if is_lateral && let Some(lat) = lateral {
+        let lateral_env = Env {
+            cat: env.cat,
+            outer: Some(lat.outer.clone()),
+            ctes: env.ctes.clone(),
+        };
+        subquery(&lateral_env, q)?
+    } else {
+        let mut body = subquery(env, q)?;
+        body.plan.shift_by(0, lateral.map_or(0, |l| l.depth));
+        body
+    };
+    let (qualifier, columns) = aliased(alias, None, body.names)?;
+    Ok((
+        body.plan,
+        Scope::single(qualifier, columns)
+            .with_outer(env.outer.clone())
+            .with_ctes(env.ctes_rc()),
+    ))
+}
+
+fn factor(
+    env: &Env<'_>,
+    f: &TableFactor,
+    lateral: Option<&LateralCtx>,
+) -> Result<(RawPlan, Scope)> {
     match f {
         TableFactor::Table {
             name,
@@ -1284,28 +1470,20 @@ fn factor(env: &Env<'_>, f: &TableFactor) -> Result<(RawPlan, Scope)> {
             ))
         }
         TableFactor::Derived {
-            lateral,
+            lateral: is_lateral,
             subquery: q,
             alias,
             sample,
         } => {
-            refuse(*lateral, "lateral")?;
             refuse(sample.is_some(), "table sample")?;
-            let body = subquery(env, q)?;
-            let (qualifier, columns) = aliased(alias.as_ref(), None, body.names)?;
-            Ok((
-                body.plan,
-                Scope::single(qualifier, columns)
-                    .with_outer(env.outer.clone())
-                    .with_ctes(env.ctes_rc()),
-            ))
+            derived_factor(env, *is_lateral, q, alias.as_ref(), lateral)
         }
         TableFactor::NestedJoin {
             table_with_joins: inner,
             alias,
         } => {
             refuse(alias.is_some(), "aliased parenthesized join")?;
-            table_with_joins(env, inner)
+            table_with_joins(env, inner, lateral)
         }
         TableFactor::TableFunction { .. }
         | TableFactor::Function { .. }

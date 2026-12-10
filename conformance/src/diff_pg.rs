@@ -1290,6 +1290,56 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "SELECT d + (-10), EXTRACT(YEAR FROM (d + (-10))), ts, EXTRACT(YEAR FROM ts) FROM t",
             false,
         ),
+        case(
+            "lateral_inner_and_comma_with_nulls_and_empty",
+            &[
+                "CREATE TABLE a(k INT, v TEXT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1, 'x'), (2, 'y'), (NULL, 'z'), (1, 'x2')",
+                "INSERT INTO b VALUES (1, 10), (1, 20), (3, 30), (NULL, 40)",
+            ],
+            "SELECT a.k, a.v, l.w FROM a, LATERAL (SELECT b.w FROM b WHERE b.k = a.k) AS l \
+             ORDER BY a.k, a.v, l.w",
+            true,
+        ),
+        case(
+            "lateral_left_join_with_on_and_empty_matches",
+            &[
+                "CREATE TABLE a(k INT, v TEXT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1, 'x'), (2, 'y'), (NULL, 'z')",
+                "INSERT INTO b VALUES (1, 10), (1, 5), (3, 30)",
+            ],
+            "SELECT a.k, a.v, l.w FROM a LEFT JOIN LATERAL (SELECT b.w FROM b WHERE b.k = a.k) AS l \
+             ON l.w > 7 ORDER BY a.k NULLS LAST, l.w NULLS LAST",
+            true,
+        ),
+        case(
+            "lateral_cross_join_with_limit_and_order",
+            &[
+                "CREATE TABLE a(k INT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1), (2), (NULL)",
+                "INSERT INTO b VALUES (1, 30), (1, 10), (1, 20), (2, 5)",
+            ],
+            "SELECT a.k, l.w FROM a CROSS JOIN LATERAL \
+             (SELECT b.w FROM b WHERE b.k = a.k ORDER BY b.w ASC LIMIT 2) AS l \
+             ORDER BY a.k, l.w",
+            true,
+        ),
+        case(
+            "lateral_nested_and_aggregate",
+            &[
+                "CREATE TABLE a(k INT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1), (2), (NULL)",
+                "INSERT INTO b VALUES (1, 10), (1, 20), (3, 30)",
+            ],
+            "SELECT a.k, l.cnt, l.tot FROM a LEFT JOIN LATERAL \
+             (SELECT count(*) AS cnt, sum(b.w) AS tot FROM b WHERE b.k = a.k) AS l ON true \
+             ORDER BY a.k NULLS LAST",
+            true,
+        ),
     ]
 }
 
@@ -1382,6 +1432,17 @@ pub fn error_free_cases() -> Vec<DiffCase> {
                 "INSERT INTO t VALUES (2147483647, 9223372036854775807, 1e50, 'a'), (-2147483648, -9223372036854775808, -1e50, 'b'), (NULL, NULL, NULL, NULL)",
             ],
             "SELECT count(*), count(x), sum(b), avg(a), avg(b), stddev_samp(a), var_pop(b), min(x), max(x), min(s), max(s) FROM t",
+        ),
+        ef_case(
+            "ef_lateral_inner_and_left",
+            &[
+                "CREATE TABLE a(k INT, s TEXT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1, 'a'), (2, 'b'), (NULL, NULL)",
+                "INSERT INTO b VALUES (1, 10), (1, 20), (3, 30)",
+            ],
+            "SELECT a.k, upper(a.s), l.w FROM a LEFT JOIN LATERAL \
+             (SELECT b.w FROM b WHERE b.k = a.k) AS l ON l.w > 15",
         ),
     ]
 }

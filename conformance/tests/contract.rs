@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use conformance::protocol::{Change, FalsifyReport, Relation, ResultSet, Value};
 use conformance::raw::{
-    AggOp, IntervalParts, JoinKind, Literal, Operator, Quant, RawAggCall, RawExpr, RawPlan,
-    RawQuery, ScalarMode, SetOpKind, SortKey, TypeName,
+    AggOp, DepJoinKind, IntervalParts, JoinKind, Literal, Operator, Quant, RawAggCall, RawExpr,
+    RawPlan, RawQuery, ScalarMode, SetOpKind, SortKey, TypeName,
 };
 use conformance::runner::{Engine, EngineError, Runner, default_program};
 
@@ -1344,4 +1344,94 @@ fn query_normalized_wire_contract() {
     assert!(simplified.error_free);
     assert_eq!(simplified.rows, unchanged.rows);
     assert_eq!(simplified.types, unchanged.types);
+}
+
+#[test]
+fn dep_join_wire_contract() {
+    let mut runner = runner_with_t();
+    let c = RawExpr::col;
+    let right_filtered = RawPlan::Filter {
+        input: bx(scan_t()),
+        pred: RawExpr::And(
+            bx(RawExpr::Eq(
+                bx(c(0)),
+                bx(RawExpr::Col { depth: 1, index: 0 }),
+            )),
+            bx(op(Operator::Gt, vec![c(0), int(1)])),
+        ),
+    };
+    let inner_dep = RawPlan::DepJoin {
+        kind: DepJoinKind::Inner,
+        left: bx(scan_t()),
+        right: bx(right_filtered.clone()),
+        on: boolean(true),
+    };
+    assert_eq!(
+        runner.query(&query(inner_dep, 6)),
+        Ok(result(
+            &[
+                TypeName::Int,
+                TypeName::Text,
+                TypeName::Bool,
+                TypeName::Int,
+                TypeName::Text,
+                TypeName::Bool,
+            ],
+            vec![vec![
+                Value::Int(2),
+                Value::Null,
+                Value::Null,
+                Value::Int(2),
+                Value::Null,
+                Value::Null,
+            ]]
+        ))
+    );
+    let left_dep = RawPlan::DepJoin {
+        kind: DepJoinKind::Left,
+        left: bx(scan_t()),
+        right: bx(right_filtered),
+        on: boolean(true),
+    };
+    assert_eq!(
+        runner.query(&RawQuery {
+            plan: left_dep,
+            order: vec![SortKey {
+                col: 0,
+                desc: false,
+                nulls_first: false,
+            }],
+            fetch: None,
+            offset: 0,
+            width: 6,
+        }),
+        Ok(result(
+            &[
+                TypeName::Int,
+                TypeName::Text,
+                TypeName::Bool,
+                TypeName::Int,
+                TypeName::Text,
+                TypeName::Bool,
+            ],
+            vec![
+                vec![
+                    Value::Int(1),
+                    Value::Text("a".into()),
+                    Value::Bool(true),
+                    Value::Null,
+                    Value::Null,
+                    Value::Null,
+                ],
+                vec![
+                    Value::Int(2),
+                    Value::Null,
+                    Value::Null,
+                    Value::Int(2),
+                    Value::Null,
+                    Value::Null,
+                ],
+            ]
+        ))
+    );
 }

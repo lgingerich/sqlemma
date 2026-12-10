@@ -203,9 +203,17 @@ impl RawExpr {
     }
 
     fn shift(&mut self, cutoff: usize) {
+        self.shift_by(cutoff, 1);
+    }
+
+    /// Shifts every free column reference of depth `>= cutoff` up by `delta`.
+    pub fn shift_by(&mut self, cutoff: usize, delta: usize) {
+        if delta == 0 {
+            return;
+        }
         self.walk_mut(cutoff, &mut |depth, _, frames| {
             if *depth >= frames {
-                *depth += 1;
+                *depth += delta;
             }
         });
     }
@@ -280,6 +288,42 @@ impl RawExpr {
 }
 
 impl RawPlan {
+    /// Shifts every free column reference of depth `>= cutoff` up by `delta` (moving the plan
+    /// under `delta` additional enclosing row frames).
+    pub fn shift_by(&mut self, cutoff: usize, delta: usize) {
+        if delta == 0 {
+            return;
+        }
+        self.walk_mut(cutoff, &mut |depth, _, frames| {
+            if *depth >= frames {
+                *depth += delta;
+            }
+        });
+    }
+
+    /// Shifts every free column reference of depth `> cutoff` down by 1 (removing an unused
+    /// enclosing row frame at `cutoff`).
+    pub fn unshift(&mut self, cutoff: usize) {
+        self.walk_mut(cutoff, &mut |depth, _, frames| {
+            if *depth > frames {
+                *depth -= 1;
+            }
+        });
+    }
+
+    /// Whether any expression inside this plan reads the enclosing row frame at `depth`.
+    #[must_use]
+    pub fn reads_frame(&self, depth: usize) -> bool {
+        let mut found = false;
+        let mut clone = self.clone();
+        clone.walk_mut(depth, &mut |d, _, frames| {
+            if *d == frames {
+                found = true;
+            }
+        });
+        found
+    }
+
     /// [`RawExpr::walk_mut`] over the plan's expressions: a node's expressions see its input
     /// row as one more frame, and `VALUES` rows see none (`SPEC.md` §4.3).
     fn walk_mut(&mut self, frames: usize, f: &mut impl FnMut(&mut usize, &mut usize, usize)) {
@@ -307,6 +351,13 @@ impl RawPlan {
                 right.walk_mut(frames, f);
                 on.walk_mut(frames + 1, f);
             }
+            RawPlan::DepJoin {
+                left, right, on, ..
+            } => {
+                left.walk_mut(frames, f);
+                right.walk_mut(frames + 1, f);
+                on.walk_mut(frames + 1, f);
+            }
             RawPlan::SetOp { left, right, .. } => {
                 left.walk_mut(frames, f);
                 right.walk_mut(frames, f);
@@ -330,6 +381,14 @@ pub enum JoinKind {
     Inner,
     Left,
     Full,
+}
+
+/// The dependent join kinds of `RawDepKind` (`LATERAL` derived tables).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DepJoinKind {
+    Inner,
+    Left,
 }
 
 /// The set operations of `SetOp`.
@@ -452,6 +511,12 @@ pub enum RawPlan {
     Distinct(Box<RawPlan>),
     Join {
         kind: JoinKind,
+        left: Box<RawPlan>,
+        right: Box<RawPlan>,
+        on: RawExpr,
+    },
+    DepJoin {
+        kind: DepJoinKind,
         left: Box<RawPlan>,
         right: Box<RawPlan>,
         on: RawExpr,

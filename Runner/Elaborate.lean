@@ -582,6 +582,11 @@ def elabProjTypes (Γ : Ctx D) (expected : List (Option D.Ty)) (i : Nat) :
     let x ← typed? (elabExpr Γ e expected[i]?.join)
     return typeOf? x :: (← elabProjTypes Γ expected (i + 1) es)
 
+/-- Convert a wire dependent join kind to Core's `DepKind`. -/
+def RawDepKind.toDepKind : RawDepKind → DepKind
+  | .inner => .inner
+  | .left => .left
+
 /-- Infer known output column types for a plan that may contain untyped `NULL`s in
 some columns (for example complementary `NULL` columns across `GROUPING SETS` or
 `UNION ALL` branches). -/
@@ -603,6 +608,10 @@ def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
     let ⟨a, _⟩ ← elabPlan Γ expected left
     let ⟨b, _⟩ ← elabPlan Γ (expected.drop a.length) right
     pure ((kind.out D a b).map some)
+  | .depJoin kind left right _ => do
+    let ⟨a, _⟩ ← elabPlan Γ expected left
+    let ⟨b, _⟩ ← elabPlan (.row a :: Γ) (expected.drop a.length) right
+    pure ((kind.toDepKind.toJoin.out D a b).map some)
   | .setOp _ _ left right => do
     let tl ← elabPlanTypes Γ expected left
     let tr ← elabPlanTypes Γ expected right
@@ -656,6 +665,11 @@ def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) (p : RawPlan)
     let ⟨b, r⟩ ← elabPlan Γ (expected.drop a.length) right
     let c ← coerce fe D.boolTy (← elabExpr (.row (a ++ b) :: Γ) on (some D.boolTy))
     return ⟨_, .join kind l r c⟩
+  | .depJoin kind left right on => do
+    let ⟨a, l⟩ ← elabPlan Γ expected left
+    let ⟨b, r⟩ ← elabPlan (.row a :: Γ) (expected.drop a.length) right
+    let c ← coerce fe D.boolTy (← elabExpr (.row (a ++ b) :: Γ) on (some D.boolTy))
+    return ⟨_, .depJoin kind.toDepKind l r c⟩
   | .setOp op all left right => do
     -- Infer known column types once at the outermost `setOp` (avoiding exponential
     -- retry recursion on nested `UNION ALL` chains with complementary `NULL` columns,

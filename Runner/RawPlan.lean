@@ -109,7 +109,12 @@ inductive RawExpr where
   subquery's row. -/
   | quant (q : Quant) (plan : RawPlan) (pred : RawExpr)
 
-/-- A plan with positional columns. -/
+/-- The dependent join kinds the wire format carries (`LATERAL` derived tables). -/
+inductive RawDepKind where
+  | inner
+  | left
+
+/-- A positional, untyped plan. -/
 inductive RawPlan where
   | scan (table : String)
   /-- `VALUES` with `arity` columns; each row must have `arity` expressions. -/
@@ -119,6 +124,9 @@ inductive RawPlan where
   | distinct (input : RawPlan)
   /-- A join; `on` indexes the concatenated row, left columns first. -/
   | join (kind : JoinKind) (left right : RawPlan) (on : RawExpr)
+  /-- A dependent join (`LATERAL`); `right` sees `left`'s row as its innermost enclosing frame,
+  and `on` indexes the concatenated row, left columns first. -/
+  | depJoin (kind : RawDepKind) (left right : RawPlan) (on : RawExpr)
   | setOp (op : SetOp) (all : Bool) (left right : RawPlan)
   /-- Inner `ORDER BY` / `LIMIT` / `OFFSET` inside a subquery or derived table. -/
   | limit (input : RawPlan) (order : List RawSortKey) (fetch : Option Nat) (offset : Nat)
@@ -170,6 +178,7 @@ def RawPlan.readsFrame (depth : Nat) : RawPlan → Bool
   | .project p es => p.readsFrame depth || RawExpr.readsFrameList (depth + 1) es
   | .distinct p | .limit p _ _ _ | .aggregate p _ _ | .window p _ => p.readsFrame depth
   | .join _ l r c => l.readsFrame depth || r.readsFrame depth || c.readsFrame (depth + 1)
+  | .depJoin _ l r c => l.readsFrame depth || r.readsFrame (depth + 1) || c.readsFrame (depth + 1)
   | .setOp _ _ l r => l.readsFrame depth || r.readsFrame depth
   | .letRel b body => b.readsFrame depth || body.readsFrame depth
   | .relRef _ => false
@@ -229,6 +238,12 @@ def joinKind : String → M JoinKind
   | "left" => pure .left
   | "full" => pure .full
   | k => throw s!"unknown join kind `{k}`"
+
+/-- A dependent join kind by its wire name. -/
+def depKind : String → M RawDepKind
+  | "inner" => pure .inner
+  | "left" => pure .left
+  | k => throw s!"unknown dependent join kind `{k}`"
 
 /-- A set operation by its wire name. -/
 def setOp : String → M SetOp
@@ -395,6 +410,10 @@ def plan : Nat → Json → M RawPlan
     | "join" =>
       onlyFields "`join`" v ["kind", "left", "right", "on"]
       return .join (← joinKind (← strField v "kind")) (← sub (← field v "left"))
+        (← sub (← field v "right")) (← e (← field v "on"))
+    | "depJoin" =>
+      onlyFields "`depJoin`" v ["kind", "left", "right", "on"]
+      return .depJoin (← depKind (← strField v "kind")) (← sub (← field v "left"))
         (← sub (← field v "right")) (← e (← field v "on"))
     | "setOp" =>
       onlyFields "`setOp`" v ["op", "all", "left", "right"]

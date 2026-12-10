@@ -54,6 +54,8 @@ def project (p : Json) (es : List Json) : Json := json% {"project": {"input": $(
 def distinct (p : Json) : Json := json% {"distinct": $(p)}
 def join (kind : String) (l r on : Json) : Json :=
   json% {"join": {"kind": $(kind), "left": $(l), "right": $(r), "on": $(on)}}
+def depJoin (kind : String) (l r on : Json) : Json :=
+  json% {"depJoin": {"kind": $(kind), "left": $(l), "right": $(r), "on": $(on)}}
 def setOp (op : String) (all : Bool) (l r : Json) : Json :=
   json% {"setOp": {"op": $(op), "all": $(all), "left": $(l), "right": $(r)}}
 def limit (p : Json) (order : List Json := []) (fetch : Option Nat := none) (offset : Nat := 0) :
@@ -202,7 +204,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":14}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":15}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -941,5 +943,46 @@ def queryNorm (plan : Json) (width : Nat) (order : List Json := []) (fetch : Opt
 -- Simplified plan (`WHERE TRUE`): `"rewritten": true`, `"errorFree": true`, identical rows.
 #guard withT (queryNorm (filter (scan "t") (bool true)) 2)
   = r#"{"rows":{"errorFree":true,"rewritten":true,"rows":[[1,"a"],[null,"b"],[3,null],[1,"a"]],"types":["int","text"]}}"#
+
+/-! ### Dependent joins (`RawPlan.depJoin`, `LATERAL`, protocol 15) -/
+
+#guard parseRequest (query (depJoin "inner" (scan "t") (values 1 [[col 0]]) (bool true)) 3)
+  matches .ok (.query ⟨.depJoin .inner (.scan "t") (.values 1 [[.col 0 0]]) _, [], none, 0, 3⟩ false)
+#guard parseRequest (query (depJoin "left" (scan "t") (values 1 [[col 0]]) (bool true)) 3)
+  matches .ok (.query ⟨.depJoin .left (.scan "t") (.values 1 [[.col 0 0]]) _, [], none, 0, 3⟩ false)
+#guard answer (query (depJoin "full" (scan "t") (scan "t") (bool true)) 0)
+  = malformed "unknown dependent join kind `full`"
+#guard answer (query (json% {"depJoin": {"kind": "inner", "left": $(scan "t"), "right": $(scan "t"),
+    "on": $(bool true), "extra": 1}}) 0)
+  = malformed "unknown field `extra` in `depJoin`"
+-- Correlated inner `depJoin` over `t`: for each row of `t`, filter `t` where `r.c0 = l.c0`
+-- (dropping the `NULL` row of `t` and matching `(1,'a')` twice each).
+#guard withT (query
+    (depJoin "inner" (scan "t")
+      (filter (scan "t") (bin "eq" (col 0) (colAt 1 0)))
+      (bool true))
+    4 [key 0 false false, key 2 false false])
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"a",1,"a"],[1,"a",1,"a"],[1,"a",1,"a"],[1,"a",1,"a"],[3,null,3,null]],"types":["int","text","int","text"]}}"#
+-- Correlated left `depJoin` over `t` where the right side returns no rows for `l.c0 IS NULL`:
+-- the unmatched left row `(NULL, 'b')` is preserved with `NULL` padding on the right.
+#guard withT (query
+    (depJoin "left" (scan "t")
+      (filter (scan "t") (bin "eq" (col 0) (colAt 1 0)))
+      (bool true))
+    4 [key 0 false false, key 2 false false])
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"a",1,"a"],[1,"a",1,"a"],[1,"a",1,"a"],[1,"a",1,"a"],[3,null,3,null],[null,"b",null,null]],"types":["int","text","int","text"]}}"#
+-- `depJoin` with an empty right side: `.inner` returns `[]`, `.left` pads every left row with `NULL`.
+#guard withT (query (depJoin "inner" (scan "t") (filter (scan "t") (bool false)) (bool true)) 4)
+  = r#"{"rows":{"errorFree":true,"rows":[],"types":["int","text","int","text"]}}"#
+#guard withT (query (depJoin "left" (scan "t") (filter (scan "t") (bool false)) (bool true)) 4
+    [key 0 false false])
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"a",null,null],[1,"a",null,null],[3,null,null,null],[null,"b",null,null]],"types":["int","text","int","text"]}}"#
+-- `normalize` decorrelates the correlated inner `depJoin` and preserves exact rows and `errorFree`.
+#guard withT (queryNorm
+    (depJoin "inner" (scan "t")
+      (filter (scan "t") (bin "eq" (col 0) (colAt 1 0)))
+      (bool true))
+    4 [key 0 false false, key 2 false false])
+  = r#"{"rows":{"errorFree":true,"rewritten":true,"rows":[[1,"a",1,"a"],[1,"a",1,"a"],[1,"a",1,"a"],[1,"a",1,"a"],[3,null,3,null]],"types":["int","text","int","text"]}}"#
 
 end Sqlemma.Tests.Runner

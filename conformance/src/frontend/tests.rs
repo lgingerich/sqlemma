@@ -742,7 +742,6 @@ fn unsupported_constructs_name_the_construct() {
             "SELECT a FROM t1 WHERE EXISTS (WITH RECURSIVE w AS (SELECT 1) SELECT * FROM w)",
             "recursive with",
         ),
-        ("SELECT * FROM t1, LATERAL (SELECT t1.a) AS l(x)", "lateral"),
         (
             "SELECT (SELECT max(t1.a) FROM t2) FROM t1",
             "outer aggregate",
@@ -2270,5 +2269,134 @@ fn whole_row_refs_system_columns_and_niladic_session_functions_are_unsupported()
     assert_eq!(
         fails(r#"SELECT "current_schema" FROM t1"#),
         "unknown column current_schema"
+    );
+}
+
+#[test]
+fn lateral_derived_tables_translate_to_dep_join() {
+    use crate::raw::DepJoinKind;
+
+    // Comma-join `FROM t1, LATERAL (SELECT t1.a) AS l(x)` -> `DepJoin(Inner, Scan(t1), Project(Values 0, [Col(1, 0)]), TRUE)`.
+    let q = query("SELECT t1.a, l.x FROM t1, LATERAL (SELECT t1.a) AS l(x)").unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { input, .. }
+            if matches!(
+                input.as_ref(),
+                RawPlan::DepJoin {
+                    kind: DepJoinKind::Inner,
+                    left,
+                    right,
+                    on: RawExpr::Lit(Literal::Bool(true)),
+                } if matches!(left.as_ref(), RawPlan::Scan(t) if t == "t1")
+                    && matches!(
+                        right.as_ref(),
+                        RawPlan::Project { exprs, .. }
+                            if exprs == &[RawExpr::Col { depth: 1, index: 0 }]
+                    )
+            )
+    ));
+
+    // `CROSS JOIN LATERAL` -> `DepJoin(Inner, ..., TRUE)`.
+    let q =
+        query("SELECT t1.a, l.x FROM t1 CROSS JOIN LATERAL (SELECT t1.a + 1 AS x) AS l").unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { input, .. }
+            if matches!(
+                input.as_ref(),
+                RawPlan::DepJoin {
+                    kind: DepJoinKind::Inner,
+                    on: RawExpr::Lit(Literal::Bool(true)),
+                    ..
+                }
+            )
+    ));
+
+    // `LEFT JOIN LATERAL ... ON ...` -> `DepJoin(Left, ..., on)`.
+    let q = query(
+        "SELECT t1.a, l.d FROM t1 LEFT JOIN LATERAL (SELECT t2.d FROM t2 WHERE t2.a = t1.a) AS l ON l.d > 0",
+    )
+    .unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { input, .. }
+            if matches!(
+                input.as_ref(),
+                RawPlan::DepJoin {
+                    kind: DepJoinKind::Left,
+                    ..
+                }
+            )
+    ));
+
+    // First FROM item `FROM LATERAL (...)` translates as a normal derived table (no `DepJoin`).
+    let q = query("SELECT l.a FROM LATERAL (SELECT a FROM t1) AS l").unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { input, .. } if matches!(input.as_ref(), RawPlan::Project { .. })
+    ));
+}
+
+#[test]
+fn lateral_nested_and_outer_join_rules() {
+    use crate::raw::DepJoinKind;
+
+    // Nested `LATERAL`: inner `l2` reads `t2.d` at depth 1 and `t1.a` at depth 2.
+    let q = query(
+        "SELECT t1.a, l1.x, l1.y FROM t1, LATERAL (SELECT l2.x, l2.y FROM t2, LATERAL (SELECT t1.a AS x, t2.d AS y) AS l2) AS l1",
+    )
+    .unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { input, .. }
+            if matches!(
+                input.as_ref(),
+                RawPlan::DepJoin {
+                    kind: DepJoinKind::Inner,
+                    right,
+                    ..
+                } if matches!(
+                    right.as_ref(),
+                    RawPlan::Project { input: inner, .. }
+                        if matches!(
+                            inner.as_ref(),
+                            RawPlan::DepJoin {
+                                kind: DepJoinKind::Inner,
+                                right: l2,
+                                ..
+                            } if matches!(
+                                l2.as_ref(),
+                                RawPlan::Project { exprs, .. }
+                                    if exprs == &[
+                                        RawExpr::Col { depth: 2, index: 0 },
+                                        RawExpr::Col { depth: 1, index: 1 },
+                                    ]
+                            )
+                        )
+                )
+            )
+    ));
+
+    // `RIGHT JOIN LATERAL` and `FULL JOIN LATERAL` referencing left -> `Fail`.
+    assert_eq!(
+        fails("SELECT * FROM t1 RIGHT JOIN LATERAL (SELECT t1.a) AS l(x) ON true"),
+        "the combining JOIN type must be INNER or LEFT for a LATERAL reference"
+    );
+    assert_eq!(
+        fails("SELECT * FROM t1 FULL JOIN LATERAL (SELECT t1.a) AS l(x) ON true"),
+        "the combining JOIN type must be INNER or LEFT for a LATERAL reference"
+    );
+
+    // `RIGHT JOIN LATERAL` and `FULL JOIN LATERAL` NOT referencing left -> accepted as normal `Join`.
+    assert!(
+        query("SELECT * FROM t1 RIGHT JOIN LATERAL (SELECT 1 AS x) AS l ON t1.a = l.x").is_ok()
+    );
+    assert!(query("SELECT * FROM t1 FULL JOIN LATERAL (SELECT 1 AS x) AS l ON t1.a = l.x").is_ok());
+
+    // Comma-join followed by explicit join: `FROM t1, LATERAL (SELECT t1.a AS x) l JOIN t2 ON l.x = t2.a`.
+    assert!(
+        query("SELECT t1.a, l.x, t2.d FROM t1, LATERAL (SELECT t1.a AS x) l JOIN t2 ON l.x = t2.a")
+            .is_ok()
     );
 }

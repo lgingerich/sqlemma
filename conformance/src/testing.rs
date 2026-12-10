@@ -95,6 +95,7 @@ fn scanned(plan: &RawPlan) -> Option<&str> {
         | RawPlan::Window { input, .. } => scanned(input),
         RawPlan::Values { .. }
         | RawPlan::Join { .. }
+        | RawPlan::DepJoin { .. }
         | RawPlan::SetOp { .. }
         | RawPlan::LetRel { .. }
         | RawPlan::RelRef { .. } => None,

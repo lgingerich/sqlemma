@@ -172,18 +172,22 @@ def typeOf? {Γ : Ctx D} : Option (Σ t, Expr D Γ t) → Option D.Ty :=
   Option.map (·.1)
 
 /-- Two operands that must share a type (the branches of `ite` and `coalesce`, the
-sides of a comparison). Typed operands are widened to their `commonType`; an
-untyped-`NULL` operand takes the other's type; if both are untyped `NULL`s,
-`expected` types them (else `untypedNull` is raised). `elabA` and `elabB` are
-passed as functions so that the caller's recursion stays structural. -/
+sides of a comparison). Typed operands are widened to `override` (when provided) or
+`commonType` / `coerceLit`; an untyped-`NULL` operand takes the other's type; if both
+are untyped `NULL`s, `expected` types them (else `untypedNull` is raised). `elabA` and
+`elabB` are passed as functions so that the caller's recursion stays structural. -/
 def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D Γ t))
-    (expected : Option D.Ty) : ElabM (Σ t, Expr D Γ t × Expr D Γ t) := do
+    (expected : Option D.Ty)
+    (override : D.Ty → D.Ty → Option D.Ty := fun _ _ => none) :
+    ElabM (Σ t, Expr D Γ t × Expr D Γ t) := do
   match ← typed? (elabA none) with
   | some a =>
     match ← typed? (elabB none) with
     | some b =>
       if h : a.1 = b.1 then
         return ⟨a.1, a.2, h ▸ b.2⟩
+      else if let some c := override a.1 b.1 then
+        return ⟨c, ← coerce fe c a, ← coerce fe c b⟩
       else if canCoerceLit fe a.1 b then
         return ⟨a.1, a.2, ← coerce fe a.1 b⟩
       else if canCoerceLit fe b.1 a then
@@ -224,33 +228,8 @@ when defined, else `commonType` / `coerceLit`); if both are untyped `NULL`s, at
 `D.boolTy`, since neither comparison inspects the type of a `NULL`. -/
 def cmpPair {Γ : Ctx D} (c : Comparison) (a b : Option D.Ty → ElabM (Σ t, Expr D Γ t)) :
     ElabM (Expr D Γ D.boolTy) := do
-  match ← typed? (a none) with
-  | some va =>
-    match ← typed? (b none) with
-    | some vb =>
-      if h : va.1 = vb.1 then
-        pure (c.build va.2 (h ▸ vb.2))
-      else if let some ct := fe.cmpCommon va.1 vb.1 then
-        pure (c.build (← coerce fe ct va) (← coerce fe ct vb))
-      else if canCoerceLit fe va.1 vb then
-        pure (c.build va.2 (← coerce fe va.1 vb))
-      else if canCoerceLit fe vb.1 va then
-        pure (c.build (← coerce fe vb.1 va) vb.2)
-      else match commonType fe va.1 vb.1 with
-      | some ct => pure (c.build (← coerce fe ct va) (← coerce fe ct vb))
-      | none => throw (castError fe vb.1 va.1)
-    | none =>
-      let vb ← coerce fe va.1 (← b (some va.1))
-      pure (c.build va.2 vb)
-  | none =>
-    match ← typed? (b none) with
-    | some vb =>
-      let va ← coerce fe vb.1 (← a (some vb.1))
-      pure (c.build va vb.2)
-    | none =>
-      let va ← coerce fe D.boolTy (← a (some D.boolTy))
-      let vb ← coerce fe D.boolTy (← b (some D.boolTy))
-      pure (c.build va vb)
+  let ⟨_, va, vb⟩ ← sharedPair fe a b (some D.boolTy) fe.cmpCommon
+  pure (c.build va vb)
 
 /-- An operand at type `u`: widened if it has a type, else elaborated at `u`. -/
 def atType {Γ : Ctx D} (u : D.Ty) (e : Option D.Ty → ElabM (Σ t, Expr D Γ t)) :

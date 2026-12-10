@@ -431,15 +431,15 @@ private theorem countNonNull_perm {t : Ty} {xs ys : List (Args [t])}
         cases a <;> cases b <;> simp only [countNonNull]
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
-private theorem sumCount2_perm {xs ys : List (Args [.int2])}
-    (h : xs.Perm ys) : sumCount2 xs = sumCount2 ys := by
+private theorem sumCountInt_perm {t : Ty} (toInt : Val t → Int) {xs ys : List (Args [t])}
+    (h : xs.Perm ys) : sumCountInt toInt xs = sumCountInt toInt ys := by
   induction h with
   | nil => rfl
   | cons a _ ih =>
     cases a with
     | cons a tail =>
       cases tail
-      cases a <;> simp only [sumCount2, ih]
+      cases a <;> simp only [sumCountInt, ih]
   | swap a b l =>
     cases a with
     | cons a ta =>
@@ -447,68 +447,14 @@ private theorem sumCount2_perm {xs ys : List (Args [.int2])}
       cases b with
       | cons b tb =>
         cases tb
-        rcases h : sumCount2 l with ⟨s, n⟩
+        rcases h : sumCountInt toInt l with ⟨s, n⟩
         cases a with
         | none => cases b <;> rfl
         | some x =>
           cases b with
           | none => rfl
           | some y =>
-            simp only [sumCount2, h, Prod.mk.injEq]
-            exact ⟨by omega, trivial⟩
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
-
-private theorem sumCount4_perm {xs ys : List (Args [.int4])}
-    (h : xs.Perm ys) : sumCount4 xs = sumCount4 ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [sumCount4, ih]
-  | swap a b l =>
-    cases a with
-    | cons a ta =>
-      cases ta
-      cases b with
-      | cons b tb =>
-        cases tb
-        rcases h : sumCount4 l with ⟨s, n⟩
-        cases a with
-        | none => cases b <;> rfl
-        | some x =>
-          cases b with
-          | none => rfl
-          | some y =>
-            simp only [sumCount4, h, Prod.mk.injEq]
-            exact ⟨by omega, trivial⟩
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
-
-private theorem sumCount8_perm {xs ys : List (Args [.int])}
-    (h : xs.Perm ys) : sumCount8 xs = sumCount8 ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [sumCount8, ih]
-  | swap a b l =>
-    cases a with
-    | cons a ta =>
-      cases ta
-      cases b with
-      | cons b tb =>
-        cases tb
-        rcases h : sumCount8 l with ⟨s, n⟩
-        cases a with
-        | none => cases b <;> rfl
-        | some x =>
-          cases b with
-          | none => rfl
-          | some y =>
-            simp only [sumCount8, h, Prod.mk.injEq]
+            simp only [sumCountInt, h, Prod.mk.injEq]
             exact ⟨by omega, trivial⟩
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
@@ -859,13 +805,13 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   cases f with
   | countStar => simp only [evalAgg, hperm.length_eq]
   | count _ => simp only [evalAgg, countNonNull_perm hperm]
-  | sum2 => simp only [evalAgg, sumCount2_perm hperm]
-  | sum4 => simp only [evalAgg, sumCount4_perm hperm]
-  | sum8 => simp only [evalAgg, sumCount8_perm hperm]
+  | sum2 => simp only [evalAgg, sumCountInt_perm (t := .int2) Int16.toInt hperm]
+  | sum4 => simp only [evalAgg, sumCountInt_perm (t := .int4) Int32.toInt hperm]
+  | sum8 => simp only [evalAgg, sumCountInt_perm (t := .int) Int64.toInt hperm]
   | sumN => simp only [evalAgg, sumCountN_perm hperm]
-  | avg2 => simp only [evalAgg, sumCount2_perm hperm]
-  | avg4 => simp only [evalAgg, sumCount4_perm hperm]
-  | avg8 => simp only [evalAgg, sumCount8_perm hperm]
+  | avg2 => simp only [evalAgg, sumCountInt_perm (t := .int2) Int16.toInt hperm]
+  | avg4 => simp only [evalAgg, sumCountInt_perm (t := .int4) Int32.toInt hperm]
+  | avg8 => simp only [evalAgg, sumCountInt_perm (t := .int) Int64.toInt hperm]
   | avgN => simp only [evalAgg, sumCountN_perm hperm]
   | stat2 _ => simp only [evalAgg, statCountInt_perm (t := .int2) Int16.toInt hperm]
   | stat4 _ => simp only [evalAgg, statCountInt_perm (t := .int4) Int32.toInt hperm]

@@ -29,6 +29,7 @@ def lit (ty : String) (v : Json) : Json := json% {"lit": {"ty": $(ty), "value": 
 def int (n : Int) : Json := lit "int" n
 def int2 (n : Int) : Json := lit "int2" n
 def int4 (n : Int) : Json := lit "int4" n
+def float4 (s : String) : Json := lit "float4" s
 def real (s : String) : Json := lit "real" s
 def cast (e : Json) (ty : String) : Json := json% {"cast": {"expr": $(e), "ty": $(ty)}}
 def txt (s : String) : Json := lit "text" s
@@ -888,17 +889,17 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
 #guard answer (query (select [date "0001-12-22 BC", timestamp "0001-12-22 12:30:00.5 BC"]) 2)
   = r#"{"rows":{"errorFree":true,"rows":[[{"date":"0001-12-22 BC"},{"timestamp":"0001-12-22 12:30:00.5 BC"}]],"types":["date","timestamp"]}}"#
 -- ISO `24:00:00` midnight rollover and rejection of non-zero minutes/seconds/usecs or overflow
-#guard Sqlemma.Runner.Postgres.parseTimestamp "1999-12-31 24:00:00" = some 0
-#guard Sqlemma.Runner.Postgres.parseTimestamp "1999-12-31 24:00:00.000000" = some 0
-#guard Sqlemma.Runner.Postgres.parseTimestamp "1999-12-31 24:00:01" = none
-#guard Sqlemma.Runner.Postgres.parseTimestamp "1999-12-31 24:00:00.000001" = none
-#guard Sqlemma.Runner.Postgres.parseTimestamp "294276-12-31 24:00:00" = none
+#guard Sqlemma.Postgres.parseTimestamp "1999-12-31 24:00:00" = some 0
+#guard Sqlemma.Postgres.parseTimestamp "1999-12-31 24:00:00.000000" = some 0
+#guard Sqlemma.Postgres.parseTimestamp "1999-12-31 24:00:01" = none
+#guard Sqlemma.Postgres.parseTimestamp "1999-12-31 24:00:00.000001" = none
+#guard Sqlemma.Postgres.parseTimestamp "294276-12-31 24:00:00" = none
 #guard answer (query (select [timestamp "1999-12-31 24:00:00"]) 1)
   = r#"{"rows":{"errorFree":true,"rows":[[{"timestamp":"2000-01-01 00:00:00"}]],"types":["timestamp"]}}"#
 -- Deterministic `'epoch'` for `DATE` and `TIMESTAMP`
-#guard Sqlemma.Runner.Postgres.parseTimestamp "epoch"
+#guard Sqlemma.Postgres.parseTimestamp "epoch"
   = some (Sqlemma.Postgres.daysFromCivil 1970 1 1 * Sqlemma.Postgres.usecPerDay)
-#guard Sqlemma.Runner.Postgres.parseTimestamp "  Epoch  "
+#guard Sqlemma.Postgres.parseTimestamp "  Epoch  "
   = some (Sqlemma.Postgres.daysFromCivil 1970 1 1 * Sqlemma.Postgres.usecPerDay)
 #guard answer (query (select [date "epoch", timestamp "epoch"]) 2)
   = r#"{"rows":{"errorFree":true,"rows":[[{"date":"1970-01-01"},{"timestamp":"1970-01-01 00:00:00"}]],"types":["date","timestamp"]}}"#
@@ -1028,6 +1029,12 @@ private def withInt2 (req : String) : String :=
     insert "f" [0] (values 1 [[numeric "1.5"], [numeric "2.5"], [numeric "3.5"]]) 1,
     query (aggregate (scan "f") none [aggCall "sum" [0], aggCall "avg" [0], aggCall "var_samp" [0]]) 3]
   = r#"{"rows":{"errorFree":false,"rows":[[{"float4":1089470464},{"real":4612811918334230528},{"real":4607182418800017408}]],"types":["float4","real","real"]}}"#
+
+-- Non-zero mantissa underflow to zero is rejected (`SQLSTATE 22003`), while `0.0` / `-0.0` succeed.
+#guard answer (query (select [float4 "1e-50"]) 1) = fail "invalid float4 literal 1e-50"
+#guard answer (query (select [real "1e-400"]) 1) = fail "invalid real literal 1e-400"
+#guard answer (query (select [float4 "0.0", float4 "-0.0", real "0.0", real "-0.0"]) 4)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"float4":0},{"float4":2147483648},{"real":0},{"real":9223372036854775808}]],"types":["float4","float4","real","real"]}}"#
 
 /-! ### `TIME` (`time without time zone`, protocol 18) -/
 

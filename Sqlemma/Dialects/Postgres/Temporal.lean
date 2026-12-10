@@ -252,26 +252,31 @@ def parseDate (s : String) : Option Int :=
 def dropTrailingZeros (cs : List Char) : List Char :=
   (cs.reverse.dropWhile (· == '0')).reverse
 
+/-- Format a time-of-day in microseconds (`tod`, in `[0, 86400000000]`) as
+`HH:MM:SS[.ffffff]` with trailing fractional zeros stripped (matching PostgreSQL ISO output,
+including `24:00:00`). -/
+def formatTimeOfDay (tod : Nat) : String :=
+  let hh : Nat := tod / 3600000000
+  let mm : Nat := (tod / 60000000) % 60
+  let ss : Nat := (tod / 1000000) % 60
+  let us : Nat := tod % 1000000
+  let base := s!"{padNat 2 hh}:{padNat 2 mm}:{padNat 2 ss}"
+  if us == 0 then base
+  else
+    let frac := String.ofList (dropTrailingZeros (padNat 6 us).toList)
+    s!"{base}.{frac}"
+
 /-- Format a `timestamp` (microseconds since `2000-01-01 00:00:00`) as
 `YYYY-MM-DD HH:MM:SS[.ffffff][ BC]` with trailing fractional zeros stripped and any `" BC"`
 suffix placed at the end (matching PostgreSQL ISO output). Injective on `Int`. -/
 def formatTimestamp (ts : Int) : String :=
   let day : Int := Int.ediv ts usecPerDay
   let tod : Nat := (Int.emod ts usecPerDay).toNat
-  let hh : Nat := tod / 3600000000
-  let mm : Nat := (tod / 60000000) % 60
-  let ss : Nat := (tod / 1000000) % 60
-  let us : Nat := tod % 1000000
   let (dateCore, isBC) := formatDateCore day
-  let base := s!"{dateCore} {padNat 2 hh}:{padNat 2 mm}:{padNat 2 ss}"
-  let withFrac :=
-    if us == 0 then base
-    else
-      let frac := String.ofList (dropTrailingZeros (padNat 6 us).toList)
-      s!"{base}.{frac}"
-  if isBC then withFrac ++ " BC" else withFrac
+  let base := s!"{dateCore} {formatTimeOfDay tod}"
+  if isBC then base ++ " BC" else base
 
-/-- Fields supported by `EXTRACT(field FROM date/timestamp)` (PostgreSQL manual §9.9.1). -/
+/-- Fields supported by `EXTRACT(field FROM date/time/timestamp)` (PostgreSQL manual §9.9.1). -/
 inductive DatePart where
   | year
   | month
@@ -284,43 +289,52 @@ inductive DatePart where
   | second
   deriving DecidableEq, Repr
 
+/-- Extract a date field (`year`, `month`, `day`, `quarter`, `dow`, `doy`) from `days`
+since `2000-01-01` as exact `Numeric` (PostgreSQL 14+ manual §9.9.1; `2000-01-01` is Saturday,
+`dow = 6`). Returns `none` for time-of-day fields. -/
+def extractDatePart (p : DatePart) (days : Int) : Option Numeric :=
+  let (y, m, d) := civilFromDays days
+  match p with
+  | .year => some (.finite (if y ≤ 0 then y - 1 else y) 0)
+  | .month => some (.finite (Int.ofNat m) 0)
+  | .day => some (.finite (Int.ofNat d) 0)
+  | .quarter => some (.finite (Int.ofNat ((m - 1) / 3 + 1)) 0)
+  | .dow => some (.finite (Int.emod (days + 6) 7) 0)
+  | .doy => some (.finite (days - daysFromCivil y 1 1 + 1) 0)
+  | .hour | .minute | .second => none
+
+/-- Extract a time-of-day field (`hour`, `minute`, `second`) from microseconds `tod`
+since `00:00:00` as exact `Numeric` (PostgreSQL 14+ manual §9.9.1). Returns `none` for date fields. -/
+def extractTimePart (p : DatePart) (tod : Nat) : Option Numeric :=
+  match p with
+  | .hour => some (.finite (Int.ofNat (tod / 3600000000)) 0)
+  | .minute => some (.finite (Int.ofNat ((tod / 60000000) % 60)) 0)
+  | .second => some (.finite (Int.ofNat (tod % 60000000)) 6)
+  | .year | .month | .day | .quarter | .dow | .doy => none
+
 /-- Extract a `DatePart` from a `date` (days since `2000-01-01`), returning exact
 `Numeric` (PostgreSQL 14+ manual §9.9.1). `2000-01-01` is Saturday (`dow = 6`).
 Time-of-day parts (`hour`, `minute`, `second`) raise `feature_not_supported`
 (`SQLSTATE 0A000`: `units "..." not supported for type date`). -/
 def evalExtractDate (p : DatePart) (days : Int) : Except Unit (Option Numeric) :=
-  let (y, m, d) := civilFromDays days
-  match p with
-  | .year => .ok (some (.finite (if y ≤ 0 then y - 1 else y) 0))
-  | .month => .ok (some (.finite (Int.ofNat m) 0))
-  | .day => .ok (some (.finite (Int.ofNat d) 0))
-  | .quarter => .ok (some (.finite (Int.ofNat ((m - 1) / 3 + 1)) 0))
-  | .dow => .ok (some (.finite (Int.emod (days + 6) 7) 0))
-  | .doy => .ok (some (.finite (days - daysFromCivil y 1 1 + 1) 0))
-  | .hour | .minute | .second => .error ()
+  match extractDatePart p days with
+  | some n => .ok (some n)
+  | none => .error ()
 
 /-- Extract a `DatePart` from a `timestamp` (microseconds since `2000-01-01 00:00:00`),
 returning exact `Numeric` (PostgreSQL 14+ manual §9.9.1). -/
 def evalExtractTimestamp (p : DatePart) (ts : Int) : Numeric :=
   let day : Int := Int.ediv ts usecPerDay
   let tod : Nat := (Int.emod ts usecPerDay).toNat
-  let (y, m, d) := civilFromDays day
-  match p with
-  | .year => .finite (if y ≤ 0 then y - 1 else y) 0
-  | .month => .finite (Int.ofNat m) 0
-  | .day => .finite (Int.ofNat d) 0
-  | .quarter => .finite (Int.ofNat ((m - 1) / 3 + 1)) 0
-  | .dow => .finite (Int.emod (day + 6) 7) 0
-  | .doy => .finite (day - daysFromCivil y 1 1 + 1) 0
-  | .hour => .finite (Int.ofNat (tod / 3600000000)) 0
-  | .minute => .finite (Int.ofNat ((tod / 60000000) % 60)) 0
-  | .second => .finite (Int.ofNat (tod % 60000000)) 6
+  match extractDatePart p day with
+  | some n => n
+  | none => (extractTimePart p tod).getD (.finite 0 0)
 
-/-- Parse a `TIME` body `HH:MM`, `HH:MM:SS`, or `HH:MM:SS.ffffff` (with no leading/trailing
-whitespace) into microseconds since `00:00:00` in `[0, 86400000000]`. Allows `24:00`, `24:00:00`,
-and `24:00:00.000000`, and rejects `24:00:00.000001`, `24:01:00`, `25:00:00`, `mm ≥ 60`,
-and `ss ≥ 60`. -/
-def parseTimeChars (cs : List Char) : Option Int :=
+/-- Parse an ISO time-of-day prefix `HH:MM:SS[.ffffff]` (or also `HH:MM` when `allowShort = true`)
+into `(microsecondsSinceMidnight, rest)` in `[0, 86400000000]`. Allows `24:00` (when `allowShort`),
+`24:00:00`, and `24:00:00.000000`, and rejects `24:00:00.000001`, `24:01:00`, `25:00:00`, `mm ≥ 60`,
+and `ss ≥ 60`. Shared by `parseTimestamp` and `parseTimeChars`. -/
+def parseTimePrefix (allowShort : Bool) (cs : List Char) : Option (Int × List Char) :=
   let (hh, hDigits, r) := parseDigits cs
   if hDigits == 0 || hDigits > 2 || hh > 24 then none
   else match r with
@@ -328,28 +342,60 @@ def parseTimeChars (cs : List Char) : Option Int :=
       let (mm, mDigits, r) := parseDigits r
       if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
       else match r with
-        | [] =>
-          if hh == 24 && mm != 0 then none
-          else some (Int.ofNat hh * usecPerHour + Int.ofNat mm * usecPerMin)
         | ':' :: r =>
           let (ss, sDigits, r) := parseDigits r
           if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
           else
-            let fracRes : Option Nat := match r with
-              | [] => some 0
-              | '.' :: r' =>
-                let (fVal, fDigits, tail) := parseDigits r'
-                if fDigits == 0 || fDigits > 6 || !tail.isEmpty then none
-                else some (fVal * (10 ^ (6 - fDigits)))
-              | _ => none
-            match fracRes with
+            let fracAndTail : Option (Nat × List Char) := match r with
+              | '.' :: r'' =>
+                let (fVal, fDigits, tail) := parseDigits r''
+                if fDigits == 0 || fDigits > 6 then none
+                else some (fVal * (10 ^ (6 - fDigits)), tail)
+              | r' => some (0, r')
+            match fracAndTail with
             | none => none
-            | some us =>
+            | some (us, tail) =>
               if hh == 24 && (mm != 0 || ss != 0 || us != 0) then none
               else some (Int.ofNat hh * usecPerHour + Int.ofNat mm * usecPerMin +
-                Int.ofNat ss * usecPerSec + Int.ofNat us)
-        | _ => none
+                Int.ofNat ss * usecPerSec + Int.ofNat us, tail)
+        | r =>
+          if allowShort then
+            if hh == 24 && mm != 0 then none
+            else some (Int.ofNat hh * usecPerHour + Int.ofNat mm * usecPerMin, r)
+          else none
     | _ => none
+
+/-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]][ BC|AD]"` (or ISO `'T'`/`'t'`
+separator, including ISO `24:00:00` midnight rollover), or the special value `'epoch'`
+(`1970-01-01 00:00:00`), into microseconds since `2000-01-01 00:00:00`, enforcing PostgreSQL's
+`TIMESTAMP` range (`4714-11-24 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
+def parseTimestamp (s : String) : Option Int :=
+  if (trimAscii s).toLower == "epoch" then
+    some (daysFromCivil 1970 1 1 * usecPerDay)
+  else do
+    let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
+    if let some isBC := parseEraSuffix rest then
+      let days ← resolveCivilDate yVal mVal dVal isBC
+      let ts := days * usecPerDay
+      if isValidTimestamp ts then some ts else none
+    else match rest with
+      | sep :: r =>
+        if sep != ' ' && sep != 'T' && sep != 't' then none
+        else do
+          let (tod, tail) ← parseTimePrefix false r
+          let isBC ← parseEraSuffix tail
+          let days ← resolveCivilDate yVal mVal dVal isBC
+          let ts := days * usecPerDay + tod
+          if isValidTimestamp ts then some ts else none
+      | [] => none
+
+/-- Parse a `TIME` body `HH:MM`, `HH:MM:SS`, or `HH:MM:SS.ffffff` (with no leading/trailing
+whitespace) into microseconds since `00:00:00` in `[0, 86400000000]`. Allows `24:00`, `24:00:00`,
+and `24:00:00.000000`, and rejects `24:00:00.000001`, `24:01:00`, `25:00:00`, `mm ≥ 60`,
+and `ss ≥ 60`. -/
+def parseTimeChars (cs : List Char) : Option Int := do
+  let (tod, tail) ← parseTimePrefix true cs
+  if tail.isEmpty then some tod else none
 
 /-- Parse a `TIME` (without time zone) literal into microseconds since `00:00:00` in
 `[0, 86400000000]` (PostgreSQL `time_in`, manual §8.5). Supports `HH:MM`, `HH:MM:SS`,
@@ -371,16 +417,7 @@ def parseTime (s : String) : Option Int :=
 `HH:MM:SS[.ffffff]` with trailing fractional zeros stripped (matching PostgreSQL ISO output,
 including `24:00:00`). Injective on `[0, 86400000000]`. -/
 def formatTime (t : Int) : String :=
-  let tod : Nat := t.toNat
-  let hh : Nat := tod / 3600000000
-  let mm : Nat := (tod / 60000000) % 60
-  let ss : Nat := (tod / 1000000) % 60
-  let us : Nat := tod % 1000000
-  let base := s!"{padNat 2 hh}:{padNat 2 mm}:{padNat 2 ss}"
-  if us == 0 then base
-  else
-    let frac := String.ofList (dropTrailingZeros (padNat 6 us).toList)
-    s!"{base}.{frac}"
+  formatTimeOfDay t.toNat
 
 /-- Add an `Interval` to a `time` (`time_pl_interval` in PostgreSQL `date.c`):
 ignores `months` and `days`, wraps 64-bit signed microsecond addition, and reduces
@@ -399,12 +436,9 @@ returning exact `Numeric` (PostgreSQL 14+ manual §9.9.1). `hour` returns `24` f
 Date parts (`year`, `month`, `day`, `quarter`, `dow`, `doy`) raise `feature_not_supported`
 (`SQLSTATE 0A000`: `unit "..." not supported for type time without time zone`). -/
 def evalExtractTime (p : DatePart) (t : Int) : Except Unit (Option Numeric) :=
-  let tod : Nat := t.toNat
-  match p with
-  | .hour => .ok (some (.finite (Int.ofNat (tod / 3600000000)) 0))
-  | .minute => .ok (some (.finite (Int.ofNat ((tod / 60000000) % 60)) 0))
-  | .second => .ok (some (.finite (Int.ofNat (tod % 60000000)) 6))
-  | .year | .month | .day | .quarter | .dow | .doy => .error ()
+  match extractTimePart p t.toNat with
+  | some n => .ok (some n)
+  | none => .error ()
 
 /-- Evaluate `CAST(s AS DATE)` (`date_in`, ISO `YYYY-M-D` / `YYYY-MM-DD` with optional
 leading/trailing ASCII whitespace). Invalid strings raise `invalid_datetime_format`

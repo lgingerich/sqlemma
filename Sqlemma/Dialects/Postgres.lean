@@ -181,10 +181,10 @@ namespace Sqlemma
 namespace Postgres
 
 /-- The column types of `Postgres`: 64-bit `int` (`bigint`/`int8`), `text`,
-`bool`, 16-bit `int2` (`smallint`), 32-bit `int4` (`integer`/`int`), 64-bit IEEE-754 `real` (`float8`),
-blank-padded character strings `bpchar` (`CHAR(n)`), exact decimals `numeric`
-(`NUMERIC`/`DECIMAL`), and temporal types `date`, `timestamp` (without time zone),
-and `interval`. -/
+`bool`, 16-bit `int2` (`smallint`), 32-bit `int4` (`integer`/`int`), 32-bit IEEE-754 `float4`,
+64-bit IEEE-754 `real` (`float8`), blank-padded character strings `bpchar` (`CHAR(n)`),
+exact decimals `numeric` (`NUMERIC`/`DECIMAL`), and temporal types `date`, `time`
+(without time zone), `timestamp` (without time zone), and `interval`. -/
 inductive Ty where
   | int
   | text
@@ -203,8 +203,8 @@ inductive Ty where
 
 /-- Non-null values: 64-bit integers, strings, Booleans, 16-bit integers, 32-bit integers,
 32-bit IEEE-754 floats, 64-bit IEEE-754 floats, blank-padded strings, exact decimals,
-proleptic Gregorian days since `2000-01-01`, microseconds since `2000-01-01 00:00:00`,
-and intervals. -/
+proleptic Gregorian days since `2000-01-01`, microseconds since `00:00:00` (`time`),
+microseconds since `2000-01-01 00:00:00` (`timestamp`), and intervals. -/
 def Val : Ty → Type
   | .int => Int64
   | .text => String
@@ -308,10 +308,10 @@ def float4OrderKey (x : Float32) : Int :=
   else if (bits >>> 31) == 0 then Int.ofNat mag.toNat
   else -(Int.ofNat mag.toNat)
 
-/-- Grouping-key type: value identity for `int`, `text`, `bool`, `int2`, `int4`, `date`, `timestamp`;
-`float4OrderKey` / `realOrderKey` (`Int`) for `float4` / `real` (identifying `-0.0` with `+0.0`
-and all `NaN`s); `stripTrailingSpaces` (`String`) for `bpchar`; `Numeric.normalize` (`Numeric`)
-for `numeric` (identifying `1.0` with `1.00`); and `intervalKey` (`Int`) for `interval`
+/-- Grouping-key type: value identity for `int`, `text`, `bool`, `int2`, `int4`, `date`, `time`,
+`timestamp`; `float4OrderKey` / `realOrderKey` (`Int`) for `float4` / `real` (identifying `-0.0`
+with `+0.0` and all `NaN`s); `stripTrailingSpaces` (`String`) for `bpchar`; `Numeric.normalize`
+(`Numeric`) for `numeric` (identifying `1.0` with `1.00`); and `intervalKey` (`Int`) for `interval`
 (identifying `1 day` with `24 hours`). -/
 def GKey : Ty → Type
   | .int => Int64
@@ -485,7 +485,7 @@ inductive Op : List Ty → Ty → Type where
   | numericToInt4 : Op [.numeric] .int4
   /-- Narrowing cast `numeric → int` (round half away from zero, checked for 64-bit range). -/
   | numericToInt : Op [.numeric] .int
-  /-- Narrowing cast `real → numeric` (errors on `NaN`/`±Infinity`). -/
+  /-- Cast `real → numeric` (`DBL_DIG = 15` significant digits, preserving `NaN`/`±Infinity`; `opErrorFree = true`). -/
   | realToNumeric : Op [.real] .numeric
   /-- Precision/scale cast `NUMERIC(p, s)` (round half away from zero to scale `s`, checked). -/
   | castNumeric (p s : Nat) : Op [.numeric] .numeric
@@ -1192,7 +1192,7 @@ ignored at `bpchar`; trailing fractional zeros ignored at `numeric`). -/
 def evalEq (t : Ty) (x y : Val t) : Except Unit (Option Bool) :=
   .ok (some (decide (gkey t x = gkey t y)))
 
-/-- `gkey` is injective on `int`, `int2`, `int4`, `text`, `bool`, `date`, and `timestamp`,
+/-- `gkey` is injective on `int`, `int2`, `int4`, `text`, `bool`, `date`, `time`, and `timestamp`,
 but not on `float4`/`real` (`-0.0` and `+0.0` share grouping key `0`), `bpchar` (`'a'` and
 `'a '` share grouping key `'a'`), `numeric` (`1.0` and `1.00` share grouping key `1`),
 or `interval` (`1 day` and `24 hours` share grouping key `86400000000`). -/
@@ -1262,40 +1262,25 @@ def countNonNull {t : Ty} : List (Args [t]) → Nat
   | .cons none .nil :: xs => countNonNull xs
   | .cons (some _) .nil :: xs => countNonNull xs + 1
 
-/-- Exact integer sum and non-`NULL` count of `int2` arguments. -/
-def sumCount2 : List (Args [.int2]) → Int × Nat
+/-- Exact integer sum and non-`NULL` count of integer-valued arguments. -/
+def sumCountInt {t : Ty} (toInt : Val t → Int) : List (Args [t]) → Int × Nat
   | [] => (0, 0)
-  | .cons none .nil :: xs => sumCount2 xs
+  | .cons none .nil :: xs => sumCountInt toInt xs
   | .cons (some x) .nil :: xs =>
-    let (s, n) := sumCount2 xs
-    (x.toInt + s, n + 1)
+    let (s, n) := sumCountInt toInt xs
+    (toInt x + s, n + 1)
 
-/-- Exact integer sum and non-`NULL` count of `int4` arguments. -/
-def sumCount4 : List (Args [.int4]) → Int × Nat
-  | [] => (0, 0)
-  | .cons none .nil :: xs => sumCount4 xs
-  | .cons (some x) .nil :: xs =>
-    let (s, n) := sumCount4 xs
-    (x.toInt + s, n + 1)
-
-/-- Exact integer sum and non-`NULL` count of `int` (`int8`) arguments. -/
-def sumCount8 : List (Args [.int]) → Int × Nat
-  | [] => (0, 0)
-  | .cons none .nil :: xs => sumCount8 xs
-  | .cons (some x) .nil :: xs =>
-    let (s, n) := sumCount8 xs
-    (x.toInt + s, n + 1)
-
-/-- Left-to-right checked `float4` sum and non-`NULL` count. -/
-def sumCountFloat4 (xs : List (Args [.float4])) : Except Unit (Option (Float32 × Nat)) :=
+/-- Left-to-right checked floating-point sum and non-`NULL` count. -/
+def sumCountChecked {t : Ty} (add : Val t → Val t → Except Unit (Option (Val t)))
+    (xs : List (Args [t])) : Except Unit (Option (Val t × Nat)) :=
   xs.foldlM (init := none) fun acc row =>
     match row with
     | .cons none .nil => .ok acc
-    | .cons (some (x : Float32)) .nil =>
+    | .cons (some x) .nil =>
       match acc with
       | none => .ok (some (x, 1))
       | some (s, n) => do
-        match ← addFloat4 s x with
+        match ← add s x with
         | some r => .ok (some (r, n + 1))
         | none => .error ()
 
@@ -1305,19 +1290,6 @@ def widenFloat4Args (xs : List (Args [.float4])) : List (Args [.real]) :=
   xs.map fun
     | .cons none .nil => .cons none .nil
     | .cons (some (x : Float32)) .nil => .cons (some x.toFloat) .nil
-
-/-- Left-to-right checked `float8` sum and non-`NULL` count. -/
-def sumCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Nat)) :=
-  xs.foldlM (init := none) fun acc row =>
-    match row with
-    | .cons none .nil => .ok acc
-    | .cons (some (x : Float)) .nil =>
-      match acc with
-      | none => .ok (some (x, 1))
-      | some (s, n) => do
-        match ← addReal s x with
-        | some r => .ok (some (r, n + 1))
-        | none => .error ()
 
 /-- Exact decimal sum and non-`NULL` count of `numeric` arguments. -/
 def sumCountN : List (Args [.numeric]) → Numeric × Nat
@@ -1455,40 +1427,40 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
   | .countStar, xs => .ok (some (Int64.ofInt (Int.ofNat xs.length)))
   | .count _, xs => .ok (some (Int64.ofInt (Int.ofNat (countNonNull xs))))
   | .sum2, xs =>
-    let (s, n) := sumCount2 xs
+    let (s, n) := sumCountInt (t := .int2) Int16.toInt xs
     if n == 0 then .ok none else checked s
   | .sum4, xs =>
-    let (s, n) := sumCount4 xs
+    let (s, n) := sumCountInt (t := .int4) Int32.toInt xs
     if n == 0 then .ok none else checked s
   | .sum8, xs =>
-    let (s, n) := sumCount8 xs
+    let (s, n) := sumCountInt (t := .int) Int64.toInt xs
     if n == 0 then .ok none else .ok (some (.finite s 0))
   | .sumF4, xs => do
-    match ← sumCountFloat4 xs with
+    match ← sumCountChecked (t := .float4) addFloat4 xs with
     | none => .ok none
     | some (s, _) => .ok (some s)
   | .sumR, xs => do
-    match ← sumCountReal xs with
+    match ← sumCountChecked (t := .real) addReal xs with
     | none => .ok none
     | some (s, _) => .ok (some s)
   | .sumN, xs =>
     let (s, n) := sumCountN xs
     if n == 0 then .ok none else checkedNumeric s
   | .avg2, xs =>
-    let (s, n) := sumCount2 xs
+    let (s, n) := sumCountInt (t := .int2) Int16.toInt xs
     if n == 0 then .ok none else .ok (some (divNumericNonZero (.finite s 0) (.finite (Int.ofNat n) 0)))
   | .avg4, xs =>
-    let (s, n) := sumCount4 xs
+    let (s, n) := sumCountInt (t := .int4) Int32.toInt xs
     if n == 0 then .ok none else .ok (some (divNumericNonZero (.finite s 0) (.finite (Int.ofNat n) 0)))
   | .avg8, xs =>
-    let (s, n) := sumCount8 xs
+    let (s, n) := sumCountInt (t := .int) Int64.toInt xs
     if n == 0 then .ok none else .ok (some (divNumericNonZero (.finite s 0) (.finite (Int.ofNat n) 0)))
   | .avgF4, xs => do
-    match ← sumCountReal (widenFloat4Args xs) with
+    match ← sumCountChecked (t := .real) addReal (widenFloat4Args xs) with
     | none => .ok none
     | some (s, n) => divReal s (Float.ofNat n)
   | .avgR, xs => do
-    match ← sumCountReal xs with
+    match ← sumCountChecked (t := .real) addReal xs with
     | none => .ok none
     | some (s, n) => divReal s (Float.ofNat n)
   | .avgN, xs =>

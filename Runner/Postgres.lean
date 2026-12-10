@@ -7,19 +7,22 @@ import Sqlemma.Dialects.Postgres
 Type names, literals, implicit widening casts, explicit numeric casts, overload
 resolution and value rendering for the `Postgres` dialect.
 
-Numeric widening follows PostgreSQL's hierarchy `int2 < int4 < int (int8) < numeric < real (float8)`,
+Numeric widening follows PostgreSQL's hierarchy
+`int2 < int4 < int (int8) < numeric < float4 < real (float8)`,
 `bpchar` implicitly widens to `text` via `bpcharToText` (stripping trailing ASCII spaces),
 and `date` implicitly widens to `timestamp` via `dateToTimestamp`.
 Explicit casts (`CAST(e AS T)`, `e::T`) and `INSERT` assignment casts additionally
-allow narrowing numeric casts (`int4 → int2`, `int → int2`, `numeric → int2`, `real → int2`,
-`int → int4`, `numeric → int4`, `numeric → int`,
-`real → int4`, `real → int`, `real → numeric`), `text → bpchar`, `timestamp → date`,
-and `text → date`. Untyped string literals coerce to `date` or `timestamp` when
-compared with or paired against a `date` or `timestamp` expression (`coerceLit`).
-Other casts remain `unsupported`.
+allow narrowing numeric casts (`int4 → int2`, `int → int2`, `numeric → int2`, `float4 → int2`,
+`real → int2`, `int → int4`, `numeric → int4`, `numeric → int`, `float4 → int4`,
+`float4 → int`, `float4 → numeric`, `real → float4`, `real → int4`, `real → int`,
+`real → numeric`), `text → bpchar`, `timestamp → date`, `timestamp → time`,
+`time → interval`, `interval → time`, and `text → date`. Untyped string literals coerce
+to `bpchar`, `date`, `time`, or `timestamp` when compared with or paired against an
+expression of that type (`coerceLit`). Other casts remain `unsupported`.
 
-Floating-point values are rendered on the wire as `{"real": <u64 IEEE-754 bits>}`,
-exact decimals as `{"numeric": "<decimal string>"}`, dates as `{"date": "YYYY-MM-DD"}`,
+Floating-point values are rendered on the wire as `{"float4": <u32 IEEE-754 bits>}` and
+`{"real": <u64 IEEE-754 bits>}`, exact decimals as `{"numeric": "<decimal string>"}`,
+dates as `{"date": "YYYY-MM-DD"}`, times as `{"time": "HH:MM:SS[.ffffff]"}`,
 timestamps as `{"timestamp": "YYYY-MM-DD HH:MM:SS[.ffffff]"}`, and intervals as
 `{"interval": {"months": <int>, "days": <int>, "usec": <int>}}` so every value
 (including `-0.0` vs `+0.0`, `1.0` vs `1.00`, `1 day` vs `24 hours`, `±Infinity`, `NaN`)
@@ -104,8 +107,9 @@ def parseDecimalParts (s : String) : Option DecimalParts :=
     | _ => none
 
 /-- Parse a decimal or scientific floating-point literal (`[+-]? (d+ ('.' d*)? | '.' d+) ([eE] [+-]? d+)?`).
-Returns `none` on malformed syntax; returns `some f` (possibly `±Infinity` on overflow,
-which the caller checks) otherwise. -/
+Returns `none` on malformed syntax or underflow of a non-zero mantissa to zero (PostgreSQL
+`float8in` `SQLSTATE 22003`); returns `some f` (possibly `±Infinity` on overflow, which the
+caller checks) otherwise. -/
 def parseReal (s : String) : Option Float := do
   let p ← parseDecimalParts s
   let mantissa : Nat := p.intPart * (10 ^ p.fracDigits) + p.fracPart
@@ -119,11 +123,13 @@ def parseReal (s : String) : Option Float := do
       else if netExp < -350 - Int.ofNat (p.intDigits + p.fracDigits) then 0.0
       else if netExp ≥ 0 then Float.ofScientific mantissa false netExp.toNat
       else Float.ofScientific mantissa true (-netExp).toNat
-    some (if p.neg then -mag else mag)
+    if floatIsZero mag then none
+    else some (if p.neg then -mag else mag)
 
 /-- Parse a decimal or scientific 32-bit floating-point literal into a `Float32`.
-Returns `none` on malformed syntax; returns `some f` (possibly `±Infinity` on overflow
-or `0.0` on underflow, which the caller checks) otherwise. -/
+Returns `none` on malformed syntax or underflow of a non-zero mantissa to zero (PostgreSQL
+`float4in` `SQLSTATE 22003`); returns `some f` (possibly `±Infinity` on overflow, which the
+caller checks) otherwise. -/
 def parseFloat4 (s : String) : Option Float32 := do
   let p ← parseDecimalParts s
   let mantissa : Nat := p.intPart * (10 ^ p.fracDigits) + p.fracPart
@@ -136,7 +142,8 @@ def parseFloat4 (s : String) : Option Float32 := do
       else if netExp < -60 - Int.ofNat (p.intDigits + p.fracDigits) then (0.0 : Float32)
       else if netExp ≥ 0 then Float32.ofScientific mantissa false netExp.toNat
       else Float32.ofScientific mantissa true (-netExp).toNat
-    some (if p.neg then -mag else mag)
+    if float4IsZero mag then none
+    else some (if p.neg then -mag else mag)
 
 /-- Parse an exact decimal, scientific, or special (`NaN`, `±Infinity`, `±Inf`) literal
 into a `Numeric`, preserving scale and enforcing PostgreSQL's `NUMERIC` bounds
@@ -181,52 +188,6 @@ def parseNumeric (s : String) : Option Numeric :=
           let n : Numeric := .finite coeff scale
           if isValidNumeric n then some n else none
 
-/-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]][ BC|AD]"` (or ISO `'T'`/`'t'`
-separator, including ISO `24:00:00` midnight rollover), or the special value `'epoch'`
-(`1970-01-01 00:00:00`), into microseconds since `2000-01-01 00:00:00`, enforcing PostgreSQL's
-`TIMESTAMP` range (`4714-11-24 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
-def parseTimestamp (s : String) : Option Int :=
-  if (trimAscii s).toLower == "epoch" then
-    some (daysFromCivil 1970 1 1 * usecPerDay)
-  else do
-    let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
-    if let some isBC := parseEraSuffix rest then
-      let days ← resolveCivilDate yVal mVal dVal isBC
-      let ts := days * usecPerDay
-      if isValidTimestamp ts then some ts else none
-    else match rest with
-      | sep :: r =>
-        if sep != ' ' && sep != 'T' && sep != 't' then none
-        else
-          let (hh, hDigits, r) := parseDigits r
-          if hDigits == 0 || hDigits > 2 || hh > 24 then none
-          else match r with
-            | ':' :: r =>
-              let (mm, mDigits, r) := parseDigits r
-              if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
-              else match r with
-                | ':' :: r =>
-                  let (ss, sDigits, r) := parseDigits r
-                  if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
-                  else
-                    let fracAndTail : Option (Nat × List Char) := match r with
-                      | '.' :: r'' =>
-                        let (fVal, fDigits, tail) := parseDigits r''
-                        if fDigits == 0 || fDigits > 6 then none
-                        else some (fVal * (10 ^ (6 - fDigits)), tail)
-                      | r' => some (0, r')
-                    let (us, tail) ← fracAndTail
-                    if hh == 24 && (mm != 0 || ss != 0 || us != 0) then none
-                    else do
-                      let isBC ← parseEraSuffix tail
-                      let days ← resolveCivilDate yVal mVal dVal isBC
-                      let ts := days * usecPerDay + Int.ofNat hh * usecPerHour +
-                        Int.ofNat mm * usecPerMin + Int.ofNat ss * usecPerSec + Int.ofNat us
-                      if isValidTimestamp ts then some ts else none
-                | _ => none
-            | _ => none
-      | [] => none
-
 /-- Parse an `INTERVAL` literal JSON object `{"months": ..., "days": ..., "usec": ...}`,
 enforcing PostgreSQL's `Interval` component bounds (`int32` months/days, `int64` usec). -/
 def parseInterval (j : Json) : ElabM Interval := do
@@ -248,6 +209,18 @@ def isUnsupportedTemporalKeyword (s : String) : Bool :=
   low == "infinity" || low == "+infinity" || low == "-infinity" ||
     low == "today" || low == "yesterday" || low == "tomorrow" ||
     low == "now" || low == "allballs"
+
+/-- Parse a temporal literal (`date`, `time`, `timestamp`), mapping non-finite or
+wall-clock PostgreSQL keywords to `.unsupported` and all other invalid strings to `.fail`. -/
+def parseTemporalLit {α : Type} (kind : String) (parse : String → Option α) (s : String) :
+    ElabM α :=
+  match parse s with
+  | some v => pure v
+  | none =>
+    if isUnsupportedTemporalKeyword s then
+      throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
+    else
+      throw (.fail s!"invalid {kind} literal {s}")
 
 /-- A literal's value: a 64-bit or 32-bit JSON integer, a string, a Boolean, a
 decimal/scientific float string, an exact decimal string, a date/timestamp string,
@@ -297,31 +270,13 @@ def lit : (t : Ty) → Json → ElabM (Val t)
       | none => throw (.fail s!"invalid numeric literal {s}")
     | .error _ => throw (.fail "a numeric literal needs a JSON string")
   | .date, j => match j.getStr? with
-    | .ok s => match parseDate s with
-      | some d => pure d
-      | none =>
-        if isUnsupportedTemporalKeyword s then
-          throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
-        else
-          throw (.fail s!"invalid date literal {s}")
+    | .ok s => parseTemporalLit "date" parseDate s
     | .error _ => throw (.fail "a date literal needs a JSON string")
   | .time, j => match j.getStr? with
-    | .ok s => match parseTime s with
-      | some t => pure t
-      | none =>
-        if isUnsupportedTemporalKeyword s then
-          throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
-        else
-          throw (.fail s!"invalid time literal {s}")
+    | .ok s => parseTemporalLit "time" parseTime s
     | .error _ => throw (.fail "a time literal needs a JSON string")
   | .timestamp, j => match j.getStr? with
-    | .ok s => match parseTimestamp s with
-      | some ts => pure ts
-      | none =>
-        if isUnsupportedTemporalKeyword s then
-          throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
-        else
-          throw (.fail s!"invalid timestamp literal {s}")
+    | .ok s => parseTemporalLit "timestamp" parseTimestamp s
     | .error _ => throw (.fail "a timestamp literal needs a JSON string")
   | .interval, j => parseInterval j
 
@@ -379,31 +334,13 @@ def explicitCast (t u : Ty) : Option (Op [t] u) :=
     | .text, .date => some .textToDate
     | _, _ => none
 
-/-- Resolve untyped string literals (`text`) to `bpchar`, `date`, or `timestamp` when required
+/-- Resolve untyped string literals (`text`) to `bpchar`, `date`, `time`, or `timestamp` when required
 by context (matching PostgreSQL's `unknown` literal resolution, manual §10.1–§10.5). -/
 def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
   | .text, .bpchar, (s : String) => some (pure s)
-  | .text, .date, (s : String) => some (match parseDate s with
-    | some d => pure d
-    | none =>
-      if isUnsupportedTemporalKeyword s then
-        throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
-      else
-        throw (.fail s!"invalid date literal {s}"))
-  | .text, .time, (s : String) => some (match parseTime s with
-    | some t => pure t
-    | none =>
-      if isUnsupportedTemporalKeyword s then
-        throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
-      else
-        throw (.fail s!"invalid time literal {s}"))
-  | .text, .timestamp, (s : String) => some (match parseTimestamp s with
-    | some ts => pure ts
-    | none =>
-      if isUnsupportedTemporalKeyword s then
-        throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
-      else
-        throw (.fail s!"invalid timestamp literal {s}"))
+  | .text, .date, (s : String) => some (parseTemporalLit "date" parseDate s)
+  | .text, .time, (s : String) => some (parseTemporalLit "time" parseTime s)
+  | .text, .timestamp, (s : String) => some (parseTemporalLit "timestamp" parseTimestamp s)
   | _, _, _ => none
 
 /-- Numeric promotion rank (`int2 < int4 < int < numeric < float4 < real`), or `none` for
@@ -663,7 +600,7 @@ def resolveAgg (name : String) (args : List Ty) :
 
 /-- A value as JSON: an integer, a string, a Boolean, `{"float4": <u32 IEEE-754 bits>}`,
 `{"real": <u64 IEEE-754 bits>}`, `{"numeric": "<decimal string>"}`, `{"date": "YYYY-MM-DD"}`,
-`{"timestamp": "YYYY-MM-DD HH:MM:SS[.ffffff]"}`, or
+`{"time": "HH:MM:SS[.ffffff]"}`, `{"timestamp": "YYYY-MM-DD HH:MM:SS[.ffffff]"}`, or
 `{"interval": {"months": ..., "days": ..., "usec": ...}}`. -/
 def render : (t : Ty) → Val t → Json
   | .int, v => .num (Int64.toInt v)

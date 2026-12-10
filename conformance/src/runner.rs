@@ -244,9 +244,21 @@ impl Runner {
 
     /// Evaluates a query after running the verified `.equiv` normalizer (`normalize: true`).
     pub fn query_normalized(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError> {
+        self.query_with_args(query, &[], true)
+    }
+
+    /// Evaluates a (possibly parameterized) query with JSON arguments `args`, optionally running
+    /// the verified `.equiv` normalizer (`normalize`).
+    pub fn query_with_args(
+        &mut self,
+        query: &RawQuery,
+        args: &[serde_json::Value],
+        normalize: bool,
+    ) -> Result<ResultSet, EngineError> {
         let response = self.send(&Request::Query {
             query,
-            normalize: true,
+            normalize,
+            args,
         })?;
         let Response::Rows(rows) = response else {
             return Err(self.refused(response));
@@ -302,14 +314,7 @@ impl Engine for Runner {
     }
 
     fn query(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError> {
-        let response = self.send(&Request::Query {
-            query,
-            normalize: false,
-        })?;
-        let Response::Rows(rows) = response else {
-            return Err(self.refused(response));
-        };
-        Ok(rows)
+        self.query_with_args(query, &[], false)
     }
 
     fn falsify(

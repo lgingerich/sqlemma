@@ -481,12 +481,13 @@ def Exprs.select {Γ : Ctx D} {ts : Schema D} (es : Exprs D Γ ts) :
   | [], .nil => .nil
   | _ :: _, .cons c cs => .cons (es.get c) (es.select cs)
 
-/-- A query: a closed plan, an ordering, a window, and the columns returned.
-`full` is the schema the ordering sees; `output` selects the result columns after
-sorting, so a query can order by a column it does not return. -/
-structure Query (D : Dialect) (out : Schema D) where
+/-- A query: a plan parameterized by statement parameters `params` (bound in the
+outermost row frame `[.row params]`, `SPEC.md` §4.1), an ordering, a window, and
+the columns returned. `full` is the schema the ordering sees; `output` selects the
+result columns after sorting, so a query can order by a column it does not return. -/
+structure Query (D : Dialect) (params out : Schema D) where
   full : Schema D
-  plan : Plan D [] full
+  plan : Plan D [.row params] full
   order : List (SortKey full)
   fetch : Option Nat
   offset : Nat

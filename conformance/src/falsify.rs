@@ -813,6 +813,7 @@ mod tests {
             query: query.to_owned(),
             ordered: false,
             expect_error_free: false,
+            params: Vec::new(),
         };
         let cases = vec![
             mk(
@@ -873,6 +874,7 @@ mod tests {
             query: "SELECT 1".to_owned(),
             ordered: false,
             expect_error_free: false,
+            params: Vec::new(),
         }];
         let report = run_fuzz_cases(&cases, 1, 100, None, || -> Fake {
             panic!("simulated worker panic")

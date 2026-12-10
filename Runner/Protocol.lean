@@ -32,7 +32,7 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 19
+def protocolVersion : Nat := 20
 
 /-- A request to `sqlemma-run`. -/
 inductive Request where
@@ -46,7 +46,7 @@ inductive Request where
   /-- Append the rows of `query` to `table`; column `i` of the query goes to
   position `columns[i]` of the table, and unlisted positions get `NULL`. -/
   | insert (table : String) (columns : List Nat) (query : RawQuery)
-  | query (query : RawQuery) (normalize : Bool := false)
+  | query (query : RawQuery) (normalize : Bool := false) (args : List Json := [])
   /-- Falsify the registered probes at every node of `query`'s plan
   (`Runner/Falsify/Check.lean`), skipping comparisons whose either side's
   intermediate row bound exceeds `maxRows`: every probe when `probes` is `none`,
@@ -97,11 +97,14 @@ def request (fuel : Nat) (j : Json) : M Request := do
     only ["table", "columns", "query"]
     return .insert (← strField j "table") (← nats (← field j "columns")) (← query fuel (← field j "query"))
   | "query" =>
-    only ["query", "normalize"]
+    only ["query", "normalize", "args"]
     let norm ← match j.getObjVal? "normalize" with
       | .ok v => v.getBool?
       | .error _ => pure false
-    return .query (← query fuel (← field j "query")) norm
+    let args ← match j.getObjVal? "args" with
+      | .ok v => elems v
+      | .error _ => pure []
+    return .query (← query fuel (← field j "query")) norm args
   | "falsify" =>
     only ["query", "maxRows", "probes"]
     let probes ← match ← field j "probes" with

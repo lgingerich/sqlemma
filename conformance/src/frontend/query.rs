@@ -86,12 +86,14 @@ fn clauses(q: &Query) -> Result<Clauses<'_>> {
 }
 
 /// What a query level is translated in: the catalog, the scope of the enclosing query level when
-/// the query is a subquery of an expression (`None` at the root and in statements), and the
-/// non-recursive CTEs in scope (outermost first).
+/// the query is a subquery of an expression (`None` at the root and in statements), the
+/// non-recursive CTEs in scope (outermost first), and the number of statement parameters (`$1..$N`)
+/// bound in the query's outermost row frame.
 struct Env<'a> {
     cat: &'a Catalog,
     outer: Option<Rc<Scope>>,
     ctes: Vec<CteBinding>,
+    param_count: usize,
 }
 
 impl Env<'_> {
@@ -132,6 +134,7 @@ fn translate_with<'a>(env: &Env<'a>, with: Option<&With>) -> Result<(Vec<RawPlan
         cat: env.cat,
         outer: env.outer.clone(),
         ctes: env.ctes.clone(),
+        param_count: env.param_count,
     };
     let Some(With {
         with_token: _,
@@ -192,10 +195,20 @@ fn translate_with<'a>(env: &Env<'a>, with: Option<&With>) -> Result<(Vec<RawPlan
 
 /// Translates a query at the root, where `ORDER BY`, `LIMIT` and `OFFSET` are allowed.
 pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
+    root_with_params(cat, q, &[])
+}
+
+/// Translates a query at the root with statement parameter types `params` (`$1..$N`).
+pub(crate) fn root_with_params(
+    cat: &Catalog,
+    q: &Query,
+    params: &[crate::raw::TypeName],
+) -> Result<RawQuery> {
     let env = Env {
         cat,
         outer: None,
         ctes: Vec::new(),
+        param_count: params.len(),
     };
     let c = clauses(q)?;
     let (bound_plans, inner_env) = translate_with(&env, c.with)?;
@@ -225,6 +238,7 @@ pub(crate) fn root(cat: &Catalog, q: &Query) -> Result<RawQuery> {
     };
     let plan = wrap_ctes(bound_plans, plan);
     Ok(RawQuery {
+        params: params.to_vec(),
         plan,
         order,
         fetch,
@@ -295,11 +309,13 @@ pub(crate) fn expression_subquery(
     q: &Query,
 ) -> Result<(RawPlan, usize)> {
     let ctes = outer.ctes().to_vec();
+    let param_count = outer.param_count();
     let body = subquery(
         &Env {
             cat,
             outer: Some(outer),
             ctes,
+            param_count,
         },
         q,
     )?;
@@ -381,7 +397,7 @@ fn values_plan(env: &Env<'_>, values: &Values) -> Result<(RawPlan, usize)> {
     let context = env
         .outer
         .as_deref()
-        .map_or_else(Scope::default, Clone::clone)
+        .map_or_else(|| Scope::values_root(env.param_count), Clone::clone)
         .with_ctes(env.ctes_rc());
     let mut raw = Vec::with_capacity(rows.len());
     for row in rows {
@@ -1182,7 +1198,9 @@ fn from_clause(env: &Env<'_>, from: &[TableWithJoins]) -> Result<(RawPlan, Scope
                 arity: 0,
                 rows: vec![Vec::new()],
             },
-            Scope::empty(env.outer.clone()).with_ctes(env.ctes_rc()),
+            Scope::empty(env.outer.clone())
+                .with_ctes(env.ctes_rc())
+                .with_params(env.param_count),
         )
     }))
 }
@@ -1428,6 +1446,7 @@ fn derived_factor(
             cat: env.cat,
             outer: Some(lat.outer.clone()),
             ctes: env.ctes.clone(),
+            param_count: env.param_count,
         };
         subquery(&lateral_env, q)?
     } else {
@@ -1440,7 +1459,8 @@ fn derived_factor(
         body.plan,
         Scope::single(qualifier, columns)
             .with_outer(env.outer.clone())
-            .with_ctes(env.ctes_rc()),
+            .with_ctes(env.ctes_rc())
+            .with_params(env.param_count),
     ))
 }
 
@@ -1482,7 +1502,8 @@ fn factor(
                     RawPlan::RelRef { depth },
                     Scope::single(qualifier, columns)
                         .with_outer(env.outer.clone())
-                        .with_ctes(env.ctes_rc()),
+                        .with_ctes(env.ctes_rc())
+                        .with_params(env.param_count),
                 ));
             }
             let columns = env
@@ -1496,7 +1517,8 @@ fn factor(
                 RawPlan::Scan(table),
                 Scope::table(qualifier, columns)
                     .with_outer(env.outer.clone())
-                    .with_ctes(env.ctes_rc()),
+                    .with_ctes(env.ctes_rc())
+                    .with_params(env.param_count),
             ))
         }
         TableFactor::Derived {

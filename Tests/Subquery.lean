@@ -97,7 +97,7 @@ an erroring subquery still fails only where it is evaluated. -/
 def errAny {Γ : Ctx P} : Plan P Γ [.int] := .values (.cons (.cons boom .nil) .nil)
 
 /-- A plan over `t`'s columns as a query returning all of them, unordered. -/
-def whole (p : Plan P [] IT) : Query P IT where
+def whole (p : Plan P [.row []] IT) : Query P [] IT where
   full := IT
   plan := p
   order := []
@@ -118,13 +118,25 @@ def hoisted (q : Plan P [.row IT] [.int]) : Bool :=
 #guard !hoisted (.filter errAny (bool true))
 -- Through `execQ`: the same rows as `exec`, and a failing uncorrelated subquery
 -- over an empty input still does not fail.
-#guard runQ (whole (.filter (.filter scanT (bool false)) (.quant .any errAny (bool true))))
+#guard runQ (whole (.filter (.filter (.scan tT) (bool false)) (.quant .any errAny (bool true))))
   = some []
-#guard runQ (whole (.filter scanT (.quant .any errAny (bool true)))) = none
-#guard runQ (whole (.filter scanT (.quant .any (.filter (vals [vi 1, vi 3]) (.eq c0 (int 1)))
-    (.eq outerA c0)))) = some [["1", "a"], ["1", "a"]]
-#guard runQ (whole (.filter scanT (.eq c0 (.scalar .errorOnMany
+#guard runQ (whole (.filter (.scan tT) (.quant .any errAny (bool true)))) = none
+#guard runQ (whole (.filter (.scan tT) (.quant .any (.filter (vals [vi 1, vi 3]) (.eq c0 (int 1)))
+    (.eq (.var (.there (.here .here))) c0)))) = some [["1", "a"], ["1", "a"]]
+#guard runQ (whole (.filter (.scan tT) (.eq c0 (.scalar .errorOnMany
     (.filter (vals [vi 2, vi 3]) (.eq c0 (int 2))))))) = some [["2", "NULL"]]
+-- Parameterized query with a subquery referencing `$1` (hoisted under `.row args .nil`)
+def qParamSub : Query P [.int] [.int, .text] where
+  full := IT
+  plan := .filter (.scan tT) (.eq c0 (.scalar .errorOnMany
+    (.filter (vals [vi 1, vi 2]) (.eq c0 (.var (.there (.there (.here .here))))))))
+  order := []
+  fetch := none
+  offset := 0
+  output := .cons .here (.cons (.there .here) .nil)
+
+#guard runQP qParamSub (.cons (vi 2) .nil) = some [["2", "NULL"]]
+#guard runQP qParamSub (.cons none .nil) = some []
 
 /-! ## Analyses -/
 

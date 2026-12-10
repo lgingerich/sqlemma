@@ -2860,6 +2860,7 @@ pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffC
             query,
             ordered,
             expect_error_free: false,
+            params: Vec::new(),
         });
     }
     out
@@ -2880,6 +2881,7 @@ fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
             query,
             ordered,
             expect_error_free: ef,
+            params: Vec::new(),
         });
     }
     out

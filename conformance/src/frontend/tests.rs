@@ -556,6 +556,7 @@ fn order_by_alias_ordinal_and_hidden_expression() {
         query("SELECT a AS x, b FROM t1 ORDER BY x DESC, 2, c NULLS FIRST LIMIT 5 OFFSET 2")
             .unwrap(),
         RawQuery {
+            params: Vec::new(),
             plan: project(scan("t1"), vec![c(0), c(1), c(2)]),
             order: vec![
                 key(0, true, true),
@@ -2592,4 +2593,94 @@ fn timestamptz_type_and_typed_literals() {
     )
     .unwrap();
     assert!(query_of(&cat, &q_stmt).is_ok());
+}
+
+#[test]
+fn statement_parameters_depth_and_prepare() {
+    use super::prepared_query_of;
+    use super::query_of_params;
+
+    let cat = catalog();
+    let parse_params = |sql: &str, params: &[TypeName]| {
+        query_of_params(&cat, &parse_statement(sql).unwrap(), params)
+    };
+
+    // `$1` and `$2` in SELECT (depth 1: behind Project's input row)
+    let q = parse_params("SELECT $1, $2", &[TypeName::Int4, TypeName::Text]).unwrap();
+    assert_eq!(q.params, vec![TypeName::Int4, TypeName::Text]);
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { exprs, .. }
+            if exprs.as_slice() == [
+                RawExpr::Col { depth: 1, index: 0 },
+                RawExpr::Col { depth: 1, index: 1 },
+            ]
+    ));
+
+    // Top-level VALUES ($1, $2) has no row frame of its own -> depth 0!
+    let q = parse_params("VALUES ($1, $2)", &[TypeName::Int4, TypeName::Text]).unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Values { rows, .. }
+            if rows.as_slice() == [vec![
+                RawExpr::Col { depth: 0, index: 0 },
+                RawExpr::Col { depth: 0, index: 1 },
+            ]]
+    ));
+
+    // VALUES ((SELECT $1)) -> scalar subquery's Project pushes 1 frame above values_root -> depth 1
+    let q = parse_params("VALUES ((SELECT $1))", &[TypeName::Int4]).unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Values { rows, .. }
+            if matches!(rows.as_slice(), [row] if matches!(row.as_slice(),
+                [RawExpr::Scalar { plan, .. }]
+                    if matches!(plan.as_ref(), RawPlan::Project { exprs, .. }
+                        if exprs.as_slice() == [RawExpr::Col { depth: 1, index: 0 }])))
+    ));
+
+    // WHERE, JOIN ON, HAVING, ORDER BY, correlated subquery, LATERAL, and WITH CTE all translate
+    for sql in [
+        "SELECT a FROM t1 WHERE a = $1",
+        "SELECT t1.a FROM t1 JOIN t2 ON t1.a = t2.a AND t1.b = $2",
+        "SELECT a, count(*) FROM t1 GROUP BY a HAVING count(*) > $1",
+        "SELECT a FROM t1 ORDER BY a + $1",
+        "SELECT a FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a AND t1.b = $2)",
+        "SELECT t1.a, l.x FROM t1, LATERAL (SELECT t1.a + $1 AS x) AS l",
+        "WITH c AS (SELECT a FROM t1 WHERE a = $1) SELECT a FROM c WHERE a > $1",
+    ] {
+        let res = parse_params(sql, &[TypeName::Int4, TypeName::Text]);
+        assert!(res.is_ok(), "failed to translate `{sql}`: {res:?}");
+    }
+
+    // Out-of-range `$k` and `$1` with no parameters fail matching PostgreSQL
+    assert!(matches!(
+        parse_params("SELECT $0", &[TypeName::Int4]),
+        Err(Reject::Fail(ref msg)) if msg == "there is no parameter $0"
+    ));
+    assert!(matches!(
+        parse_params("SELECT $2", &[TypeName::Int4]),
+        Err(Reject::Fail(ref msg)) if msg == "there is no parameter $2"
+    ));
+    assert!(matches!(
+        query("SELECT $1"),
+        Err(Reject::Fail(ref msg)) if msg == "there is no parameter $1"
+    ));
+
+    // Typed PREPARE succeeds; untyped PREPARE is unsupported
+    let (name, pq) = prepared_query_of(
+        &cat,
+        &parse_statement("PREPARE p(int4, text) AS SELECT a FROM t1 WHERE a = $1 AND b = $2")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(name, "p");
+    assert_eq!(pq.params, vec![TypeName::Int4, TypeName::Text]);
+    assert!(matches!(
+        prepared_query_of(
+            &cat,
+            &parse_statement("PREPARE p AS SELECT a FROM t1").unwrap()
+        ),
+        Err(Reject::Unsupported(ref r)) if r == "untyped PREPARE"
+    ));
 }

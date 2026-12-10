@@ -48,6 +48,11 @@ pub(crate) struct Scope {
     outer: Option<Rc<Scope>>,
     /// The non-recursive CTEs in scope (outermost first), propagated into expression subqueries.
     ctes: Rc<[CteBinding]>,
+    /// Number of statement parameters (`$1..$N`) bound in the query's outermost row frame.
+    param_count: usize,
+    /// `true` only for a top-level `VALUES` plan (no enclosing row frame of its own), so
+    /// statement parameters live at depth 0 rather than depth 1.
+    is_values_root: bool,
 }
 
 /// The columns of one scope that a name matches, and whether its qualifier names a relation
@@ -91,6 +96,8 @@ impl Scope {
             grouped: None,
             outer: None,
             ctes: Rc::default(),
+            param_count: 0,
+            is_values_root: false,
         }
     }
 
@@ -101,6 +108,21 @@ impl Scope {
             grouped: None,
             outer,
             ctes: Rc::default(),
+            param_count: 0,
+            is_values_root: false,
+        }
+    }
+
+    /// A scope for a top-level `VALUES` plan (no row frame of its own; statement parameters
+    /// live directly at depth 0).
+    pub(crate) fn values_root(param_count: usize) -> Scope {
+        Scope {
+            rels: Vec::new(),
+            grouped: None,
+            outer: None,
+            ctes: Rc::default(),
+            param_count,
+            is_values_root: true,
         }
     }
 
@@ -114,6 +136,26 @@ impl Scope {
     pub(crate) fn with_ctes(mut self, ctes: Rc<[CteBinding]>) -> Scope {
         self.ctes = ctes;
         self
+    }
+
+    /// The scope with `param_count` statement parameters in the query's outermost row frame.
+    pub(crate) fn with_params(mut self, param_count: usize) -> Scope {
+        self.param_count = param_count;
+        self
+    }
+
+    /// Number of statement parameters (`$1..$N`) in scope.
+    pub(crate) fn param_count(&self) -> usize {
+        self.param_count
+    }
+
+    /// Row-frame depth of the query's outermost statement-parameter frame from this scope.
+    pub(crate) fn param_depth(&self) -> usize {
+        if self.is_values_root {
+            0
+        } else {
+            1 + self.outer.as_deref().map_or(0, Scope::param_depth)
+        }
     }
 
     /// The CTE bindings in scope (outermost first).

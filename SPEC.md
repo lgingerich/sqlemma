@@ -116,7 +116,7 @@ inductive RelVar : Ctx D → Schema D → Type      -- a reference to a bound re
 
 - An expression inside `filter p pred` lives in context `.row s :: Γ`: the head frame is the current row of `p`.
 - The right side of a `depJoin` lives in `.row a :: Γ`, where `a` is the left schema.
-- Statement parameters, when they arrive, are the outermost row frame.
+- Statement parameters (`$1`, `$2`, …; M5.15) live in the outermost row frame `[.row params]` of `Query D params out`.
 
 **Renaming and substitution.** `Ren Γ Γ'` maps variables to variables and relation variables to relation variables. `Sub Γ Γ'` maps variables to expressions and relation variables to relation variables. Both act on the whole mutual family, with proved identity and composition laws. `strengthen : Plan D (b :: Γ) s → Option (Plan D Γ s)` succeeds when a plan does not mention the head binding. `Ren` is defined with the contexts; `Sub`, the actions on the mutual family and `strengthen` follow the syntax, in `Core/Subst.lean`. `Sub.ofExprs es` reads an expression over the output row of `project p es` as one over its input row (column `c` becomes `es.get c`); a filter pushed below a `project` is substituted by it. Its semantic counterpart (`SubAgrees`, `evalE_subst` and the rest of the family) is in `Laws/Subst.lean`.
 
@@ -164,9 +164,9 @@ inductive Rows (D : Dialect) : Ctx D → Schema D → Type
   | cons : Exprs D Γ s → Rows D Γ s → Rows D Γ s
 end
 
-structure Query (D : Dialect) (out : Schema D) where
+structure Query (D : Dialect) (params out : Schema D) where
   full   : Schema D
-  plan   : Plan D [] full
+  plan   : Plan D [.row params] full
   order  : List (SortKey full)
   fetch  : Option Nat
   offset : Nat
@@ -357,7 +357,7 @@ abbrev Outcomes (α : Type) := Set (Except Unit α)
 
 noncomputable def eval  (M : Model D) : Plan D Γ s → Valuation Γ → Outcomes (Bag s)
 noncomputable def evalE (M : Model D) : Expr D Γ t → Valuation Γ → Outcomes (Option (D.Val t))
-noncomputable def evalQ (M : Model D) : Query D out → Outcomes (List (Row D out))
+noncomputable def evalQ (M : Model D) : Query D params out → Row D params → Outcomes (List (Row D out))
 ```
 
 - `Valuation Γ` assigns a row to each row frame and a bag to each relation variable. Both `DB` and the relation frames of `Valuation` hold lists, read as bags (a `Multiset` is a quotient of `List`), so `exec` and `eval` share one database and one valuation type.
@@ -946,7 +946,7 @@ Everything in the Subqueries row of §2, and §8.2.
 Data-driven expansion of PostgreSQL **read-query** coverage, prioritized by the `unsupported` histograms from `conformance tpc`, `conformance sqltest`, and `conformance check`. DML (`UPDATE`, `DELETE`, etc.) remains deferred (§10).
 
 - **Data types and scalar operators (TPC-H / TPC-DS blockers first):** `CHAR(n)` (blank-padded text, **M5.1 — done**), `NUMERIC`/`DECIMAL` (exact decimal arithmetic, scale, non-injective `gkey`, **M5.2 — done**), `DATE`/`TIMESTAMP`/`INTERVAL` and `EXTRACT` (**M5.3 — done**), `LIKE` / `NOT LIKE` and `SUBSTRING` (**M5.4 — done**), `text → date` casts / date-string literal comparisons, `ROUND`, and `UPPER`/`LOWER` (**M5.6 — done**), statistical aggregates (`stddev_samp`/`stddev`, `stddev_pop`, `var_samp`/`variance`, `var_pop`, **M5.7 — done**), `ABS` (**M5.9 — done**), `SMALLINT` (`int2`, **M5.11 — done**), `FLOAT4` (`float4` / 32-bit IEEE-754 `Float32`, keeping `REAL` as `float8` for `sqllogictest` compatibility, **M5.12 — done**), `TIME` (`time without time zone`, **M5.13 — done**), and `TIMESTAMPTZ` (`timestamp with time zone`, **M5.14 — done**).
-- **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), window functions (`Plan.window`: `OVER`, `PARTITION BY`, `ORDER BY`, `ROWS`/`RANGE` framing, `row_number`/`rank`/`dense_rank`/window aggregates, **M5.9 — done** — reaching **22/22 TPC-H** and **103/103 TPC-DS** representable, 0 fail), `LATERAL` derived tables (`INNER`/`LEFT`/`CROSS`/comma `JOIN LATERAL`, wired directly to proved `Plan.depJoin`, **M5.10 — done**), statement parameters, and recursive CTEs (`WITH RECURSIVE`), each with formal semantics, evaluator agreement, conformance validation, analyses, and rewrite laws.
+- **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), window functions (`Plan.window`: `OVER`, `PARTITION BY`, `ORDER BY`, `ROWS`/`RANGE` framing, `row_number`/`rank`/`dense_rank`/window aggregates, **M5.9 — done** — reaching **22/22 TPC-H** and **103/103 TPC-DS** representable, 0 fail), `LATERAL` derived tables (`INNER`/`LEFT`/`CROSS`/comma `JOIN LATERAL`, wired directly to proved `Plan.depJoin`, **M5.10 — done**), statement parameters (`$1`, `$2`, … bound in the outermost row frame `[.row params]` of `Query D params out`, with `evalQ`/`execQ`/`Query.Rel` quantified over `args : Row D params`, wire protocol v20 `RawQuery.params` + `Request.query.args`, and typed `PREPARE` support in the front end, **M5.15 — done**), and recursive CTEs (`WITH RECURSIVE`), each with formal semantics, evaluator agreement, conformance validation, analyses, and rewrite laws.
 
 ---
 

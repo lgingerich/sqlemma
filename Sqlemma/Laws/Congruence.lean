@@ -149,30 +149,30 @@ end Rows.Rel
 namespace Query.Rel
 
 /-- `Query.Rel g C` is reflexive. -/
-theorem refl (g : Guarantee) (C : List (Constraint D)) {out : Schema D}
-    (q : Query D out) : Query.Rel g C q q :=
-  fun M _ => Outcomes.Rel.refl g (evalQ M q)
+theorem refl (g : Guarantee) (C : List (Constraint D)) {params out : Schema D}
+    (q : Query D params out) : Query.Rel g C q q :=
+  fun M _ args => Outcomes.Rel.refl g (evalQ M q args)
 
 /-- `Query.Rel g C` is transitive. -/
-theorem trans {g : Guarantee} {C : List (Constraint D)} {out : Schema D}
-    {q₁ q₂ q₃ : Query D out} (h₁ : Query.Rel g C q₁ q₂) (h₂ : Query.Rel g C q₂ q₃) :
+theorem trans {g : Guarantee} {C : List (Constraint D)} {params out : Schema D}
+    {q₁ q₂ q₃ : Query D params out} (h₁ : Query.Rel g C q₁ q₂) (h₂ : Query.Rel g C q₂ q₃) :
     Query.Rel g C q₁ q₃ :=
-  fun M hM => Outcomes.Rel.trans (h₁ M hM) (h₂ M hM)
+  fun M hM args => Outcomes.Rel.trans (h₁ M hM args) (h₂ M hM args)
 
 /-- Query equivalence is symmetric. -/
-theorem symm {C : List (Constraint D)} {out : Schema D}
-    {q₁ q₂ : Query D out} (h : Query.Equiv C q₁ q₂) : Query.Equiv C q₂ q₁ :=
-  fun M hM => Outcomes.Rel.symm (h M hM)
+theorem symm {C : List (Constraint D)} {params out : Schema D}
+    {q₁ q₂ : Query D params out} (h : Query.Equiv C q₁ q₂) : Query.Equiv C q₂ q₁ :=
+  fun M hM args => Outcomes.Rel.symm (h M hM args)
 
 /-- `Query.Equiv` implies every guarantee `g`. -/
-theorem of_equiv (g : Guarantee) {C : List (Constraint D)} {out : Schema D}
-    {q₁ q₂ : Query D out} (h : Query.Equiv C q₁ q₂) : Query.Rel g C q₁ q₂ :=
-  fun M hM => Outcomes.Rel.of_equiv g (h M hM)
+theorem of_equiv (g : Guarantee) {C : List (Constraint D)} {params out : Schema D}
+    {q₁ q₂ : Query D params out} (h : Query.Equiv C q₁ q₂) : Query.Rel g C q₁ q₂ :=
+  fun M hM args => Outcomes.Rel.of_equiv g (h M hM args)
 
 /-- Every guarantee `g` implies `Query.RefinesRemoveErr`. -/
-theorem to_removeErr {g : Guarantee} {C : List (Constraint D)} {out : Schema D}
-    {q₁ q₂ : Query D out} (h : Query.Rel g C q₁ q₂) : Query.RefinesRemoveErr C q₁ q₂ :=
-  fun M hM => Outcomes.Rel.to_removeErr (h M hM)
+theorem to_removeErr {g : Guarantee} {C : List (Constraint D)} {params out : Schema D}
+    {q₁ q₂ : Query D params out} (h : Query.Rel g C q₁ q₂) : Query.RefinesRemoveErr C q₁ q₂ :=
+  fun M hM args => Outcomes.Rel.to_removeErr (h M hM args)
 
 end Query.Rel
 
@@ -407,12 +407,12 @@ theorem aggregate_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     exact Outcomes.Rel.bind (hp M hM ρ) (fun _ => Outcomes.Rel.refl g _)
 
 /-- Congruence of `Query` in its underlying plan. -/
-theorem query_congr {g : Guarantee} {C : List (Constraint D)} {full out : Schema D}
-    {p₁ p₂ : Plan D [] full} (order : List (SortKey full)) (fetch : Option Nat) (offset : Nat)
-    (output : Cols full out) (hp : Rel g C p₁ p₂) :
+theorem query_congr {g : Guarantee} {C : List (Constraint D)} {params full out : Schema D}
+    {p₁ p₂ : Plan D [.row params] full} (order : List (SortKey full)) (fetch : Option Nat)
+    (offset : Nat) (output : Cols full out) (hp : Rel g C p₁ p₂) :
     Query.Rel g C ⟨full, p₁, order, fetch, offset, output⟩
       ⟨full, p₂, order, fetch, offset, output⟩ :=
-  fun M hM => Outcomes.Rel.bind (hp M hM .nil) (fun _ => Outcomes.Rel.refl g _)
+  fun M hM args => Outcomes.Rel.bind (hp M hM (.row args .nil)) (fun _ => Outcomes.Rel.refl g _)
 
 /-! ## Non-vacuity examples -/
 
@@ -426,10 +426,20 @@ example (t : Table D) (e : Expr D [.row t.schema] D.boolTy) (g : Guarantee) :
 
 /-- Concrete example: congruence lifts a plan rewrite into a top-level `Query`. -/
 example (t : Table D) (output : Cols t.schema t.schema) :
-    Query.Equiv []
+    Query.Equiv (params := []) []
       ⟨t.schema, .scan t, [], none, 0, output⟩
       ⟨t.schema, .scan t, [], none, 0, output⟩ :=
   query_congr [] none 0 output (Rel.refl .equiv [] (.scan t))
+
+/-- Concrete example: congruence lifts a plan rewrite into a parameterized top-level
+`Query` with non-empty parameter schema `[t₁, t₂]`. -/
+example (t₁ t₂ : D.Ty) (t : Table D) (output : Cols t.schema t.schema) :
+    Query.Equiv (params := [t₁, t₂]) []
+      ⟨t.schema, .filter (.scan t) (.eq (.var (.there (.here .here))) (.var (.there (.here .here)))),
+        [], none, 0, output⟩
+      ⟨t.schema, .filter (.scan t) (.eq (.var (.there (.here .here))) (.var (.there (.here .here)))),
+        [], none, 0, output⟩ :=
+  query_congr [] none 0 output (Rel.refl .equiv [] _)
 
 /-- Concrete example: congruence lifts rewrites of a bound plan, a dependent
 join's sides and its condition through `letRel` and `depJoin`, here the plan

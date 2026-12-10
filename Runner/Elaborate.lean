@@ -713,14 +713,29 @@ def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) (p : RawPlan)
 end
 
 /-- Elaborate a query. `expected` holds expected types for columns of the plan's
-schema, by position, as for `elabPlan`. -/
-def elabQuery (expected : List (Option D.Ty)) (q : RawQuery) : ElabM (Σ out, Query D out) := do
-  let ⟨full, plan⟩ ← elabPlan fe tables [] expected q.plan
+schema, by position, as for `elabPlan`. Statement parameters `q.params` are
+elaborated into the outermost row frame `[.row params]`. -/
+def elabQuery (expected : List (Option D.Ty)) (q : RawQuery) :
+    ElabM (Σ params out, Query D params out) := do
+  let params ← q.params.mapM fe.ty
+  let ⟨full, plan⟩ ← elabPlan fe tables [.row params] expected q.plan
   let order ← q.order.mapM fun k => match colAt full k.col with
     | some ⟨ty, col⟩ => pure ({ ty, col, desc := k.desc, nullsFirst := k.nullsFirst } : SortKey full)
     | none => throw (.fail s!"sort column {k.col} is out of range")
   let ⟨out, output⟩ ← colsAt full (List.range q.width)
-  return ⟨out, { full, plan, order, fetch := q.fetch, offset := q.offset, output }⟩
+  return ⟨params, out, { full, plan, order, fetch := q.fetch, offset := q.offset, output }⟩
+
+/-- Elaborate a JSON argument list against the query's parameter schema `params`:
+`null` becomes `none`, and any non-null JSON value is decoded by `fe.lit`. -/
+def elabParamArgs : (params : Schema D) → List Json → ElabM (Row D params)
+  | [], [] => pure .nil
+  | t :: ts, j :: js => do
+    let v ← match j with
+      | .null => pure none
+      | _ => some <$> fe.lit t j
+    return .cons v (← elabParamArgs ts js)
+  | _ :: _, [] => throw (.fail "too few parameter arguments")
+  | [], _ :: _ => throw (.fail "too many parameter arguments")
 
 /-- Expected types for a query whose output column `i` is stored at position
 `columns[i]` of a table of schema `target`: the type of that table column. -/

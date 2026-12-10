@@ -439,11 +439,14 @@ def evalRows (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
 
 end
 
-/-- Evaluate a top-level query (`SPEC.md` §6.1, §6.4): evaluate the underlying
-plan, take any ordering of its output bag consistent with `q.order`, apply
-`offset` and `fetch`, and select the output columns `q.output`. -/
-def evalQ (M : Model D) {out : Schema D} (q : Query D out) : Outcomes (List (Row D out)) :=
-  (eval M .nil q.plan).bind fun b =>
+/-- Evaluate a top-level query under statement parameter arguments `args`
+(`SPEC.md` §4.1, §6.1, §6.4): evaluate the underlying plan in the outermost
+parameter row frame `.row args .nil`, take any ordering of its output bag
+consistent with `q.order`, apply `offset` and `fetch`, and select the output
+columns `q.output`. -/
+def evalQ (M : Model D) {params out : Schema D} (q : Query D params out)
+    (args : Row D params) : Outcomes (List (Row D out)) :=
+  (eval M (.row args .nil) q.plan).bind fun b =>
     { r | ∃ xs : List (Row D q.full),
         (xs : Bag D q.full) = b ∧
         xs.Pairwise (fun x y => cmpRows q.order x y ≠ .gt) ∧
@@ -593,21 +596,25 @@ end Rows
 namespace Query
 
 /-- Top-level query `q₂` satisfies guarantee `g` with respect to `q₁` under
-constraints `C`. -/
-def Rel (g : Guarantee) (C : List (Constraint D)) {out : Schema D}
-    (q₁ q₂ : Query D out) : Prop :=
-  ∀ (M : Model D), M ⊨ C → Outcomes.Rel g (evalQ M q₁) (evalQ M q₂)
+constraints `C`, for every model `M ⊨ C` and every parameter row `args`. -/
+def Rel (g : Guarantee) (C : List (Constraint D)) {params out : Schema D}
+    (q₁ q₂ : Query D params out) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (args : Row D params),
+    Outcomes.Rel g (evalQ M q₁ args) (evalQ M q₂ args)
 
 /-- Top-level query equivalence (`O₂ = O₁`) under constraints `C`. -/
-abbrev Equiv (C : List (Constraint D)) {out : Schema D} (q₁ q₂ : Query D out) : Prop :=
+abbrev Equiv (C : List (Constraint D)) {params out : Schema D}
+    (q₁ q₂ : Query D params out) : Prop :=
   Rel .equiv C q₁ q₂
 
 /-- Top-level query choice refinement (`O₂ ⊆ O₁`) under constraints `C`. -/
-abbrev Refines (C : List (Constraint D)) {out : Schema D} (q₁ q₂ : Query D out) : Prop :=
+abbrev Refines (C : List (Constraint D)) {params out : Schema D}
+    (q₁ q₂ : Query D params out) : Prop :=
   Rel .refines C q₁ q₂
 
 /-- Top-level query error-removing refinement under constraints `C`. -/
-abbrev RefinesRemoveErr (C : List (Constraint D)) {out : Schema D} (q₁ q₂ : Query D out) : Prop :=
+abbrev RefinesRemoveErr (C : List (Constraint D)) {params out : Schema D}
+    (q₁ q₂ : Query D params out) : Prop :=
   Rel .refinesRemoveErr C q₁ q₂
 
 end Query

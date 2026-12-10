@@ -546,6 +546,7 @@ fn every_plan_form_with_order_window_and_width() {
     };
     assert_eq!(
         runner.query(&RawQuery {
+            params: Vec::new(),
             plan,
             order: vec![key(3, true, false), key(0, false, true)],
             fetch: Some(2),
@@ -609,6 +610,7 @@ fn aggregate_plan_scalar_and_grouped() {
     };
     assert_eq!(
         runner.query(&RawQuery {
+            params: Vec::new(),
             plan: agg_grouped,
             order: vec![SortKey {
                 col: 0,
@@ -797,6 +799,7 @@ fn outer_joins_wire_contract() {
     }];
     assert_eq!(
         runner.query(&RawQuery {
+            params: Vec::new(),
             plan: left_join,
             order: asc0.clone(),
             fetch: None,
@@ -824,6 +827,7 @@ fn outer_joins_wire_contract() {
     };
     assert_eq!(
         runner.query(&RawQuery {
+            params: Vec::new(),
             plan: full_join,
             order: asc0,
             fetch: None,
@@ -875,6 +879,7 @@ fn set_ops_and_inner_limit_wire_contract() {
     };
     assert_eq!(
         runner.query(&RawQuery {
+            params: Vec::new(),
             plan: exc_all,
             order: vec![SortKey {
                 col: 0,
@@ -1406,6 +1411,7 @@ fn dep_join_wire_contract() {
     };
     assert_eq!(
         runner.query(&RawQuery {
+            params: Vec::new(),
             plan: left_dep,
             order: vec![SortKey {
                 col: 0,
@@ -1443,6 +1449,79 @@ fn dep_join_wire_contract() {
                     Value::Null,
                 ],
             ]
+        ))
+    );
+}
+
+#[test]
+fn statement_parameters_wire_contract() {
+    let mut runner = runner_with_t();
+    let p0 = RawExpr::Col { depth: 1, index: 0 };
+    let p1 = RawExpr::Col { depth: 1, index: 1 };
+    let q = RawQuery {
+        params: vec![TypeName::Int, TypeName::Text],
+        plan: RawPlan::Filter {
+            input: bx(scan_t()),
+            pred: RawExpr::And(
+                bx(RawExpr::Or(
+                    bx(RawExpr::Eq(bx(RawExpr::col(0)), bx(p0))),
+                    bx(RawExpr::Eq(bx(RawExpr::col(1)), bx(p1))),
+                )),
+                bx(boolean(true)),
+            ),
+        },
+        order: vec![SortKey {
+            col: 0,
+            desc: false,
+            nulls_first: false,
+        }],
+        fetch: None,
+        offset: 0,
+        width: 2,
+    };
+    let args = [serde_json::json!(2), serde_json::json!("a")];
+    assert_eq!(
+        runner.query_with_args(&q, &args, false),
+        Ok(result(
+            &[TypeName::Int, TypeName::Text],
+            vec![
+                vec![Value::Int(1), Value::Text("a".into())],
+                vec![Value::Int(2), Value::Null],
+            ]
+        ))
+    );
+    // `normalize: true` simplifies `AND TRUE` on a parameterized plan.
+    let norm = runner.query_with_args(&q, &args, true).unwrap();
+    assert!(norm.rewritten);
+    assert_eq!(
+        norm.rows,
+        vec![
+            vec![Value::Int(1), Value::Text("a".into())],
+            vec![Value::Int(2), Value::Null],
+        ]
+    );
+    // `NULL` parameter argument
+    assert_eq!(
+        runner.query_with_args(
+            &q,
+            &[serde_json::Value::Null, serde_json::json!("a")],
+            false
+        ),
+        Ok(result(
+            &[TypeName::Int, TypeName::Text],
+            vec![vec![Value::Int(1), Value::Text("a".into())]]
+        ))
+    );
+    // Wrong argument arity fails
+    assert_eq!(
+        runner.query_with_args(&q, &[serde_json::json!(1)], false),
+        Err(EngineError::Fail("too few parameter arguments".into()))
+    );
+    // Falsifying a parameterized query returns unsupported
+    assert_eq!(
+        runner.falsify(&q, 100, None),
+        Err(EngineError::Unsupported(
+            "falsify parameterized query".into()
         ))
     );
 }

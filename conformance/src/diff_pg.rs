@@ -24,7 +24,9 @@ use std::process::{Command, Stdio};
 
 use thiserror::Error;
 
-use crate::frontend::{Action, Catalog, Reject, parse_statement, plan_statement, query_of};
+use crate::frontend::{
+    Action, Catalog, Reject, parse_statement, plan_statement, query_of, query_of_params,
+};
 use crate::protocol::Value;
 use crate::raw::TypeName;
 use crate::runner::{Engine as _, EngineError, Runner};
@@ -60,6 +62,27 @@ pub struct DiffCase {
     /// When `true`, `sqlemma` claims this query's operators/aggregates are error-free, so a
     /// runtime error from real PostgreSQL is a soundness violation.
     pub expect_error_free: bool,
+    /// Optional statement parameters: `(type, json_arg_for_sqlemma, sql_literal_for_pg_execute)`.
+    pub params: Vec<(TypeName, serde_json::Value, String)>,
+}
+
+fn pg_param_type_sql(ty: TypeName) -> &'static str {
+    match ty {
+        TypeName::Int => "int8",
+        TypeName::Int2 => "int2",
+        TypeName::Int4 => "int4",
+        TypeName::Text => "text",
+        TypeName::Bool => "bool",
+        TypeName::Float4 => "float4",
+        TypeName::Real => "float8",
+        TypeName::Bpchar => "bpchar",
+        TypeName::Numeric => "numeric",
+        TypeName::Date => "date",
+        TypeName::Time => "time",
+        TypeName::Timestamp => "timestamp",
+        TypeName::Timestamptz => "timestamptz",
+        TypeName::Interval => "interval",
+    }
 }
 
 /// Outcome of executing a [`DiffCase`] on real PostgreSQL.
@@ -179,9 +202,25 @@ impl PsqlOracle {
             }
             sql.push('\n');
         }
-        sql.push_str(&case.query);
-        if !case.query.trim_end().ends_with(';') {
-            sql.push(';');
+        if case.params.is_empty() {
+            sql.push_str(&case.query);
+            if !case.query.trim_end().ends_with(';') {
+                sql.push(';');
+            }
+        } else {
+            let types: Vec<&str> = case
+                .params
+                .iter()
+                .map(|(ty, _, _)| pg_param_type_sql(*ty))
+                .collect();
+            let args: Vec<&str> = case.params.iter().map(|(_, _, lit)| lit.as_str()).collect();
+            sql.push_str("PREPARE sqlemma_p(");
+            sql.push_str(&types.join(", "));
+            sql.push_str(") AS ");
+            sql.push_str(case.query.trim_end_matches(';'));
+            sql.push_str(";\nEXECUTE sqlemma_p(");
+            sql.push_str(&args.join(", "));
+            sql.push_str(");");
         }
         sql.push_str("\nROLLBACK;\n");
         sql
@@ -407,12 +446,20 @@ fn eval_sqlemma_with_norm(
             }
         }
     }
-    let query = match parse_statement(&case.query).and_then(|s| query_of(&cat, &s)) {
+    let param_types: Vec<TypeName> = case.params.iter().map(|(ty, _, _)| *ty).collect();
+    let json_args: Vec<serde_json::Value> = case.params.iter().map(|(_, v, _)| v.clone()).collect();
+    let query = match parse_statement(&case.query).and_then(|s| {
+        if param_types.is_empty() {
+            query_of(&cat, &s)
+        } else {
+            query_of_params(&cat, &s, &param_types)
+        }
+    }) {
         Ok(q) => q,
         Err(Reject::Unsupported(r)) => return Ok((SqlemmaOutcome::Unsupported(r), None)),
         Err(Reject::Fail(msg)) => return Ok((SqlemmaOutcome::Error(msg), None)),
     };
-    let sq = match runner.query(&query) {
+    let sq = match runner.query_with_args(&query, &json_args, false) {
         Ok(res) => SqlemmaOutcome::Rows {
             rows: res.rows,
             types: res.types,
@@ -428,7 +475,7 @@ fn eval_sqlemma_with_norm(
     if !rewrite || matches!(sq, SqlemmaOutcome::Unsupported(_)) {
         return Ok((sq, None));
     }
-    let norm = match runner.query_normalized(&query) {
+    let norm = match runner.query_with_args(&query, &json_args, true) {
         Ok(res) => NormEval::Done(SqlemmaOutcome::Rows {
             rows: res.rows,
             types: res.types,
@@ -856,6 +903,27 @@ fn case(name: &str, setup: &[&str], query: &str, ordered: bool) -> DiffCase {
         query: query.to_owned(),
         ordered,
         expect_error_free: false,
+        params: Vec::new(),
+    }
+}
+
+fn param_case(
+    name: &str,
+    setup: &[&str],
+    query: &str,
+    ordered: bool,
+    params: Vec<(TypeName, serde_json::Value, &str)>,
+) -> DiffCase {
+    DiffCase {
+        name: name.to_owned(),
+        setup: setup.iter().map(|s| (*s).to_owned()).collect(),
+        query: query.to_owned(),
+        ordered,
+        expect_error_free: false,
+        params: params
+            .into_iter()
+            .map(|(ty, j, sql)| (ty, j, sql.to_owned()))
+            .collect(),
     }
 }
 
@@ -866,6 +934,26 @@ fn ef_case(name: &str, setup: &[&str], query: &str) -> DiffCase {
         query: query.to_owned(),
         ordered: false,
         expect_error_free: true,
+        params: Vec::new(),
+    }
+}
+
+fn ef_param_case(
+    name: &str,
+    setup: &[&str],
+    query: &str,
+    params: Vec<(TypeName, serde_json::Value, &str)>,
+) -> DiffCase {
+    DiffCase {
+        name: name.to_owned(),
+        setup: setup.iter().map(|s| (*s).to_owned()).collect(),
+        query: query.to_owned(),
+        ordered: false,
+        expect_error_free: true,
+        params: params
+            .into_iter()
+            .map(|(ty, j, sql)| (ty, j, sql.to_owned()))
+            .collect(),
     }
 }
 
@@ -1639,6 +1727,67 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "SELECT CAST(d AS TIMESTAMPTZ) FROM t",
             false,
         ),
+        // Statement parameters (`$1`, `$2`, ...) — M5.15
+        param_case(
+            "params_select_filter_and_null",
+            &[
+                "CREATE TABLE t(a INT, b TEXT)",
+                "INSERT INTO t VALUES (1, 'x'), (2, 'y'), (NULL, 'z')",
+            ],
+            "SELECT a, b, $1, $2 FROM t WHERE (a = $1 OR b = $2) AND TRUE ORDER BY a NULLS LAST",
+            true,
+            vec![
+                (TypeName::Int4, serde_json::json!(1), "1"),
+                (TypeName::Text, serde_json::json!("z"), "'z'"),
+            ],
+        ),
+        param_case(
+            "params_null_arg",
+            &[
+                "CREATE TABLE t(a INT, b TEXT)",
+                "INSERT INTO t VALUES (1, 'x'), (NULL, 'y')",
+            ],
+            "SELECT a, b FROM t WHERE a IS NOT DISTINCT FROM $1 ORDER BY b",
+            true,
+            vec![(TypeName::Int4, serde_json::Value::Null, "NULL")],
+        ),
+        param_case(
+            "params_correlated_subquery",
+            &[
+                "CREATE TABLE t1(a INT)",
+                "CREATE TABLE t2(a INT, v INT)",
+                "INSERT INTO t1 VALUES (1), (2), (3)",
+                "INSERT INTO t2 VALUES (1, 10), (2, 20), (3, 5)",
+            ],
+            "SELECT t1.a FROM t1 WHERE EXISTS \
+             (SELECT 1 FROM t2 WHERE t2.a = t1.a AND t2.v >= $1) ORDER BY t1.a",
+            true,
+            vec![(TypeName::Int4, serde_json::json!(10), "10")],
+        ),
+        param_case(
+            "params_lateral_and_with",
+            &[
+                "CREATE TABLE t(a INT)",
+                "INSERT INTO t VALUES (1), (2), (3)",
+            ],
+            "WITH c AS (SELECT a FROM t WHERE a >= $1) \
+             SELECT c.a, l.s FROM c, LATERAL (SELECT c.a + $2 AS s) AS l ORDER BY c.a",
+            true,
+            vec![
+                (TypeName::Int4, serde_json::json!(2), "2"),
+                (TypeName::Int4, serde_json::json!(100), "100"),
+            ],
+        ),
+        param_case(
+            "params_values_root_and_scalar",
+            &[],
+            "VALUES ($1, $2, (SELECT $1 + 1))",
+            false,
+            vec![
+                (TypeName::Int4, serde_json::json!(7), "7"),
+                (TypeName::Text, serde_json::json!("ok"), "'ok'"),
+            ],
+        ),
     ]
 }
 
@@ -1796,6 +1945,18 @@ pub fn error_free_cases() -> Vec<DiffCase> {
              EXTRACT(YEAR FROM tz), EXTRACT(MONTH FROM tz), EXTRACT(DAY FROM tz), \
              EXTRACT(QUARTER FROM tz), EXTRACT(DOW FROM tz), EXTRACT(DOY FROM tz), \
              EXTRACT(HOUR FROM tz), EXTRACT(MINUTE FROM tz), EXTRACT(SECOND FROM tz) FROM t",
+        ),
+        ef_param_case(
+            "ef_params_coalesce_and_eq",
+            &[
+                "CREATE TABLE t(a INT, b TEXT)",
+                "INSERT INTO t VALUES (-2147483648, 'a'), (2147483647, NULL), (NULL, 'b')",
+            ],
+            "SELECT COALESCE(a, $1), a = $1, b IS NOT DISTINCT FROM $2 FROM t",
+            vec![
+                (TypeName::Int4, serde_json::json!(0), "0"),
+                (TypeName::Text, serde_json::Value::Null, "NULL"),
+            ],
         ),
     ]
 }
@@ -2037,7 +2198,13 @@ mod tests {
             }
             let stmt = parse_statement(&c.query)
                 .unwrap_or_else(|rej| panic!("{}: parse `{}`: {rej:?}", c.name, c.query));
-            match query_of(&cat, &stmt) {
+            let param_types: Vec<TypeName> = c.params.iter().map(|(ty, _, _)| *ty).collect();
+            let res = if param_types.is_empty() {
+                query_of(&cat, &stmt)
+            } else {
+                query_of_params(&cat, &stmt, &param_types)
+            };
+            match res {
                 Ok(_) => {}
                 Err(Reject::Fail(_)) if !c.expect_error_free => {}
                 Err(rej) => panic!("{}: query `{}` rejected: {rej:?}", c.name, c.query),

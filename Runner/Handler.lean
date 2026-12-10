@@ -115,17 +115,17 @@ def liftElab {α : Type} : ElabM α → Except Response α :=
 
 /-- Elaborate a query against the state's tables. -/
 def elaborate (st : State D) (expected : List (Option D.Ty)) (q : RawQuery) :
-    Except Response (Σ out, Query D out) :=
+    Except Response (Σ params out, Query D params out) :=
   liftElab (elabQuery fe (fun name => (st.find? name).map (·.schema)) expected q)
 
-/-- Evaluate an elaborated query, unless the bound on the intermediate row counts
-of its plan (`Plan.rowBound`) exceeds `maxRows`: its rows, `tooLarge`, or `error`
-for the SQL runtime error. -/
-def run (maxRows : Nat) (st : State D) {out : Schema D} (q : Query D out) :
-    Except Response (List (Row D out)) := do
-  let (_, bound) := Plan.rowBound st.size [] q.plan
+/-- Evaluate an elaborated query under statement parameter arguments `args`, unless
+the bound on the intermediate row counts of its plan (`Plan.rowBound`) exceeds
+`maxRows`: its rows, `tooLarge`, or `error` for the SQL runtime error. -/
+def run (maxRows : Nat) (st : State D) {params out : Schema D} (q : Query D params out)
+    (args : Row D params) : Except Response (List (Row D out)) := do
+  let (_, bound) := Plan.rowBound st.size [0] q.plan
   if bound > maxRows then throw (.tooLarge bound)
-  match execQ fe.env st.db q with
+  match execQ fe.env st.db q args with
   | .ok rows => pure rows
   | .error () => throw .error
 
@@ -157,35 +157,44 @@ def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
     let some tb := st.find? table | throw (.fail s!"unknown table {table}")
     unless columns.all (· < tb.schema.length) && columns.eraseDups.length = columns.length do
       throw (.fail "insert columns must be distinct positions of the table")
-    let ⟨out, query⟩ ← elaborate fe st (insertExpected tb.schema columns) q
-    unless out.length = columns.length do
-      throw (.fail s!"the query has {out.length} columns, the insert lists {columns.length}")
-    let srcs ← liftElab (insertSources fe (out := out) columns tb.schema 0)
-    let rows ← run fe maxRows st query
-    let revRows ← match rows.foldlM (init := tb.revRows) fun acc r => do
-        return (← fillRow fe.env r srcs) :: acc with
-      | .ok rs => pure rs
-      | .error () => throw .error
-    let tb' := { tb with revRows }
-    pure (st.map fun t => if t.name = table then tb' else t, .ok)
-  | .query q norm => do
-    let ⟨out, query⟩ ← elaborate fe st [] q
+    let ⟨params, out, query⟩ ← elaborate fe st (insertExpected tb.schema columns) q
+    match params, query with
+    | [], query =>
+      unless out.length = columns.length do
+        throw (.fail s!"the query has {out.length} columns, the insert lists {columns.length}")
+      let srcs ← liftElab (insertSources fe (out := out) columns tb.schema 0)
+      let rows ← run fe maxRows st query .nil
+      let revRows ← match rows.foldlM (init := tb.revRows) fun acc r => do
+          return (← fillRow fe.env r srcs) :: acc with
+        | .ok rs => pure rs
+        | .error () => throw .error
+      let tb' := { tb with revRows }
+      pure (st.map fun t => if t.name = table then tb' else t, .ok)
+    | _ :: _, _ => throw (.fail "insert query cannot take parameters")
+  | .query q norm args => do
+    let ⟨params, out, query⟩ ← elaborate fe st [] q
+    let argRow ← liftElab (elabParamArgs fe params args)
     if norm then
       let (p', trace) := normalize [] .equiv 20 query.plan
       let query' := { query with plan := p' }
-      let rows ← run fe maxRows st query'
+      let rows ← run fe maxRows st query' argRow
       pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)) query'.plan.errorFree
         (some (!trace.isEmpty)))
     else
-      let rows ← run fe maxRows st query
+      let rows ← run fe maxRows st query argRow
       pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)) query.plan.errorFree none)
   | .falsify q falsifyMaxRows names => do
     let selected ← selectProbes probes names
     -- Elaborated exactly as `.query` is, so a query that does not elaborate gets the same
     -- answer. The query's own row guard does not apply: each comparison is bounded instead.
-    let ⟨_, query⟩ ← elaborate fe st [] q
-    let report := falsify (renderRow fe) fe.env st.db st.size falsifyMaxRows selected query.plan
-    pure (st, .falsified report)
+    let ⟨params, _, query⟩ ← elaborate fe st [] q
+    match params, query with
+    | [], query =>
+      let some closedPlan := query.plan.strengthen
+        | throw (.fail "internal: strengthen failed on empty parameter frame")
+      let report := falsify (renderRow fe) fe.env st.db st.size falsifyMaxRows selected closedPlan
+      pure (st, .falsified report)
+    | _ :: _, _ => throw (.unsupported "falsify parameterized query")
   | .probeNames => pure (st, .probeNames (probes.map (·.name)))
 
 /-- Handle one request: the next state and the response. A request that does not

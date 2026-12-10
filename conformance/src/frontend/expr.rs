@@ -315,7 +315,7 @@ pub(crate) fn expr_in(
             _ => unsupported("qualified column name"),
         },
         Expr::Nested(inner) => expr_in(cat, scope, mode, inner),
-        Expr::Value(value) => literal(&value.value),
+        Expr::Value(value) => literal(scope, &value.value),
         Expr::IsNull(a) => Ok(RawExpr::IsNull(Box::new(expr_in(cat, scope, mode, a)?))),
         Expr::IsNotNull(a) => Ok(RawExpr::Not(Box::new(RawExpr::IsNull(Box::new(expr_in(
             cat, scope, mode, a,
@@ -895,7 +895,7 @@ fn extract_op(field: &DateTimeField) -> Result<Operator> {
     }
 }
 
-fn literal(value: &Value) -> Result<RawExpr> {
+fn literal(scope: &Scope, value: &Value) -> Result<RawExpr> {
     match value {
         Value::Null => Ok(RawExpr::Null(())),
         Value::Boolean(b) => Ok(RawExpr::Lit(Literal::Bool(*b))),
@@ -903,6 +903,24 @@ fn literal(value: &Value) -> Result<RawExpr> {
         Value::Number(text, long) => {
             refuse(*long, "literal with L suffix")?;
             number(text)
+        }
+        Value::Placeholder(s) => {
+            if let Some(rest) = s.strip_prefix('$')
+                && !rest.is_empty()
+                && rest.bytes().all(|b| b.is_ascii_digit())
+            {
+                let k: usize = rest
+                    .parse()
+                    .map_err(|_| super::Reject::Fail(format!("there is no parameter {s}")))?;
+                if k == 0 || k > scope.param_count() {
+                    return fail(format!("there is no parameter {s}"));
+                }
+                return Ok(RawExpr::Col {
+                    depth: scope.param_depth(),
+                    index: k - 1,
+                });
+            }
+            unsupported(format!("literal {}", variant_name(value)))
         }
         Value::DollarQuotedString(..)
         | Value::TripleSingleQuotedString(..)
@@ -921,8 +939,7 @@ fn literal(value: &Value) -> Result<RawExpr> {
         | Value::QuoteDelimitedStringLiteral(..)
         | Value::NationalQuoteDelimitedStringLiteral(..)
         | Value::HexStringLiteral(..)
-        | Value::DoubleQuotedString(..)
-        | Value::Placeholder(..) => unsupported(format!("literal {}", variant_name(value))),
+        | Value::DoubleQuotedString(..) => unsupported(format!("literal {}", variant_name(value))),
     }
 }
 

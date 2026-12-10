@@ -14,7 +14,7 @@ use sqlparser::parser::Parser;
 use sqlparser::tokenizer::{Token, TokenWithSpan, Tokenizer};
 
 use super::expr::string_literal;
-use super::query::root;
+use super::query::{root, root_with_params};
 use super::types::column_type;
 use super::{
     Catalog, CatalogEntry, CharLimit, Column, Name, Reject, Result, fail, ident_name, object_name,
@@ -172,10 +172,48 @@ pub fn parse_statement(sql: &str) -> std::result::Result<Statement, Reject> {
 
 /// Translates the statement of a `query` record, which must be a query.
 pub fn query_of(cat: &Catalog, statement: &Statement) -> Result<RawQuery> {
+    query_of_params(cat, statement, &[])
+}
+
+/// Translates a query statement with explicit statement parameter types `params` (`$1..$N`).
+pub fn query_of_params(
+    cat: &Catalog,
+    statement: &Statement,
+    params: &[TypeName],
+) -> Result<RawQuery> {
     let Statement::Query(q) = statement else {
         return fail("a query record holds a statement that is not a query");
     };
-    root(cat, q)
+    root_with_params(cat, q, params)
+}
+
+/// Translates a typed `PREPARE name(t1, ...) AS <query>` statement into `(name, RawQuery)`.
+/// Untyped `PREPARE` (empty `data_types`) and non-query bodies are rejected as `unsupported`.
+pub fn prepared_query_of(cat: &Catalog, statement: &Statement) -> Result<(Name, RawQuery)> {
+    let Statement::Prepare {
+        name,
+        data_types,
+        statement: inner,
+    } = statement
+    else {
+        return fail("expected a PREPARE statement");
+    };
+    if data_types.is_empty() {
+        return unsupported("untyped PREPARE");
+    }
+    let mut params = Vec::with_capacity(data_types.len());
+    for dt in data_types {
+        let ct = column_type(dt)?;
+        refuse(
+            ct.char_limit.is_some() || ct.numeric_mod.is_some(),
+            "parameter type with length/precision limit",
+        )?;
+        params.push(ct.ty);
+    }
+    let Statement::Query(q) = inner.as_ref() else {
+        return unsupported("PREPARE of non-query statement");
+    };
+    Ok((ident_name(name), root_with_params(cat, q, &params)?))
 }
 
 /// Plans a statement against the file's catalog.

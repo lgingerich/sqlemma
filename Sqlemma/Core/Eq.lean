@@ -804,7 +804,7 @@ instance {Γ : Ctx D} {s : Schema D} : DecidableEq (Rows D Γ s) := fun a b =>
   if h : Rows.beq a b = true then isTrue (Rows.eq_of_beq a b h)
   else isFalse fun hab => h (hab ▸ Rows.beq_refl a)
 
-instance {out : Schema D} : DecidableEq (Query D out) := fun q₁ q₂ => by
+instance {params out : Schema D} : DecidableEq (Query D params out) := fun q₁ q₂ => by
   cases q₁ with | mk full₁ p₁ o₁ f₁ off₁ out₁ =>
   cases q₂ with | mk full₂ p₂ o₂ f₂ off₂ out₂ =>
   if hf : full₁ = full₂ then

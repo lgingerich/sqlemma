@@ -185,10 +185,12 @@ def RawPlan.readsFrame (depth : Nat) : RawPlan → Bool
 
 end
 
-/-- A query: a plan, an ordering on its columns, a window, and the number of
-leading columns of the plan's schema that are returned, after sorting. The
-columns after them are sort keys only (`ORDER BY` an expression not selected). -/
+/-- A query: optional statement parameter types, a plan, an ordering on its
+columns, a window, and the number of leading columns of the plan's schema that
+are returned, after sorting. The columns after them are sort keys only (`ORDER BY`
+an expression not selected). -/
 structure RawQuery where
+  params : List String := []
   plan : RawPlan
   order : List RawSortKey
   fetch : Option Nat
@@ -450,11 +452,15 @@ end
 
 /-- Decode a query; `fuel` bounds the nesting depth of its plan. -/
 def query (fuel : Nat) (j : Json) : M RawQuery := do
-  onlyFields "a query" j ["plan", "order", "fetch", "offset", "width"]
+  onlyFields "a query" j ["params", "plan", "order", "fetch", "offset", "width"]
+  let params ← match j.getObjVal? "params" with
+    | .ok v => (← elems v).mapM (·.getStr?)
+    | .error _ => pure []
   let fetch ← match ← field j "fetch" with
     | .null => pure none
     | n => some <$> n.getNat?
-  return { plan := ← plan fuel (← field j "plan"), order := ← (← elems (← field j "order")).mapM sortKey,
+  return { params, plan := ← plan fuel (← field j "plan"),
+           order := ← (← elems (← field j "order")).mapM sortKey,
            fetch, offset := ← natField j "offset", width := ← natField j "width" }
 
 end Decode

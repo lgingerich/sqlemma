@@ -653,10 +653,13 @@ pub struct SortKey {
     pub nulls_first: bool,
 }
 
-/// The query root: a plan, its ordering and row window, and how many of the plan's leading
-/// columns are returned. The columns after them only carry sort keys.
+/// The query root: optional statement parameter types, a plan, its ordering and row window,
+/// and how many of the plan's leading columns are returned. The columns after them only carry
+/// sort keys.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct RawQuery {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub params: Vec<TypeName>,
     pub plan: RawPlan,
     pub order: Vec<SortKey>,
     pub fetch: Option<u64>,
@@ -668,6 +671,7 @@ impl RawQuery {
     /// The query returning the first `width` columns of every row of `plan`, unordered.
     pub fn new(plan: RawPlan, width: usize) -> RawQuery {
         RawQuery {
+            params: Vec::new(),
             plan,
             order: Vec::new(),
             fetch: None,

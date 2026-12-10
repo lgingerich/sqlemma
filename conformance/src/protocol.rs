@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 19;
+pub const PROTOCOL_VERSION: u64 = 20;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -49,6 +49,8 @@ pub enum Request<'a> {
         query: &'a RawQuery,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         normalize: bool,
+        #[serde(skip_serializing_if = "<[_]>::is_empty")]
+        args: &'a [serde_json::Value],
     },
     /// Falsify the registered rule and law probes at every node of the query's plan
     /// (`SPEC.md` §9.4), skipping a comparison when either side's intermediate row bound
@@ -388,6 +390,7 @@ mod tests {
             line(Request::Query {
                 query: &query,
                 normalize: false,
+                args: &[],
             }),
             format!(r#"{{"op":"query","query":{query_line}}}"#)
         );
@@ -395,8 +398,22 @@ mod tests {
             line(Request::Query {
                 query: &query,
                 normalize: true,
+                args: &[],
             }),
             format!(r#"{{"op":"query","query":{query_line},"normalize":true}}"#)
+        );
+        let param_query = RawQuery {
+            params: vec![TypeName::Int4, TypeName::Text],
+            ..query.clone()
+        };
+        let args = [serde_json::json!(42), serde_json::json!("hi")];
+        assert_eq!(
+            line(Request::Query {
+                query: &param_query,
+                normalize: false,
+                args: &args,
+            }),
+            r#"{"op":"query","query":{"params":["int4","text"],"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":1},"args":[42,"hi"]}"#
         );
         assert_eq!(
             line(Request::Falsify {

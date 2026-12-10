@@ -1113,10 +1113,11 @@ theorem eval_nonempty (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) {s : Sche
   ⟨(exec M.env M.db ρ p).map Multiset.ofList, exec_mem_eval M ρ p⟩
 
 /-- Every query result computed by `execQ` is in `evalQ` (`SPEC.md` §6.6). -/
-theorem execQ_mem_evalQ (M : Model D) {out : Schema D} (q : Query D out) :
-    execQ M.env M.db q ∈ evalQ M q := by
+theorem execQ_mem_evalQ (M : Model D) {params out : Schema D} (q : Query D params out)
+    (args : Row D params) :
+    execQ M.env M.db q args ∈ evalQ M q args := by
   simp only [execQ, evalQ, exec_hoist]
-  refine exec_bind_mem (exec_mem_eval M .nil q.plan) fun rows => ?_
+  refine exec_bind_mem (exec_mem_eval M (.row args .nil) q.plan) fun rows => ?_
   let le : Row D q.full → Row D q.full → Bool := fun x y => cmpRows q.order x y != .gt
   refine ⟨rows.mergeSort le, ?_, ?_, rfl⟩
   · exact Multiset.coe_eq_coe.mpr (List.mergeSort_perm rows le)
@@ -1133,9 +1134,10 @@ theorem execQ_mem_evalQ (M : Model D) {out : Schema D} (q : Query D out) :
       exact h
 
 /-- `evalQ` is total for any lawful dialect: it always has at least one outcome. -/
-theorem evalQ_nonempty (M : Model D) {out : Schema D} (q : Query D out) :
-    (evalQ M q).Nonempty :=
-  ⟨execQ M.env M.db q, execQ_mem_evalQ M q⟩
+theorem evalQ_nonempty (M : Model D) {params out : Schema D} (q : Query D params out)
+    (args : Row D params) :
+    (evalQ M q args).Nonempty :=
+  ⟨execQ M.env M.db q args, execQ_mem_evalQ M q args⟩
 
 end Totality
 

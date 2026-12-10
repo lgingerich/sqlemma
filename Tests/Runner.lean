@@ -138,17 +138,17 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
 #guard parseRequest reset matches .ok .reset
 #guard parseRequest (create "t" ["int"]) matches .ok (.createTable "t" ["int"])
 #guard parseRequest (query (filter (scan "t") (bin "eq" (col 0) nul)) 1 [key 0 true false] (some 2) 1)
-  matches .ok (.query ⟨.filter (.scan "t") (.cmp .eq (.col 0 0) .null), [⟨0, true, false⟩], some 2, 1, 1⟩ false)
+  matches .ok (.query ⟨[], .filter (.scan "t") (.cmp .eq (.col 0 0) .null), [⟨0, true, false⟩], some 2, 1, 1⟩ false [])
 #guard parseRequest (query (select [ite (bool true) (op "add" [int 1, nul]) (un "not" (col 0))]) 1)
-  matches .ok (.query ⟨.project (.values 0 [[]])
-    [.ite (.lit "bool" _) (.op "add" [.lit "int" _, .null]) (.not (.col 0 0))], [], none, 0, 1⟩ false)
+  matches .ok (.query ⟨[], .project (.values 0 [[]])
+    [.ite (.lit "bool" _) (.op "add" [.lit "int" _, .null]) (.not (.col 0 0))], [], none, 0, 1⟩ false [])
 #guard parseRequest (query (select [call "abs" [int 1], bin "and" nul nul, bin "notDistinct" nul nul]) 3)
-  matches .ok (.query ⟨.project _ [.call "abs" [.lit "int" _], .conn .and .null .null,
-    .cmp .notDistinct .null .null], [], none, 0, 3⟩ false)
+  matches .ok (.query ⟨[], .project _ [.call "abs" [.lit "int" _], .conn .and .null .null,
+    .cmp .notDistinct .null .null], [], none, 0, 3⟩ false [])
 #guard parseRequest (query (join "inner" (scan "t") (setOp "union" false (scan "u") (scan "v")) (bool true)) 0)
-  matches .ok (.query ⟨.join .inner (.scan "t") (.setOp .union false (.scan "u") (.scan "v")) _, [], none, 0, 0⟩ false)
+  matches .ok (.query ⟨[], .join .inner (.scan "t") (.setOp .union false (.scan "u") (.scan "v")) _, [], none, 0, 0⟩ false [])
 #guard parseRequest (insert "t" [1, 0] (scan "u") 2)
-  matches .ok (.insert "t" [1, 0] ⟨.scan "u", [], none, 0, 2⟩)
+  matches .ok (.insert "t" [1, 0] ⟨[], .scan "u", [], none, 0, 2⟩)
 -- A node with two keys, an unknown key, a wrong operand count, a missing field,
 -- a non-null `null` payload, a join kind or set operation outside Core, an
 -- unknown op and non-JSON are all decoding errors, answered `fail`.
@@ -182,15 +182,15 @@ def withT (line : String) : String := (session (setup ++ [line])).getLastD ""
 #guard answer (Json.mkObj [("op", "query"), ("query", rawQuery (scan "t") 0), ("maxRows", (7 : Nat))]).compress
   = malformed "unknown field `maxRows` in request `query`"
 #guard parseRequest (query (join "left" (scan "t") (scan "t") (bool true)) 0)
-  matches .ok (.query ⟨.join .left (.scan "t") (.scan "t") _, [], none, 0, 0⟩ false)
+  matches .ok (.query ⟨[], .join .left (.scan "t") (.scan "t") _, [], none, 0, 0⟩ false [])
 #guard parseRequest (query (join "full" (scan "t") (scan "t") (bool true)) 0)
-  matches .ok (.query ⟨.join .full (.scan "t") (.scan "t") _, [], none, 0, 0⟩ false)
+  matches .ok (.query ⟨[], .join .full (.scan "t") (.scan "t") _, [], none, 0, 0⟩ false [])
 #guard parseRequest (query (setOp "intersect" true (scan "t") (scan "t")) 0)
-  matches .ok (.query ⟨.setOp .intersect true (.scan "t") (.scan "t"), [], none, 0, 0⟩ false)
+  matches .ok (.query ⟨[], .setOp .intersect true (.scan "t") (.scan "t"), [], none, 0, 0⟩ false [])
 #guard parseRequest (query (setOp "except" false (scan "t") (scan "t")) 0)
-  matches .ok (.query ⟨.setOp .except false (.scan "t") (.scan "t"), [], none, 0, 0⟩ false)
+  matches .ok (.query ⟨[], .setOp .except false (.scan "t") (.scan "t"), [], none, 0, 0⟩ false [])
 #guard parseRequest (query (limit (scan "t") [key 0 true false] (some 2) 1) 1)
-  matches .ok (.query ⟨.limit (.scan "t") [⟨0, true, false⟩] (some 2) 1, [], none, 0, 1⟩ false)
+  matches .ok (.query ⟨[], .limit (.scan "t") [⟨0, true, false⟩] (some 2) 1, [], none, 0, 1⟩ false [])
 #guard answer (query (Json.mkObj [("limit", json% {"input": $(scan "t"), "order": [], "fetch": null,
     "offset": 0, "ties": true})]) 0)
   = malformed "unknown field `ties` in `limit`"
@@ -208,7 +208,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":19}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":20}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -315,7 +315,7 @@ changes with any message shape, on both sides. -/
 /-! ## `int4`, `real`, casts and numeric promotions -/
 
 #guard parseRequest (query (select [cast (int4 1) "real"]) 1)
-  matches .ok (.query ⟨.project _ [.cast (.lit "int4" _) "real"], [], none, 0, 1⟩ false)
+  matches .ok (.query ⟨[], .project _ [.cast (.lit "int4" _) "real"], [], none, 0, 1⟩ false [])
 #guard answer (query (select [json% {"cast": {"expr": $(int 1), "ty": "real", "extra": 1}}]) 1)
   = malformed "unknown field `extra` in `cast`"
 #guard answer (query (select [int4 7, real "1.5"]) 2)
@@ -384,7 +384,7 @@ def quantQ (q : String) (p pred : Json) : Json :=
   json% {"quant": {"quant": $(q), "plan": $(p), "pred": $(pred)}}
 
 #guard parseRequest (query (select [quantQ "any" (scan "t") (bool true)]) 1)
-  matches .ok (.query ⟨.project _ [.quant .any (.scan "t") (.lit "bool" _)], [], none, 0, 1⟩ false)
+  matches .ok (.query ⟨[], .project _ [.quant .any (.scan "t") (.lit "bool" _)], [], none, 0, 1⟩ false [])
 -- A scalar subquery: `NULL` on no row, its value on one, an error on two.
 #guard answer (query (select [scalarQ (select [int4 7]), scalarQ (filter (select [int 1]) (bool false))]) 2)
   = r#"{"rows":{"errorFree":false,"rows":[[7,null]],"types":["int4","int"]}}"#
@@ -472,7 +472,7 @@ def quantQ (q : String) (p pred : Json) : Json :=
   = r#"{"rows":{"errorFree":true,"rows":[[1],[3]],"types":["int"]}}"#
 -- Aggregates: scalar (`GROUP BY` none), grouped, `DISTINCT`, `FILTER`, `COUNT(*)`, empty input, errors.
 #guard parseRequest (query (aggregate (scan "t") (some [0]) [aggCall "countStar" []]) 2)
-  matches .ok (.query ⟨.aggregate (.scan "t") (some [0]) [⟨"countStar", [], false, none, []⟩], [], none, 0, 2⟩ false)
+  matches .ok (.query ⟨[], .aggregate (.scan "t") (some [0]) [⟨"countStar", [], false, none, []⟩], [], none, 0, 2⟩ false [])
 #guard answer (query (json% {"aggregate": {"input": $(scan "t"), "group": null, "calls": [], "extra": 1}}) 0)
   = malformed "unknown field `extra` in `aggregate`"
 #guard answer (query (aggregate (scan "t") none [json% {"op": "countStar", "args": [], "distinct": false, "filter": null, "order": [], "extra": 1}]) 1)
@@ -592,9 +592,9 @@ def splitJoin : Json :=
   filter (join "inner" (scan "t") (scan "t") (bool true))
     (bin "and" (bin "eq" (col 0) (int 1)) (un "isNull" (col 3)))
 
-#guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7 none)
+#guard parseRequest (falsifyReq (scan "t") 2 7) matches .ok (.falsify ⟨[], .scan "t", [], none, 0, 2⟩ 7 none)
 #guard parseRequest (falsifyReq (scan "t") 2 7 (some ["joinComm"]))
-  matches .ok (.falsify ⟨.scan "t", [], none, 0, 2⟩ 7 (some ["joinComm"]))
+  matches .ok (.falsify ⟨[], .scan "t", [], none, 0, 2⟩ 7 (some ["joinComm"]))
 -- A tally for every probe, in order, including one that never fired; and a violation, with
 -- each side's row count and the rows it has that the other lacks: dropping the filter on
 -- `c₀ = 1` adds the rows `(3, NULL)` and `(NULL, 'b')`.
@@ -741,7 +741,7 @@ def setupTemporal : List String :=
 
 -- Decoding and strict field checks
 #guard parseRequest (query (letRel (scan "t") (relRef 0)) 2)
-  matches .ok (.query ⟨.letRel (.scan "t") (.relRef 0), [], none, 0, 2⟩ false)
+  matches .ok (.query ⟨[], .letRel (.scan "t") (.relRef 0), [], none, 0, 2⟩ false [])
 #guard answer (query (json% {"letRel": {"bound": $(scan "t"), "body": $(relRef 0), "extra": 1}}) 0)
   = malformed "unknown field `extra` in `letRel`"
 #guard answer (query (json% {"relRef": {"depth": 0, "extra": 1}}) 0)
@@ -831,7 +831,7 @@ def windowPlan (input : Json) (calls : List Json) : Json :=
 def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
 
 #guard parseRequest (query (windowPlan (scan "t") [winCall "rowNumber" [0] [] defWinFrame]) 3)
-  matches .ok (.query ⟨.window (.scan "t") [⟨.rowNumber, [0], [], .range .unboundedPreceding .currentRow⟩], [], none, 0, 3⟩ false)
+  matches .ok (.query ⟨[], .window (.scan "t") [⟨.rowNumber, [0], [], .range .unboundedPreceding .currentRow⟩], [], none, 0, 3⟩ false [])
 #guard answer (query (windowPlan (scan "t") [winCall "rowNumber" [] [] (winFrame "range" (json% {"preceding": 1}) "currentRow")]) 3)
   = malformed "range frame does not support offset bounds"
 #guard answer (query (json% {"window": {"input": $(scan "t"), "calls": [], "extra": 1}}) 2)
@@ -938,7 +938,7 @@ def queryNorm (plan : Json) (width : Nat) (order : List Json := []) (fetch : Opt
   (json% {"op": "query", "query": $(rawQuery plan width order fetch offset), "normalize": true}).compress
 
 #guard parseRequest (queryNorm (scan "t") 2)
-  matches .ok (.query ⟨.scan "t", [], none, 0, 2⟩ true)
+  matches .ok (.query ⟨[], .scan "t", [], none, 0, 2⟩ true [])
 #guard answer (Json.mkObj [("op", "query"), ("query", rawQuery (scan "t") 0), ("normalize", (1 : Nat))]).compress
   = malformed "Bool expected"
 -- Unchanged plan: `"rewritten": false`.
@@ -951,9 +951,9 @@ def queryNorm (plan : Json) (width : Nat) (order : List Json := []) (fetch : Opt
 /-! ### Dependent joins (`RawPlan.depJoin`, `LATERAL`, protocol 15) -/
 
 #guard parseRequest (query (depJoin "inner" (scan "t") (values 1 [[col 0]]) (bool true)) 3)
-  matches .ok (.query ⟨.depJoin .inner (.scan "t") (.values 1 [[.col 0 0]]) _, [], none, 0, 3⟩ false)
+  matches .ok (.query ⟨[], .depJoin .inner (.scan "t") (.values 1 [[.col 0 0]]) _, [], none, 0, 3⟩ false [])
 #guard parseRequest (query (depJoin "left" (scan "t") (values 1 [[col 0]]) (bool true)) 3)
-  matches .ok (.query ⟨.depJoin .left (.scan "t") (.values 1 [[.col 0 0]]) _, [], none, 0, 3⟩ false)
+  matches .ok (.query ⟨[], .depJoin .left (.scan "t") (.values 1 [[.col 0 0]]) _, [], none, 0, 3⟩ false [])
 #guard answer (query (depJoin "full" (scan "t") (scan "t") (bool true)) 0)
   = malformed "unknown dependent join kind `full`"
 #guard answer (query (json% {"depJoin": {"kind": "inner", "left": $(scan "t"), "right": $(scan "t"),
@@ -1103,5 +1103,35 @@ private def withInt2 (req : String) : String :=
      bin "eq" (timestamp "2024-01-01 00:00:00") (timestamptz "2024-01-01 02:00:00+02"),
      bin "eq" (timestamptz "2024-01-01 00:00:00+00") (txt "2024-01-01 02:00:00+02")]) 3)
   = r#"{"rows":{"errorFree":false,"rows":[[true,true,true]],"types":["bool","bool","bool"]}}"#
+
+/-! ### Statement parameters (`RawQuery.params`, `Request.query.args`, protocol 20) -/
+
+private def paramQuery (params : List String) (p : Json) (w : Nat) (args : List Json)
+    (norm : Bool := false) : String :=
+  let q := Json.mkObj [("params", Json.arr (params.map Json.str).toArray),
+    ("plan", p), ("order", Json.arr #[]), ("fetch", .null), ("offset", .num 0), ("width", .num w)]
+  let fields : List (String × Json) := [("op", "query"), ("query", q), ("args", Json.arr args.toArray)]
+  let fields := if norm then fields ++ [("normalize", .bool true)] else fields
+  (Json.mkObj fields).compress
+
+private def pcol (d i : Nat) : Json := json% {"col": {"depth": $(d), "index": $(i)}}
+
+-- `$1` and `$2` in `SELECT` (depth 1: behind `Project`'s empty row)
+#guard answer (paramQuery ["int4", "text"] (select [pcol 1 0, pcol 1 1]) 2 [.num 42, .str "hi"])
+  = r#"{"rows":{"errorFree":true,"rows":[[42,"hi"]],"types":["int4","text"]}}"#
+-- `NULL` parameter argument
+#guard answer (paramQuery ["int4", "text"] (select [pcol 1 0, pcol 1 1]) 2 [.null, .str "ok"])
+  = r#"{"rows":{"errorFree":true,"rows":[[null,"ok"]],"types":["int4","text"]}}"#
+-- Wrong argument arity fails
+#guard answer (paramQuery ["int4", "text"] (select [pcol 1 0]) 1 [.num 1])
+  = fail "too few parameter arguments"
+#guard answer (paramQuery ["int4"] (select [pcol 1 0]) 1 [.num 1, .num 2])
+  = fail "too many parameter arguments"
+-- `normalize: true` on a parameterized query (`$1 = 1 AND TRUE` simplifies to `$1 = 1`)
+#guard answer (paramQuery ["int4"]
+    (filter (values 1 [[int4 1], [int4 2]])
+      (bin "and" (bin "eq" (col 0) (pcol 1 0)) (bool true)))
+    1 [.num 2] (norm := true))
+  = r#"{"rows":{"errorFree":true,"rewritten":true,"rows":[[2]],"types":["int4"]}}"#
 
 end Sqlemma.Tests.Runner

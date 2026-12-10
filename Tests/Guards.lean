@@ -96,8 +96,12 @@ def db : DB P where
 def run {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
   render (exec ({} : Postgres.Env) db .nil p)
 
-def runQ {s : Schema P} (q : Query P s) : Option (List (List String)) :=
-  render (execQ ({} : Postgres.Env) db q)
+def runQ {s : Schema P} (q : Query P [] s) : Option (List (List String)) :=
+  render (execQ ({} : Postgres.Env) db q .nil)
+
+def runQP {params s : Schema P} (q : Query P params s) (args : Row P params) :
+    Option (List (List String)) :=
+  render (execQ ({} : Postgres.Env) db q args)
 
 /-- Evaluate one closed expression, as a one-column `values` plan. -/
 def runE {t : Postgres.Ty} (e : Expr P [] t) : Option (List (List String)) :=
@@ -387,7 +391,8 @@ def realPos : Plan P [] [.real] := .values (.cons (.cons (real 0.0) .nil) .nil)
 
 /-! ## Queries -/
 
-def q (order : List (SortKey IT)) (fetch : Option Nat) (offset : Nat) : Query P [.int, .text] where
+def q (order : List (SortKey IT)) (fetch : Option Nat) (offset : Nat) :
+    Query P [] [.int, .text] where
   full := IT
   plan := .scan tT
   order := order
@@ -416,6 +421,23 @@ def k1 (desc nullsFirst : Bool) : SortKey IT := ⟨.text, .there .here, desc, nu
 -- the output columns are selected after sorting, so a query can sort by a dropped column
 #guard runQ { q [k1 false false] none 0 with output := .cons .here .nil } =
   some [["1"], ["1"], ["NULL"], ["NULL"], ["2"]]
+
+-- Parameterized queries (`params := [.int, .text]`): `$1` and `$2` live in the outermost row frame
+def qParam : Query P [.int, .text] [.int, .text] where
+  full := IT
+  plan := .filter (.scan tT)
+    (.or (.eq (.var (.here .here)) (.var (.there (.here .here))))
+         (.eq (.var (.here (.there .here))) (.var (.there (.here (.there .here))))))
+  order := [k0 false false, k1 false false]
+  fetch := none
+  offset := 0
+  output := .cons .here (.cons (.there .here) .nil)
+
+#guard runQP qParam (.cons (vi 1) (.cons (vt "c") .nil)) =
+  some [["1", "a"], ["1", "a"], ["NULL", "c"], ["NULL", "c"]]
+#guard runQP qParam (.cons (vi 2) (.cons none .nil)) =
+  some [["2", "NULL"]]
+#guard runQP qParam (.cons none (.cons none .nil)) = some []
 
 /-! ## Static analyses
 

@@ -391,12 +391,13 @@ def Plan.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) :
   | _, .letRel b body => .letRel (Plan.hoist env db ρ b) body
   | _, .relRef v => .relRef v
 
-/-- Evaluate a query: evaluate the plan, with its uncorrelated subqueries computed
-once (`Plan.hoist`, which does not change the result), sort it stably by the
+/-- Evaluate a query under statement parameter arguments `args`: evaluate the
+plan in `.row args .nil`, with its uncorrelated subqueries computed once
+(`Plan.hoist`, which does not change the result), sort it stably by the
 ordering, drop `offset` rows, keep `fetch` rows, and select the output columns. -/
-def execQ {out : Schema D} (env : D.Env) (db : DB D) (q : Query D out) :
-    Except Unit (List (Row D out)) := do
-  let rows ← exec env db .nil (q.plan.hoist env db .nil)
+def execQ {params out : Schema D} (env : D.Env) (db : DB D) (q : Query D params out)
+    (args : Row D params) : Except Unit (List (Row D out)) := do
+  let rows ← exec env db (.row args .nil) (q.plan.hoist env db (.row args .nil))
   let sorted := rows.mergeSort fun x y => cmpRows q.order x y != .gt
   let kept := sliceRows q.offset q.fetch sorted
   pure (kept.map fun r => r.select q.output)

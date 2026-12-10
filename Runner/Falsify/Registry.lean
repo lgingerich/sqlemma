@@ -87,7 +87,7 @@ The rules whose left-hand side the smoke set rarely or never contains are also
 run on left-hand sides built from each corpus node (`Runner/Falsify/Inputs.lean`). -/
 def rules : List (RuleEntry D) :=
   [ .plan "filterSplit" [.equiv, .refinesRemoveErr] filterSplit
-  , .plan "filterMerge" [.equiv] filterMerge
+  , .plan "filterMerge" [.equiv] filterMerge [stackedFilters]
   , .plan "filterComm" [.equiv, .refinesRemoveErr] filterComm [stackedFilters]
   , .plan "filterTrue" [.equiv] filterTrue [trueFilters]
   , .plan "filterFalse" [.equiv, .refinesRemoveErr] filterFalse [rejectingFilters]
@@ -111,14 +111,14 @@ def rules : List (RuleEntry D) :=
   , .plan "unionDistinctComm" [.equiv] unionDistinctComm [setOpsOf .union false]
   , .plan "unionDistinctAssoc" [.equiv] unionDistinctAssoc [leftNestedSetOps .union false]
   , .plan "unionDistinctEmpty" [.equiv] unionDistinctEmpty [setOpEmptyOf .union false]
-  , .plan "unionDistinctSelf" [.equiv, .refines] unionDistinctSelf
+  , .plan "unionDistinctSelf" [.equiv, .refines] unionDistinctSelf [selfSetOpsOf .union false]
   , .plan "intersectComm" [.equiv] intersectComm [setOpsOf .intersect true, setOpsOf .intersect false]
   , .plan "intersectAssoc" [.equiv] intersectAssoc [leftNestedSetOps .intersect true, leftNestedSetOps .intersect false]
   , .plan "intersectEmpty" [.equiv, .refinesRemoveErr] intersectEmpty [setOpEmptyOf .intersect true, setOpEmptyOf .intersect false]
-  , .plan "intersectDistinctSelf" [.equiv, .refines] intersectDistinctSelf
+  , .plan "intersectDistinctSelf" [.equiv, .refines] intersectDistinctSelf [selfSetOpsOf .intersect false]
   , .plan "exceptEmptyRight" [.equiv, .refines] exceptEmptyRight [exceptRightEmptyOf]
   , .plan "exceptEmptyLeft" [.equiv, .refinesRemoveErr] exceptEmptyLeft [exceptLeftEmptyOf]
-  , .plan "exceptSelf" [.equiv, .refinesRemoveErr] exceptSelf
+  , .plan "exceptSelf" [.equiv, .refinesRemoveErr] exceptSelf [selfSetOpsOf .except true, selfSetOpsOf .except false]
   , .plan "distinctIdem" [.equiv] distinctIdem [doubleDistincts]
   , .plan "distinctValues" [.equiv] distinctValues [distinctOverValues]
   , .plan "distinctUnique" [.equiv] (distinctUnique []) [distinctOverUnique]

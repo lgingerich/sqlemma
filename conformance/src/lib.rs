@@ -8,6 +8,7 @@ pub mod checkpoint;
 pub mod compare;
 pub mod cursor;
 pub mod diff_pg;
+pub mod diff_pg_regress;
 pub mod exclusions;
 pub mod falsify;
 pub mod file;

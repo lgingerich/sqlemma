@@ -154,6 +154,7 @@ impl Engine for Fake {
             return Ok(ResultSet {
                 types: vec![TypeName::Int],
                 rows: vec![vec![Value::Int(1)]],
+                error_free: true,
             });
         };
         self.sent.push(format!("query {table}"));
@@ -171,6 +172,7 @@ impl Engine for Fake {
         Ok(ResultSet {
             types: vec![TypeName::Int],
             rows,
+            error_free: true,
         })
     }
 

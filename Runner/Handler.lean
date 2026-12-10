@@ -2,6 +2,7 @@ import Runner.Bound
 import Runner.Elaborate
 import Runner.Falsify.Check
 import Runner.Protocol
+import Sqlemma.Analyses.Static
 import Sqlemma.Core.Exec
 
 /-!
@@ -169,7 +170,7 @@ def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
   | .query q => do
     let ⟨out, query⟩ ← elaborate fe st [] q
     let rows ← run fe maxRows st query
-    pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)))
+    pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)) query.plan.errorFree)
   | .falsify q falsifyMaxRows names => do
     let selected ← selectProbes probes names
     -- Elaborated exactly as `.query` is, so a query that does not elaborate gets the same

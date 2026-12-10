@@ -194,7 +194,11 @@ mod tests {
     use super::*;
 
     fn result(types: Vec<TypeName>, rows: Vec<Vec<Value>>) -> ResultSet {
-        ResultSet { types, rows }
+        ResultSet {
+            types,
+            rows,
+            error_free: true,
+        }
     }
 
     fn record(types: &[TypeLetter], sort: SortMode, expected: &str) -> QueryRecord {

@@ -47,8 +47,8 @@ while IFS= read -r line; do
         *'"scan":"slow"'*) sleep 30 ;;
         *'"scan":"crash"'*) exit 3 ;;
       esac
-      echo '{{"rows":{{"rows":[[1],[null]],"types":["int"]}}}}' ;;
-    *'"name":"rows"'*) echo '{{"rows":{{"rows":[],"types":[]}}}}' ;;
+      echo '{{"rows":{{"errorFree":true,"rows":[[1],[null]],"types":["int"]}}}}' ;;
+    *'"name":"rows"'*) echo '{{"rows":{{"errorFree":true,"rows":[],"types":[]}}}}' ;;
     *) echo '{{"ok":null}}' ;;
   esac
 done
@@ -103,6 +103,7 @@ fn two_rows() -> ResultSet {
     ResultSet {
         types: vec![TypeName::Int],
         rows: vec![vec![Value::Int(1)], vec![Value::Null]],
+        error_free: true,
     }
 }
 

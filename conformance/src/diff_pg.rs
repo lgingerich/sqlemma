@@ -45,6 +45,8 @@ pub enum DiffSuite {
     Boundary,
     ErrorFree,
     Fuzz,
+    ErrorFreeFuzz,
+    Regress,
 }
 
 /// One self-contained differential test case: DDL/DML setup followed by a single query.
@@ -193,6 +195,7 @@ pub enum SqlemmaOutcome {
     Rows {
         rows: Vec<Vec<Value>>,
         types: Vec<TypeName>,
+        error_free: bool,
     },
     Error(String),
     Unsupported(String),
@@ -235,6 +238,8 @@ pub struct DiffMismatch {
 #[derive(Clone, Debug, Default)]
 pub struct DiffReport {
     pub passed: usize,
+    pub error_free_count: usize,
+    pub unexpected_not_error_free: Vec<String>,
     pub skipped_unsupported: usize,
     pub skipped_by_reason: BTreeMap<String, usize>,
     pub mismatches: Vec<DiffMismatch>,
@@ -300,6 +305,7 @@ pub fn eval_sqlemma(
         Ok(res) => Ok(SqlemmaOutcome::Rows {
             rows: res.rows,
             types: res.types,
+            error_free: res.error_free,
         }),
         Err(EngineError::RuntimeError) => Ok(SqlemmaOutcome::Error("runtime error".into())),
         Err(EngineError::Unsupported(r)) => Ok(SqlemmaOutcome::Unsupported(r)),
@@ -522,9 +528,9 @@ pub fn compare_outcomes(
                 None
             }
         }
-        (SqlemmaOutcome::Rows { .. }, PgOutcome::Error(err)) => Some(DiffMismatch {
+        (SqlemmaOutcome::Rows { error_free, .. }, PgOutcome::Error(err)) => Some(DiffMismatch {
             case: case.clone(),
-            kind: if case.expect_error_free {
+            kind: if case.expect_error_free || *error_free {
                 MismatchKind::ErrorFreeSoundnessViolation
             } else {
                 MismatchKind::SqlemmaOkPgError
@@ -538,7 +544,7 @@ pub fn compare_outcomes(
             sqlemma: err.clone(),
             postgres: format!("{pg_rows:?}"),
         }),
-        (SqlemmaOutcome::Rows { rows, types }, PgOutcome::Rows(pg_rows)) => {
+        (SqlemmaOutcome::Rows { rows, types, .. }, PgOutcome::Rows(pg_rows)) => {
             if result_sets_match(rows, types, pg_rows, case.ordered) {
                 None
             } else {
@@ -566,6 +572,21 @@ pub fn run_cases<O: PgOracle>(
             report.skipped_unsupported += 1;
             *report.skipped_by_reason.entry(reason).or_insert(0) += 1;
             continue;
+        }
+        match &sq {
+            SqlemmaOutcome::Rows {
+                error_free: true, ..
+            } => {
+                report.error_free_count += 1;
+            }
+            SqlemmaOutcome::Rows {
+                error_free: false, ..
+            } => {
+                if case.expect_error_free {
+                    report.unexpected_not_error_free.push(case.name.clone());
+                }
+            }
+            SqlemmaOutcome::Error(_) | SqlemmaOutcome::Unsupported(_) => {}
         }
         let pg = oracle.run_case(case)?;
         if let Some(m) = compare_outcomes(case, &sq, &pg) {
@@ -1114,6 +1135,22 @@ pub fn fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
     generator::generate_fuzz_cases(seed, count)
 }
 
+/// **Layer 4:** Adversarial seeded recursive SQL generator restricted exclusively to constructs
+/// where Lean's `Plan.errorFree` / `Expr.errorFree` / `opErrorFree` / `aggErrorFree` return `true`,
+/// populated with extreme PostgreSQL boundary values to hunt for `ErrorFreeSoundnessViolation`s.
+#[must_use]
+pub fn error_free_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
+    generator::generate_error_free_fuzz_cases(seed, count)
+}
+
+/// Chaos falsification generator: mixes ~50% standard recursive `GenMode::All` queries with ~50%
+/// targeted low/zero-coverage LHS shapes (self-set-ops, right-nested inner joins, stacked filters,
+/// and idempotent/tautological/erroring expressions) for `conformance falsify --fuzz`.
+#[must_use]
+pub fn falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffCase> {
+    generator::generate_falsify_chaos_cases(seed, count)
+}
+
 /// Collect all [`DiffCase`]s for `suite`.
 #[must_use]
 pub fn collect_cases(suite: DiffSuite, seed: u64, fuzz_count: usize) -> Vec<DiffCase> {
@@ -1121,6 +1158,8 @@ pub fn collect_cases(suite: DiffSuite, seed: u64, fuzz_count: usize) -> Vec<Diff
         DiffSuite::Boundary => boundary_cases(),
         DiffSuite::ErrorFree => error_free_cases(),
         DiffSuite::Fuzz => fuzz_cases(seed, fuzz_count),
+        DiffSuite::ErrorFreeFuzz => error_free_fuzz_cases(seed, fuzz_count),
+        DiffSuite::Regress => Vec::new(),
         DiffSuite::All => {
             let mut all = boundary_cases();
             all.extend(error_free_cases());
@@ -1250,10 +1289,27 @@ mod tests {
         let sq = SqlemmaOutcome::Rows {
             rows: vec![vec![Value::Int(1)]],
             types: vec![TypeName::Int4],
+            error_free: false,
         };
         let pg = PgOutcome::Error("ERROR: boom".into());
         let m = compare_outcomes(&c, &sq, &pg).expect("must report violation");
         assert_eq!(m.kind, MismatchKind::ErrorFreeSoundnessViolation);
+
+        // Even when `case.expect_error_free` is false, `sq.error_free == true` promotes
+        // `SqlemmaOkPgError` to `ErrorFreeSoundnessViolation`.
+        let c2 = case(
+            "fuzz_test",
+            &["CREATE TABLE t(x INT)"],
+            "SELECT +x FROM t",
+            false,
+        );
+        let sq2 = SqlemmaOutcome::Rows {
+            rows: vec![vec![Value::Int(1)]],
+            types: vec![TypeName::Int4],
+            error_free: true,
+        };
+        let m2 = compare_outcomes(&c2, &sq2, &pg).expect("must report violation");
+        assert_eq!(m2.kind, MismatchKind::ErrorFreeSoundnessViolation);
     }
 
     #[test]
@@ -1311,11 +1367,61 @@ mod tests {
     }
 
     #[test]
+    fn error_free_fuzz_cases_are_deterministic_and_parseable() {
+        let a = error_free_fuzz_cases(42, 30);
+        let b = error_free_fuzz_cases(42, 30);
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 30);
+        for c in &a {
+            assert!(c.expect_error_free, "{}: must expect_error_free", c.name);
+            let mut cat = Catalog::default();
+            for stmt_sql in &c.setup {
+                let stmt = parse_statement(stmt_sql)
+                    .unwrap_or_else(|rej| panic!("{}: parse `{stmt_sql}`: {rej:?}", c.name));
+                let planned = plan_statement(&cat, &stmt);
+                if let Action::Apply { edit, .. } = planned.action {
+                    cat.apply(edit);
+                }
+            }
+            if let Err(Reject::Fail(msg)) =
+                parse_statement(&c.query).and_then(|s| query_of(&cat, &s))
+            {
+                panic!("{}: generated invalid SQL `{}`: {msg}", c.name, c.query);
+            }
+        }
+    }
+
+    #[test]
+    fn falsify_chaos_cases_are_deterministic_and_parseable() {
+        let a = falsify_chaos_cases(42, 60);
+        let b = falsify_chaos_cases(42, 60);
+        assert_eq!(a, b);
+        assert_eq!(a.len(), 60);
+        for c in &a {
+            let mut cat = Catalog::default();
+            for stmt_sql in &c.setup {
+                let stmt = parse_statement(stmt_sql)
+                    .unwrap_or_else(|rej| panic!("{}: parse `{stmt_sql}`: {rej:?}", c.name));
+                let planned = plan_statement(&cat, &stmt);
+                if let Action::Apply { edit, .. } = planned.action {
+                    cat.apply(edit);
+                }
+            }
+            if let Err(Reject::Fail(msg)) =
+                parse_statement(&c.query).and_then(|s| query_of(&cat, &s))
+            {
+                panic!("{}: generated invalid SQL `{}`: {msg}", c.name, c.query);
+            }
+        }
+    }
+
+    #[test]
     fn mock_oracle_bag_comparison_works() {
         let c = case("bag", &[], "SELECT 1", false);
         let sq = SqlemmaOutcome::Rows {
             rows: vec![vec![Value::Int(2)], vec![Value::Int(1)]],
             types: vec![TypeName::Int4],
+            error_free: true,
         };
         let mut oracle = MockOracle(vec![PgOutcome::Rows(vec![
             vec![Some("1".into())],

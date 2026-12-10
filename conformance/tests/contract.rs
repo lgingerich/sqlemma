@@ -101,6 +101,15 @@ fn result(types: &[TypeName], rows: Vec<Vec<Value>>) -> ResultSet {
     ResultSet {
         types: types.to_vec(),
         rows,
+        error_free: true,
+    }
+}
+
+fn result_fallible(types: &[TypeName], rows: Vec<Vec<Value>>) -> ResultSet {
+    ResultSet {
+        types: types.to_vec(),
+        rows,
+        error_free: false,
     }
 }
 
@@ -454,7 +463,7 @@ fn every_expression_form_and_operator() {
             },
             width
         )),
-        Ok(result(&types, rows))
+        Ok(result_fallible(&types, rows))
     );
 }
 
@@ -474,7 +483,10 @@ fn refusals_name_what_is_refused() {
             expr: bx(RawExpr::Lit(Literal::Real("1.5".into()))),
             ty: TypeName::Int4,
         })),
-        Ok(result(&[TypeName::Int4], vec![vec![Value::Int(2)]]))
+        Ok(result_fallible(
+            &[TypeName::Int4],
+            vec![vec![Value::Int(2)]]
+        ))
     );
     assert_eq!(
         runner.query(&one(RawExpr::Cast {
@@ -917,7 +929,7 @@ fn let_rel_and_rel_ref_wire_contract() {
     };
     assert_eq!(
         runner.query(&query(cte_plan, 1)),
-        Ok(result(&[TypeName::Int], vec![vec![Value::Int(2)]]))
+        Ok(result_fallible(&[TypeName::Int], vec![vec![Value::Int(2)]]))
     );
     // Out-of-range `relRef` fails.
     assert_eq!(
@@ -1026,7 +1038,7 @@ fn rollup_and_grouping_sets_end_to_end() {
     // Empty table: only the grand-total row with NULL keys and GROUPING masks 1, 1, 3.
     assert_eq!(
         runner.query(&rollup_q),
-        Ok(result(
+        Ok(result_fallible(
             &rollup_types,
             vec![rollup_row(None, None, 1, 1, 3, None, 0)]
         ))
@@ -1054,7 +1066,7 @@ fn rollup_and_grouping_sets_end_to_end() {
 
     assert_eq!(
         runner.query(&rollup_q),
-        Ok(result(
+        Ok(result_fallible(
             &rollup_types,
             vec![
                 rollup_row(Some(1), Some("x"), 0, 0, 0, Some(10), 1),
@@ -1123,7 +1135,7 @@ fn grouping_sets_complementary_nulls_end_to_end() {
     };
     assert_eq!(
         runner.query(&gsets_q),
-        Ok(result(
+        Ok(result_fallible(
             &[
                 TypeName::Int4,
                 TypeName::Text,
@@ -1213,7 +1225,7 @@ fn window_functions_end_to_end() {
     };
     assert_eq!(
         runner.query(&q),
-        Ok(result(
+        Ok(result_fallible(
             &[
                 TypeName::Text,
                 TypeName::Int4,
@@ -1256,7 +1268,7 @@ fn window_rollup_end_to_end() {
     };
     assert_eq!(
         runner.query(&rq),
-        Ok(result(
+        Ok(result_fallible(
             &[
                 TypeName::Text,
                 TypeName::Int4,
@@ -1292,8 +1304,14 @@ fn diff_pg_boundary_and_error_free_suites_run_cleanly_on_sqlemma() {
         let out = conformance::diff_pg::eval_sqlemma(&mut runner, &c)
             .unwrap_or_else(|e| panic!("{}: runner error: {e}", c.name));
         assert!(
-            matches!(out, conformance::diff_pg::SqlemmaOutcome::Rows { .. }),
-            "{}: error-free case did not return Rows on sqlemma: {out:?}",
+            matches!(
+                out,
+                conformance::diff_pg::SqlemmaOutcome::Rows {
+                    error_free: true,
+                    ..
+                }
+            ),
+            "{}: error-free case did not return error_free=true Rows on sqlemma: {out:?}",
             c.name
         );
     }

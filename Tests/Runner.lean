@@ -202,20 +202,20 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":12}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":13}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
-  = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 
 /-! ## Rendering of results -/
 
 #guard answer (query (select [int (-9223372036854775808), txt "q\"\\\n", bool false, bool true]) 4)
-  = r#"{"rows":{"rows":[[-9223372036854775808,"q\"\\\n",false,true]],"types":["int","text","bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[-9223372036854775808,"q\"\\\n",false,true]],"types":["int","text","bool","bool"]}}"#
 #guard answer (query (values 1 [[int 1], [nul]]) 1)
-  = r#"{"rows":{"rows":[[1],[null]],"types":["int"]}}"#
-#guard answer (query (values 0 [[], []]) 0) = r#"{"rows":{"rows":[[],[]],"types":[]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[null]],"types":["int"]}}"#
+#guard answer (query (values 0 [[], []]) 0) = r#"{"rows":{"errorFree":true,"rows":[[],[]],"types":[]}}"#
 #guard withT (query (scan "t") 2)
-  = r#"{"rows":{"rows":[[1,"a"],[null,"b"],[3,null],[1,"a"]],"types":["int","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"a"],[null,"b"],[3,null],[1,"a"]],"types":["int","text"]}}"#
 
 /-! ## Typing of `NULL` -/
 
@@ -227,27 +227,27 @@ changes with any message shape, on both sides. -/
 #guard answer (query (setOp "union" true (select [nul]) (select [nul])) 1)
   = unsupported "untyped NULL"
 #guard answer (query (setOp "union" true (select [int 1]) (select [nul])) 1)
-  = r#"{"rows":{"rows":[[1],[null]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[null]],"types":["int"]}}"#
 -- Type-independent positions: `IS NULL`, `=`, `IS NOT DISTINCT FROM` and strict
 -- comparisons assign a default type when their operands are untyped `NULL`s.
 #guard answer (query (select [un "isNull" nul, bin "eq" nul nul, bin "notDistinct" nul nul,
     op "lt" [nul, nul], op "ne" [nul, nul]]) 5)
-  = r#"{"rows":{"rows":[[true,null,true,null,null]],"types":["bool","bool","bool","bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true,null,true,null,null]],"types":["bool","bool","bool","bool","bool"]}}"#
 #guard answer (query (select [un "isNull" (bin "coalesce" nul nul),
     bin "eq" (ite (bool true) nul nul) nul, op "le" [bin "coalesce" nul nul, nul]]) 3)
-  = r#"{"rows":{"rows":[[true,null,null]],"types":["bool","bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true,null,null]],"types":["bool","bool","bool"]}}"#
 -- One `NULL` side (including a `NULL`-only `coalesce`/`ite`) takes the other side's type.
 #guard answer (query (select [bin "eq" (int 1) nul, bin "notDistinct" nul (txt "a"),
     bin "eq" (bin "coalesce" nul nul) (int 1)]) 3)
-  = r#"{"rows":{"rows":[[null,false,null]],"types":["bool","bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[null,false,null]],"types":["bool","bool","bool"]}}"#
 #guard answer (query (select [ite (bool false) nul (txt "x"), bin "coalesce" nul (int 2)]) 2)
-  = r#"{"rows":{"rows":[["x",2]],"types":["text","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["x",2]],"types":["text","int"]}}"#
 #guard answer (query (select [ite (bool true) (int 1) nul, ite (bool false) (int 1) nul]) 2)
-  = r#"{"rows":{"rows":[[1,null]],"types":["int","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1,null]],"types":["int","int"]}}"#
 -- Operator arguments: the signature types a `NULL` or `NULL`-only expression.
 #guard answer (query (select [op "add" [nul, int 1], op "lt" [nul, txt "a"],
     op "add" [bin "coalesce" nul nul, int 1], op "neg" [op "add" [int 1, nul]]]) 4)
-  = r#"{"rows":{"rows":[[null,null,null,null]],"types":["int","bool","int","int"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[null,null,null,null]],"types":["int","bool","int","int"]}}"#
 -- Arithmetic whose every argument is an untyped `NULL` has no type: PostgreSQL rejects
 -- `SELECT - NULL` and `SELECT NULL + NULL` ("operator is not unique"), so it is
 -- `unsupported`, also under an operator, a comparison, `IS NULL`, and an insert into a
@@ -264,27 +264,27 @@ changes with any message shape, on both sides. -/
   = [ok, unsupported "untyped NULL"]
 -- Concatenation and the comparisons keep their default on untyped `NULL`s.
 #guard answer (query (select [op "concat" [nul, nul], op "lt" [nul, nul]]) 2)
-  = r#"{"rows":{"rows":[[null,null]],"types":["text","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[null,null]],"types":["text","bool"]}}"#
 -- Predicates: `NULL` is checked at `bool`.
-#guard answer (query (filter (values 1 [[int 1]]) nul) 1) = r#"{"rows":{"rows":[],"types":["int"]}}"#
+#guard answer (query (filter (values 1 [[int 1]]) nul) 1) = r#"{"rows":{"errorFree":true,"rows":[],"types":["int"]}}"#
 #guard answer (query (select [bin "and" nul (bool true), un "not" nul, bin "or" (bool false) nul]) 3)
-  = r#"{"rows":{"rows":[[null,null,null]],"types":["bool","bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[null,null,null]],"types":["bool","bool","bool"]}}"#
 -- `VALUES`: a column takes the type of its first typed cell.
 #guard answer (query (values 2 [[nul, txt "a"], [int 2, nul]]) 2)
-  = r#"{"rows":{"rows":[[null,"a"],[2,null]],"types":["int","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[null,"a"],[2,null]],"types":["int","text"]}}"#
 -- `INSERT`: the target column types `NULL`s in `VALUES`, `project` and nested branches.
 #guard session [create "u" ["int", "text"],
     insert "u" [0, 1] (values 2 [[nul, nul]]) 2,
     insert "u" [1, 0] (select [nul, ite (bool true) nul nul]) 2,
     query (scan "u") 2]
-  = [ok, ok, ok, r#"{"rows":{"rows":[[null,null],[null,null]],"types":["int","text"]}}"#]
+  = [ok, ok, ok, r#"{"rows":{"errorFree":true,"rows":[[null,null],[null,null]],"types":["int","text"]}}"#]
 
 /-! ## Operators, functions and casts -/
 
 #guard answer (query (select [op "lt" [txt "a", txt "b"], op "ge" [bool false, bool true],
     op "ne" [int 1, int 1], op "concat" [txt "a", txt "b"], op "pos" [int 5], op "neg" [int 5],
     op "mod" [int (-7), int 2]]) 7)
-  = r#"{"rows":{"rows":[[true,false,false,"ab",5,-5,-1]],"types":["bool","bool","bool","text","int","int","int"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[true,false,false,"ab",5,-5,-1]],"types":["bool","bool","bool","text","int","int","int"]}}"#
 -- A SQL function call never reaches an operator, even under an operator's name:
 -- `SELECT add(1, 2)` is a call of a function `Postgres` lacks.
 #guard answer (query (select [call "add" [int 1, int 2]]) 1) = unsupported "function add/2"
@@ -313,21 +313,21 @@ changes with any message shape, on both sides. -/
 #guard answer (query (select [json% {"cast": {"expr": $(int 1), "ty": "real", "extra": 1}}]) 1)
   = malformed "unknown field `extra` in `cast`"
 #guard answer (query (select [int4 7, real "1.5"]) 2)
-  = r#"{"rows":{"rows":[[7,{"real":4609434218613702656}]],"types":["int4","real"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[7,{"real":4609434218613702656}]],"types":["int4","real"]}}"#
 -- Widening: `int4 + int` → `int`, `int4 + real` → `real`, `int + real` → `real`.
 #guard answer (query (select [op "add" [int4 1, int 2], op "add" [int4 1, real "0.5"],
     op "add" [int 2, real "0.5"]]) 3)
-  = r#"{"rows":{"rows":[[3,{"real":4609434218613702656},{"real":4612811918334230528}]],"types":["int","real","real"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[3,{"real":4609434218613702656},{"real":4612811918334230528}]],"types":["int","real","real"]}}"#
 -- `VALUES` and `UNION ALL` widen to the common numeric type.
 #guard answer (query (values 1 [[int4 1], [real "1.5"]]) 1)
-  = r#"{"rows":{"rows":[[{"real":4607182418800017408}],[{"real":4609434218613702656}]],"types":["real"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"real":4607182418800017408}],[{"real":4609434218613702656}]],"types":["real"]}}"#
 #guard answer (query (setOp "union" true (select [int4 1]) (select [int 2])) 1)
-  = r#"{"rows":{"rows":[[1],[2]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[2]],"types":["int"]}}"#
 -- Explicit casts: numeric casts work (including round-half-to-even and overflow errors);
 -- non-numeric casts are `unsupported`.
 #guard answer (query (select [cast (real "2.5") "int4", cast (real "3.5") "int4",
     cast (int 42) "int4", cast nul "real"]) 4)
-  = r#"{"rows":{"rows":[[2,4,42,null]],"types":["int4","int4","int4","real"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[2,4,42,null]],"types":["int4","int4","int4","real"]}}"#
 #guard answer (query (select [cast (int 3000000000) "int4"]) 1) = r#"{"error":null}"#
 #guard answer (query (select [cast (int 1) "text"]) 1) = unsupported "cast int to text"
 #guard answer (query (select [op "mod" [real "5.0", real "2.0"]]) 1) = unsupported "operator mod on real"
@@ -336,7 +336,7 @@ changes with any message shape, on both sides. -/
     insert "n" [0, 1] (values 2 [[real "2.5", int4 1]]) 2,
     insert "n" [0] (values 1 [[int 3000000000]]) 1,
     query (scan "n") 2]
-  = [ok, ok, r#"{"error":null}"#, r#"{"rows":{"rows":[[2,{"real":4607182418800017408}]],"types":["int4","real"]}}"#]
+  = [ok, ok, r#"{"error":null}"#, r#"{"rows":{"errorFree":true,"rows":[[2,{"real":4607182418800017408}]],"types":["int4","real"]}}"#]
 
 /-! ## `IN (list)` -/
 
@@ -346,7 +346,7 @@ def inList (x : Json) (items : List Json) : Json := json% {"inList": {"expr": $(
 #guard answer (query (select [inList (int4 1) [int4 2, int4 1], inList (int4 1) [int4 2],
     inList (int4 1) [int4 2, nul], inList (int4 1) [nul, int4 1], inList nul [int4 1, int4 2],
     un "not" (inList (int4 1) [int4 2, nul]), inList nul [nul, nul]]) 7)
-  = r#"{"rows":{"rows":[[true,false,null,true,null,null,null]],"types":["bool","bool","bool","bool","bool","bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true,false,null,true,null,null,null]],"types":["bool","bool","bool","bool","bool","bool","bool"]}}"#
 -- Error-strict: every item is evaluated, even after a match.
 #guard answer (query (select [inList (int4 1) [int4 1, op "div" [int4 1, int4 0]]]) 1)
   = r#"{"error":null}"#
@@ -355,14 +355,14 @@ def inList (x : Json) (items : List Json) : Json := json% {"inList": {"expr": $(
 -- alone, as an `int`, it does not.
 #guard answer (query (select [inList (int 9007199254740993) [int 9007199254740992, real "0.5"],
     inList (int 9007199254740993) [int 9007199254740992]]) 2)
-  = r#"{"rows":{"rows":[[true,false]],"types":["bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true,false]],"types":["bool","bool"]}}"#
 -- An item that reads the current row is compared with `x` on its own, at the pair's
 -- common type (`int`), so the same `2^53` read from a column does not match.
 #guard answer (query (project (values 1 [[int 9007199254740992]])
     [inList (int 9007199254740993) [col 0, real "0.5"]]) 1)
-  = r#"{"rows":{"rows":[[false]],"types":["bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[false]],"types":["bool"]}}"#
 #guard withT (query (project (scan "t") [inList (col 0) [int4 2, col 0], inList (col 1) [txt "a"]]) 2)
-  = r#"{"rows":{"rows":[[true,true],[null,false],[true,null],[true,true]],"types":["bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true,true],[null,false],[true,null],[true,true]],"types":["bool","bool"]}}"#
 #guard answer (query (select [inList (int4 1) [txt "a", int4 1]]) 1)
   = unsupported "implicit cast text to int4"
 #guard answer (query (select [inList (int4 1) []]) 1) = fail "IN with an empty list"
@@ -381,7 +381,7 @@ def quantQ (q : String) (p pred : Json) : Json :=
   matches .ok (.query ⟨.project _ [.quant .any (.scan "t") (.lit "bool" _)], [], none, 0, 1⟩)
 -- A scalar subquery: `NULL` on no row, its value on one, an error on two.
 #guard answer (query (select [scalarQ (select [int4 7]), scalarQ (filter (select [int 1]) (bool false))]) 2)
-  = r#"{"rows":{"rows":[[7,null]],"types":["int4","int"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[7,null]],"types":["int4","int"]}}"#
 #guard answer (query (select [scalarQ (values 1 [[int 1], [int 1]])]) 1) = r#"{"error":null}"#
 -- The expected type reaches a `NULL` the subquery selects.
 #guard withT (insert "t" [0] (select [scalarQ (select [nul])]) 1) = ok
@@ -390,17 +390,17 @@ def quantQ (q : String) (p pred : Json) : Json :=
     quantQ "any" (values 1 [[int 2], [nul]]) (bin "eq" (int 1) (colAt 0 0)),
     un "not" (quantQ "any" (values 1 [[int 2], [nul]]) (bin "eq" (int 1) (colAt 0 0))),
     quantQ "all" (filter (select [int 1]) (bool false)) (op "lt" [int 1, colAt 0 0])]) 4)
-  = r#"{"rows":{"rows":[[true,null,null,true]],"types":["bool","bool","bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true,null,null,true]],"types":["bool","bool","bool","bool"]}}"#
 -- Correlation: depth 1 inside the subquery's filter is the row of `t`.
 #guard withT (query (project (scan "t")
     [scalarQ (filter (values 1 [[int 1], [int 3]]) (bin "eq" (colAt 0 0) (colAt 1 0)))]) 1)
-  = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 #guard withT (query (filter (scan "t") (quantQ "any" (values 1 [[int 3]])
     (bin "eq" (colAt 1 0) (colAt 0 0)))) 1)
-  = r#"{"rows":{"rows":[[3]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[3]],"types":["int"]}}"#
 -- The comparison of `IN (subquery)` is typed like any `=`: at the common type.
 #guard answer (query (select [quantQ "any" (select [real "1.0"]) (bin "eq" (int4 1) (colAt 0 0))]) 1)
-  = r#"{"rows":{"rows":[[true]],"types":["bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true]],"types":["bool"]}}"#
 #guard answer (query (select [scalarQ (select [int 1, int 2])]) 1)
   = fail "a scalar subquery returns 2 columns"
 #guard answer (query (select [quantQ "some" (scan "t") (bool true)]) 1)
@@ -433,37 +433,37 @@ def quantQ (q : String) (p pred : Json) : Json :=
 
 -- Filter, join (columns of the concatenated row), distinct, union all.
 #guard withT (query (project (filter (scan "t") (bin "eq" (col 0) (int 1))) [col 1]) 1)
-  = r#"{"rows":{"rows":[["a"],["a"]],"types":["text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["a"],["a"]],"types":["text"]}}"#
 #guard withT (query (project (join "inner" (scan "t") (values 1 [[int 3]]) (bin "eq" (col 0) (col 2)))
     [col 1, col 2]) 2)
-  = r#"{"rows":{"rows":[[null,3]],"types":["text","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[null,3]],"types":["text","int"]}}"#
 #guard withT (query (distinct (scan "t")) 2)
-  = r#"{"rows":{"rows":[[1,"a"],[null,"b"],[3,null]],"types":["int","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"a"],[null,"b"],[3,null]],"types":["int","text"]}}"#
 #guard withT (query (setOp "union" true (select [int 7, txt "z"]) (scan "t")) 1)
-  = r#"{"rows":{"rows":[[7],[1],[null],[3],[1]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[7],[1],[null],[3],[1]],"types":["int"]}}"#
 -- Outer joins (`LEFT`, `FULL`), `INTERSECT` / `EXCEPT` (`ALL` and `DISTINCT`), and inner `LIMIT`.
 #guard withT (query (project (join "left" (scan "t") (values 1 [[int 3]]) (bin "eq" (col 0) (col 2)))
     [col 0, col 2]) 2)
-  = r#"{"rows":{"rows":[[3,3],[1,null],[null,null],[1,null]],"types":["int","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[3,3],[1,null],[null,null],[1,null]],"types":["int","int"]}}"#
 #guard withT (query (project (join "full" (values 1 [[int 1], [int 2]]) (values 1 [[int 2], [int 3]])
     (bin "eq" (col 0) (col 1))) [col 0, col 1]) 2)
-  = r#"{"rows":{"rows":[[2,2],[1,null],[null,3]],"types":["int","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[2,2],[1,null],[null,3]],"types":["int","int"]}}"#
 #guard withT (query (setOp "union" false (select [int 1, txt "a"]) (scan "t")) 2)
-  = r#"{"rows":{"rows":[[1,"a"],[null,"b"],[3,null]],"types":["int","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"a"],[null,"b"],[3,null]],"types":["int","text"]}}"#
 #guard withT (query (setOp "intersect" true (values 1 [[int 1], [int 1], [int 1]])
     (project (scan "t") [col 0])) 1)
-  = r#"{"rows":{"rows":[[1],[1]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[1]],"types":["int"]}}"#
 #guard withT (query (setOp "intersect" false (values 1 [[int 1], [int 1], [int 1]])
     (project (scan "t") [col 0])) 1)
-  = r#"{"rows":{"rows":[[1]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1]],"types":["int"]}}"#
 #guard withT (query (setOp "except" true (values 1 [[int 1], [int 1], [int 1], [int 9]])
     (project (scan "t") [col 0])) 1)
-  = r#"{"rows":{"rows":[[1],[9]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[9]],"types":["int"]}}"#
 #guard withT (query (setOp "except" false (values 1 [[int 1], [int 1], [int 1], [int 9], [int 9]])
     (project (scan "t") [col 0])) 1)
-  = r#"{"rows":{"rows":[[9]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[9]],"types":["int"]}}"#
 #guard withT (query (limit (scan "t") [key 0 false false] (some 2) 1) 1)
-  = r#"{"rows":{"rows":[[1],[3]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[3]],"types":["int"]}}"#
 -- Aggregates: scalar (`GROUP BY` none), grouped, `DISTINCT`, `FILTER`, `COUNT(*)`, empty input, errors.
 #guard parseRequest (query (aggregate (scan "t") (some [0]) [aggCall "countStar" []]) 2)
   matches .ok (.query ⟨.aggregate (.scan "t") (some [0]) [⟨"countStar", [], false, none, []⟩], [], none, 0, 2⟩)
@@ -472,25 +472,25 @@ def quantQ (q : String) (p pred : Json) : Json :=
 #guard answer (query (aggregate (scan "t") none [json% {"op": "countStar", "args": [], "distinct": false, "filter": null, "order": [], "extra": 1}]) 1)
   = malformed "unknown field `extra` in an aggregate call"
 #guard withT (query (aggregate (scan "t") none [aggCall "countStar" [], aggCall "count" [0], aggCall "count" [0] true, aggCall "min" [0], aggCall "max" [1]]) 5)
-  = r#"{"rows":{"rows":[[4,3,2,1,"b"]],"types":["int","int","int","int","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[4,3,2,1,"b"]],"types":["int","int","int","int","text"]}}"#
 #guard withT (query (aggregate (filter (scan "t") (bool false)) none [aggCall "countStar" [], aggCall "count" [0], aggCall "min" [0]]) 3)
-  = r#"{"rows":{"rows":[[0,0,null]],"types":["int","int","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[0,0,null]],"types":["int","int","int"]}}"#
 #guard withT (query (aggregate (scan "t") (some [0]) [aggCall "countStar" [], aggCall "max" [1]]) 3 [key 0 false false])
-  = r#"{"rows":{"rows":[[1,2,"a"],[3,1,null],[null,1,"b"]],"types":["int","int","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1,2,"a"],[3,1,null],[null,1,"b"]],"types":["int","int","text"]}}"#
 #guard withT (query (aggregate (filter (scan "t") (bool false)) (some [0]) [aggCall "countStar" []]) 2)
-  = r#"{"rows":{"rows":[],"types":["int","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[],"types":["int","int"]}}"#
 -- `COUNT(NULL)` and `FILTER (WHERE NULL)` type via expected types; `SUM(text)` / `MIN(bool)` are `unsupported`.
 #guard answer (query (aggregate (select [nul, nul]) none [aggCall "count" [0] false (some 1)]) 1)
-  = r#"{"rows":{"rows":[[0]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[0]],"types":["int"]}}"#
 #guard withT (query (aggregate (scan "t") none [aggCall "sum" [1]]) 1) = unsupported "aggregate sum on text"
 #guard answer (query (aggregate (select [bool true]) none [aggCall "min" [0]]) 1) = unsupported "aggregate min on bool"
 -- `SUM(int4)` returns `int`, `AVG(int4)` / `SUM(int)` return `numeric`.
 #guard answer (query (aggregate (values 1 [[int4 1], [int4 2], [nul]]) none [aggCall "sum" [0], aggCall "avg" [0]]) 2)
-  = r#"{"rows":{"rows":[[3,{"numeric":"1.5000000000000000"}]],"types":["int","numeric"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[3,{"numeric":"1.5000000000000000"}]],"types":["int","numeric"]}}"#
 -- Ordering on a column that is not returned, with `NULLS LAST`, offset and fetch.
 #guard withT (query (project (scan "t") [col 1, col 0]) 1 [key 1 true false] (some 2) 1)
-  = r#"{"rows":{"rows":[["a"],["a"]],"types":["text"]}}"#
-#guard withT (query (scan "t") 1 [key 0 false true]) = r#"{"rows":{"rows":[[null],[1],[1],[3]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["a"],["a"]],"types":["text"]}}"#
+#guard withT (query (scan "t") 1 [key 0 false true]) = r#"{"rows":{"errorFree":true,"rows":[[null],[1],[1],[3]],"types":["int"]}}"#
 -- Runtime errors (division/remainder by zero, 64-bit overflow) are `error`.
 #guard answer (query (select [op "div" [int 1, int 0]]) 1) = r#"{"error":null}"#
 #guard answer (query (select [op "mod" [int 1, int 0]]) 1) = r#"{"error":null}"#
@@ -501,15 +501,15 @@ def quantQ (q : String) (p pred : Json) : Json :=
 -- An insert with permuted columns; the unlisted column is `NULL`.
 #guard session [create "u" ["int", "text", "bool"], insert "u" [2, 0] (select [bool true, int 5]) 2,
     query (scan "u") 3]
-  = [ok, ok, r#"{"rows":{"rows":[[5,null,true]],"types":["int","text","bool"]}}"#]
+  = [ok, ok, r#"{"rows":{"errorFree":true,"rows":[[5,null,true]],"types":["int","text","bool"]}}"#]
 -- An insert from a query over another table.
 #guard last (setup ++ [create "u" ["text"], insert "u" [0] (project (scan "t") [col 1]) 1,
     query (scan "u") 1])
-  = r#"{"rows":{"rows":[["a"],["b"],[null],["a"]],"types":["text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["a"],["b"],[null],["a"]],"types":["text"]}}"#
 -- Successive inserts keep insertion order, across and within inserts.
 #guard last (setup ++ [insert "t" [0] (values 1 [[int 5], [int 6]]) 1,
     insert "t" [0] (select [int 7]) 1, query (scan "t") 1])
-  = r#"{"rows":{"rows":[[1],[null],[3],[1],[5],[6],[7]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1],[5],[6],[7]],"types":["int"]}}"#
 -- Creating an existing table, dropping or inserting into a missing one, and bad
 -- insert positions fail.
 #guard session [create "u" ["int"], create "u" ["text"]] = [ok, fail "table u already exists"]
@@ -533,13 +533,13 @@ def quantQ (q : String) (p pred : Json) : Json :=
 -- A runtime error in the middle of an insert adds no row.
 #guard (session (setup ++ [insert "t" [0] (values 1 [[int 9], [op "div" [int 1, int 0]]]) 1,
     query (scan "t") 1])).drop 2
-  = [r#"{"error":null}"#, r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#]
+  = [r#"{"error":null}"#, r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#]
 -- So does an unsupported insert, a failed create and a malformed line.
 #guard (session (setup ++ [insert "t" [1] (select [int 1]) 1, create "t" ["int"], "{",
     query (project (scan "t") [col 1]) 1])).drop 2
   = [unsupported "implicit cast int to text", fail "table t already exists",
      malformed "offset 1: unexpected end of input",
-     r#"{"rows":{"rows":[["a"],["b"],[null],["a"]],"types":["text"]}}"#]
+     r#"{"rows":{"errorFree":true,"rows":[["a"],["b"],[null],["a"]],"types":["text"]}}"#]
 
 /-! ## The resource guard -/
 
@@ -550,14 +550,14 @@ def selfJoin : String :=
 -- The bound is the largest intermediate count: here the 4 × 4 join, although the
 -- filter keeps no row.
 #guard last (setup ++ [selfJoin]) (maxRows := 15) = r#"{"tooLarge":16}"#
-#guard last (setup ++ [selfJoin]) (maxRows := 16) = r#"{"rows":{"rows":[],"types":["int"]}}"#
+#guard last (setup ++ [selfJoin]) (maxRows := 16) = r#"{"rows":{"errorFree":true,"rows":[],"types":["int"]}}"#
 -- `values` counts its rows; `project` and `distinct` keep their input's bound.
 #guard last [query (distinct (project (values 1 [[int 1], [int 2]]) [col 0])) 1] (maxRows := 1)
   = r#"{"tooLarge":2}"#
 -- Unions add; a too-large insert changes nothing.
 #guard (session (setup ++ [insert "t" [0, 1] (setOp "union" true (scan "t") (scan "t")) 2,
     query (scan "t") 1]) (maxRows := 7)).drop 2
-  = [r#"{"tooLarge":8}"#, r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#]
+  = [r#"{"tooLarge":8}"#, r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#]
 -- An unsupported query reports its reason, not the bound.
 #guard last (setup ++ [query (join "inner" (scan "t") (scan "t") (call "ceil" [int 1])) 1])
     (maxRows := 1) = unsupported "function ceil/1"
@@ -566,7 +566,7 @@ def selfJoin : String :=
 #guard last (setup ++ [query (filter (scan "t") (quantQ "any" (scan "t") (bool true))) 1])
     (maxRows := 15) = r#"{"tooLarge":16}"#
 #guard last (setup ++ [query (filter (scan "t") (quantQ "any" (scan "t") (bool true))) 1])
-    (maxRows := 16) = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
+    (maxRows := 16) = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 
 /-! ## Falsification requests
 
@@ -609,7 +609,7 @@ def splitJoin : Json :=
     (maxRows := 4)
   = r#"{"falsified":{"probes":[{"checked":1,"name":"joinComm","relation":"equiv","skipped":0,"violated":0},{"checked":0,"name":"dropFilter","relation":"equiv","skipped":0,"violated":0}],"violations":[]}}"#
 #guard (session (setup ++ [falsifyReq splitJoin 1 100, query (scan "t") 1])).getLastD ""
-  = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 -- A query that does not elaborate answers as a `query` request does.
 #guard answer (falsifyReq (scan "nope") 0 100) = fail "unknown table nope"
 #guard withT (falsifyReq (project (scan "t") [call "ceil" [int 1]]) 1 100)
@@ -652,22 +652,22 @@ def setupBpchar : List String :=
 
 -- `bpchar` table creation, `text → bpchar` assignment cast on `INSERT`, rendering
 #guard last (setupBpchar ++ [query (scan "b") 2])
-  = r#"{"rows":{"rows":[["ab   ","x"],["ab","y"],[null,"z"]],"types":["bpchar","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["ab   ","x"],["ab","y"],[null,"z"]],"types":["bpchar","text"]}}"#
 -- `bpchar` = `text` promotes `bpchar` to `text` via `bpcharToText` (stripping trailing spaces)
 #guard last (setupBpchar ++ [query (project (scan "b") [bin "eq" (col 0) (txt "ab")]) 1])
-  = r#"{"rows":{"rows":[[true],[true],[null]],"types":["bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true],[true],[null]],"types":["bool"]}}"#
 -- `bpchar || text` strips trailing spaces from `bpchar` via `bpcharToText`
 #guard last (setupBpchar ++ [query (project (scan "b") [op "concat" [col 0, col 1]]) 1])
-  = r#"{"rows":{"rows":[["abx"],["aby"],[null]],"types":["text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["abx"],["aby"],[null]],"types":["text"]}}"#
 -- `COALESCE(bpchar, 'none')` resolves the string literal to `bpchar` (PostgreSQL `unknown` resolution)
 #guard last (setupBpchar ++ [query (project (scan "b") [bin "coalesce" (col 0) (txt "none")]) 1])
-  = r#"{"rows":{"rows":[["ab   "],["ab"],["none"]],"types":["bpchar"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["ab   "],["ab"],["none"]],"types":["bpchar"]}}"#
 -- `DISTINCT` and `GROUP BY` on `bpchar` collapse trailing-space variants
 #guard last (setupBpchar ++ [query (distinct (project (scan "b") [col 0])) 1])
-  = r#"{"rows":{"rows":[["ab   "],[null]],"types":["bpchar"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["ab   "],[null]],"types":["bpchar"]}}"#
 -- `COUNT`, `MIN`, `MAX` on `bpchar`; `SUM` rejected
 #guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "count" [0], aggCall "min" [0], aggCall "max" [0]]) 3])
-  = r#"{"rows":{"rows":[[2,"ab   ","ab   "]],"types":["int","bpchar","bpchar"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[2,"ab   ","ab   "]],"types":["int","bpchar","bpchar"]}}"#
 #guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "sum" [0]]) 1])
   = unsupported "aggregate sum on bpchar"
 
@@ -680,19 +680,19 @@ def setupNumeric : List String :=
 
 -- `numeric` table creation, scale-preserving rendering as `{"numeric": "..."}`
 #guard last (setupNumeric ++ [query (scan "n") 2])
-  = r#"{"rows":{"rows":[[{"numeric":"1.0"},2],[{"numeric":"1.00"},3],[null,4]],"types":["numeric","int4"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"1.0"},2],[{"numeric":"1.00"},3],[null,4]],"types":["numeric","int4"]}}"#
 -- `numeric + int4` promotes `int4` to `numeric`
 #guard last (setupNumeric ++ [query (project (scan "n") [op "add" [col 0, col 1]]) 1])
-  = r#"{"rows":{"rows":[[{"numeric":"3.0"}],[{"numeric":"4.00"}],[null]],"types":["numeric"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"3.0"}],[{"numeric":"4.00"}],[null]],"types":["numeric"]}}"#
 -- `numeric + real` promotes `numeric` to `real`
 #guard last [query (select [op "add" [numeric "1.5", real "0.5"]]) 1]
-  = r#"{"rows":{"rows":[[{"real":4611686018427387904}]],"types":["real"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[{"real":4611686018427387904}]],"types":["real"]}}"#
 -- `DISTINCT` collapses `1.0` and `1.00`
 #guard last (setupNumeric ++ [query (distinct (project (scan "n") [col 0])) 1])
-  = r#"{"rows":{"rows":[[{"numeric":"1.0"}],[null]],"types":["numeric"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"1.0"}],[null]],"types":["numeric"]}}"#
 -- `SUM` and `AVG` on `numeric` (`select_div_scale`: `2.00 / 2 = 1.00000000000000000000`)
 #guard last (setupNumeric ++ [query (aggregate (scan "n") none [aggCall "sum" [0], aggCall "avg" [0]]) 2])
-  = r#"{"rows":{"rows":[[{"numeric":"2.00"},{"numeric":"1.00000000000000000000"}]],"types":["numeric","numeric"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"2.00"},{"numeric":"1.00000000000000000000"}]],"types":["numeric","numeric"]}}"#
 
 /-! ### `date`, `timestamp`, `interval`, and `extract` (M5.3) -/
 
@@ -704,17 +704,17 @@ def setupTemporal : List String :=
 
 -- Rendering of `date`, `timestamp`, and `interval`
 #guard last (setupTemporal ++ [query (scan "d") 3])
-  = r#"{"rows":{"rows":[[{"date":"1998-09-02"},{"timestamp":"2024-01-31 12:30:00"},{"interval":{"days":90,"months":0,"usec":0}}],[{"date":"1998-09-03"},null,{"interval":{"days":0,"months":0,"usec":86400000000}}]],"types":["date","timestamp","interval"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"date":"1998-09-02"},{"timestamp":"2024-01-31 12:30:00"},{"interval":{"days":90,"months":0,"usec":0}}],[{"date":"1998-09-03"},null,{"interval":{"days":0,"months":0,"usec":86400000000}}]],"types":["date","timestamp","interval"]}}"#
 -- TPC-H Q1 pattern: `date <= date '1998-12-01' - interval '90' day` (implicit `date → timestamp` promotion)
 #guard last (setupTemporal ++ [query (project (scan "d")
     [op "le" [col 0, op "sub" [date "1998-12-01", interval 0 90 0]]]) 1])
-  = r#"{"rows":{"rows":[[true],[false]],"types":["bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[true],[false]],"types":["bool"]}}"#
 -- `EXTRACT(YEAR FROM date)` returns `numeric`
 #guard last (setupTemporal ++ [query (project (scan "d") [op "extract_year" [col 0]]) 1])
-  = r#"{"rows":{"rows":[[{"numeric":"1998"}],[{"numeric":"1998"}]],"types":["numeric"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"1998"}],[{"numeric":"1998"}]],"types":["numeric"]}}"#
 -- Explicit `CAST(timestamp AS date)`
 #guard last (setupTemporal ++ [query (project (scan "d") [cast (col 1) "date"]) 1])
-  = r#"{"rows":{"rows":[[{"date":"2024-01-31"}],[null]],"types":["date"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"date":"2024-01-31"}],[null]],"types":["date"]}}"#
 
 /-! ### `LIKE` and `SUBSTRING` (M5.4) -/
 
@@ -724,10 +724,10 @@ def setupTemporal : List String :=
      op "like_escape" [col 0, txt "a!b", txt "!"],
      op "substring_from" [col 0, int4 2],
      op "substring_from_for" [col 0, int4 1, int4 2]]) 4])
-  = r#"{"rows":{"rows":[[false,false,"b","ab"],[true,true,"b","ab"],[null,null,null,null]],"types":["bool","bool","text","text"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[false,false,"b","ab"],[true,true,"b","ab"],[null,null,null,null]],"types":["bool","bool","text","text"]}}"#
 -- Errors: reached trailing escape, multi-character escape, negative substring length
 #guard answer (query (select [op "like" [txt "ab", txt "a\\"]]) 1) = r#"{"error":null}"#
-#guard answer (query (select [op "like" [txt "a", txt "a\\"]]) 1) = r#"{"rows":{"rows":[[false]],"types":["bool"]}}"#
+#guard answer (query (select [op "like" [txt "a", txt "a\\"]]) 1) = r#"{"rows":{"errorFree":false,"rows":[[false]],"types":["bool"]}}"#
 #guard answer (query (select [op "like_escape" [txt "a", txt "a", txt "ab"]]) 1) = r#"{"error":null}"#
 #guard answer (query (select [op "substring_from_for" [txt "abc", int4 1, int4 (-1)]]) 1) = r#"{"error":null}"#
 
@@ -745,24 +745,24 @@ def setupTemporal : List String :=
 #guard withT (query (letRel (filter (scan "t") (un "not" (un "isNull" (col 0))))
     (project (join "inner" (relRef 0) (relRef 0) (bin "eq" (col 0) (col 2))) [col 0, col 3])) 2
     [key 0 false false])
-  = r#"{"rows":{"rows":[[1,"a"],[1,"a"],[1,"a"],[1,"a"],[3,null]],"types":["int","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"a"],[1,"a"],[1,"a"],[1,"a"],[3,null]],"types":["int","text"]}}"#
 -- Chained CTEs: second CTE references first (`relRef 0`), body references both (`relRef 0` and `relRef 1`)
 #guard answer (query (letRel (values 1 [[int 1], [int 2]])
     (letRel (project (relRef 0) [op "add" [col 0, int 10]])
       (setOp "union" true (relRef 1) (relRef 0)))) 1 [key 0 false false])
-  = r#"{"rows":{"rows":[[1],[2],[11],[12]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[1],[2],[11],[12]],"types":["int"]}}"#
 -- TPC-H Q15 shape: CTE referenced in outer `FROM` and inside a scalar subquery in `WHERE`
 -- (skipping the `.row` frame introduced by `filter`)
 #guard withT (query (letRel (project (filter (scan "t") (un "not" (un "isNull" (col 0)))) [col 0])
     (filter (relRef 0)
       (bin "eq" (col 0) (scalarQ (aggregate (relRef 0) none [aggCall "max" [0]]))))) 1)
-  = r#"{"rows":{"rows":[[3]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[3]],"types":["int"]}}"#
 -- `WITH` inside a correlated subquery: `relRef 0` resolves to inner CTE while `colAt 1 0`
 -- skips the `.rel` frame to read the outer row of `t`
 #guard withT (query (project (scan "t")
     [scalarQ (letRel (values 1 [[int 1], [int 3]])
       (filter (relRef 0) (bin "eq" (colAt 0 0) (colAt 1 0))))]) 1)
-  = r#"{"rows":{"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
 -- Expected types propagate through `letRel` to its body
 #guard withT (insert "t" [0] (letRel (values 1 [[int 1]]) (project (relRef 0) [nul])) 1) = ok
 -- Strictness: a runtime error in an unreferenced CTE still errors
@@ -773,7 +773,7 @@ def setupTemporal : List String :=
 
 -- Explicit `CAST(text AS date)` including 1-digit month (TPC-DS Q94/Q95) and invalid date error
 #guard answer (query (select [cast (txt "1999-2-01") "date", cast (txt " 2024-02-29 ") "date"]) 2)
-  = r#"{"rows":{"rows":[[{"date":"1999-02-01"},{"date":"2024-02-29"}]],"types":["date","date"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[{"date":"1999-02-01"},{"date":"2024-02-29"}]],"types":["date","date"]}}"#
 #guard answer (query (select [cast (txt "not-a-date") "date"]) 1) = r#"{"error":null}"#
 -- Untyped string literal compared with `date` column (`>=`, `<=`, `=`, `IN`)
 #guard last (setupTemporal ++ [query (project (scan "d")
@@ -781,7 +781,7 @@ def setupTemporal : List String :=
      op "le" [txt "1998-09-03", col 0],
      bin "eq" (col 0) (txt "1998-09-02"),
      inList (col 0) [txt "1998-09-02", txt "1998-09-05"]]) 4])
-  = r#"{"rows":{"rows":[[false,false,true,true],[true,true,false,false]],"types":["bool","bool","bool","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[false,false,true,true],[true,true,false,false]],"types":["bool","bool","bool","bool"]}}"#
 -- Non-literal `text` column is NOT implicitly cast to `date`
 #guard last [create "td" ["date", "text"],
     query (project (scan "td") [bin "eq" (col 0) (col 1)]) 1]
@@ -791,22 +791,22 @@ def setupTemporal : List String :=
     [call "round" [numeric "42.5"],
      call "round" [numeric "42.435", int4 2],
      cast (call "round" [int 5, int4 2]) "int4"]) 3)
-  = r#"{"rows":{"rows":[[{"numeric":"43"},{"numeric":"42.44"},5]],"types":["numeric","numeric","int4"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[{"numeric":"43"},{"numeric":"42.44"},5]],"types":["numeric","numeric","int4"]}}"#
 -- `UPPER` and `LOWER` on `text` and `bpchar` (promoted to `text`, TPC-DS Q24a/b)
 #guard last (setupBpchar ++ [query (project (scan "b")
     [call "upper" [col 0], call "lower" [txt "AbC"]]) 2])
-  = r#"{"rows":{"rows":[["AB","abc"],["AB","abc"],[null,"abc"]],"types":["text","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[["AB","abc"],["AB","abc"],[null,"abc"]],"types":["text","text"]}}"#
 
 /-! ### Statistical aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`, M5.7) -/
 
 -- `var_pop = 4`, `stddev_pop = 2`, `var_samp = 8` (exact `Numeric` for `int4`)
 #guard answer (query (aggregate (values 1 [[int4 0], [int4 4]]) none
     [aggCall "var_pop" [0], aggCall "stddev_pop" [0], aggCall "var_samp" [0]]) 3)
-  = r#"{"rows":{"rows":[[{"numeric":"4.0000000000000000"},{"numeric":"2.0000000000000000"},{"numeric":"8.0000000000000000"}]],"types":["numeric","numeric","numeric"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"4.0000000000000000"},{"numeric":"2.0000000000000000"},{"numeric":"8.0000000000000000"}]],"types":["numeric","numeric","numeric"]}}"#
 -- Single row: `var_pop = 0`, `stddev_samp = null`
 #guard answer (query (aggregate (values 1 [[numeric "5.0"]]) none
     [aggCall "var_pop" [0], aggCall "stddev_samp" [0]]) 2)
-  = r#"{"rows":{"rows":[[{"numeric":"0"},null]],"types":["numeric","numeric"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"0"},null]],"types":["numeric","numeric"]}}"#
 -- Non-numeric argument rejected as `unsupported`
 #guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "stddev_samp" [0]]) 1])
   = unsupported "aggregate stddev_samp on bpchar"
@@ -838,9 +838,9 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
      winCall "denseRank" [] [key 0 false false] defWinFrame,
      winCall (json% {"agg": {"op": "countStar", "args": [], "filter": null}}) [0] [] defWinFrame])
     6 [key 0 false false, key 2 false false])
-  = r#"{"rows":{"rows":[[1,"a",1,1,1,2],[1,"a",2,1,1,2],[3,null,3,3,2,1],[null,"b",4,4,3,1]],"types":["int","text","int","int","int","int"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[1,"a",1,1,1,2],[1,"a",2,1,1,2],[3,null,3,3,2,1],[null,"b",4,4,3,1]],"types":["int","text","int","int","int","int"]}}"#
 #guard answer (query (select [call "abs" [int4 (-9)], call "abs" [numeric "-3.50"]]) 2)
-  = r#"{"rows":{"rows":[[9,{"numeric":"3.50"}]],"types":["int4","numeric"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[9,{"numeric":"3.50"}]],"types":["int4","numeric"]}}"#
 
 -- Nested `UNION ALL` chain with complementary `NULL` columns (as produced by `GROUPING SETS`)
 #guard answer (query
@@ -848,12 +848,24 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
       (setOp "union" true (select [int4 1, nul, nul]) (select [nul, txt "x", nul]))
       (select [nul, nul, bool true]))
     3 [key 0 false false, key 1 false false])
-  = r#"{"rows":{"rows":[[1,null,null],[null,"x",null],[null,null,true]],"types":["int4","text","bool"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1,null,null],[null,"x",null],[null,null,true]],"types":["int4","text","bool"]}}"#
 
 -- `cast_numeric:p:s` rounds half away from zero and errors on precision overflow
 #guard answer (query (select [call "cast_numeric:5:2" [numeric "1.2345"], call "cast_numeric:5:2" [numeric "1.235"]]) 2)
-  = r#"{"rows":{"rows":[[{"numeric":"1.23"},{"numeric":"1.24"}]],"types":["numeric","numeric"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[{"numeric":"1.23"},{"numeric":"1.24"}]],"types":["numeric","numeric"]}}"#
 #guard answer (query (select [call "cast_numeric:3:0" [numeric "12345"]]) 1)
   = r#"{"error":null}"#
+
+/-! ### `errorFree` flag in `rows` responses (protocol 13) -/
+
+-- Error-free query: projection with `opErrorFree = true` (`upper`, `concat`, `numeric + numeric`).
+#guard withT (query (project (scan "t") [col 0, call "upper" [col 1], op "add" [numeric "1.5", numeric "2.5"]]) 3)
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"A",{"numeric":"4.0"}],[null,"B",{"numeric":"4.0"}],[3,null,{"numeric":"4.0"}],[1,"A",{"numeric":"4.0"}]],"types":["int","text","numeric"]}}"#
+-- Not error-free: division (`1 / x`), even when no row triggers division by zero.
+#guard withT (query (project (scan "t") [op "div" [int 1, col 0]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[1],[null],[0],[1]],"types":["int"]}}"#
+-- Not error-free: scalar subquery (`errorOnMany`), even when it returns at most one row.
+#guard withT (query (select [scalarQ (select [int 42])]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[42]],"types":["int"]}}"#
 
 end Sqlemma.Tests.Runner

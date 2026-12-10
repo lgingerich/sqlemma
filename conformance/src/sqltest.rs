@@ -492,6 +492,7 @@ mandatory:
             Ok(ResultSet {
                 types: vec![],
                 rows: vec![],
+                error_free: true,
             })
         }
         fn falsify(

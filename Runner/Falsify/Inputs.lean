@@ -319,6 +319,18 @@ def setOpsOf (op : SetOp) (all : Bool) : LhsBuilder D
       | _ => []
     (.setOp op all p' p' :: own).map (⟨_, ·⟩)
 
+/-- At any node `p`, `setOp op all` with itself for the self-idempotence and
+self-cancellation rules: capped (`capRows p`, nondeterministic, exercising `.refines`
+and `.refinesRemoveErr`), plus uncapped on small bounded nodes (`values`, a projection
+over `values`, or a scalar aggregate) so deterministic inputs also exercise `.equiv`. -/
+def selfSetOpsOf (op : SetOp) (all : Bool) : LhsBuilder D
+  | _, p =>
+    let p' := capRows p
+    let small : List (Plan D [] _) := match p with
+      | .values _ | .project (.values _) _ | .aggregate _ .scalar _ => [.setOp op all p p]
+      | _ => []
+    (.setOp op all p' p' :: small).map (⟨_, ·⟩)
+
 /-- At any node `p`, left-nested `setOp op all` of three inputs. -/
 def leftNestedSetOps (op : SetOp) (all : Bool) : LhsBuilder D
   | _, p =>

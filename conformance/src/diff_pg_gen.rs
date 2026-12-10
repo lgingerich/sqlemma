@@ -48,21 +48,34 @@ impl Rng {
     }
 }
 
+/// Generation mode: full grammar (`All`) or strictly `Plan.errorFree == true` (`ErrorFree`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GenMode {
+    All,
+    ErrorFree,
+}
+
 /// Generator state: deterministic PRNG plus monotonic unique alias and CTE counters so nested
 /// subqueries and derived tables never shadow outer aliases.
 struct GenCtx {
     rng: Rng,
+    mode: GenMode,
     next_alias: usize,
     next_cte: usize,
 }
 
 impl GenCtx {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64, mode: GenMode) -> Self {
         Self {
             rng: Rng::new(seed),
+            mode,
             next_alias: 0,
             next_cte: 0,
         }
+    }
+
+    const fn is_error_free(&self) -> bool {
+        matches!(self.mode, GenMode::ErrorFree)
     }
 
     fn fresh_alias(&mut self) -> String {
@@ -339,23 +352,96 @@ const IV_VALS: &[&str] = &[
     "INTERVAL '-15 minutes'",
     "INTERVAL '1 seconds'",
 ];
+
+// Adversarial boundary value pools for `GenMode::ErrorFree`.
+// Literal pools for `INT4`/`INT8` avoid small negated literals (e.g. `-1`) because `sqlparser`
+// parses them as unary `Neg` (`opErrorFree = false`), while `-2147483648` and
+// `-9223372036854775808` fold directly into `Literal::Int4`/`Literal::Int`.
+const INT4_EF_LIT_VALS: &[&str] = &["NULL", "0", "1", "2", "10", "2147483647", "-2147483648"];
+const INT8_EF_LIT_VALS: &[&str] = &[
+    "NULL",
+    "0",
+    "1",
+    "10000000000",
+    "9223372036854775807",
+    "-9223372036854775808",
+];
+const NUMERIC_EF_VALS: &[&str] = &[
+    "NULL",
+    "0",
+    "0.0",
+    "1.50",
+    "-2.25",
+    "1e1000",
+    "-1e1000",
+    "1e-1000",
+    "NUMERIC 'NaN'",
+    "NUMERIC 'Infinity'",
+    "NUMERIC '-Infinity'",
+];
+const REAL_EF_TABLE_VALS: &[&str] = &[
+    "NULL",
+    "0.0",
+    "-0.0",
+    "0.5",
+    "-0.5",
+    "1.5",
+    "-1.5",
+    "5e-324",
+    "1.7976931348623157e308",
+    "-1.7976931348623157e308",
+    "NUMERIC 'NaN'",
+    "NUMERIC 'Infinity'",
+    "NUMERIC '-Infinity'",
+];
+const REAL_EF_LIT_VALS: &[&str] = &["NULL", "0", "1", "2147483647", "-2147483648"];
+const DATE_EF_VALS: &[&str] = &[
+    "NULL",
+    "DATE '0001-01-01'",
+    "DATE '1850-03-01'",
+    "DATE '2000-01-01'",
+    "DATE '2024-02-29'",
+    "DATE '294276-12-31'",
+    "DATE '300000-01-01'",
+    "DATE '5874897-12-31'",
+];
+const TS_EF_VALS: &[&str] = &[
+    "NULL",
+    "TIMESTAMP '0001-01-01 00:00:00'",
+    "TIMESTAMP '2000-01-01 00:00:00'",
+    "TIMESTAMP '2024-02-29 23:59:59.999999'",
+    "TIMESTAMP '294276-12-31 23:59:59.999999'",
+];
+const IV_EF_VALS: &[&str] = &[
+    "NULL",
+    "INTERVAL '0 seconds'",
+    "INTERVAL '1 month'",
+    "INTERVAL '-1 month'",
+    "INTERVAL '178000000 years'",
+    "INTERVAL '-178000000 years'",
+    "INTERVAL '2147483647 days'",
+    "INTERVAL '-2147483647 days'",
+    "INTERVAL '2562047788 hours'",
+    "INTERVAL '-2562047788 hours'",
+];
 const DATE_PARTS: &[&str] = &["YEAR", "MONTH", "DAY", "QUARTER", "DOW", "DOY"];
 const TS_PARTS: &[&str] = &[
     "YEAR", "MONTH", "DAY", "QUARTER", "DOW", "DOY", "HOUR", "MINUTE", "SECOND",
 ];
 
-fn gen_lit(rng: &mut Rng, ty: ExprTy) -> String {
+fn gen_lit(rng: &mut Rng, mode: GenMode, ty: ExprTy) -> String {
+    let ef = mode == GenMode::ErrorFree;
     let raw = match ty {
-        ExprTy::Int4 => rng.pick(INT4_VALS),
-        ExprTy::Int8 => rng.pick(INT8_VALS),
-        ExprTy::Numeric => rng.pick(NUMERIC_VALS),
-        ExprTy::Real => rng.pick(REAL_VALS),
+        ExprTy::Int4 => rng.pick(if ef { INT4_EF_LIT_VALS } else { INT4_VALS }),
+        ExprTy::Int8 => rng.pick(if ef { INT8_EF_LIT_VALS } else { INT8_VALS }),
+        ExprTy::Numeric => rng.pick(if ef { NUMERIC_EF_VALS } else { NUMERIC_VALS }),
+        ExprTy::Real => rng.pick(if ef { REAL_EF_LIT_VALS } else { REAL_VALS }),
         ExprTy::Text => rng.pick(TEXT_VALS),
         ExprTy::Bpchar => rng.pick(BPCHAR_VALS),
         ExprTy::Bool => rng.pick(BOOL_VALS),
-        ExprTy::Date => rng.pick(DATE_VALS),
-        ExprTy::Timestamp => rng.pick(TS_VALS),
-        ExprTy::Interval => rng.pick(IV_VALS),
+        ExprTy::Date => rng.pick(if ef { DATE_EF_VALS } else { DATE_VALS }),
+        ExprTy::Timestamp => rng.pick(if ef { TS_EF_VALS } else { TS_VALS }),
+        ExprTy::Interval => rng.pick(if ef { IV_EF_VALS } else { IV_VALS }),
     };
     if raw == "NULL" {
         if ty == ExprTy::Bpchar {
@@ -391,7 +477,7 @@ fn gen_leaf(ctx: &mut GenCtx, scope: &Scope, outer_scopes: &[Scope], ty: ExprTy)
     {
         return col;
     }
-    gen_lit(&mut ctx.rng, ty)
+    gen_lit(&mut ctx.rng, ctx.mode, ty)
 }
 
 fn push_scope(outer_scopes: &[Scope], current: &Scope) -> Vec<Scope> {
@@ -455,6 +541,21 @@ fn gen_int4(
     d: usize,
     subq_depth: usize,
 ) -> String {
+    if ctx.is_error_free() {
+        return match ctx.rng.gen_range(3) {
+            0 => format!(
+                "(+({}))",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth)
+            ),
+            1 => {
+                let key = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+                let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+                let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+                format!("CASE {key} WHEN 0 THEN {a} WHEN 1 THEN {b} ELSE 0 END")
+            }
+            _ => gen_leaf(ctx, scope, outer_scopes, ExprTy::Int4),
+        };
+    }
     match ctx.rng.gen_range(9) {
         0 => format!(
             "(+({}))",
@@ -509,6 +610,19 @@ fn gen_int8(
     d: usize,
     subq_depth: usize,
 ) -> String {
+    if ctx.is_error_free() {
+        return match ctx.rng.gen_range(3) {
+            0 => format!(
+                "(+({}))",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int8, d, subq_depth)
+            ),
+            1 => format!(
+                "CAST({} AS BIGINT)",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth)
+            ),
+            _ => gen_leaf(ctx, scope, outer_scopes, ExprTy::Int8),
+        };
+    }
     match ctx.rng.gen_range(7) {
         0 => format!(
             "(+({}))",
@@ -553,6 +667,37 @@ fn gen_numeric(
     subq_depth: usize,
 ) -> String {
     let rec = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+    if ctx.is_error_free() {
+        return match ctx.rng.gen_range(8) {
+            0 => format!("(+({}))", rec(ctx, ExprTy::Numeric)),
+            1 => format!("(-({}))", rec(ctx, ExprTy::Numeric)),
+            2 => format!("abs({})", rec(ctx, ExprTy::Numeric)),
+            3..=4 => {
+                let op = ctx.rng.pick(&["+", "-", "*"]);
+                let a = rec(ctx, ExprTy::Numeric);
+                let b = rec(ctx, ExprTy::Numeric);
+                format!("({a} {op} {b})")
+            }
+            5 => format!("round({})", rec(ctx, ExprTy::Numeric)),
+            6 => {
+                let src_ty = match ctx.rng.gen_range(3) {
+                    0 => ExprTy::Int4,
+                    1 => ExprTy::Int8,
+                    _ => ExprTy::Real,
+                };
+                format!("CAST({} AS NUMERIC)", rec(ctx, src_ty))
+            }
+            _ => {
+                if ctx.rng.gen_bool() {
+                    let part = ctx.rng.pick(DATE_PARTS);
+                    format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Date))
+                } else {
+                    let part = ctx.rng.pick(TS_PARTS);
+                    format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Timestamp))
+                }
+            }
+        };
+    }
     match ctx.rng.gen_range(11) {
         0 => format!("(+({}))", rec(ctx, ExprTy::Numeric)),
         1 => format!("(-({}))", rec(ctx, ExprTy::Numeric)),
@@ -601,6 +746,35 @@ fn gen_real(
     d: usize,
     subq_depth: usize,
 ) -> String {
+    if ctx.is_error_free() {
+        return match ctx.rng.gen_range(5) {
+            0 => format!(
+                "(+({}))",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
+            ),
+            1 => format!(
+                "(-({}))",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
+            ),
+            2 => format!(
+                "abs({})",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
+            ),
+            3 => format!(
+                "round({})",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
+            ),
+            _ => {
+                let src_ty = if ctx.rng.gen_bool() {
+                    ExprTy::Int4
+                } else {
+                    ExprTy::Int8
+                };
+                let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
+                format!("CAST({src} AS DOUBLE PRECISION)")
+            }
+        };
+    }
     match ctx.rng.gen_range(7) {
         0 => format!(
             "(+({}))",
@@ -644,64 +818,46 @@ fn gen_text(
     d: usize,
     subq_depth: usize,
 ) -> String {
-    match ctx.rng.gen_range(8) {
-        0 => format!(
-            "upper({})",
-            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth)
-        ),
-        1 => format!(
-            "lower({})",
-            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth)
-        ),
+    let rec = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+    let choice = ctx.rng.gen_range(if ctx.is_error_free() { 6 } else { 8 });
+    match choice {
+        0 => format!("upper({})", rec(ctx, ExprTy::Text)),
+        1 => format!("lower({})", rec(ctx, ExprTy::Text)),
         2 => {
-            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
-            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
+            let a = rec(ctx, ExprTy::Text);
+            let b = rec(ctx, ExprTy::Text);
             format!("({a} || {b})")
         }
         3 => {
-            let s = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
-            let start = ctx
-                .rng
-                .pick(&["-5", "0", "1", "2", "10", "2147483647", "-2147483648"]);
+            let s = rec(ctx, ExprTy::Text);
+            let start = if ctx.is_error_free() {
+                rec(ctx, ExprTy::Int4)
+            } else {
+                ctx.rng
+                    .pick(&["-5", "0", "1", "2", "10", "2147483647", "-2147483648"])
+                    .to_owned()
+            };
             format!("substring({s} FROM {start})")
         }
-        4 => {
-            let s = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
+        4 => format!("CAST({} AS TEXT)", rec(ctx, ExprTy::Bpchar)),
+        5 => {
+            let a = rec(ctx, ExprTy::Bpchar);
+            let b = rec(ctx, ExprTy::Text);
+            format!("({a} || {b})")
+        }
+        6 => {
+            let s = rec(ctx, ExprTy::Text);
             let start = ctx
                 .rng
                 .pick(&["-2", "0", "1", "2", "2147483647", "-2147483648"]);
             let len = ctx.rng.pick(&["0", "1", "2", "5", "2147483647"]);
             format!("substring({s} FROM {start} FOR {len})")
         }
-        5 => format!(
-            "CAST({} AS TEXT)",
-            gen_expr(
-                ctx,
-                scope,
-                outer_scopes,
-                ctes,
-                ExprTy::Bpchar,
-                d,
-                subq_depth
-            )
-        ),
-        6 if subq_depth > 0 => {
+        _ if subq_depth > 0 => {
             let next_outer = push_scope(outer_scopes, scope);
             gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Text, subq_depth - 1)
         }
-        _ => {
-            let a = gen_expr(
-                ctx,
-                scope,
-                outer_scopes,
-                ctes,
-                ExprTy::Bpchar,
-                d,
-                subq_depth,
-            );
-            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Text, d, subq_depth);
-            format!("({a} || {b})")
-        }
+        _ => format!("upper({})", rec(ctx, ExprTy::Text)),
     }
 }
 
@@ -713,6 +869,32 @@ fn gen_date(
     d: usize,
     subq_depth: usize,
 ) -> String {
+    if ctx.is_error_free() {
+        return match ctx.rng.gen_range(3) {
+            0 => {
+                let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
+                let delta = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+                format!("({dt} + {delta})")
+            }
+            1 => {
+                let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
+                let delta = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
+                format!("({dt} - {delta})")
+            }
+            _ => format!(
+                "CAST({} AS DATE)",
+                gen_expr(
+                    ctx,
+                    scope,
+                    outer_scopes,
+                    ctes,
+                    ExprTy::Timestamp,
+                    d,
+                    subq_depth
+                )
+            ),
+        };
+    }
     match ctx.rng.gen_range(4) {
         0 => {
             let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
@@ -939,7 +1121,7 @@ fn gen_bool(
             };
             format!("({a} {kw} {l} AND {h})")
         }
-        8 => {
+        8 if !ctx.is_error_free() => {
             let s_ty = if ctx.rng.gen_bool() {
                 ExprTy::Text
             } else {
@@ -1157,54 +1339,55 @@ fn gen_agg(ctx: &mut GenCtx, scope: &Scope, ctes: &[CteDef], depth: usize) -> (S
         String::new()
     };
     let arg = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, &[], ctes, ty, depth, 0);
-    let (call, ret_ty) = match ctx.rng.gen_range(16) {
+    let choice = ctx.rng.gen_range(if ctx.is_error_free() { 13 } else { 16 });
+    let (call, ret_ty) = match choice {
         0 => ("count(*)".to_owned(), ExprTy::Int8),
         1 => (
             format!("count({distinct}{})", arg(ctx, ExprTy::Int4)),
             ExprTy::Int8,
         ),
         2 => (
-            format!("sum({distinct}{})", arg(ctx, ExprTy::Int4)),
-            ExprTy::Int8,
-        ),
-        3 => (
             format!("sum({distinct}{})", arg(ctx, ExprTy::Int8)),
             ExprTy::Numeric,
         ),
-        4 => (
+        3 => (
             format!("sum({distinct}{})", arg(ctx, ExprTy::Numeric)),
             ExprTy::Numeric,
         ),
-        5 => (
-            format!("sum({distinct}{})", arg(ctx, ExprTy::Real)),
-            ExprTy::Real,
-        ),
-        6 => (
+        4 => (
             format!("avg({distinct}{})", arg(ctx, ExprTy::Int4)),
             ExprTy::Numeric,
         ),
-        7 => (
+        5 => (
             format!("avg({distinct}{})", arg(ctx, ExprTy::Int8)),
             ExprTy::Numeric,
         ),
-        8 => (
+        6 => (
             format!("avg({distinct}{})", arg(ctx, ExprTy::Numeric)),
             ExprTy::Numeric,
         ),
-        9 => (
-            format!("avg({distinct}{})", arg(ctx, ExprTy::Real)),
-            ExprTy::Real,
-        ),
-        10 => {
+        7 => {
             let idx = ctx.rng.gen_range(ExprTy::ORDERABLE.len());
             let t = ExprTy::ORDERABLE.get(idx).copied().unwrap_or(ExprTy::Int4);
             let fn_name = if ctx.rng.gen_bool() { "min" } else { "max" };
             (format!("{fn_name}({distinct}{})", arg(ctx, t)), t)
         }
-        11..=14 => gen_stat_agg(ctx, scope, ctes, depth),
-        _ => (
+        8..=11 => gen_stat_agg(ctx, scope, ctes, depth),
+        12 => (
             format!("count({distinct}{})", arg(ctx, ExprTy::Text)),
             ExprTy::Int8,
+        ),
+        13 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Int4)),
+            ExprTy::Int8,
+        ),
+        14 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Real)),
+            ExprTy::Real,
+        ),
+        _ => (
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Real)),
+            ExprTy::Real,
         ),
     };
     (format!("{call}{filter}"), ret_ty)
@@ -1216,7 +1399,8 @@ fn gen_stat_agg(
     ctes: &[CteDef],
     depth: usize,
 ) -> (String, ExprTy) {
-    let (arg_ty, ret_ty, fns): (ExprTy, ExprTy, &[&str]) = match ctx.rng.gen_range(4) {
+    let n_choices = if ctx.is_error_free() { 3 } else { 4 };
+    let (arg_ty, ret_ty, fns): (ExprTy, ExprTy, &[&str]) = match ctx.rng.gen_range(n_choices) {
         0 => (
             ExprTy::Int4,
             ExprTy::Numeric,
@@ -1365,9 +1549,9 @@ fn gen_values_factor(ctx: &mut GenCtx) -> (String, Scope) {
     let n_rows = 1 + ctx.rng.gen_range(3);
     let mut rows = Vec::with_capacity(n_rows);
     for row_idx in 0..n_rows {
-        let v_int = gen_lit(&mut ctx.rng, ExprTy::Int4);
-        let v_num = gen_lit(&mut ctx.rng, ExprTy::Numeric);
-        let v_txt = gen_lit(&mut ctx.rng, ExprTy::Text);
+        let v_int = gen_lit(&mut ctx.rng, ctx.mode, ExprTy::Int4);
+        let v_num = gen_lit(&mut ctx.rng, ctx.mode, ExprTy::Numeric);
+        let v_txt = gen_lit(&mut ctx.rng, ctx.mode, ExprTy::Text);
         if row_idx == 0 {
             rows.push(format!(
                 "(CAST({v_int} AS INT), CAST({v_num} AS NUMERIC), CAST({v_txt} AS TEXT))"
@@ -1800,7 +1984,11 @@ fn gen_aligned_triple_plan(
     let e0 = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Int4, 1, 0);
     let e1_raw = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Numeric, 1, 0);
     let e1 = if canonical_numeric {
-        format!("round({e1_raw}, 2)")
+        if ctx.is_error_free() {
+            format!("round({e1_raw})")
+        } else {
+            format!("round({e1_raw}, 2)")
+        }
     } else {
         e1_raw
     };
@@ -1919,7 +2107,7 @@ fn gen_plan_body(
         0 => gen_filter_project_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         1 => gen_join_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         2 => gen_group_plan(ctx, outer_scopes, ctes, depth, subq_depth),
-        3 => gen_window_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        3 if !ctx.is_error_free() => gen_window_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         4 => gen_setop_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         5 if allow_with => gen_with_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         _ => {
@@ -2039,14 +2227,189 @@ fn gen_query(ctx: &mut GenCtx) -> (String, bool) {
 
 /// Generate `count` deterministic recursive differential test cases from `seed`.
 pub(super) fn generate_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
-    let mut ctx = GenCtx::new(seed);
+    generate_cases(seed, count, GenMode::All)
+}
+
+/// Generate `count` deterministic adversarial `Plan.errorFree == true` test cases from `seed`.
+pub(super) fn generate_error_free_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
+    generate_cases(seed, count, GenMode::ErrorFree)
+}
+
+/// Build an error-prone `INT` expression over alias `a` for chaos falsification.
+fn gen_chaos_int_expr(ctx: &mut GenCtx, a: &str) -> String {
+    match ctx.rng.gen_range(5) {
+        0 => format!("(1 / {a}.a)"),
+        1 => format!("({a}.a / 0)"),
+        2 => format!("(2147483647 + {a}.a)"),
+        3 => format!("COALESCE({a}.a, 0)"),
+        _ => format!("{a}.a"),
+    }
+}
+
+/// Build a `BOOLEAN` predicate over alias `a` mixing safe, tautological, and error-prone forms
+/// (including division by zero, `INT4` overflow, and multi-row scalar subqueries).
+fn gen_chaos_pred(ctx: &mut GenCtx, a: &str) -> String {
+    match ctx.rng.gen_range(8) {
+        0 => format!("({a}.a > 0)"),
+        1 => format!("({a}.flag IS NOT NULL)"),
+        2 => format!("((1 / {a}.a) = 1)"),
+        3 => format!("(({a}.a / 0) = 0)"),
+        4 => format!("((2147483647 + {a}.a) > 0)"),
+        5 => {
+            let sub = ctx.fresh_alias();
+            format!("((SELECT {sub}.b FROM t2 AS {sub}) > CAST(0 AS BIGINT))")
+        }
+        6 => format!("({a}.a IS NULL OR {a}.flag)"),
+        _ => format!("({a}.s = 'a' AND {a}.a <> 0)"),
+    }
+}
+
+/// Targeted Family 0: self-set-ops (`UNION`, `INTERSECT`, `EXCEPT`, `EXCEPT ALL`) over
+/// deterministic safe, error-bearing, nondeterministic (`LIMIT`), and recursive branches.
+fn gen_chaos_self_setop(ctx: &mut GenCtx) -> String {
+    let op = ctx
+        .rng
+        .pick(&["UNION", "INTERSECT", "EXCEPT", "EXCEPT ALL"]);
+    let branch = match ctx.rng.gen_range(4) {
+        0 => {
+            let a = ctx.fresh_alias();
+            let p = if ctx.rng.gen_bool() {
+                format!("{a}.a IS NOT NULL")
+            } else {
+                format!("{a}.flag")
+            };
+            format!("SELECT {a}.a, {a}.s FROM t1 AS {a} WHERE {p}")
+        }
+        1 => {
+            let a = ctx.fresh_alias();
+            let e = gen_chaos_int_expr(ctx, &a);
+            format!("SELECT {a}.a, {e} AS c1 FROM t1 AS {a} WHERE (2147483647 + {a}.a) <> 0")
+        }
+        2 => {
+            let a = ctx.fresh_alias();
+            let lim = 1 + ctx.rng.gen_range(3);
+            format!("SELECT {a}.a, {a}.b FROM t1 AS {a} LIMIT {lim}")
+        }
+        _ => {
+            let (q, _) = gen_plan(ctx, &[], &[], 1, 1);
+            q
+        }
+    };
+    format!("({branch}) {op} ({branch})")
+}
+
+/// Targeted Family 1: right-nested inner joins (`joinAssocLeft`) with safe and error-bearing
+/// join conditions and optional outer filter.
+fn gen_chaos_right_nested_join(ctx: &mut GenCtx) -> String {
+    let a0 = ctx.fresh_alias();
+    let a1 = ctx.fresh_alias();
+    let a2 = ctx.fresh_alias();
+    let c_inner = match ctx.rng.gen_range(4) {
+        0 => format!("{a1}.a = {a2}.a"),
+        1 => format!("({a1}.a = {a2}.a) AND ((1 / {a2}.a) > 0)"),
+        2 => format!("(2147483647 + {a1}.a) > {a2}.a"),
+        _ => format!("({a1}.s = {a2}.s) OR {a2}.flag"),
+    };
+    let c_outer = match ctx.rng.gen_range(4) {
+        0 => format!("{a0}.a = {a1}.a"),
+        1 => format!("{a0}.a = {a2}.a"),
+        2 => format!("({a0}.a = {a1}.a) AND (({a0}.a / 0) = 0)"),
+        _ => format!("({a0}.b = {a1}.b) OR ((1 / {a0}.a) = 1)"),
+    };
+    let wh = if ctx.rng.gen_bool() {
+        let p = gen_chaos_pred(ctx, &a0);
+        format!(" WHERE {p}")
+    } else {
+        String::new()
+    };
+    format!(
+        "SELECT {a0}.a, {a1}.b, {a2}.s FROM t1 AS {a0} \
+         INNER JOIN (t2 AS {a1} INNER JOIN t1 AS {a2} ON {c_inner}) ON {c_outer}{wh}"
+    )
+}
+
+/// Targeted Family 2: stacked filters over derived tables (`filterMerge`, `filterComm`,
+/// `filterPushProject`) with safe and error-bearing predicates.
+fn gen_chaos_stacked_filter(ctx: &mut GenCtx) -> String {
+    let a0 = ctx.fresh_alias();
+    let a1 = ctx.fresh_alias();
+    let p1 = gen_chaos_pred(ctx, &a0);
+    let p2 = gen_chaos_pred(ctx, &a1);
+    if ctx.rng.gen_bool() {
+        format!("SELECT * FROM (SELECT * FROM t1 AS {a0} WHERE {p1}) AS {a1} WHERE {p2}")
+    } else {
+        format!(
+            "SELECT {a1}.a, {a1}.b FROM \
+             (SELECT {a0}.a, {a0}.b, {a0}.s, {a0}.flag FROM t1 AS {a0} WHERE {p1}) AS {a1} \
+             WHERE {p2}"
+        )
+    }
+}
+
+/// Targeted Family 3: idempotent, tautological, and error-bearing Boolean/conditional/COALESCE
+/// expressions (`andSelf`, `orSelf`, `iteSelf`, `coalesceSelf`, `coalesceNotNull`,
+/// `isNullNotNull`, `notNot`, `notAnd`) inside `SELECT`, `WHERE`, and `JOIN`.
+fn gen_chaos_expr_shapes(ctx: &mut GenCtx) -> String {
+    let a = ctx.fresh_alias();
+    let p1 = gen_chaos_pred(ctx, &a);
+    let p2 = gen_chaos_pred(ctx, &a);
+    let e1 = gen_chaos_int_expr(ctx, &a);
+    let e2 = gen_chaos_int_expr(ctx, &a);
+    let sub = ctx.fresh_alias();
+    let sub_expr = format!("(SELECT {sub}.b FROM t2 AS {sub})");
+
+    let proj_items = [
+        format!("({p1} AND {p1}) AS c0"),
+        format!("({p2} OR {p2}) AS c1"),
+        format!("(CASE WHEN {p1} THEN {e1} ELSE {e1} END) AS c2"),
+        format!("COALESCE({e1}, {e1}) AS c3"),
+        format!("COALESCE(1, {e2}) AS c4"),
+        format!("(COALESCE({e1}, 0) IS NULL) AS c5"),
+        format!("(NOT (NOT ({p1}))) AS c6"),
+        format!("(NOT ({p1} AND {p2})) AS c7"),
+        format!("COALESCE(CAST(1 AS BIGINT), {sub_expr}) AS c8"),
+    ];
+    let wh_pred = match ctx.rng.gen_range(6) {
+        0 => format!("({p1} AND {p1})"),
+        1 => format!("({p1} OR {p1})"),
+        2 => format!("(CASE WHEN {p2} THEN {p1} ELSE {p1} END)"),
+        3 => format!("COALESCE(TRUE, {p1})"),
+        4 => format!("(NOT (NOT ({p1}))) AND (NOT ({p1} AND {p2}))"),
+        _ => format!("((COALESCE({e1}, 1) IS NULL) OR ({p1} AND {p2}))"),
+    };
+    if ctx.rng.gen_range(3) == 0 {
+        let a2 = ctx.fresh_alias();
+        let jcond = format!(
+            "({a}.a = {a2}.a) AND (CASE WHEN {p2} THEN ({a}.a = {a2}.a) ELSE ({a}.a = {a2}.a) END)"
+        );
+        format!(
+            "SELECT {} FROM t1 AS {a} INNER JOIN t2 AS {a2} ON {jcond} WHERE {wh_pred}",
+            proj_items.join(", ")
+        )
+    } else {
+        format!(
+            "SELECT {} FROM t1 AS {a} WHERE {wh_pred}",
+            proj_items.join(", ")
+        )
+    }
+}
+
+/// Generate `count` deterministic chaos falsification cases from `seed`: ~50% standard recursive
+/// `GenMode::All` queries and ~50% targeted low/zero-coverage LHS shapes (self-set-ops,
+/// right-nested inner joins, stacked filters, and idempotent/tautological/erroring expressions).
+pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffCase> {
+    let mut ctx = GenCtx::new(seed, GenMode::All);
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let mut setup = vec![
             "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
             "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
         ];
-        let n1 = ctx.rng.gen_range(6);
+        let n1 = if ctx.rng.gen_range(8) == 0 {
+            0
+        } else {
+            2 + ctx.rng.gen_range(4)
+        };
         if n1 > 0 {
             let mut rows = Vec::with_capacity(n1);
             for _ in 0..n1 {
@@ -2066,7 +2429,11 @@ pub(super) fn generate_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
             }
             setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
         }
-        let n2 = ctx.rng.gen_range(5);
+        let n2 = if ctx.rng.gen_range(8) == 0 {
+            0
+        } else {
+            2 + ctx.rng.gen_range(4)
+        };
         if n2 > 0 {
             let mut rows = Vec::with_capacity(n2);
             for _ in 0..n2 {
@@ -2085,13 +2452,98 @@ pub(super) fn generate_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
             setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
         }
 
-        let (query, ordered) = gen_query(&mut ctx);
+        let (query, ordered) = if i % 2 == 0 {
+            gen_query(&mut ctx)
+        } else {
+            let q = match (i / 2) % 4 {
+                0 => gen_chaos_self_setop(&mut ctx),
+                1 => gen_chaos_right_nested_join(&mut ctx),
+                2 => gen_chaos_stacked_filter(&mut ctx),
+                _ => gen_chaos_expr_shapes(&mut ctx),
+            };
+            (q, false)
+        };
         out.push(DiffCase {
-            name: format!("fuzz_{seed}_{i}"),
+            name: format!("chaos_{seed}_{i}"),
             setup,
             query,
             ordered,
             expect_error_free: false,
+        });
+    }
+    out
+}
+
+fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
+    let mut ctx = GenCtx::new(seed, mode);
+    let ef = mode == GenMode::ErrorFree;
+    let num_pool = if ef { NUMERIC_EF_VALS } else { NUMERIC_VALS };
+    let real_pool = if ef { REAL_EF_TABLE_VALS } else { REAL_VALS };
+    let date_pool = if ef { DATE_EF_VALS } else { DATE_VALS };
+    let ts_pool = if ef { TS_EF_VALS } else { TS_VALS };
+    let iv_pool = if ef { IV_EF_VALS } else { IV_VALS };
+    let prefix = if ef { "ef_fuzz" } else { "fuzz" };
+
+    let mut out = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut setup = vec![
+            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
+            "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
+        ];
+        let n1 = if ef {
+            1 + ctx.rng.gen_range(5)
+        } else {
+            ctx.rng.gen_range(6)
+        };
+        if n1 > 0 {
+            let mut rows = Vec::with_capacity(n1);
+            for _ in 0..n1 {
+                rows.push(format!(
+                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                    ctx.rng.pick(INT4_VALS),
+                    ctx.rng.pick(INT8_VALS),
+                    ctx.rng.pick(num_pool),
+                    ctx.rng.pick(real_pool),
+                    ctx.rng.pick(TEXT_VALS),
+                    ctx.rng.pick(BPCHAR_VALS),
+                    ctx.rng.pick(BOOL_VALS),
+                    ctx.rng.pick(date_pool),
+                    ctx.rng.pick(ts_pool),
+                    ctx.rng.pick(iv_pool),
+                ));
+            }
+            setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
+        }
+        let n2 = if ef {
+            1 + ctx.rng.gen_range(4)
+        } else {
+            ctx.rng.gen_range(5)
+        };
+        if n2 > 0 {
+            let mut rows = Vec::with_capacity(n2);
+            for _ in 0..n2 {
+                rows.push(format!(
+                    "({}, {}, {}, {}, {}, {}, {}, {})",
+                    ctx.rng.pick(INT4_VALS),
+                    ctx.rng.pick(INT8_VALS),
+                    ctx.rng.pick(num_pool),
+                    ctx.rng.pick(real_pool),
+                    ctx.rng.pick(TEXT_VALS),
+                    ctx.rng.pick(date_pool),
+                    ctx.rng.pick(ts_pool),
+                    ctx.rng.pick(iv_pool),
+                ));
+            }
+            setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
+        }
+
+        let (query, ordered) = gen_query(&mut ctx);
+        out.push(DiffCase {
+            name: format!("{prefix}_{seed}_{i}"),
+            setup,
+            query,
+            ordered,
+            expect_error_free: ef,
         });
     }
     out

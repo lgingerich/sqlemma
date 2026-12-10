@@ -18,10 +18,12 @@ use clap::{Args, Parser, Subcommand};
 use conformance::baseline::Baseline;
 use conformance::check::{self, Check};
 use conformance::checkpoint::{FORMAT, Fingerprint, Results, md5_hex, md5_of_names};
-use conformance::diff_pg::{self, DiffSuite, PsqlOracle};
+use conformance::diff_pg::{self, DiffCase, DiffSuite, PsqlOracle};
+use conformance::diff_pg_regress::{self, RegressFindingKind};
 use conformance::exclusions::{self, Exclusions};
 use conformance::falsify::{self, DEFAULT_FALSIFY_ROWS, Falsified, Falsify, select_probes};
 use conformance::file::Work;
+use conformance::frontend::{Action, Catalog, Reject, parse_statement, plan_statement, query_of};
 use conformance::progress::{Earlier, Estimator, Planned, show_duration};
 use conformance::protocol::PROTOCOL_VERSION;
 use conformance::result::FileRun;
@@ -121,6 +123,16 @@ enum Command {
         /// the smoke set.
         #[arg(long, conflicts_with_all = ["full", "files"])]
         stratified: bool,
+        /// Run boundary, error-free, and seeded chaos-fuzzed queries through `falsify` instead of
+        /// sqllogictest corpus files.
+        #[arg(long, conflicts_with_all = ["full", "stratified", "files", "results", "time_budget"])]
+        fuzz: bool,
+        /// PRNG seed for `--fuzz`.
+        #[arg(long, default_value_t = 1, requires = "fuzz")]
+        seed: u64,
+        /// Number of chaos queries to generate for `--fuzz`.
+        #[arg(long, default_value_t = 200, requires = "fuzz")]
+        count: usize,
         /// The bound on the intermediate row count of either side of a comparison; a
         /// comparison over it is skipped and counted as skipped.
         #[arg(long, default_value_t = DEFAULT_FALSIFY_ROWS)]
@@ -165,7 +177,7 @@ enum Command {
         /// PostgreSQL connection URL (falls back to `DATABASE_URL`).
         #[arg(long)]
         pg_url: Option<String>,
-        /// Which suite to run: `all`, `boundary`, `error-free`, or `fuzz`.
+        /// Which suite to run: `all`, `boundary`, `error-free`, `fuzz`, `error-free-fuzz`, or `regress`.
         #[arg(long, default_value = "all", value_parser = parse_diff_suite)]
         suite: DiffSuite,
         /// PRNG seed for the `fuzz` suite.
@@ -177,6 +189,18 @@ enum Command {
         /// Path to the `psql` executable.
         #[arg(long, default_value_os_t = diff_pg::default_psql())]
         psql: PathBuf,
+        /// Path to PostgreSQL's `src/test/regress` directory (for `--suite regress`).
+        #[arg(
+            long,
+            default_value = "/tmp/sqlemma-scratch/pg-regress/src/test/regress"
+        )]
+        regress_dir: PathBuf,
+        /// Comma-separated list of `.sql` files under `<regress-dir>/sql/` (for `--suite regress`).
+        #[arg(long, conflicts_with = "all_regress")]
+        regress_files: Option<String>,
+        /// Replay every `.sql` file under `<regress-dir>/sql/` (for `--suite regress`).
+        #[arg(long)]
+        all_regress: bool,
     },
 }
 
@@ -272,18 +296,27 @@ fn main() -> Result<ExitCode> {
         Command::Falsify {
             run,
             stratified,
+            fuzz,
+            seed,
+            count,
             falsify_rows,
             results,
             time_budget,
             probes,
-        } => run_falsify(
-            &run,
-            stratified,
-            falsify_rows,
-            results,
-            time_budget,
-            probes.as_deref(),
-        ),
+        } => {
+            if fuzz {
+                run_falsify_fuzz(&run, seed, count, falsify_rows, probes.as_deref())
+            } else {
+                run_falsify(
+                    &run,
+                    stratified,
+                    falsify_rows,
+                    results,
+                    time_budget,
+                    probes.as_deref(),
+                )
+            }
+        }
         Command::Sqltest { engine } => run_sqltest(&engine),
         Command::Tpc { engine } => run_tpc(&engine),
         Command::DiffPg {
@@ -293,7 +326,20 @@ fn main() -> Result<ExitCode> {
             seed,
             count,
             psql,
-        } => run_diff_pg(&engine, pg_url, suite, seed, count, psql),
+            regress_dir,
+            regress_files,
+            all_regress,
+        } => run_diff_pg(
+            &engine,
+            pg_url,
+            suite,
+            seed,
+            count,
+            psql,
+            &regress_dir,
+            regress_files.as_deref(),
+            all_regress,
+        ),
     }
 }
 
@@ -303,13 +349,16 @@ fn parse_diff_suite(s: &str) -> Result<DiffSuite, String> {
         "boundary" => Ok(DiffSuite::Boundary),
         "error-free" => Ok(DiffSuite::ErrorFree),
         "fuzz" => Ok(DiffSuite::Fuzz),
+        "error-free-fuzz" => Ok(DiffSuite::ErrorFreeFuzz),
+        "regress" => Ok(DiffSuite::Regress),
         other => Err(format!(
-            "unknown suite `{other}`: expected all, boundary, error-free, or fuzz"
+            "unknown suite `{other}`: expected all, boundary, error-free, fuzz, error-free-fuzz, or regress"
         )),
     }
 }
 
 /// `diff-pg`: runs differential checks against a live PostgreSQL instance via `psql`.
+#[expect(clippy::too_many_arguments, reason = "CLI subcommand dispatch")]
 fn run_diff_pg(
     args: &EngineArgs,
     pg_url: Option<String>,
@@ -317,6 +366,9 @@ fn run_diff_pg(
     seed: u64,
     count: usize,
     psql: PathBuf,
+    regress_dir: &Path,
+    regress_files: Option<&str>,
+    all_regress: bool,
 ) -> Result<ExitCode> {
     let pg_url = pg_url.or_else(|| std::env::var("DATABASE_URL").ok());
     let Some(url) = pg_url.filter(|u| !u.trim().is_empty()) else {
@@ -324,12 +376,62 @@ fn run_diff_pg(
     };
     let started = Instant::now();
     let mut engine = args.start()?;
+    if suite == DiffSuite::Regress {
+        let files =
+            diff_pg_regress::resolve_regress_files(regress_dir, regress_files, all_regress)?;
+        let report = diff_pg_regress::run_regress_files(&mut engine, &psql, &url, &files)?;
+        println!("suite                {suite:?}");
+        println!("files                {}", report.files);
+        println!("pass                 {}", report.pass);
+        println!("errorFree=true       {}", report.error_free_count);
+        println!("unsupported          {}", report.unsupported);
+        println!(
+            "error_free_violation {}",
+            report.count_kind(RegressFindingKind::ErrorFreeViolation)
+        );
+        println!(
+            "row_mismatch         {}",
+            report.count_kind(RegressFindingKind::RowMismatch)
+        );
+        println!(
+            "sqlemma_err_pg_ok    {}",
+            report.count_kind(RegressFindingKind::SqlemmaErrPgOk)
+        );
+        println!(
+            "sqlemma_ok_pg_err    {}",
+            report.count_kind(RegressFindingKind::SqlemmaOkPgErr)
+        );
+        if !report.unsupported_by_reason.is_empty() {
+            let mut reasons: Vec<(&String, &usize)> = report.unsupported_by_reason.iter().collect();
+            reasons.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+            println!("top unsupported reasons:");
+            for (reason, cnt) in reasons.into_iter().take(25) {
+                println!("  {cnt:>6}  {reason}");
+            }
+        }
+        for f in &report.findings {
+            println!("\n[{}] {} #{}", f.kind, f.file, f.index);
+            println!("  sql:      {}", f.sql);
+            println!("  sqlemma:  {}", f.sqlemma);
+            println!("  postgres: {}", f.postgres);
+        }
+        print_wall_time(started);
+        return Ok(exit_code(report.findings.is_empty()));
+    }
     let mut oracle = PsqlOracle::new(psql, url);
     let cases = diff_pg::collect_cases(suite, seed, count);
     let report = diff_pg::run_cases(&mut engine, &mut oracle, &cases)?;
     println!("suite                {suite:?}");
     println!("cases                {}", cases.len());
     println!("passed               {}", report.passed);
+    println!("errorFree=true       {}", report.error_free_count);
+    if !report.unexpected_not_error_free.is_empty() {
+        println!(
+            "unexpected !errorFree {} ({})",
+            report.unexpected_not_error_free.len(),
+            report.unexpected_not_error_free.join(", ")
+        );
+    }
     println!("skipped unsupported  {}", report.skipped_unsupported);
     if !report.skipped_by_reason.is_empty() {
         println!("skipped by reason:");
@@ -435,6 +537,67 @@ fn run_check(run: &RunArgs, update_baseline: bool, allow_reason_shift: bool) -> 
         println!("baseline updated");
     }
     Ok(exit_code(check::passed(&runs, &regressions)))
+}
+
+/// Whether a hand-written `boundary_cases()` entry is a valid query for `falsify --fuzz`
+/// (excluding negative front-end tests like ambiguous `ORDER BY` that intentionally return
+/// `Reject::Fail` in `diff-pg`).
+fn is_falsifiable_boundary_case(case: &DiffCase) -> bool {
+    let mut cat = Catalog::default();
+    for stmt_sql in &case.setup {
+        let Ok(stmt) = parse_statement(stmt_sql) else {
+            return false;
+        };
+        if let Action::Apply { edit, .. } = plan_statement(&cat, &stmt).action {
+            cat.apply(edit);
+        }
+    }
+    !matches!(
+        parse_statement(&case.query).and_then(|s| query_of(&cat, &s)),
+        Err(Reject::Fail(_))
+    )
+}
+
+/// `falsify --fuzz`: runs boundary, error-free, and chaos-fuzzed queries through `falsify`.
+fn run_falsify_fuzz(
+    run: &RunArgs,
+    seed: u64,
+    count: usize,
+    falsify_rows: u64,
+    probes: Option<&str>,
+) -> Result<ExitCode> {
+    let started = Instant::now();
+    let registry = start_runner(&run.runner, run.timeout, run.max_rows)?.probe_names()?;
+    let filter = probes.map(|p| select_probes(p, &registry)).transpose()?;
+    let scope = filter
+        .as_ref()
+        .map(|selected| falsify::scope_line(selected, registry.len()));
+    let mut cases: Vec<DiffCase> = diff_pg::boundary_cases()
+        .into_iter()
+        .filter(is_falsifiable_boundary_case)
+        .collect();
+    cases.extend(diff_pg::error_free_cases());
+    cases.extend(diff_pg::falsify_chaos_cases(seed, count));
+    eprint!("{}", scope.as_deref().unwrap_or_default());
+    let report = falsify::run_fuzz_cases(
+        &cases,
+        run.jobs.max(1),
+        falsify_rows,
+        filter.as_deref(),
+        || run.engine(),
+    );
+    if let Some(scope) = scope.as_deref() {
+        print!("{scope}");
+    }
+    print!("{}", falsify::render_fuzz(&report));
+    println!("seed                 {seed}");
+    println!("chaos count          {count}");
+    println!("row limit            {falsify_rows}");
+    if let Some(scope) = scope.as_deref() {
+        print!("{scope}");
+    }
+    print_wall_time(started);
+    Ok(exit_code(falsify::fuzz_passed(&report)))
 }
 
 /// `falsify`: the run, resumed from and kept in a results file if asked, and its verdict.

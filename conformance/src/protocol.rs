@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 12;
+pub const PROTOCOL_VERSION: u64 = 13;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -154,11 +154,13 @@ impl Value {
     }
 }
 
-/// The typed rows of a query.
+/// The typed rows of a query, plus whether Lean's static analysis proved the plan error-free.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ResultSet {
     pub types: Vec<TypeName>,
     pub rows: Vec<Vec<Value>>,
+    #[serde(rename = "errorFree")]
+    pub error_free: bool,
 }
 
 /// The relation a probe claims between the original and the rewritten plan (`SPEC.md` §6.5).

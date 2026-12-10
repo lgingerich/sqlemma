@@ -160,6 +160,7 @@ mod tests {
             self.record("query".into()).map(|()| ResultSet {
                 types: vec![],
                 rows: vec![],
+                error_free: true,
             })
         }
         fn falsify(

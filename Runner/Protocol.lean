@@ -32,7 +32,7 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 12
+def protocolVersion : Nat := 13
 
 /-- A request to `sqlemma-run`. -/
 inductive Request where
@@ -61,8 +61,9 @@ inductive Response where
   | hello (protocol : Nat)
   /-- A state request succeeded. -/
   | ok
-  /-- A query's result: the canonical type names of its columns and its rows. -/
-  | rows (types : List String) (rows : List (List Json))
+  /-- A query's result: the canonical type names of its columns, its rows, and
+  whether the static analysis proved the query's plan error-free (`Plan.errorFree`). -/
+  | rows (types : List String) (rows : List (List Json)) (errorFree : Bool)
   | unsupported (reason : String)
   /-- `exec` returned the SQL runtime error. -/
   | error
@@ -146,8 +147,9 @@ response, so the client never infers one from the request it sent. -/
 def Response.toJson : Response → Json
   | .hello protocol => Json.mkObj [("hello", Json.mkObj [("protocol", .num protocol)])]
   | .ok => Json.mkObj [("ok", .null)]
-  | .rows types vals =>
-    Json.mkObj [("rows", Json.mkObj [("types", .arr (types.map Json.str).toArray),
+  | .rows types vals errorFree =>
+    Json.mkObj [("rows", Json.mkObj [("errorFree", .bool errorFree),
+      ("types", .arr (types.map Json.str).toArray),
       ("rows", .arr (vals.map fun r => Json.arr r.toArray).toArray)])]
   | .unsupported reason => Json.mkObj [("unsupported", .str reason)]
   | .error => Json.mkObj [("error", .null)]

@@ -8,12 +8,16 @@
 //! evidence against a rule.
 
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::cursor::CursorError;
+use crate::diff_pg::DiffCase;
 use crate::file::QueryJob;
+use crate::frontend::{Action, Catalog, Reject, parse_statement, plan_statement, query_of};
 use crate::mode::QueryMode;
 use crate::protocol::{FalsifyReport, Outcome, ProbeTally, Value, Violation};
 use crate::report::Summary;
@@ -316,6 +320,259 @@ pub fn render(runs: &[FileRun<Falsified>]) -> String {
     out
 }
 
+/// A violation found on a fuzz [`DiffCase`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuzzViolation {
+    pub case_name: String,
+    pub sql: String,
+    pub violation: Violation,
+}
+
+/// A non-timeout failure on a fuzz [`DiffCase`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FuzzFailure {
+    pub case_name: String,
+    pub sql: String,
+    pub reason: String,
+}
+
+/// Aggregate result of running `conformance falsify --fuzz`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FuzzReport {
+    /// Total cases scheduled.
+    pub cases: usize,
+    /// Cases whose query was falsified by the runner.
+    pub falsified: u64,
+    /// Cases skipped (`unsupported`, resource limit, or setup runtime error).
+    pub skipped: u64,
+    /// Cases that timed out in the runner (counted, not a failure).
+    pub timeouts: u64,
+    /// Per `(probe, relation)` pair, in the runner's registry order.
+    pub probes: Vec<ProbeTally>,
+    /// Violations reported by the runner.
+    pub violations: Vec<FuzzViolation>,
+    /// Non-timeout failures (parse/plan `Fail`, runner `Fail`, transport error).
+    pub failures: Vec<FuzzFailure>,
+}
+
+enum FuzzCaseOutcome {
+    Falsified(FalsifyReport),
+    Skipped,
+    Timeout,
+    Failed(String),
+}
+
+fn classify_setup_error(err: &EngineError) -> FuzzCaseOutcome {
+    match err {
+        EngineError::Timeout => FuzzCaseOutcome::Timeout,
+        EngineError::Unsupported(_) | EngineError::TooLarge | EngineError::RuntimeError => {
+            FuzzCaseOutcome::Skipped
+        }
+        EngineError::Fail(_)
+        | EngineError::Crashed(_)
+        | EngineError::Malformed(_)
+        | EngineError::Spawn(_) => FuzzCaseOutcome::Failed(err.to_string()),
+    }
+}
+
+fn run_one_fuzz_case<E: Engine>(
+    engine: &mut E,
+    case: &DiffCase,
+    max_rows: u64,
+    probes: Option<&[String]>,
+) -> FuzzCaseOutcome {
+    if let Err(err) = engine.reset() {
+        return classify_setup_error(&err);
+    }
+    let mut cat = Catalog::default();
+    for stmt_sql in &case.setup {
+        let stmt = match parse_statement(stmt_sql) {
+            Ok(s) => s,
+            Err(Reject::Unsupported(_)) => return FuzzCaseOutcome::Skipped,
+            Err(Reject::Fail(msg)) => return FuzzCaseOutcome::Failed(msg),
+        };
+        let planned = plan_statement(&cat, &stmt);
+        match planned.action {
+            Action::Apply { change, edit } => {
+                if let Some(ch) = change
+                    && let Err(err) = engine.apply(&ch)
+                {
+                    return classify_setup_error(&err);
+                }
+                cat.apply(edit);
+            }
+            Action::Skip {
+                reject: Reject::Unsupported(_),
+                ..
+            } => return FuzzCaseOutcome::Skipped,
+            Action::Skip {
+                reject: Reject::Fail(msg),
+                ..
+            } => return FuzzCaseOutcome::Failed(msg),
+            Action::Query(_) => {
+                return FuzzCaseOutcome::Failed(format!("unexpected query in setup: {stmt_sql}"));
+            }
+        }
+    }
+    let query = match parse_statement(&case.query).and_then(|s| query_of(&cat, &s)) {
+        Ok(q) => q,
+        Err(Reject::Unsupported(_)) => return FuzzCaseOutcome::Skipped,
+        Err(Reject::Fail(msg)) => return FuzzCaseOutcome::Failed(msg),
+    };
+    match engine.falsify(&query, max_rows, probes) {
+        Ok(report) => FuzzCaseOutcome::Falsified(report),
+        Err(EngineError::Timeout) => FuzzCaseOutcome::Timeout,
+        Err(EngineError::Unsupported(_) | EngineError::TooLarge) => FuzzCaseOutcome::Skipped,
+        Err(
+            err @ (EngineError::RuntimeError
+            | EngineError::Fail(_)
+            | EngineError::Crashed(_)
+            | EngineError::Malformed(_)
+            | EngineError::Spawn(_)),
+        ) => FuzzCaseOutcome::Failed(err.to_string()),
+    }
+}
+
+/// Falsify `cases` across `jobs` parallel worker threads, returning a deterministic [`FuzzReport`].
+pub fn run_fuzz_cases<E, F>(
+    cases: &[DiffCase],
+    jobs: usize,
+    max_rows: u64,
+    probes: Option<&[String]>,
+    make_engine: F,
+) -> FuzzReport
+where
+    E: Engine,
+    F: Fn() -> E + Sync,
+{
+    let workers = jobs.max(1).min(cases.len().max(1));
+    let next = AtomicUsize::new(0);
+    let mut indexed: Vec<(usize, FuzzCaseOutcome)> = Vec::with_capacity(cases.len());
+
+    thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let next_ref = &next;
+            let make_ref = &make_engine;
+            handles.push(scope.spawn(move || {
+                let mut engine = make_ref();
+                let mut local = Vec::new();
+                loop {
+                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                    let Some(case) = cases.get(idx) else {
+                        break;
+                    };
+                    let outcome = run_one_fuzz_case(&mut engine, case, max_rows, probes);
+                    local.push((idx, outcome));
+                }
+                local
+            }));
+        }
+        for handle in handles {
+            if let Ok(local) = handle.join() {
+                indexed.extend(local);
+            }
+        }
+    });
+
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let mut report = FuzzReport {
+        cases: cases.len(),
+        ..FuzzReport::default()
+    };
+    for (idx, outcome) in indexed {
+        let Some(case) = cases.get(idx) else {
+            continue;
+        };
+        match outcome {
+            FuzzCaseOutcome::Falsified(r) => {
+                report.falsified += 1;
+                for tally in &r.probes {
+                    merge_tally(&mut report.probes, tally);
+                }
+                for violation in r.violations {
+                    report.violations.push(FuzzViolation {
+                        case_name: case.name.clone(),
+                        sql: case.query.clone(),
+                        violation,
+                    });
+                }
+            }
+            FuzzCaseOutcome::Skipped => report.skipped += 1,
+            FuzzCaseOutcome::Timeout => report.timeouts += 1,
+            FuzzCaseOutcome::Failed(reason) => report.failures.push(FuzzFailure {
+                case_name: case.name.clone(),
+                sql: case.query.clone(),
+                reason,
+            }),
+        }
+    }
+    report
+}
+
+/// Whether a fuzz falsification run passed: no violation and no non-timeout failure.
+pub fn fuzz_passed(report: &FuzzReport) -> bool {
+    report.failures.is_empty()
+        && report.violations.is_empty()
+        && report.probes.iter().all(|t| t.violated == 0)
+}
+
+/// Render a [`FuzzReport`]: summary counts, per-probe table, zero-coverage probes, violations,
+/// and non-timeout failures.
+pub fn render_fuzz(report: &FuzzReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "cases                {}", report.cases);
+    let _ = writeln!(out, "queries falsified    {}", report.falsified);
+    let _ = writeln!(out, "skipped              {}", report.skipped);
+    let _ = writeln!(out, "timeouts             {}", report.timeouts);
+    let _ = writeln!(out, "failures             {}", report.failures.len());
+    let _ = writeln!(out, "violations           {}", report.violations.len());
+    render_table(&mut out, &report.probes);
+
+    let zero_probes: Vec<String> = report
+        .probes
+        .iter()
+        .filter(|t| t.checked == 0)
+        .map(|t| format!("{} ({})", t.name, t.relation))
+        .collect();
+    let _ = writeln!(out, "\nzero-coverage probes {}", zero_probes.len());
+    if !zero_probes.is_empty() {
+        let _ = writeln!(out, "  {}", zero_probes.join(", "));
+    }
+
+    if !report.violations.is_empty() {
+        let _ = writeln!(out, "\nviolations:");
+        for found in &report.violations {
+            let v = &found.violation;
+            let _ = writeln!(
+                out,
+                "{}: {} ({}) at node {}",
+                found.case_name, v.probe, v.relation, v.node
+            );
+            let _ = writeln!(
+                out,
+                "  sql:       {}",
+                found.sql.replace('\n', "\n             ")
+            );
+            let _ = writeln!(out, "  original:  {}", show_outcome(&v.original));
+            let _ = writeln!(out, "  rewritten: {}", show_outcome(&v.rewritten));
+        }
+    }
+
+    if !report.failures.is_empty() {
+        let _ = writeln!(out, "\nfailures:");
+        for fail in &report.failures {
+            let _ = writeln!(out, "{}: {}", fail.case_name, fail.reason);
+            let _ = writeln!(
+                out,
+                "  sql:       {}",
+                fail.sql.replace('\n', "\n             ")
+            );
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -534,6 +791,66 @@ mod tests {
             "{report}"
         );
         assert!(!passed(&results));
+    }
+
+    #[test]
+    fn run_fuzz_cases_aggregates_probes_violations_timeouts_skips_and_failures() {
+        let mk = |name: &str, setup: &[&str], query: &str| DiffCase {
+            name: name.to_owned(),
+            setup: setup.iter().map(|s| (*s).to_owned()).collect(),
+            query: query.to_owned(),
+            ordered: false,
+            expect_error_free: false,
+        };
+        let cases = vec![
+            mk(
+                "ok_case",
+                &["CREATE TABLE t(a INTEGER)", "INSERT INTO t VALUES (1)"],
+                "SELECT a FROM t",
+            ),
+            mk(
+                "violation_case",
+                &["CREATE TABLE wrong(a INTEGER)"],
+                "SELECT a FROM wrong",
+            ),
+            mk(
+                "timeout_case",
+                &["CREATE TABLE slow(a INTEGER)"],
+                "SELECT a FROM slow",
+            ),
+            mk(
+                "skip_case",
+                &["CREATE TABLE real_t(a INTEGER)"],
+                "SELECT a FROM real_t",
+            ),
+            mk(
+                "fail_case",
+                &["CREATE TABLE t(a INTEGER)"],
+                "SELECT a FROM nope",
+            ),
+        ];
+        let report = run_fuzz_cases(&cases, 2, 100, None, Fake::default);
+        assert_eq!(report.cases, 5);
+        assert_eq!(report.falsified, 2);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(report.timeouts, 1);
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].case_name, "fail_case");
+        assert_eq!(report.violations.len(), 1);
+        assert_eq!(report.violations[0].case_name, "violation_case");
+        assert!(!fuzz_passed(&report));
+        let rendered = render_fuzz(&report);
+        assert!(rendered.contains("queries falsified    2\n"), "{rendered}");
+        assert!(rendered.contains("zero-coverage probes 1\n"), "{rendered}");
+        assert!(rendered.contains("never (equiv)"), "{rendered}");
+        assert!(rendered.contains("violation_case: fires"), "{rendered}");
+        assert!(rendered.contains("fail_case:"), "{rendered}");
+
+        // Clean + timeout-only run passes.
+        let clean = run_fuzz_cases(&cases[..1], 2, 100, None, Fake::default);
+        assert!(fuzz_passed(&clean));
+        let timeout_only = run_fuzz_cases(&cases[2..3], 1, 100, None, Fake::default);
+        assert!(fuzz_passed(&timeout_only));
     }
 
     #[test]

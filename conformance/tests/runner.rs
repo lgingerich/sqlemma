@@ -104,6 +104,7 @@ fn two_rows() -> ResultSet {
         types: vec![TypeName::Int],
         rows: vec![vec![Value::Int(1)], vec![Value::Null]],
         error_free: true,
+        rewritten: false,
     }
 }
 

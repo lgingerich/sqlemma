@@ -201,6 +201,10 @@ enum Command {
         /// Replay every `.sql` file under `<regress-dir>/sql/` (for `--suite regress`).
         #[arg(long)]
         all_regress: bool,
+        /// Also evaluate each query after `.equiv` normalization (`normalize: true`) and check
+        /// `exec(P)`, `exec(normalize(P))`, and `PG(P)` together.
+        #[arg(long)]
+        rewrite: bool,
     },
 }
 
@@ -329,6 +333,7 @@ fn main() -> Result<ExitCode> {
             regress_dir,
             regress_files,
             all_regress,
+            rewrite,
         } => run_diff_pg(
             &engine,
             pg_url,
@@ -339,6 +344,7 @@ fn main() -> Result<ExitCode> {
             &regress_dir,
             regress_files.as_deref(),
             all_regress,
+            rewrite,
         ),
     }
 }
@@ -357,11 +363,23 @@ fn parse_diff_suite(s: &str) -> Result<DiffSuite, String> {
     }
 }
 
-fn print_regress_report(suite: DiffSuite, report: &diff_pg_regress::RegressReport) {
+fn print_regress_report(suite: DiffSuite, report: &diff_pg_regress::RegressReport, rewrite: bool) {
     println!("suite                {suite:?}");
     println!("files                {}", report.files);
+    if report.skipped_non_utf8 > 0 {
+        println!("skipped_non_utf8     {}", report.skipped_non_utf8);
+    }
     println!("pass                 {}", report.pass);
     println!("errorFree=true       {}", report.error_free_count);
+    if rewrite {
+        println!("rewritten            {}", report.rewritten_count);
+        println!("rewrite errorFree    {}", report.rewrite_error_free_count);
+        println!("rewrite tooLarge     {}", report.rewrite_too_large);
+        println!(
+            "rewrite_divergence   {}",
+            report.count_kind(RegressFindingKind::RewriteDivergence)
+        );
+    }
     println!("unsupported          {}", report.unsupported);
     println!(
         "error_free_violation {}",
@@ -432,6 +450,7 @@ fn run_diff_pg(
     regress_dir: &Path,
     regress_files: Option<&str>,
     all_regress: bool,
+    rewrite: bool,
 ) -> Result<ExitCode> {
     let pg_url = pg_url.or_else(|| std::env::var("DATABASE_URL").ok());
     let Some(url) = pg_url.filter(|u| !u.trim().is_empty()) else {
@@ -444,17 +463,26 @@ fn run_diff_pg(
     if suite == DiffSuite::Regress {
         let files =
             diff_pg_regress::resolve_regress_files(regress_dir, regress_files, all_regress)?;
-        let report = diff_pg_regress::run_regress_files(&mut engine, psql, &url, &files)?;
-        print_regress_report(suite, &report);
+        let report = diff_pg_regress::run_regress_files(&mut engine, psql, &url, &files, rewrite)?;
+        print_regress_report(suite, &report, rewrite);
         print_wall_time(started);
         return Ok(exit_code(report.findings.is_empty()));
     }
     let cases = diff_pg::collect_cases(suite, seed, count);
-    let report = diff_pg::run_cases(&mut engine, &mut oracle, &cases)?;
+    let report = diff_pg::run_cases(&mut engine, &mut oracle, &cases, rewrite)?;
     println!("suite                {suite:?}");
     println!("cases                {}", cases.len());
     println!("passed               {}", report.passed);
     println!("errorFree=true       {}", report.error_free_count);
+    if rewrite {
+        println!("rewritten            {}", report.rewritten_count);
+        println!("rewrite errorFree    {}", report.rewrite_error_free_count);
+        println!("rewrite tooLarge     {}", report.rewrite_too_large);
+        println!(
+            "rewrite_divergence   {}",
+            report.count_kind(diff_pg::MismatchKind::RewriteDivergence)
+        );
+    }
     if !report.unexpected_not_error_free.is_empty() {
         println!(
             "unexpected !errorFree {} ({})",

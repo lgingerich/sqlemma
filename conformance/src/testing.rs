@@ -155,6 +155,7 @@ impl Engine for Fake {
                 types: vec![TypeName::Int],
                 rows: vec![vec![Value::Int(1)]],
                 error_free: true,
+                rewritten: false,
             });
         };
         self.sent.push(format!("query {table}"));
@@ -173,6 +174,7 @@ impl Engine for Fake {
             types: vec![TypeName::Int],
             rows,
             error_free: true,
+            rewritten: false,
         })
     }
 

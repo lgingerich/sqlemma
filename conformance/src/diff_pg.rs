@@ -261,6 +261,7 @@ pub enum SqlemmaOutcome {
         rows: Vec<Vec<Value>>,
         types: Vec<TypeName>,
         error_free: bool,
+        rewritten: bool,
     },
     Error(String),
     Unsupported(String),
@@ -271,6 +272,8 @@ pub enum SqlemmaOutcome {
 pub enum MismatchKind {
     /// Real PostgreSQL raised an error on an op/agg marked `opErrorFree`/`aggErrorFree = true`.
     ErrorFreeSoundnessViolation,
+    /// `exec(normalize(P))` diverged from `exec(P)` (bag inequality or error mismatch).
+    RewriteDivergence,
     /// Both returned rows, but the values or row counts differed.
     ValueMismatch,
     /// `sqlemma` raised an error while PostgreSQL succeeded.
@@ -283,6 +286,7 @@ impl fmt::Display for MismatchKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ErrorFreeSoundnessViolation => write!(f, "ERROR-FREE SOUNDNESS VIOLATION"),
+            Self::RewriteDivergence => write!(f, "REWRITE DIVERGENCE"),
             Self::ValueMismatch => write!(f, "VALUE MISMATCH"),
             Self::SqlemmaErrorPgOk => write!(f, "SQLEMMA ERROR / PG OK"),
             Self::SqlemmaOkPgError => write!(f, "SQLEMMA OK / PG ERROR"),
@@ -305,9 +309,25 @@ pub struct DiffReport {
     pub passed: usize,
     pub error_free_count: usize,
     pub unexpected_not_error_free: Vec<String>,
+    pub rewritten_count: usize,
+    pub rewrite_error_free_count: usize,
+    pub rewrite_too_large: usize,
     pub skipped_unsupported: usize,
     pub skipped_by_reason: BTreeMap<String, usize>,
     pub mismatches: Vec<DiffMismatch>,
+}
+
+impl DiffReport {
+    #[must_use]
+    pub fn count_kind(&self, kind: MismatchKind) -> usize {
+        self.mismatches.iter().filter(|m| m.kind == kind).count()
+    }
+}
+
+/// Outcome of the normalized query evaluation when `rewrite == true`.
+enum NormEval {
+    Done(SqlemmaOutcome),
+    TooLarge,
 }
 
 /// Evaluate one [`DiffCase`] on `sqlemma-run` (resetting the runner first).
@@ -315,13 +335,24 @@ pub fn eval_sqlemma(
     runner: &mut Runner,
     case: &DiffCase,
 ) -> std::result::Result<SqlemmaOutcome, DiffPgError> {
+    let (sq, _) = eval_sqlemma_with_norm(runner, case, false)?;
+    Ok(sq)
+}
+
+/// Load `case.setup` into `runner`, evaluate `case.query`, and when `rewrite` is `true` also
+/// evaluate `case.query` with `normalize: true` on the same loaded setup.
+fn eval_sqlemma_with_norm(
+    runner: &mut Runner,
+    case: &DiffCase,
+    rewrite: bool,
+) -> std::result::Result<(SqlemmaOutcome, Option<NormEval>), DiffPgError> {
     runner.reset()?;
     let mut cat = Catalog::default();
     for stmt_sql in &case.setup {
         let stmt = match parse_statement(stmt_sql) {
             Ok(s) => s,
-            Err(Reject::Unsupported(r)) => return Ok(SqlemmaOutcome::Unsupported(r)),
-            Err(Reject::Fail(msg)) => return Ok(SqlemmaOutcome::Error(msg)),
+            Err(Reject::Unsupported(r)) => return Ok((SqlemmaOutcome::Unsupported(r), None)),
+            Err(Reject::Fail(msg)) => return Ok((SqlemmaOutcome::Error(msg), None)),
         };
         let planned = plan_statement(&cat, &stmt);
         match planned.action {
@@ -330,16 +361,24 @@ pub fn eval_sqlemma(
                     match runner.apply(&ch) {
                         Ok(()) => {}
                         Err(EngineError::RuntimeError) => {
-                            return Ok(SqlemmaOutcome::Error(format!(
-                                "runtime error in setup: {stmt_sql}"
-                            )));
+                            return Ok((
+                                SqlemmaOutcome::Error(format!(
+                                    "runtime error in setup: {stmt_sql}"
+                                )),
+                                None,
+                            ));
                         }
                         Err(EngineError::Unsupported(r)) => {
-                            return Ok(SqlemmaOutcome::Unsupported(r));
+                            return Ok((SqlemmaOutcome::Unsupported(r), None));
                         }
-                        Err(EngineError::Fail(msg)) => return Ok(SqlemmaOutcome::Error(msg)),
+                        Err(EngineError::Fail(msg)) => {
+                            return Ok((SqlemmaOutcome::Error(msg), None));
+                        }
                         Err(EngineError::TooLarge) => {
-                            return Ok(SqlemmaOutcome::Unsupported("resource limit".into()));
+                            return Ok((
+                                SqlemmaOutcome::Unsupported("resource limit".into()),
+                                None,
+                            ));
                         }
                         Err(other) => return Err(DiffPgError::Runner(other)),
                     }
@@ -349,35 +388,56 @@ pub fn eval_sqlemma(
             Action::Skip {
                 reject: Reject::Unsupported(r),
                 ..
-            } => return Ok(SqlemmaOutcome::Unsupported(r)),
+            } => return Ok((SqlemmaOutcome::Unsupported(r), None)),
             Action::Skip {
                 reject: Reject::Fail(msg),
                 ..
-            } => return Ok(SqlemmaOutcome::Error(msg)),
+            } => return Ok((SqlemmaOutcome::Error(msg), None)),
             Action::Query(_) => {
-                return Ok(SqlemmaOutcome::Error(format!(
-                    "unexpected query in setup: {stmt_sql}"
-                )));
+                return Ok((
+                    SqlemmaOutcome::Error(format!("unexpected query in setup: {stmt_sql}")),
+                    None,
+                ));
             }
         }
     }
     let query = match parse_statement(&case.query).and_then(|s| query_of(&cat, &s)) {
         Ok(q) => q,
-        Err(Reject::Unsupported(r)) => return Ok(SqlemmaOutcome::Unsupported(r)),
-        Err(Reject::Fail(msg)) => return Ok(SqlemmaOutcome::Error(msg)),
+        Err(Reject::Unsupported(r)) => return Ok((SqlemmaOutcome::Unsupported(r), None)),
+        Err(Reject::Fail(msg)) => return Ok((SqlemmaOutcome::Error(msg), None)),
     };
-    match runner.query(&query) {
-        Ok(res) => Ok(SqlemmaOutcome::Rows {
+    let sq = match runner.query(&query) {
+        Ok(res) => SqlemmaOutcome::Rows {
             rows: res.rows,
             types: res.types,
             error_free: res.error_free,
-        }),
-        Err(EngineError::RuntimeError) => Ok(SqlemmaOutcome::Error("runtime error".into())),
-        Err(EngineError::Unsupported(r)) => Ok(SqlemmaOutcome::Unsupported(r)),
-        Err(EngineError::Fail(msg)) => Ok(SqlemmaOutcome::Error(msg)),
-        Err(EngineError::TooLarge) => Ok(SqlemmaOutcome::Unsupported("resource limit".into())),
-        Err(other) => Err(DiffPgError::Runner(other)),
+            rewritten: res.rewritten,
+        },
+        Err(EngineError::RuntimeError) => SqlemmaOutcome::Error("runtime error".into()),
+        Err(EngineError::Unsupported(r)) => SqlemmaOutcome::Unsupported(r),
+        Err(EngineError::Fail(msg)) => SqlemmaOutcome::Error(msg),
+        Err(EngineError::TooLarge) => SqlemmaOutcome::Unsupported("resource limit".into()),
+        Err(other) => return Err(DiffPgError::Runner(other)),
+    };
+    if !rewrite || matches!(sq, SqlemmaOutcome::Unsupported(_)) {
+        return Ok((sq, None));
     }
+    let norm = match runner.query_normalized(&query) {
+        Ok(res) => NormEval::Done(SqlemmaOutcome::Rows {
+            rows: res.rows,
+            types: res.types,
+            error_free: res.error_free,
+            rewritten: res.rewritten,
+        }),
+        Err(EngineError::RuntimeError) => {
+            NormEval::Done(SqlemmaOutcome::Error("runtime error".into()))
+        }
+        Err(EngineError::Unsupported(r)) => NormEval::Done(SqlemmaOutcome::Unsupported(r)),
+        Err(EngineError::Fail(msg)) => NormEval::Done(SqlemmaOutcome::Error(msg)),
+        Err(EngineError::TooLarge) => NormEval::TooLarge,
+        Err(other) => return Err(DiffPgError::Runner(other)),
+    };
+    Ok((sq, Some(norm)))
 }
 
 /// Compare one `sqlemma` value against one PostgreSQL text cell.
@@ -542,6 +602,51 @@ fn rows_match_row(sq: &[Value], types: &[TypeName], pg: &[Option<String>]) -> bo
         .all(|((v, ty), p)| values_match(v, ty, p.as_deref()))
 }
 
+/// Bag equality between two `sqlemma` row multisets (exact `Value` equality).
+#[must_use]
+pub fn rows_bag_equal(a: &[Vec<Value>], b: &[Vec<Value>]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut used = vec![false; b.len()];
+    for row_a in a {
+        let mut matched = false;
+        for (row_b, slot) in b.iter().zip(used.iter_mut()) {
+            if !*slot && row_a == row_b {
+                *slot = true;
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether two `sqlemma` outcomes agree under bag semantics (both `Rows` with identical types and
+/// bag-equal rows, or both `Error`).
+#[must_use]
+pub fn sqlemma_outcomes_bag_equal(a: &SqlemmaOutcome, b: &SqlemmaOutcome) -> bool {
+    match (a, b) {
+        (
+            SqlemmaOutcome::Rows {
+                rows: ra,
+                types: ta,
+                ..
+            },
+            SqlemmaOutcome::Rows {
+                rows: rb,
+                types: tb,
+                ..
+            },
+        ) => ta == tb && rows_bag_equal(ra, rb),
+        (SqlemmaOutcome::Error(_), SqlemmaOutcome::Error(_)) => true,
+        _ => false,
+    }
+}
+
 /// Compare two result sets (ordered if `ordered`, bag equality otherwise).
 #[must_use]
 pub fn result_sets_match(
@@ -629,14 +734,21 @@ pub fn compare_outcomes(
 }
 
 /// Execute a batch of [`DiffCase`]s against `runner` and `oracle`.
+///
+/// When `rewrite` is `true`, each accepted query is evaluated both directly and after `.equiv`
+/// normalization (`query_normalized`) on the same loaded setup, checking all three of:
+/// 1. `exec(P)` vs `PG(P)`,
+/// 2. `exec(normalize(P))` vs `exec(P)` (bag equality on `Rows`, or both `Error`),
+/// 3. `exec(normalize(P))` vs `PG(P)` (including `ErrorFreeSoundnessViolation`).
 pub fn run_cases<O: PgOracle>(
     runner: &mut Runner,
     oracle: &mut O,
     cases: &[DiffCase],
+    rewrite: bool,
 ) -> std::result::Result<DiffReport, DiffPgError> {
     let mut report = DiffReport::default();
     for case in cases {
-        let sq = eval_sqlemma(runner, case)?;
+        let (sq, norm) = eval_sqlemma_with_norm(runner, case, rewrite)?;
         if let SqlemmaOutcome::Unsupported(reason) = sq {
             report.skipped_unsupported += 1;
             *report.skipped_by_reason.entry(reason).or_insert(0) += 1;
@@ -658,9 +770,53 @@ pub fn run_cases<O: PgOracle>(
             SqlemmaOutcome::Error(_) | SqlemmaOutcome::Unsupported(_) => {}
         }
         let pg = oracle.run_case(case)?;
-        if let Some(m) = compare_outcomes(case, &sq, &pg) {
+        let orig_mismatch = compare_outcomes(case, &sq, &pg);
+        let orig_is_ef_violation = orig_mismatch
+            .as_ref()
+            .is_some_and(|m| m.kind == MismatchKind::ErrorFreeSoundnessViolation);
+        let mut failed = orig_mismatch.is_some();
+        if let Some(m) = orig_mismatch {
             report.mismatches.push(m);
-        } else {
+        }
+        if let Some(norm_eval) = norm {
+            match norm_eval {
+                NormEval::TooLarge => {
+                    report.rewrite_too_large += 1;
+                }
+                NormEval::Done(sq_norm) => {
+                    if let SqlemmaOutcome::Rows {
+                        rewritten,
+                        error_free,
+                        ..
+                    } = &sq_norm
+                    {
+                        if *rewritten {
+                            report.rewritten_count += 1;
+                        }
+                        if *error_free {
+                            report.rewrite_error_free_count += 1;
+                        }
+                    }
+                    if !sqlemma_outcomes_bag_equal(&sq, &sq_norm) {
+                        report.mismatches.push(DiffMismatch {
+                            case: case.clone(),
+                            kind: MismatchKind::RewriteDivergence,
+                            sqlemma: format!("orig={sq:?} norm={sq_norm:?}"),
+                            postgres: format!("{pg:?}"),
+                        });
+                        failed = true;
+                    } else if let Some(m) = compare_outcomes(case, &sq_norm, &pg)
+                        && (!failed
+                            || (m.kind == MismatchKind::ErrorFreeSoundnessViolation
+                                && !orig_is_ef_violation))
+                    {
+                        report.mismatches.push(m);
+                        failed = true;
+                    }
+                }
+            }
+        }
+        if !failed {
             report.passed += 1;
         }
     }
@@ -1408,6 +1564,7 @@ mod tests {
             rows: vec![vec![Value::Int(1)]],
             types: vec![TypeName::Int4],
             error_free: false,
+            rewritten: false,
         };
         let pg = PgOutcome::Error("ERROR: boom".into());
         let m = compare_outcomes(&c, &sq, &pg).expect("must report violation");
@@ -1425,6 +1582,7 @@ mod tests {
             rows: vec![vec![Value::Int(1)]],
             types: vec![TypeName::Int4],
             error_free: true,
+            rewritten: false,
         };
         let m2 = compare_outcomes(&c2, &sq2, &pg).expect("must report violation");
         assert_eq!(m2.kind, MismatchKind::ErrorFreeSoundnessViolation);
@@ -1563,6 +1721,7 @@ mod tests {
             rows: vec![vec![Value::Int(2)], vec![Value::Int(1)]],
             types: vec![TypeName::Int4],
             error_free: true,
+            rewritten: false,
         };
         let mut oracle = MockOracle(vec![PgOutcome::Rows(vec![
             vec![Some("1".into())],

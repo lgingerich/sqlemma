@@ -13,7 +13,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use sqlparser::ast::Statement;
 
-use crate::diff_pg::{DiffPgError, PgOutcome, PsqlOracle, result_sets_match};
+use crate::diff_pg::{DiffPgError, PgOutcome, PsqlOracle, result_sets_match, rows_bag_equal};
 use crate::frontend::{
     Action, Catalog, CatalogEntry, Changes, Reject, parse_statement, plan_statement,
 };
@@ -100,6 +100,8 @@ pub enum PgScriptItem {
 pub enum RegressFindingKind {
     /// `sqlemma` returned `Rows { error_free: true, .. }` while PostgreSQL returned an error.
     ErrorFreeViolation,
+    /// `exec(normalize(P))` diverged from `exec(P)` (bag inequality or error mismatch).
+    RewriteDivergence,
     /// Both returned rows, but the values or row counts differed.
     RowMismatch,
     /// Both returned the same multiset of rows on an `ORDER BY` query, but in a different order
@@ -115,6 +117,7 @@ impl fmt::Display for RegressFindingKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::ErrorFreeViolation => write!(f, "ERROR-FREE VIOLATION"),
+            Self::RewriteDivergence => write!(f, "REWRITE DIVERGENCE"),
             Self::RowMismatch => write!(f, "ROW MISMATCH"),
             Self::OrderMismatch => write!(f, "ORDER MISMATCH"),
             Self::SqlemmaErrPgOk => write!(f, "SQLEMMA ERR / PG OK"),
@@ -138,8 +141,12 @@ pub struct RegressFinding {
 #[derive(Clone, Debug, Default)]
 pub struct RegressReport {
     pub files: usize,
+    pub skipped_non_utf8: usize,
     pub pass: usize,
     pub error_free_count: usize,
+    pub rewritten_count: usize,
+    pub rewrite_error_free_count: usize,
+    pub rewrite_too_large: usize,
     pub unsupported: usize,
     pub unsupported_by_reason: BTreeMap<String, usize>,
     pub findings: Vec<RegressFinding>,
@@ -1258,16 +1265,24 @@ pub fn resolve_regress_files(
 }
 
 /// Replay a list of PostgreSQL regression `.sql` files against `runner` and live PostgreSQL.
+///
+/// Non-UTF-8 files (e.g. `collate.windows.win1252.sql`) are skipped and counted in
+/// `report.skipped_non_utf8` rather than aborting the run.
 pub fn run_regress_files(
     runner: &mut Runner,
     psql: &Path,
     pg_url: &str,
     files: &[(String, PathBuf)],
+    rewrite: bool,
 ) -> Result<RegressReport, DiffPgError> {
     let mut report = RegressReport::default();
     for (name, path) in files {
-        let content = std::fs::read_to_string(path)?;
-        replay_one_file(runner, psql, pg_url, name, &content, &mut report)?;
+        let bytes = std::fs::read(path)?;
+        let Ok(content) = String::from_utf8(bytes) else {
+            report.skipped_non_utf8 += 1;
+            continue;
+        };
+        replay_one_file(runner, psql, pg_url, name, &content, rewrite, &mut report)?;
         report.files += 1;
     }
     Ok(report)
@@ -1365,6 +1380,7 @@ fn replay_one_file(
     pg_url: &str,
     file_name: &str,
     content: &str,
+    rewrite: bool,
     report: &mut RegressReport,
 ) -> Result<(), DiffPgError> {
     runner.reset()?;
@@ -1420,6 +1436,7 @@ fn replay_one_file(
                             query_idx,
                             &sql,
                             &raw_query,
+                            rewrite,
                             report,
                         )?;
                     }
@@ -1523,6 +1540,21 @@ fn handle_copy_stdin(
     Ok(())
 }
 
+/// Outcome of evaluating the normalized plan on `sqlemma-run` during `--rewrite` replay.
+enum NormRegress {
+    Rows(crate::protocol::ResultSet),
+    Err(String),
+    TooLarge,
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "per-query regression comparison helper"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "three-way comparison between original, normalized, and PostgreSQL outcomes"
+)]
 fn eval_and_compare_query(
     runner: &mut Runner,
     session: &mut PersistentPsqlSession,
@@ -1530,6 +1562,7 @@ fn eval_and_compare_query(
     query_idx: usize,
     sql: &str,
     raw_query: &crate::raw::RawQuery,
+    rewrite: bool,
     report: &mut RegressReport,
 ) -> Result<(), DiffPgError> {
     let sq = match runner.query(raw_query) {
@@ -1547,24 +1580,43 @@ fn eval_and_compare_query(
         Err(other) => return Err(DiffPgError::Runner(other)),
     };
 
-    let pg = session.exec_query(sql)?;
+    let norm = if rewrite {
+        Some(match runner.query_normalized(raw_query) {
+            Ok(res) => NormRegress::Rows(res),
+            Err(EngineError::TooLarge) => NormRegress::TooLarge,
+            Err(EngineError::RuntimeError) => NormRegress::Err("runtime error".to_owned()),
+            Err(EngineError::Fail(msg)) => NormRegress::Err(msg),
+            Err(EngineError::Unsupported(r)) => {
+                NormRegress::Err(format!("unsupported after normalize: {r}"))
+            }
+            Err(other) => return Err(DiffPgError::Runner(other)),
+        })
+    } else {
+        None
+    };
 
-    match (sq, pg) {
-        (Err(_), PgOutcome::Error(_)) => {
-            report.pass += 1;
-        }
+    let pg = session.exec_query(sql)?;
+    let ordered = !raw_query.order.is_empty();
+
+    let mut failed = false;
+    let mut orig_ef_violation = false;
+    match (&sq, &pg) {
+        (Err(_), PgOutcome::Error(_)) => {}
         (Err(sq_err), PgOutcome::Rows(pg_rows)) => {
+            failed = true;
             report.findings.push(RegressFinding {
                 file: file_name.to_owned(),
                 index: query_idx,
                 kind: RegressFindingKind::SqlemmaErrPgOk,
                 sql: sql.to_owned(),
-                sqlemma: sq_err,
+                sqlemma: sq_err.clone(),
                 postgres: format!("{pg_rows:?}"),
             });
         }
         (Ok(res), PgOutcome::Error(pg_err)) => {
+            failed = true;
             if res.error_free {
+                orig_ef_violation = true;
                 report.error_free_count += 1;
                 report.findings.push(RegressFinding {
                     file: file_name.to_owned(),
@@ -1572,7 +1624,7 @@ fn eval_and_compare_query(
                     kind: RegressFindingKind::ErrorFreeViolation,
                     sql: sql.to_owned(),
                     sqlemma: format!("rows={:?} (error_free=true)", res.rows),
-                    postgres: pg_err,
+                    postgres: pg_err.clone(),
                 });
             } else {
                 report.findings.push(RegressFinding {
@@ -1581,7 +1633,7 @@ fn eval_and_compare_query(
                     kind: RegressFindingKind::SqlemmaOkPgErr,
                     sql: sql.to_owned(),
                     sqlemma: format!("rows={:?} (error_free=false)", res.rows),
-                    postgres: pg_err,
+                    postgres: pg_err.clone(),
                 });
             }
         }
@@ -1589,8 +1641,8 @@ fn eval_and_compare_query(
             if res.error_free {
                 report.error_free_count += 1;
             }
-            let ordered = !raw_query.order.is_empty();
-            if let Some(kind) = classify_row_comparison(&res.rows, &res.types, &pg_rows, ordered) {
+            if let Some(kind) = classify_row_comparison(&res.rows, &res.types, pg_rows, ordered) {
+                failed = true;
                 report.findings.push(RegressFinding {
                     file: file_name.to_owned(),
                     index: query_idx,
@@ -1599,10 +1651,95 @@ fn eval_and_compare_query(
                     sqlemma: format!("{:?}", res.rows),
                     postgres: format!("{pg_rows:?}"),
                 });
-            } else {
-                report.pass += 1;
             }
         }
+    }
+
+    if let Some(norm_eval) = norm {
+        match norm_eval {
+            NormRegress::TooLarge => {
+                report.rewrite_too_large += 1;
+            }
+            NormRegress::Rows(res_norm) => {
+                if res_norm.rewritten {
+                    report.rewritten_count += 1;
+                }
+                if res_norm.error_free {
+                    report.rewrite_error_free_count += 1;
+                }
+                let bag_same = matches!(
+                    &sq,
+                    Ok(res) if res.types == res_norm.types && rows_bag_equal(&res.rows, &res_norm.rows)
+                );
+                if bag_same {
+                    match &pg {
+                        PgOutcome::Error(pg_err) => {
+                            if res_norm.error_free && !orig_ef_violation {
+                                failed = true;
+                                report.findings.push(RegressFinding {
+                                    file: file_name.to_owned(),
+                                    index: query_idx,
+                                    kind: RegressFindingKind::ErrorFreeViolation,
+                                    sql: sql.to_owned(),
+                                    sqlemma: format!(
+                                        "norm rows={:?} (error_free=true)",
+                                        res_norm.rows
+                                    ),
+                                    postgres: pg_err.clone(),
+                                });
+                            }
+                        }
+                        PgOutcome::Rows(pg_rows) => {
+                            if !failed
+                                && let Some(kind) = classify_row_comparison(
+                                    &res_norm.rows,
+                                    &res_norm.types,
+                                    pg_rows,
+                                    ordered,
+                                )
+                            {
+                                failed = true;
+                                report.findings.push(RegressFinding {
+                                    file: file_name.to_owned(),
+                                    index: query_idx,
+                                    kind,
+                                    sql: sql.to_owned(),
+                                    sqlemma: format!("norm={:?}", res_norm.rows),
+                                    postgres: format!("{pg_rows:?}"),
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    failed = true;
+                    report.findings.push(RegressFinding {
+                        file: file_name.to_owned(),
+                        index: query_idx,
+                        kind: RegressFindingKind::RewriteDivergence,
+                        sql: sql.to_owned(),
+                        sqlemma: format!("orig={sq:?} norm={res_norm:?}"),
+                        postgres: format!("{pg:?}"),
+                    });
+                }
+            }
+            NormRegress::Err(norm_err) => {
+                if sq.is_ok() {
+                    failed = true;
+                    report.findings.push(RegressFinding {
+                        file: file_name.to_owned(),
+                        index: query_idx,
+                        kind: RegressFindingKind::RewriteDivergence,
+                        sql: sql.to_owned(),
+                        sqlemma: format!("orig={sq:?} norm_err={norm_err}"),
+                        postgres: format!("{pg:?}"),
+                    });
+                }
+            }
+        }
+    }
+
+    if !failed {
+        report.pass += 1;
     }
     Ok(())
 }

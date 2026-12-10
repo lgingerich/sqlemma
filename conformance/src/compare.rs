@@ -198,6 +198,7 @@ mod tests {
             types,
             rows,
             error_free: true,
+            rewritten: false,
         }
     }
 

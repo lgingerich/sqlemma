@@ -102,6 +102,7 @@ fn result(types: &[TypeName], rows: Vec<Vec<Value>>) -> ResultSet {
         types: types.to_vec(),
         rows,
         error_free: true,
+        rewritten: false,
     }
 }
 
@@ -110,6 +111,7 @@ fn result_fallible(types: &[TypeName], rows: Vec<Vec<Value>>) -> ResultSet {
         types: types.to_vec(),
         rows,
         error_free: false,
+        rewritten: false,
     }
 }
 
@@ -1315,4 +1317,31 @@ fn diff_pg_boundary_and_error_free_suites_run_cleanly_on_sqlemma() {
             c.name
         );
     }
+}
+
+#[test]
+fn query_normalized_wire_contract() {
+    let mut runner = runner_with_t();
+    // Unchanged plan (`SELECT * FROM t`): `rewritten == false`.
+    let unchanged = runner
+        .query_normalized(&query(scan_t(), 3))
+        .expect("normalized scan");
+    assert!(!unchanged.rewritten);
+    assert!(unchanged.error_free);
+    assert_eq!(unchanged.rows.len(), 2);
+
+    // Simplified plan (`SELECT * FROM t WHERE TRUE`): `rewritten == true`, same rows.
+    let simplified = runner
+        .query_normalized(&query(
+            RawPlan::Filter {
+                input: bx(scan_t()),
+                pred: boolean(true),
+            },
+            3,
+        ))
+        .expect("normalized filter true");
+    assert!(simplified.rewritten);
+    assert!(simplified.error_free);
+    assert_eq!(simplified.rows, unchanged.rows);
+    assert_eq!(simplified.types, unchanged.types);
 }

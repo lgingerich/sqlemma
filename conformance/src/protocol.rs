@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 13;
+pub const PROTOCOL_VERSION: u64 = 14;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -47,6 +47,8 @@ pub enum Request<'a> {
     Reset,
     Query {
         query: &'a RawQuery,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        normalize: bool,
     },
     /// Falsify the registered rule and law probes at every node of the query's plan
     /// (`SPEC.md` §9.4), skipping a comparison when either side's intermediate row bound
@@ -154,13 +156,16 @@ impl Value {
     }
 }
 
-/// The typed rows of a query, plus whether Lean's static analysis proved the plan error-free.
+/// The typed rows of a query, plus whether Lean's static analysis proved the plan error-free
+/// and (when `normalize: true` was requested) whether normalization rewrote the plan.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ResultSet {
     pub types: Vec<TypeName>,
     pub rows: Vec<Vec<Value>>,
     #[serde(rename = "errorFree")]
     pub error_free: bool,
+    #[serde(default)]
+    pub rewritten: bool,
 }
 
 /// The relation a probe claims between the original and the rewritten plan (`SPEC.md` §6.5).
@@ -277,6 +282,47 @@ mod tests {
     }
 
     #[test]
+    fn result_set_deserializes_rewritten_flag() {
+        let omitted: Response =
+            serde_json::from_str(r#"{"rows":{"errorFree":true,"rows":[],"types":[]}}"#).unwrap();
+        assert_eq!(
+            omitted,
+            Response::Rows(ResultSet {
+                types: vec![],
+                rows: vec![],
+                error_free: true,
+                rewritten: false,
+            })
+        );
+        let rewritten_false: Response = serde_json::from_str(
+            r#"{"rows":{"errorFree":true,"rewritten":false,"rows":[],"types":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            rewritten_false,
+            Response::Rows(ResultSet {
+                types: vec![],
+                rows: vec![],
+                error_free: true,
+                rewritten: false,
+            })
+        );
+        let rewritten_true: Response = serde_json::from_str(
+            r#"{"rows":{"errorFree":true,"rewritten":true,"rows":[],"types":[]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            rewritten_true,
+            Response::Rows(ResultSet {
+                types: vec![],
+                rows: vec![],
+                error_free: true,
+                rewritten: true,
+            })
+        );
+    }
+
+    #[test]
     fn relations_display_as_on_the_wire() {
         assert_eq!(Relation::RefinesRemoveErr.to_string(), "refinesRemoveErr");
     }
@@ -296,8 +342,18 @@ mod tests {
         );
         let query_line = r#"{"plan":{"scan":"t"},"order":[],"fetch":null,"offset":0,"width":1}"#;
         assert_eq!(
-            line(Request::Query { query: &query }),
+            line(Request::Query {
+                query: &query,
+                normalize: false,
+            }),
             format!(r#"{{"op":"query","query":{query_line}}}"#)
+        );
+        assert_eq!(
+            line(Request::Query {
+                query: &query,
+                normalize: true,
+            }),
+            format!(r#"{{"op":"query","query":{query_line},"normalize":true}}"#)
         );
         assert_eq!(
             line(Request::Falsify {

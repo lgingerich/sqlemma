@@ -32,7 +32,7 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 13
+def protocolVersion : Nat := 14
 
 /-- A request to `sqlemma-run`. -/
 inductive Request where
@@ -46,7 +46,7 @@ inductive Request where
   /-- Append the rows of `query` to `table`; column `i` of the query goes to
   position `columns[i]` of the table, and unlisted positions get `NULL`. -/
   | insert (table : String) (columns : List Nat) (query : RawQuery)
-  | query (query : RawQuery)
+  | query (query : RawQuery) (normalize : Bool := false)
   /-- Falsify the registered probes at every node of `query`'s plan
   (`Runner/Falsify/Check.lean`), skipping comparisons whose either side's
   intermediate row bound exceeds `maxRows`: every probe when `probes` is `none`,
@@ -61,9 +61,11 @@ inductive Response where
   | hello (protocol : Nat)
   /-- A state request succeeded. -/
   | ok
-  /-- A query's result: the canonical type names of its columns, its rows, and
-  whether the static analysis proved the query's plan error-free (`Plan.errorFree`). -/
+  /-- A query's result: the canonical type names of its columns, its rows, whether
+  the static analysis proved the query's plan error-free (`Plan.errorFree`), and
+  (when `normalize` was requested) whether normalization rewrote the plan. -/
   | rows (types : List String) (rows : List (List Json)) (errorFree : Bool)
+      (rewritten : Option Bool := none)
   | unsupported (reason : String)
   /-- `exec` returned the SQL runtime error. -/
   | error
@@ -95,8 +97,11 @@ def request (fuel : Nat) (j : Json) : M Request := do
     only ["table", "columns", "query"]
     return .insert (← strField j "table") (← nats (← field j "columns")) (← query fuel (← field j "query"))
   | "query" =>
-    only ["query"]
-    return .query (← query fuel (← field j "query"))
+    only ["query", "normalize"]
+    let norm ← match j.getObjVal? "normalize" with
+      | .ok v => v.getBool?
+      | .error _ => pure false
+    return .query (← query fuel (← field j "query")) norm
   | "falsify" =>
     only ["query", "maxRows", "probes"]
     let probes ← match ← field j "probes" with
@@ -147,10 +152,15 @@ response, so the client never infers one from the request it sent. -/
 def Response.toJson : Response → Json
   | .hello protocol => Json.mkObj [("hello", Json.mkObj [("protocol", .num protocol)])]
   | .ok => Json.mkObj [("ok", .null)]
-  | .rows types vals errorFree =>
-    Json.mkObj [("rows", Json.mkObj [("errorFree", .bool errorFree),
-      ("types", .arr (types.map Json.str).toArray),
-      ("rows", .arr (vals.map fun r => Json.arr r.toArray).toArray)])]
+  | .rows types vals errorFree rewritten =>
+    let fields : List (String × Json) :=
+      [("errorFree", .bool errorFree),
+       ("types", .arr (types.map Json.str).toArray),
+       ("rows", .arr (vals.map fun r => Json.arr r.toArray).toArray)]
+    let fields := match rewritten with
+      | some b => fields ++ [("rewritten", .bool b)]
+      | none => fields
+    Json.mkObj [("rows", Json.mkObj fields)]
   | .unsupported reason => Json.mkObj [("unsupported", .str reason)]
   | .error => Json.mkObj [("error", .null)]
   | .tooLarge bound => Json.mkObj [("tooLarge", .num bound)]

@@ -493,6 +493,7 @@ mandatory:
                 types: vec![],
                 rows: vec![],
                 error_free: true,
+                rewritten: false,
             })
         }
         fn falsify(

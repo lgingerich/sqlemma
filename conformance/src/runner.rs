@@ -242,6 +242,18 @@ impl Runner {
         Ok(names)
     }
 
+    /// Evaluates a query after running the verified `.equiv` normalizer (`normalize: true`).
+    pub fn query_normalized(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError> {
+        let response = self.send(&Request::Query {
+            query,
+            normalize: true,
+        })?;
+        let Response::Rows(rows) = response else {
+            return Err(self.refused(response));
+        };
+        Ok(rows)
+    }
+
     /// Sends one request and reads its response. On any failure to get a response the process
     /// is dropped (killed), and the next request starts a fresh one.
     fn send(&mut self, request: &Request<'_>) -> Result<Response, EngineError> {
@@ -290,7 +302,10 @@ impl Engine for Runner {
     }
 
     fn query(&mut self, query: &RawQuery) -> Result<ResultSet, EngineError> {
-        let response = self.send(&Request::Query { query })?;
+        let response = self.send(&Request::Query {
+            query,
+            normalize: false,
+        })?;
         let Response::Rows(rows) = response else {
             return Err(self.refused(response));
         };

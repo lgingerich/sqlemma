@@ -4,6 +4,7 @@ import Runner.Falsify.Check
 import Runner.Protocol
 import Sqlemma.Analyses.Static
 import Sqlemma.Core.Exec
+import Sqlemma.Normalize
 
 /-!
 # The request handler
@@ -167,10 +168,17 @@ def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
       | .error () => throw .error
     let tb' := { tb with revRows }
     pure (st.map fun t => if t.name = table then tb' else t, .ok)
-  | .query q => do
+  | .query q norm => do
     let ⟨out, query⟩ ← elaborate fe st [] q
-    let rows ← run fe maxRows st query
-    pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)) query.plan.errorFree)
+    if norm then
+      let (p', trace) := normalize [] .equiv 20 query.plan
+      let query' := { query with plan := p' }
+      let rows ← run fe maxRows st query'
+      pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)) query'.plan.errorFree
+        (some (!trace.isEmpty)))
+    else
+      let rows ← run fe maxRows st query
+      pure (st, .rows (out.map fe.tyName) (rows.map (renderRow fe)) query.plan.errorFree none)
   | .falsify q falsifyMaxRows names => do
     let selected ← selectProbes probes names
     -- Elaborated exactly as `.query` is, so a query that does not elaborate gets the same

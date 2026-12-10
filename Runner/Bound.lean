@@ -132,6 +132,12 @@ def Plan.rowBound (size : String → Nat) {Γ : Ctx D} (rels : List Nat) :
     let (n, mb) := Plan.rowBound size rels b
     let (out, m) := Plan.rowBound size (n :: rels) body
     (out, max mb m)
+  | _, .letRec _ base step body =>
+    let (n, mb) := Plan.rowBound size rels base
+    let (sn, ms) := Plan.rowBound size (n :: rels) step
+    let fixed := max n sn
+    let (out, m) := Plan.rowBound size (fixed :: rels) body
+    (out, max mb (max ms m))
   | _, .relRef v =>
     let n := rels.getD (RelVar.index v) 0
     (n, n)

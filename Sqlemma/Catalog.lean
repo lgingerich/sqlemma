@@ -49,9 +49,11 @@ inductive Step where
   | left
   /-- The right input of `join`, `setOp`, or `depJoin`. -/
   | right
-  /-- The bound plan of `letRel`. -/
+  /-- The bound plan of `letRel` or the base plan of `letRec`. -/
   | bound
-  /-- The body plan of `letRel`. -/
+  /-- The recursive step plan of `letRec`. -/
+  | step
+  /-- The body plan of `letRel` or `letRec`. -/
   | body
   deriving DecidableEq, Repr
 
@@ -104,6 +106,12 @@ def applyAt : Path → Rule D → {Γ : Ctx D} → {s : Schema D} → Plan D Γ 
     (applyAt rest r r').map fun r'' => .depJoin k l r'' c
   | .bound :: rest, r, _, _, .letRel b body => (applyAt rest r b).map fun b' => .letRel b' body
   | .body :: rest, r, _, _, .letRel b body => (applyAt rest r body).map fun body' => .letRel b body'
+  | .bound :: rest, r, _, _, .letRec all base step body =>
+    (applyAt rest r base).map fun base' => .letRec all base' step body
+  | .step :: rest, r, _, _, .letRec all base step body =>
+    (applyAt rest r step).map fun step' => .letRec all base step' body
+  | .body :: rest, r, _, _, .letRec all base step body =>
+    (applyAt rest r body).map fun body' => .letRec all base step body'
   | _ :: _, _, _, _, _ => .badPath
 
 /-! ## Rule catalog -/

@@ -73,7 +73,7 @@ def showRow : {s : Schema P} → Row P s → List String
   | t :: _, .cons x xs => showVal t x :: showRow xs
 
 /-- Rows rendered as strings, or `none` for an error. -/
-def render {s : Schema P} : Except Unit (List (Row P s)) → Option (List (List String))
+def render {s : Schema P} : Except ExecErr (List (Row P s)) → Option (List (List String))
   | .ok rows => some (rows.map showRow)
   | .error _ => none
 
@@ -1861,5 +1861,60 @@ private def tzLit {Γ : Ctx P} (us : Int) : Expr P Γ .timestamptz := .lit (some
 #guard Postgres.opErrorFree .timestamptzSub = false
 #guard Postgres.opErrorFree (.extractTimestamptz .hour) = true
 #guard Postgres.opErrorFree (.extractTimestamptz .year) = true
+
+/-! ## Recursive CTEs (`Plan.letRec`, M5.16a) -/
+
+private def recBase1 : Plan P [] [.int] :=
+  .values (.cons (.cons (int 1) .nil) .nil)
+
+private def recCol0 : Expr P [.row [.int], .rel [.int]] .int :=
+  .var (.here .here)
+
+-- `WITH RECURSIVE t(n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM t WHERE n < 5) SELECT * FROM t`
+private def recCount5 : Plan P [] [.int] :=
+  .letRec true recBase1
+    (.project (.filter (.relRef .here) (call2 (.lt .int) recCol0 (int 5)))
+      (.cons (call2 .add recCol0 (int 1)) .nil))
+    (.relRef .here)
+
+#guard run recCount5 = some [["1"], ["2"], ["3"], ["4"], ["5"]]
+
+-- `WITH RECURSIVE t(n) AS (VALUES (1) UNION SELECT CASE WHEN n = 1 THEN 2 ELSE 1 END FROM t) SELECT * FROM t`
+private def recCycleUnion : Plan P [] [.int] :=
+  .letRec false recBase1
+    (.project (.relRef .here)
+      (.cons (.ite (.eq recCol0 (int 1)) (int 2) (int 1)) .nil))
+    (.relRef .here)
+
+#guard run recCycleUnion = some [["1"], ["2"]]
+
+-- Non-terminating `UNION ALL` cycle hits `.error .outOfFuel` at small fuel
+private def recInfinite : Plan P [] [.int] :=
+  .letRec true recBase1 (.relRef .here) (.relRef .here)
+
+#guard exec ({} : Postgres.Env) db .nil recInfinite 5 matches .error .outOfFuel
+
+-- Errors in `base`, `step`, and `body` return `.error .sql`
+private def recErrBase : Plan P [] [.int] :=
+  .letRec true (.values (.cons (.cons boom .nil) .nil)) (.values .nil) (.relRef .here)
+
+private def recErrStep : Plan P [] [.int] :=
+  .letRec true recBase1
+    (.project (.relRef .here) (.cons boom .nil))
+    (.relRef .here)
+
+private def recErrBody : Plan P [] [.int] :=
+  .letRec true recBase1 (.values .nil)
+    (.project (.relRef .here) (.cons boom .nil))
+
+#guard exec ({} : Postgres.Env) db .nil recErrBase matches .error .sql
+#guard exec ({} : Postgres.Env) db .nil recErrStep matches .error .sql
+#guard exec ({} : Postgres.Env) db .nil recErrBody matches .error .sql
+
+-- Static analyses on `letRec`
+#guard recCount5.errorFree = false
+#guard recCount5.deterministic = false
+#guard notNulls (.letRec true recBase1 (.values .nil)
+    (.values (.cons (.cons (int 7) .nil) .nil))) = [true]
 
 end Sqlemma.Tests

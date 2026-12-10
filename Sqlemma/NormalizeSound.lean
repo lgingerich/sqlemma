@@ -144,6 +144,21 @@ theorem stepPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Gua
         · obtain ⟨⟨body', _⟩, hbody', heq⟩ := Option.map_eq_some_iff.mp hbody
           cases heq
           exact letRel_congr (Rel.refl level C b) (stepPhase_sound names depth hbody')
+      | letRec all base step body =>
+        rcases orElse_eq_some hchild with hbase | hrest
+        · obtain ⟨⟨base', _⟩, hbase', heq⟩ := Option.map_eq_some_iff.mp hbase
+          cases heq
+          exact letRec_congr all (stepPhase_sound names depth hbase') (Rel.refl level C step)
+            (Rel.refl level C body)
+        · rcases orElse_eq_some hrest with hstep | hbody
+          · obtain ⟨⟨step', _⟩, hstep', heq⟩ := Option.map_eq_some_iff.mp hstep
+            cases heq
+            exact letRec_congr all (Rel.refl level C base) (stepPhase_sound names depth hstep')
+              (Rel.refl level C body)
+          · obtain ⟨⟨body', _⟩, hbody', heq⟩ := Option.map_eq_some_iff.mp hbody
+            cases heq
+            exact letRec_congr all (Rel.refl level C base) (Rel.refl level C step)
+              (stepPhase_sound names depth hbody')
 
 /-- `runPhase` returns a plan related to its input at `level`. -/
 theorem runPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}

@@ -552,6 +552,10 @@ theorem eval_notNullColsWith [LawfulDialect D] (C : List (Constraint D)) (M : Mo
     simp only [Plan.notNullColsWith] at h
     obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
     exact eval_notNullColsWith C M hM (.rel xs ρ) body b hb r hr t i h
+  | _, .letRec _ _ _ body, b, hb, r, hr, t, i, h => by
+    simp only [Plan.notNullColsWith] at h
+    obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact eval_notNullColsWith C M hM (.rel xs ρ) body b hb r hr t i h
   | _, .relRef _, _, _, _, _, _, _, h => by
     simp only [Plan.notNullColsWith, ColSet.contains_ofFn, Bool.false_eq_true] at h
   | _, .setOp .union all l r', b, hb, r, hr, t, i, h => by

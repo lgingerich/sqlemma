@@ -221,6 +221,7 @@ theorem Plan.rewriteExpr_sound [LawfulDialect D] {C : List (Constraint D)} {r : 
     exact depJoin_congr k (Rel.refl g C l) (Rel.refl g C r')
       (Expr.rewriteFirst_sound hr c c' g hc)
   | letRel _ _ => nomatch h
+  | letRec _ _ _ _ => nomatch h
   | relRef _ => nomatch h
   | setOp _ _ _ _ => nomatch h
   | limit _ _ _ _ => nomatch h
@@ -386,6 +387,26 @@ theorem Rule.below_sound {C : List (Constraint D)} {r : Rule D}
       rw [hb] at h
       obtain ⟨⟨body', _⟩, hbody, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
       exact letRel_congr (Rel.refl _ C b) (hr hbody)
+  | letRec all base step body =>
+    simp only [Rule.below] at h
+    cases hbase : r base with
+    | some res =>
+      rw [hbase] at h
+      obtain ⟨base', g'⟩ := res
+      cases h
+      exact letRec_congr all (hr hbase) (Rel.refl _ C step) (Rel.refl _ C body)
+    | none =>
+      rw [hbase] at h
+      cases hstep : r step with
+      | some res =>
+        rw [hstep] at h
+        obtain ⟨step', g'⟩ := res
+        cases h
+        exact letRec_congr all (Rel.refl _ C base) (hr hstep) (Rel.refl _ C body)
+      | none =>
+        rw [hstep] at h
+        obtain ⟨⟨body', _⟩, hbody, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+        exact letRec_congr all (Rel.refl _ C base) (Rel.refl _ C step) (hr hbody)
 
 /-- `Rule.anywhere` is sound when the rule it applies is. -/
 theorem Rule.anywhere_sound {C : List (Constraint D)} {r : Rule D}

@@ -117,6 +117,7 @@ def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .window _ _ => false
   | _, .depJoin k l r c => k != .single && l.errorFree && r.errorFree && c.errorFree
   | _, .letRel b body => b.errorFree && body.errorFree
+  | _, .letRec _ _ _ _ => false
   | _, .relRef _ => true
 
 /-- Whether every row of a `values` plan is guaranteed never to raise a runtime error. -/
@@ -381,6 +382,7 @@ def Plan.notNullColsWith (C : List (Constraint D)) {Γ : Ctx D} :
   | _, .join .single (b := b) l _ _ => DepKind.single.notNullCols (b := b) (l.notNullColsWith C)
   | _, .depJoin k (b := b) l _ _ => k.notNullCols (b := b) (l.notNullColsWith C)
   | _, .letRel _ body => body.notNullColsWith C
+  | _, .letRec _ _ _ body => body.notNullColsWith C
   | s, .relRef _ => .ofFn s fun _ => false
   | s, .setOp .union _ l r =>
     let nl := l.notNullColsWith C
@@ -546,6 +548,7 @@ def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .window _ _ => false
   | _, .depJoin _ l r c => l.deterministic && r.deterministic && c.deterministic
   | _, .letRel _ _ => false
+  | _, .letRec _ _ _ _ => false
   | _, .relRef _ => true
 
 /-- Whether every row of a `values` plan is guaranteed to have at most one outcome. -/

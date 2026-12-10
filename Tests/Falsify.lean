@@ -194,10 +194,14 @@ def dupValues : Plan P [] I1 :=
 #guard violations (check [] [.ofRule "firstToLast" [.equiv] firstToLast] dupValues)
   = [r#"{"node":0,"original":{"rows":{"count":3,"sample":[[1]]}},"probe":"firstToLast","relation":"equiv","rewritten":{"rows":{"count":3,"sample":[[2]]}}}"#]
 -- `NULL` is a value of its own in a bag.
-#guard holds .equiv (Outcome.of (renderRow postgres) (.ok (rowsOf [none, some 1])))
-  (Outcome.of (renderRow postgres) (.ok (rowsOf [some 1, none])))
-#guard !holds .equiv (Outcome.of (renderRow postgres) (.ok (rowsOf [none, none])))
-  (Outcome.of (renderRow postgres) (.ok (rowsOf [none])))
+#guard match Outcome.of (renderRow postgres) (.ok (rowsOf [none, some 1])),
+    Outcome.of (renderRow postgres) (.ok (rowsOf [some 1, none])) with
+  | some a, some b => holds .equiv a b
+  | _, _ => false
+#guard match Outcome.of (renderRow postgres) (.ok (rowsOf [none, none])),
+    Outcome.of (renderRow postgres) (.ok (rowsOf [none])) with
+  | some a, some b => !holds .equiv a b
+  | _, _ => false
 
 /-! ## The row limit -/
 

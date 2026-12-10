@@ -112,6 +112,14 @@ theorem eval_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     simp only [Plan.rename, eval, eval_rename M h b]
     congr 1; funext bb; congr 1; funext xs
     exact eval_rename M (h.lift_rel xs) body
+  | _, .letRec all base step body => by
+    simp only [Plan.rename, eval, eval_rename M h base]
+    have hstep : (fun w => overLists w fun xs => eval M (.rel xs v') (step.rename (ρ.lift _))) =
+        (fun w => overLists w fun xs => eval M (.rel xs v) step) := by
+      funext w; congr 1; funext xs; exact eval_rename M (h.lift_rel xs) step
+    rw [hstep]
+    congr 1; funext res; congr 1; funext xs
+    exact eval_rename M (h.lift_rel xs) body
   | _, .relRef v => by simp only [Plan.rename, eval, h.rel v]
   | _, .setOp .union _ l r => by
     simp only [Plan.rename, eval, eval_rename M h l, eval_rename M h r]
@@ -356,6 +364,14 @@ theorem eval_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
   | _, .letRel b body => by
     simp only [Plan.subst, eval, eval_subst M h b]
     congr 1; funext bb; congr 1; funext xs
+    exact eval_subst M (h.lift_rel xs) body
+  | _, .letRec all base step body => by
+    simp only [Plan.subst, eval, eval_subst M h base]
+    have hstep : (fun w => overLists w fun xs => eval M (.rel xs v') (step.subst (σ.lift _))) =
+        (fun w => overLists w fun xs => eval M (.rel xs v) step) := by
+      funext w; congr 1; funext xs; exact eval_subst M (h.lift_rel xs) step
+    rw [hstep]
+    congr 1; funext res; congr 1; funext xs
     exact eval_subst M (h.lift_rel xs) body
   | _, .relRef v => by simp only [Plan.subst, eval, h.rel v]
   | _, .setOp .union _ l r => by

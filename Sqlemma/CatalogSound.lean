@@ -67,8 +67,8 @@ theorem applyAt_sound [LawfulDialect D] {C : List (Constraint D)} {r : Rule D}
       cases h
       exact hr hreq
     · cases h
-  | step :: rest, _, _, p, q, g, h => by
-    cases step <;> cases p <;> simp only [applyAt] at h
+  | st :: rest, _, _, p, q, g, h => by
+    cases st <;> cases p <;> simp only [applyAt] at h
     all_goals try cases h
     · obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
       exact filter_congr (applyAt_sound hr rest hp') (Expr.Rel.refl g C _)
@@ -96,8 +96,14 @@ theorem applyAt_sound [LawfulDialect D] {C : List (Constraint D)} {r : Rule D}
       exact depJoin_congr _ (Rel.refl g C _) (applyAt_sound hr rest hr'') (Expr.Rel.refl g C _)
     · obtain ⟨b', hb', rfl⟩ := applyResult_map_eq_applied h
       exact letRel_congr (applyAt_sound hr rest hb') (Rel.refl g C _)
+    · obtain ⟨base', hbase', rfl⟩ := applyResult_map_eq_applied h
+      exact letRec_congr _ (applyAt_sound hr rest hbase') (Rel.refl g C _) (Rel.refl g C _)
+    · obtain ⟨step', hstep', rfl⟩ := applyResult_map_eq_applied h
+      exact letRec_congr _ (Rel.refl g C _) (applyAt_sound hr rest hstep') (Rel.refl g C _)
     · obtain ⟨body', hbody', rfl⟩ := applyResult_map_eq_applied h
       exact letRel_congr (Rel.refl g C _) (applyAt_sound hr rest hbody')
+    · obtain ⟨body', hbody', rfl⟩ := applyResult_map_eq_applied h
+      exact letRec_congr _ (Rel.refl g C _) (Rel.refl g C _) (applyAt_sound hr rest hbody')
 
 /-- Every entry in `catalog C` satisfies the guarantee it emits under `C`
 (`SPEC.md` §8.3, §13 item 7). -/

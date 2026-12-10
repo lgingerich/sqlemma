@@ -996,12 +996,12 @@ analysis answers `false` on it. -/
 example : ¬ Expr.Deterministic [] anyOfTrueFalse := by
   intro h
   let M : Model Postgres := ⟨⟨fun _ => []⟩, {}⟩
-  have hb := exec_mem_eval M .nil trueFalse
+  have hb := exec_mem_eval M .nil defaultRecFuel trueFalse
   let r₁ : Row Postgres [Postgres.boolTy] := .cons (some true) .nil
   let r₂ : Row Postgres [Postgres.boolTy] := .cons (some false) .nil
-  have hrows : (exec M.env M.db .nil trueFalse).map Multiset.ofList =
-      Except.ok (Multiset.ofList [r₁, r₂]) := rfl
+  have hrows : exec M.env M.db .nil trueFalse defaultRecFuel = Except.ok [r₁, r₂] := rfl
   rw [hrows] at hb
+  change Except.ok (Multiset.ofList [r₁, r₂]) ∈ eval M .nil trueFalse at hb
   have ht : Except.ok (some true) ∈ evalE M .nil anyOfTrueFalse :=
     Or.inr ⟨_, hb, [r₁, r₂], rfl, rfl⟩
   have hf : Except.ok (some false) ∈ evalE M .nil anyOfTrueFalse :=

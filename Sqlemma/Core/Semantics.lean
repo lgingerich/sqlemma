@@ -306,6 +306,42 @@ def evalPerLeftRow {a b : Schema D} (k : DepKind) (bl : Bag D a)
         (evalListMap ys fun y => (p x y).map ((y, ·))).bind fun ms =>
           Outcomes.ofExcept ((k.joinRows x ms).map Multiset.ofList)).map Multiset.join
 
+/-- Bounded recursive CTE iteration: `evalRecSteps all step n acc work` returns
+all outcomes of iterating `step` on the working table `work` for at most `n`
+additional steps (halting with `acc` when `work = 0`). -/
+def evalRecSteps (all : Bool) {s : Schema D}
+    (step : Bag D s → Outcomes (Bag D s)) :
+    Nat → Bag D s → Bag D s → Outcomes (Bag D s)
+  | 0, acc, work => if work = 0 then Outcomes.pure acc else ∅
+  | n + 1, acc, work =>
+    if work = 0 then Outcomes.pure acc
+    else (step work).bind fun next =>
+      if all then evalRecSteps all step n (acc + next) next
+      else (exceptOutcomes false next acc).bind fun fresh =>
+        evalRecSteps all step n (acc + fresh) fresh
+
+/-- `Diverges all step acc₀ work₀` holds when there is an infinite non-empty
+working-table trace starting from `(acc₀, work₀)`. -/
+def Diverges (all : Bool) {s : Schema D}
+    (step : Bag D s → Outcomes (Bag D s)) (acc₀ work₀ : Bag D s) : Prop :=
+  ∃ (acc work : Nat → Bag D s),
+    acc 0 = acc₀ ∧ work 0 = work₀ ∧
+    ∀ n, work n ≠ 0 ∧ ∃ next, .ok next ∈ step (work n) ∧
+      if all then acc (n + 1) = acc n + next ∧ work (n + 1) = next
+      else ∃ fresh, IsExceptRep false next (acc n) fresh ∧
+        acc (n + 1) = acc n + fresh ∧ work (n + 1) = fresh
+
+/-- Semantics of the recursive fixed-point table of a `WITH RECURSIVE` CTE:
+terminating outcomes from `evalRecSteps`, plus `.error ()` if a diverging
+trace exists. -/
+def evalRec (all : Bool) {s : Schema D}
+    (base : Outcomes (Bag D s)) (step : Bag D s → Outcomes (Bag D s)) :
+    Outcomes (Bag D s) :=
+  base.bind fun b₀ =>
+    (if all then Outcomes.pure b₀ else distinctOutcomes b₀).bind fun r₀ =>
+      { r | ∃ n : Nat, r ∈ evalRecSteps all step n r₀ r₀ } ∪
+      { r | r = .error () ∧ Diverges all step r₀ r₀ }
+
 mutual
 
 /-- Evaluate a scalar expression under a model and valuation (`SPEC.md` §6.1, §6.3). -/
@@ -407,6 +443,9 @@ def eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
         (evalE M (.row (Row.append x y) ρ) c).map truthOf
   | _, .letRel b body =>
     (eval M ρ b).bind fun bb => overLists bb fun xs => eval M (.rel xs ρ) body
+  | _, .letRec all base step body =>
+    (evalRec all (eval M ρ base) (fun w => overLists w fun xs => eval M (.rel xs ρ) step)).bind
+      fun res => overLists res fun xs => eval M (.rel xs ρ) body
   | _, .relRef v => Outcomes.pure (ρ.lookupRel v : Bag D _)
   | _, .setOp .union all l r =>
     Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>

@@ -148,6 +148,7 @@ def Plan.rewriteExpr (r : ExprRule D) : Rule D
   | _, _, .window _ _ => none
   | _, _, .depJoin k l r' c => (Expr.rewriteFirst r c).map fun (c', g) => (.depJoin k l r' c', g)
   | _, _, .letRel _ _ => none
+  | _, _, .letRec _ _ _ _ => none
   | _, _, .relRef _ => none
 
 /-! ## Composing rules
@@ -220,6 +221,10 @@ def Rule.below (r : Rule D) : Rule D
   | _, _, .letRel b body =>
     ((r b).map fun (b', g) => (.letRel b' body, g)).orElse fun _ =>
       (r body).map fun (body', g) => (.letRel b body', g)
+  | _, _, .letRec all base step body =>
+    ((r base).map fun (base', g) => (.letRec all base' step body, g)).orElse fun _ =>
+      ((r step).map fun (step', g) => (.letRec all base step' body, g)).orElse fun _ =>
+        (r body).map fun (body', g) => (.letRec all base step body', g)
   | _, _, _ => none
 
 /-- Apply `r` at the first node, in pre-order, where it fires, descending at most
@@ -249,5 +254,7 @@ def Plan.hasDepJoin {Γ : Ctx D} : Nat → {s : Schema D} → Plan D Γ s → Bo
     Plan.hasDepJoin n l || Plan.hasDepJoin n r
   | _ + 1, _, .depJoin _ _ _ _ => true
   | n + 1, _, .letRel b body => Plan.hasDepJoin n b || Plan.hasDepJoin n body
+  | n + 1, _, .letRec _ base step body =>
+    Plan.hasDepJoin n base || Plan.hasDepJoin n step || Plan.hasDepJoin n body
 
 end Sqlemma

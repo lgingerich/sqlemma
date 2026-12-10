@@ -108,6 +108,8 @@ def Plan.decorrelated {Γ : Ctx D} : Nat → {s : Schema D} → Plan D Γ s → 
   | n + 1, _, .setOp _ _ l r => Plan.decorrelated n l && Plan.decorrelated n r
   | _ + 1, _, .depJoin _ _ _ _ => false
   | n + 1, _, .letRel b body => Plan.decorrelated n b && Plan.decorrelated n body
+  | n + 1, _, .letRec _ base step body =>
+    Plan.decorrelated n base && Plan.decorrelated n step && Plan.decorrelated n body
 
 end Sqlemma
 

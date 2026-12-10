@@ -458,6 +458,12 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type where
   /-- Evaluate the first plan once and bind its rows to a relation variable for
   the second. -/
   | letRel {Γ : Ctx D} {a s : Schema D} : Plan D Γ a → Plan D (.rel a :: Γ) s → Plan D Γ s
+  /-- A recursive CTE (`WITH RECURSIVE`): evaluate `base` (deduplicating when
+  `all = false`), iterate `step` over the working table (bound to the innermost
+  relation variable) until the working table is empty, and evaluate `body` with
+  the accumulated result bound to that relation variable. -/
+  | letRec {Γ : Ctx D} {a s : Schema D} (all : Bool) :
+      Plan D Γ a → Plan D (.rel a :: Γ) a → Plan D (.rel a :: Γ) s → Plan D Γ s
   /-- The rows bound to a relation variable. -/
   | relRef {Γ : Ctx D} {s : Schema D} : RelVar Γ s → Plan D Γ s
 

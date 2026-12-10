@@ -173,6 +173,7 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
     simp only [Plan.errorFree, Bool.and_eq_true] at h
     exact Outcomes.error_not_mem_bind (eval_errorFree M ρ b h.1) fun _ _ =>
       error_not_mem_overLists fun xs => eval_errorFree M (.rel xs ρ) body h.2
+  | _, .letRec _ _ _ _, h => by cases h
   | _, .relRef _, _ => Outcomes.error_not_mem_pure _
   | _, .setOp .union all l r, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h

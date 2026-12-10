@@ -112,6 +112,13 @@ def stepPhase (C : List (Constraint D)) (level : Guarantee) (names : List String
             (.letRel b' body, t.consStep .bound)).orElse fun _ =>
           (stepPhase C level names depth body).map fun (body', t) =>
             (.letRel b body', t.consStep .body)
+      | .letRec all base step body =>
+        ((stepPhase C level names depth base).map fun (base', t) =>
+            (.letRec all base' step body, t.consStep .bound)).orElse fun _ =>
+          ((stepPhase C level names depth step).map fun (step', t) =>
+              (.letRec all base step' body, t.consStep .step)).orElse fun _ =>
+            (stepPhase C level names depth body).map fun (body', t) =>
+              (.letRec all base step body', t.consStep .body)
       | .scan _ | .values _ | .relRef _ => none
 
 /-- Iterate `stepPhase` up to `fuel` times (using `depth` for tree descent on

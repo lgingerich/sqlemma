@@ -501,6 +501,10 @@ theorem Plan.atMostOneRow_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
     simp only [Plan.atMostOneRow] at h
     obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
     exact Plan.atMostOneRow_sound h M hM (.rel xs ρ) b hb
+  | _, .letRec _ _ _ body, h => fun M hM ρ b hb => by
+    simp only [Plan.atMostOneRow] at h
+    obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact Plan.atMostOneRow_sound h M hM (.rel xs ρ) b hb
   | _, .relRef _, h => by cases h
   | _, .setOp .union all l r, h => fun M hM ρ b hb => by
     simp only [Plan.atMostOneRow, Bool.or_eq_true, Bool.and_eq_true] at h
@@ -1067,6 +1071,10 @@ theorem Plan.uniqueKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     simp only [Plan.uniqueKeys] at h
     obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
     exact Plan.uniqueKeys_sound h M hM (.rel xs ρ) b hb
+  | _, _, .letRec _ _ _ body, _, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    obtain ⟨_, _, xs, _, hb⟩ := Outcomes.ok_mem_bind.mp hb
+    exact Plan.uniqueKeys_sound h M hM (.rel xs ρ) b hb
   | s, _, .setOp .union false _ _, _, h => fun _ _ _ b hb => by
     obtain ⟨_, _, _, _, out, hrep, hout⟩ := Outcomes.ok_mem_both.mp hb
     cases hout
@@ -1245,6 +1253,12 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       exact Plan.funcDepCol_sound hl M hM ρ bl hbl
         r₁ (Multiset.mem_of_le hle hr₁) r₂ (Multiset.mem_of_le hle hr₂) hkey
   | _, _, _, .letRel _ body, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hbody
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · obtain ⟨_, _, xs, _, hbody'⟩ := Outcomes.ok_mem_bind.mp hb
+      exact Plan.funcDepCol_sound hbody M hM (.rel xs ρ) b hbody' r₁ hr₁ r₂ hr₂ hkey
+  | _, _, _, .letRec _ _ _ body, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
     simp only [Plan.funcDepCol, Bool.or_eq_true] at h
     rcases h with hbase | hbody
     · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey

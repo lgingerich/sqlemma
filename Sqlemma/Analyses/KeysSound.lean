@@ -523,6 +523,7 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
         (fun x => eval_subsingleton_of_deterministic M (.row x ρ) r h.1.2) fun x y =>
           subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2)
   | _, .letRel _ _, h => by cases h
+  | _, .letRec _ _ _ _, h => by cases h
   | _, .relRef _, _ => Set.subsingleton_singleton
   | _, .setOp .union all l r, h => by
     simp only [Plan.deterministic, Bool.and_eq_true, Bool.or_eq_true] at h

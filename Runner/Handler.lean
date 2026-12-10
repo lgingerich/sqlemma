@@ -127,7 +127,8 @@ def run (maxRows : Nat) (st : State D) {params out : Schema D} (q : Query D para
   if bound > maxRows then throw (.tooLarge bound)
   match execQ fe.env st.db q args with
   | .ok rows => pure rows
-  | .error () => throw .error
+  | .error .sql => throw .error
+  | .error .outOfFuel => throw (.tooLarge maxRows)
 
 /-- The probes a `falsify` request selects: all of `probes` when it names none,
 else those whose name it lists, in registry order. A listed name that is no

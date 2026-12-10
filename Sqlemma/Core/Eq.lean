@@ -386,6 +386,17 @@ def Plan.beq {Γ : Ctx D} {s₁ s₂ : Schema D} (p₁ : Plan D Γ s₁) (p₂ :
         else false
       else false
     | _ => false
+  | .letRec (a := a₁) all₁ base₁ step₁ body₁ =>
+    match p₂ with
+    | .letRec (a := a₂) all₂ base₂ step₂ body₂ =>
+      if hs : s₁ = s₂ then
+        if ha : a₁ = a₂ then
+          match hs, ha with
+          | rfl, rfl => decide (all₁ = all₂) && Plan.beq base₁ base₂ && Plan.beq step₁ step₂ &&
+              Plan.beq body₁ body₂
+        else false
+      else false
+    | _ => false
   | .relRef v₁ =>
     match p₂ with
     | .relRef v₂ =>
@@ -480,6 +491,9 @@ theorem Plan.beq_refl : {Γ : Ctx D} → {s : Schema D} → (p : Plan D Γ s) �
       Bool.and_self]
   | _, _, .letRel b body => by
     simp only [Plan.beq, dite_true, Plan.beq_refl b, Plan.beq_refl body, Bool.and_self]
+  | _, _, .letRec _ base step body => by
+    simp only [Plan.beq, dite_true, decide_true,
+      Plan.beq_refl base, Plan.beq_refl step, Plan.beq_refl body, Bool.and_self]
   | _, _, .relRef _ => by simp only [Plan.beq, dite_true, decide_true]
 
 /-- `Rows.beq` is reflexive. -/
@@ -754,6 +768,20 @@ theorem Plan.eq_of_beq_aux {Γ : Ctx D} {s₁ s₂ : Schema D} (p₁ : Plan D Γ
         have hb : b₁ = b₂ := Plan.eq_of_beq_aux b₁ b₂ rfl h.1
         have hbody : body₁ = body₂ := Plan.eq_of_beq_aux body₁ body₂ rfl h.2
         rw [hb, hbody]
+      · cases h
+    | _ => simp only [Plan.beq, Bool.false_eq_true] at h
+  | .letRec all₁ base₁ step₁ body₁ => fun p₂ hs h => by
+    subst s₂
+    cases p₂ with
+    | letRec all₂ base₂ step₂ body₂ =>
+      simp only [Plan.beq, dite_true] at h
+      split at h
+      · rename_i ha; cases ha
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        have hbase : base₁ = base₂ := Plan.eq_of_beq_aux base₁ base₂ rfl h.1.1.2
+        have hstep : step₁ = step₂ := Plan.eq_of_beq_aux step₁ step₂ rfl h.1.2
+        have hbody : body₁ = body₂ := Plan.eq_of_beq_aux body₁ body₂ rfl h.2
+        rw [h.1.1.1, hbase, hstep, hbody]
       · cases h
     | _ => simp only [Plan.beq, Bool.false_eq_true] at h
   | .relRef v₁ => fun p₂ hs h => by

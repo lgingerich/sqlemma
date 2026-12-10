@@ -82,6 +82,7 @@ def Plan.atMostOneRow (C : List (Constraint D)) {Γ : Ctx D} :
   | _, .join .single l _ _ => Plan.atMostOneRow C l
   | _, .depJoin k l r _ => Plan.atMostOneRow C l && (k.oneRowPerLeft || Plan.atMostOneRow C r)
   | _, .letRel _ body => Plan.atMostOneRow C body
+  | _, .letRec _ _ _ body => Plan.atMostOneRow C body
   | _, .relRef _ => false
   | _, .setOp .union _ l r =>
     (l.isEmptyValues && Plan.atMostOneRow C r) ||
@@ -145,6 +146,7 @@ def Plan.uniqueKeys (C : List (Constraint D)) {Γ : Ctx D} :
   | _, _, .depJoin .mark2 _ _ _, _ => false
   | _, _, .depJoin .single _ _ _, _ => false
   | _, _, .letRel _ body, cols => Plan.uniqueKeys C body cols
+  | _, _, .letRec _ _ _ body, cols => Plan.uniqueKeys C body cols
   | _, _, .relRef _, _ => false
   | s, _, .setOp .union false _ _, cols => (Cols.id s).subset cols
   | _, _, .setOp .union true l r, cols =>
@@ -237,6 +239,9 @@ def Plan.funcDepCol (C : List (Constraint D)) {Γ : Ctx D} :
     lhs.contains col || Plan.uniqueKeys C (.depJoin k l r c) lhs
   | _, _, _, .letRel b body, lhs, col =>
     lhs.contains col || Plan.uniqueKeys C (.letRel b body) lhs || Plan.funcDepCol C body lhs col
+  | _, _, _, .letRec all base step body, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.letRec all base step body) lhs ||
+      Plan.funcDepCol C body lhs col
   | _, _, _, .relRef v, lhs, col =>
     lhs.contains col || Plan.uniqueKeys C (.relRef v) lhs
 

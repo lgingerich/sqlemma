@@ -152,6 +152,7 @@ def Plan.nodes {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List (Σ s, Pla
   | _, .window p calls => ⟨_, .window p calls⟩ :: Plan.nodes p
   | _, .depJoin k l r c => ⟨_, .depJoin k l r c⟩ :: Plan.nodes l
   | _, .letRel b body => ⟨_, .letRel b body⟩ :: Plan.nodes b
+  | _, .letRec all base step body => ⟨_, .letRec all base step body⟩ :: Plan.nodes base
   | _, .relRef v => [⟨_, .relRef v⟩]
 
 /-- A rendered row: its JSON encoding, which is what rows are compared by, and its
@@ -163,12 +164,16 @@ rendered and sorted by encoding, so that two bags are equal exactly when their
 encodings are equal lists. -/
 abbrev Outcome := Except Unit (List RenderedRow)
 
-/-- The outcome of an evaluation, rendered by `render` and sorted. -/
-def Outcome.of (render : {s : Schema D} → Row D s → List Json) {s : Schema D}
-    (r : Except Unit (List (Row D s))) : Outcome :=
-  r.map fun rows =>
-    (rows.map fun row => let vals := render row; ((Json.arr vals.toArray).compress, vals)).mergeSort
-      fun x y => decide (x.1 ≤ y.1)
+/-- The outcome of an evaluation, rendered by `render` and sorted. Returns `none`
+when `exec` ran out of recursive CTE fuel (skipped by the falsifier). -/
+def Outcome.of (render : {s : Schema D} → Row D s → List Json) {s : Schema D} :
+    Except ExecErr (List (Row D s)) → Option Outcome
+  | .error .outOfFuel => none
+  | .error .sql => some (.error ())
+  | .ok rows =>
+    some (.ok <|
+      (rows.map fun row => let vals := render row; ((Json.arr vals.toArray).compress, vals)).mergeSort
+        fun x y => decide (x.1 ≤ y.1))
 
 /-- Whether the rewritten plan's outcome `b` is allowed by guarantee `g` given the
 original's outcome `a`: both errors hold; an error removed holds for
@@ -295,14 +300,15 @@ def falsify (render : {s : Schema D} → Row D s → List Json) (env : D.Env) (d
     slots := slots.push s
   let mut violations : Array Violation := #[]
   for (⟨_, p⟩, node) in (Plan.nodes plan).zipIdx do
-    let evalOf {s : Schema D} (q : Plan D [] s) : Outcome := Outcome.of render (exec env db .nil q)
+    let evalOf {s : Schema D} (q : Plan D [] s) : Option Outcome :=
+      Outcome.of render (exec env db .nil q)
     let within {s : Schema D} (q : Plan D [] s) : Bool := (Plan.rowBound size [] q).2 ≤ maxRows
     let here := Thunk.mk fun _ => evalOf p
     for (pr, k) in probes.zipIdx do
       -- Each comparison: whether both sides are within the limit, its guarantee, and
       -- how to evaluate both sides. A pair's sides may have another schema than the
       -- node, so they are kept as their bounds and evaluations rather than as plans.
-      let comparisons : List (Bool × Guarantee × (Unit → Outcome) × (Unit → Outcome)) :=
+      let comparisons : List (Bool × Guarantee × (Unit → Option Outcome) × (Unit → Option Outcome)) :=
         (pr.rewrites p).map (fun (b, g) =>
           (within p && within b, g, fun (_ : Unit) => here.get, fun (_ : Unit) => evalOf b)) ++
         (pr.pairs p).map fun ⟨_, a, b, g⟩ =>
@@ -319,15 +325,17 @@ def falsify (render : {s : Schema D} → Row D s → List Json) (env : D.Env) (d
         unless ok do
           tallies := tallies.modify idx fun t => { t with skipped := t.skipped + 1 }
           continue
-        let ra := evalA ()
-        let rb := evalB ()
-        let held := holds g ra rb
-        tallies := tallies.modify idx fun t =>
-          { t with checked := t.checked + 1, violated := t.violated + (if held then 0 else 1) }
-        if !held && violations.size < maxViolations then
-          let (original, rewritten) := violationOutcomes ra rb
-          violations := violations.push
-            { probe := pr.name, relation := g, node, original, rewritten }
+        match evalA (), evalB () with
+        | some ra, some rb =>
+          let held := holds g ra rb
+          tallies := tallies.modify idx fun t =>
+            { t with checked := t.checked + 1, violated := t.violated + (if held then 0 else 1) }
+          if !held && violations.size < maxViolations then
+            let (original, rewritten) := violationOutcomes ra rb
+            violations := violations.push
+              { probe := pr.name, relation := g, node, original, rewritten }
+        | _, _ =>
+          tallies := tallies.modify idx fun t => { t with skipped := t.skipped + 1 }
   return { tallies, violations }
 
 end Sqlemma.Runner

@@ -22,6 +22,7 @@ pub enum TypeName {
     Bpchar,
     Numeric,
     Date,
+    Time,
     Timestamp,
     Interval,
 }
@@ -55,6 +56,7 @@ pub enum Literal {
     Bpchar(String),
     Numeric(String),
     Date(String),
+    Time(String),
     Timestamp(String),
     Interval(IntervalParts),
 }

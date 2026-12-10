@@ -3,10 +3,10 @@ module
 public import Sqlemma.Dialects.Postgres.Numeric
 
 /-!
-# PostgreSQL temporal types (`DATE`, `TIMESTAMP`, `INTERVAL`) and `EXTRACT`
+# PostgreSQL temporal types (`DATE`, `TIME`, `TIMESTAMP`, `INTERVAL`) and `EXTRACT`
 
 Pure compute definitions for proleptic Gregorian calendar arithmetic, `Interval`,
-ISO date parsing/formatting, and `EXTRACT` (PostgreSQL manual §8.5, §9.9.1).
+ISO date/time parsing and formatting, and `EXTRACT` (PostgreSQL manual §8.5, §9.9.1).
 -/
 
 @[expose] public section
@@ -127,6 +127,20 @@ def isValidInterval (iv : Interval) : Bool :=
   decide (Int32.minValue.toInt ≤ iv.months ∧ iv.months ≤ Int32.maxValue.toInt ∧
           Int32.minValue.toInt ≤ iv.days ∧ iv.days ≤ Int32.maxValue.toInt ∧
           Int64.minValue.toInt ≤ iv.usec ∧ iv.usec ≤ Int64.maxValue.toInt)
+
+/-- Minimum PostgreSQL `TIME` (`00:00:00`; PostgreSQL manual §8.5). -/
+def timeMinUsec : Int := 0
+
+/-- Maximum PostgreSQL `TIME` (`24:00:00`, `86400000000` µs; PostgreSQL manual §8.5). -/
+def timeMaxUsec : Int := usecPerDay
+
+/-- Whether `t` lies within PostgreSQL's `TIME` range (`00:00:00` .. `24:00:00`). -/
+def isValidTime (t : Int) : Bool :=
+  decide (timeMinUsec ≤ t ∧ t ≤ timeMaxUsec)
+
+/-- Return `.ok (some t)` if `t` is a valid PostgreSQL `TIME`, else `.error ()`. -/
+def checkedTime (t : Int) : Except Unit (Option Int) :=
+  if isValidTime t then .ok (some t) else .error ()
 
 /-- Return `.ok (some days)` if `days` is a valid PostgreSQL `DATE`, else `.error ()`. -/
 def checkedDate (days : Int) : Except Unit (Option Int) :=
@@ -301,6 +315,96 @@ def evalExtractTimestamp (p : DatePart) (ts : Int) : Numeric :=
   | .hour => .finite (Int.ofNat (tod / 3600000000)) 0
   | .minute => .finite (Int.ofNat ((tod / 60000000) % 60)) 0
   | .second => .finite (Int.ofNat (tod % 60000000)) 6
+
+/-- Parse a `TIME` body `HH:MM`, `HH:MM:SS`, or `HH:MM:SS.ffffff` (with no leading/trailing
+whitespace) into microseconds since `00:00:00` in `[0, 86400000000]`. Allows `24:00`, `24:00:00`,
+and `24:00:00.000000`, and rejects `24:00:00.000001`, `24:01:00`, `25:00:00`, `mm ≥ 60`,
+and `ss ≥ 60`. -/
+def parseTimeChars (cs : List Char) : Option Int :=
+  let (hh, hDigits, r) := parseDigits cs
+  if hDigits == 0 || hDigits > 2 || hh > 24 then none
+  else match r with
+    | ':' :: r =>
+      let (mm, mDigits, r) := parseDigits r
+      if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
+      else match r with
+        | [] =>
+          if hh == 24 && mm != 0 then none
+          else some (Int.ofNat hh * usecPerHour + Int.ofNat mm * usecPerMin)
+        | ':' :: r =>
+          let (ss, sDigits, r) := parseDigits r
+          if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
+          else
+            let fracRes : Option Nat := match r with
+              | [] => some 0
+              | '.' :: r' =>
+                let (fVal, fDigits, tail) := parseDigits r'
+                if fDigits == 0 || fDigits > 6 || !tail.isEmpty then none
+                else some (fVal * (10 ^ (6 - fDigits)))
+              | _ => none
+            match fracRes with
+            | none => none
+            | some us =>
+              if hh == 24 && (mm != 0 || ss != 0 || us != 0) then none
+              else some (Int.ofNat hh * usecPerHour + Int.ofNat mm * usecPerMin +
+                Int.ofNat ss * usecPerSec + Int.ofNat us)
+        | _ => none
+    | _ => none
+
+/-- Parse a `TIME` (without time zone) literal into microseconds since `00:00:00` in
+`[0, 86400000000]` (PostgreSQL `time_in`, manual §8.5). Supports `HH:MM`, `HH:MM:SS`,
+`HH:MM:SS.ffffff`, `24:00:00` / `24:00:00.000000`, and an optional valid ISO date prefix
+separated by ASCII space(s) (e.g. `2020-05-26 13:30:25.575401`, matching PostgreSQL
+`time_in`), with optional leading/trailing ASCII whitespace. -/
+def parseTime (s : String) : Option Int :=
+  let cs := (trimAscii s).toList
+  match parseTimeChars cs with
+  | some t => some t
+  | none => do
+    let (yVal, mVal, dVal, rest) ← parseDateChars cs
+    let _ ← resolveCivilDate yVal mVal dVal false
+    match rest with
+    | ' ' :: r => parseTimeChars (r.dropWhile (· == ' '))
+    | _ => none
+
+/-- Format a `time` (microseconds since `00:00:00`, in `[0, 86400000000]`) as
+`HH:MM:SS[.ffffff]` with trailing fractional zeros stripped (matching PostgreSQL ISO output,
+including `24:00:00`). Injective on `[0, 86400000000]`. -/
+def formatTime (t : Int) : String :=
+  let tod : Nat := t.toNat
+  let hh : Nat := tod / 3600000000
+  let mm : Nat := (tod / 60000000) % 60
+  let ss : Nat := (tod / 1000000) % 60
+  let us : Nat := tod % 1000000
+  let base := s!"{padNat 2 hh}:{padNat 2 mm}:{padNat 2 ss}"
+  if us == 0 then base
+  else
+    let frac := String.ofList (dropTrailingZeros (padNat 6 us).toList)
+    s!"{base}.{frac}"
+
+/-- Add an `Interval` to a `time` (`time_pl_interval` in PostgreSQL `date.c`):
+ignores `months` and `days`, wraps 64-bit signed microsecond addition, and reduces
+modulo `usecPerDay` into `[0, 86400000000)` (`24:00:00 + 0s = 00:00:00`). Never errors. -/
+def evalTimeAddInterval (t : Int) (iv : Interval) : Int :=
+  Int.emod (Int64.ofInt t + Int64.ofInt iv.usec).toInt usecPerDay
+
+/-- Subtract an `Interval` from a `time` (`time_mi_interval` in PostgreSQL `date.c`):
+ignores `months` and `days`, wraps 64-bit signed microsecond subtraction, and reduces
+modulo `usecPerDay` into `[0, 86400000000)` (`24:00:00 - 0s = 00:00:00`). Never errors. -/
+def evalTimeSubInterval (t : Int) (iv : Interval) : Int :=
+  Int.emod (Int64.ofInt t - Int64.ofInt iv.usec).toInt usecPerDay
+
+/-- Extract a `DatePart` from a `time` (microseconds since `00:00:00`, in `[0, 86400000000]`),
+returning exact `Numeric` (PostgreSQL 14+ manual §9.9.1). `hour` returns `24` for `24:00:00`.
+Date parts (`year`, `month`, `day`, `quarter`, `dow`, `doy`) raise `feature_not_supported`
+(`SQLSTATE 0A000`: `unit "..." not supported for type time without time zone`). -/
+def evalExtractTime (p : DatePart) (t : Int) : Except Unit (Option Numeric) :=
+  let tod : Nat := t.toNat
+  match p with
+  | .hour => .ok (some (.finite (Int.ofNat (tod / 3600000000)) 0))
+  | .minute => .ok (some (.finite (Int.ofNat ((tod / 60000000) % 60)) 0))
+  | .second => .ok (some (.finite (Int.ofNat (tod % 60000000)) 6))
+  | .year | .month | .day | .quarter | .dow | .doy => .error ()
 
 /-- Evaluate `CAST(s AS DATE)` (`date_in`, ISO `YYYY-M-D` / `YYYY-MM-DD` with optional
 leading/trailing ASCII whitespace). Invalid strings raise `invalid_datetime_format`

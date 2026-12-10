@@ -165,6 +165,7 @@ private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x :
   | bpchar => exact cmpText_swap (stripTrailingSpaces x).toList (stripTrailingSpaces y).toList
   | numeric => exact cmpNumeric_swap x y
   | date => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
+  | time => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
   | timestamp => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
   | interval => exact (Std.OrientedOrd.eq_swap (a := intervalKey y) (b := intervalKey x)).symm
 
@@ -183,6 +184,7 @@ private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
       (stripTrailingSpaces y).toList (stripTrailingSpaces z).toList
   | numeric => exact cmpNumeric_le_trans x y z
   | date => exact compareInt_le_trans x y z
+  | time => exact compareInt_le_trans x y z
   | timestamp => exact compareInt_le_trans x y z
   | interval => exact compareInt_le_trans (intervalKey x) (intervalKey y) (intervalKey z)
 
@@ -289,7 +291,8 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | bpcharToText | textToBpchar | padBpchar _
   | int4ToNumeric | intToNumeric | numericToReal | numericToInt4 | numericToInt | realToNumeric
   | castNumeric _ _
-  | dateToTimestamp | timestampToDate | negIntervalOp | extractDate _ | extractTimestamp _
+  | dateToTimestamp | timestampToDate | timestampToTime | timeToInterval | intervalToTime
+  | negIntervalOp | extractDate _ | extractTimestamp _ | extractTime _
   | textToDate | roundN1 | roundR1 | upper | lower =>
     exact strict1_of_hasNull _ xs h
   | add | sub | mul | div | mod
@@ -300,6 +303,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | addN | subN | mulN | divN | modN
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
   | dateAddInt4 | dateSubInt4 | dateSubDate | addInterval | subInterval
+  | dateAddTime | timeAddDate | timeSubTime | timeAddInterval | intervalAddTime | timeSubInterval
   | like | likeBpchar | substringFrom | roundN2
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_of_hasNull _ xs h
@@ -320,7 +324,7 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | realToFloat4 | numericToFloat4 | float4ToInt2 | float4ToInt4 | float4ToInt
   | intToInt4 | realToInt4 | realToInt | padBpchar _
   | numericToReal | numericToInt4 | numericToInt | castNumeric _ _
-  | dateToTimestamp
+  | dateToTimestamp | dateAddTime | timeAddDate
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
   | dateAddInt4 | dateSubInt4 | dateSubDate
   | negIntervalOp | addInterval | subInterval
@@ -330,6 +334,11 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     cases p with
     | hour | minute | second => cases hf
     | year | month | day | quarter | dow | doy =>
+      exact strict1_ne_error _ (fun _ h => by cases h) xs
+  | extractTime p =>
+    cases p with
+    | year | month | day | quarter | dow | doy => cases hf
+    | hour | minute | second =>
       exact strict1_ne_error _ (fun _ h => by cases h) xs
   | pos | pos2 | pos4 | posF4 | posR | posN =>
     cases xs with
@@ -341,9 +350,10 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | int4ToInt | int4ToFloat4 | int4ToReal | intToFloat4 | intToReal
   | int4ToNumeric | intToNumeric | float4ToReal | float4ToNumeric | realToNumeric
   | bpcharToText | textToBpchar
-  | timestampToDate | extractTimestamp _
+  | timestampToDate | timestampToTime | timeToInterval | intervalToTime | extractTimestamp _
   | roundR1 | upper | lower =>
     exact strict1_ne_error _ (fun _ h => by cases h) xs
+  | timeSubTime | timeAddInterval | intervalAddTime | timeSubInterval
   | substringFrom
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_ne_error _ (fun _ _ h => by cases h) xs
@@ -351,7 +361,7 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
 private theorem keyIsId_spec (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : gkey t x = gkey t y) : x = y := by
   cases t with
-  | int | text | bool | int2 | int4 | date | timestamp => exact h
+  | int | text | bool | int2 | int4 | date | time | timestamp => exact h
   | float4 | real | bpchar | numeric | interval => cases ht
 
 private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs = ys
@@ -393,6 +403,9 @@ private theorem cmp_eq_of_keyIsId (t : Ty) (ht : keyIsId t = true) (x y : Val t)
   | text =>
     exact String.toList_injective (cmpText_eq x.toList y.toList h)
   | date =>
+    simp only [cmp] at h
+    exact (Std.LawfulEqCmp.compare_eq_iff_eq (α := Int) (a := x) (b := y)).mp h
+  | time =>
     simp only [cmp] at h
     exact (Std.LawfulEqCmp.compare_eq_iff_eq (α := Int) (a := x) (b := y)).mp h
   | timestamp =>

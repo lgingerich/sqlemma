@@ -25,6 +25,7 @@ M5.7 adds statistical aggregates (`stddev_samp`, `stddev_pop`, `var_samp`, `var_
 PostgreSQL manual §9.21, Table 9.60).
 M5.11 adds 16-bit signed integers (`SMALLINT` / `int2`, PostgreSQL manual §8.1.1).
 M5.12 adds 32-bit IEEE-754 floating-point numbers (`FLOAT4` / `float4`, PostgreSQL manual §8.1.3).
+M5.13 adds time of day without time zone (`TIME` / `time without time zone`, PostgreSQL manual §8.5).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -195,6 +196,7 @@ inductive Ty where
   | bpchar
   | numeric
   | date
+  | time
   | timestamp
   | interval
   deriving DecidableEq, Repr
@@ -214,6 +216,7 @@ def Val : Ty → Type
   | .bpchar => String
   | .numeric => Numeric
   | .date => Int
+  | .time => Int
   | .timestamp => Int
   | .interval => Interval
 
@@ -254,6 +257,7 @@ instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .bpchar => inferInstanceAs (DecidableEq String)
   | .numeric => inferInstanceAs (DecidableEq Numeric)
   | .date => inferInstanceAs (DecidableEq Int)
+  | .time => inferInstanceAs (DecidableEq Int)
   | .timestamp => inferInstanceAs (DecidableEq Int)
   | .interval => inferInstanceAs (DecidableEq Interval)
 
@@ -320,6 +324,7 @@ def GKey : Ty → Type
   | .bpchar => String
   | .numeric => Numeric
   | .date => Int
+  | .time => Int
   | .timestamp => Int
   | .interval => Int
 
@@ -334,6 +339,7 @@ instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .bpchar => inferInstanceAs (DecidableEq String)
   | .numeric => inferInstanceAs (DecidableEq Numeric)
   | .date => inferInstanceAs (DecidableEq Int)
+  | .time => inferInstanceAs (DecidableEq Int)
   | .timestamp => inferInstanceAs (DecidableEq Int)
   | .interval => inferInstanceAs (DecidableEq Int)
 
@@ -349,6 +355,7 @@ def gkey : (t : Ty) → Val t → GKey t
   | .bpchar, v => stripTrailingSpaces v
   | .numeric, v => Numeric.normalize v
   | .date, v => v
+  | .time, v => v
   | .timestamp, v => v
   | .interval, v => intervalKey v
 
@@ -374,6 +381,7 @@ def cmp : (t : Ty) → Val t → Val t → Ordering
   | .bpchar, x, y => cmpText (String.toList (stripTrailingSpaces x)) (String.toList (stripTrailingSpaces y))
   | .numeric, x, y => cmpNumeric x y
   | .date, (x : Int), (y : Int) => compare x y
+  | .time, (x : Int), (y : Int) => compare x y
   | .timestamp, (x : Int), (y : Int) => compare x y
   | .interval, x, y => compare (intervalKey x) (intervalKey y)
 
@@ -600,6 +608,26 @@ inductive Op : List Ty → Ty → Type where
   | float4ToInt4 : Op [.float4] .int4
   /-- Narrowing cast `float4 → int` (round-half-to-even, checked for 64-bit range). -/
   | float4ToInt : Op [.float4] .int
+  /-- Explicit cast `timestamp → time` (time-of-day modulo 24h, PostgreSQL `timestamp_time`). -/
+  | timestampToTime : Op [.timestamp] .time
+  /-- Explicit cast `time → interval` (`⟨0, 0, t⟩`, PostgreSQL `time_interval`). -/
+  | timeToInterval : Op [.time] .interval
+  /-- Explicit cast `interval → time` (`iv.usec mod 24h`, PostgreSQL `interval_time`). -/
+  | intervalToTime : Op [.interval] .time
+  /-- `date + time → timestamp` (range-checked, PostgreSQL `datetime_timestamp`). -/
+  | dateAddTime : Op [.date, .time] .timestamp
+  /-- `time + date → timestamp` (commutative, range-checked, PostgreSQL `timedate_pl`). -/
+  | timeAddDate : Op [.time, .date] .timestamp
+  /-- `time - time → interval` (`⟨0, 0, x - y⟩`, PostgreSQL `time_mi_time`). -/
+  | timeSubTime : Op [.time, .time] .interval
+  /-- `time + interval → time` (mod 24h, wrapping int64 microsecond add, PostgreSQL `time_pl_interval`). -/
+  | timeAddInterval : Op [.time, .interval] .time
+  /-- `interval + time → time` (commutative, PostgreSQL `interval_pl_time`). -/
+  | intervalAddTime : Op [.interval, .time] .time
+  /-- `time - interval → time` (mod 24h, wrapping int64 microsecond sub, PostgreSQL `time_mi_interval`). -/
+  | timeSubInterval : Op [.time, .interval] .time
+  /-- `EXTRACT(p FROM time) → numeric` (`hour`/`minute`/`second` succeed; date parts error). -/
+  | extractTime (p : DatePart) : Op [.time] .numeric
   deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
@@ -1083,6 +1111,32 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
   | .float4ToInt, xs =>
     strict1 (a := .float4) (r := .int) (fun (x : Float32) =>
       match floatToIntEven x.toFloat with | some n => checked n | none => .error ()) xs
+  | .timestampToTime, xs =>
+    strict1 (a := .timestamp) (r := .time) (fun (ts : Int) => .ok (some (Int.emod ts usecPerDay))) xs
+  | .timeToInterval, xs =>
+    strict1 (a := .time) (r := .interval) (fun (t : Int) => .ok (some ⟨0, 0, t⟩)) xs
+  | .intervalToTime, xs =>
+    strict1 (a := .interval) (r := .time) (fun (iv : Interval) => .ok (some (Int.emod iv.usec usecPerDay))) xs
+  | .dateAddTime, xs =>
+    strict2 (a := .date) (b := .time) (r := .timestamp)
+      (fun (d : Int) (t : Int) => checkedTimestamp (d * usecPerDay + t)) xs
+  | .timeAddDate, xs =>
+    strict2 (a := .time) (b := .date) (r := .timestamp)
+      (fun (t : Int) (d : Int) => checkedTimestamp (d * usecPerDay + t)) xs
+  | .timeSubTime, xs =>
+    strict2 (a := .time) (b := .time) (r := .interval)
+      (fun (x y : Int) => .ok (some ⟨0, 0, x - y⟩)) xs
+  | .timeAddInterval, xs =>
+    strict2 (a := .time) (b := .interval) (r := .time)
+      (fun (t : Int) (iv : Interval) => .ok (some (evalTimeAddInterval t iv))) xs
+  | .intervalAddTime, xs =>
+    strict2 (a := .interval) (b := .time) (r := .time)
+      (fun (iv : Interval) (t : Int) => .ok (some (evalTimeAddInterval t iv))) xs
+  | .timeSubInterval, xs =>
+    strict2 (a := .time) (b := .interval) (r := .time)
+      (fun (t : Int) (iv : Interval) => .ok (some (evalTimeSubInterval t iv))) xs
+  | .extractTime p, xs =>
+    strict1 (a := .time) (r := .numeric) (evalExtractTime p) xs
 
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
@@ -1107,7 +1161,7 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .realToFloat4 | .numericToFloat4 | .float4ToInt2 | .float4ToInt4 | .float4ToInt
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
   | .numericToReal | .numericToInt4 | .numericToInt | .castNumeric _ _
-  | .dateToTimestamp
+  | .dateToTimestamp | .dateAddTime | .timeAddDate
   | .dateAddInterval | .dateSubInterval | .timestampAddInterval | .timestampSubInterval
   | .dateAddInt4 | .dateSubInt4 | .dateSubDate
   | .negIntervalOp | .addInterval | .subInterval
@@ -1116,13 +1170,17 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .extractDate p => match p with
     | .hour | .minute | .second => false
     | .year | .month | .day | .quarter | .dow | .doy => true
+  | .extractTime p => match p with
+    | .hour | .minute | .second => true
+    | .year | .month | .day | .quarter | .dow | .doy => false
   | .pos | .pos2 | .pos4 | .posF4 | .negF4 | .absF4 | .posR | .negR | .absR
   | .posN | .negN | .absN
   | .int2ToInt4 | .int2ToInt | .int2ToNumeric | .int2ToFloat4 | .int2ToReal
   | .int4ToInt | .int4ToFloat4 | .int4ToReal | .intToFloat4 | .intToReal
   | .int4ToNumeric | .intToNumeric | .float4ToReal | .float4ToNumeric | .realToNumeric
   | .bpcharToText | .textToBpchar
-  | .timestampToDate
+  | .timestampToDate | .timestampToTime | .timeToInterval | .intervalToTime
+  | .timeSubTime | .timeAddInterval | .intervalAddTime | .timeSubInterval
   | .extractTimestamp _
   | .substringFrom
   | .roundR1 | .upper | .lower
@@ -1140,7 +1198,7 @@ but not on `float4`/`real` (`-0.0` and `+0.0` share grouping key `0`), `bpchar` 
 or `interval` (`1 day` and `24 hours` share grouping key `86400000000`). -/
 def keyIsId : Ty → Bool
   | .float4 | .real | .bpchar | .numeric | .interval => false
-  | .int | .text | .bool | .int2 | .int4 | .date | .timestamp => true
+  | .int | .text | .bool | .int2 | .int4 | .date | .time | .timestamp => true
 
 /-- Statistical aggregate variants (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`,
 PostgreSQL manual §9.21, Table 9.60). -/

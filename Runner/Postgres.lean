@@ -44,6 +44,7 @@ def ty : String → ElabM Ty
   | "bpchar" => pure .bpchar
   | "numeric" => pure .numeric
   | "date" => pure .date
+  | "time" => pure .time
   | "timestamp" => pure .timestamp
   | "interval" => pure .interval
   | n => throw (.fail s!"unknown type name {n}")
@@ -60,6 +61,7 @@ def tyName : Ty → String
   | .bpchar => "bpchar"
   | .numeric => "numeric"
   | .date => "date"
+  | .time => "time"
   | .timestamp => "timestamp"
   | .interval => "interval"
 
@@ -303,6 +305,15 @@ def lit : (t : Ty) → Json → ElabM (Val t)
         else
           throw (.fail s!"invalid date literal {s}")
     | .error _ => throw (.fail "a date literal needs a JSON string")
+  | .time, j => match j.getStr? with
+    | .ok s => match parseTime s with
+      | some t => pure t
+      | none =>
+        if isUnsupportedTemporalKeyword s then
+          throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
+        else
+          throw (.fail s!"invalid time literal {s}")
+    | .error _ => throw (.fail "a time literal needs a JSON string")
   | .timestamp, j => match j.getStr? with
     | .ok s => match parseTimestamp s with
       | some ts => pure ts
@@ -362,6 +373,9 @@ def explicitCast (t u : Ty) : Option (Op [t] u) :=
     | .real, .numeric => some .realToNumeric
     | .text, .bpchar => some .textToBpchar
     | .timestamp, .date => some .timestampToDate
+    | .timestamp, .time => some .timestampToTime
+    | .time, .interval => some .timeToInterval
+    | .interval, .time => some .intervalToTime
     | .text, .date => some .textToDate
     | _, _ => none
 
@@ -376,6 +390,13 @@ def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
         throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
       else
         throw (.fail s!"invalid date literal {s}"))
+  | .text, .time, (s : String) => some (match parseTime s with
+    | some t => pure t
+    | none =>
+      if isUnsupportedTemporalKeyword s then
+        throw (.unsupported s!"temporal keyword {(trimAscii s).toLower}")
+      else
+        throw (.fail s!"invalid time literal {s}"))
   | .text, .timestamp, (s : String) => some (match parseTimestamp s with
     | some ts => pure ts
     | none =>
@@ -394,7 +415,7 @@ def numRank : Ty → Option Nat
   | .numeric => some 3
   | .float4 => some 4
   | .real => some 5
-  | .text | .bool | .bpchar | .date | .timestamp | .interval => none
+  | .text | .bool | .bpchar | .date | .time | .timestamp | .interval => none
 
 /-- In PostgreSQL, binary operators (arithmetic and comparisons) mixing `float4` with any
 other numeric type (`int2`, `int4`, `int8`, `numeric`, `float8`) resolve to `float8` (`.real`),
@@ -419,7 +440,7 @@ def cmpTy (a b : Option Ty) : Ty :=
     else if let some c := cmpCommon t u then c
     else if (promote t u).isSome then u
     else if (promote u t).isSome then t
-    else if t == .text && (u == .date || u == .timestamp) then u
+    else if t == .text && (u == .date || u == .time || u == .timestamp) then u
     else t
 
 /-- Pick the numeric overload type for an arithmetic operator from its argument types.
@@ -483,6 +504,10 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .real => pure ⟨_, _, .negR⟩
     | _ => pure ⟨_, _, .neg⟩
   | "add", [some .date, some .interval] => pure ⟨_, _, .dateAddInterval⟩
+  | "add", [some .date, some .time] => pure ⟨_, _, .dateAddTime⟩
+  | "add", [some .time, some .date] => pure ⟨_, _, .timeAddDate⟩
+  | "add", [some .time, some .interval] => pure ⟨_, _, .timeAddInterval⟩
+  | "add", [some .interval, some .time] => pure ⟨_, _, .intervalAddTime⟩
   | "add", [some .timestamp, some .interval] => pure ⟨_, _, .timestampAddInterval⟩
   | "add", [some .date, some .int4] | "add", [some .date, some .int2] =>
     pure ⟨_, _, .dateAddInt4⟩
@@ -497,6 +522,8 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .real => pure ⟨_, _, .addR⟩
     | _ => pure ⟨_, _, .add⟩
   | "sub", [some .date, some .interval] => pure ⟨_, _, .dateSubInterval⟩
+  | "sub", [some .time, some .time] => pure ⟨_, _, .timeSubTime⟩
+  | "sub", [some .time, some .interval] => pure ⟨_, _, .timeSubInterval⟩
   | "sub", [some .timestamp, some .interval] => pure ⟨_, _, .timestampSubInterval⟩
   | "sub", [some .date, some .int4] | "sub", [some .date, some .int2] =>
     pure ⟨_, _, .dateSubInt4⟩
@@ -555,6 +582,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | some p =>
       match arg with
       | some .date => pure ⟨_, _, .extractDate p⟩
+      | some .time => pure ⟨_, _, .extractTime p⟩
       | some .timestamp | none => pure ⟨_, _, .extractTimestamp p⟩
       | some t => throw (.unsupported s!"extract on {tyName t}")
     | none => throw (.fail s!"unknown operator {opName}/1")
@@ -648,6 +676,7 @@ def render : (t : Ty) → Val t → Json
   | .bpchar, v => .str v
   | .numeric, v => Json.mkObj [("numeric", .str v.toString)]
   | .date, v => Json.mkObj [("date", .str (formatDate v))]
+  | .time, v => Json.mkObj [("time", .str (formatTime v))]
   | .timestamp, v => Json.mkObj [("timestamp", .str (formatTimestamp v))]
   | .interval, v => Json.mkObj [("interval", Json.mkObj [
       ("months", .num v.months),

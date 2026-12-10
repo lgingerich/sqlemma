@@ -516,6 +516,7 @@ pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
             t == s
         }
         (Value::Date(d), Some(s)) => d.date == s.trim(),
+        (Value::Time(t), Some(s)) => normalize_timestamp(&t.time) == normalize_timestamp(s.trim()),
         (Value::Timestamp(ts), Some(s)) => {
             normalize_timestamp(&ts.timestamp) == normalize_timestamp(s.trim())
         }
@@ -1509,6 +1510,65 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "SELECT sum(x), avg(x), var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x), min(x), max(x), count(x) FROM t",
             false,
         ),
+        // TIME (time without time zone)
+        case(
+            "time_ordering_24h_and_arith",
+            &[
+                "CREATE TABLE t(x TIME, d DATE)",
+                "INSERT INTO t VALUES (TIME '00:00:00', DATE '2024-01-01'), (TIME '12:34:56.789', DATE '2024-01-01'), (TIME '23:00:00', DATE '2024-01-01'), (TIME '24:00:00', DATE '2024-01-01'), (NULL, DATE '2024-01-01')",
+            ],
+            "SELECT x, x > TIME '00:00:00', x + INTERVAL '2 hours', x - INTERVAL '1 second', \
+             x + INTERVAL '0 seconds', INTERVAL '1 hour' + x, x - TIME '14:00:00', \
+             d + x, x + d, CAST(x AS INTERVAL), \
+             EXTRACT(HOUR FROM x), EXTRACT(MINUTE FROM x), EXTRACT(SECOND FROM x) \
+             FROM t ORDER BY x NULLS LAST",
+            true,
+        ),
+        case(
+            "time_timestamp_and_interval_casts",
+            &[
+                "CREATE TABLE t(ts TIMESTAMP, iv INTERVAL)",
+                "INSERT INTO t VALUES (TIMESTAMP '2024-01-01 12:34:56.789', INTERVAL '25 hours'), (TIMESTAMP '1999-12-31 23:59:59.5', INTERVAL '-1 hour'), (TIMESTAMP '0001-01-01 00:00:00 BC', INTERVAL '24 hours'), (NULL, NULL)",
+            ],
+            "SELECT CAST(ts AS TIME), CAST(iv AS TIME) FROM t ORDER BY ts NULLS LAST",
+            true,
+        ),
+        case(
+            "time_date_add_overflow",
+            &[
+                "CREATE TABLE t(d DATE, x TIME)",
+                "INSERT INTO t VALUES (DATE '294276-12-31', TIME '24:00:00')",
+            ],
+            "SELECT d + x FROM t",
+            false,
+        ),
+        case(
+            "time_extract_year_errors",
+            &[
+                "CREATE TABLE t(x TIME)",
+                "INSERT INTO t VALUES (TIME '12:34:56')",
+            ],
+            "SELECT EXTRACT(YEAR FROM x) FROM t",
+            false,
+        ),
+        case(
+            "time_extract_day_errors",
+            &[
+                "CREATE TABLE t(x TIME)",
+                "INSERT INTO t VALUES (TIME '12:34:56')",
+            ],
+            "SELECT EXTRACT(DAY FROM x) FROM t",
+            false,
+        ),
+        case(
+            "time_unknown_literal_and_aggregates",
+            &[
+                "CREATE TABLE t(x TIME)",
+                "INSERT INTO t VALUES (TIME '00:00:00'), (TIME '12:30:00.5'), (TIME '24:00:00'), (NULL)",
+            ],
+            "SELECT min(x), max(x), count(x), count(*) FROM t WHERE x >= '00:00:00'",
+            false,
+        ),
     ]
 }
 
@@ -1641,6 +1701,16 @@ pub fn error_free_cases() -> Vec<DiffCase> {
             ],
             "SELECT +x, -x, abs(x), round(x), CAST(x AS DOUBLE PRECISION), CAST(x AS NUMERIC), \
              CAST(i2 AS FLOAT4), CAST(i4 AS FLOAT4), CAST(i8 AS FLOAT4) FROM t",
+        ),
+        ef_case(
+            "ef_time_casts_arith_and_extract",
+            &[
+                "CREATE TABLE t(x TIME, ts TIMESTAMP, iv INTERVAL)",
+                "INSERT INTO t VALUES (TIME '00:00:00', TIMESTAMP '294276-12-31 23:59:59.999999', INTERVAL '2562047788 hours'), (TIME '24:00:00', TIMESTAMP '4713-01-01 00:00:00 BC', INTERVAL '-2562047788 hours'), (TIME '12:34:56.789', TIMESTAMP '1999-12-31 23:59:59.5', INTERVAL '0 seconds'), (NULL, NULL, NULL)",
+            ],
+            "SELECT CAST(ts AS TIME), CAST(x AS INTERVAL), CAST(iv AS TIME), \
+             x - TIME '24:00:00', x + iv, iv + x, x - iv, \
+             EXTRACT(HOUR FROM x), EXTRACT(MINUTE FROM x), EXTRACT(SECOND FROM x) FROM t",
         ),
     ]
 }

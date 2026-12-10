@@ -35,6 +35,7 @@ def txt (s : String) : Json := lit "text" s
 def bpchar (s : String) : Json := lit "bpchar" s
 def numeric (s : String) : Json := lit "numeric" s
 def date (s : String) : Json := lit "date" s
+def time (s : String) : Json := lit "time" s
 def timestamp (s : String) : Json := lit "timestamp" s
 def interval (m d u : Int) : Json :=
   lit "interval" (json% {"months": $(m), "days": $(d), "usec": $(u)})
@@ -205,7 +206,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":17}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":18}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -1027,5 +1028,33 @@ private def withInt2 (req : String) : String :=
     insert "f" [0] (values 1 [[numeric "1.5"], [numeric "2.5"], [numeric "3.5"]]) 1,
     query (aggregate (scan "f") none [aggCall "sum" [0], aggCall "avg" [0], aggCall "var_samp" [0]]) 3]
   = r#"{"rows":{"errorFree":false,"rows":[[{"float4":1089470464},{"real":4612811918334230528},{"real":4607182418800017408}]],"types":["float4","real","real"]}}"#
+
+/-! ### `TIME` (`time without time zone`, protocol 18) -/
+
+#guard answer (query (select [time "24:00:00", time "12:34:56.789000", time "00:00"]) 3)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"time":"24:00:00"},{"time":"12:34:56.789"},{"time":"00:00:00"}]],"types":["time","time","time"]}}"#
+#guard answer (query (select [time "24:00:00.000001"]) 1)
+  = fail "invalid time literal 24:00:00.000001"
+#guard answer (query (select [time "allballs"]) 1)
+  = unsupported "temporal keyword allballs"
+#guard answer (query (select
+    [op "add" [time "23:00:00", interval 0 0 7200000000],
+     op "sub" [time "00:00:00", interval 0 0 1000000],
+     op "sub" [time "12:00:00", time "14:00:00"],
+     op "add" [date "2024-01-01", time "24:00:00"],
+     op "add" [time "12:30:00", date "2024-01-01"]]) 5)
+  = r#"{"rows":{"errorFree":false,"rows":[[{"time":"01:00:00"},{"time":"23:59:59"},{"interval":{"days":0,"months":0,"usec":-7200000000}},{"timestamp":"2024-01-02 00:00:00"},{"timestamp":"2024-01-01 12:30:00"}]],"types":["time","time","interval","timestamp","timestamp"]}}"#
+#guard answer (query (select
+    [cast (timestamp "2024-01-01 12:34:56.789") "time",
+     cast (time "24:00:00") "interval",
+     cast (interval 0 0 (-3600000000)) "time",
+     op "extract_hour" [time "24:00:00"],
+     op "extract_second" [time "12:34:56.789"]]) 5)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"time":"12:34:56.789"},{"interval":{"days":0,"months":0,"usec":86400000000}},{"time":"23:00:00"},{"numeric":"24"},{"numeric":"56.789000"}]],"types":["time","interval","time","numeric","numeric"]}}"#
+#guard answer (query (select [op "extract_day" [time "12:34:56"]]) 1)
+  = r#"{"error":null}"#
+-- Untyped string literal coerces to `time` in comparisons and `COALESCE`
+#guard answer (query (select [bin "eq" (time "12:30:00") (txt "12:30"), bin "coalesce" (time "12:30:00") (txt "13:00:00")]) 2)
+  = r#"{"rows":{"errorFree":true,"rows":[[true,{"time":"12:30:00"}]],"types":["bool","time"]}}"#
 
 end Sqlemma.Tests.Runner

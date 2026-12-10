@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 17;
+pub const PROTOCOL_VERSION: u64 = 18;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -98,6 +98,13 @@ pub struct DateText {
     pub date: String,
 }
 
+/// A `TIME` value on the wire, formatted as `HH:MM:SS[.ffffff]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimeText {
+    pub time: String,
+}
+
 /// A `TIMESTAMP` value on the wire, formatted as `YYYY-MM-DD HH:MM:SS[.ffffff]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -129,6 +136,7 @@ pub enum Value {
     Real(RealBits),
     Numeric(NumericText),
     Date(DateText),
+    Time(TimeText),
     Timestamp(TimestampText),
     Interval(IntervalValue),
 }
@@ -154,6 +162,11 @@ impl Value {
     /// A `DATE` result value from its `YYYY-MM-DD` text.
     pub fn date(s: impl Into<String>) -> Value {
         Value::Date(DateText { date: s.into() })
+    }
+
+    /// A `TIME` result value from its `HH:MM:SS[.ffffff]` text.
+    pub fn time(s: impl Into<String>) -> Value {
+        Value::Time(TimeText { time: s.into() })
     }
 
     /// A `TIMESTAMP` result value from its `YYYY-MM-DD HH:MM:SS[.ffffff]` text.

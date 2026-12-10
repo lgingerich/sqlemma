@@ -62,6 +62,7 @@ pub const DEFAULT_REGRESS_FILES: &[&str] = &[
     "varchar.sql",
     "strings.sql",
     "date.sql",
+    "time.sql",
     "timestamp.sql",
     "interval.sql",
 ];

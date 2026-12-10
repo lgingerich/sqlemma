@@ -110,6 +110,15 @@ pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
             ExactNumberInfo::Precision(_) | ExactNumberInfo::PrecisionAndScale(_, _),
         ) => unsupported("float with precision"),
         DataType::Date => Ok(ColumnType::plain(TypeName::Date)),
+        DataType::Time(None, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
+            Ok(ColumnType::plain(TypeName::Time))
+        }
+        DataType::Time(Some(_), TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
+            unsupported("time with precision")
+        }
+        DataType::Time(_, TimezoneInfo::WithTimeZone | TimezoneInfo::Tz) => {
+            unsupported("type Time with time zone")
+        }
         DataType::Timestamp(None, TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
             Ok(ColumnType::plain(TypeName::Timestamp))
         }
@@ -181,7 +190,6 @@ pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
         | DataType::DoublePrecisionUnsigned
         | DataType::Zerofill(..)
         | DataType::Date32
-        | DataType::Time(..)
         | DataType::Datetime(..)
         | DataType::Datetime64(..)
         | DataType::TimestampNtz(..)

@@ -871,8 +871,8 @@ fn create_table_and_insert() {
             Reject::Unsupported("column option Default".into()),
         ),
         (
-            "CREATE TABLE t5(x TIME)",
-            Reject::Unsupported("type Time".into()),
+            "CREATE TABLE t5(x BYTEA)",
+            Reject::Unsupported("type Bytea".into()),
         ),
         (
             "CREATE TABLE t5 AS SELECT 1",
@@ -2417,4 +2417,78 @@ fn lateral_nested_and_outer_join_rules() {
         query("SELECT t1.a, l.x, t2.d FROM t1, LATERAL (SELECT t1.a AS x) l JOIN t2 ON l.x = t2.a")
             .is_ok()
     );
+}
+
+#[test]
+fn time_type_and_typed_literals() {
+    use crate::frontend::types::column_type;
+    use sqlparser::ast::{DataType, TimezoneInfo};
+
+    // Plain `TIME` and `TIME WITHOUT TIME ZONE` map to `TypeName::Time`.
+    assert_eq!(
+        column_type(&DataType::Time(None, TimezoneInfo::None))
+            .unwrap()
+            .ty,
+        TypeName::Time
+    );
+    assert_eq!(
+        column_type(&DataType::Time(None, TimezoneInfo::WithoutTimeZone))
+            .unwrap()
+            .ty,
+        TypeName::Time
+    );
+    // `TIME(p)` with explicit precision and `TIME WITH TIME ZONE` remain unsupported.
+    assert!(matches!(
+        column_type(&DataType::Time(Some(2), TimezoneInfo::None)),
+        Err(Reject::Unsupported(ref r)) if r == "time with precision"
+    ));
+    assert!(matches!(
+        column_type(&DataType::Time(None, TimezoneInfo::WithTimeZone)),
+        Err(Reject::Unsupported(ref r)) if r == "type Time with time zone"
+    ));
+
+    // `TIME '24:00:00'` produces `Literal::Time("24:00:00")`.
+    let q = query("SELECT TIME '24:00:00'").unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { exprs, .. }
+            if exprs.as_slice() == [RawExpr::Lit(Literal::Time("24:00:00".into()))]
+    ));
+
+    // `CAST(TIMESTAMP '2024-01-01 12:34:56' AS TIME)` produces `Cast { ty: TypeName::Time }`.
+    let q = query("SELECT CAST(TIMESTAMP '2024-01-01 12:34:56' AS TIME)").unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { exprs, .. }
+            if exprs.len() == 1
+                && matches!(&exprs[0], RawExpr::Cast { ty: TypeName::Time, .. })
+    ));
+
+    // `TIME(2)` in `CREATE TABLE` is rejected as `unsupported`.
+    let mut cat = Catalog::default();
+    let stmt = parse_statement("CREATE TABLE tm (f1 time(2))").unwrap();
+    let planned = plan_statement(&cat, &stmt);
+    assert!(matches!(
+        planned.action,
+        Action::Skip {
+            reject: Reject::Unsupported(ref r),
+            ..
+        } if r == "time with precision"
+    ));
+
+    // Plain `TIME` in `CREATE TABLE` succeeds.
+    let stmt = parse_statement("CREATE TABLE tm (f1 time, f2 time without time zone)").unwrap();
+    let planned = plan_statement(&cat, &stmt);
+    assert!(matches!(
+        planned.action,
+        Action::Apply {
+            change: Some(Change::CreateTable { ref columns, .. }),
+            ..
+        } if columns == &[TypeName::Time, TypeName::Time]
+    ));
+    if let Action::Apply { edit, .. } = planned.action {
+        cat.apply(edit);
+    }
+    let q_stmt = parse_statement("SELECT f1 + INTERVAL '1 hour', f1 - f2 FROM tm").unwrap();
+    assert!(query_of(&cat, &q_stmt).is_ok());
 }

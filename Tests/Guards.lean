@@ -63,6 +63,7 @@ def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | .bpchar, some x => x
   | .numeric, some x => x.toString
   | .date, some x => formatDate x
+  | .time, some x => formatTime x
   | .timestamp, some x => formatTimestamp x
   | .interval, some x => s!"{x.months}m {x.days}d {x.usec}us"
 
@@ -622,6 +623,7 @@ def CI : Dialect := { Postgres with
       | .bpchar, v => Postgres.stripTrailingSpaces v
       | .numeric, v => Postgres.Numeric.normalize v
       | .date, v => v
+      | .time, v => v
       | .timestamp, v => v
       | .interval, v => Postgres.intervalKey v : Postgres.GKey t)
   eqIsKeyEq := fun (t : Postgres.Ty) => t != .text
@@ -1703,5 +1705,70 @@ private def float4Vals : Plan P [] [.float4] :=
       (.cons ⟨[.float4], .avgF4, .cons .here .nil, false, none, []⟩
         (.cons ⟨[.float4], .statF4 .varSamp, .cons .here .nil, false, none, []⟩ .nil))))
   = some [["7.500000", "2.500000", "1.000000"]]
+
+/-! ## `TIME` (`time without time zone`, M5.13) -/
+
+private def tm {Γ : Ctx P} (us : Int) : Expr P Γ .time := .lit (some us)
+
+#guard parseTime "00:00" = some 0
+#guard parseTime "12:34:56.789" = some (12 * usecPerHour + 34 * usecPerMin + 56 * usecPerSec + 789000)
+#guard parseTime "24:00:00" = some usecPerDay
+#guard parseTime "24:00:00.000000" = some usecPerDay
+#guard parseTime "24:00" = some usecPerDay
+#guard parseTime "2020-05-26 13:30:25.575401" = some (13 * usecPerHour + 30 * usecPerMin + 25 * usecPerSec + 575401)
+#guard parseTime "24:00:00.000001" = none
+#guard parseTime "24:01:00" = none
+#guard parseTime "25:00:00" = none
+#guard parseTime "2020-02-30 13:30:25" = none
+
+#guard formatTime 0 = "00:00:00"
+#guard formatTime usecPerDay = "24:00:00"
+#guard formatTime (12 * usecPerHour + 34 * usecPerMin + 56 * usecPerSec + 789000) = "12:34:56.789"
+#guard formatTime (5) = "00:00:00.000005"
+
+-- Ordering, `24:00:00 > 00:00:00`, `NULL` strictness
+#guard runE (call2 (.gt .time) (tm usecPerDay) (tm 0)) = some [["true"]]
+#guard runE (.eq (tm usecPerDay) (tm usecPerDay)) = some [["true"]]
+#guard runE (call2 (.lt .time) (tm 0) (null .time)) = some [["NULL"]]
+
+-- `time ± interval`, `interval + time`, `time - time`, `date + time`, `time + date`
+#guard runE (call2 .timeAddInterval (tm (23 * usecPerHour)) (ivLit 0 0 (2 * usecPerHour))) = some [["01:00:00"]]
+#guard runE (call2 .timeSubInterval (tm 0) (ivLit 0 0 usecPerSec)) = some [["23:59:59"]]
+#guard runE (call2 .timeAddInterval (tm usecPerDay) (ivLit 0 0 0)) = some [["00:00:00"]]
+#guard runE (call2 .intervalAddTime (ivLit 0 0 usecPerHour) (tm (12 * usecPerHour))) = some [["13:00:00"]]
+#guard runE (call2 .timeSubTime (tm (12 * usecPerHour)) (tm (14 * usecPerHour))) = some [["0m 0d -7200000000us"]]
+#guard runE (call2 .dateAddTime (dt 2024 1 1) (tm usecPerDay)) = some [["2024-01-02 00:00:00"]]
+#guard runE (call2 .timeAddDate (tm (12 * usecPerHour + 30 * usecPerMin)) (dt 2024 1 1)) = some [["2024-01-01 12:30:00"]]
+#guard runE (call2 .dateAddTime (dt 294276 12 31) (tm usecPerDay)) = none
+#guard runE (call2 .dateAddTime (dt 2024 1 1) (null .time)) = some [["NULL"]]
+
+-- Casts: `timestamp → time`, `time → interval`, `interval → time`
+#guard runE (.call .timestampToTime (.cons (tsLit (-500000)) .nil)) = some [["23:59:59.5"]]
+#guard runE (.call .timeToInterval (.cons (tm usecPerDay) .nil)) = some [["0m 0d 86400000000us"]]
+#guard runE (.call .intervalToTime (.cons (ivLit 0 1 (-usecPerHour)) .nil)) = some [["23:00:00"]]
+
+-- `EXTRACT` from `time`
+#guard runE (.call (.extractTime .hour) (.cons (tm usecPerDay) .nil)) = some [["24"]]
+#guard runE (.call (.extractTime .minute) (.cons (tm (12 * usecPerHour + 34 * usecPerMin)) .nil)) = some [["34"]]
+#guard runE (.call (.extractTime .second) (.cons (tm (56 * usecPerSec + 789000)) .nil)) = some [["56.789000"]]
+#guard runE (.call (.extractTime .year) (.cons (tm 0) .nil)) = none
+#guard runE (.call (.extractTime .day) (.cons (tm 0) .nil)) = none
+
+-- Dialect flags
+#guard Postgres.keyIsId .time = true
+#guard Postgres.opErrorFree .timestampToTime = true
+#guard Postgres.opErrorFree .timeToInterval = true
+#guard Postgres.opErrorFree .intervalToTime = true
+#guard Postgres.opErrorFree .timeSubTime = true
+#guard Postgres.opErrorFree .timeAddInterval = true
+#guard Postgres.opErrorFree .intervalAddTime = true
+#guard Postgres.opErrorFree .timeSubInterval = true
+#guard Postgres.opErrorFree .dateAddTime = false
+#guard Postgres.opErrorFree .timeAddDate = false
+#guard Postgres.opErrorFree (.extractTime .hour) = true
+#guard Postgres.opErrorFree (.extractTime .minute) = true
+#guard Postgres.opErrorFree (.extractTime .second) = true
+#guard Postgres.opErrorFree (.extractTime .year) = false
+#guard Postgres.opErrorFree (.extractTime .day) = false
 
 end Sqlemma.Tests

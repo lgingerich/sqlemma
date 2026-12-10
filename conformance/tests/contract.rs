@@ -337,6 +337,7 @@ fn state_requests_and_type_names() {
                 TypeName::Bpchar,
                 TypeName::Numeric,
                 TypeName::Date,
+                TypeName::Time,
                 TypeName::Timestamp,
                 TypeName::Interval,
             ],
@@ -345,16 +346,17 @@ fn state_requests_and_type_names() {
     runner
         .apply(&Change::Insert {
             table: "r".into(),
-            columns: vec![0, 1, 2, 3, 4, 5, 6],
+            columns: vec![0, 1, 2, 3, 4, 5, 6, 7],
             query: query(
                 RawPlan::Values {
-                    arity: 7,
+                    arity: 8,
                     rows: vec![vec![
                         RawExpr::Lit(Literal::Int4(7)),
                         RawExpr::Lit(Literal::Real("1.5".into())),
                         RawExpr::Lit(Literal::Bpchar("ab  ".into())),
                         RawExpr::Lit(Literal::Numeric("12.30".into())),
                         RawExpr::Lit(Literal::Date("1998-09-02".into())),
+                        RawExpr::Lit(Literal::Time("24:00:00".into())),
                         RawExpr::Lit(Literal::Timestamp("2024-01-31 12:30:00".into())),
                         RawExpr::Lit(Literal::Interval(IntervalParts {
                             months: 0,
@@ -363,12 +365,12 @@ fn state_requests_and_type_names() {
                         })),
                     ]],
                 },
-                7,
+                8,
             ),
         })
         .unwrap();
     assert_eq!(
-        runner.query(&query(RawPlan::Scan("r".into()), 7)),
+        runner.query(&query(RawPlan::Scan("r".into()), 8)),
         Ok(result(
             &[
                 TypeName::Int4,
@@ -376,6 +378,7 @@ fn state_requests_and_type_names() {
                 TypeName::Bpchar,
                 TypeName::Numeric,
                 TypeName::Date,
+                TypeName::Time,
                 TypeName::Timestamp,
                 TypeName::Interval,
             ],
@@ -385,6 +388,7 @@ fn state_requests_and_type_names() {
                 Value::Text("ab  ".into()),
                 Value::numeric("12.30"),
                 Value::date("1998-09-02"),
+                Value::time("24:00:00"),
                 Value::timestamp("2024-01-31 12:30:00"),
                 Value::interval(0, 90, 0),
             ]]

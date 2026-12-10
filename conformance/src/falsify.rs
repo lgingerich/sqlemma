@@ -193,6 +193,7 @@ fn show_value(value: &Value) -> String {
         Value::Real(bits) => format!("{}", f64::from_bits(bits.real)),
         Value::Numeric(n) => n.numeric.clone(),
         Value::Date(d) => format!("DATE '{}'", d.date),
+        Value::Time(t) => format!("TIME '{}'", t.time),
         Value::Timestamp(ts) => format!("TIMESTAMP '{}'", ts.timestamp),
         Value::Interval(iv) => format!(
             "INTERVAL '{}m {}d {}us'",

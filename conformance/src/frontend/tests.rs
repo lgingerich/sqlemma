@@ -2529,3 +2529,67 @@ fn time_type_and_typed_literals() {
     let q_stmt = parse_statement("SELECT f1 + INTERVAL '1 hour', f1 - f2 FROM tm").unwrap();
     assert!(query_of(&cat, &q_stmt).is_ok());
 }
+
+#[test]
+fn timestamptz_type_and_typed_literals() {
+    use crate::frontend::types::column_type;
+    use sqlparser::ast::{DataType, TimezoneInfo};
+
+    // Plain `TIMESTAMPTZ` and `TIMESTAMP WITH TIME ZONE` map to `TypeName::Timestamptz`.
+    assert_eq!(
+        column_type(&DataType::Timestamp(None, TimezoneInfo::WithTimeZone))
+            .unwrap()
+            .ty,
+        TypeName::Timestamptz
+    );
+    assert_eq!(
+        column_type(&DataType::Timestamp(None, TimezoneInfo::Tz))
+            .unwrap()
+            .ty,
+        TypeName::Timestamptz
+    );
+    // `TIMESTAMPTZ(p)` with explicit precision remains unsupported.
+    assert!(matches!(
+        column_type(&DataType::Timestamp(Some(3), TimezoneInfo::WithTimeZone)),
+        Err(Reject::Unsupported(ref r)) if r == "timestamptz with precision"
+    ));
+    assert!(matches!(
+        column_type(&DataType::Timestamp(Some(3), TimezoneInfo::Tz)),
+        Err(Reject::Unsupported(ref r)) if r == "timestamptz with precision"
+    ));
+
+    // `TIMESTAMPTZ '...'` and `TIMESTAMP WITH TIME ZONE '...'` produce `Literal::Timestamptz`.
+    let q = query("SELECT TIMESTAMPTZ '2024-01-01 00:00:00+02'").unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { exprs, .. }
+            if exprs.as_slice() == [RawExpr::Lit(Literal::Timestamptz("2024-01-01 00:00:00+02".into()))]
+    ));
+    let q = query("SELECT TIMESTAMP WITH TIME ZONE '2024-01-01 00:00:00Z'").unwrap();
+    assert!(matches!(
+        &q.plan,
+        RawPlan::Project { exprs, .. }
+            if exprs.as_slice() == [RawExpr::Lit(Literal::Timestamptz("2024-01-01 00:00:00Z".into()))]
+    ));
+
+    // `CREATE TABLE` with `timestamptz` and `timestamp with time zone` succeeds.
+    let mut cat = Catalog::default();
+    let stmt =
+        parse_statement("CREATE TABLE tz (f1 timestamptz, f2 timestamp with time zone)").unwrap();
+    let planned = plan_statement(&cat, &stmt);
+    assert!(matches!(
+        planned.action,
+        Action::Apply {
+            change: Some(Change::CreateTable { ref columns, .. }),
+            ..
+        } if columns == &[TypeName::Timestamptz, TypeName::Timestamptz]
+    ));
+    if let Action::Apply { edit, .. } = planned.action {
+        cat.apply(edit);
+    }
+    let q_stmt = parse_statement(
+        "SELECT f1 + INTERVAL '1 hour', f1 - f2, CAST(f1 AS TIME), EXTRACT(HOUR FROM f1) FROM tz",
+    )
+    .unwrap();
+    assert!(query_of(&cat, &q_stmt).is_ok());
+}

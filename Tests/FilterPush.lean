@@ -50,7 +50,7 @@ def ciVals (xs : List (Option String)) : Plan CI [] T1 :=
 
 /-- Evaluate a `CI` plan; rows rendered as in `Tests/Guards.lean`, sorted. -/
 def ciRun {s : Schema CI} (p : Plan CI [] s) : Option (List (List String)) :=
-  (render (s := s) (exec (D := CI) () ⟨fun _ => []⟩ .nil p)).map fun rows =>
+  (render (s := s) (exec (D := CI) ({} : Postgres.Env) ⟨fun _ => []⟩ .nil p)).map fun rows =>
     rows.mergeSort fun a b => decide (a ≤ b)
 
 /-- `'a'` and `'A'`: one key class under `CI`, two values. -/

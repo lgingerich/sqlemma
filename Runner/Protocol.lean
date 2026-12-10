@@ -32,7 +32,7 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 18
+def protocolVersion : Nat := 19
 
 /-- A request to `sqlemma-run`. -/
 inductive Request where

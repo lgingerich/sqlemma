@@ -195,6 +195,7 @@ fn show_value(value: &Value) -> String {
         Value::Date(d) => format!("DATE '{}'", d.date),
         Value::Time(t) => format!("TIME '{}'", t.time),
         Value::Timestamp(ts) => format!("TIMESTAMP '{}'", ts.timestamp),
+        Value::Timestamptz(tz) => format!("TIMESTAMPTZ '{}'", tz.timestamptz),
         Value::Interval(iv) => format!(
             "INTERVAL '{}m {}d {}us'",
             iv.interval.months, iv.interval.days, iv.interval.usec

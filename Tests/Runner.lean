@@ -38,6 +38,7 @@ def numeric (s : String) : Json := lit "numeric" s
 def date (s : String) : Json := lit "date" s
 def time (s : String) : Json := lit "time" s
 def timestamp (s : String) : Json := lit "timestamp" s
+def timestamptz (s : String) : Json := lit "timestamptz" s
 def interval (m d u : Int) : Json :=
   lit "interval" (json% {"months": $(m), "days": $(d), "usec": $(u)})
 def bool (b : Bool) : Json := lit "bool" b
@@ -207,7 +208,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":18}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":19}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -1063,5 +1064,44 @@ private def withInt2 (req : String) : String :=
 -- Untyped string literal coerces to `time` in comparisons and `COALESCE`
 #guard answer (query (select [bin "eq" (time "12:30:00") (txt "12:30"), bin "coalesce" (time "12:30:00") (txt "13:00:00")]) 2)
   = r#"{"rows":{"errorFree":true,"rows":[[true,{"time":"12:30:00"}]],"types":["bool","time"]}}"#
+
+/-! ### `TIMESTAMPTZ` (`timestamp with time zone`, protocol 19) -/
+
+#guard answer (query (select
+    [timestamptz "2024-01-01 00:00:00+02",
+     timestamptz "2024-01-01 00:00:00-05:30",
+     timestamptz "1999-12-31 24:00:00+00",
+     timestamptz "0001-12-22 12:30:00+00 BC",
+     timestamptz "epoch"]) 5)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"timestamptz":"2023-12-31 22:00:00+00"},{"timestamptz":"2024-01-01 05:30:00+00"},{"timestamptz":"2000-01-01 00:00:00+00"},{"timestamptz":"0001-12-22 12:30:00+00 BC"},{"timestamptz":"1970-01-01 00:00:00+00"}]],"types":["timestamptz","timestamptz","timestamptz","timestamptz","timestamptz"]}}"#
+#guard answer (query (select [timestamptz "2024-01-01 00:00:00+16:00"]) 1)
+  = fail "invalid timestamptz literal 2024-01-01 00:00:00+16:00"
+#guard answer (query (select [timestamptz "infinity"]) 1)
+  = unsupported "temporal keyword infinity"
+#guard answer (query (select
+    [op "add" [timestamptz "2024-01-01 00:00:00+00", interval 1 2 3600000000],
+     op "add" [interval 0 1 0, timestamptz "2024-01-01 00:00:00+00"],
+     op "sub" [timestamptz "2024-01-01 00:00:00+00", interval 0 1 0],
+     op "sub" [timestamptz "2024-01-10 12:00:00+00", timestamptz "2024-01-01 06:00:00+00"]]) 4)
+  = r#"{"rows":{"errorFree":false,"rows":[[{"timestamptz":"2024-02-03 01:00:00+00"},{"timestamptz":"2024-01-02 00:00:00+00"},{"timestamptz":"2023-12-31 00:00:00+00"},{"interval":{"days":9,"months":0,"usec":21600000000}}]],"types":["timestamptz","timestamptz","timestamptz","interval"]}}"#
+#guard answer (query (select
+    [cast (date "2024-01-01") "timestamptz",
+     cast (timestamp "2024-01-01 12:00:00") "timestamptz",
+     cast (timestamptz "2024-01-01 12:34:56.789+00") "timestamp",
+     cast (timestamptz "2024-01-01 12:34:56.789+00") "date",
+     cast (timestamptz "2024-01-01 12:34:56.789+00") "time"]) 5)
+  = r#"{"rows":{"errorFree":false,"rows":[[{"timestamptz":"2024-01-01 00:00:00+00"},{"timestamptz":"2024-01-01 12:00:00+00"},{"timestamp":"2024-01-01 12:34:56.789"},{"date":"2024-01-01"},{"time":"12:34:56.789"}]],"types":["timestamptz","timestamptz","timestamp","date","time"]}}"#
+#guard answer (query (select
+    [op "extract_year" [timestamptz "2024-01-01 12:34:56.789+00"],
+     op "extract_hour" [timestamptz "2024-01-01 12:34:56.789+00"],
+     op "extract_second" [timestamptz "2024-01-01 12:34:56.789+00"],
+     cast (timestamptz "2024-01-01 12:34:56.789+00") "time"]) 4)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"2024"},{"numeric":"12"},{"numeric":"56.789000"},{"time":"12:34:56.789"}]],"types":["numeric","numeric","numeric","time"]}}"#
+-- Mixed comparisons (`date`/`timestamp` vs `timestamptz`) and untyped string literal coercion
+#guard answer (query (select
+    [bin "eq" (date "2024-01-01") (timestamptz "2024-01-01 00:00:00+00"),
+     bin "eq" (timestamp "2024-01-01 00:00:00") (timestamptz "2024-01-01 02:00:00+02"),
+     bin "eq" (timestamptz "2024-01-01 00:00:00+00") (txt "2024-01-01 02:00:00+02")]) 3)
+  = r#"{"rows":{"errorFree":false,"rows":[[true,true,true]],"types":["bool","bool","bool"]}}"#
 
 end Sqlemma.Tests.Runner

@@ -170,7 +170,7 @@ impl PsqlOracle {
     #[must_use]
     pub fn build_script(case: &DiffCase) -> String {
         let mut sql = String::from(
-            "BEGIN;\nSET LOCAL DateStyle = 'ISO, YMD';\nSET LOCAL IntervalStyle = 'iso_8601';\n",
+            "BEGIN;\nSET LOCAL DateStyle = 'ISO, YMD';\nSET LOCAL IntervalStyle = 'iso_8601';\nSET LOCAL TimeZone = 'UTC';\n",
         );
         for stmt in &case.setup {
             sql.push_str(stmt);
@@ -486,6 +486,9 @@ pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
         (Value::Timestamp(ts), Some(s)) => {
             normalize_timestamp(&ts.timestamp) == normalize_timestamp(s.trim())
         }
+        (Value::Timestamptz(tz), Some(s)) => {
+            normalize_timestamptz(&tz.timestamptz) == normalize_timestamptz(s.trim())
+        }
         (Value::Interval(iv), Some(s)) => {
             parse_iso8601_interval(s.trim()).is_some_and(|(m, d, u)| {
                 m == iv.interval.months && d == iv.interval.days && u == iv.interval.usec
@@ -532,6 +535,18 @@ fn normalize_timestamp(s: &str) -> String {
         }
         None => format!("{body}{suffix}"),
     }
+}
+
+fn normalize_timestamptz(s: &str) -> String {
+    let (body, bc) = match s.strip_suffix(" BC") {
+        Some(b) => (b, " BC"),
+        None => (s, ""),
+    };
+    let (ts, tz) = match body.strip_suffix("+00") {
+        Some(b) => (b, "+00"),
+        None => (body, ""),
+    };
+    format!("{}{tz}{bc}", normalize_timestamp(ts))
 }
 
 /// Parse PostgreSQL `IntervalStyle = 'iso_8601'` output (e.g. `P1Y2M3DT4H5M6.5S`, `PT0S`,
@@ -1557,6 +1572,73 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "SELECT min(x), max(x), count(x), count(*) FROM t WHERE x >= '00:00:00'",
             false,
         ),
+        // TIMESTAMPTZ (timestamp with time zone)
+        case(
+            "timestamptz_offsets_z_24h_and_bc",
+            &[
+                "CREATE TABLE t(id INT, tz TIMESTAMPTZ)",
+                "INSERT INTO t VALUES \
+                 (1, TIMESTAMPTZ '2024-01-01 00:00:00+02'), \
+                 (2, TIMESTAMPTZ '2024-01-01 00:00:00-05:30'), \
+                 (3, TIMESTAMPTZ '2024-01-01T00:00:00Z'), \
+                 (4, TIMESTAMPTZ '1999-12-31 24:00:00+00'), \
+                 (5, TIMESTAMPTZ '4714-11-24 00:00:00+00 BC'), \
+                 (6, TIMESTAMPTZ '0001-12-22 12:30:00.500+00 BC'), \
+                 (7, TIMESTAMPTZ 'epoch'), \
+                 (8, NULL)",
+            ],
+            "SELECT id, tz FROM t ORDER BY id",
+            true,
+        ),
+        case(
+            "timestamptz_casts_and_mixed_comparisons",
+            &[
+                "CREATE TABLE t(d DATE, ts TIMESTAMP, tz TIMESTAMPTZ)",
+                "INSERT INTO t VALUES \
+                 (DATE '2024-01-01', TIMESTAMP '2024-01-01 12:34:56.789', TIMESTAMPTZ '2024-01-01 12:34:56.789+00'), \
+                 (DATE '1999-12-31', TIMESTAMP '1999-12-31 23:59:59.5', TIMESTAMPTZ '1999-12-31 23:59:59.5+00'), \
+                 (NULL, NULL, NULL)",
+            ],
+            "SELECT CAST(d AS TIMESTAMPTZ), CAST(ts AS TIMESTAMPTZ), CAST(tz AS TIMESTAMP), \
+             CAST(tz AS DATE), CAST(tz AS TIME), d = tz, ts = tz, tz = '2024-01-01 14:34:56.789+02' \
+             FROM t ORDER BY d NULLS LAST",
+            true,
+        ),
+        case(
+            "timestamptz_arith_and_extract",
+            &[
+                "CREATE TABLE t(tz TIMESTAMPTZ, iv INTERVAL)",
+                "INSERT INTO t VALUES \
+                 (TIMESTAMPTZ '2024-01-31 12:34:56.789+00', INTERVAL '1 month'), \
+                 (TIMESTAMPTZ '2000-01-01 00:00:00+00', INTERVAL '-1 day'), \
+                 (TIMESTAMPTZ '0001-12-22 12:30:00+00 BC', INTERVAL '10 days'), \
+                 (NULL, INTERVAL '1 day')",
+            ],
+            "SELECT tz + iv, iv + tz, tz - iv, tz - TIMESTAMPTZ '2024-01-01 06:00:00+00', \
+             EXTRACT(YEAR FROM tz), EXTRACT(MONTH FROM tz), EXTRACT(DAY FROM tz), \
+             EXTRACT(QUARTER FROM tz), EXTRACT(DOW FROM tz), EXTRACT(DOY FROM tz), \
+             EXTRACT(HOUR FROM tz), EXTRACT(MINUTE FROM tz), EXTRACT(SECOND FROM tz) \
+             FROM t ORDER BY tz NULLS LAST",
+            true,
+        ),
+        case(
+            "timestamptz_sub_overflow",
+            &[
+                "CREATE TABLE t(a TIMESTAMPTZ, b TIMESTAMPTZ)",
+                "INSERT INTO t VALUES (TIMESTAMPTZ '294276-12-31 23:59:59.999999+00', TIMESTAMPTZ '4714-11-24 00:00:00+00 BC')",
+            ],
+            "SELECT a - b FROM t",
+            false,
+        ),
+        case(
+            "timestamptz_date_cast_overflow",
+            &[
+                "CREATE TABLE t(d DATE)",
+                "INSERT INTO t VALUES (DATE '300000-01-01')",
+            ],
+            "SELECT CAST(d AS TIMESTAMPTZ) FROM t",
+            false,
+        ),
     ]
 }
 
@@ -1700,6 +1782,21 @@ pub fn error_free_cases() -> Vec<DiffCase> {
              x - TIME '24:00:00', x + iv, iv + x, x - iv, \
              EXTRACT(HOUR FROM x), EXTRACT(MINUTE FROM x), EXTRACT(SECOND FROM x) FROM t",
         ),
+        ef_case(
+            "ef_timestamptz_to_time_and_extract",
+            &[
+                "CREATE TABLE t(tz TIMESTAMPTZ)",
+                "INSERT INTO t VALUES \
+                 (TIMESTAMPTZ '294276-12-31 23:59:59.999999+00'), \
+                 (TIMESTAMPTZ '4714-11-24 00:00:00+00 BC'), \
+                 (TIMESTAMPTZ '1999-12-31 23:59:59.5+00'), \
+                 (NULL)",
+            ],
+            "SELECT CAST(tz AS TIME), \
+             EXTRACT(YEAR FROM tz), EXTRACT(MONTH FROM tz), EXTRACT(DAY FROM tz), \
+             EXTRACT(QUARTER FROM tz), EXTRACT(DOW FROM tz), EXTRACT(DOY FROM tz), \
+             EXTRACT(HOUR FROM tz), EXTRACT(MINUTE FROM tz), EXTRACT(SECOND FROM tz) FROM t",
+        ),
     ]
 }
 
@@ -1756,7 +1853,7 @@ pub fn default_psql() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{DateText, NumericText, TimestampText};
+    use crate::protocol::{DateText, NumericText, TimestampText, TimestamptzText};
 
     struct MockOracle(Vec<PgOutcome>);
 
@@ -1872,6 +1969,20 @@ mod tests {
             }),
             TypeName::Timestamp,
             Some("0001-12-22 12:30:00.000000 BC")
+        ));
+        assert!(values_match(
+            &Value::Timestamptz(TimestamptzText {
+                timestamptz: "2024-02-29 12:00:00.5+00".into()
+            }),
+            TypeName::Timestamptz,
+            Some("2024-02-29 12:00:00.500000+00")
+        ));
+        assert!(values_match(
+            &Value::Timestamptz(TimestamptzText {
+                timestamptz: "0001-12-22 12:30:00+00 BC".into()
+            }),
+            TypeName::Timestamptz,
+            Some("0001-12-22 12:30:00.000000+00 BC")
         ));
     }
 

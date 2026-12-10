@@ -49,6 +49,7 @@ def ty : String → ElabM Ty
   | "date" => pure .date
   | "time" => pure .time
   | "timestamp" => pure .timestamp
+  | "timestamptz" => pure .timestamptz
   | "interval" => pure .interval
   | n => throw (.fail s!"unknown type name {n}")
 
@@ -66,6 +67,7 @@ def tyName : Ty → String
   | .date => "date"
   | .time => "time"
   | .timestamp => "timestamp"
+  | .timestamptz => "timestamptz"
   | .interval => "interval"
 
 /-- Parsed components of a decimal or scientific literal
@@ -278,6 +280,9 @@ def lit : (t : Ty) → Json → ElabM (Val t)
   | .timestamp, j => match j.getStr? with
     | .ok s => parseTemporalLit "timestamp" parseTimestamp s
     | .error _ => throw (.fail "a timestamp literal needs a JSON string")
+  | .timestamptz, j => match j.getStr? with
+    | .ok s => parseTemporalLit "timestamptz" (parseTimestamptz 0) s
+    | .error _ => throw (.fail "a timestamptz literal needs a JSON string")
   | .interval, j => parseInterval j
 
 /-- Implicit widening casts of `Postgres`: numeric hierarchy
@@ -301,6 +306,8 @@ def promote : (t u : Ty) → Option (Op [t] u)
   | .float4, .real => some .float4ToReal
   | .bpchar, .text => some .bpcharToText
   | .date, .timestamp => some .dateToTimestamp
+  | .date, .timestamptz => some .dateToTimestamptz
+  | .timestamp, .timestamptz => some .timestampToTimestamptz
   | _, _ => none
 
 /-- Explicit (`CAST`) and assignment (`INSERT`) casts of `Postgres`:
@@ -329,6 +336,9 @@ def explicitCast (t u : Ty) : Option (Op [t] u) :=
     | .text, .bpchar => some .textToBpchar
     | .timestamp, .date => some .timestampToDate
     | .timestamp, .time => some .timestampToTime
+    | .timestamptz, .timestamp => some .timestamptzToTimestamp
+    | .timestamptz, .date => some .timestamptzToDate
+    | .timestamptz, .time => some .timestamptzToTime
     | .time, .interval => some .timeToInterval
     | .interval, .time => some .intervalToTime
     | .text, .date => some .textToDate
@@ -341,6 +351,7 @@ def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
   | .text, .date, (s : String) => some (parseTemporalLit "date" parseDate s)
   | .text, .time, (s : String) => some (parseTemporalLit "time" parseTime s)
   | .text, .timestamp, (s : String) => some (parseTemporalLit "timestamp" parseTimestamp s)
+  | .text, .timestamptz, (s : String) => some (parseTemporalLit "timestamptz" (parseTimestamptz 0) s)
   | _, _, _ => none
 
 /-- Numeric promotion rank (`int2 < int4 < int < numeric < float4 < real`), or `none` for
@@ -352,16 +363,20 @@ def numRank : Ty → Option Nat
   | .numeric => some 3
   | .float4 => some 4
   | .real => some 5
-  | .text | .bool | .bpchar | .date | .time | .timestamp | .interval => none
+  | .text | .bool | .bpchar | .date | .time | .timestamp | .timestamptz | .interval => none
 
 /-- In PostgreSQL, binary operators (arithmetic and comparisons) mixing `float4` with any
 other numeric type (`int2`, `int4`, `int8`, `numeric`, `float8`) resolve to `float8` (`.real`),
 because `float8` is the preferred type of the numeric category and there is no mixed
-`float4`/`int*` or `float4`/`numeric` operator. -/
+`float4`/`int*` or `float4`/`numeric` operator. Comparisons mixing `date` or `timestamp` with
+`timestamptz` resolve to `timestamptz`. -/
 def cmpCommon (t u : Ty) : Option Ty :=
   if (t == .float4 && u != .float4 && (numRank u).isSome) ||
      (u == .float4 && t != .float4 && (numRank t).isSome) then
     some .real
+  else if (t == .timestamptz && (u == .date || u == .timestamp)) ||
+          (u == .timestamptz && (t == .date || t == .timestamp)) then
+    some .timestamptz
   else
     none
 
@@ -377,7 +392,7 @@ def cmpTy (a b : Option Ty) : Ty :=
     else if let some c := cmpCommon t u then c
     else if (promote t u).isSome then u
     else if (promote u t).isSome then t
-    else if t == .text && (u == .date || u == .time || u == .timestamp) then u
+    else if t == .text && (u == .date || u == .time || u == .timestamp || u == .timestamptz) then u
     else t
 
 /-- Pick the numeric overload type for an arithmetic operator from its argument types.
@@ -446,6 +461,8 @@ def resolveOp (name : String) (args : List (Option Ty)) :
   | "add", [some .time, some .interval] => pure ⟨_, _, .timeAddInterval⟩
   | "add", [some .interval, some .time] => pure ⟨_, _, .intervalAddTime⟩
   | "add", [some .timestamp, some .interval] => pure ⟨_, _, .timestampAddInterval⟩
+  | "add", [some .timestamptz, some .interval] => pure ⟨_, _, .timestamptzAddInterval⟩
+  | "add", [some .interval, some .timestamptz] => pure ⟨_, _, .intervalAddTimestamptz⟩
   | "add", [some .date, some .int4] | "add", [some .date, some .int2] =>
     pure ⟨_, _, .dateAddInt4⟩
   | "add", [some .interval, some .interval] => pure ⟨_, _, .addInterval⟩
@@ -462,6 +479,8 @@ def resolveOp (name : String) (args : List (Option Ty)) :
   | "sub", [some .time, some .time] => pure ⟨_, _, .timeSubTime⟩
   | "sub", [some .time, some .interval] => pure ⟨_, _, .timeSubInterval⟩
   | "sub", [some .timestamp, some .interval] => pure ⟨_, _, .timestampSubInterval⟩
+  | "sub", [some .timestamptz, some .interval] => pure ⟨_, _, .timestamptzSubInterval⟩
+  | "sub", [some .timestamptz, some .timestamptz] => pure ⟨_, _, .timestamptzSub⟩
   | "sub", [some .date, some .int4] | "sub", [some .date, some .int2] =>
     pure ⟨_, _, .dateSubInt4⟩
   | "sub", [some .date, some .date] => pure ⟨_, _, .dateSubDate⟩
@@ -521,6 +540,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
       | some .date => pure ⟨_, _, .extractDate p⟩
       | some .time => pure ⟨_, _, .extractTime p⟩
       | some .timestamp | none => pure ⟨_, _, .extractTimestamp p⟩
+      | some .timestamptz => pure ⟨_, _, .extractTimestamptz p⟩
       | some t => throw (.unsupported s!"extract on {tyName t}")
     | none => throw (.fail s!"unknown operator {opName}/1")
   | _, _ => throw (.fail s!"unknown operator {name}/{args.length}")
@@ -615,6 +635,7 @@ def render : (t : Ty) → Val t → Json
   | .date, v => Json.mkObj [("date", .str (formatDate v))]
   | .time, v => Json.mkObj [("time", .str (formatTime v))]
   | .timestamp, v => Json.mkObj [("timestamp", .str (formatTimestamp v))]
+  | .timestamptz, v => Json.mkObj [("timestamptz", .str (formatTimestamptz v))]
   | .interval, v => Json.mkObj [("interval", Json.mkObj [
       ("months", .num v.months),
       ("days", .num v.days),
@@ -635,6 +656,6 @@ def postgres : FrontEnd Sqlemma.Postgres where
   resolveFn := Postgres.resolveFn
   resolveAgg := Postgres.resolveAgg
   render := Postgres.render
-  env := ()
+  env := {}
 
 end Sqlemma.Runner

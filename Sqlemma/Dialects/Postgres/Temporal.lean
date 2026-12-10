@@ -276,6 +276,17 @@ def formatTimestamp (ts : Int) : String :=
   let base := s!"{dateCore} {formatTimeOfDay tod}"
   if isBC then base ++ " BC" else base
 
+/-- Format a `timestamptz` (UTC microseconds since `2000-01-01 00:00:00+00`) in UTC as
+`YYYY-MM-DD HH:MM:SS[.ffffff]+00[ BC]` with trailing fractional zeros stripped and any `" BC"`
+suffix placed at the very end (matching PostgreSQL ISO output under `SET TimeZone = 'UTC'`).
+Injective on `Int`. -/
+def formatTimestamptz (tz : Int) : String :=
+  let day : Int := Int.ediv tz usecPerDay
+  let tod : Nat := (Int.emod tz usecPerDay).toNat
+  let (dateCore, isBC) := formatDateCore day
+  let base := s!"{dateCore} {formatTimeOfDay tod}+00"
+  if isBC then base ++ " BC" else base
+
 /-- Fields supported by `EXTRACT(field FROM date/time/timestamp)` (PostgreSQL manual §9.9.1). -/
 inductive DatePart where
   | year
@@ -387,6 +398,79 @@ def parseTimestamp (s : String) : Option Int :=
           let days ← resolveCivilDate yVal mVal dVal isBC
           let ts := days * usecPerDay + tod
           if isValidTimestamp ts then some ts else none
+      | [] => none
+
+/-- Parse an explicit numeric time zone displacement (`±HH`, `±HH:MM`, `±HH:MM:SS`, `±HHMM`,
+or `±HHMMSS`) after the sign character, enforcing PostgreSQL's `MAX_TZDISP_HOUR = 15`
+(`±15:59:59` maximum displacement). Returns `(offsetSec, rest)`. -/
+def parseTzOffset (sign : Int) (cs : List Char) : Option (Int × List Char) :=
+  let (n1, d1, r) := parseDigits cs
+  let parsed : Option (Nat × Nat × Nat × List Char) :=
+    if d1 == 1 || d1 == 2 then
+      match r with
+      | ':' :: r' =>
+        let (mm, d2, r'') := parseDigits r'
+        if d2 == 0 || d2 > 2 then none
+        else match r'' with
+          | ':' :: r''' =>
+            let (ss, d3, tail) := parseDigits r'''
+            if d3 == 0 || d3 > 2 then none
+            else some (n1, mm, ss, tail)
+          | tail => some (n1, mm, 0, tail)
+      | tail => some (n1, 0, 0, tail)
+    else if d1 == 4 then
+      some (n1 / 100, n1 % 100, 0, r)
+    else if d1 == 6 then
+      some (n1 / 10000, (n1 / 100) % 100, n1 % 100, r)
+    else none
+  match parsed with
+  | some (hh, mm, ss, tail) =>
+    if hh ≤ 15 && mm < 60 && ss < 60 then
+      some (sign * (Int.ofNat hh * 3600 + Int.ofNat mm * 60 + Int.ofNat ss), tail)
+    else none
+  | none => none
+
+/-- Parse a `TIMESTAMPTZ` (`timestamp with time zone`) literal into UTC microseconds since
+`2000-01-01 00:00:00+00` (PostgreSQL `timestamptz_in`, manual §8.5.3). Accepts ISO
+`"YYYY-MM-DD[ HH:MM[:SS[.ffffff]]][ Z|z|±HH[:MM[:SS]]][ BC|AD]"` (with `' '`, `'T'`, or `'t'`
+separator, optional space before offset, ISO `24:00:00` rollover, and `'epoch'`). Explicit
+offsets convert `localTs - offsetUsec` to UTC; offset-less inputs use the session
+`tzOffsetSec` (`localTs - tzOffsetSec * usecPerSec`), validated against PostgreSQL's
+`TIMESTAMP` range (`4714-11-24 00:00:00+00 BC` .. `294276-12-31 23:59:59.999999+00`). -/
+def parseTimestamptz (tzOffsetSec : Int) (s : String) : Option Int :=
+  if (trimAscii s).toLower == "epoch" then
+    some (daysFromCivil 1970 1 1 * usecPerDay)
+  else do
+    let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
+    if let some isBC := parseEraSuffix rest then
+      let days ← resolveCivilDate yVal mVal dVal isBC
+      let utcTs := days * usecPerDay - tzOffsetSec * usecPerSec
+      if isValidTimestamp utcTs then some utcTs else none
+    else match rest with
+      | sep :: r =>
+        if sep != ' ' && sep != 'T' && sep != 't' then none
+        else do
+          let (tod, tail) ← parseTimePrefix true r
+          let tail' := tail.dropWhile isAsciiSpace
+          let (offsetSec, afterTz) ← match tail' with
+            | 'Z' :: rem | 'z' :: rem => some (0, rem)
+            | c1 :: c2 :: c3 :: rem =>
+              let l1 := Char.toLower c1
+              let l2 := Char.toLower c2
+              let l3 := Char.toLower c3
+              if (l1 == 'u' && l2 == 't' && l3 == 'c') || (l1 == 'g' && l2 == 'm' && l3 == 't') then
+                some (0, rem)
+              else match tail' with
+                | '+' :: r' => parseTzOffset 1 r'
+                | '-' :: r' => parseTzOffset (-1) r'
+                | rem' => some (tzOffsetSec, rem')
+            | '+' :: rem => parseTzOffset 1 rem
+            | '-' :: rem => parseTzOffset (-1) rem
+            | rem => some (tzOffsetSec, rem)
+          let isBC ← parseEraSuffix afterTz
+          let days ← resolveCivilDate yVal mVal dVal isBC
+          let utcTs := days * usecPerDay + tod - offsetSec * usecPerSec
+          if isValidTimestamp utcTs then some utcTs else none
       | [] => none
 
 /-- Parse a `TIME` body `HH:MM`, `HH:MM:SS`, or `HH:MM:SS.ffffff` (with no leading/trailing

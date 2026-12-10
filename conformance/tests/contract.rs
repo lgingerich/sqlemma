@@ -339,6 +339,7 @@ fn state_requests_and_type_names() {
                 TypeName::Date,
                 TypeName::Time,
                 TypeName::Timestamp,
+                TypeName::Timestamptz,
                 TypeName::Interval,
             ],
         })
@@ -346,10 +347,10 @@ fn state_requests_and_type_names() {
     runner
         .apply(&Change::Insert {
             table: "r".into(),
-            columns: vec![0, 1, 2, 3, 4, 5, 6, 7],
+            columns: vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
             query: query(
                 RawPlan::Values {
-                    arity: 8,
+                    arity: 9,
                     rows: vec![vec![
                         RawExpr::Lit(Literal::Int4(7)),
                         RawExpr::Lit(Literal::Real("1.5".into())),
@@ -358,6 +359,7 @@ fn state_requests_and_type_names() {
                         RawExpr::Lit(Literal::Date("1998-09-02".into())),
                         RawExpr::Lit(Literal::Time("24:00:00".into())),
                         RawExpr::Lit(Literal::Timestamp("2024-01-31 12:30:00".into())),
+                        RawExpr::Lit(Literal::Timestamptz("2024-01-31 14:30:00+02".into())),
                         RawExpr::Lit(Literal::Interval(IntervalParts {
                             months: 0,
                             days: 90,
@@ -365,12 +367,12 @@ fn state_requests_and_type_names() {
                         })),
                     ]],
                 },
-                8,
+                9,
             ),
         })
         .unwrap();
     assert_eq!(
-        runner.query(&query(RawPlan::Scan("r".into()), 8)),
+        runner.query(&query(RawPlan::Scan("r".into()), 9)),
         Ok(result(
             &[
                 TypeName::Int4,
@@ -380,6 +382,7 @@ fn state_requests_and_type_names() {
                 TypeName::Date,
                 TypeName::Time,
                 TypeName::Timestamp,
+                TypeName::Timestamptz,
                 TypeName::Interval,
             ],
             vec![vec![
@@ -390,6 +393,7 @@ fn state_requests_and_type_names() {
                 Value::date("1998-09-02"),
                 Value::time("24:00:00"),
                 Value::timestamp("2024-01-31 12:30:00"),
+                Value::timestamptz("2024-01-31 12:30:00+00"),
                 Value::interval(0, 90, 0),
             ]]
         ))

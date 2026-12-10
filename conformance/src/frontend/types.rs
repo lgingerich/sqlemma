@@ -125,8 +125,11 @@ pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
         DataType::Timestamp(Some(_), TimezoneInfo::None | TimezoneInfo::WithoutTimeZone) => {
             unsupported("timestamp with precision")
         }
-        DataType::Timestamp(_, TimezoneInfo::WithTimeZone | TimezoneInfo::Tz) => {
-            unsupported("type Timestamp with time zone")
+        DataType::Timestamp(None, TimezoneInfo::WithTimeZone | TimezoneInfo::Tz) => {
+            Ok(ColumnType::plain(TypeName::Timestamptz))
+        }
+        DataType::Timestamp(Some(_), TimezoneInfo::WithTimeZone | TimezoneInfo::Tz) => {
+            unsupported("timestamptz with precision")
         }
         DataType::Interval {
             fields: None,

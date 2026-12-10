@@ -70,7 +70,7 @@ def fkDB : DB P where
     else []
 
 def execFK {s : Schema P} (p : Plan P [] s) : Option (List (Row P s)) :=
-  match exec () fkDB .nil p with
+  match exec ({} : Postgres.Env) fkDB .nil p with
   | .ok rs => some rs
   | .error () => none
 

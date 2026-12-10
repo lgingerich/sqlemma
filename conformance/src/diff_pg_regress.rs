@@ -61,6 +61,7 @@ pub const DEFAULT_REGRESS_FILES: &[&str] = &[
     "date.sql",
     "time.sql",
     "timestamp.sql",
+    "timestamptz.sql",
     "interval.sql",
 ];
 
@@ -1110,7 +1111,7 @@ impl PersistentPsqlSession {
         };
         writeln!(
             stdin,
-            "BEGIN;\nSET LOCAL DateStyle = 'ISO, YMD';\nSET LOCAL IntervalStyle = 'iso_8601';\n\\echo {PSQL_END_SENTINEL}"
+            "BEGIN;\nSET LOCAL DateStyle = 'ISO, YMD';\nSET LOCAL IntervalStyle = 'iso_8601';\nSET LOCAL TimeZone = 'UTC';\n\\echo {PSQL_END_SENTINEL}"
         )?;
         stdin.flush()?;
         let mut line = String::new();

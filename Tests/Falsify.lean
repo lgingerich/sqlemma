@@ -59,7 +59,7 @@ def dbOf (vals : List (Option Int)) : DB P where
 /-- Falsify `probes` over `plan` with `a` holding `vals`. -/
 def check (vals : List (Option Int)) (probes : List (Probe P)) {s : Schema P}
     (plan : Plan P [] s) (maxRows : Nat := 1000) : Report :=
-  falsify (renderRow postgres) () (dbOf vals) (fun n => if n = "a" then vals.length else 0)
+  falsify (renderRow postgres) ({} : Postgres.Env) (dbOf vals) (fun n => if n = "a" then vals.length else 0)
     maxRows probes plan
 
 /-- Each probe's name, guarantee, pairs checked, pairs skipped and violations. -/

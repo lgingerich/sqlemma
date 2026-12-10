@@ -24,6 +24,7 @@ pub enum TypeName {
     Date,
     Time,
     Timestamp,
+    Timestamptz,
     Interval,
 }
 
@@ -58,6 +59,7 @@ pub enum Literal {
     Date(String),
     Time(String),
     Timestamp(String),
+    Timestamptz(String),
     Interval(IntervalParts),
 }
 

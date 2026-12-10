@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 18;
+pub const PROTOCOL_VERSION: u64 = 19;
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -112,6 +112,13 @@ pub struct TimestampText {
     pub timestamp: String,
 }
 
+/// A `TIMESTAMPTZ` value on the wire, formatted in UTC as `YYYY-MM-DD HH:MM:SS[.ffffff]+00[ BC]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TimestamptzText {
+    pub timestamptz: String,
+}
+
 /// An `INTERVAL` value on the wire, carrying its three components.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -138,6 +145,7 @@ pub enum Value {
     Date(DateText),
     Time(TimeText),
     Timestamp(TimestampText),
+    Timestamptz(TimestamptzText),
     Interval(IntervalValue),
 }
 
@@ -173,6 +181,13 @@ impl Value {
     pub fn timestamp(s: impl Into<String>) -> Value {
         Value::Timestamp(TimestampText {
             timestamp: s.into(),
+        })
+    }
+
+    /// A `TIMESTAMPTZ` result value from its `YYYY-MM-DD HH:MM:SS[.ffffff]+00[ BC]` text.
+    pub fn timestamptz(s: impl Into<String>) -> Value {
+        Value::Timestamptz(TimestamptzText {
+            timestamptz: s.into(),
         })
     }
 

@@ -107,7 +107,7 @@ def whole (p : Plan P [] IT) : Query P IT where
 
 /-- Whether `Plan.hoistSub` replaced a subquery by its rows. -/
 def hoisted (q : Plan P [.row IT] [.int]) : Bool :=
-  match Plan.hoistSub () db .nil q with
+  match Plan.hoistSub ({} : Postgres.Env) db .nil q with
   | .values _ => true
   | _ => false
 

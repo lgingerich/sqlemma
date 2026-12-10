@@ -36,7 +36,7 @@ def db : DB P where
 
 /-- Execute on the targets' database, rows sorted. -/
 def runT {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
-  (render (exec () db .nil p)).map fun rows => rows.mergeSort (fun a b => decide (a ≤ b))
+  (render (exec ({} : Postgres.Env) db .nil p)).map fun rows => rows.mergeSort (fun a b => decide (a ≤ b))
 
 /-- What `decorrelate` makes of a plan, executed, with the certified guarantee. -/
 def decorrelatedRun {s : Schema P} (p : Plan P [] s) :
@@ -77,7 +77,7 @@ def db₂ : DB P where
 
 /-- Execute on `db₂`, rows sorted. -/
 def runT₂ {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
-  (render (exec () db₂ .nil p)).map fun rows => rows.mergeSort (fun a b => decide (a ≤ b))
+  (render (exec ({} : Postgres.Env) db₂ .nil p)).map fun rows => rows.mergeSort (fun a b => decide (a ≤ b))
 
 -- `2` and `4` are kept with both copies (`4` has `11` beside the removed `10`); `1` has only
 -- `10`s; `5` has a `NULL` value, which is not `10`, so it is kept; `NULL` keys match no row.

@@ -26,6 +26,8 @@ PostgreSQL manual §9.21, Table 9.60).
 M5.11 adds 16-bit signed integers (`SMALLINT` / `int2`, PostgreSQL manual §8.1.1).
 M5.12 adds 32-bit IEEE-754 floating-point numbers (`FLOAT4` / `float4`, PostgreSQL manual §8.1.3).
 M5.13 adds time of day without time zone (`TIME` / `time without time zone`, PostgreSQL manual §8.5).
+M5.14 adds timestamp with time zone (`TIMESTAMPTZ` / `timestamp with time zone`, PostgreSQL manual §8.5.3)
+and `Postgres.Env` carrying the session time zone offset (`tzOffsetSec : Int := 0`, default UTC).
 
 Behaviour comes from PostgreSQL's own specification and ISO/IEC 9075-2
 (SQL/Foundation), validated against the PostgreSQL-applicable records of the
@@ -180,11 +182,18 @@ namespace Sqlemma
 
 namespace Postgres
 
+/-- Session environment for `Postgres` (`SPEC.md` §5, PostgreSQL manual §8.5.3). -/
+structure Env where
+  /-- Session time zone offset east of UTC in seconds (default `0` = UTC). PG manual §8.5.3. -/
+  tzOffsetSec : Int := 0
+  deriving DecidableEq, Repr
+
 /-- The column types of `Postgres`: 64-bit `int` (`bigint`/`int8`), `text`,
 `bool`, 16-bit `int2` (`smallint`), 32-bit `int4` (`integer`/`int`), 32-bit IEEE-754 `float4`,
 64-bit IEEE-754 `real` (`float8`), blank-padded character strings `bpchar` (`CHAR(n)`),
 exact decimals `numeric` (`NUMERIC`/`DECIMAL`), and temporal types `date`, `time`
-(without time zone), `timestamp` (without time zone), and `interval`. -/
+(without time zone), `timestamp` (without time zone), `timestamptz` (with time zone),
+and `interval`. -/
 inductive Ty where
   | int
   | text
@@ -198,13 +207,15 @@ inductive Ty where
   | date
   | time
   | timestamp
+  | timestamptz
   | interval
   deriving DecidableEq, Repr
 
 /-- Non-null values: 64-bit integers, strings, Booleans, 16-bit integers, 32-bit integers,
 32-bit IEEE-754 floats, 64-bit IEEE-754 floats, blank-padded strings, exact decimals,
 proleptic Gregorian days since `2000-01-01`, microseconds since `00:00:00` (`time`),
-microseconds since `2000-01-01 00:00:00` (`timestamp`), and intervals. -/
+microseconds since `2000-01-01 00:00:00` (`timestamp`), UTC microseconds since
+`2000-01-01 00:00:00+00` (`timestamptz`), and intervals. -/
 def Val : Ty → Type
   | .int => Int64
   | .text => String
@@ -218,6 +229,7 @@ def Val : Ty → Type
   | .date => Int
   | .time => Int
   | .timestamp => Int
+  | .timestamptz => Int
   | .interval => Interval
 
 /-- Decidable identity on IEEE-754 `Float` via `Float.toBits` (exact bit-pattern
@@ -259,6 +271,7 @@ instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .date => inferInstanceAs (DecidableEq Int)
   | .time => inferInstanceAs (DecidableEq Int)
   | .timestamp => inferInstanceAs (DecidableEq Int)
+  | .timestamptz => inferInstanceAs (DecidableEq Int)
   | .interval => inferInstanceAs (DecidableEq Interval)
 
 /-- Drop trailing ASCII space (`' '`) characters from a character list,
@@ -326,6 +339,7 @@ def GKey : Ty → Type
   | .date => Int
   | .time => Int
   | .timestamp => Int
+  | .timestamptz => Int
   | .interval => Int
 
 instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
@@ -341,6 +355,7 @@ instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
   | .date => inferInstanceAs (DecidableEq Int)
   | .time => inferInstanceAs (DecidableEq Int)
   | .timestamp => inferInstanceAs (DecidableEq Int)
+  | .timestamptz => inferInstanceAs (DecidableEq Int)
   | .interval => inferInstanceAs (DecidableEq Int)
 
 /-- The grouping key of a non-null value. -/
@@ -357,6 +372,7 @@ def gkey : (t : Ty) → Val t → GKey t
   | .date, v => v
   | .time, v => v
   | .timestamp, v => v
+  | .timestamptz, v => v
   | .interval, v => intervalKey v
 
 /-- Lexicographic comparison of strings by Unicode scalar value (`C` collation). -/
@@ -383,6 +399,7 @@ def cmp : (t : Ty) → Val t → Val t → Ordering
   | .date, (x : Int), (y : Int) => compare x y
   | .time, (x : Int), (y : Int) => compare x y
   | .timestamp, (x : Int), (y : Int) => compare x y
+  | .timestamptz, (x : Int), (y : Int) => compare x y
   | .interval, x, y => compare (intervalKey x) (intervalKey y)
 
 /-- The scalar functions of `Postgres`. -/
@@ -628,6 +645,26 @@ inductive Op : List Ty → Ty → Type where
   | timeSubInterval : Op [.time, .interval] .time
   /-- `EXTRACT(p FROM time) → numeric` (`hour`/`minute`/`second` succeed; date parts error). -/
   | extractTime (p : DatePart) : Op [.time] .numeric
+  /-- Widening cast `timestamp → timestamptz` (interprets wall-clock in session time zone). -/
+  | timestampToTimestamptz : Op [.timestamp] .timestamptz
+  /-- Narrowing cast `timestamptz → timestamp` (converts UTC instant to session wall-clock). -/
+  | timestamptzToTimestamp : Op [.timestamptz] .timestamp
+  /-- Widening cast `date → timestamptz` (local midnight in session time zone). -/
+  | dateToTimestamptz : Op [.date] .timestamptz
+  /-- Narrowing cast `timestamptz → date` (calendar date in session time zone). -/
+  | timestamptzToDate : Op [.timestamptz] .date
+  /-- Narrowing cast `timestamptz → time` (time-of-day modulo 24h in session time zone). -/
+  | timestamptzToTime : Op [.timestamptz] .time
+  /-- `timestamptz + interval → timestamptz` (calendar arithmetic in session time zone). -/
+  | timestamptzAddInterval : Op [.timestamptz, .interval] .timestamptz
+  /-- `interval + timestamptz → timestamptz` (commutative, calendar arithmetic in session time zone). -/
+  | intervalAddTimestamptz : Op [.interval, .timestamptz] .timestamptz
+  /-- `timestamptz - interval → timestamptz` (calendar arithmetic in session time zone). -/
+  | timestamptzSubInterval : Op [.timestamptz, .interval] .timestamptz
+  /-- `timestamptz - timestamptz → interval` (UTC difference justified to days + µs). -/
+  | timestamptzSub : Op [.timestamptz, .timestamptz] .interval
+  /-- `EXTRACT(p FROM timestamptz) → numeric` (in session time zone; all 9 `DatePart`s valid). -/
+  | extractTimestamptz (p : DatePart) : Op [.timestamptz] .numeric
   deriving DecidableEq
 
 /-- An integer result, or an error if it is outside the 64-bit range. -/
@@ -899,7 +936,7 @@ def compareBy (t : Ty) (accept : Ordering → Bool) : Args [t, t] → Except Uni
   strict2 (r := .bool) fun x y => .ok (some (accept (cmp t x y)))
 
 /-- The meaning of each scalar function. -/
-def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args →
+def evalOp {args : List Ty} {ret : Ty} (env : Env) : Op args ret → Args args →
     Except Unit (Option (Val ret))
   | .pos, .cons x .nil => .ok x
   | .neg, xs => strict1 (a := .int) (r := .int) (fun x => checked (-x.toInt)) xs
@@ -1137,6 +1174,53 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
       (fun (t : Int) (iv : Interval) => .ok (some (evalTimeSubInterval t iv))) xs
   | .extractTime p, xs =>
     strict1 (a := .time) (r := .numeric) (evalExtractTime p) xs
+  | .timestampToTimestamptz, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict1 (a := .timestamp) (r := .timestamptz) (fun (ts : Int) => checkedTimestamp (ts - off)) xs
+  | .timestamptzToTimestamp, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict1 (a := .timestamptz) (r := .timestamp) (fun (tz : Int) => checkedTimestamp (tz + off)) xs
+  | .dateToTimestamptz, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict1 (a := .date) (r := .timestamptz)
+      (fun (days : Int) => checkedTimestamp (days * usecPerDay - off)) xs
+  | .timestamptzToDate, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict1 (a := .timestamptz) (r := .date)
+      (fun (tz : Int) => checkedDate (Int.ediv (tz + off) usecPerDay)) xs
+  | .timestamptzToTime, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict1 (a := .timestamptz) (r := .time)
+      (fun (tz : Int) => .ok (some (Int.emod (tz + off) usecPerDay))) xs
+  | .timestamptzAddInterval, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict2 (a := .timestamptz) (b := .interval) (r := .timestamptz)
+      (fun (tz : Int) (iv : Interval) =>
+        checkedTimestamp (addIntervalToTimestamp (tz + off) iv - off)) xs
+  | .intervalAddTimestamptz, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict2 (a := .interval) (b := .timestamptz) (r := .timestamptz)
+      (fun (iv : Interval) (tz : Int) =>
+        checkedTimestamp (addIntervalToTimestamp (tz + off) iv - off)) xs
+  | .timestamptzSubInterval, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict2 (a := .timestamptz) (b := .interval) (r := .timestamptz)
+      (fun (tz : Int) (iv : Interval) =>
+        let niv := negInterval iv
+        if isValidInterval niv then
+          checkedTimestamp (addIntervalToTimestamp (tz + off) niv - off)
+        else .error ()) xs
+  | .timestamptzSub, xs =>
+    strict2 (a := .timestamptz) (b := .timestamptz) (r := .interval)
+      (fun (a b : Int) =>
+        let diff := a - b
+        if Int64.minValue.toInt ≤ diff ∧ diff ≤ Int64.maxValue.toInt then
+          checkedInterval ⟨0, diff.tdiv usecPerDay, diff.tmod usecPerDay⟩
+        else .error ()) xs
+  | .extractTimestamptz p, xs =>
+    let off := env.tzOffsetSec * usecPerSec
+    strict1 (a := .timestamptz) (r := .numeric)
+      (fun (tz : Int) => .ok (some (evalExtractTimestamp p (tz + off)))) xs
 
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
@@ -1164,6 +1248,8 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .dateToTimestamp | .dateAddTime | .timeAddDate
   | .dateAddInterval | .dateSubInterval | .timestampAddInterval | .timestampSubInterval
   | .dateAddInt4 | .dateSubInt4 | .dateSubDate
+  | .timestampToTimestamptz | .timestamptzToTimestamp | .dateToTimestamptz | .timestamptzToDate
+  | .timestamptzAddInterval | .intervalAddTimestamptz | .timestamptzSubInterval | .timestamptzSub
   | .negIntervalOp | .addInterval | .subInterval
   | .like | .likeBpchar | .likeEscape | .likeBpcharEscape | .substringFromFor
   | .textToDate | .roundN1 | .roundN2 => false
@@ -1179,9 +1265,9 @@ def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .int4ToInt | .int4ToFloat4 | .int4ToReal | .intToFloat4 | .intToReal
   | .int4ToNumeric | .intToNumeric | .float4ToReal | .float4ToNumeric | .realToNumeric
   | .bpcharToText | .textToBpchar
-  | .timestampToDate | .timestampToTime | .timeToInterval | .intervalToTime
+  | .timestampToDate | .timestampToTime | .timestamptzToTime | .timeToInterval | .intervalToTime
   | .timeSubTime | .timeAddInterval | .intervalAddTime | .timeSubInterval
-  | .extractTimestamp _
+  | .extractTimestamp _ | .extractTimestamptz _
   | .substringFrom
   | .roundR1 | .upper | .lower
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
@@ -1198,7 +1284,7 @@ but not on `float4`/`real` (`-0.0` and `+0.0` share grouping key `0`), `bpchar` 
 or `interval` (`1 day` and `24 hours` share grouping key `86400000000`). -/
 def keyIsId : Ty → Bool
   | .float4 | .real | .bpchar | .numeric | .interval => false
-  | .int | .text | .bool | .int2 | .int4 | .date | .time | .timestamp => true
+  | .int | .text | .bool | .int2 | .int4 | .date | .time | .timestamp | .timestamptz => true
 
 /-- Statistical aggregate variants (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`,
 PostgreSQL manual §9.21, Table 9.60). -/
@@ -1422,7 +1508,7 @@ def realStatToReal (k : StatKind) (sx sxx : Float) (n : Nat) : Except Unit (Opti
     .ok (some (finalizeStat k (sxx / den)))
 
 /-- The meaning of each `Postgres` aggregate function. -/
-def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
+def evalAgg {args : List Ty} {ret : Ty} (_ : Env) :
     AggOp args ret → List (Args args) → Except Unit (Option (Val ret))
   | .countStar, xs => .ok (some (Int64.ofInt (Int.ofNat xs.length)))
   | .count _, xs => .ok (some (Int64.ofInt (Int.ofNat (countNonNull xs))))
@@ -1538,7 +1624,7 @@ def Postgres : Dialect where
   evalEq := Postgres.evalEq
   eqIsKeyEq _ := true
   keyIsId := Postgres.keyIsId
-  Env := Unit
+  Env := Postgres.Env
   Op := Postgres.Op
   opDecEq := inferInstance
   evalOp := Postgres.evalOp

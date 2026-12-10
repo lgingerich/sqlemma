@@ -17,7 +17,7 @@ use md5::{Digest, Md5};
 
 use crate::protocol::{
     DateText, Float4Bits, IntervalValue, NumericText, RealBits, ResultSet, TimeText, TimestampText,
-    Value,
+    TimestamptzText, Value,
 };
 use crate::raw::TypeName;
 use crate::status::Status;
@@ -57,6 +57,7 @@ fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
                 | TypeName::Date
                 | TypeName::Time
                 | TypeName::Timestamp
+                | TypeName::Timestamptz
                 | TypeName::Interval
         ),
         TypeLetter::Real => matches!(ty, TypeName::Real | TypeName::Float4 | TypeName::Numeric),
@@ -152,6 +153,9 @@ fn render(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
         (Value::Timestamp(TimestampText { timestamp }), TypeName::Timestamp) => {
             Some(timestamp.clone())
         }
+        (Value::Timestamptz(TimestamptzText { timestamptz }), TypeName::Timestamptz) => {
+            Some(timestamptz.clone())
+        }
         (Value::Interval(IntervalValue { interval }), TypeName::Interval) => Some(format!(
             "{}m {}d {}us",
             interval.months, interval.days, interval.usec
@@ -166,6 +170,7 @@ fn render(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
             | Value::Date(_)
             | Value::Time(_)
             | Value::Timestamp(_)
+            | Value::Timestamptz(_)
             | Value::Interval(_),
             _,
         ) => None,

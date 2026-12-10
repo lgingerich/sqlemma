@@ -65,6 +65,7 @@ def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | .date, some x => formatDate x
   | .time, some x => formatTime x
   | .timestamp, some x => formatTimestamp x
+  | .timestamptz, some x => formatTimestamptz x
   | .interval, some x => s!"{x.months}m {x.days}d {x.usec}us"
 
 def showRow : {s : Schema P} → Row P s → List String
@@ -93,10 +94,10 @@ def db : DB P where
   rows t := if h : t.name = "t" ∧ t.schema = IT then h.2 ▸ tRows else []
 
 def run {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
-  render (exec () db .nil p)
+  render (exec ({} : Postgres.Env) db .nil p)
 
 def runQ {s : Schema P} (q : Query P s) : Option (List (List String)) :=
-  render (execQ () db q)
+  render (execQ ({} : Postgres.Env) db q)
 
 /-- Evaluate one closed expression, as a one-column `values` plan. -/
 def runE {t : Postgres.Ty} (e : Expr P [] t) : Option (List (List String)) :=
@@ -472,7 +473,7 @@ def nullCol0Rows : List (Row P IT) := [r2 none (vt "a"), r2 none none]
 /-- Whether `e` is in fact not `TRUE` on the rows whose column 0 is `NULL`. -/
 def notTrueOnNullCol0 (e : Expr P [.row IT] .bool) : Bool :=
   nullCol0Rows.all fun r =>
-    match execE () db (.row r .nil) e with
+    match execE ({} : Postgres.Env) db (.row r .nil) e with
     | .ok (some true) => false
     | _ => true
 
@@ -625,6 +626,7 @@ def CI : Dialect := { Postgres with
       | .date, v => v
       | .time, v => v
       | .timestamp, v => v
+      | .timestamptz, v => v
       | .interval, v => Postgres.intervalKey v : Postgres.GKey t)
   eqIsKeyEq := fun (t : Postgres.Ty) => t != .text
   keyIsId := fun (t : Postgres.Ty) =>
@@ -650,7 +652,8 @@ def ciUpper : Row CI ITci := .cons (vi 1) (.cons (vt "A") .nil)
 
 /-- Whether `e` in fact gives key-equal results on the two key-equal rows. -/
 def keyEqualOnCase {t : Postgres.Ty} (e : ECI t) : Bool :=
-  match execE () ⟨fun _ => []⟩ (.row ciLower .nil) e, execE () ⟨fun _ => []⟩ (.row ciUpper .nil) e with
+  match execE ({} : Postgres.Env) ⟨fun _ => []⟩ (.row ciLower .nil) e,
+      execE ({} : Postgres.Env) ⟨fun _ => []⟩ (.row ciUpper .nil) e with
   | .ok x, .ok y => Row.keyEqVal (D := CI) t x y
   | .error _, .error _ => true
   | _, _ => false
@@ -673,7 +676,7 @@ def keyEqualOnCase {t : Postgres.Ty} (e : ECI t) : Bool :=
 def ciDivZero : ECI .int := .call Postgres.Op.div (.cons ciInt (.cons (.lit (vi 0)) .nil))
 #guard ciDivZero.respectsKeys = true
 #guard keyEqualOnCase ciDivZero
-#guard execE () ⟨fun _ => []⟩ (.row ciLower .nil) ciDivZero matches .error _
+#guard execE ({} : Postgres.Env) ⟨fun _ => []⟩ (.row ciLower .nil) ciDivZero matches .error _
 -- Near misses: exact `=` and `<` tell `'a'` from `'A'`, which have one key.
 #guard (Expr.eq ciText (ciLit "a")).respectsKeys = false
 #guard keyEqualOnCase (.eq ciText (ciLit "a")) = false
@@ -1418,7 +1421,7 @@ def errAggDialect : Dialect := { Postgres with
   evalAgg := fun _ _ _ => throw ()
 }
 
-#guard (exec () ⟨fun _ => []⟩ .nil
+#guard (exec ({} : Postgres.Env) ⟨fun _ => []⟩ .nil
   (.window (D := errAggDialect)
     (.values (.cons (.cons (.lit (D := errAggDialect) (t := .int) (some (1 : Int64))) .nil) .nil))
     (.cons ⟨.agg .countStar .nil none, [], .nil, [], defaultFrame⟩ .nil))).isOk = false
@@ -1440,13 +1443,13 @@ def errAggDialect : Dialect := { Postgres with
 
 -- Youngs-Cramer `statCountReal`: finite values whose square would underflow/overflow succeed,
 -- and large-offset inputs match PostgreSQL `float8_accum` without cancellation/drift
-#guard Postgres.evalAgg () (.statR .stddevSamp) [.cons (some (1e-200 : Float)) .nil] matches .ok none
-#guard (match Postgres.evalAgg () (.statR .varPop) [.cons (some (1e-200 : Float)) .nil] with
+#guard Postgres.evalAgg {} (.statR .stddevSamp) [.cons (some (1e-200 : Float)) .nil] matches .ok none
+#guard (match Postgres.evalAgg {} (.statR .varPop) [.cons (some (1e-200 : Float)) .nil] with
   | .ok (some (v : Float)) => v == 0.0 | _ => false)
-#guard (match Postgres.evalAgg () (.statR .varPop)
+#guard (match Postgres.evalAgg {} (.statR .varPop)
   [.cons (some (1e160 : Float)) .nil, .cons (some (1e160 : Float)) .nil] with
   | .ok (some (v : Float)) => v == 0.0 | _ => false)
-#guard (match Postgres.evalAgg () (.statR .varPop)
+#guard (match Postgres.evalAgg {} (.statR .varPop)
   [.cons (some (100000003.0 : Float)) .nil,
    .cons (some (100000004.0 : Float)) .nil,
    .cons (some (100000006.0 : Float)) .nil,
@@ -1488,10 +1491,10 @@ def errAggDialect : Dialect := { Postgres with
 #guard runE (call2 .likeBpchar (bpchar "ab  ") (txt "ab  ")) = some [["true"]]
 
 -- Exact `Numeric` statistical aggregates return `"0"` (scale 0) when variance is zero (`numeric_stddev_internal`)
-#guard (match Postgres.evalAgg () (.stat4 .stddevSamp)
+#guard (match Postgres.evalAgg {} (.stat4 .stddevSamp)
   [.cons (some (2 : Int32)) .nil, .cons (some (2 : Int32)) .nil] with
   | .ok (some n) => n.toString == "0" | _ => false)
-#guard (match Postgres.evalAgg () (.stat4 .varSamp)
+#guard (match Postgres.evalAgg {} (.stat4 .varSamp)
   [.cons (some (2 : Int32)) .nil, .cons (some (2 : Int32)) .nil] with
   | .ok (some n) => n.toString == "0" | _ => false)
 
@@ -1508,11 +1511,11 @@ def errAggDialect : Dialect := { Postgres with
 #guard Postgres.modNumeric (.finite 123 2) .posInf matches .ok (some (.finite 123 2))
 #guard Postgres.evalCastNumeric 5 2 .nan matches .ok (some .nan)
 #guard Postgres.evalCastNumeric 5 2 .posInf matches .error ()
-#guard Postgres.evalAgg () (.statN .varPop) [.cons (some .posInf) .nil] matches .ok (some .nan)
-#guard Postgres.evalAgg () (.statN .varSamp) [.cons (some .posInf) .nil] matches .ok none
+#guard Postgres.evalAgg {} (.statN .varPop) [.cons (some .posInf) .nil] matches .ok (some .nan)
+#guard Postgres.evalAgg {} (.statN .varSamp) [.cons (some .posInf) .nil] matches .ok none
 
 -- Exact `Numeric` `stddev_samp` on extreme `int4` matches PostgreSQL (`2147483647`)
-#guard (match Postgres.evalAgg () (.stat4 .stddevSamp)
+#guard (match Postgres.evalAgg {} (.stat4 .stddevSamp)
   [.cons (some (-1 : Int32)) .nil, .cons (some (2147483647 : Int32)) .nil, .cons (some (-2147483648 : Int32)) .nil] with
   | .ok (some n) => n.toString == "2147483647" | _ => false)
 
@@ -1770,5 +1773,71 @@ private def tm {Γ : Ctx P} (us : Int) : Expr P Γ .time := .lit (some us)
 #guard Postgres.opErrorFree (.extractTime .second) = true
 #guard Postgres.opErrorFree (.extractTime .year) = false
 #guard Postgres.opErrorFree (.extractTime .day) = false
+
+/-! ## `TIMESTAMPTZ` (`timestamp with time zone`, M5.14) -/
+
+private def tzLit {Γ : Ctx P} (us : Int) : Expr P Γ .timestamptz := .lit (some us)
+
+-- Parsing: explicit offsets, Z, short time, 24:00:00, BC, epoch, session tz offset, rejection
+#guard (parseTimestamptz 0 "2024-01-01 00:00:00+02").map formatTimestamptz = some "2023-12-31 22:00:00+00"
+#guard (parseTimestamptz 0 "2024-01-01 00:00:00-05:30").map formatTimestamptz = some "2024-01-01 05:30:00+00"
+#guard (parseTimestamptz 0 "2024-01-01 00:00:00+02:30:15").map formatTimestamptz = some "2023-12-31 21:29:45+00"
+#guard (parseTimestamptz 0 "2024-01-01T00:00:00Z").map formatTimestamptz = some "2024-01-01 00:00:00+00"
+#guard (parseTimestamptz 0 "294276-12-31 23:59:59 UTC").map formatTimestamptz = some "294276-12-31 23:59:59+00"
+#guard (parseTimestamptz 0 "1999-12-23 19:59:04.224193 GMT").map formatTimestamptz = some "1999-12-23 19:59:04.224193+00"
+#guard (parseTimestamptz 0 "1999-12-31 24:00:00+00").map formatTimestamptz = some "2000-01-01 00:00:00+00"
+#guard (parseTimestamptz 0 "4714-11-24 00:00:00+00 BC").map formatTimestamptz = some "4714-11-24 00:00:00+00 BC"
+#guard (parseTimestamptz 0 "0001-12-22 12:30:00.500+00 BC").map formatTimestamptz = some "0001-12-22 12:30:00.5+00 BC"
+#guard (parseTimestamptz 0 "epoch").map formatTimestamptz = some "1970-01-01 00:00:00+00"
+#guard (parseTimestamptz 7200 "2024-01-01 00:00:00").map formatTimestamptz = some "2023-12-31 22:00:00+00"
+#guard parseTimestamptz 0 "2024-01-01 00:00:00+16:00" = none
+#guard parseTimestamptz 0 "4714-11-24 00:00:00+02 BC" = none
+
+-- Ordering, equality, `NULL` strictness
+#guard runE (call2 (.lt .timestamptz) (tzLit 0) (tzLit usecPerSec)) = some [["true"]]
+#guard runE (.eq (tzLit 0) (tzLit 0)) = some [["true"]]
+#guard runE (call2 (.lt .timestamptz) (tzLit 0) (null .timestamptz)) = some [["NULL"]]
+
+-- Casts: `date/timestamp ↔ timestamptz`, `timestamptz → time`
+#guard runE (.call .dateToTimestamptz (.cons (dt 2024 1 1) .nil)) = some [["2024-01-01 00:00:00+00"]]
+#guard runE (.call .timestampToTimestamptz (.cons (tsLit usecPerHour) .nil)) = some [["2000-01-01 01:00:00+00"]]
+#guard runE (.call .timestamptzToTimestamp (.cons (tzLit usecPerHour) .nil)) = some [["2000-01-01 01:00:00"]]
+#guard runE (.call .timestamptzToDate (.cons (tzLit (-usecPerSec)) .nil)) = some [["1999-12-31"]]
+#guard runE (.call .timestamptzToTime (.cons (tzLit (-500000)) .nil)) = some [["23:59:59.5"]]
+#guard runE (.call .dateToTimestamptz (.cons (dt 300000 1 1) .nil)) = none
+
+-- Non-UTC session `Env` shifts wall-clock conversions and `EXTRACT`
+#guard (render (exec ({ tzOffsetSec := 7200 } : Postgres.Env) db .nil
+    (.values (.cons (.cons (.call .timestamptzToTimestamp (.cons (tzLit 0) .nil)) .nil) .nil))))
+  = some [["2000-01-01 02:00:00"]]
+#guard (render (exec ({ tzOffsetSec := 7200 } : Postgres.Env) db .nil
+    (.values (.cons (.cons (.call (.extractTimestamptz .hour) (.cons (tzLit 0) .nil)) .nil) .nil))))
+  = some [["2"]]
+
+-- Arithmetic: `timestamptz ± interval`, `interval + timestamptz`, `timestamptz - timestamptz`
+#guard runE (call2 .timestamptzAddInterval (tzLit 0) (ivLit 1 2 usecPerHour)) = some [["2000-02-03 01:00:00+00"]]
+#guard runE (call2 .intervalAddTimestamptz (ivLit 0 1 0) (tzLit 0)) = some [["2000-01-02 00:00:00+00"]]
+#guard runE (call2 .timestamptzSubInterval (tzLit 0) (ivLit 0 1 0)) = some [["1999-12-31 00:00:00+00"]]
+#guard runE (call2 .timestamptzSub (tzLit (9 * usecPerDay + 6 * usecPerHour)) (tzLit 0)) = some [["0m 9d 21600000000us"]]
+#guard runE (call2 .timestamptzSub (tzLit 0) (tzLit (9 * usecPerDay + 6 * usecPerHour))) = some [["0m -9d -21600000000us"]]
+#guard runE (call2 .timestamptzSub (tzLit tsMaxUsec) (tzLit tsMinUsec)) = none
+
+-- `EXTRACT` from `timestamptz`
+#guard runE (.call (.extractTimestamptz .year) (.cons (tzLit 0) .nil)) = some [["2000"]]
+#guard runE (.call (.extractTimestamptz .second) (.cons (tzLit (56 * usecPerSec + 789000)) .nil)) = some [["56.789000"]]
+
+-- Dialect flags
+#guard Postgres.keyIsId .timestamptz = true
+#guard Postgres.opErrorFree .timestampToTimestamptz = false
+#guard Postgres.opErrorFree .timestamptzToTimestamp = false
+#guard Postgres.opErrorFree .dateToTimestamptz = false
+#guard Postgres.opErrorFree .timestamptzToDate = false
+#guard Postgres.opErrorFree .timestamptzToTime = true
+#guard Postgres.opErrorFree .timestamptzAddInterval = false
+#guard Postgres.opErrorFree .intervalAddTimestamptz = false
+#guard Postgres.opErrorFree .timestamptzSubInterval = false
+#guard Postgres.opErrorFree .timestamptzSub = false
+#guard Postgres.opErrorFree (.extractTimestamptz .hour) = true
+#guard Postgres.opErrorFree (.extractTimestamptz .year) = true
 
 end Sqlemma.Tests

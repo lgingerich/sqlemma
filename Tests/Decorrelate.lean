@@ -193,7 +193,7 @@ def targetDB : DB P where
 
 /-- Execute on the target's database, rows sorted. -/
 def runT {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
-  (render (exec () targetDB .nil p)).map fun rows => rows.mergeSort (fun a b => decide (a ≤ b))
+  (render (exec ({} : Postgres.Env) targetDB .nil p)).map fun rows => rows.mergeSort (fun a b => decide (a ≤ b))
 
 /-- `SELECT l.k FROM l WHERE l.k NOT IN (SELECT k FROM n)`, as `notInPlan` in
 `Laws/Decorrelate.lean`. -/

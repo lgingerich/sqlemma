@@ -702,6 +702,7 @@ fn typed_string(ts: &TypedString) -> Result<RawExpr> {
         TypeName::Date => Ok(RawExpr::Lit(Literal::Date(s.clone()))),
         TypeName::Time => Ok(RawExpr::Lit(Literal::Time(s.clone()))),
         TypeName::Timestamp => Ok(RawExpr::Lit(Literal::Timestamp(s.clone()))),
+        TypeName::Timestamptz => Ok(RawExpr::Lit(Literal::Timestamptz(s.clone()))),
         TypeName::Numeric => Ok(RawExpr::Lit(Literal::Numeric(s.clone()))),
         TypeName::Int
         | TypeName::Int2

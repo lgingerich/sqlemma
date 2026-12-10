@@ -167,6 +167,7 @@ private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x :
   | date => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
   | time => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
   | timestamp => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
+  | timestamptz => exact (Std.OrientedOrd.eq_swap (α := Int) (a := y) (b := x)).symm
   | interval => exact (Std.OrientedOrd.eq_swap (a := intervalKey y) (b := intervalKey x)).symm
 
 private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
@@ -186,6 +187,7 @@ private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
   | date => exact compareInt_le_trans x y z
   | time => exact compareInt_le_trans x y z
   | timestamp => exact compareInt_le_trans x y z
+  | timestamptz => exact compareInt_le_trans x y z
   | interval => exact compareInt_le_trans (intervalKey x) (intervalKey y) (intervalKey z)
 
 private theorem strict1_of_hasNull {a r : Ty}
@@ -269,7 +271,7 @@ private theorem strict3_of_hasNull {a b c r : Ty}
               | some z => cases h
 
 private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
-    (_ : opStrict f = true) (env : Unit) (xs : Args args)
+    (_ : opStrict f = true) (env : Env) (xs : Args args)
     (h : Row.hasNull (D := Postgres) xs = true) :
     evalOp env f xs = .ok none := by
   cases f with
@@ -292,7 +294,9 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | int4ToNumeric | intToNumeric | numericToReal | numericToInt4 | numericToInt | realToNumeric
   | castNumeric _ _
   | dateToTimestamp | timestampToDate | timestampToTime | timeToInterval | intervalToTime
-  | negIntervalOp | extractDate _ | extractTimestamp _ | extractTime _
+  | timestampToTimestamptz | timestamptzToTimestamp | dateToTimestamptz
+  | timestamptzToDate | timestamptzToTime
+  | negIntervalOp | extractDate _ | extractTimestamp _ | extractTime _ | extractTimestamptz _
   | textToDate | roundN1 | roundR1 | upper | lower =>
     exact strict1_of_hasNull _ xs h
   | add | sub | mul | div | mod
@@ -304,6 +308,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
   | dateAddInt4 | dateSubInt4 | dateSubDate | addInterval | subInterval
   | dateAddTime | timeAddDate | timeSubTime | timeAddInterval | intervalAddTime | timeSubInterval
+  | timestamptzAddInterval | intervalAddTimestamptz | timestamptzSubInterval | timestamptzSub
   | like | likeBpchar | substringFrom | roundN2
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_of_hasNull _ xs h
@@ -311,7 +316,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     exact strict3_of_hasNull _ xs h
 
 private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
-    (hf : opErrorFree f = true) (env : Unit) (xs : Args args) :
+    (hf : opErrorFree f = true) (env : Env) (xs : Args args) :
     evalOp env f xs ≠ .error () := by
   cases f with
   | neg | add | sub | mul | div | mod
@@ -327,6 +332,8 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | dateToTimestamp | dateAddTime | timeAddDate
   | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
   | dateAddInt4 | dateSubInt4 | dateSubDate
+  | timestampToTimestamptz | timestamptzToTimestamp | dateToTimestamptz | timestamptzToDate
+  | timestamptzAddInterval | intervalAddTimestamptz | timestamptzSubInterval | timestamptzSub
   | negIntervalOp | addInterval | subInterval
   | like | likeBpchar | likeEscape | likeBpcharEscape | substringFromFor
   | textToDate | roundN1 | roundN2 => cases hf
@@ -350,7 +357,8 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | int4ToInt | int4ToFloat4 | int4ToReal | intToFloat4 | intToReal
   | int4ToNumeric | intToNumeric | float4ToReal | float4ToNumeric | realToNumeric
   | bpcharToText | textToBpchar
-  | timestampToDate | timestampToTime | timeToInterval | intervalToTime | extractTimestamp _
+  | timestampToDate | timestampToTime | timestamptzToTime | timeToInterval | intervalToTime
+  | extractTimestamp _ | extractTimestamptz _
   | roundR1 | upper | lower =>
     exact strict1_ne_error _ (fun _ h => by cases h) xs
   | timeSubTime | timeAddInterval | intervalAddTime | timeSubInterval
@@ -361,7 +369,7 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
 private theorem keyIsId_spec (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : gkey t x = gkey t y) : x = y := by
   cases t with
-  | int | text | bool | int2 | int4 | date | time | timestamp => exact h
+  | int | text | bool | int2 | int4 | date | time | timestamp | timestamptz => exact h
   | float4 | real | bpchar | numeric | interval => cases ht
 
 private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs = ys
@@ -409,6 +417,9 @@ private theorem cmp_eq_of_keyIsId (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     simp only [cmp] at h
     exact (Std.LawfulEqCmp.compare_eq_iff_eq (α := Int) (a := x) (b := y)).mp h
   | timestamp =>
+    simp only [cmp] at h
+    exact (Std.LawfulEqCmp.compare_eq_iff_eq (α := Int) (a := x) (b := y)).mp h
+  | timestamptz =>
     simp only [cmp] at h
     exact (Std.LawfulEqCmp.compare_eq_iff_eq (α := Int) (a := x) (b := y)).mp h
 
@@ -738,7 +749,7 @@ private theorem foldNonNull_max_spec (t : Ty) :
           exact cmp_le_trans t y k x (hkle y hy') hkx
 
 private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
-    (hf : aggDupInsensitive f = true) (env : Unit) (xs ys : List (Args args))
+    (hf : aggDupInsensitive f = true) (env : Env) (xs ys : List (Args args))
     (hmem : ∀ r, r ∈ xs ↔ r ∈ ys) : evalAgg env f xs = evalAgg env f ys := by
   cases f with
   | countStar | count _ | sum2 | sum4 | sum8 | sumF4 | sumR | sumN
@@ -800,7 +811,7 @@ private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp ar
         exact congrArg some (cmp_eq_of_keyIsId ret ht m₁ m₂ heq)
 
 private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
-    (hf : aggPermInvariant f = true) (env : Unit) (xs ys : List (Args args))
+    (hf : aggPermInvariant f = true) (env : Env) (xs ys : List (Args args))
     (hperm : xs.Perm ys) : evalAgg env f xs = evalAgg env f ys := by
   cases f with
   | countStar => simp only [evalAgg, hperm.length_eq]
@@ -822,7 +833,7 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   | max => exact aggDupInsensitive_spec (.max ret) hf env xs ys (fun _ => hperm.mem_iff)
 
 private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
-    (hf : aggErrorFree f = true) (env : Unit) (xs : List (Args args)) :
+    (hf : aggErrorFree f = true) (env : Env) (xs : List (Args args)) :
     evalAgg env f xs ≠ .error () := by
   cases f with
   | sum2 | sum4 | sumF4 | sumR | sumN | avgF4 | avgR | avgN
@@ -984,7 +995,7 @@ private abbrev anyOfTrueFalse : Expr Postgres [] Postgres.boolTy := .scalar .any
 analysis answers `false` on it. -/
 example : ¬ Expr.Deterministic [] anyOfTrueFalse := by
   intro h
-  let M : Model Postgres := ⟨⟨fun _ => []⟩, ()⟩
+  let M : Model Postgres := ⟨⟨fun _ => []⟩, {}⟩
   have hb := exec_mem_eval M .nil trueFalse
   let r₁ : Row Postgres [Postgres.boolTy] := .cons (some true) .nil
   let r₂ : Row Postgres [Postgres.boolTy] := .cons (some false) .nil

@@ -53,30 +53,38 @@ conformance corpus (`testdata/sqllogictest`):
   - Unary `+` and `-` never fail on `float8`. PostgreSQL has no `%` on `float8`.
 * **Numeric casts:**
   - Widening (`int4 → int`, `int4 → numeric`, `int → numeric`, `int4 → real`,
-    `int → real`, `numeric → real`) never fails.
+    `int → real`) and `real → numeric` (`float8_numeric`, preserving `NaN`/`±Infinity`)
+    never fail (`opErrorFree = true`).
+  - `numeric → real` preserves `NaN`/`±Infinity` and raises `numeric_value_out_of_range`
+    (SQLSTATE 22003) when a non-zero finite `numeric` overflows to `±Infinity` or
+    underflows to `±0.0` (`opErrorFree = false`).
   - Narrowing (`int → int4`, `real → int4`, `real → int`, `numeric → int4`,
-    `numeric → int`, `real → numeric`) raises `numeric_value_out_of_range`
-    (SQLSTATE 22003) on `NaN`, `±Infinity`, or results outside the target signed
-    integer range. Float-to-integer casts round to nearest integer, ties to even
-    (`rint`, PostgreSQL `dtoi4`/`dtoi8`); numeric-to-integer casts round half
-    away from zero (PostgreSQL `numeric_int4`/`numeric_int8`).
+    `numeric → int`) raises `numeric_value_out_of_range` (SQLSTATE 22003) on `NaN`,
+    `±Infinity`, or results outside the target signed integer range. Float-to-integer
+    casts round to nearest integer, ties to even (`rint`, PostgreSQL `dtoi4`/`dtoi8`);
+    numeric-to-integer casts round half away from zero (PostgreSQL `numeric_int4`/`numeric_int8`).
 * **Exact decimals (`numeric` / `decimal`, PostgreSQL manual §8.1.2, `numeric.c`):**
-  represented as `Numeric := ⟨coeff, scale⟩` (`coeff × 10^(-scale)`).
-  - `Val .numeric` preserves scale so `1.0` (`⟨10, 1⟩`) and `1.00` (`⟨100, 2⟩`)
+  represented as `Numeric := .finite coeff scale | .posInf | .negInf | .nan`
+  (`coeff × 10^(-scale)` for finite values).
+  - `Val .numeric` preserves scale so `1.0` (`.finite 10 1`) and `1.00` (`.finite 100 2`)
     are distinct values, while grouping (`gkey` via `Numeric.normalize`) strips
-    trailing fractional zeros and maps any zero to `⟨0, 0⟩`, so `eqIsKeyEq .numeric = true`
+    trailing fractional zeros and maps any zero to `.finite 0 0`, so `eqIsKeyEq .numeric = true`
     and `keyIsId .numeric = false`.
-  - Comparison (`cmp`) compares `a.coeff * 10^b.scale` with `b.coeff * 10^a.scale`
+  - Comparison (`cmp`) orders `-Infinity < finite < +Infinity < NaN` with `NaN = NaN`
+    and compares finite values by `a.coeff * 10^b.scale` vs `b.coeff * 10^a.scale`
     (matching `gkey` equality).
-  - Unary `+`/`-`, `+`, `-` (result scale `max a.scale b.scale`), and `*`
-    (result scale `a.scale + b.scale`) are exact and error-free.
-  - `/` (`divN`) raises `division_by_zero` (SQLSTATE 22012) on zero divisor,
-    else divides to scale `max 16 (a.scale + 4)` (PostgreSQL `select_div_scale`)
-    rounding half away from zero.
-  - `%` (`modN`) raises `division_by_zero` (SQLSTATE 22012) on zero divisor,
-    else computes the exact truncated-division remainder with scale `max a.scale b.scale`.
-  - `castNumeric p s` rounds half away from zero to scale `s` and errors if
-    `|coeff| ≥ 10^p` (SQLSTATE 22003).
+  - Unary `+`/`-`/`abs` are exact and error-free (`opErrorFree = true`).
+  - `+`, `-` (result scale `max a.scale b.scale`), `*` (result scale `a.scale + b.scale`),
+    and 1-argument `round(numeric)` enforce PostgreSQL's `NUMERIC` bounds (`scale ≤ 16383`,
+    at most `131072` integer digits; `opErrorFree = false`).
+  - `/` (`divN`) raises `division_by_zero` (SQLSTATE 22012) on zero divisor (unless
+    an operand is `NaN`), else divides using PostgreSQL's `select_div_scale` rounding
+    half away from zero.
+  - `%` (`modN`) raises `division_by_zero` (SQLSTATE 22012) on zero divisor (unless
+    an operand is `NaN`), else computes the exact truncated-division remainder with
+    scale `max a.scale b.scale`.
+  - `castNumeric p s` rounds half away from zero to scale `s` and errors on `±Infinity`
+    or if `|coeff| ≥ 10^p` (SQLSTATE 22003).
 * **Strictness:** all scalar operators (arithmetic, comparisons, casts, `||`)
   are strict: a `NULL` operand yields `NULL`.
 * **Text (`C` collation):** strings compare lexicographically by Unicode scalar
@@ -96,10 +104,10 @@ conformance corpus (`testdata/sqllogictest`):
   - `UPPER` / `LOWER` (PostgreSQL manual §9.4, `C` collation): map ASCII
     `'a'..'z' ↔ 'A'..'Z'` (error-free).
   - `ROUND` (PostgreSQL manual §9.3): `round(numeric)` rounds half away from
-    zero to scale `0` (error-free); `round(numeric, int4)` rounds half away from
-    zero to `s` decimal places (`scale = max 0 s`, erroring if `|s| > 1000` to
-    prevent unbounded decimal expansion); `round(real)` rounds half to even
-    (`dround`, error-free).
+    zero to scale `0` (checked against PostgreSQL `NUMERIC` bounds, `opErrorFree = false`);
+    `round(numeric, int4)` rounds half away from zero to `s` decimal places
+    (`scale = max 0 s`, erroring if `|s| > 1000` to prevent unbounded decimal
+    expansion); `round(real)` rounds half to even (`dround`, error-free).
 * **Blank-padded text (`bpchar`, `CHAR(n)`):** follows PostgreSQL manual §8.3
   and `varchar.c` (`bcTruelen` / `bpchar_text`):
   - Comparison (`cmp`), SQL `=`, and grouping (`gkey`) strip trailing ASCII
@@ -125,14 +133,19 @@ conformance corpus (`testdata/sqllogictest`):
     (PostgreSQL `interval_cmp_internal`: 1 month = 30 days, 1 day = 24 hours), so
     `1 day` (`⟨0, 1, 0⟩`) and `24 hours` (`⟨0, 0, 86400000000⟩`) share a grouping key
     yet remain distinct values (`keyIsId .interval = false`, `eqIsKeyEq .interval = true`).
-  - `date ± interval` and `timestamp ± interval` add months first with end-of-month
-    clamping (e.g., `2024-01-31 + 1 month = 2024-02-29`), then days, then microseconds,
-    returning `timestamp`. `date ± int4` adds/subtracts days returning `date`.
-    `date - date` returns `int4` (checked for 32-bit signed range).
-  - `EXTRACT(field FROM date/timestamp)` returns exact `numeric` (PostgreSQL 14+ §9.9.1).
-  - `text → date` (`textToDate`) parses ISO `YYYY-M-D` / `YYYY-MM-DD` strings
-    with optional leading/trailing ASCII whitespace, validating month and day,
-    and raises `invalid_datetime_format` (`SQLSTATE 22007`) on invalid input.
+  - `date → timestamp`, `date ± interval`, `timestamp ± interval`, `date ± int4`,
+    and `interval` unary `-`/`+`/`-` enforce PostgreSQL's temporal bounds (`DATE`:
+    `4713-01-01 BC` .. `5874897-12-31 AD`; `TIMESTAMP`: `4713-01-01 00:00:00 BC` ..
+    `294276-12-31 23:59:59.999999 AD`; `INTERVAL`: `int32` months/days, `int64` usec)
+    and have `opErrorFree = false`. `timestamp → date` cannot overflow (`TIMESTAMP`
+    range ⊂ `DATE` range) and keeps `opErrorFree = true`. `date - date` returns `int4`
+    (checked for 32-bit signed range).
+  - `EXTRACT(field FROM date/timestamp)` returns exact `numeric` (PostgreSQL 14+ §9.9.1),
+    skipping year 0 for BC dates (`1 BC` → `-1`).
+  - `text → date` (`textToDate`) parses ISO `YYYY-M-D` / `YYYY-MM-DD` strings (4+-digit
+    positive year, optional trailing `BC`/`AD`, optional leading/trailing ASCII whitespace),
+    validating calendar days and PostgreSQL `DATE` bounds, and raises
+    `invalid_datetime_format` (`SQLSTATE 22007`) on invalid input.
 * **Default `NULL` ordering:** `NULL` sorts as larger than any non-null value
   (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`), set explicitly on every
   `SortKey` by the conformance front end.
@@ -146,11 +159,6 @@ Known gaps from PostgreSQL (`SPEC.md` §5, §6.3):
   rounding differences and overflows between `±3.4e38` and `±1.8e308` are not
   reproduced. *Upgrade path:* add a separate `float4` type and `float4 ↔ float8`
   casts.
-* **Special `numeric` values (`NaN`, `±Infinity`) are deferred (deliberate M5.2 ceiling).**
-  `Numeric` models finite decimal values only, so `realToNumeric` raises an error on
-  `NaN` and `±Infinity` (and converts finite `float8` values via shortest-round-trip
-  decimal conversion matching PostgreSQL's `float8_numeric` / Ryu output). *Upgrade path:*
-  extend `Numeric` with `nan`/`posInf`/`negInf` constructors.
 * **Plan-time constant folding is not modelled.** PostgreSQL evaluates constant
   subexpressions when it plans a query (manual §4.2.14, §9.18.1), so it fails on
   `SELECT COALESCE(x, 1/0) FROM u` with no `NULL` in `x`, or on `SELECT 1/0 FROM e`
@@ -733,9 +741,9 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
   | .posN, .cons x .nil => .ok x
   | .negN, xs =>
     strict1 (a := .numeric) (r := .numeric) (fun x => .ok (some (negNumeric x))) xs
-  | .addN, xs => num2 (fun x y => .ok (some (addNumeric x y))) xs
-  | .subN, xs => num2 (fun x y => .ok (some (subNumeric x y))) xs
-  | .mulN, xs => num2 (fun x y => .ok (some (mulNumeric x y))) xs
+  | .addN, xs => num2 (fun x y => checkedNumeric (addNumeric x y)) xs
+  | .subN, xs => num2 (fun x y => checkedNumeric (subNumeric x y)) xs
+  | .mulN, xs => num2 (fun x y => checkedNumeric (mulNumeric x y)) xs
   | .divN, xs => num2 divNumeric xs
   | .modN, xs => num2 modNumeric xs
   | .int4ToNumeric, xs =>
@@ -759,38 +767,49 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
   | .castNumeric p s, xs =>
     strict1 (a := .numeric) (r := .numeric) (evalCastNumeric p s) xs
   | .dateToTimestamp, xs =>
-    strict1 (a := .date) (r := .timestamp) (fun (d : Int) => .ok (some (d * usecPerDay))) xs
+    strict1 (a := .date) (r := .timestamp) (fun (d : Int) => checkedTimestamp (d * usecPerDay)) xs
   | .timestampToDate, xs =>
     strict1 (a := .timestamp) (r := .date) (fun (ts : Int) => .ok (some (Int.ediv ts usecPerDay))) xs
   | .dateAddInterval, xs =>
     strict2 (a := .date) (b := .interval) (r := .timestamp)
-      (fun (d : Int) (iv : Interval) => .ok (some (addIntervalToTimestamp (d * usecPerDay) iv))) xs
+      (fun (d : Int) (iv : Interval) =>
+        let ts0 := d * usecPerDay
+        if isValidTimestamp ts0 then checkedTimestamp (addIntervalToTimestamp ts0 iv)
+        else .error ()) xs
   | .dateSubInterval, xs =>
     strict2 (a := .date) (b := .interval) (r := .timestamp)
-      (fun (d : Int) (iv : Interval) => .ok (some (addIntervalToTimestamp (d * usecPerDay) (negInterval iv)))) xs
+      (fun (d : Int) (iv : Interval) =>
+        let ts0 := d * usecPerDay
+        let niv := negInterval iv
+        if isValidTimestamp ts0 && isValidInterval niv then
+          checkedTimestamp (addIntervalToTimestamp ts0 niv)
+        else .error ()) xs
   | .timestampAddInterval, xs =>
     strict2 (a := .timestamp) (b := .interval) (r := .timestamp)
-      (fun (ts : Int) (iv : Interval) => .ok (some (addIntervalToTimestamp ts iv))) xs
+      (fun (ts : Int) (iv : Interval) => checkedTimestamp (addIntervalToTimestamp ts iv)) xs
   | .timestampSubInterval, xs =>
     strict2 (a := .timestamp) (b := .interval) (r := .timestamp)
-      (fun (ts : Int) (iv : Interval) => .ok (some (addIntervalToTimestamp ts (negInterval iv)))) xs
+      (fun (ts : Int) (iv : Interval) =>
+        let niv := negInterval iv
+        if isValidInterval niv then checkedTimestamp (addIntervalToTimestamp ts niv)
+        else .error ()) xs
   | .dateAddInt4, xs =>
     strict2 (a := .date) (b := .int4) (r := .date)
-      (fun (d : Int) (n : Int32) => .ok (some (d + n.toInt))) xs
+      (fun (d : Int) (n : Int32) => checkedDate (d + n.toInt)) xs
   | .dateSubInt4, xs =>
     strict2 (a := .date) (b := .int4) (r := .date)
-      (fun (d : Int) (n : Int32) => .ok (some (d - n.toInt))) xs
+      (fun (d : Int) (n : Int32) => checkedDate (d - n.toInt)) xs
   | .dateSubDate, xs =>
     strict2 (a := .date) (b := .date) (r := .int4)
       (fun (x y : Int) => checked4 (x - y)) xs
   | .negIntervalOp, xs =>
-    strict1 (a := .interval) (r := .interval) (fun (iv : Interval) => .ok (some (negInterval iv))) xs
+    strict1 (a := .interval) (r := .interval) (fun (iv : Interval) => checkedInterval (negInterval iv)) xs
   | .addInterval, xs =>
     strict2 (a := .interval) (b := .interval) (r := .interval)
-      (fun (x y : Interval) => .ok (some ⟨x.months + y.months, x.days + y.days, x.usec + y.usec⟩)) xs
+      (fun (x y : Interval) => checkedInterval ⟨x.months + y.months, x.days + y.days, x.usec + y.usec⟩) xs
   | .subInterval, xs =>
     strict2 (a := .interval) (b := .interval) (r := .interval)
-      (fun (x y : Interval) => .ok (some ⟨x.months - y.months, x.days - y.days, x.usec - y.usec⟩)) xs
+      (fun (x y : Interval) => checkedInterval ⟨x.months - y.months, x.days - y.days, x.usec - y.usec⟩) xs
   | .extractDate p, xs =>
     strict1 (a := .date) (r := .numeric) (evalExtractDate p) xs
   | .extractTimestamp p, xs =>
@@ -810,7 +829,7 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
   | .textToDate, xs =>
     strict1 (a := .text) (r := .date) evalTextToDate xs
   | .roundN1, xs =>
-    strict1 (a := .numeric) (r := .numeric) (fun x => .ok (some (evalRoundN1 x))) xs
+    strict1 (a := .numeric) (r := .numeric) (fun x => checkedNumeric (evalRoundN1 x)) xs
   | .roundN2, xs =>
     strict2 (a := .numeric) (b := .int4) (r := .numeric) evalRoundN2 xs
   | .roundR1, xs =>
@@ -823,37 +842,39 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Unit) : Op args ret → Args args �
 /-- Every `Postgres` scalar function is strict. -/
 def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
 
-/-- Unary plus, `negR`, exact `numeric` arithmetic (`posN`, `negN`, `addN`, `subN`, `mulN`),
-widening casts other than `numericToReal`, `bpchar ↔ text` casts, comparisons, concatenation,
-date-valid `EXTRACT`, 2-argument `SUBSTRING`, 1-argument `ROUND`, and `UPPER`/`LOWER` never
-fail; other arithmetic, narrowing casts, `numericToReal` (overflow/underflow), `padBpchar`,
-`castNumeric`, `textToDate`, `extractDate` on time-of-day parts, `roundN2` (scale outside
-`±1000`), `LIKE` (invalid escape sequence or character), and 3-argument `SUBSTRING` (negative
-length) can fail. -/
+/-- Unary plus, `negR`/`absR`/`roundR1`, unary `numeric` ops (`posN`, `negN`, `absN`),
+widening casts other than `numericToReal` and `dateToTimestamp`, `timestampToDate`,
+`bpchar ↔ text` casts, comparisons, concatenation, date-valid `EXTRACT`, 2-argument
+`SUBSTRING`, and `UPPER`/`LOWER` never fail. Binary/rounding `numeric` ops (`addN`, `subN`,
+`mulN`, `divN`, `modN`, `roundN1`, `roundN2`, `castNumeric`), temporal range-checked ops
+(`dateToTimestamp`, `date ± interval`, `timestamp ± interval`, `date ± int4`, `date - date`,
+`interval` unary `-`/`+`/`-`), integer/float arithmetic, narrowing casts, `numericToReal`,
+`padBpchar`, `textToDate`, `extractDate` on time-of-day parts, `LIKE`, and 3-argument
+`SUBSTRING` can fail. -/
 def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .neg | .add | .sub | .mul | .div | .mod
   | .neg4 | .add4 | .sub4 | .mul4 | .div4 | .mod4 | .abs | .abs4
   | .addR | .subR | .mulR | .divR
-  | .divN | .modN
+  | .addN | .subN | .mulN | .divN | .modN
   | .intToInt4 | .realToInt4 | .realToInt | .padBpchar _
   | .numericToReal | .numericToInt4 | .numericToInt | .castNumeric _ _
-  | .dateSubDate
+  | .dateToTimestamp
+  | .dateAddInterval | .dateSubInterval | .timestampAddInterval | .timestampSubInterval
+  | .dateAddInt4 | .dateSubInt4 | .dateSubDate
+  | .negIntervalOp | .addInterval | .subInterval
   | .like | .likeBpchar | .likeEscape | .likeBpcharEscape | .substringFromFor
-  | .textToDate | .roundN2 => false
+  | .textToDate | .roundN1 | .roundN2 => false
   | .extractDate p => match p with
     | .hour | .minute | .second => false
     | .year | .month | .day | .quarter | .dow | .doy => true
   | .pos | .pos4 | .posR | .negR | .absR
-  | .posN | .negN | .absN | .addN | .subN | .mulN
+  | .posN | .negN | .absN
   | .int4ToInt | .int4ToReal | .intToReal | .int4ToNumeric | .intToNumeric | .realToNumeric
   | .bpcharToText | .textToBpchar
-  | .dateToTimestamp | .timestampToDate
-  | .dateAddInterval | .dateSubInterval | .timestampAddInterval | .timestampSubInterval
-  | .dateAddInt4 | .dateSubInt4
-  | .negIntervalOp | .addInterval | .subInterval
+  | .timestampToDate
   | .extractTimestamp _
   | .substringFrom
-  | .roundN1 | .roundR1 | .upper | .lower
+  | .roundR1 | .upper | .lower
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ | .concat => true
 
 /-- SQL `=` on non-null values coincides with grouping-key equality at every
@@ -895,11 +916,11 @@ inductive StatKind where
   are distinct values.
 * `stat4 k`, `stat8 k`, `statN k` (`stddev_samp`, `stddev_pop`, `var_samp`, `var_pop`,
   PostgreSQL manual §9.21, Table 9.60) return exact `Numeric` (matching PostgreSQL):
-  `stat4`/`stat8` accumulate exact unbounded `Int` `(sum, sumSq, count)` and `statN`
-  accumulates exact `Numeric` `(sum, sumSq, count)`, preserving `aggPermInvariant = true`
-  and `aggErrorFree = true`. `statR k` on `float8` accumulates left-to-right via Welford's
-  online algorithm (`aggPermInvariant = false`, `aggErrorFree = false`) and returns `real`.
-  All four have `aggOnEmpty = none` and `aggDupInsensitive = false`. -/
+  `stat4`/`stat8` accumulate exact unbounded `Int` `(sum, sumSq, count)` (`aggPermInvariant = true`,
+  `aggErrorFree = true`), while `sumN`/`avgN`/`statN` enforce PostgreSQL's `NUMERIC` bounds
+  (`aggPermInvariant = true`, `aggErrorFree = false`). `statR k` on `float8` accumulates
+  left-to-right via Welford's online algorithm (`aggPermInvariant = false`, `aggErrorFree = false`)
+  and returns `real`. All four have `aggOnEmpty = none` and `aggDupInsensitive = false`. -/
 inductive AggOp : List Ty → Ty → Type where
   | countStar : AggOp [] .int
   | count (t : Ty) : AggOp [t] .int
@@ -1098,7 +1119,7 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     | some (s, _) => .ok (some s)
   | .sumN, xs =>
     let (s, n) := sumCountN xs
-    if n == 0 then .ok none else .ok (some s)
+    if n == 0 then .ok none else checkedNumeric s
   | .avg4, xs =>
     let (s, n) := sumCount4 xs
     if n == 0 then .ok none else .ok (some (divNumericNonZero (.finite s 0) (.finite (Int.ofNat n) 0)))
@@ -1111,7 +1132,7 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     | some (s, n) => divReal s (Float.ofNat n)
   | .avgN, xs =>
     let (s, n) := sumCountN xs
-    if n == 0 then .ok none else .ok (some (divNumericNonZero s (.finite (Int.ofNat n) 0)))
+    if n == 0 then .ok none else checkedNumeric (divNumericNonZero s (.finite (Int.ofNat n) 0))
   | .min t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs)
   | .max t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs)
   | .stat4 k, xs =>
@@ -1122,7 +1143,9 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :
     .ok (intStatToNumeric k s1 s2 n)
   | .statN k, xs =>
     let (s1, s2, n) := statCountN xs
-    .ok (numStatToNumeric k s1 s2 n)
+    match numStatToNumeric k s1 s2 n with
+    | none => .ok none
+    | some v => checkedNumeric v
   | .statR k, xs => do
     match ← statCountReal xs with
     | none => .ok none
@@ -1149,9 +1172,9 @@ def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
 
 /-- Whether `evalAgg` never fails. -/
 def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
-  | .countStar | .count _ | .sum8 | .sumN | .avg4 | .avg8 | .avgN | .min _ | .max _
-  | .stat4 _ | .stat8 _ | .statN _ => true
-  | .sum4 | .sumR | .avgR | .statR _ => false
+  | .countStar | .count _ | .sum8 | .avg4 | .avg8 | .min _ | .max _
+  | .stat4 _ | .stat8 _ => true
+  | .sum4 | .sumR | .sumN | .avgR | .avgN | .statN _ | .statR _ => false
 
 end Postgres
 

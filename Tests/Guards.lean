@@ -991,18 +991,23 @@ def numPlan : Plan P [] [.numeric] :=
   (.cons { args := [.numeric], op := .avgN, argCols := .cons .here .nil, distinct := false, filter := none, order := [] } .nil)))
   = some [["NULL", "NULL"]]
 
--- Flags: non-injective `gkey`, `sumN`/`avgN` perm-invariant and error-free, `min`/`max` not perm-invariant
+-- Flags: non-injective `gkey`, `sumN`/`avgN` perm-invariant and fallible (PG NUMERIC bounds), `min`/`max` not perm-invariant
 #guard Postgres.keyIsId .numeric = false
 #guard Postgres.aggPermInvariant .sumN = true
 #guard Postgres.aggPermInvariant .avgN = true
-#guard Postgres.aggErrorFree .sumN = true
-#guard Postgres.aggErrorFree .avgN = true
+#guard Postgres.aggErrorFree .sumN = false
+#guard Postgres.aggErrorFree .avgN = false
 #guard Postgres.aggPermInvariant (.min .numeric) = false
 #guard Postgres.aggDupInsensitive (.min .numeric) = false
-#guard Postgres.opErrorFree .addN = true
-#guard Postgres.opErrorFree .mulN = true
+#guard Postgres.opErrorFree .posN = true
+#guard Postgres.opErrorFree .negN = true
+#guard Postgres.opErrorFree .absN = true
+#guard Postgres.opErrorFree .addN = false
+#guard Postgres.opErrorFree .subN = false
+#guard Postgres.opErrorFree .mulN = false
 #guard Postgres.opErrorFree .divN = false
 #guard Postgres.opErrorFree .int4ToNumeric = true
+#guard Postgres.opErrorFree .intToNumeric = true
 #guard Postgres.opErrorFree .numericToReal = false
 #guard Postgres.opErrorFree .numericToInt4 = false
 #guard (Plan.distinct numPlan).deterministic = false
@@ -1086,7 +1091,8 @@ def ivPlan : Plan P [] [.interval] :=
 #guard Postgres.keyIsId .timestamp = true
 #guard Postgres.keyIsId .interval = false
 #guard Postgres.opErrorFree .dateSubDate = false
-#guard Postgres.opErrorFree .dateAddInterval = true
+#guard Postgres.opErrorFree .dateAddInterval = false
+#guard Postgres.opErrorFree .timestampToDate = true
 #guard Postgres.opErrorFree (.extractDate .year) = true
 #guard (Plan.distinct ivPlan).deterministic = false
 
@@ -1205,7 +1211,7 @@ def call3 {Γ : Ctx P} {a b c r : Postgres.Ty} (f : Postgres.Op [a, b, c] r)
 
 -- Flags
 #guard Postgres.opErrorFree .textToDate = false
-#guard Postgres.opErrorFree .roundN1 = true
+#guard Postgres.opErrorFree .roundN1 = false
 #guard Postgres.opErrorFree .roundN2 = false
 #guard Postgres.opErrorFree .roundR1 = true
 #guard Postgres.opErrorFree .upper = true
@@ -1318,7 +1324,7 @@ def statSampleR : Plan P [] [.real] :=
 #guard Postgres.aggPermInvariant (.statR .stddevPop) = false
 #guard Postgres.aggDupInsensitive (.stat4 .varPop) = false
 #guard Postgres.aggErrorFree (.stat4 .varPop) = true
-#guard Postgres.aggErrorFree (.statN .varPop) = true
+#guard Postgres.aggErrorFree (.statN .varPop) = false
 #guard Postgres.aggErrorFree (.statR .varPop) = false
 
 /-! ## Window functions (`Plan.window`) and `abs` (M5.9) -/
@@ -1492,5 +1498,58 @@ def errAggDialect : Dialect := { Postgres with
 #guard (match Postgres.evalAgg () (.stat4 .stddevSamp)
   [.cons (some (-1 : Int32)) .nil, .cons (some (2147483647 : Int32)) .nil, .cons (some (-2147483648 : Int32)) .nil] with
   | .ok (some n) => n.toString == "2147483647" | _ => false)
+
+/-! ## Regression tests: temporal bounds, BC dates & 2-digit year rejection, `NUMERIC` strict soundness -/
+
+-- Temporal bounds: `dateToTimestamp`, `dateAddInt4`/`dateSubInt4`, `addInterval`/`subInterval`, `negIntervalOp`
+#guard runE (.call .dateToTimestamp (.cons (dt 300000 1 1) .nil)) = none
+#guard runE (.call .dateToTimestamp (.cons (dt 294276 12 31) .nil)) = some [["294276-12-31 00:00:00"]]
+#guard runE (call2 .dateAddInt4 (dt 5874897 12 31) (int4 1)) = none
+#guard runE (call2 .dateSubInt4 (dt (-4712) 1 1) (int4 1)) = none
+#guard runE (call2 .addInterval (ivLit 0 2147483647 0) (ivLit 0 1 0)) = none
+#guard runE (call2 .subInterval (ivLit (-2147483648) 0 0) (ivLit 1 0 0)) = none
+#guard runE (.call .negIntervalOp (.cons (ivLit (-2147483648) 0 0) .nil)) = none
+#guard runE (.call .negIntervalOp (.cons (ivLit 0 (-2147483648) 0) .nil)) = none
+#guard runE (.call .negIntervalOp (.cons (ivLit 0 0 (-9223372036854775808)) .nil)) = none
+#guard runE (call2 .dateSubInterval (dt 2000 1 1) (ivLit (-2147483648) 0 0)) = none
+#guard runE (call2 .timestampSubInterval (tsLit 0) (ivLit 0 (-2147483648) 0)) = none
+#guard Postgres.parseDate "5874898-01-01" = none
+#guard Postgres.parseDate "4714-12-31 BC" = none
+#guard Postgres.parseDate "4713-01-01 BC" = some Postgres.dateMinDays
+#guard Postgres.parseDate "5874897-12-31" = some Postgres.dateMaxDays
+#guard Postgres.opErrorFree .dateToTimestamp = false
+#guard Postgres.opErrorFree .dateAddInterval = false
+#guard Postgres.opErrorFree .dateSubInterval = false
+#guard Postgres.opErrorFree .timestampAddInterval = false
+#guard Postgres.opErrorFree .timestampSubInterval = false
+#guard Postgres.opErrorFree .dateAddInt4 = false
+#guard Postgres.opErrorFree .dateSubInt4 = false
+#guard Postgres.opErrorFree .negIntervalOp = false
+#guard Postgres.opErrorFree .addInterval = false
+#guard Postgres.opErrorFree .subInterval = false
+#guard Postgres.opErrorFree .timestampToDate = true
+
+-- BC date/timestamp formatting, parsing, `EXTRACT(YEAR)`, and 2-digit year rejection
+#guard runE (call2 .dateAddInt4 (dt 1 1 1) (int4 (-10))) = some [["0001-12-22 BC"]]
+#guard Postgres.formatTimestamp (Postgres.daysFromCivil 0 12 22 * Postgres.usecPerDay + 12 * Postgres.usecPerHour + 30 * Postgres.usecPerMin)
+  = "0001-12-22 12:30:00 BC"
+#guard Postgres.formatTimestamp (Postgres.daysFromCivil 0 12 22 * Postgres.usecPerDay + 12 * Postgres.usecPerHour + 30 * Postgres.usecPerMin + 500000)
+  = "0001-12-22 12:30:00.5 BC"
+#guard runE (.call (.extractDate .year) (.cons (dt 0 12 22) .nil)) = some [["-1"]]
+#guard runE (.call (.extractDate .year) (.cons (dt (-4712) 1 1) .nil)) = some [["-4713"]]
+#guard runE (.call (.extractTimestamp .year) (.cons (tsLit (Postgres.daysFromCivil 0 12 22 * Postgres.usecPerDay)) .nil)) = some [["-1"]]
+#guard Postgres.parseDate "0001-12-22 BC" = some (Postgres.daysFromCivil 0 12 22)
+#guard Postgres.parseDate "0001-12-22 bc" = some (Postgres.daysFromCivil 0 12 22)
+#guard Postgres.parseDate "0001-12-22 AD" = some (Postgres.daysFromCivil 1 12 22)
+#guard Postgres.parseDate "0001-02-29 BC" = some (Postgres.daysFromCivil 0 2 29)
+#guard Postgres.parseDate "0001-02-29 AD" = none
+#guard Postgres.parseDate "0000-01-01" = none
+#guard Postgres.parseDate "99-01-08" = none
+#guard runE (.call .textToDate (.cons (txt "99-01-08") .nil)) = none
+
+-- `NUMERIC` strict bounds & `opErrorFree`/`aggErrorFree`
+#guard Postgres.isValidNumeric (.finite 1 16383) = true
+#guard Postgres.isValidNumeric (.finite 1 16384) = false
+#guard runE (call2 .mulN (num 1 10000) (num 1 10000)) = none
 
 end Sqlemma.Tests

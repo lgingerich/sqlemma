@@ -381,16 +381,20 @@ pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
 }
 
 fn normalize_timestamp(s: &str) -> String {
-    match s.split_once('.') {
+    let (body, suffix) = match s.strip_suffix(" BC") {
+        Some(b) => (b, " BC"),
+        None => (s, ""),
+    };
+    match body.split_once('.') {
         Some((head, frac)) => {
             let trimmed = frac.trim_end_matches('0');
             if trimmed.is_empty() {
-                head.to_owned()
+                format!("{head}{suffix}")
             } else {
-                format!("{head}.{trimmed}")
+                format!("{head}.{trimmed}{suffix}")
             }
         }
-        None => s.to_owned(),
+        None => format!("{body}{suffix}"),
     }
 }
 
@@ -1038,6 +1042,33 @@ pub fn boundary_cases() -> Vec<DiffCase> {
              ORDER BY a DESC NULLS LAST, upper(sub.s) ASC, sub.s ASC LIMIT 3 OFFSET 1",
             true,
         ),
+        case(
+            "numeric_exact_arith_and_round",
+            &[
+                "CREATE TABLE t(x NUMERIC, y NUMERIC)",
+                "INSERT INTO t VALUES (1e50, -1e50), (0.0000001, 999999999999.9999), (NULL, 1)",
+            ],
+            "SELECT +x, -x, abs(x), x + y, x - y, x * y, round(x) FROM t",
+            false,
+        ),
+        case(
+            "numeric_agg_sum_avg",
+            &[
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (1e50), (-1e50), (NULL)",
+            ],
+            "SELECT sum(x), avg(x), var_pop(x), stddev_samp(x) FROM t",
+            false,
+        ),
+        case(
+            "bc_dates_timestamps_and_extract_year",
+            &[
+                "CREATE TABLE t(d DATE, ts TIMESTAMP)",
+                "INSERT INTO t VALUES (DATE '0001-01-01', TIMESTAMP '0001-12-22 12:30:00.5 BC')",
+            ],
+            "SELECT d + (-10), EXTRACT(YEAR FROM (d + (-10))), ts, EXTRACT(YEAR FROM ts) FROM t",
+            false,
+        ),
     ]
 }
 
@@ -1078,21 +1109,29 @@ pub fn error_free_cases() -> Vec<DiffCase> {
                 "CREATE TABLE t(x DOUBLE PRECISION)",
                 "INSERT INTO t VALUES (-0.0), (0.0), (1e-308), (1e308), (-1e308), (NULL)",
             ],
-            "SELECT -x, abs(x), round(x) FROM t",
+            "SELECT -x, abs(x), round(x), CAST(x AS NUMERIC) FROM t",
         ),
         ef_case(
-            "ef_numeric_exact_arith_and_round",
+            "ef_numeric_unary_ops",
             &[
-                "CREATE TABLE t(x NUMERIC, y NUMERIC)",
-                "INSERT INTO t VALUES (1e50, -1e50), (0.0000001, 999999999999.9999), (NULL, 1)",
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (1e50), (-1e50), (0.0000001), (NUMERIC 'NaN'), (NUMERIC 'Infinity'), (NULL)",
             ],
-            "SELECT +x, -x, abs(x), x + y, x - y, x * y, round(x) FROM t",
+            "SELECT +x, -x, abs(x) FROM t",
+        ),
+        ef_case(
+            "ef_timestamp_to_date",
+            &[
+                "CREATE TABLE t(ts TIMESTAMP)",
+                "INSERT INTO t VALUES (TIMESTAMP '294276-12-31 23:59:59.999999'), (TIMESTAMP '4713-01-01 00:00:00 BC'), (NULL)",
+            ],
+            "SELECT CAST(ts AS DATE) FROM t",
         ),
         ef_case(
             "ef_extract_date_valid_parts",
             &[
                 "CREATE TABLE t(d DATE)",
-                "INSERT INTO t VALUES (DATE '2000-01-01'), (DATE '2024-02-29'), (DATE '1970-01-01'), (NULL)",
+                "INSERT INTO t VALUES (DATE '2000-01-01'), (DATE '2024-02-29'), (DATE '1970-01-01'), (DATE '4713-01-01 BC'), (DATE '5874897-12-31'), (NULL)",
             ],
             "SELECT EXTRACT(YEAR FROM d), EXTRACT(MONTH FROM d), EXTRACT(DAY FROM d), \
              EXTRACT(QUARTER FROM d), EXTRACT(DOW FROM d), EXTRACT(DOY FROM d) FROM t",
@@ -1101,7 +1140,7 @@ pub fn error_free_cases() -> Vec<DiffCase> {
             "ef_extract_timestamp_all_parts",
             &[
                 "CREATE TABLE t(ts TIMESTAMP)",
-                "INSERT INTO t VALUES (TIMESTAMP '2024-02-29 23:59:59.123456'), (TIMESTAMP '2000-01-01 00:00:00'), (NULL)",
+                "INSERT INTO t VALUES (TIMESTAMP '2024-02-29 23:59:59.123456'), (TIMESTAMP '2000-01-01 00:00:00'), (TIMESTAMP '4713-01-01 00:00:00 BC'), (NULL)",
             ],
             "SELECT EXTRACT(YEAR FROM ts), EXTRACT(MONTH FROM ts), EXTRACT(DAY FROM ts), \
              EXTRACT(QUARTER FROM ts), EXTRACT(DOW FROM ts), EXTRACT(DOY FROM ts), \
@@ -1118,10 +1157,10 @@ pub fn error_free_cases() -> Vec<DiffCase> {
         ef_case(
             "ef_agg_error_free",
             &[
-                "CREATE TABLE t(x NUMERIC, s TEXT)",
-                "INSERT INTO t VALUES (1e50, 'a'), (-1e50, 'b'), (NULL, NULL)",
+                "CREATE TABLE t(a INT, b BIGINT, x NUMERIC, s TEXT)",
+                "INSERT INTO t VALUES (2147483647, 9223372036854775807, 1e50, 'a'), (-2147483648, -9223372036854775808, -1e50, 'b'), (NULL, NULL, NULL, NULL)",
             ],
-            "SELECT count(*), count(x), sum(x), avg(x), min(x), max(x), min(s), max(s) FROM t",
+            "SELECT count(*), count(x), sum(b), avg(a), avg(b), stddev_samp(a), var_pop(b), min(x), max(x), min(s), max(s) FROM t",
         ),
     ]
 }
@@ -1280,6 +1319,20 @@ mod tests {
             }),
             TypeName::Timestamp,
             Some("2024-02-29 12:00:00.500000")
+        ));
+        assert!(values_match(
+            &Value::Timestamp(TimestampText {
+                timestamp: "0001-12-22 12:30:00.5 BC".into()
+            }),
+            TypeName::Timestamp,
+            Some("0001-12-22 12:30:00.500000 BC")
+        ));
+        assert!(values_match(
+            &Value::Timestamp(TimestampText {
+                timestamp: "0001-12-22 12:30:00 BC".into()
+            }),
+            TypeName::Timestamp,
+            Some("0001-12-22 12:30:00.000000 BC")
         ));
     }
 

@@ -301,12 +301,15 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | neg | add | sub | mul | div | mod
   | neg4 | add4 | sub4 | mul4 | div4 | mod4 | abs | abs4
   | addR | subR | mulR | divR
-  | divN | modN
+  | addN | subN | mulN | divN | modN
   | intToInt4 | realToInt4 | realToInt | padBpchar _
   | numericToReal | numericToInt4 | numericToInt | castNumeric _ _
-  | dateSubDate
+  | dateToTimestamp
+  | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
+  | dateAddInt4 | dateSubInt4 | dateSubDate
+  | negIntervalOp | addInterval | subInterval
   | like | likeBpchar | likeEscape | likeBpcharEscape | substringFromFor
-  | textToDate | roundN2 => cases hf
+  | textToDate | roundN1 | roundN2 => cases hf
   | extractDate p =>
     cases p with
     | hour | minute | second => cases hf
@@ -319,12 +322,9 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
       | nil => intro h; cases h
   | negR | negN | absR | absN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | realToNumeric
   | bpcharToText | textToBpchar
-  | dateToTimestamp | timestampToDate | negIntervalOp | extractTimestamp _
-  | roundN1 | roundR1 | upper | lower =>
+  | timestampToDate | extractTimestamp _
+  | roundR1 | upper | lower =>
     exact strict1_ne_error _ (fun _ h => by cases h) xs
-  | addN | subN | mulN
-  | dateAddInterval | dateSubInterval | timestampAddInterval | timestampSubInterval
-  | dateAddInt4 | dateSubInt4 | addInterval | subInterval
   | substringFrom
   | lt _ | le _ | gt _ | ge _ | ne _ | concat =>
     exact strict2_ne_error _ (fun _ _ h => by cases h) xs
@@ -811,11 +811,11 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
     (hf : aggErrorFree f = true) (env : Unit) (xs : List (Args args)) :
     evalAgg env f xs ≠ .error () := by
   cases f with
-  | sum4 | sumR | avgR | statR _ => cases hf
-  | sum8 | sumN | avg4 | avg8 | avgN =>
+  | sum4 | sumR | sumN | avgR | avgN | statN _ | statR _ => cases hf
+  | sum8 | avg4 | avg8 =>
     simp only [evalAgg]
     split <;> (intro h; cases h)
-  | countStar | count _ | min | max | stat4 _ | stat8 _ | statN _ => intro h; cases h
+  | countStar | count _ | min | max | stat4 _ | stat8 _ => intro h; cases h
 
 end Postgres
 

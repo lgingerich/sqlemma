@@ -97,17 +97,65 @@ def addIntervalToTimestamp (ts : Int) (iv : Interval) : Int :=
   let day' : Int := addMonthsClamped day iv.months + iv.days
   day' * usecPerDay + tod + iv.usec
 
+/-- Minimum PostgreSQL `DATE` (`4713-01-01 BC`, astronomical year `-4712`; PostgreSQL manual §8.5). -/
+def dateMinDays : Int := daysFromCivil (-4712) 1 1
+
+/-- Maximum PostgreSQL `DATE` (`5874897-12-31 AD`; PostgreSQL manual §8.5). -/
+def dateMaxDays : Int := daysFromCivil 5874897 12 31
+
+/-- Minimum PostgreSQL `TIMESTAMP` (`4713-01-01 00:00:00 BC`; PostgreSQL manual §8.5). -/
+def tsMinUsec : Int := daysFromCivil (-4712) 1 1 * usecPerDay
+
+/-- Maximum PostgreSQL `TIMESTAMP` (`294276-12-31 23:59:59.999999 AD`; PostgreSQL manual §8.5). -/
+def tsMaxUsec : Int := (daysFromCivil 294276 12 31 + 1) * usecPerDay - 1
+
+/-- Whether `days` lies within PostgreSQL's `DATE` range (`4713-01-01 BC` .. `5874897-12-31 AD`). -/
+def isValidDate (days : Int) : Bool :=
+  decide (dateMinDays ≤ days ∧ days ≤ dateMaxDays)
+
+/-- Whether `ts` lies within PostgreSQL's `TIMESTAMP` range
+(`4713-01-01 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
+def isValidTimestamp (ts : Int) : Bool :=
+  decide (tsMinUsec ≤ ts ∧ ts ≤ tsMaxUsec)
+
+/-- Whether `iv` lies within PostgreSQL's `Interval` component bounds (`int32` months and days,
+`int64` microseconds; `datatype/timestamp.h`). -/
+def isValidInterval (iv : Interval) : Bool :=
+  decide (Int32.minValue.toInt ≤ iv.months ∧ iv.months ≤ Int32.maxValue.toInt ∧
+          Int32.minValue.toInt ≤ iv.days ∧ iv.days ≤ Int32.maxValue.toInt ∧
+          Int64.minValue.toInt ≤ iv.usec ∧ iv.usec ≤ Int64.maxValue.toInt)
+
+/-- Return `.ok (some days)` if `days` is a valid PostgreSQL `DATE`, else `.error ()`. -/
+def checkedDate (days : Int) : Except Unit (Option Int) :=
+  if isValidDate days then .ok (some days) else .error ()
+
+/-- Return `.ok (some ts)` if `ts` is a valid PostgreSQL `TIMESTAMP`, else `.error ()`. -/
+def checkedTimestamp (ts : Int) : Except Unit (Option Int) :=
+  if isValidTimestamp ts then .ok (some ts) else .error ()
+
+/-- Return `.ok (some iv)` if `iv` is a valid PostgreSQL `INTERVAL`, else `.error ()`. -/
+def checkedInterval (iv : Interval) : Except Unit (Option Interval) :=
+  if isValidInterval iv then .ok (some iv) else .error ()
+
 /-- Pad a natural number with leading `'0'`s to at least `width` characters. -/
 def padNat (width n : Nat) : String :=
   let s := Nat.repr n
   if s.length < width then String.ofList (List.replicate (width - s.length) '0') ++ s
   else s
 
-/-- Format a `date` (days since `2000-01-01`) as `YYYY-MM-DD`. Injective on `Int`. -/
-def formatDate (days : Int) : String :=
+/-- Format a `date` (days since `2000-01-01`) as `(YYYY-MM-DD, isBC)`.
+Years `y ≤ 0` are displayed as `1 - y` (PostgreSQL skips year 0: astronomical year `0` is `1 BC`). -/
+def formatDateCore (days : Int) : String × Bool :=
   let (y, m, d) := civilFromDays days
-  let yStr := if y < 0 then "-" ++ padNat 4 y.natAbs else padNat 4 y.toNat
-  s!"{yStr}-{padNat 2 m}-{padNat 2 d}"
+  let isBC := y ≤ 0
+  let dispY : Nat := if isBC then (1 - y).toNat else y.toNat
+  (s!"{padNat 4 dispY}-{padNat 2 m}-{padNat 2 d}", isBC)
+
+/-- Format a `date` (days since `2000-01-01`) as `YYYY-MM-DD` (or `YYYY-MM-DD BC` for years `≤ 0`,
+matching PostgreSQL ISO output). Injective on `Int`. -/
+def formatDate (days : Int) : String :=
+  let (core, isBC) := formatDateCore days
+  if isBC then core ++ " BC" else core
 
 /-- Whether `c` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`). -/
 def isAsciiSpace (c : Char) : Bool :=
@@ -124,14 +172,28 @@ where
       else (acc, count, c :: rest)
     | [] => (acc, count, [])
 
-/-- Parse an ISO date prefix `YYYY-M-D` / `YYYY-MM-DD` (1-or-2-digit month and day)
-into `(daysSince2000, rest)`, validating month `1..12` and day `1..daysInMonth y m`. -/
-def parseDateChars (cs : List Char) : Option (Int × List Char) :=
-  let (neg, cs) := match cs with
-    | '-' :: r => (true, r)
-    | r => (false, r)
+/-- Parse an optional trailing `"BC"` or `"AD"` era suffix (case-insensitive, with surrounding
+ASCII whitespace). Returns `some true` for BC, `some false` for AD or empty, and `none` for
+any other trailing text. -/
+def parseEraSuffix (cs : List Char) : Option Bool :=
+  let trimmed := ((cs.dropWhile isAsciiSpace).reverse.dropWhile isAsciiSpace).reverse
+  match trimmed with
+  | [] => some false
+  | [c1, c2] =>
+    let l1 := Char.toLower c1
+    let l2 := Char.toLower c2
+    if l1 == 'b' && l2 == 'c' then some true
+    else if l1 == 'a' && l2 == 'd' then some false
+    else none
+  | _ => none
+
+/-- Parse an ISO date prefix `YYYY-M-D` / `YYYY-MM-DD` (4+-digit positive year, 1-or-2-digit
+month and day) into `(year, month, day, rest)`. Rejects year `0` and `< 4`-digit years (such as
+2-digit years like `'99-01-08'`). Calendar day validity and PostgreSQL range bounds are checked
+by `resolveCivilDate` once any trailing `"BC"`/`"AD"` era suffix is known. -/
+def parseDateChars (cs : List Char) : Option (Nat × Nat × Nat × List Char) :=
   let (yVal, yDigits, cs) := parseDigits cs
-  if yDigits == 0 then none
+  if yDigits < 4 || yVal == 0 then none
   else match cs with
     | '-' :: r =>
       let (mVal, mDigits, r) := parseDigits r
@@ -140,29 +202,35 @@ def parseDateChars (cs : List Char) : Option (Int × List Char) :=
         | '-' :: r' =>
           let (dVal, dDigits, rest) := parseDigits r'
           if dDigits == 0 || dDigits > 2 then none
-          else
-            let y : Int := if neg then -(Int.ofNat yVal) else Int.ofNat yVal
-            if 1 ≤ mVal && mVal ≤ 12 && 1 ≤ dVal && dVal ≤ daysInMonth y mVal then
-              some (daysFromCivil y mVal dVal, rest)
-            else none
+          else some (yVal, mVal, dVal, rest)
         | _ => none
     | _ => none
 
-/-- Parse an ISO `DATE` string `YYYY-M-D` / `YYYY-MM-DD` (with optional leading/trailing
-ASCII whitespace) into proleptic Gregorian days since `2000-01-01` (PostgreSQL `date_in`). -/
-def parseDate (s : String) : Option Int :=
-  match parseDateChars (s.toList.dropWhile isAsciiSpace) with
-  | some (days, rest) =>
-    if (rest.dropWhile isAsciiSpace).isEmpty then some days else none
-  | none => none
+/-- Convert parsed positive `(yVal, mVal, dVal)` and `isBC` into proleptic Gregorian days since
+`2000-01-01`, validating month `1..12`, day `1..daysInMonth y mVal`, and PostgreSQL `DATE` range
+(`4713-01-01 BC` .. `5874897-12-31 AD`). -/
+def resolveCivilDate (yVal mVal dVal : Nat) (isBC : Bool) : Option Int :=
+  let y : Int := if isBC then 1 - Int.ofNat yVal else Int.ofNat yVal
+  if 1 ≤ mVal && mVal ≤ 12 && 1 ≤ dVal && dVal ≤ daysInMonth y mVal then
+    let days := daysFromCivil y mVal dVal
+    if isValidDate days then some days else none
+  else none
+
+/-- Parse an ISO `DATE` string `YYYY-M-D` / `YYYY-MM-DD` with optional trailing `BC`/`AD`
+(case-insensitive) and optional leading/trailing ASCII whitespace into proleptic Gregorian days
+since `2000-01-01` (PostgreSQL `date_in`). -/
+def parseDate (s : String) : Option Int := do
+  let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
+  let isBC ← parseEraSuffix rest
+  resolveCivilDate yVal mVal dVal isBC
 
 /-- Strip trailing `'0'` characters from a character list. -/
 def dropTrailingZeros (cs : List Char) : List Char :=
   (cs.reverse.dropWhile (· == '0')).reverse
 
 /-- Format a `timestamp` (microseconds since `2000-01-01 00:00:00`) as
-`YYYY-MM-DD HH:MM:SS` (or `YYYY-MM-DD HH:MM:SS.ffffff` with trailing fractional zeros
-stripped when sub-second microseconds are non-zero). Injective on `Int`. -/
+`YYYY-MM-DD HH:MM:SS[.ffffff][ BC]` with trailing fractional zeros stripped and any `" BC"`
+suffix placed at the end (matching PostgreSQL ISO output). Injective on `Int`. -/
 def formatTimestamp (ts : Int) : String :=
   let day : Int := Int.ediv ts usecPerDay
   let tod : Nat := (Int.emod ts usecPerDay).toNat
@@ -170,11 +238,14 @@ def formatTimestamp (ts : Int) : String :=
   let mm : Nat := (tod / 60000000) % 60
   let ss : Nat := (tod / 1000000) % 60
   let us : Nat := tod % 1000000
-  let base := s!"{formatDate day} {padNat 2 hh}:{padNat 2 mm}:{padNat 2 ss}"
-  if us == 0 then base
-  else
-    let frac := String.ofList (dropTrailingZeros (padNat 6 us).toList)
-    s!"{base}.{frac}"
+  let (dateCore, isBC) := formatDateCore day
+  let base := s!"{dateCore} {padNat 2 hh}:{padNat 2 mm}:{padNat 2 ss}"
+  let withFrac :=
+    if us == 0 then base
+    else
+      let frac := String.ofList (dropTrailingZeros (padNat 6 us).toList)
+      s!"{base}.{frac}"
+  if isBC then withFrac ++ " BC" else withFrac
 
 /-- Fields supported by `EXTRACT(field FROM date/timestamp)` (PostgreSQL manual §9.9.1). -/
 inductive DatePart where
@@ -196,7 +267,7 @@ Time-of-day parts (`hour`, `minute`, `second`) raise `feature_not_supported`
 def evalExtractDate (p : DatePart) (days : Int) : Except Unit (Option Numeric) :=
   let (y, m, d) := civilFromDays days
   match p with
-  | .year => .ok (some (.finite y 0))
+  | .year => .ok (some (.finite (if y ≤ 0 then y - 1 else y) 0))
   | .month => .ok (some (.finite (Int.ofNat m) 0))
   | .day => .ok (some (.finite (Int.ofNat d) 0))
   | .quarter => .ok (some (.finite (Int.ofNat ((m - 1) / 3 + 1)) 0))
@@ -211,7 +282,7 @@ def evalExtractTimestamp (p : DatePart) (ts : Int) : Numeric :=
   let tod : Nat := (Int.emod ts usecPerDay).toNat
   let (y, m, d) := civilFromDays day
   match p with
-  | .year => .finite y 0
+  | .year => .finite (if y ≤ 0 then y - 1 else y) 0
   | .month => .finite (Int.ofNat m) 0
   | .day => .finite (Int.ofNat d) 0
   | .quarter => .finite (Int.ofNat ((m - 1) / 3 + 1)) 0

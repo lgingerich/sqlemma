@@ -328,6 +328,32 @@ def evalRoundN2 (x : Numeric) (s : Int32) : Except Unit (Option Numeric) :=
       let q := roundHalfAwayFromZero coeff (10 ^ (scale + k))
       .ok (some (.finite (q * Int.ofNat (10 ^ k)) 0))
 
+/-- Maximum display scale of PostgreSQL `NUMERIC` (`NUMERIC_MAX_DISPLAY_SCALE = 16383`,
+PostgreSQL manual §8.1.2). -/
+def numericMaxScale : Nat := 16383
+
+/-- Maximum integer digits before the decimal point of PostgreSQL `NUMERIC` (`131072`,
+PostgreSQL manual §8.1.2). -/
+def numericMaxIntDigits : Nat := 131072
+
+/-- Whether a `Numeric` value is within PostgreSQL's `NUMERIC` limits (`scale ≤ 16383` and
+at most `131072` digits before the decimal point; `NaN` and `±Infinity` are always valid). -/
+def isValidNumeric : Numeric → Bool
+  | .posInf | .negInf | .nan => true
+  | .finite coeff scale =>
+    if scale > numericMaxScale then false
+    else if coeff == 0 then true
+    else
+      let mag := coeff.natAbs
+      -- Fast path: `2^435000 < 10^131072 ≤ 10^(131072 + scale)`.
+      if Nat.log2 mag < 435000 then true
+      else mag < 10 ^ (numericMaxIntDigits + scale)
+
+/-- Return `.ok (some n)` if `n` is within PostgreSQL's `NUMERIC` bounds, else `.error ()`
+(`numeric_value_out_of_range`, SQLSTATE 22003). -/
+def checkedNumeric (n : Numeric) : Except Unit (Option Numeric) :=
+  if isValidNumeric n then .ok (some n) else .error ()
+
 end Postgres
 
 end Sqlemma

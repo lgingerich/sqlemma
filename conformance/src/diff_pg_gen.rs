@@ -668,18 +668,11 @@ fn gen_numeric(
 ) -> String {
     let rec = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
     if ctx.is_error_free() {
-        return match ctx.rng.gen_range(8) {
+        return match ctx.rng.gen_range(5) {
             0 => format!("(+({}))", rec(ctx, ExprTy::Numeric)),
             1 => format!("(-({}))", rec(ctx, ExprTy::Numeric)),
             2 => format!("abs({})", rec(ctx, ExprTy::Numeric)),
-            3..=4 => {
-                let op = ctx.rng.pick(&["+", "-", "*"]);
-                let a = rec(ctx, ExprTy::Numeric);
-                let b = rec(ctx, ExprTy::Numeric);
-                format!("({a} {op} {b})")
-            }
-            5 => format!("round({})", rec(ctx, ExprTy::Numeric)),
-            6 => {
+            3 => {
                 let src_ty = match ctx.rng.gen_range(3) {
                     0 => ExprTy::Int4,
                     1 => ExprTy::Int8,
@@ -870,18 +863,8 @@ fn gen_date(
     subq_depth: usize,
 ) -> String {
     if ctx.is_error_free() {
-        return match ctx.rng.gen_range(3) {
-            0 => {
-                let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
-                let delta = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
-                format!("({dt} + {delta})")
-            }
-            1 => {
-                let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
-                let delta = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
-                format!("({dt} - {delta})")
-            }
-            _ => format!(
+        return if ctx.rng.gen_bool() {
+            format!(
                 "CAST({} AS DATE)",
                 gen_expr(
                     ctx,
@@ -892,7 +875,9 @@ fn gen_date(
                     d,
                     subq_depth
                 )
-            ),
+            )
+        } else {
+            gen_leaf(ctx, scope, outer_scopes, ExprTy::Date)
         };
     }
     match ctx.rng.gen_range(4) {
@@ -930,6 +915,9 @@ fn gen_timestamp(
     d: usize,
     subq_depth: usize,
 ) -> String {
+    if ctx.is_error_free() {
+        return gen_leaf(ctx, scope, outer_scopes, ExprTy::Timestamp);
+    }
     match ctx.rng.gen_range(4) {
         0 => {
             let ts = gen_expr(
@@ -1002,6 +990,9 @@ fn gen_interval(
     d: usize,
     subq_depth: usize,
 ) -> String {
+    if ctx.is_error_free() {
+        return gen_leaf(ctx, scope, outer_scopes, ExprTy::Interval);
+    }
     match ctx.rng.gen_range(3) {
         0 => format!(
             "(-({}))",
@@ -1339,7 +1330,7 @@ fn gen_agg(ctx: &mut GenCtx, scope: &Scope, ctes: &[CteDef], depth: usize) -> (S
         String::new()
     };
     let arg = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, &[], ctes, ty, depth, 0);
-    let choice = ctx.rng.gen_range(if ctx.is_error_free() { 13 } else { 16 });
+    let choice = ctx.rng.gen_range(if ctx.is_error_free() { 11 } else { 16 });
     let (call, ret_ty) = match choice {
         0 => ("count(*)".to_owned(), ExprTy::Int8),
         1 => (
@@ -1351,31 +1342,31 @@ fn gen_agg(ctx: &mut GenCtx, scope: &Scope, ctes: &[CteDef], depth: usize) -> (S
             ExprTy::Numeric,
         ),
         3 => (
-            format!("sum({distinct}{})", arg(ctx, ExprTy::Numeric)),
-            ExprTy::Numeric,
-        ),
-        4 => (
             format!("avg({distinct}{})", arg(ctx, ExprTy::Int4)),
             ExprTy::Numeric,
         ),
-        5 => (
+        4 => (
             format!("avg({distinct}{})", arg(ctx, ExprTy::Int8)),
             ExprTy::Numeric,
         ),
-        6 => (
-            format!("avg({distinct}{})", arg(ctx, ExprTy::Numeric)),
-            ExprTy::Numeric,
-        ),
-        7 => {
+        5 => {
             let idx = ctx.rng.gen_range(ExprTy::ORDERABLE.len());
             let t = ExprTy::ORDERABLE.get(idx).copied().unwrap_or(ExprTy::Int4);
             let fn_name = if ctx.rng.gen_bool() { "min" } else { "max" };
             (format!("{fn_name}({distinct}{})", arg(ctx, t)), t)
         }
-        8..=11 => gen_stat_agg(ctx, scope, ctes, depth),
-        12 => (
+        6..=9 => gen_stat_agg(ctx, scope, ctes, depth),
+        10 => (
             format!("count({distinct}{})", arg(ctx, ExprTy::Text)),
             ExprTy::Int8,
+        ),
+        11 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Numeric)),
+            ExprTy::Numeric,
+        ),
+        12 => (
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Numeric)),
+            ExprTy::Numeric,
         ),
         13 => (
             format!("sum({distinct}{})", arg(ctx, ExprTy::Int4)),
@@ -1399,7 +1390,7 @@ fn gen_stat_agg(
     ctes: &[CteDef],
     depth: usize,
 ) -> (String, ExprTy) {
-    let n_choices = if ctx.is_error_free() { 3 } else { 4 };
+    let n_choices = if ctx.is_error_free() { 2 } else { 4 };
     let (arg_ty, ret_ty, fns): (ExprTy, ExprTy, &[&str]) = match ctx.rng.gen_range(n_choices) {
         0 => (
             ExprTy::Int4,
@@ -1982,15 +1973,16 @@ fn gen_aligned_triple_plan(
     let (from_sql, from_scope) = gen_from_source(ctx, ctes, depth, 0);
     let wh = gen_correlated_where(ctx, &from_scope, outer_scopes, ctes, subq_depth);
     let e0 = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Int4, 1, 0);
-    let e1_raw = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Numeric, 1, 0);
     let e1 = if canonical_numeric {
         if ctx.is_error_free() {
-            format!("round({e1_raw})")
+            let i8_expr = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Int8, 1, 0);
+            format!("CAST({i8_expr} AS NUMERIC)")
         } else {
+            let e1_raw = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Numeric, 1, 0);
             format!("round({e1_raw}, 2)")
         }
     } else {
-        e1_raw
+        gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Numeric, 1, 0)
     };
     let e2 = gen_expr(ctx, &from_scope, outer_scopes, ctes, ExprTy::Text, 1, 0);
     format!("SELECT {e0} AS c0, {e1} AS c1, {e2} AS c2 FROM {from_sql}{wh}")

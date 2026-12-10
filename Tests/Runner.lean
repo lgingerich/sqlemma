@@ -683,7 +683,7 @@ def setupNumeric : List String :=
   = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"1.0"},2],[{"numeric":"1.00"},3],[null,4]],"types":["numeric","int4"]}}"#
 -- `numeric + int4` promotes `int4` to `numeric`
 #guard last (setupNumeric ++ [query (project (scan "n") [op "add" [col 0, col 1]]) 1])
-  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"3.0"}],[{"numeric":"4.00"}],[null]],"types":["numeric"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[{"numeric":"3.0"}],[{"numeric":"4.00"}],[null]],"types":["numeric"]}}"#
 -- `numeric + real` promotes `numeric` to `real`
 #guard last [query (select [op "add" [numeric "1.5", real "0.5"]]) 1]
   = r#"{"rows":{"errorFree":false,"rows":[[{"real":4611686018427387904}]],"types":["real"]}}"#
@@ -692,7 +692,7 @@ def setupNumeric : List String :=
   = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"1.0"}],[null]],"types":["numeric"]}}"#
 -- `SUM` and `AVG` on `numeric` (`select_div_scale`: `2.00 / 2 = 1.00000000000000000000`)
 #guard last (setupNumeric ++ [query (aggregate (scan "n") none [aggCall "sum" [0], aggCall "avg" [0]]) 2])
-  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"2.00"},{"numeric":"1.00000000000000000000"}]],"types":["numeric","numeric"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[{"numeric":"2.00"},{"numeric":"1.00000000000000000000"}]],"types":["numeric","numeric"]}}"#
 
 /-! ### `date`, `timestamp`, `interval`, and `extract` (M5.3) -/
 
@@ -708,7 +708,7 @@ def setupTemporal : List String :=
 -- TPC-H Q1 pattern: `date <= date '1998-12-01' - interval '90' day` (implicit `date → timestamp` promotion)
 #guard last (setupTemporal ++ [query (project (scan "d")
     [op "le" [col 0, op "sub" [date "1998-12-01", interval 0 90 0]]]) 1])
-  = r#"{"rows":{"errorFree":true,"rows":[[true],[false]],"types":["bool"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[true],[false]],"types":["bool"]}}"#
 -- `EXTRACT(YEAR FROM date)` returns `numeric`
 #guard last (setupTemporal ++ [query (project (scan "d") [op "extract_year" [col 0]]) 1])
   = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"1998"}],[{"numeric":"1998"}]],"types":["numeric"]}}"#
@@ -806,7 +806,7 @@ def setupTemporal : List String :=
 -- Single row: `var_pop = 0`, `stddev_samp = null`
 #guard answer (query (aggregate (values 1 [[numeric "5.0"]]) none
     [aggCall "var_pop" [0], aggCall "stddev_samp" [0]]) 2)
-  = r#"{"rows":{"errorFree":true,"rows":[[{"numeric":"0"},null]],"types":["numeric","numeric"]}}"#
+  = r#"{"rows":{"errorFree":false,"rows":[[{"numeric":"0"},null]],"types":["numeric","numeric"]}}"#
 -- Non-numeric argument rejected as `unsupported`
 #guard last (setupBpchar ++ [query (aggregate (scan "b") none [aggCall "stddev_samp" [0]]) 1])
   = unsupported "aggregate stddev_samp on bpchar"
@@ -858,14 +858,23 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
 
 /-! ### `errorFree` flag in `rows` responses (protocol 13) -/
 
--- Error-free query: projection with `opErrorFree = true` (`upper`, `concat`, `numeric + numeric`).
-#guard withT (query (project (scan "t") [col 0, call "upper" [col 1], op "add" [numeric "1.5", numeric "2.5"]]) 3)
-  = r#"{"rows":{"errorFree":true,"rows":[[1,"A",{"numeric":"4.0"}],[null,"B",{"numeric":"4.0"}],[3,null,{"numeric":"4.0"}],[1,"A",{"numeric":"4.0"}]],"types":["int","text","numeric"]}}"#
+-- Error-free query: projection with `opErrorFree = true` (`upper`, `abs(numeric)`).
+#guard withT (query (project (scan "t") [col 0, call "upper" [col 1], call "abs" [numeric "-1.5"]]) 3)
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"A",{"numeric":"1.5"}],[null,"B",{"numeric":"1.5"}],[3,null,{"numeric":"1.5"}],[1,"A",{"numeric":"1.5"}]],"types":["int","text","numeric"]}}"#
 -- Not error-free: division (`1 / x`), even when no row triggers division by zero.
 #guard withT (query (project (scan "t") [op "div" [int 1, col 0]]) 1)
   = r#"{"rows":{"errorFree":false,"rows":[[1],[null],[0],[1]],"types":["int"]}}"#
 -- Not error-free: scalar subquery (`errorOnMany`), even when it returns at most one row.
 #guard withT (query (select [scalarQ (select [int 42])]) 1)
   = r#"{"rows":{"errorFree":false,"rows":[[42]],"types":["int"]}}"#
+
+/-! ### Temporal literal bounds & BC parsing -/
+
+#guard answer (query (select [date "5874898-01-01"]) 1) = fail "invalid date literal 5874898-01-01"
+#guard answer (query (select [date "99-01-08"]) 1) = fail "invalid date literal 99-01-08"
+#guard answer (query (select [timestamp "300000-01-01 00:00:00"]) 1) = fail "invalid timestamp literal 300000-01-01 00:00:00"
+#guard answer (query (select [interval 0 2147483648 0]) 1) = fail "interval literal (0m, 2147483648d, 0us) is out of range"
+#guard answer (query (select [date "0001-12-22 BC", timestamp "0001-12-22 12:30:00.5 BC"]) 2)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"date":"0001-12-22 BC"},{"timestamp":"0001-12-22 12:30:00.5 BC"}]],"types":["date","timestamp"]}}"#
 
 end Sqlemma.Tests.Runner

@@ -137,47 +137,48 @@ def parseNumeric (s : String) : Option Numeric :=
         let coeff : Int := if p.neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
         some (.finite coeff (-netExp).toNat)
 
-/-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]]"` (or ISO `'T'`/`'t'`
-separator) into microseconds since `2000-01-01 00:00:00`. -/
-def parseTimestamp (s : String) : Option Int :=
-  match parseDateChars (s.toList.dropWhile isAsciiSpace) with
-  | some (days, rest) =>
-    if (rest.dropWhile isAsciiSpace).isEmpty then some (days * usecPerDay)
-    else match rest with
-      | sep :: r =>
-        if sep != ' ' && sep != 'T' && sep != 't' then none
-        else
-          let (hh, hDigits, r) := parseDigits r
-          if hDigits == 0 || hDigits > 2 || hh ≥ 24 then none
-          else match r with
-            | ':' :: r =>
-              let (mm, mDigits, r) := parseDigits r
-              if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
-              else match r with
-                | ':' :: r =>
-                  let (ss, sDigits, r) := parseDigits r
-                  if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
-                  else
-                    let fracOpt : Option Nat := match r with
-                      | r' =>
-                        if (r'.dropWhile isAsciiSpace).isEmpty then some 0
-                        else match r' with
-                          | '.' :: r'' =>
-                            let (fVal, fDigits, tail) := parseDigits r''
-                            if fDigits == 0 || fDigits > 6 || !(tail.dropWhile isAsciiSpace).isEmpty then none
-                            else some (fVal * (10 ^ (6 - fDigits)))
-                          | _ => none
-                    match fracOpt with
-                    | some us =>
-                      some (days * usecPerDay + Int.ofNat hh * usecPerHour +
-                        Int.ofNat mm * usecPerMin + Int.ofNat ss * usecPerSec + Int.ofNat us)
-                    | none => none
-                | _ => none
-            | _ => none
-      | [] => some (days * usecPerDay)
-  | none => none
+/-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]][ BC|AD]"` (or ISO `'T'`/`'t'`
+separator) into microseconds since `2000-01-01 00:00:00`, enforcing PostgreSQL's `TIMESTAMP` range
+(`4713-01-01 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
+def parseTimestamp (s : String) : Option Int := do
+  let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
+  if let some isBC := parseEraSuffix rest then
+    let days ← resolveCivilDate yVal mVal dVal isBC
+    let ts := days * usecPerDay
+    if isValidTimestamp ts then some ts else none
+  else match rest with
+    | sep :: r =>
+      if sep != ' ' && sep != 'T' && sep != 't' then none
+      else
+        let (hh, hDigits, r) := parseDigits r
+        if hDigits == 0 || hDigits > 2 || hh ≥ 24 then none
+        else match r with
+          | ':' :: r =>
+            let (mm, mDigits, r) := parseDigits r
+            if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
+            else match r with
+              | ':' :: r =>
+                let (ss, sDigits, r) := parseDigits r
+                if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
+                else
+                  let fracAndTail : Option (Nat × List Char) := match r with
+                    | '.' :: r'' =>
+                      let (fVal, fDigits, tail) := parseDigits r''
+                      if fDigits == 0 || fDigits > 6 then none
+                      else some (fVal * (10 ^ (6 - fDigits)), tail)
+                    | r' => some (0, r')
+                  let (us, tail) ← fracAndTail
+                  let isBC ← parseEraSuffix tail
+                  let days ← resolveCivilDate yVal mVal dVal isBC
+                  let ts := days * usecPerDay + Int.ofNat hh * usecPerHour +
+                    Int.ofNat mm * usecPerMin + Int.ofNat ss * usecPerSec + Int.ofNat us
+                  if isValidTimestamp ts then some ts else none
+              | _ => none
+          | _ => none
+    | [] => none
 
-/-- Parse an `INTERVAL` literal JSON object `{"months": ..., "days": ..., "usec": ...}`. -/
+/-- Parse an `INTERVAL` literal JSON object `{"months": ..., "days": ..., "usec": ...}`,
+enforcing PostgreSQL's `Interval` component bounds (`int32` months/days, `int64` usec). -/
 def parseInterval (j : Json) : ElabM Interval := do
   match j.getObj? with
   | .error _ => throw (.fail "an interval literal needs a JSON object")
@@ -185,7 +186,10 @@ def parseInterval (j : Json) : ElabM Interval := do
     if obj.size != 3 then
       throw (.fail "an interval literal needs exactly months, days, and usec")
     match j.getObjValAs? Int "months", j.getObjValAs? Int "days", j.getObjValAs? Int "usec" with
-    | .ok m, .ok d, .ok u => pure ⟨m, d, u⟩
+    | .ok m, .ok d, .ok u =>
+      let iv : Interval := ⟨m, d, u⟩
+      if isValidInterval iv then pure iv
+      else throw (.fail s!"interval literal ({m}m, {d}d, {u}us) is out of range")
     | _, _, _ => throw (.fail "an interval literal needs integer months, days, and usec")
 
 /-- A literal's value: a 64-bit or 32-bit JSON integer, a string, a Boolean, a

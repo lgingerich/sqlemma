@@ -133,7 +133,7 @@ fn reject_trailing_numeric_junk(tokens: &[TokenWithSpan]) -> std::result::Result
     let mut prev_was_number = false;
     for tws in tokens {
         if matches!(tws.token, Token::Number(_, true))
-            || (prev_was_number && matches!(tws.token, Token::Word(_)))
+            || (prev_was_number && matches!(&tws.token, Token::Word(w) if w.quote_style.is_none()))
         {
             return Err(Reject::Fail("trailing junk after numeric literal".into()));
         }
@@ -481,6 +481,7 @@ fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> 
         let ct = column_type(data_type)?;
         columns.push(Column {
             name: column,
+            ty: ct.ty,
             char_limit: ct.char_limit,
             numeric_mod: ct.numeric_mod,
         });

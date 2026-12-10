@@ -800,6 +800,9 @@ fn nested_grouping_fn(f: &Function) -> Option<(GroupingFnKind, Vec<Vec<&Expr>>)>
     let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
         return None;
     };
+    if ident.quote_style.is_some() {
+        return None;
+    }
     let kind = match ident_name(ident).as_str() {
         "rollup" => GroupingFnKind::Rollup,
         "cube" => GroupingFnKind::Cube,
@@ -1276,59 +1279,71 @@ fn classify_join(op: &JoinOperator) -> Result<JoinShape<'_>> {
     }
 }
 
-/// Combines `left` and `right` according to `shape`, emitting `DepJoin` when `use_dep_join`.
-#[allow(clippy::too_many_arguments)]
+/// How a join should be emitted once `LATERAL` resolution has decided between plain and
+/// dependent joins.
+#[derive(Clone, Copy)]
+enum JoinEmit<'a> {
+    Plain(JoinKind, Option<&'a JoinConstraint>),
+    Dep(DepJoinKind, Option<&'a JoinConstraint>),
+    Right(&'a JoinConstraint),
+}
+
+/// Combines `left` and `right` according to `emit`.
 fn combine_join(
     cat: &Catalog,
-    shape: JoinShape<'_>,
+    emit: JoinEmit<'_>,
     left: RawPlan,
     left_scope: Scope,
     right: RawPlan,
     right_scope: Scope,
-    use_dep_join: bool,
     lateral_depth: usize,
 ) -> Result<(RawPlan, Scope)> {
-    if let JoinShape::Right(constraint) = shape {
-        return right_outer_join(
-            cat,
-            left,
-            left_scope,
-            right,
-            right_scope,
-            constraint,
-            lateral_depth,
-        );
-    }
-    let scope_after = left_scope.concat(right_scope)?;
-    let (mut on, plan) = match shape {
-        JoinShape::Inner(constraint_on) => {
-            let on = match constraint_on {
+    let (scope_after, joined) = match emit {
+        JoinEmit::Right(constraint) => {
+            return right_outer_join(
+                cat,
+                left,
+                left_scope,
+                right,
+                right_scope,
+                constraint,
+                lateral_depth,
+            );
+        }
+        JoinEmit::Plain(kind, constraint) => {
+            let scope_after = left_scope.concat(right_scope)?;
+            let mut on = match constraint {
                 Some(c) => join_on(cat, &scope_after, c)?,
                 None => RawExpr::Lit(Literal::Bool(true)),
             };
-            (on, (JoinKind::Inner, Some(DepJoinKind::Inner)))
+            on.shift_by(1, lateral_depth);
+            (
+                scope_after,
+                RawPlan::Join {
+                    kind,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    on,
+                },
+            )
         }
-        JoinShape::Left(c) => (
-            join_on(cat, &scope_after, c)?,
-            (JoinKind::Left, Some(DepJoinKind::Left)),
-        ),
-        JoinShape::Full(c) => (join_on(cat, &scope_after, c)?, (JoinKind::Full, None)),
-        JoinShape::Right(_) => return fail("unexpected right join"),
-    };
-    on.shift_by(1, lateral_depth);
-    let joined = match (use_dep_join, plan) {
-        (true, (_, Some(kind))) => RawPlan::DepJoin {
-            kind,
-            left: Box::new(left),
-            right: Box::new(right),
-            on,
-        },
-        (_, (kind, _)) => RawPlan::Join {
-            kind,
-            left: Box::new(left),
-            right: Box::new(right),
-            on,
-        },
+        JoinEmit::Dep(kind, constraint) => {
+            let scope_after = left_scope.concat(right_scope)?;
+            let mut on = match constraint {
+                Some(c) => join_on(cat, &scope_after, c)?,
+                None => RawExpr::Lit(Literal::Bool(true)),
+            };
+            on.shift_by(1, lateral_depth);
+            (
+                scope_after,
+                RawPlan::DepJoin {
+                    kind,
+                    left: Box::new(left),
+                    right: Box::new(right),
+                    on,
+                },
+            )
+        }
     };
     Ok((joined, scope_after))
 }
@@ -1348,7 +1363,7 @@ fn table_with_joins(
     {
         refuse(*global, "join GLOBAL")?;
         let shape = classify_join(join_operator)?;
-        let (right, right_scope, use_dep_join) = if contains_lateral_factor(relation) {
+        let (right, right_scope, emit) = if contains_lateral_factor(relation) {
             let chained_outer =
                 lateral.map_or_else(|| env.outer.clone(), |l| Some(l.outer.clone()));
             let next_lateral = LateralCtx {
@@ -1357,29 +1372,44 @@ fn table_with_joins(
             };
             let (mut r, rs) = factor(env, relation, Some(&next_lateral))?;
             match shape {
-                JoinShape::Inner(_) | JoinShape::Left(_) => (r, rs, true),
-                JoinShape::Right(_) | JoinShape::Full(_) => {
+                JoinShape::Inner(c) => (r, rs, JoinEmit::Dep(DepJoinKind::Inner, c)),
+                JoinShape::Left(c) => (r, rs, JoinEmit::Dep(DepJoinKind::Left, Some(c))),
+                JoinShape::Right(c) => {
                     if r.reads_frame(0) {
                         return fail(
                             "the combining JOIN type must be INNER or LEFT for a LATERAL reference",
                         );
                     }
                     r.unshift(0);
-                    (r, rs, false)
+                    (r, rs, JoinEmit::Right(c))
+                }
+                JoinShape::Full(c) => {
+                    if r.reads_frame(0) {
+                        return fail(
+                            "the combining JOIN type must be INNER or LEFT for a LATERAL reference",
+                        );
+                    }
+                    r.unshift(0);
+                    (r, rs, JoinEmit::Plain(JoinKind::Full, Some(c)))
                 }
             }
         } else {
             let (r, rs) = factor(env, relation, lateral)?;
-            (r, rs, false)
+            let emit = match shape {
+                JoinShape::Inner(c) => JoinEmit::Plain(JoinKind::Inner, c),
+                JoinShape::Left(c) => JoinEmit::Plain(JoinKind::Left, Some(c)),
+                JoinShape::Full(c) => JoinEmit::Plain(JoinKind::Full, Some(c)),
+                JoinShape::Right(c) => JoinEmit::Right(c),
+            };
+            (r, rs, emit)
         };
         (plan, scope) = combine_join(
             env.cat,
-            shape,
+            emit,
             plan,
             scope,
             right,
             right_scope,
-            use_dep_join,
             lateral_depth,
         )?;
     }

@@ -15,6 +15,7 @@ fn columns(names: &[&str]) -> Vec<Column> {
         .iter()
         .map(|n| Column {
             name: (*n).to_owned(),
+            ty: TypeName::Int,
             char_limit: None,
             numeric_mod: None,
         })
@@ -795,9 +796,11 @@ fn skipped(reject: Reject) -> Action {
 fn create_table_and_insert() {
     let cat = catalog();
     let mut t3 = columns(&["x", "y", "z", "w"]);
-    if let Some(z) = t3.get_mut(2) {
-        z.char_limit = Some(CharLimit::Varchar(10));
-    }
+    t3[0].ty = TypeName::Int4;
+    t3[1].ty = TypeName::Text;
+    t3[2].ty = TypeName::Text;
+    t3[2].char_limit = Some(CharLimit::Varchar(10));
+    t3[3].ty = TypeName::Bool;
     assert_eq!(
         plan(
             &cat,
@@ -1478,6 +1481,9 @@ fn m3_4_target_plans() {
 fn numeric_types_and_literals() {
     let cat = catalog();
     let mut expected_cols = columns(&["a", "b", "c", "d"]);
+    for col in &mut expected_cols {
+        col.ty = TypeName::Numeric;
+    }
     expected_cols[1].numeric_mod = Some((12, 2));
     expected_cols[2].numeric_mod = Some((10, 0));
     assert_eq!(
@@ -2100,6 +2106,35 @@ fn grouping_sets_nested_rollup_and_cube() {
         panic!("expected LetRel for multi-branch grouping sets");
     };
     assert_eq!(count_union_branches(&body), 5);
+
+    // Quoted `"cube"(a)` and `"rollup"(a)` are regular function calls, NOT grouping sets.
+    for fn_name in ["cube", "rollup"] {
+        let sql = format!("SELECT count(*) FROM t1 GROUP BY \"{fn_name}\"(a)");
+        let plan = plan_of(&sql);
+        assert!(
+            matches!(
+                &plan,
+                RawPlan::Project { input, .. }
+                    if matches!(
+                        input.as_ref(),
+                        RawPlan::Aggregate {
+                            input: agg_in,
+                            group: Some(g),
+                            ..
+                        } if g.as_slice() == [0]
+                            && matches!(
+                                agg_in.as_ref(),
+                                RawPlan::Project { exprs, .. }
+                                    if matches!(
+                                        exprs.as_slice(),
+                                        [RawExpr::Call { func, .. }] if func == fn_name
+                                    )
+                            )
+                    )
+            ),
+            "quoted \"{fn_name}\"(a) must stay a function call, got {plan:?}"
+        );
+    }
 }
 
 #[test]
@@ -2149,12 +2184,14 @@ fn trailing_junk_after_numeric_literal_fails() {
         "SELECT 1e5",
         "SELECT 1::int",
         "SELECT 1 a",
+        r#"SELECT 1"a""#,
         "SELECT 1 + a FROM t1",
         "SELECT 1, a FROM t1",
         "SELECT 1.5e-2",
     ] {
         assert!(parse_statement(sql).is_ok(), "{sql}");
     }
+    assert!(query(r#"SELECT 1"a" ORDER BY "a""#).is_ok());
 }
 
 #[test]

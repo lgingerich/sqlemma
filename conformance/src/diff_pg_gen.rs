@@ -2753,6 +2753,86 @@ fn gen_chaos_lateral(ctx: &mut GenCtx) -> String {
     )
 }
 
+/// Build the `t1`/`t2` DDL and seeded `INSERT` setup statements for one generated case.
+fn build_table_setup(ctx: &mut GenCtx, chaos: bool) -> Vec<String> {
+    let ef = ctx.is_error_free();
+    let num_pool = if ef { NUMERIC_EF_VALS } else { NUMERIC_VALS };
+    let real_pool = if ef { REAL_EF_TABLE_VALS } else { REAL_VALS };
+    let date_pool = if ef { DATE_EF_VALS } else { DATE_VALS };
+    let ts_pool = if ef { TS_EF_VALS } else { TS_VALS };
+    let iv_pool = if ef { IV_EF_VALS } else { IV_VALS };
+
+    let mut setup = vec![
+        "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
+        "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
+    ];
+    let n1 = if chaos {
+        if ctx.rng.gen_range(8) == 0 {
+            0
+        } else {
+            2 + ctx.rng.gen_range(4)
+        }
+    } else if ef {
+        1 + ctx.rng.gen_range(5)
+    } else {
+        ctx.rng.gen_range(6)
+    };
+    if n1 > 0 {
+        let mut rows = Vec::with_capacity(n1);
+        for _ in 0..n1 {
+            rows.push(format!(
+                "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                ctx.rng.pick(INT4_VALS),
+                ctx.rng.pick(INT8_VALS),
+                ctx.rng.pick(num_pool),
+                ctx.rng.pick(real_pool),
+                ctx.rng.pick(TEXT_VALS),
+                ctx.rng.pick(BPCHAR_VALS),
+                ctx.rng.pick(BOOL_VALS),
+                ctx.rng.pick(date_pool),
+                ctx.rng.pick(ts_pool),
+                ctx.rng.pick(iv_pool),
+                ctx.rng.pick(INT2_VALS),
+                ctx.rng.pick(FLOAT4_TABLE_VALS),
+                ctx.rng.pick(TIME_VALS),
+            ));
+        }
+        setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
+    }
+    let n2 = if chaos {
+        if ctx.rng.gen_range(8) == 0 {
+            0
+        } else {
+            2 + ctx.rng.gen_range(4)
+        }
+    } else if ef {
+        1 + ctx.rng.gen_range(4)
+    } else {
+        ctx.rng.gen_range(5)
+    };
+    if n2 > 0 {
+        let mut rows = Vec::with_capacity(n2);
+        for _ in 0..n2 {
+            rows.push(format!(
+                "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                ctx.rng.pick(INT4_VALS),
+                ctx.rng.pick(INT8_VALS),
+                ctx.rng.pick(num_pool),
+                ctx.rng.pick(real_pool),
+                ctx.rng.pick(TEXT_VALS),
+                ctx.rng.pick(date_pool),
+                ctx.rng.pick(ts_pool),
+                ctx.rng.pick(iv_pool),
+                ctx.rng.pick(INT2_VALS),
+                ctx.rng.pick(FLOAT4_TABLE_VALS),
+                ctx.rng.pick(TIME_VALS),
+            ));
+        }
+        setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
+    }
+    setup
+}
+
 /// Generate `count` deterministic chaos falsification cases from `seed`: ~50% standard recursive
 /// `GenMode::All` queries and ~50% targeted low/zero-coverage LHS shapes (self-set-ops,
 /// right-nested inner joins, stacked filters, idempotent/tautological/erroring expressions, and
@@ -2761,63 +2841,7 @@ pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffC
     let mut ctx = GenCtx::new(seed, GenMode::All);
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let mut setup = vec![
-            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
-            "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
-        ];
-        let n1 = if ctx.rng.gen_range(8) == 0 {
-            0
-        } else {
-            2 + ctx.rng.gen_range(4)
-        };
-        if n1 > 0 {
-            let mut rows = Vec::with_capacity(n1);
-            for _ in 0..n1 {
-                rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                    ctx.rng.pick(INT4_VALS),
-                    ctx.rng.pick(INT8_VALS),
-                    ctx.rng.pick(NUMERIC_VALS),
-                    ctx.rng.pick(REAL_VALS),
-                    ctx.rng.pick(TEXT_VALS),
-                    ctx.rng.pick(BPCHAR_VALS),
-                    ctx.rng.pick(BOOL_VALS),
-                    ctx.rng.pick(DATE_VALS),
-                    ctx.rng.pick(TS_VALS),
-                    ctx.rng.pick(IV_VALS),
-                    ctx.rng.pick(INT2_VALS),
-                    ctx.rng.pick(FLOAT4_TABLE_VALS),
-                    ctx.rng.pick(TIME_VALS),
-                ));
-            }
-            setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
-        }
-        let n2 = if ctx.rng.gen_range(8) == 0 {
-            0
-        } else {
-            2 + ctx.rng.gen_range(4)
-        };
-        if n2 > 0 {
-            let mut rows = Vec::with_capacity(n2);
-            for _ in 0..n2 {
-                rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                    ctx.rng.pick(INT4_VALS),
-                    ctx.rng.pick(INT8_VALS),
-                    ctx.rng.pick(NUMERIC_VALS),
-                    ctx.rng.pick(REAL_VALS),
-                    ctx.rng.pick(TEXT_VALS),
-                    ctx.rng.pick(DATE_VALS),
-                    ctx.rng.pick(TS_VALS),
-                    ctx.rng.pick(IV_VALS),
-                    ctx.rng.pick(INT2_VALS),
-                    ctx.rng.pick(FLOAT4_TABLE_VALS),
-                    ctx.rng.pick(TIME_VALS),
-                ));
-            }
-            setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
-        }
-
+        let setup = build_table_setup(&mut ctx, true);
         let (query, ordered) = if i % 2 == 0 {
             gen_query(&mut ctx)
         } else {
@@ -2844,72 +2868,11 @@ pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffC
 fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
     let mut ctx = GenCtx::new(seed, mode);
     let ef = mode == GenMode::ErrorFree;
-    let num_pool = if ef { NUMERIC_EF_VALS } else { NUMERIC_VALS };
-    let real_pool = if ef { REAL_EF_TABLE_VALS } else { REAL_VALS };
-    let date_pool = if ef { DATE_EF_VALS } else { DATE_VALS };
-    let ts_pool = if ef { TS_EF_VALS } else { TS_VALS };
-    let iv_pool = if ef { IV_EF_VALS } else { IV_VALS };
     let prefix = if ef { "ef_fuzz" } else { "fuzz" };
 
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
-        let mut setup = vec![
-            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
-            "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
-        ];
-        let n1 = if ef {
-            1 + ctx.rng.gen_range(5)
-        } else {
-            ctx.rng.gen_range(6)
-        };
-        if n1 > 0 {
-            let mut rows = Vec::with_capacity(n1);
-            for _ in 0..n1 {
-                rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                    ctx.rng.pick(INT4_VALS),
-                    ctx.rng.pick(INT8_VALS),
-                    ctx.rng.pick(num_pool),
-                    ctx.rng.pick(real_pool),
-                    ctx.rng.pick(TEXT_VALS),
-                    ctx.rng.pick(BPCHAR_VALS),
-                    ctx.rng.pick(BOOL_VALS),
-                    ctx.rng.pick(date_pool),
-                    ctx.rng.pick(ts_pool),
-                    ctx.rng.pick(iv_pool),
-                    ctx.rng.pick(INT2_VALS),
-                    ctx.rng.pick(FLOAT4_TABLE_VALS),
-                    ctx.rng.pick(TIME_VALS),
-                ));
-            }
-            setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
-        }
-        let n2 = if ef {
-            1 + ctx.rng.gen_range(4)
-        } else {
-            ctx.rng.gen_range(5)
-        };
-        if n2 > 0 {
-            let mut rows = Vec::with_capacity(n2);
-            for _ in 0..n2 {
-                rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
-                    ctx.rng.pick(INT4_VALS),
-                    ctx.rng.pick(INT8_VALS),
-                    ctx.rng.pick(num_pool),
-                    ctx.rng.pick(real_pool),
-                    ctx.rng.pick(TEXT_VALS),
-                    ctx.rng.pick(date_pool),
-                    ctx.rng.pick(ts_pool),
-                    ctx.rng.pick(iv_pool),
-                    ctx.rng.pick(INT2_VALS),
-                    ctx.rng.pick(FLOAT4_TABLE_VALS),
-                    ctx.rng.pick(TIME_VALS),
-                ));
-            }
-            setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
-        }
-
+        let setup = build_table_setup(&mut ctx, false);
         let (query, ordered) = gen_query(&mut ctx);
         out.push(DiffCase {
             name: format!("{prefix}_{seed}_{i}"),

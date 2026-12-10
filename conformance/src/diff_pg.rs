@@ -30,13 +30,13 @@ use crate::raw::TypeName;
 use crate::runner::{Engine as _, EngineError, Runner};
 
 /// Sentinel emitted by `psql` for SQL `NULL` values.
-const PSQL_NULL_SENTINEL: &str = "__SQLEMMA_PG_NULL__";
+pub(crate) const PSQL_NULL_SENTINEL: &str = "__SQLEMMA_PG_NULL__";
 
 /// ASCII unit separator between columns in `psql` unaligned output.
-const PSQL_FIELD_SEP: char = '\x1f';
+pub(crate) const PSQL_FIELD_SEP: char = '\x1f';
 
 /// ASCII record separator between rows in `psql` unaligned output.
-const PSQL_RECORD_SEP: char = '\x1e';
+pub(crate) const PSQL_RECORD_SEP: char = '\x1e';
 
 /// Which differential suite(s) to run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,15 +303,21 @@ pub struct DiffMismatch {
     pub postgres: String,
 }
 
+/// Counters for `--rewrite` normalization checks shared by `diff-pg` reports.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RewriteStats {
+    pub rewritten_count: usize,
+    pub error_free_count: usize,
+    pub too_large: usize,
+}
+
 /// Aggregate summary of a `diff-pg` run.
 #[derive(Clone, Debug, Default)]
 pub struct DiffReport {
     pub passed: usize,
     pub error_free_count: usize,
     pub unexpected_not_error_free: Vec<String>,
-    pub rewritten_count: usize,
-    pub rewrite_error_free_count: usize,
-    pub rewrite_too_large: usize,
+    pub rewrite: RewriteStats,
     pub skipped_unsupported: usize,
     pub skipped_by_reason: BTreeMap<String, usize>,
     pub mismatches: Vec<DiffMismatch>,
@@ -456,49 +462,9 @@ pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
         },
         (Value::Int(n), Some(s)) => s.trim().parse::<i64>().is_ok_and(|p| p == *n),
         (Value::Float4(bits), Some(s)) => {
-            let r = f32::from_bits(bits.float4);
-            let trimmed = s.trim();
-            if r.is_nan() {
-                trimmed.eq_ignore_ascii_case("nan")
-            } else if r.is_infinite() {
-                if r.is_sign_positive() {
-                    trimmed.eq_ignore_ascii_case("infinity") || trimmed == "inf"
-                } else {
-                    trimmed.eq_ignore_ascii_case("-infinity") || trimmed == "-inf"
-                }
-            } else if let Ok(p) = trimmed.parse::<f32>() {
-                if p.is_nan() || p.is_infinite() {
-                    false
-                } else {
-                    let tol = 1e-6_f32 * r.abs().max(p.abs()).max(1.0);
-                    (r - p).abs() <= tol
-                }
-            } else {
-                false
-            }
+            floats_match(f64::from(f32::from_bits(bits.float4)), 1e-6, s)
         }
-        (Value::Real(bits), Some(s)) => {
-            let r = f64::from_bits(bits.real);
-            let trimmed = s.trim();
-            if r.is_nan() {
-                trimmed.eq_ignore_ascii_case("nan")
-            } else if r.is_infinite() {
-                if r.is_sign_positive() {
-                    trimmed.eq_ignore_ascii_case("infinity") || trimmed == "inf"
-                } else {
-                    trimmed.eq_ignore_ascii_case("-infinity") || trimmed == "-inf"
-                }
-            } else if let Ok(p) = trimmed.parse::<f64>() {
-                if p.is_nan() || p.is_infinite() {
-                    false
-                } else {
-                    let tol = 1e-12_f64 * r.abs().max(p.abs()).max(1.0);
-                    (r - p).abs() <= tol
-                }
-            } else {
-                false
-            }
-        }
+        (Value::Real(bits), Some(s)) => floats_match(f64::from_bits(bits.real), 1e-12, s),
         (Value::Numeric(n), Some(s)) => {
             let trimmed = s.trim();
             if n.numeric == "NaN" {
@@ -525,6 +491,28 @@ pub fn values_match(val: &Value, ty: TypeName, pg: Option<&str>) -> bool {
                 m == iv.interval.months && d == iv.interval.days && u == iv.interval.usec
             })
         }
+    }
+}
+
+fn floats_match(val: f64, rel_tol: f64, pg: &str) -> bool {
+    let trimmed = pg.trim();
+    if val.is_nan() {
+        trimmed.eq_ignore_ascii_case("nan")
+    } else if val.is_infinite() {
+        if val.is_sign_positive() {
+            trimmed.eq_ignore_ascii_case("infinity") || trimmed == "inf"
+        } else {
+            trimmed.eq_ignore_ascii_case("-infinity") || trimmed == "-inf"
+        }
+    } else if let Ok(p) = trimmed.parse::<f64>() {
+        if p.is_nan() || p.is_infinite() {
+            false
+        } else {
+            let tol = rel_tol * val.abs().max(p.abs()).max(1.0);
+            (val - p).abs() <= tol
+        }
+    } else {
+        false
     }
 }
 
@@ -804,7 +792,7 @@ pub fn run_cases<O: PgOracle>(
         if let Some(norm_eval) = norm {
             match norm_eval {
                 NormEval::TooLarge => {
-                    report.rewrite_too_large += 1;
+                    report.rewrite.too_large += 1;
                 }
                 NormEval::Done(sq_norm) => {
                     if let SqlemmaOutcome::Rows {
@@ -814,10 +802,10 @@ pub fn run_cases<O: PgOracle>(
                     } = &sq_norm
                     {
                         if *rewritten {
-                            report.rewritten_count += 1;
+                            report.rewrite.rewritten_count += 1;
                         }
                         if *error_free {
-                            report.rewrite_error_free_count += 1;
+                            report.rewrite.error_free_count += 1;
                         }
                     }
                     if !sqlemma_outcomes_bag_equal(&sq, &sq_norm) {

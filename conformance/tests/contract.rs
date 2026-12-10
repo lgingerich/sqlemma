@@ -1010,6 +1010,7 @@ fn rollup_and_grouping_sets_end_to_end() {
             .into_iter()
             .map(|n| Column {
                 name: n.into(),
+                ty: TypeName::Int4,
                 char_limit: None,
                 numeric_mod: None,
             })
@@ -1122,6 +1123,7 @@ fn grouping_sets_complementary_nulls_end_to_end() {
             .into_iter()
             .map(|n| Column {
                 name: n.into(),
+                ty: TypeName::Int4,
                 char_limit: None,
                 numeric_mod: None,
             })
@@ -1194,6 +1196,7 @@ fn runner_with_w() -> (Runner, conformance::frontend::Catalog) {
             .into_iter()
             .map(|n| Column {
                 name: n.into(),
+                ty: TypeName::Int4,
                 char_limit: None,
                 numeric_mod: None,
             })

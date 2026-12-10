@@ -227,15 +227,54 @@ impl RawExpr {
     #[must_use]
     pub fn reads(&self, frames: usize) -> (bool, bool) {
         let (mut here, mut outer) = (false, false);
-        let mut e = self.clone();
-        e.walk_mut(frames, &mut |depth, _, frames| {
-            if *depth == frames {
+        self.walk(frames, &mut |depth, _, frames| {
+            if depth == frames {
                 here = true;
-            } else if *depth > frames {
+            } else if depth > frames {
                 outer = true;
             }
         });
         (here, outer)
+    }
+
+    /// Calls `f(depth, index, frames)` on every column reference without mutating or cloning.
+    fn walk(&self, frames: usize, f: &mut impl FnMut(usize, usize, usize)) {
+        match self {
+            RawExpr::Col { depth, index } => f(*depth, *index, frames),
+            RawExpr::Lit(_) | RawExpr::Null(()) => {}
+            RawExpr::Op { args, .. } | RawExpr::Call { args, .. } => {
+                for a in args {
+                    a.walk(frames, f);
+                }
+            }
+            RawExpr::Cast { expr: a, .. } | RawExpr::Not(a) | RawExpr::IsNull(a) => {
+                a.walk(frames, f);
+            }
+            RawExpr::And(a, b)
+            | RawExpr::Or(a, b)
+            | RawExpr::Coalesce(a, b)
+            | RawExpr::Eq(a, b)
+            | RawExpr::NotDistinct(a, b) => {
+                a.walk(frames, f);
+                b.walk(frames, f);
+            }
+            RawExpr::Ite(a, b, c) => {
+                a.walk(frames, f);
+                b.walk(frames, f);
+                c.walk(frames, f);
+            }
+            RawExpr::InList { expr, list } => {
+                expr.walk(frames, f);
+                for a in list {
+                    a.walk(frames, f);
+                }
+            }
+            RawExpr::Scalar { plan, .. } => plan.walk(frames, f),
+            RawExpr::Quant { plan, pred, .. } => {
+                plan.walk(frames, f);
+                pred.walk(frames + 1, f);
+            }
+        }
     }
 
     /// Remap column indices of the current row frame (`depth == 0` at the root, adjusted across
@@ -319,13 +358,61 @@ impl RawPlan {
     #[must_use]
     pub fn reads_frame(&self, depth: usize) -> bool {
         let mut found = false;
-        let mut clone = self.clone();
-        clone.walk_mut(depth, &mut |d, _, frames| {
-            if *d == frames {
+        self.walk(depth, &mut |d, _, frames| {
+            if d == frames {
                 found = true;
             }
         });
         found
+    }
+
+    /// Read-only [`RawPlan::walk_mut`]: calls `f(depth, index, frames)` on every column reference
+    /// in the plan's expressions without cloning.
+    pub fn walk(&self, frames: usize, f: &mut impl FnMut(usize, usize, usize)) {
+        match self {
+            RawPlan::Scan(_) | RawPlan::RelRef { .. } => {}
+            RawPlan::Values { rows, .. } => {
+                for e in rows.iter().flatten() {
+                    e.walk(frames, f);
+                }
+            }
+            RawPlan::Filter { input, pred } => {
+                input.walk(frames, f);
+                pred.walk(frames + 1, f);
+            }
+            RawPlan::Project { input, exprs } => {
+                input.walk(frames, f);
+                for e in exprs {
+                    e.walk(frames + 1, f);
+                }
+            }
+            RawPlan::Join {
+                left, right, on, ..
+            } => {
+                left.walk(frames, f);
+                right.walk(frames, f);
+                on.walk(frames + 1, f);
+            }
+            RawPlan::DepJoin {
+                left, right, on, ..
+            } => {
+                left.walk(frames, f);
+                right.walk(frames + 1, f);
+                on.walk(frames + 1, f);
+            }
+            RawPlan::SetOp { left, right, .. } => {
+                left.walk(frames, f);
+                right.walk(frames, f);
+            }
+            RawPlan::Distinct(input)
+            | RawPlan::Limit { input, .. }
+            | RawPlan::Aggregate { input, .. }
+            | RawPlan::Window { input, .. } => input.walk(frames, f),
+            RawPlan::LetRel { bound, body } => {
+                bound.walk(frames, f);
+                body.walk(frames, f);
+            }
+        }
     }
 
     /// [`RawExpr::walk_mut`] over the plan's expressions: a node's expressions see its input

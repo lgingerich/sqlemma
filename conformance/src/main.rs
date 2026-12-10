@@ -372,9 +372,9 @@ fn print_regress_report(suite: DiffSuite, report: &diff_pg_regress::RegressRepor
     println!("pass                 {}", report.pass);
     println!("errorFree=true       {}", report.error_free_count);
     if rewrite {
-        println!("rewritten            {}", report.rewritten_count);
-        println!("rewrite errorFree    {}", report.rewrite_error_free_count);
-        println!("rewrite tooLarge     {}", report.rewrite_too_large);
+        println!("rewritten            {}", report.rewrite.rewritten_count);
+        println!("rewrite errorFree    {}", report.rewrite.error_free_count);
+        println!("rewrite tooLarge     {}", report.rewrite.too_large);
         println!(
             "rewrite_divergence   {}",
             report.count_kind(RegressFindingKind::RewriteDivergence)
@@ -475,9 +475,9 @@ fn run_diff_pg(
     println!("passed               {}", report.passed);
     println!("errorFree=true       {}", report.error_free_count);
     if rewrite {
-        println!("rewritten            {}", report.rewritten_count);
-        println!("rewrite errorFree    {}", report.rewrite_error_free_count);
-        println!("rewrite tooLarge     {}", report.rewrite_too_large);
+        println!("rewritten            {}", report.rewrite.rewritten_count);
+        println!("rewrite errorFree    {}", report.rewrite.error_free_count);
+        println!("rewrite tooLarge     {}", report.rewrite.too_large);
         println!(
             "rewrite_divergence   {}",
             report.count_kind(diff_pg::MismatchKind::RewriteDivergence)

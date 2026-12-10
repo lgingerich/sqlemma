@@ -2,8 +2,9 @@
 //! `sqlemma-run` and a live PostgreSQL instance (`conformance diff-pg --suite regress`).
 //!
 //! Each `.sql` file runs in an isolated `sqlemma-run` state and a single persistent `psql`
-//! transaction (`BEGIN; ... ROLLBACK;`) initialized with the 6 exact-type PostgreSQL regression
-//! fixture tables (`char_tbl`, `float8_tbl`, `int4_tbl`, `int8_tbl`, `text_tbl`, `varchar_tbl`).
+//! transaction (`BEGIN; ... ROLLBACK;`) initialized with the 7 exact-type PostgreSQL regression
+//! fixture tables (`char_tbl`, `float8_tbl`, `int2_tbl`, `int4_tbl`, `int8_tbl`, `text_tbl`,
+//! `varchar_tbl`).
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -13,20 +14,16 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use sqlparser::ast::Statement;
 
-use crate::diff_pg::{DiffPgError, PgOutcome, PsqlOracle, result_sets_match, rows_bag_equal};
-use crate::frontend::{
-    Action, Catalog, CatalogEntry, Changes, Reject, parse_statement, plan_statement,
+use crate::diff_pg::{
+    DiffPgError, PSQL_FIELD_SEP, PSQL_NULL_SENTINEL, PSQL_RECORD_SEP, PgOutcome, PsqlOracle,
+    RewriteStats, result_sets_match, rows_bag_equal,
 };
+use crate::frontend::{
+    Action, Catalog, CatalogEntry, Changes, Column, Edit, Reject, parse_statement, plan_statement,
+};
+use crate::protocol::Change;
+use crate::raw::TypeName;
 use crate::runner::{Engine as _, EngineError, Runner};
-
-/// Sentinel emitted by `psql` for SQL `NULL` values (must match `diff_pg.rs`).
-const PSQL_NULL_SENTINEL: &str = "__SQLEMMA_PG_NULL__";
-
-/// ASCII unit separator between columns in `psql` unaligned output.
-const PSQL_FIELD_SEP: char = '\x1f';
-
-/// ASCII record separator between rows in `psql` unaligned output.
-const PSQL_RECORD_SEP: char = '\x1e';
 
 /// Line sentinels framing each statement executed in the persistent `psql` session.
 const PSQL_OK_SENTINEL: &str = "__SQLEMMA_PG_OK_9b4e2a__";
@@ -68,10 +65,10 @@ pub const DEFAULT_REGRESS_FILES: &[&str] = &[
 ];
 
 /// Base fixture DDL/DML loaded into every regression file's `sqlemma-run`, `Catalog`, and `psql`
-/// session (matching `src/test/regress/sql/test_setup.sql` for the 6 exact-type tables).
+/// session (matching `src/test/regress/sql/test_setup.sql` for the 7 exact-type tables).
 ///
-/// Numeric literals are used for `float8_tbl`, `int4_tbl`, and `int8_tbl` so `sqlemma` accepts
-/// them identically to PostgreSQL, and `'abcd'` is used for the 4th row of `varchar_tbl`.
+/// Numeric literals are used for `float8_tbl`, `int2_tbl`, `int4_tbl`, and `int8_tbl` so `sqlemma`
+/// accepts them identically to PostgreSQL, and `'abcd'` is used for the 4th row of `varchar_tbl`.
 pub const BASE_FIXTURE_STMTS: &[&str] = &[
     "CREATE TABLE CHAR_TBL(f1 char(4))",
     "INSERT INTO CHAR_TBL (f1) VALUES ('a'), ('ab'), ('abcd'), ('abcd    ')",
@@ -149,9 +146,7 @@ pub struct RegressReport {
     pub skipped_non_utf8: usize,
     pub pass: usize,
     pub error_free_count: usize,
-    pub rewritten_count: usize,
-    pub rewrite_error_free_count: usize,
-    pub rewrite_too_large: usize,
+    pub rewrite: RewriteStats,
     pub unsupported: usize,
     pub unsupported_by_reason: BTreeMap<String, usize>,
     pub findings: Vec<RegressFinding>,
@@ -162,6 +157,16 @@ impl RegressReport {
     pub fn count_kind(&self, kind: RegressFindingKind) -> usize {
         self.findings.iter().filter(|f| f.kind == kind).count()
     }
+}
+
+/// Lexer state for [`split_pg_script`].
+enum LexMode {
+    Normal,
+    LineComment,
+    BlockComment(usize),
+    SingleQuote { escape: bool },
+    DoubleQuote,
+    DollarQuote(String),
 }
 
 /// Split a PostgreSQL regression script into meta-commands, `COPY ... FROM stdin` blocks,
@@ -182,235 +187,223 @@ pub fn split_pg_script(input: &str) -> Vec<PgScriptItem> {
     let mut buf = String::new();
     let mut has_code = false;
     let mut at_line_start = true;
-    let mut block_depth: usize = 0;
-    let mut in_line_comment = false;
-    let mut in_single_quote = false;
-    let mut escape_single_quote = false;
-    let mut in_double_quote = false;
-    let mut dollar_tag: Option<String> = None;
+    let mut mode = LexMode::Normal;
 
     while i < len {
         let Some(&b) = bytes.get(i) else {
             break;
         };
 
-        // Line comment: runs until newline.
-        if in_line_comment {
-            let ch = next_char(input, &mut i);
-            buf.push(ch);
-            if ch == '\n' {
-                in_line_comment = false;
-                at_line_start = true;
+        match &mut mode {
+            LexMode::LineComment => {
+                let ch = next_char(input, &mut i);
+                buf.push(ch);
+                if ch == '\n' {
+                    mode = LexMode::Normal;
+                    at_line_start = true;
+                }
             }
-            continue;
-        }
+            LexMode::BlockComment(depth) => {
+                if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    *depth += 1;
+                    buf.push_str("/*");
+                    i += 2;
+                    at_line_start = false;
+                } else if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    *depth -= 1;
+                    buf.push_str("*/");
+                    i += 2;
+                    at_line_start = false;
+                    if *depth == 0 {
+                        mode = LexMode::Normal;
+                    }
+                } else {
+                    let ch = next_char(input, &mut i);
+                    buf.push(ch);
+                    if ch == '\n' {
+                        at_line_start = true;
+                    }
+                }
+            }
+            LexMode::SingleQuote { escape } => {
+                if *escape && b == b'\\' && i + 1 < len {
+                    buf.push('\\');
+                    i += 1;
+                    let escaped = next_char(input, &mut i);
+                    buf.push(escaped);
+                    at_line_start = escaped == '\n';
+                } else if b == b'\'' {
+                    buf.push('\'');
+                    i += 1;
+                    if bytes.get(i) == Some(&b'\'') {
+                        buf.push('\'');
+                        i += 1;
+                    } else {
+                        mode = LexMode::Normal;
+                    }
+                    at_line_start = false;
+                } else {
+                    let ch = next_char(input, &mut i);
+                    buf.push(ch);
+                    at_line_start = ch == '\n';
+                }
+            }
+            LexMode::DoubleQuote => {
+                if b == b'"' {
+                    buf.push('"');
+                    i += 1;
+                    if bytes.get(i) == Some(&b'"') {
+                        buf.push('"');
+                        i += 1;
+                    } else {
+                        mode = LexMode::Normal;
+                    }
+                    at_line_start = false;
+                } else {
+                    let ch = next_char(input, &mut i);
+                    buf.push(ch);
+                    at_line_start = ch == '\n';
+                }
+            }
+            LexMode::DollarQuote(tag) => {
+                if b == b'$'
+                    && input
+                        .get(i..)
+                        .is_some_and(|rest| rest.starts_with(tag.as_str()))
+                {
+                    buf.push_str(tag);
+                    i += tag.len();
+                    mode = LexMode::Normal;
+                    at_line_start = false;
+                } else {
+                    let ch = next_char(input, &mut i);
+                    buf.push(ch);
+                    at_line_start = ch == '\n';
+                }
+            }
+            LexMode::Normal => {
+                // Top-level state: check for leading psql meta-command (`\...`) at start of a line.
+                if at_line_start {
+                    let ws_end = skip_horiz_ws(bytes, i);
+                    if bytes.get(ws_end) == Some(&b'\\') {
+                        // Flush any pending SQL statement before the meta-command.
+                        if has_code {
+                            let trimmed = buf.trim().to_owned();
+                            if !trimmed.is_empty() {
+                                items.push(PgScriptItem::Sql(trimmed));
+                            }
+                            buf.clear();
+                            has_code = false;
+                        } else {
+                            buf.clear();
+                        }
+                        let line_end = find_line_end(bytes, ws_end);
+                        let meta_line = input
+                            .get(ws_end..line_end)
+                            .unwrap_or("")
+                            .trim_end_matches('\r')
+                            .to_owned();
+                        items.push(PgScriptItem::Meta(meta_line));
+                        i = if bytes.get(line_end) == Some(&b'\n') {
+                            line_end + 1
+                        } else {
+                            line_end
+                        };
+                        at_line_start = true;
+                        continue;
+                    }
+                }
 
-        // Nested block comment: track `/*` and `*/`.
-        if block_depth > 0 {
-            if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                block_depth += 1;
-                buf.push_str("/*");
-                i += 2;
-                at_line_start = false;
-            } else if b == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                block_depth -= 1;
-                buf.push_str("*/");
-                i += 2;
-                at_line_start = false;
-            } else {
+                // Start of line comment `--`.
+                if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+                    mode = LexMode::LineComment;
+                    buf.push_str("--");
+                    i += 2;
+                    at_line_start = false;
+                    continue;
+                }
+
+                // Start of nested block comment `/*`.
+                if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    mode = LexMode::BlockComment(1);
+                    buf.push_str("/*");
+                    i += 2;
+                    at_line_start = false;
+                    continue;
+                }
+
+                // Start of single-quoted string (`'...'` or `E'...'` / `e'...'`).
+                if b == b'\'' {
+                    let escape = is_escape_string_prefix(&buf);
+                    mode = LexMode::SingleQuote { escape };
+                    buf.push('\'');
+                    i += 1;
+                    has_code = true;
+                    at_line_start = false;
+                    continue;
+                }
+
+                // Start of double-quoted identifier.
+                if b == b'"' {
+                    mode = LexMode::DoubleQuote;
+                    buf.push('"');
+                    i += 1;
+                    has_code = true;
+                    at_line_start = false;
+                    continue;
+                }
+
+                // Start of dollar-quoted string (`$tag$`).
+                if b == b'$'
+                    && let Some(tag) = match_dollar_tag(input, i)
+                {
+                    buf.push_str(&tag);
+                    i += tag.len();
+                    mode = LexMode::DollarQuote(tag);
+                    has_code = true;
+                    at_line_start = false;
+                    continue;
+                }
+
+                // Statement terminator `;`.
+                if b == b';' {
+                    i += 1;
+                    if has_code {
+                        let sql = buf.trim().to_owned();
+                        buf.clear();
+                        has_code = false;
+                        if is_copy_from_stdin(&sql) {
+                            // Advance past any trailing whitespace/comment on the same line as `;`.
+                            let line_end = find_line_end(bytes, i);
+                            i = if bytes.get(line_end) == Some(&b'\n') {
+                                line_end + 1
+                            } else {
+                                line_end
+                            };
+                            let rows_tsv = consume_copy_stdin_rows(input, &mut i);
+                            items.push(PgScriptItem::CopyStdin { sql, rows_tsv });
+                            at_line_start = true;
+                            continue;
+                        }
+                        if !sql.is_empty() {
+                            items.push(PgScriptItem::Sql(sql));
+                        }
+                    } else {
+                        buf.clear();
+                    }
+                    at_line_start = false;
+                    continue;
+                }
+
                 let ch = next_char(input, &mut i);
                 buf.push(ch);
                 if ch == '\n' {
                     at_line_start = true;
+                } else if !ch.is_ascii_whitespace() {
+                    has_code = true;
+                    at_line_start = false;
                 }
             }
-            continue;
-        }
-
-        // Single-quoted string (`'...'` or `E'...'`).
-        if in_single_quote {
-            if escape_single_quote && b == b'\\' && i + 1 < len {
-                buf.push('\\');
-                i += 1;
-                let escaped = next_char(input, &mut i);
-                buf.push(escaped);
-                at_line_start = escaped == '\n';
-                continue;
-            }
-            if b == b'\'' {
-                buf.push('\'');
-                i += 1;
-                if bytes.get(i) == Some(&b'\'') {
-                    buf.push('\'');
-                    i += 1;
-                } else {
-                    in_single_quote = false;
-                    escape_single_quote = false;
-                }
-                at_line_start = false;
-                continue;
-            }
-            let ch = next_char(input, &mut i);
-            buf.push(ch);
-            at_line_start = ch == '\n';
-            continue;
-        }
-
-        // Double-quoted identifier (`"..."`).
-        if in_double_quote {
-            if b == b'"' {
-                buf.push('"');
-                i += 1;
-                if bytes.get(i) == Some(&b'"') {
-                    buf.push('"');
-                    i += 1;
-                } else {
-                    in_double_quote = false;
-                }
-                at_line_start = false;
-                continue;
-            }
-            let ch = next_char(input, &mut i);
-            buf.push(ch);
-            at_line_start = ch == '\n';
-            continue;
-        }
-
-        // Dollar-quoted string (`$tag$...$tag$`).
-        if let Some(tag) = dollar_tag.as_deref() {
-            if b == b'$' && input.get(i..).is_some_and(|rest| rest.starts_with(tag)) {
-                buf.push_str(tag);
-                i += tag.len();
-                dollar_tag = None;
-                at_line_start = false;
-            } else {
-                let ch = next_char(input, &mut i);
-                buf.push(ch);
-                at_line_start = ch == '\n';
-            }
-            continue;
-        }
-
-        // Top-level state: check for leading psql meta-command (`\...`) at start of a line.
-        if at_line_start {
-            let ws_end = skip_horiz_ws(bytes, i);
-            if bytes.get(ws_end) == Some(&b'\\') {
-                // Flush any pending SQL statement before the meta-command.
-                if has_code {
-                    let trimmed = buf.trim().to_owned();
-                    if !trimmed.is_empty() {
-                        items.push(PgScriptItem::Sql(trimmed));
-                    }
-                    buf.clear();
-                    has_code = false;
-                } else {
-                    buf.clear();
-                }
-                let line_end = find_line_end(bytes, ws_end);
-                let meta_line = input
-                    .get(ws_end..line_end)
-                    .unwrap_or("")
-                    .trim_end_matches('\r')
-                    .to_owned();
-                items.push(PgScriptItem::Meta(meta_line));
-                i = if bytes.get(line_end) == Some(&b'\n') {
-                    line_end + 1
-                } else {
-                    line_end
-                };
-                at_line_start = true;
-                continue;
-            }
-        }
-
-        // Start of line comment `--`.
-        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            in_line_comment = true;
-            buf.push_str("--");
-            i += 2;
-            at_line_start = false;
-            continue;
-        }
-
-        // Start of nested block comment `/*`.
-        if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            block_depth = 1;
-            buf.push_str("/*");
-            i += 2;
-            at_line_start = false;
-            continue;
-        }
-
-        // Start of single-quoted string (`'...'` or `E'...'` / `e'...'`).
-        if b == b'\'' {
-            in_single_quote = true;
-            escape_single_quote = is_escape_string_prefix(&buf);
-            buf.push('\'');
-            i += 1;
-            has_code = true;
-            at_line_start = false;
-            continue;
-        }
-
-        // Start of double-quoted identifier.
-        if b == b'"' {
-            in_double_quote = true;
-            buf.push('"');
-            i += 1;
-            has_code = true;
-            at_line_start = false;
-            continue;
-        }
-
-        // Start of dollar-quoted string (`$tag$`).
-        if b == b'$'
-            && let Some(tag) = match_dollar_tag(input, i)
-        {
-            buf.push_str(&tag);
-            i += tag.len();
-            dollar_tag = Some(tag);
-            has_code = true;
-            at_line_start = false;
-            continue;
-        }
-
-        // Statement terminator `;`.
-        if b == b';' {
-            i += 1;
-            if has_code {
-                let sql = buf.trim().to_owned();
-                buf.clear();
-                has_code = false;
-                if is_copy_from_stdin(&sql) {
-                    // Advance past any trailing whitespace/comment on the same line as `;`.
-                    let line_end = find_line_end(bytes, i);
-                    i = if bytes.get(line_end) == Some(&b'\n') {
-                        line_end + 1
-                    } else {
-                        line_end
-                    };
-                    let rows_tsv = consume_copy_stdin_rows(input, &mut i);
-                    items.push(PgScriptItem::CopyStdin { sql, rows_tsv });
-                    at_line_start = true;
-                    continue;
-                }
-                if !sql.is_empty() {
-                    items.push(PgScriptItem::Sql(sql));
-                }
-            } else {
-                buf.clear();
-            }
-            at_line_start = false;
-            continue;
-        }
-
-        let ch = next_char(input, &mut i);
-        buf.push(ch);
-        if ch == '\n' {
-            at_line_start = true;
-        } else if !ch.is_ascii_whitespace() {
-            has_code = true;
-            at_line_start = false;
         }
     }
 
@@ -938,9 +931,9 @@ fn parse_copy_header(sql: &str) -> Option<CopyHeader> {
         {
             null_marker = inner.replace("''", "'");
             k += 2;
-            continue;
+        } else {
+            return None;
         }
-        k += 1;
     }
     Some(CopyHeader {
         table,
@@ -949,12 +942,38 @@ fn parse_copy_header(sql: &str) -> Option<CopyHeader> {
     })
 }
 
+fn is_numeric_type(ty: TypeName) -> bool {
+    matches!(
+        ty,
+        TypeName::Int
+            | TypeName::Int2
+            | TypeName::Int4
+            | TypeName::Float4
+            | TypeName::Real
+            | TypeName::Numeric
+    )
+}
+
 /// Convert a simple `COPY tbl [(cols)] FROM stdin` block into an `INSERT INTO tbl [(cols)] VALUES ...`
-/// SQL statement when `tbl` is a known table in `Catalog`.
-fn copy_stdin_to_insert(header: &CopyHeader, rows_tsv: &[String]) -> Option<String> {
+/// SQL statement using `table_cols` from `Catalog` so only numeric target columns emit bare
+/// numeric literals while `TEXT`/`BPCHAR` columns stay single-quoted.
+fn copy_stdin_to_insert(
+    header: &CopyHeader,
+    table_cols: &[Column],
+    rows_tsv: &[String],
+) -> Option<String> {
     if rows_tsv.is_empty() {
         return None;
     }
+    let target_types: Vec<TypeName> = if header.columns.is_empty() {
+        table_cols.iter().map(|c| c.ty).collect()
+    } else {
+        header
+            .columns
+            .iter()
+            .map(|name| table_cols.iter().find(|c| c.name == *name).map(|c| c.ty))
+            .collect::<Option<Vec<_>>>()?
+    };
     let mut sql = format!("INSERT INTO {}", header.table);
     if !header.columns.is_empty() {
         sql.push_str(" (");
@@ -975,7 +994,10 @@ fn copy_stdin_to_insert(header: &CopyHeader, rows_tsv: &[String]) -> Option<Stri
                 sql.push_str("NULL");
             } else {
                 let unescaped = unescape_pg_copy_field(field);
-                if is_bare_numeric_literal(&unescaped) {
+                let is_numeric_col = target_types
+                    .get(col_idx)
+                    .is_some_and(|&ty| is_numeric_type(ty));
+                if is_numeric_col && is_bare_numeric_literal(&unescaped) {
                     sql.push_str(&unescaped);
                 } else {
                     sql.push('\'');
@@ -1140,11 +1162,15 @@ impl PersistentPsqlSession {
     }
 
     fn read_framed_response(&mut self) -> Result<PgOutcome, DiffPgError> {
+        enum FrameState {
+            ReadingOutput,
+            SawOk(Option<usize>),
+            SawErr,
+        }
+
         let mut output_buf = String::new();
         let mut err_buf = String::new();
-        let mut saw_ok = false;
-        let mut ok_row_count: Option<usize> = None;
-        let mut saw_err = false;
+        let mut state = FrameState::ReadingOutput;
         let mut line = String::new();
         loop {
             line.clear();
@@ -1159,27 +1185,28 @@ impl PersistentPsqlSession {
             if trimmed == PSQL_END_SENTINEL {
                 break;
             }
-            if !saw_ok && !saw_err {
-                if let Some(rest) = trimmed.strip_prefix(PSQL_OK_SENTINEL)
-                    && (rest.is_empty() || rest.starts_with(' '))
-                {
-                    saw_ok = true;
-                    ok_row_count = rest.trim().parse::<usize>().ok();
-                    continue;
+            match state {
+                FrameState::ReadingOutput => {
+                    if let Some(rest) = trimmed.strip_prefix(PSQL_OK_SENTINEL)
+                        && (rest.is_empty() || rest.starts_with(' '))
+                    {
+                        state = FrameState::SawOk(rest.trim().parse::<usize>().ok());
+                    } else if trimmed == PSQL_ERR_SENTINEL {
+                        state = FrameState::SawErr;
+                    } else {
+                        output_buf.push_str(&line);
+                    }
                 }
-                if trimmed == PSQL_ERR_SENTINEL {
-                    saw_err = true;
-                    continue;
-                }
-                output_buf.push_str(&line);
-            } else if saw_err {
-                err_buf.push_str(&line);
+                FrameState::SawErr => err_buf.push_str(&line),
+                FrameState::SawOk(_) => {}
             }
         }
-        if saw_err {
-            Ok(PgOutcome::Error(err_buf.trim().to_owned()))
-        } else {
-            Ok(PgOutcome::Rows(parse_psql_rows(&output_buf, ok_row_count)))
+        match state {
+            FrameState::SawErr => Ok(PgOutcome::Error(err_buf.trim().to_owned())),
+            FrameState::SawOk(row_count) => {
+                Ok(PgOutcome::Rows(parse_psql_rows(&output_buf, row_count)))
+            }
+            FrameState::ReadingOutput => Ok(PgOutcome::Rows(parse_psql_rows(&output_buf, None))),
         }
     }
 }
@@ -1298,56 +1325,47 @@ fn record_unsupported(report: &mut RegressReport, reason: String) {
     *report.unsupported_by_reason.entry(reason).or_insert(0) += 1;
 }
 
-/// Apply one DDL/DML statement to `psql`, `sqlemma-run`, and `Catalog`, keeping all three in sync.
+/// Result of applying an already-planned DDL/DML change to both `psql` and `sqlemma-run`.
+enum DmlOutcome {
+    Applied,
+    PgRejected,
+    SqlemmaFailed,
+}
+
+/// Apply an already-planned `Action::Apply { change, edit }` to `psql`, `sqlemma-run`, and
+/// `Catalog`, keeping all three in sync.
 ///
 /// Runs `psql` first so intentionally invalid PG regress `INSERT`s roll back cleanly without
-/// mutating either engine. If `psql` succeeds and `sqlemma-run` rejects the change, poisons only
-/// `planned.changes` so later queries on that table are skipped rather than diverging.
-fn apply_dml_both(
+/// mutating either engine.
+fn exec_planned_dml(
     runner: &mut Runner,
     session: &mut PersistentPsqlSession,
     cat: &mut Catalog,
     pg_sql: &str,
-    sq_stmt: &Statement,
-) -> Result<(), DiffPgError> {
-    let planned = plan_statement(cat, sq_stmt);
-    match planned.action {
-        Action::Apply { change, edit } => {
-            if session.exec_dml(pg_sql)?.is_err() {
-                // PostgreSQL rejected the DDL/DML and rolled back its savepoint; leave sqlemma
-                // and Catalog untouched so both engines stay in sync.
-                return Ok(());
-            }
-            if let Some(ch) = change {
-                match runner.apply(&ch) {
-                    Ok(()) => cat.apply(edit),
-                    Err(
-                        EngineError::RuntimeError
-                        | EngineError::Unsupported(_)
-                        | EngineError::Fail(_)
-                        | EngineError::TooLarge,
-                    ) => {
-                        poison_scoped(cat, &planned.changes, pg_sql, "sqlemma apply failed");
-                    }
-                    Err(other) => return Err(DiffPgError::Runner(other)),
-                }
-            } else {
-                cat.apply(edit);
-            }
-        }
-        Action::Skip { reject, edit } => {
-            cat.apply(edit);
-            if !is_benign_pg_sql(pg_sql) {
-                let cause = match reject {
-                    Reject::Unsupported(r) => r,
-                    Reject::Fail(m) => m,
-                };
-                poison_scoped(cat, &planned.changes, pg_sql, &cause);
-            }
-        }
-        Action::Query(_) => {}
+    change: Option<Change>,
+    edit: Edit,
+) -> Result<DmlOutcome, DiffPgError> {
+    if session.exec_dml(pg_sql)?.is_err() {
+        return Ok(DmlOutcome::PgRejected);
     }
-    Ok(())
+    if let Some(ch) = change {
+        match runner.apply(&ch) {
+            Ok(()) => {
+                cat.apply(edit);
+                Ok(DmlOutcome::Applied)
+            }
+            Err(
+                EngineError::RuntimeError
+                | EngineError::Unsupported(_)
+                | EngineError::Fail(_)
+                | EngineError::TooLarge,
+            ) => Ok(DmlOutcome::SqlemmaFailed),
+            Err(other) => Err(DiffPgError::Runner(other)),
+        }
+    } else {
+        cat.apply(edit);
+        Ok(DmlOutcome::Applied)
+    }
 }
 
 /// Poison `changes` in `Catalog` without ever globally poisoning on benign PG control statements.
@@ -1374,7 +1392,15 @@ fn init_base_fixtures(
         let Ok(stmt) = parse_statement(stmt_sql) else {
             continue;
         };
-        apply_dml_both(runner, session, cat, stmt_sql, &stmt)?;
+        let planned = plan_statement(cat, &stmt);
+        if let Action::Apply { change, edit } = planned.action
+            && matches!(
+                exec_planned_dml(runner, session, cat, stmt_sql, change, edit)?,
+                DmlOutcome::SqlemmaFailed
+            )
+        {
+            poison_scoped(cat, &planned.changes, stmt_sql, "sqlemma apply failed");
+        }
     }
     Ok(())
 }
@@ -1445,8 +1471,13 @@ fn replay_one_file(
                             report,
                         )?;
                     }
-                    Action::Apply { .. } => {
-                        apply_dml_both(runner, &mut session, &mut cat, &sql, &normalized)?;
+                    Action::Apply { change, edit } => {
+                        if matches!(
+                            exec_planned_dml(runner, &mut session, &mut cat, &sql, change, edit)?,
+                            DmlOutcome::SqlemmaFailed
+                        ) {
+                            poison_scoped(&mut cat, &planned.changes, &sql, "sqlemma apply failed");
+                        }
                     }
                     Action::Skip { reject, edit } => {
                         cat.apply(edit);
@@ -1503,11 +1534,15 @@ fn handle_copy_stdin(
         }
         return Ok(());
     };
-    if !matches!(cat.get(&header.table), Some(CatalogEntry::Table(_))) {
+    let Some(CatalogEntry::Table(table_cols)) = cat.get(&header.table) else {
         cat.poison(&Changes::Tables(vec![header.table]), "COPY FROM stdin");
         return Ok(());
+    };
+    if rows_tsv.is_empty() {
+        return Ok(());
     }
-    let Some(insert_sql) = copy_stdin_to_insert(&header, rows_tsv) else {
+    let Some(insert_sql) = copy_stdin_to_insert(&header, table_cols, rows_tsv) else {
+        cat.poison(&Changes::Tables(vec![header.table]), "COPY FROM stdin");
         return Ok(());
     };
     let Ok(stmt) = parse_statement(&insert_sql) else {
@@ -1517,25 +1552,11 @@ fn handle_copy_stdin(
     let planned = plan_statement(cat, &stmt);
     match planned.action {
         Action::Apply { change, edit } => {
-            if session.exec_dml(&insert_sql)?.is_err() {
+            if !matches!(
+                exec_planned_dml(runner, session, cat, &insert_sql, change, edit)?,
+                DmlOutcome::Applied
+            ) {
                 cat.poison(&Changes::Tables(vec![header.table]), "COPY FROM stdin");
-                return Ok(());
-            }
-            if let Some(ch) = change {
-                match runner.apply(&ch) {
-                    Ok(()) => cat.apply(edit),
-                    Err(
-                        EngineError::RuntimeError
-                        | EngineError::Unsupported(_)
-                        | EngineError::Fail(_)
-                        | EngineError::TooLarge,
-                    ) => {
-                        cat.poison(&Changes::Tables(vec![header.table]), "COPY FROM stdin");
-                    }
-                    Err(other) => return Err(DiffPgError::Runner(other)),
-                }
-            } else {
-                cat.apply(edit);
             }
         }
         Action::Skip { .. } | Action::Query(_) => {
@@ -1663,14 +1684,14 @@ fn eval_and_compare_query(
     if let Some(norm_eval) = norm {
         match norm_eval {
             NormRegress::TooLarge => {
-                report.rewrite_too_large += 1;
+                report.rewrite.too_large += 1;
             }
             NormRegress::Rows(res_norm) => {
                 if res_norm.rewritten {
-                    report.rewritten_count += 1;
+                    report.rewrite.rewritten_count += 1;
                 }
                 if res_norm.error_free {
-                    report.rewrite_error_free_count += 1;
+                    report.rewrite.error_free_count += 1;
                 }
                 let bag_same = matches!(
                     &sq,
@@ -1957,6 +1978,7 @@ SELECT * FROM t;
         for tbl in [
             "char_tbl",
             "float8_tbl",
+            "int2_tbl",
             "int4_tbl",
             "int8_tbl",
             "text_tbl",
@@ -1967,5 +1989,73 @@ SELECT * FROM t;
                 "missing base fixture table {tbl}"
             );
         }
+    }
+
+    #[test]
+    fn parse_copy_header_rejects_non_null_options() {
+        let plain = parse_copy_header("COPY t FROM stdin").expect("plain COPY");
+        assert_eq!(plain.table, "t");
+        assert_eq!(plain.columns, Vec::<String>::new());
+        assert_eq!(plain.null_marker, "\\N");
+
+        let with_null =
+            parse_copy_header("COPY t (a, b) FROM stdin NULL ''").expect("COPY with NULL");
+        assert_eq!(with_null.table, "t");
+        assert_eq!(with_null.columns, vec!["a", "b"]);
+        assert_eq!(with_null.null_marker, "");
+
+        for unsupported_copy in [
+            "COPY t FROM stdin WITH (FORMAT csv)",
+            "COPY t FROM stdin CSV",
+            "COPY t FROM stdin BINARY",
+            "COPY t FROM stdin DELIMITER ','",
+            "COPY t FROM stdin HEADER",
+            "COPY t FROM stdin QUOTE '\"'",
+            "COPY t FROM stdin NULL '' DELIMITER ','",
+            "COPY t FROM stdin NULL",
+        ] {
+            assert!(
+                parse_copy_header(unsupported_copy).is_none(),
+                "expected None for `{unsupported_copy}`"
+            );
+        }
+    }
+
+    #[test]
+    fn copy_stdin_to_insert_quotes_numeric_looking_text_and_bpchar_columns() {
+        let mut cat = Catalog::default();
+        let create =
+            parse_statement("CREATE TABLE mix (id int4, code text, tag char(4), val numeric)")
+                .expect("parse");
+        if let Action::Apply { edit, .. } = plan_statement(&cat, &create).action {
+            cat.apply(edit);
+        }
+        let Some(CatalogEntry::Table(cols)) = cat.get("mix") else {
+            panic!("expected mix table");
+        };
+
+        let header = parse_copy_header("COPY mix FROM stdin").expect("header");
+        let insert = copy_stdin_to_insert(
+            &header,
+            cols,
+            &[
+                "42\t007\t123\t-1.5".to_owned(),
+                "\\N\t999\t\\N\t0".to_owned(),
+            ],
+        )
+        .expect("insert");
+        assert_eq!(
+            insert,
+            "INSERT INTO mix VALUES (42, '007', '123', -1.5), (NULL, '999', NULL, 0)"
+        );
+
+        // Explicit reordered column list resolves types by column name.
+        let header_cols = parse_copy_header("COPY mix (code, id) FROM stdin").expect("header");
+        let insert_cols =
+            copy_stdin_to_insert(&header_cols, cols, &["123\t456".to_owned()]).expect("insert");
+        assert_eq!(
+            insert_cols,
+            "INSERT INTO mix (code, id) VALUES ('123', 456)"
+        );
     }
 }

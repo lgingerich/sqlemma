@@ -450,6 +450,7 @@ where
     let workers = jobs.max(1).min(cases.len().max(1));
     let next = AtomicUsize::new(0);
     let mut indexed: Vec<(usize, FuzzCaseOutcome)> = Vec::with_capacity(cases.len());
+    let mut worker_panics = 0usize;
 
     thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
@@ -471,8 +472,9 @@ where
             }));
         }
         for handle in handles {
-            if let Ok(local) = handle.join() {
-                indexed.extend(local);
+            match handle.join() {
+                Ok(local) => indexed.extend(local),
+                Err(_) => worker_panics += 1,
             }
         }
     });
@@ -482,6 +484,13 @@ where
         cases: cases.len(),
         ..FuzzReport::default()
     };
+    for _ in 0..worker_panics {
+        report.failures.push(FuzzFailure {
+            case_name: "<worker panic>".to_owned(),
+            sql: String::new(),
+            reason: "worker thread panicked".to_owned(),
+        });
+    }
     for (idx, outcome) in indexed {
         let Some(case) = cases.get(idx) else {
             continue;
@@ -853,6 +862,24 @@ mod tests {
         assert!(fuzz_passed(&clean));
         let timeout_only = run_fuzz_cases(&cases[2..3], 1, 100, None, Fake::default);
         assert!(fuzz_passed(&timeout_only));
+    }
+
+    #[test]
+    fn run_fuzz_cases_records_worker_panic_as_failure() {
+        let cases = vec![DiffCase {
+            name: "panic_case".to_owned(),
+            setup: vec![],
+            query: "SELECT 1".to_owned(),
+            ordered: false,
+            expect_error_free: false,
+        }];
+        let report = run_fuzz_cases(&cases, 1, 100, None, || -> Fake {
+            panic!("simulated worker panic")
+        });
+        assert!(!fuzz_passed(&report));
+        assert_eq!(report.failures.len(), 1);
+        assert_eq!(report.failures[0].case_name, "<worker panic>");
+        assert_eq!(report.failures[0].reason, "worker thread panicked");
     }
 
     #[test]

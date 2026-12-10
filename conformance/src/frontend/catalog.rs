@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 
 use super::{Changes, Edit, Name, Result, fail, unsupported};
+use crate::raw::TypeName;
 
 /// Character length constraint on a string column (`VARCHAR(n)` or `CHAR(n)`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub enum CharLimit {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Column {
     pub name: Name,
+    /// The canonical wire type of this column.
+    pub ty: TypeName,
     /// For a `VARCHAR(n)` or `CHAR(n)` column, its length limit and padding rule.
     pub char_limit: Option<CharLimit>,
     /// For a `NUMERIC(p, s)` / `DECIMAL(p, s)` column, its `(precision, scale)` modifier.

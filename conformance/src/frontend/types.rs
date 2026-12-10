@@ -61,11 +61,14 @@ use crate::util::variant_name;
 )]
 pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
     match ty {
+        DataType::SmallInt(None) | DataType::Int2(None) => Ok(ColumnType::plain(TypeName::Int2)),
         DataType::Int(None) | DataType::Integer(None) | DataType::Int4(None) => {
             Ok(ColumnType::plain(TypeName::Int4))
         }
         DataType::BigInt(None) | DataType::Int8(None) => Ok(ColumnType::plain(TypeName::Int)),
-        DataType::Int(Some(_))
+        DataType::SmallInt(Some(_))
+        | DataType::Int2(Some(_))
+        | DataType::Int(Some(_))
         | DataType::Integer(Some(_))
         | DataType::Int4(Some(_))
         | DataType::BigInt(Some(_))
@@ -142,9 +145,7 @@ pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
         | DataType::TinyInt(..)
         | DataType::TinyIntUnsigned(..)
         | DataType::UTinyInt
-        | DataType::Int2(..)
         | DataType::Int2Unsigned(..)
-        | DataType::SmallInt(..)
         | DataType::SmallIntUnsigned(..)
         | DataType::USmallInt
         | DataType::MediumInt(..)

@@ -44,12 +44,13 @@ fn letter_type(letter: TypeLetter) -> TypeName {
 /// `int4`) or `numeric` under `T`, whose rendering is the same decimal text.
 fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
     match letter {
-        TypeLetter::Integer => matches!(ty, TypeName::Int | TypeName::Int4),
+        TypeLetter::Integer => matches!(ty, TypeName::Int | TypeName::Int2 | TypeName::Int4),
         TypeLetter::Text => matches!(
             ty,
             TypeName::Text
                 | TypeName::Bpchar
                 | TypeName::Int
+                | TypeName::Int2
                 | TypeName::Int4
                 | TypeName::Numeric
                 | TypeName::Date
@@ -116,6 +117,7 @@ fn render(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
     match (value, ty) {
         (Value::Null, _) => Some("NULL".to_owned()),
         (Value::Int(n), TypeName::Int) => Some(n.to_string()),
+        (Value::Int(n), TypeName::Int2) => i16::try_from(*n).ok().map(|v| v.to_string()),
         (Value::Int(n), TypeName::Int4) => i32::try_from(*n).ok().map(|v| v.to_string()),
         (Value::Real(RealBits { real }), TypeName::Real) => {
             Some(format!("{:.3}", f64::from_bits(*real)))

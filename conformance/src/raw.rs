@@ -13,6 +13,7 @@ use crate::util::write_wire_name;
 #[serde(rename_all = "lowercase")]
 pub enum TypeName {
     Int,
+    Int2,
     Int4,
     Text,
     Bool,
@@ -630,6 +631,7 @@ mod tests {
     #[test]
     fn type_names_display_as_on_the_wire() {
         assert_eq!(TypeName::Int.to_string(), "int");
+        assert_eq!(TypeName::Int2.to_string(), "int2");
         assert_eq!(TypeName::Int4.to_string(), "int4");
         assert_eq!(TypeName::Real.to_string(), "real");
         assert_eq!(TypeName::Bpchar.to_string(), "bpchar");

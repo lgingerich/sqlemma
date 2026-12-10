@@ -158,6 +158,7 @@ private theorem cmp_swap (t : Ty) (x y : Val t) : (cmp t x y).swap = cmp t y x :
   | int => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
   | text => exact cmpText_swap x.toList y.toList
   | bool => cases x <;> cases y <;> rfl
+  | int2 => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
   | int4 => exact (Std.OrientedOrd.eq_swap (a := y.toInt) (b := x.toInt)).symm
   | real => exact (Std.OrientedOrd.eq_swap (a := realOrderKey y) (b := realOrderKey x)).symm
   | bpchar => exact cmpText_swap (stripTrailingSpaces x).toList (stripTrailingSpaces y).toList
@@ -172,6 +173,7 @@ private theorem cmp_le_trans (t : Ty) (x y z : Val t) :
   | int => exact compareInt_le_trans x.toInt y.toInt z.toInt
   | text => exact cmpText_le_trans x.toList y.toList z.toList
   | bool => cases x <;> cases y <;> cases z <;> decide
+  | int2 => exact compareInt_le_trans x.toInt y.toInt z.toInt
   | int4 => exact compareInt_le_trans x.toInt y.toInt z.toInt
   | real => exact compareInt_le_trans (realOrderKey x) (realOrderKey y) (realOrderKey z)
   | bpchar =>
@@ -267,7 +269,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     (h : Row.hasNull (D := Postgres) xs = true) :
     evalOp env f xs = .ok none := by
   cases f with
-  | pos | pos4 | posR | posN =>
+  | pos | pos2 | pos4 | posR | posN =>
     cases xs with
     | cons x xs =>
       cases xs with
@@ -275,7 +277,10 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
         cases x with
         | none => rfl
         | some _ => cases h
-  | neg | neg4 | negR | negN | abs | abs4 | absR | absN | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
+  | neg | neg2 | neg4 | negR | negN | abs | abs2 | abs4 | absR | absN
+  | int2ToInt4 | int2ToInt | int2ToNumeric | int2ToReal
+  | int4ToInt2 | intToInt2 | numericToInt2 | realToInt2
+  | int4ToInt | int4ToReal | intToReal | intToInt4 | realToInt4 | realToInt
   | bpcharToText | textToBpchar | padBpchar _
   | int4ToNumeric | intToNumeric | numericToReal | numericToInt4 | numericToInt | realToNumeric
   | castNumeric _ _
@@ -283,6 +288,7 @@ private theorem opStrict_spec {args : List Ty} {ret : Ty} (f : Op args ret)
   | textToDate | roundN1 | roundR1 | upper | lower =>
     exact strict1_of_hasNull _ xs h
   | add | sub | mul | div | mod
+  | add2 | sub2 | mul2 | div2 | mod2
   | add4 | sub4 | mul4 | div4 | mod4
   | addR | subR | mulR | divR
   | addN | subN | mulN | divN | modN
@@ -299,9 +305,11 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     evalOp env f xs ≠ .error () := by
   cases f with
   | neg | add | sub | mul | div | mod
+  | neg2 | add2 | sub2 | mul2 | div2 | mod2 | abs2
   | neg4 | add4 | sub4 | mul4 | div4 | mod4 | abs | abs4
   | addR | subR | mulR | divR
   | addN | subN | mulN | divN | modN
+  | int4ToInt2 | intToInt2 | numericToInt2 | realToInt2
   | intToInt4 | realToInt4 | realToInt | padBpchar _
   | numericToReal | numericToInt4 | numericToInt | castNumeric _ _
   | dateToTimestamp
@@ -315,12 +323,14 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     | hour | minute | second => cases hf
     | year | month | day | quarter | dow | doy =>
       exact strict1_ne_error _ (fun _ h => by cases h) xs
-  | pos | pos4 | posR | posN =>
+  | pos | pos2 | pos4 | posR | posN =>
     cases xs with
     | cons x xs =>
       cases xs with
       | nil => intro h; cases h
-  | negR | negN | absR | absN | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | realToNumeric
+  | negR | negN | absR | absN
+  | int2ToInt4 | int2ToInt | int2ToNumeric | int2ToReal
+  | int4ToInt | int4ToReal | intToReal | int4ToNumeric | intToNumeric | realToNumeric
   | bpcharToText | textToBpchar
   | timestampToDate | extractTimestamp _
   | roundR1 | upper | lower =>
@@ -332,7 +342,7 @@ private theorem opErrorFree_spec {args : List Ty} {ret : Ty} (f : Op args ret)
 private theorem keyIsId_spec (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     (h : gkey t x = gkey t y) : x = y := by
   cases t with
-  | int | text | bool | int4 | date | timestamp => exact h
+  | int | text | bool | int2 | int4 | date | timestamp => exact h
   | real | bpchar | numeric | interval => cases ht
 
 private theorem cmpText_eq : ∀ (xs ys : List Char), cmpText xs ys = .eq → xs = ys
@@ -361,6 +371,11 @@ private theorem cmp_eq_of_keyIsId (t : Ty) (ht : keyIsId t = true) (x y : Val t)
     have hi : x.toInt = y.toInt :=
       (Std.LawfulEqCmp.compare_eq_iff_eq (a := x.toInt) (b := y.toInt)).mp h
     exact Int64.toInt_inj.mp hi
+  | int2 =>
+    simp only [cmp] at h
+    have hi : x.toInt = y.toInt :=
+      (Std.LawfulEqCmp.compare_eq_iff_eq (a := x.toInt) (b := y.toInt)).mp h
+    exact Int16.toInt_inj.mp hi
   | int4 =>
     simp only [cmp] at h
     have hi : x.toInt = y.toInt :=
@@ -392,6 +407,33 @@ private theorem countNonNull_perm {t : Ty} {xs ys : List (Args [t])}
       | cons b tb =>
         cases tb
         cases a <;> cases b <;> simp only [countNonNull]
+  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+
+private theorem sumCount2_perm {xs ys : List (Args [.int2])}
+    (h : xs.Perm ys) : sumCount2 xs = sumCount2 ys := by
+  induction h with
+  | nil => rfl
+  | cons a _ ih =>
+    cases a with
+    | cons a tail =>
+      cases tail
+      cases a <;> simp only [sumCount2, ih]
+  | swap a b l =>
+    cases a with
+    | cons a ta =>
+      cases ta
+      cases b with
+      | cons b tb =>
+        cases tb
+        rcases h : sumCount2 l with ⟨s, n⟩
+        cases a with
+        | none => cases b <;> rfl
+        | some x =>
+          cases b with
+          | none => rfl
+          | some y =>
+            simp only [sumCount2, h, Prod.mk.injEq]
+            exact ⟨by omega, trivial⟩
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
 private theorem sumCount4_perm {xs ys : List (Args [.int4])}
@@ -731,8 +773,8 @@ private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp ar
     (hf : aggDupInsensitive f = true) (env : Unit) (xs ys : List (Args args))
     (hmem : ∀ r, r ∈ xs ↔ r ∈ ys) : evalAgg env f xs = evalAgg env f ys := by
   cases f with
-  | countStar | count _ | sum4 | sum8 | sumR | sumN | avg4 | avg8 | avgR | avgN
-  | stat4 _ | stat8 _ | statN _ | statR _ => cases hf
+  | countStar | count _ | sum2 | sum4 | sum8 | sumR | sumN | avg2 | avg4 | avg8 | avgR | avgN
+  | stat2 _ | stat4 _ | stat8 _ | statN _ | statR _ => cases hf
   | min =>
     have ht : keyIsId ret = true := hf
     simp only [evalAgg]
@@ -794,12 +836,15 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   cases f with
   | countStar => simp only [evalAgg, hperm.length_eq]
   | count _ => simp only [evalAgg, countNonNull_perm hperm]
+  | sum2 => simp only [evalAgg, sumCount2_perm hperm]
   | sum4 => simp only [evalAgg, sumCount4_perm hperm]
   | sum8 => simp only [evalAgg, sumCount8_perm hperm]
   | sumN => simp only [evalAgg, sumCountN_perm hperm]
+  | avg2 => simp only [evalAgg, sumCount2_perm hperm]
   | avg4 => simp only [evalAgg, sumCount4_perm hperm]
   | avg8 => simp only [evalAgg, sumCount8_perm hperm]
   | avgN => simp only [evalAgg, sumCountN_perm hperm]
+  | stat2 _ => simp only [evalAgg, statCountInt_perm (t := .int2) Int16.toInt hperm]
   | stat4 _ => simp only [evalAgg, statCountInt_perm (t := .int4) Int32.toInt hperm]
   | stat8 _ => simp only [evalAgg, statCountInt_perm (t := .int) Int64.toInt hperm]
   | statN _ => simp only [evalAgg, statCountN_perm hperm]
@@ -811,11 +856,11 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
     (hf : aggErrorFree f = true) (env : Unit) (xs : List (Args args)) :
     evalAgg env f xs ≠ .error () := by
   cases f with
-  | sum4 | sumR | sumN | avgR | avgN | statN _ | statR _ => cases hf
-  | sum8 | avg4 | avg8 =>
+  | sum2 | sum4 | sumR | sumN | avgR | avgN | statN _ | statR _ => cases hf
+  | sum8 | avg2 | avg4 | avg8 =>
     simp only [evalAgg]
     split <;> (intro h; cases h)
-  | countStar | count _ | min | max | stat4 _ | stat8 _ => intro h; cases h
+  | countStar | count _ | min | max | stat2 _ | stat4 _ | stat8 _ => intro h; cases h
 
 end Postgres
 

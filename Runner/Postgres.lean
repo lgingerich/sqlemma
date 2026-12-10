@@ -7,11 +7,12 @@ import Sqlemma.Dialects.Postgres
 Type names, literals, implicit widening casts, explicit numeric casts, overload
 resolution and value rendering for the `Postgres` dialect.
 
-Numeric widening follows PostgreSQL's hierarchy `int4 < int (int8) < numeric < real (float8)`,
+Numeric widening follows PostgreSQL's hierarchy `int2 < int4 < int (int8) < numeric < real (float8)`,
 `bpchar` implicitly widens to `text` via `bpcharToText` (stripping trailing ASCII spaces),
 and `date` implicitly widens to `timestamp` via `dateToTimestamp`.
 Explicit casts (`CAST(e AS T)`, `e::T`) and `INSERT` assignment casts additionally
-allow narrowing numeric casts (`int → int4`, `numeric → int4`, `numeric → int`,
+allow narrowing numeric casts (`int4 → int2`, `int → int2`, `numeric → int2`, `real → int2`,
+`int → int4`, `numeric → int4`, `numeric → int`,
 `real → int4`, `real → int`, `real → numeric`), `text → bpchar`, `timestamp → date`,
 and `text → date`. Untyped string literals coerce to `date` or `timestamp` when
 compared with or paired against a `date` or `timestamp` expression (`coerceLit`).
@@ -34,6 +35,7 @@ open Sqlemma.Postgres
 /-- The canonical type names of the wire protocol. -/
 def ty : String → ElabM Ty
   | "int" => pure .int
+  | "int2" => pure .int2
   | "int4" => pure .int4
   | "text" => pure .text
   | "bool" => pure .bool
@@ -48,6 +50,7 @@ def ty : String → ElabM Ty
 /-- The canonical name of a type. -/
 def tyName : Ty → String
   | .int => "int"
+  | .int2 => "int2"
   | .int4 => "int4"
   | .text => "text"
   | .bool => "bool"
@@ -234,6 +237,11 @@ def lit : (t : Ty) → Json → ElabM (Val t)
       if Int64.minValue.toInt ≤ n ∧ n ≤ Int64.maxValue.toInt then pure (Int64.ofInt n)
       else throw (.fail s!"integer literal {n} is outside the 64-bit range")
     | .error _ => throw (.fail "an int literal needs a JSON integer")
+  | .int2, j => match j.getInt? with
+    | .ok n =>
+      if Int16.minValue.toInt ≤ n ∧ n ≤ Int16.maxValue.toInt then pure (Int16.ofInt n)
+      else throw (.fail s!"int2 literal {n} is outside the 16-bit range")
+    | .error _ => throw (.fail "an int2 literal needs a JSON integer")
   | .int4, j => match j.getInt? with
     | .ok n =>
       if Int32.minValue.toInt ≤ n ∧ n ≤ Int32.maxValue.toInt then pure (Int32.ofInt n)
@@ -280,10 +288,14 @@ def lit : (t : Ty) → Json → ElabM (Val t)
     | .error _ => throw (.fail "a timestamp literal needs a JSON string")
   | .interval, j => parseInterval j
 
-/-- Implicit widening casts of `Postgres`: numeric hierarchy `int4 → int → numeric → real`,
+/-- Implicit widening casts of `Postgres`: numeric hierarchy `int2 → int4 → int → numeric → real`,
 `bpchar → text` (strips trailing ASCII spaces, PostgreSQL `bpchar_text`), and
 `date → timestamp`. -/
 def promote : (t u : Ty) → Option (Op [t] u)
+  | .int2, .int4 => some .int2ToInt4
+  | .int2, .int => some .int2ToInt
+  | .int2, .numeric => some .int2ToNumeric
+  | .int2, .real => some .int2ToReal
   | .int4, .int => some .int4ToInt
   | .int4, .numeric => some .int4ToNumeric
   | .int, .numeric => some .intToNumeric
@@ -295,11 +307,16 @@ def promote : (t u : Ty) → Option (Op [t] u)
   | _, _ => none
 
 /-- Explicit (`CAST`) and assignment (`INSERT`) casts of `Postgres`:
-all widening casts (`promote`) plus checked numeric narrowing (`int → int4`, `numeric → int4`,
+all widening casts (`promote`) plus checked numeric narrowing (`int4 → int2`, `int → int2`,
+`numeric → int2`, `real → int2`, `int → int4`, `numeric → int4`,
 `numeric → int`, `real → int4`, `real → int`, `real → numeric`), `text → bpchar`,
 `timestamp → date`, and `text → date`. -/
 def explicitCast (t u : Ty) : Option (Op [t] u) :=
   promote t u <|> match t, u with
+    | .int4, .int2 => some .int4ToInt2
+    | .int, .int2 => some .intToInt2
+    | .numeric, .int2 => some .numericToInt2
+    | .real, .int2 => some .realToInt2
     | .int, .int4 => some .intToInt4
     | .numeric, .int4 => some .numericToInt4
     | .numeric, .int => some .numericToInt
@@ -331,12 +348,13 @@ def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
         throw (.fail s!"invalid timestamp literal {s}"))
   | _, _, _ => none
 
-/-- Numeric promotion rank (`int4 < int < numeric < real`), or `none` for non-numeric types. -/
+/-- Numeric promotion rank (`int2 < int4 < int < numeric < real`), or `none` for non-numeric types. -/
 def numRank : Ty → Option Nat
-  | .int4 => some 0
-  | .int => some 1
-  | .numeric => some 2
-  | .real => some 3
+  | .int2 => some 0
+  | .int4 => some 1
+  | .int => some 2
+  | .numeric => some 3
+  | .real => some 4
   | .text | .bool | .bpchar | .date | .timestamp | .interval => none
 
 /-- The common type of two operands of a comparison: widens numeric pairs via
@@ -391,6 +409,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
   match name, args with
   | "pos", [_] => do
     match ← arithTy args with
+    | .int2 => pure ⟨_, _, .pos2⟩
     | .int4 => pure ⟨_, _, .pos4⟩
     | .int => pure ⟨_, _, .pos⟩
     | .numeric => pure ⟨_, _, .posN⟩
@@ -399,6 +418,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
   | "neg", [some .interval] => pure ⟨_, _, .negIntervalOp⟩
   | "neg", [_] => do
     match ← arithTy args with
+    | .int2 => pure ⟨_, _, .neg2⟩
     | .int4 => pure ⟨_, _, .neg4⟩
     | .int => pure ⟨_, _, .neg⟩
     | .numeric => pure ⟨_, _, .negN⟩
@@ -406,10 +426,12 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | _ => pure ⟨_, _, .neg⟩
   | "add", [some .date, some .interval] => pure ⟨_, _, .dateAddInterval⟩
   | "add", [some .timestamp, some .interval] => pure ⟨_, _, .timestampAddInterval⟩
-  | "add", [some .date, some .int4] => pure ⟨_, _, .dateAddInt4⟩
+  | "add", [some .date, some .int4] | "add", [some .date, some .int2] =>
+    pure ⟨_, _, .dateAddInt4⟩
   | "add", [some .interval, some .interval] => pure ⟨_, _, .addInterval⟩
   | "add", [_, _] => do
     match ← arithTy args with
+    | .int2 => pure ⟨_, _, .add2⟩
     | .int4 => pure ⟨_, _, .add4⟩
     | .int => pure ⟨_, _, .add⟩
     | .numeric => pure ⟨_, _, .addN⟩
@@ -417,11 +439,13 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | _ => pure ⟨_, _, .add⟩
   | "sub", [some .date, some .interval] => pure ⟨_, _, .dateSubInterval⟩
   | "sub", [some .timestamp, some .interval] => pure ⟨_, _, .timestampSubInterval⟩
-  | "sub", [some .date, some .int4] => pure ⟨_, _, .dateSubInt4⟩
+  | "sub", [some .date, some .int4] | "sub", [some .date, some .int2] =>
+    pure ⟨_, _, .dateSubInt4⟩
   | "sub", [some .date, some .date] => pure ⟨_, _, .dateSubDate⟩
   | "sub", [some .interval, some .interval] => pure ⟨_, _, .subInterval⟩
   | "sub", [_, _] => do
     match ← arithTy args with
+    | .int2 => pure ⟨_, _, .sub2⟩
     | .int4 => pure ⟨_, _, .sub4⟩
     | .int => pure ⟨_, _, .sub⟩
     | .numeric => pure ⟨_, _, .subN⟩
@@ -429,6 +453,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | _ => pure ⟨_, _, .sub⟩
   | "mul", [_, _] => do
     match ← arithTy args with
+    | .int2 => pure ⟨_, _, .mul2⟩
     | .int4 => pure ⟨_, _, .mul4⟩
     | .int => pure ⟨_, _, .mul⟩
     | .numeric => pure ⟨_, _, .mulN⟩
@@ -436,6 +461,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | _ => pure ⟨_, _, .mul⟩
   | "div", [_, _] => do
     match ← arithTy args with
+    | .int2 => pure ⟨_, _, .div2⟩
     | .int4 => pure ⟨_, _, .div4⟩
     | .int => pure ⟨_, _, .div⟩
     | .numeric => pure ⟨_, _, .divN⟩
@@ -443,6 +469,7 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | _ => pure ⟨_, _, .div⟩
   | "mod", [_, _] => do
     match ← arithTy args with
+    | .int2 => pure ⟨_, _, .mod2⟩
     | .int4 => pure ⟨_, _, .mod4⟩
     | .int => pure ⟨_, _, .mod⟩
     | .numeric => pure ⟨_, _, .modN⟩
@@ -477,6 +504,7 @@ def resolveFn (fn : String) (args : List (Option Ty)) :
   | "round", [some .real] => pure ⟨_, _, .roundR1⟩
   | "round", [_] => pure ⟨_, _, .roundN1⟩
   | "round", [_, _] => pure ⟨_, _, .roundN2⟩
+  | "abs", [some .int2] => pure ⟨_, _, .abs2⟩
   | "abs", [some .int4] => pure ⟨_, _, .abs4⟩
   | "abs", [some .int] => pure ⟨_, _, .abs⟩
   | "abs", [some .real] => pure ⟨_, _, .absR⟩
@@ -509,11 +537,13 @@ def resolveAgg (name : String) (args : List Ty) :
   match name, args with
   | "countStar", [] => pure ⟨.int, .countStar⟩
   | "count", [t] => pure ⟨.int, .count t⟩
+  | "sum", [.int2] => pure ⟨.int, .sum2⟩
   | "sum", [.int4] => pure ⟨.int, .sum4⟩
   | "sum", [.int] => pure ⟨.numeric, .sum8⟩
   | "sum", [.real] => pure ⟨.real, .sumR⟩
   | "sum", [.numeric] => pure ⟨.numeric, .sumN⟩
   | "sum", [t] => throw (.unsupported s!"aggregate sum on {tyName t}")
+  | "avg", [.int2] => pure ⟨.numeric, .avg2⟩
   | "avg", [.int4] => pure ⟨.numeric, .avg4⟩
   | "avg", [.int] => pure ⟨.numeric, .avg8⟩
   | "avg", [.real] => pure ⟨.real, .avgR⟩
@@ -527,6 +557,7 @@ def resolveAgg (name : String) (args : List Ty) :
     match parseStatKind name with
     | some k =>
       match t with
+      | .int2 => pure ⟨.numeric, .stat2 k⟩
       | .int4 => pure ⟨.numeric, .stat4 k⟩
       | .int => pure ⟨.numeric, .stat8 k⟩
       | .numeric => pure ⟨.numeric, .statN k⟩
@@ -541,6 +572,7 @@ def resolveAgg (name : String) (args : List Ty) :
 `{"interval": {"months": ..., "days": ..., "usec": ...}}`. -/
 def render : (t : Ty) → Val t → Json
   | .int, v => .num (Int64.toInt v)
+  | .int2, v => .num (Int16.toInt v)
   | .int4, v => .num (Int32.toInt v)
   | .text, v => .str v
   | .bool, v => .bool v

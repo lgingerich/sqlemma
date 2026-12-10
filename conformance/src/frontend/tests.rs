@@ -908,13 +908,16 @@ fn column_type_of(ty: &str) -> std::result::Result<TypeName, Reject> {
 
 #[test]
 fn int4_and_int8_map_to_distinct_wire_types() {
+    for ty in ["SMALLINT", "INT2"] {
+        assert_eq!(column_type_of(ty), Ok(TypeName::Int2), "{ty}");
+    }
     for ty in ["INT", "INTEGER", "INT4"] {
         assert_eq!(column_type_of(ty), Ok(TypeName::Int4), "{ty}");
     }
     for ty in ["INT8", "BIGINT"] {
         assert_eq!(column_type_of(ty), Ok(TypeName::Int), "{ty}");
     }
-    for ty in ["INT(4)", "INT4(4)", "INT8(4)"] {
+    for ty in ["SMALLINT(4)", "INT2(4)", "INT(4)", "INT4(4)", "INT8(4)"] {
         assert_eq!(
             column_type_of(ty),
             Err(Reject::Unsupported("type with display width".into())),

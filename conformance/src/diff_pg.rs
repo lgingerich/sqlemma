@@ -1340,6 +1340,88 @@ pub fn boundary_cases() -> Vec<DiffCase> {
              ORDER BY a.k NULLS LAST",
             true,
         ),
+        case(
+            "int2_arithmetic_and_promotion",
+            &[
+                "CREATE TABLE t(x SMALLINT, y SMALLINT)",
+                "INSERT INTO t VALUES (0, 1), (1234, -1234), (32767, 0), (-32768, 1), (NULL, 5)",
+            ],
+            "SELECT x, +x, x + 1, x * 2, x = 32768, CAST(x AS INT), CAST(x AS BIGINT), \
+             CAST(x AS NUMERIC), CAST(x AS DOUBLE PRECISION) FROM t ORDER BY x NULLS LAST",
+            true,
+        ),
+        case(
+            "int2_add_overflow",
+            &[
+                "CREATE TABLE t(x SMALLINT, y SMALLINT)",
+                "INSERT INTO t VALUES (32767, 1)",
+            ],
+            "SELECT x + y FROM t",
+            false,
+        ),
+        case(
+            "int2_neg_min_overflow",
+            &[
+                "CREATE TABLE t(x SMALLINT)",
+                "INSERT INTO t VALUES (-32768)",
+            ],
+            "SELECT -x FROM t",
+            false,
+        ),
+        case(
+            "int2_abs_min_overflow",
+            &[
+                "CREATE TABLE t(x SMALLINT)",
+                "INSERT INTO t VALUES (-32768)",
+            ],
+            "SELECT abs(x) FROM t",
+            false,
+        ),
+        case(
+            "int2_div_min_by_neg1_overflow",
+            &[
+                "CREATE TABLE t(x SMALLINT, y SMALLINT)",
+                "INSERT INTO t VALUES (-32768, -1)",
+            ],
+            "SELECT x / y FROM t",
+            false,
+        ),
+        case(
+            "int2_mod_min_by_neg1_is_zero",
+            &[
+                "CREATE TABLE t(x SMALLINT, y SMALLINT)",
+                "INSERT INTO t VALUES (-32768, -1), (7, 3), (-7, 3), (NULL, 2)",
+            ],
+            "SELECT x, y, x % y FROM t ORDER BY x NULLS LAST",
+            true,
+        ),
+        case(
+            "int2_narrowing_casts_and_rounding",
+            &[
+                "CREATE TABLE t(n NUMERIC, r DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (2.5, 2.5), (3.5, 3.5), (-2.5, -2.5), (32767.4, 32767.0), (-32768.4, -32768.0), (NULL, NULL)",
+            ],
+            "SELECT CAST(n AS SMALLINT), CAST(r AS SMALLINT) FROM t ORDER BY n NULLS LAST",
+            true,
+        ),
+        case(
+            "int2_aggregates_and_date_arith",
+            &[
+                "CREATE TABLE t(x SMALLINT, d DATE)",
+                "INSERT INTO t VALUES (10, DATE '2024-01-01'), (20, DATE '2024-01-10'), (-30, DATE '2024-02-01'), (NULL, NULL)",
+            ],
+            "SELECT sum(x), avg(x), stddev_samp(x), var_pop(x), min(x), max(x), count(x) FROM t",
+            false,
+        ),
+        case(
+            "int2_date_round_substring",
+            &[
+                "CREATE TABLE t(x SMALLINT, d DATE, n NUMERIC, s TEXT)",
+                "INSERT INTO t VALUES (2, DATE '2024-01-01', 12.3456, 'abcdef')",
+            ],
+            "SELECT d + x, d - x, round(n, x), substring(s FROM x FOR x) FROM t",
+            false,
+        ),
     ]
 }
 
@@ -1348,6 +1430,10 @@ pub fn boundary_cases() -> Vec<DiffCase> {
 /// fails (`opErrorFree = true` / `aggErrorFree = true`) over adversarial table rows. Any runtime
 /// error from real PostgreSQL is reported as [`MismatchKind::ErrorFreeSoundnessViolation`].
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative list of error-free differential test cases"
+)]
 pub fn error_free_cases() -> Vec<DiffCase> {
     vec![
         ef_case(
@@ -1443,6 +1529,22 @@ pub fn error_free_cases() -> Vec<DiffCase> {
             ],
             "SELECT a.k, upper(a.s), l.w FROM a LEFT JOIN LATERAL \
              (SELECT b.w FROM b WHERE b.k = a.k) AS l ON l.w > 15",
+        ),
+        ef_case(
+            "ef_int2_widening_unary_plus_and_aggs",
+            &[
+                "CREATE TABLE t(x SMALLINT)",
+                "INSERT INTO t VALUES (-32768), (32767), (0), (NULL)",
+            ],
+            "SELECT +x, CAST(x AS INT), CAST(x AS BIGINT), CAST(x AS NUMERIC), CAST(x AS DOUBLE PRECISION) FROM t",
+        ),
+        ef_case(
+            "ef_int2_agg_error_free",
+            &[
+                "CREATE TABLE t(x SMALLINT)",
+                "INSERT INTO t VALUES (-32768), (32767), (0), (NULL)",
+            ],
+            "SELECT count(x), avg(x), stddev_samp(x), stddev_pop(x), var_samp(x), var_pop(x), min(x), max(x) FROM t",
         ),
     ]
 }

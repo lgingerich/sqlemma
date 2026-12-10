@@ -34,6 +34,8 @@ def vi (n : Int) : Option (Postgres.Val .int) := some (Int64.ofInt n)
 def vt (s : String) : Option (Postgres.Val .text) := some s
 /-- A non-null Boolean value. -/
 def vb (b : Bool) : Option (Postgres.Val .bool) := some b
+/-- A non-null 16-bit integer value. -/
+def vi2 (n : Int) : Option (Postgres.Val .int2) := some (Int16.ofInt n)
 /-- A non-null 32-bit integer value. -/
 def vi4 (n : Int) : Option (Postgres.Val .int4) := some (Int32.ofInt n)
 /-- A non-null floating-point value. -/
@@ -54,6 +56,7 @@ def showVal : (t : Postgres.Ty) → Option (Postgres.Val t) → String
   | .int, some x => toString (Int64.toInt x)
   | .text, some x => x
   | .bool, some x => toString (α := Bool) x
+  | .int2, some x => toString (Int16.toInt x)
   | .int4, some x => toString (Int32.toInt x)
   | .real, some x => toString (α := Float) x
   | .bpchar, some x => x
@@ -100,6 +103,7 @@ def runE {t : Postgres.Ty} (e : Expr P [] t) : Option (List (List String)) :=
 def int {Γ : Ctx P} (n : Int) : Expr P Γ .int := .lit (vi n)
 def txt {Γ : Ctx P} (s : String) : Expr P Γ .text := .lit (vt s)
 def bool {Γ : Ctx P} (b : Bool) : Expr P Γ .bool := .lit (vb b)
+def int2 {Γ : Ctx P} (n : Int) : Expr P Γ .int2 := .lit (vi2 n)
 def int4 {Γ : Ctx P} (n : Int) : Expr P Γ .int4 := .lit (vi4 n)
 def real {Γ : Ctx P} (x : Float) : Expr P Γ .real := .lit (vr x)
 def bpchar {Γ : Ctx P} (s : String) : Expr P Γ .bpchar := .lit (vbpc s)
@@ -609,6 +613,7 @@ def CI : Dialect := { Postgres with
       | .text, v => String.toLower v
       | .int, v => v
       | .bool, v => v
+      | .int2, v => v
       | .int4, v => v
       | .real, v => Postgres.realOrderKey v
       | .bpchar, v => Postgres.stripTrailingSpaces v
@@ -1572,5 +1577,68 @@ def errAggDialect : Dialect := { Postgres with
   = some (some (.finite 5 16383))
 #guard (Postgres.evalRoundN2 (.finite 12345 2) (-2147483648 : Int32)).toOption
   = some (some (.finite 0 0))
+
+-- `SMALLINT` (`int2`, M5.11): arithmetic, overflow, casts, aggregates, `opErrorFree`/`aggErrorFree`
+#guard runE (.call .pos2 (.cons (int2 (-32768)) .nil)) = some [["-32768"]]
+#guard runE (.call .neg2 (.cons (int2 32767) .nil)) = some [["-32767"]]
+#guard runE (.call .neg2 (.cons (int2 (-32768)) .nil)) = none
+#guard runE (.call .abs2 (.cons (int2 (-32767)) .nil)) = some [["32767"]]
+#guard runE (.call .abs2 (.cons (int2 (-32768)) .nil)) = none
+#guard runE (call2 .add2 (int2 32767) (int2 1)) = none
+#guard runE (call2 .sub2 (int2 (-32768)) (int2 1)) = none
+#guard runE (call2 .mul2 (int2 200) (int2 200)) = none
+#guard runE (call2 .div2 (int2 (-32768)) (int2 (-1))) = none
+#guard runE (call2 .div2 (int2 7) (int2 0)) = none
+#guard runE (call2 .mod2 (int2 (-32768)) (int2 (-1))) = some [["0"]]
+#guard runE (call2 .mod2 (int2 7) (int2 0)) = none
+#guard runE (call2 .add2 (int2 1) (null .int2)) = some [["NULL"]]
+#guard runE (.call .int2ToInt4 (.cons (int2 (-32768)) .nil)) = some [["-32768"]]
+#guard runE (.call .int2ToInt (.cons (int2 32767) .nil)) = some [["32767"]]
+#guard runE (.call .int2ToNumeric (.cons (int2 (-32768)) .nil)) = some [["-32768"]]
+#guard runE (.call .int2ToReal (.cons (int2 42) .nil)) = some [["42.000000"]]
+#guard runE (.call .int4ToInt2 (.cons (int4 32767) .nil)) = some [["32767"]]
+#guard runE (.call .int4ToInt2 (.cons (int4 32768) .nil)) = none
+#guard runE (.call .intToInt2 (.cons (int (-32768)) .nil)) = some [["-32768"]]
+#guard runE (.call .intToInt2 (.cons (int (-32769)) .nil)) = none
+#guard runE (.call .numericToInt2 (.cons (num 25 1) .nil)) = some [["3"]]
+#guard runE (.call .numericToInt2 (.cons (num (-25) 1) .nil)) = some [["-3"]]
+#guard runE (.call .numericToInt2 (.cons (num 32768 0) .nil)) = none
+#guard runE (.call .numericToInt2 (.cons (.lit (some .nan)) .nil)) = none
+#guard runE (.call .realToInt2 (.cons (real 2.5) .nil)) = some [["2"]]
+#guard runE (.call .realToInt2 (.cons (real 3.5) .nil)) = some [["4"]]
+#guard runE (.call .realToInt2 (.cons (real 32768.0) .nil)) = none
+#guard Postgres.opErrorFree .pos2 = true
+#guard Postgres.opErrorFree .int2ToInt4 = true
+#guard Postgres.opErrorFree .int2ToInt = true
+#guard Postgres.opErrorFree .int2ToNumeric = true
+#guard Postgres.opErrorFree .int2ToReal = true
+#guard Postgres.opErrorFree .neg2 = false
+#guard Postgres.opErrorFree .abs2 = false
+#guard Postgres.opErrorFree .add2 = false
+#guard Postgres.opErrorFree .sub2 = false
+#guard Postgres.opErrorFree .mul2 = false
+#guard Postgres.opErrorFree .div2 = false
+#guard Postgres.opErrorFree .mod2 = false
+#guard Postgres.opErrorFree .int4ToInt2 = false
+#guard Postgres.opErrorFree .intToInt2 = false
+#guard Postgres.opErrorFree .numericToInt2 = false
+#guard Postgres.opErrorFree .realToInt2 = false
+#guard Postgres.aggErrorFree .sum2 = false
+#guard Postgres.aggErrorFree .avg2 = true
+#guard Postgres.aggErrorFree (.stat2 .stddevSamp) = true
+#guard Postgres.aggErrorFree (.stat2 .varPop) = true
+#guard Postgres.aggPermInvariant .sum2 = true
+#guard Postgres.aggPermInvariant .avg2 = true
+#guard Postgres.aggPermInvariant (.stat2 .stddevPop) = true
+#guard Postgres.keyIsId .int2 = true
+
+private def int2Vals : Plan P [] [.int2] :=
+  .values (.cons (.cons (int2 10) .nil) (.cons (.cons (int2 20) .nil) (.cons (.cons (null .int2) .nil) .nil)))
+
+#guard run (.aggregate int2Vals .scalar
+    (.cons ⟨[.int2], .sum2, .cons .here .nil, false, none, []⟩
+      (.cons ⟨[.int2], .avg2, .cons .here .nil, false, none, []⟩
+        (.cons ⟨[.int2], .stat2 .varPop, .cons .here .nil, false, none, []⟩ .nil))))
+  = some [["30", "15.0000000000000000", "25.0000000000000000"]]
 
 end Sqlemma.Tests

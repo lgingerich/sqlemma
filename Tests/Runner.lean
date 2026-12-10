@@ -27,6 +27,7 @@ open Sqlemma.Runner
 
 def lit (ty : String) (v : Json) : Json := json% {"lit": {"ty": $(ty), "value": $(v)}}
 def int (n : Int) : Json := lit "int" n
+def int2 (n : Int) : Json := lit "int2" n
 def int4 (n : Int) : Json := lit "int4" n
 def real (s : String) : Json := lit "real" s
 def cast (e : Json) (ty : String) : Json := json% {"cast": {"expr": $(e), "ty": $(ty)}}
@@ -204,7 +205,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":15}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":16}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -984,5 +985,30 @@ def queryNorm (plan : Json) (width : Nat) (order : List Json := []) (fetch : Opt
       (bool true))
     4 [key 0 false false, key 2 false false])
   = r#"{"rows":{"errorFree":true,"rewritten":true,"rows":[[1,"a",1,"a"],[1,"a",1,"a"],[1,"a",1,"a"],[1,"a",1,"a"],[3,null,3,null]],"types":["int","text","int","text"]}}"#
+
+/-! ### `SMALLINT` (`int2`, protocol 16) -/
+
+private def withInt2 (req : String) : String :=
+  last [create "s" ["int2"],
+    insert "s" [0] (values 1 [[int4 0], [int4 1234], [int4 (-1234)], [int4 32767], [int4 (-32768)]]) 1,
+    req]
+
+#guard withInt2 (query (scan "s") 1 [key 0 false false])
+  = r#"{"rows":{"errorFree":true,"rows":[[-32768],[-1234],[0],[1234],[32767]],"types":["int2"]}}"#
+-- Out-of-range `INSERT` into `int2` column raises runtime error.
+#guard last [create "s" ["int2"], insert "s" [0] (values 1 [[int4 32768]]) 1]
+  = r#"{"error":null}"#
+-- `int2 + int4` promotes to `int4` (no 16-bit overflow on `32767 + 1`).
+#guard withInt2 (query (project (filter (scan "s") (bin "eq" (col 0) (int4 32767))) [op "add" [col 0, int4 1]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[32768]],"types":["int4"]}}"#
+-- `int2 + int2` stays `int2` and overflows at `32767 + 1::int2`.
+#guard answer (query (select [op "add" [cast (int4 32767) "int2", cast (int4 1) "int2"]]) 1)
+  = r#"{"error":null}"#
+-- `date + int2` widens `int2` to `int4` via `int2ToInt4`.
+#guard answer (query (select [op "add" [date "2024-01-01", cast (int4 5) "int2"]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[{"date":"2024-01-06"}]],"types":["date"]}}"#
+-- `sum(int2)` returns `int`, `avg(int2)` and `stddev_pop(int2)` return `numeric`.
+#guard withInt2 (query (aggregate (scan "s") none [aggCall "sum" [0], aggCall "avg" [0], aggCall "var_pop" [0]]) 3)
+  = r#"{"rows":{"errorFree":false,"rows":[[-1,{"numeric":"-0.20000000000000000000"},{"numeric":"430092724.96000000"}]],"types":["int","numeric","numeric"]}}"#
 
 end Sqlemma.Tests.Runner

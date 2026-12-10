@@ -1716,9 +1716,10 @@ pub fn error_free_cases() -> Vec<DiffCase> {
 }
 
 /// **Layer 3:** Deterministic seeded recursive SQL expression and multi-stage plan generator over
-/// small 10-type tables (`INT`, `BIGINT`, `NUMERIC`, `DOUBLE PRECISION`, `TEXT`, `CHAR(4)`,
-/// `BOOLEAN`, `DATE`, `TIMESTAMP`, `INTERVAL`) with `NULL`s, duplicates, and extreme boundary
-/// values (`NaN`, `±Infinity`, `5e-324`, half-integers, pre-1900 dates, non-ASCII UTF-8).
+/// small 13-type tables (`SMALLINT`, `INT`, `BIGINT`, `NUMERIC`, `FLOAT4`, `DOUBLE PRECISION`,
+/// `TEXT`, `CHAR(4)`, `BOOLEAN`, `DATE`, `TIME`, `TIMESTAMP`, `INTERVAL`) with `NULL`s, duplicates,
+/// `LATERAL` joins, and extreme boundary values (`NaN`, `±Infinity`, `5e-324`, `3.4028235e38`,
+/// `1.1754944e-38`, `24:00:00`, half-integers, pre-1900 dates, non-ASCII UTF-8).
 #[must_use]
 pub fn fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
     generator::generate_fuzz_cases(seed, count)

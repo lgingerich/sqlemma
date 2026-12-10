@@ -4,7 +4,7 @@
 //! arbitrary relational plans (`Scan`, `VALUES`, `Filter`, `Join`, `GroupBy`/`ROLLUP`/`CUBE`/
 //! `GROUPING SETS`/`HAVING`, `Window`, `SetOp`, `With`, `Distinct`, `OrderBy`/`Limit`/`Offset`)
 //! with true `k`-level correlated scope threading (`outer_scopes`) and unique table aliases
-//! (`q0`, `q1`, ...) over 10-type tables with adversarial boundary values.
+//! (`q0`, `q1`, ...) over 13-type tables with adversarial boundary values.
 
 use super::DiffCase;
 
@@ -94,65 +94,88 @@ impl GenCtx {
 /// Target SQL type for recursive typed expression and plan generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ExprTy {
+    Int2,
     Int4,
     Int8,
     Numeric,
+    Float4,
     Real,
     Text,
     Bpchar,
     Bool,
     Date,
+    Time,
     Timestamp,
     Interval,
 }
 
 impl ExprTy {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 13] = [
+        Self::Int2,
         Self::Int4,
         Self::Int8,
         Self::Numeric,
+        Self::Float4,
         Self::Real,
         Self::Text,
         Self::Bpchar,
         Self::Bool,
         Self::Date,
+        Self::Time,
         Self::Timestamp,
         Self::Interval,
     ];
 
-    const ORDERABLE: [Self; 9] = [
+    const ORDERABLE: [Self; 12] = [
+        Self::Int2,
         Self::Int4,
         Self::Int8,
         Self::Numeric,
+        Self::Float4,
         Self::Real,
         Self::Text,
         Self::Bpchar,
         Self::Date,
+        Self::Time,
         Self::Timestamp,
         Self::Interval,
     ];
 
-    const SUBQ_SCALAR: [Self; 4] = [Self::Int4, Self::Int8, Self::Numeric, Self::Text];
+    const SUBQ_SCALAR: [Self; 6] = [
+        Self::Int2,
+        Self::Int4,
+        Self::Int8,
+        Self::Numeric,
+        Self::Text,
+        Self::Time,
+    ];
 
     const fn sql_name(self) -> &'static str {
         match self {
+            Self::Int2 => "SMALLINT",
             Self::Int4 => "INT",
             Self::Int8 => "BIGINT",
             Self::Numeric => "NUMERIC",
+            Self::Float4 => "FLOAT4",
             Self::Real => "DOUBLE PRECISION",
             Self::Text => "TEXT",
             Self::Bpchar => "CHAR(4)",
             Self::Bool => "BOOLEAN",
             Self::Date => "DATE",
+            Self::Time => "TIME",
             Self::Timestamp => "TIMESTAMP",
             Self::Interval => "INTERVAL",
         }
     }
 
     /// True when equal values have a single canonical display representation (excluding `NUMERIC`
-    /// `0.0` vs `0.00`, `DOUBLE PRECISION` `-0.0` vs `0.0`, and `CHAR(4)` trailing-space ties).
+    /// `0.0` vs `0.00`, `FLOAT4`/`DOUBLE PRECISION` `-0.0` vs `0.0`, and `CHAR(4)` trailing-space
+    /// ties).
     const fn is_canonical_order(self) -> bool {
-        !matches!(self, Self::Numeric | Self::Real | Self::Bpchar)
+        !matches!(
+            self,
+            Self::Numeric | Self::Float4 | Self::Real | Self::Bpchar
+        )
     }
 }
 
@@ -176,6 +199,9 @@ impl Scope {
                 (format!("{alias}.d"), ExprTy::Date),
                 (format!("{alias}.ts"), ExprTy::Timestamp),
                 (format!("{alias}.iv"), ExprTy::Interval),
+                (format!("{alias}.i2"), ExprTy::Int2),
+                (format!("{alias}.f4"), ExprTy::Float4),
+                (format!("{alias}.tm"), ExprTy::Time),
             ],
         }
     }
@@ -191,6 +217,9 @@ impl Scope {
                 (format!("{alias}.d"), ExprTy::Date),
                 (format!("{alias}.ts"), ExprTy::Timestamp),
                 (format!("{alias}.iv"), ExprTy::Interval),
+                (format!("{alias}.i2"), ExprTy::Int2),
+                (format!("{alias}.f4"), ExprTy::Float4),
+                (format!("{alias}.tm"), ExprTy::Time),
             ],
         }
     }
@@ -267,6 +296,7 @@ struct CteDef {
     output: Scope,
 }
 
+const INT2_VALS: &[&str] = &["NULL", "0", "1", "-1", "2", "10", "-10", "32767", "-32768"];
 const INT4_VALS: &[&str] = &[
     "NULL",
     "0",
@@ -304,6 +334,34 @@ const NUMERIC_VALS: &[&str] = &[
     "NUMERIC 'Infinity'",
     "NUMERIC '-Infinity'",
 ];
+const FLOAT4_TABLE_VALS: &[&str] = &[
+    "NULL",
+    "0.0",
+    "-0.0",
+    "0.5",
+    "-0.5",
+    "1.5",
+    "-1.5",
+    "1.1754944e-38",
+    "3.4028235e38",
+    "-3.4028235e38",
+    "1e-45",
+    "NUMERIC 'NaN'",
+    "NUMERIC 'Infinity'",
+    "NUMERIC '-Infinity'",
+];
+const FLOAT4_LIT_VALS: &[&str] = &[
+    "NULL",
+    "0.0",
+    "-0.0",
+    "0.5",
+    "-0.5",
+    "1.5",
+    "-1.5",
+    "1.1754944e-38",
+    "3.4028235e38",
+    "-3.4028235e38",
+];
 const REAL_VALS: &[&str] = &[
     "NULL",
     "0.0",
@@ -333,6 +391,15 @@ const DATE_VALS: &[&str] = &[
     "DATE '2000-01-01'",
     "DATE '2024-01-31'",
     "DATE '2024-02-29'",
+];
+const TIME_VALS: &[&str] = &[
+    "NULL",
+    "TIME '00:00:00'",
+    "TIME '24:00:00'",
+    "TIME '12:34:56.789012'",
+    "TIME '23:59:59.999999'",
+    "TIME '01:02:03.5'",
+    "TIME '14:00:00'",
 ];
 const TS_VALS: &[&str] = &[
     "NULL",
@@ -395,6 +462,7 @@ const REAL_EF_TABLE_VALS: &[&str] = &[
     "NUMERIC '-Infinity'",
 ];
 const REAL_EF_LIT_VALS: &[&str] = &["NULL", "0", "1", "2147483647", "-2147483648"];
+const FLOAT4_EF_LIT_VALS: &[&str] = &["NULL", "0", "1", "2147483647", "-2147483648"];
 const DATE_EF_VALS: &[&str] = &[
     "NULL",
     "DATE '0001-01-01'",
@@ -425,6 +493,7 @@ const IV_EF_VALS: &[&str] = &[
     "INTERVAL '-2562047788 hours'",
 ];
 const DATE_PARTS: &[&str] = &["YEAR", "MONTH", "DAY", "QUARTER", "DOW", "DOY"];
+const TIME_PARTS: &[&str] = &["HOUR", "MINUTE", "SECOND"];
 const TS_PARTS: &[&str] = &[
     "YEAR", "MONTH", "DAY", "QUARTER", "DOW", "DOY", "HOUR", "MINUTE", "SECOND",
 ];
@@ -432,14 +501,29 @@ const TS_PARTS: &[&str] = &[
 fn gen_lit(rng: &mut Rng, mode: GenMode, ty: ExprTy) -> String {
     let ef = mode == GenMode::ErrorFree;
     let raw = match ty {
+        // In `ErrorFree` mode, `CAST(0 AS SMALLINT)` uses narrowing `int4ToInt2` (`opErrorFree =
+        // false`), so only `CAST(NULL AS SMALLINT)` is an error-free standalone `SMALLINT` literal.
+        ExprTy::Int2 => {
+            if ef {
+                "NULL"
+            } else {
+                rng.pick(INT2_VALS)
+            }
+        }
         ExprTy::Int4 => rng.pick(if ef { INT4_EF_LIT_VALS } else { INT4_VALS }),
         ExprTy::Int8 => rng.pick(if ef { INT8_EF_LIT_VALS } else { INT8_VALS }),
         ExprTy::Numeric => rng.pick(if ef { NUMERIC_EF_VALS } else { NUMERIC_VALS }),
+        ExprTy::Float4 => rng.pick(if ef {
+            FLOAT4_EF_LIT_VALS
+        } else {
+            FLOAT4_LIT_VALS
+        }),
         ExprTy::Real => rng.pick(if ef { REAL_EF_LIT_VALS } else { REAL_VALS }),
         ExprTy::Text => rng.pick(TEXT_VALS),
         ExprTy::Bpchar => rng.pick(BPCHAR_VALS),
         ExprTy::Bool => rng.pick(BOOL_VALS),
         ExprTy::Date => rng.pick(if ef { DATE_EF_VALS } else { DATE_VALS }),
+        ExprTy::Time => rng.pick(TIME_VALS),
         ExprTy::Timestamp => rng.pick(if ef { TS_EF_VALS } else { TS_VALS }),
         ExprTy::Interval => rng.pick(if ef { IV_EF_VALS } else { IV_VALS }),
     };
@@ -449,6 +533,10 @@ fn gen_lit(rng: &mut Rng, mode: GenMode, ty: ExprTy) -> String {
         } else {
             format!("CAST(NULL AS {})", ty.sql_name())
         }
+    } else if ty == ExprTy::Int2 {
+        format!("CAST({raw} AS SMALLINT)")
+    } else if ty == ExprTy::Float4 {
+        format!("CAST({raw} AS FLOAT4)")
     } else if ty == ExprTy::Real {
         format!("CAST({raw} AS DOUBLE PRECISION)")
     } else if ty == ExprTy::Int8 {
@@ -520,16 +608,74 @@ fn gen_expr(
     }
 
     match ty {
+        ExprTy::Int2 => gen_int2(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Int4 => gen_int4(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Int8 => gen_int8(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Numeric => gen_numeric(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Float4 => gen_float4(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Real => gen_real(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Text => gen_text(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Bpchar => gen_leaf(ctx, scope, outer_scopes, ExprTy::Bpchar),
         ExprTy::Bool => gen_bool(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Date => gen_date(ctx, scope, outer_scopes, ctes, d, subq_depth),
+        ExprTy::Time => gen_time(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Timestamp => gen_timestamp(ctx, scope, outer_scopes, ctes, d, subq_depth),
         ExprTy::Interval => gen_interval(ctx, scope, outer_scopes, ctes, d, subq_depth),
+    }
+}
+
+fn gen_int2(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    if ctx.is_error_free() {
+        return if ctx.rng.gen_bool() {
+            format!(
+                "(+({}))",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int2, d, subq_depth)
+            )
+        } else {
+            gen_leaf(ctx, scope, outer_scopes, ExprTy::Int2)
+        };
+    }
+    match ctx.rng.gen_range(7) {
+        0 => format!(
+            "(+({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int2, d, subq_depth)
+        ),
+        1 => format!(
+            "(-({}))",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int2, d, subq_depth)
+        ),
+        2 => format!(
+            "abs({})",
+            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int2, d, subq_depth)
+        ),
+        3..=4 => {
+            let op = ctx.rng.pick(&["+", "-", "*", "/", "%"]);
+            let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int2, d, subq_depth);
+            let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int2, d, subq_depth);
+            format!("({a} {op} {b})")
+        }
+        5 if subq_depth > 0 => {
+            let next_outer = push_scope(outer_scopes, scope);
+            gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Int2, subq_depth - 1)
+        }
+        _ => {
+            let src_ty = match ctx.rng.gen_range(5) {
+                0 => ExprTy::Int4,
+                1 => ExprTy::Int8,
+                2 => ExprTy::Numeric,
+                3 => ExprTy::Float4,
+                _ => ExprTy::Real,
+            };
+            let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
+            format!("CAST({src} AS SMALLINT)")
+        }
     }
 }
 
@@ -542,12 +688,16 @@ fn gen_int4(
     subq_depth: usize,
 ) -> String {
     if ctx.is_error_free() {
-        return match ctx.rng.gen_range(3) {
+        return match ctx.rng.gen_range(4) {
             0 => format!(
                 "(+({}))",
                 gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth)
             ),
-            1 => {
+            1 => format!(
+                "CAST({} AS INT)",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int2, d, subq_depth)
+            ),
+            2 => {
                 let key = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
                 let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
                 let b = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth);
@@ -576,9 +726,11 @@ fn gen_int4(
             format!("({a} {op} {b})")
         }
         5 => {
-            let src_ty = match ctx.rng.gen_range(3) {
-                0 => ExprTy::Int8,
-                1 => ExprTy::Numeric,
+            let src_ty = match ctx.rng.gen_range(5) {
+                0 => ExprTy::Int2,
+                1 => ExprTy::Int8,
+                2 => ExprTy::Numeric,
+                3 => ExprTy::Float4,
                 _ => ExprTy::Real,
             };
             let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
@@ -611,12 +763,16 @@ fn gen_int8(
     subq_depth: usize,
 ) -> String {
     if ctx.is_error_free() {
-        return match ctx.rng.gen_range(3) {
+        return match ctx.rng.gen_range(4) {
             0 => format!(
                 "(+({}))",
                 gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int8, d, subq_depth)
             ),
             1 => format!(
+                "CAST({} AS BIGINT)",
+                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int2, d, subq_depth)
+            ),
+            2 => format!(
                 "CAST({} AS BIGINT)",
                 gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Int4, d, subq_depth)
             ),
@@ -647,9 +803,11 @@ fn gen_int8(
             gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Int8, subq_depth - 1)
         }
         _ => {
-            let src_ty = match ctx.rng.gen_range(3) {
-                0 => ExprTy::Int4,
-                1 => ExprTy::Numeric,
+            let src_ty = match ctx.rng.gen_range(5) {
+                0 => ExprTy::Int2,
+                1 => ExprTy::Int4,
+                2 => ExprTy::Numeric,
+                3 => ExprTy::Float4,
                 _ => ExprTy::Real,
             };
             let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
@@ -673,22 +831,29 @@ fn gen_numeric(
             1 => format!("(-({}))", rec(ctx, ExprTy::Numeric)),
             2 => format!("abs({})", rec(ctx, ExprTy::Numeric)),
             3 => {
-                let src_ty = match ctx.rng.gen_range(3) {
-                    0 => ExprTy::Int4,
-                    1 => ExprTy::Int8,
+                let src_ty = match ctx.rng.gen_range(5) {
+                    0 => ExprTy::Int2,
+                    1 => ExprTy::Int4,
+                    2 => ExprTy::Int8,
+                    3 => ExprTy::Float4,
                     _ => ExprTy::Real,
                 };
                 format!("CAST({} AS NUMERIC)", rec(ctx, src_ty))
             }
-            _ => {
-                if ctx.rng.gen_bool() {
+            _ => match ctx.rng.gen_range(3) {
+                0 => {
                     let part = ctx.rng.pick(DATE_PARTS);
                     format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Date))
-                } else {
+                }
+                1 => {
+                    let part = ctx.rng.pick(TIME_PARTS);
+                    format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Time))
+                }
+                _ => {
                     let part = ctx.rng.pick(TS_PARTS);
                     format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Timestamp))
                 }
-            }
+            },
         };
     }
     match ctx.rng.gen_range(11) {
@@ -708,9 +873,11 @@ fn gen_numeric(
         }
         7 => format!("CAST({} AS NUMERIC(9, 2))", rec(ctx, ExprTy::Numeric)),
         8 => {
-            let src_ty = match ctx.rng.gen_range(3) {
-                0 => ExprTy::Int4,
-                1 => ExprTy::Int8,
+            let src_ty = match ctx.rng.gen_range(5) {
+                0 => ExprTy::Int2,
+                1 => ExprTy::Int4,
+                2 => ExprTy::Int8,
+                3 => ExprTy::Float4,
                 _ => ExprTy::Real,
             };
             format!("CAST({} AS NUMERIC)", rec(ctx, src_ty))
@@ -719,14 +886,66 @@ fn gen_numeric(
             let next_outer = push_scope(outer_scopes, scope);
             gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Numeric, subq_depth - 1)
         }
-        _ => {
-            if ctx.rng.gen_bool() {
+        _ => match ctx.rng.gen_range(3) {
+            0 => {
                 let part = ctx.rng.pick(DATE_PARTS);
                 format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Date))
-            } else {
+            }
+            1 => {
+                let part = ctx.rng.pick(TIME_PARTS);
+                format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Time))
+            }
+            _ => {
                 let part = ctx.rng.pick(TS_PARTS);
                 format!("EXTRACT({part} FROM {})", rec(ctx, ExprTy::Timestamp))
             }
+        },
+    }
+}
+
+fn gen_float4(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    let rec = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+    if ctx.is_error_free() {
+        return match ctx.rng.gen_range(4) {
+            0 => format!("(+({}))", rec(ctx, ExprTy::Float4)),
+            1 => format!("(-({}))", rec(ctx, ExprTy::Float4)),
+            2 => format!("abs({})", rec(ctx, ExprTy::Float4)),
+            _ => {
+                let src_ty = match ctx.rng.gen_range(3) {
+                    0 => ExprTy::Int2,
+                    1 => ExprTy::Int4,
+                    _ => ExprTy::Int8,
+                };
+                format!("CAST({} AS FLOAT4)", rec(ctx, src_ty))
+            }
+        };
+    }
+    match ctx.rng.gen_range(6) {
+        0 => format!("(+({}))", rec(ctx, ExprTy::Float4)),
+        1 => format!("(-({}))", rec(ctx, ExprTy::Float4)),
+        2 => format!("abs({})", rec(ctx, ExprTy::Float4)),
+        3..=4 => {
+            let op = ctx.rng.pick(&["+", "-", "*", "/"]);
+            let a = rec(ctx, ExprTy::Float4);
+            let b = rec(ctx, ExprTy::Float4);
+            format!("({a} {op} {b})")
+        }
+        _ => {
+            let src_ty = match ctx.rng.gen_range(5) {
+                0 => ExprTy::Int2,
+                1 => ExprTy::Int4,
+                2 => ExprTy::Int8,
+                3 => ExprTy::Numeric,
+                _ => ExprTy::Real,
+            };
+            format!("CAST({} AS FLOAT4)", rec(ctx, src_ty))
         }
     }
 }
@@ -753,15 +972,23 @@ fn gen_real(
                 "abs({})",
                 gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
             ),
-            3 => format!(
-                "round({})",
-                gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
-            ),
-            _ => {
+            3 => {
                 let src_ty = if ctx.rng.gen_bool() {
-                    ExprTy::Int4
+                    ExprTy::Real
                 } else {
-                    ExprTy::Int8
+                    ExprTy::Float4
+                };
+                format!(
+                    "round({})",
+                    gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth)
+                )
+            }
+            _ => {
+                let src_ty = match ctx.rng.gen_range(4) {
+                    0 => ExprTy::Int2,
+                    1 => ExprTy::Int4,
+                    2 => ExprTy::Int8,
+                    _ => ExprTy::Float4,
                 };
                 let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
                 format!("CAST({src} AS DOUBLE PRECISION)")
@@ -781,10 +1008,17 @@ fn gen_real(
             "abs({})",
             gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
         ),
-        3 => format!(
-            "round({})",
-            gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth)
-        ),
+        3 => {
+            let src_ty = if ctx.rng.gen_bool() {
+                ExprTy::Real
+            } else {
+                ExprTy::Float4
+            };
+            format!(
+                "round({})",
+                gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth)
+            )
+        }
         4..=5 => {
             let op = ctx.rng.pick(&["+", "-", "*", "/"]);
             let a = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Real, d, subq_depth);
@@ -792,9 +1026,11 @@ fn gen_real(
             format!("({a} {op} {b})")
         }
         _ => {
-            let src_ty = match ctx.rng.gen_range(3) {
-                0 => ExprTy::Int4,
-                1 => ExprTy::Int8,
+            let src_ty = match ctx.rng.gen_range(5) {
+                0 => ExprTy::Int2,
+                1 => ExprTy::Int4,
+                2 => ExprTy::Int8,
+                3 => ExprTy::Float4,
                 _ => ExprTy::Numeric,
             };
             let src = gen_expr(ctx, scope, outer_scopes, ctes, src_ty, d, subq_depth);
@@ -907,6 +1143,43 @@ fn gen_date(
     }
 }
 
+fn gen_time(
+    ctx: &mut GenCtx,
+    scope: &Scope,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    d: usize,
+    subq_depth: usize,
+) -> String {
+    let rec = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
+    let n_choices = if ctx.is_error_free() { 6 } else { 7 };
+    match ctx.rng.gen_range(n_choices) {
+        0 => format!("CAST({} AS TIME)", rec(ctx, ExprTy::Timestamp)),
+        1 => format!("CAST({} AS TIME)", rec(ctx, ExprTy::Interval)),
+        2 => {
+            let tm = rec(ctx, ExprTy::Time);
+            let iv = rec(ctx, ExprTy::Interval);
+            format!("({tm} + {iv})")
+        }
+        3 => {
+            let iv = rec(ctx, ExprTy::Interval);
+            let tm = rec(ctx, ExprTy::Time);
+            format!("({iv} + {tm})")
+        }
+        4 => {
+            let tm = rec(ctx, ExprTy::Time);
+            let iv = rec(ctx, ExprTy::Interval);
+            format!("({tm} - {iv})")
+        }
+        5 => gen_leaf(ctx, scope, outer_scopes, ExprTy::Time),
+        _ if subq_depth > 0 => {
+            let next_outer = push_scope(outer_scopes, scope);
+            gen_scalar_subquery(ctx, &next_outer, ctes, ExprTy::Time, subq_depth - 1)
+        }
+        _ => gen_leaf(ctx, scope, outer_scopes, ExprTy::Time),
+    }
+}
+
 fn gen_timestamp(
     ctx: &mut GenCtx,
     scope: &Scope,
@@ -918,7 +1191,7 @@ fn gen_timestamp(
     if ctx.is_error_free() {
         return gen_leaf(ctx, scope, outer_scopes, ExprTy::Timestamp);
     }
-    match ctx.rng.gen_range(4) {
+    match ctx.rng.gen_range(5) {
         0 => {
             let ts = gen_expr(
                 ctx,
@@ -975,6 +1248,15 @@ fn gen_timestamp(
             let op = if ctx.rng.gen_bool() { "+" } else { "-" };
             format!("({dt} {op} {iv})")
         }
+        3 => {
+            let dt = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth);
+            let tm = gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Time, d, subq_depth);
+            if ctx.rng.gen_bool() {
+                format!("({dt} + {tm})")
+            } else {
+                format!("({tm} + {dt})")
+            }
+        }
         _ => format!(
             "CAST({} AS TIMESTAMP)",
             gen_expr(ctx, scope, outer_scopes, ctes, ExprTy::Date, d, subq_depth)
@@ -990,62 +1272,34 @@ fn gen_interval(
     d: usize,
     subq_depth: usize,
 ) -> String {
+    let rec = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, outer_scopes, ctes, ty, d, subq_depth);
     if ctx.is_error_free() {
-        return gen_leaf(ctx, scope, outer_scopes, ExprTy::Interval);
+        return match ctx.rng.gen_range(3) {
+            0 => format!("CAST({} AS INTERVAL)", rec(ctx, ExprTy::Time)),
+            1 => {
+                let a = rec(ctx, ExprTy::Time);
+                let b = rec(ctx, ExprTy::Time);
+                format!("({a} - {b})")
+            }
+            _ => gen_leaf(ctx, scope, outer_scopes, ExprTy::Interval),
+        };
     }
-    match ctx.rng.gen_range(3) {
-        0 => format!(
-            "(-({}))",
-            gen_expr(
-                ctx,
-                scope,
-                outer_scopes,
-                ctes,
-                ExprTy::Interval,
-                d,
-                subq_depth
-            )
-        ),
+    match ctx.rng.gen_range(5) {
+        0 => format!("(-({}))", rec(ctx, ExprTy::Interval)),
         1 => {
-            let a = gen_expr(
-                ctx,
-                scope,
-                outer_scopes,
-                ctes,
-                ExprTy::Interval,
-                d,
-                subq_depth,
-            );
-            let b = gen_expr(
-                ctx,
-                scope,
-                outer_scopes,
-                ctes,
-                ExprTy::Interval,
-                d,
-                subq_depth,
-            );
+            let a = rec(ctx, ExprTy::Interval);
+            let b = rec(ctx, ExprTy::Interval);
             format!("({a} + {b})")
         }
+        2 => {
+            let a = rec(ctx, ExprTy::Interval);
+            let b = rec(ctx, ExprTy::Interval);
+            format!("({a} - {b})")
+        }
+        3 => format!("CAST({} AS INTERVAL)", rec(ctx, ExprTy::Time)),
         _ => {
-            let a = gen_expr(
-                ctx,
-                scope,
-                outer_scopes,
-                ctes,
-                ExprTy::Interval,
-                d,
-                subq_depth,
-            );
-            let b = gen_expr(
-                ctx,
-                scope,
-                outer_scopes,
-                ctes,
-                ExprTy::Interval,
-                d,
-                subq_depth,
-            );
+            let a = rec(ctx, ExprTy::Time);
+            let b = rec(ctx, ExprTy::Time);
             format!("({a} - {b})")
         }
     }
@@ -1213,12 +1467,15 @@ fn gen_scalar_subquery(
             let arg = gen_expr(ctx, &from_scope, &[], ctes, ExprTy::Numeric, 1, 0);
             format!("{fn_name}({arg})")
         }
-        ExprTy::Int4
+        ExprTy::Int2
+        | ExprTy::Int4
+        | ExprTy::Float4
         | ExprTy::Real
         | ExprTy::Text
         | ExprTy::Bpchar
         | ExprTy::Bool
         | ExprTy::Date
+        | ExprTy::Time
         | ExprTy::Timestamp
         | ExprTy::Interval => {
             let fn_name = if ctx.rng.gen_bool() { "max" } else { "min" };
@@ -1330,7 +1587,7 @@ fn gen_agg(ctx: &mut GenCtx, scope: &Scope, ctes: &[CteDef], depth: usize) -> (S
         String::new()
     };
     let arg = |ctx: &mut GenCtx, ty| gen_expr(ctx, scope, &[], ctes, ty, depth, 0);
-    let choice = ctx.rng.gen_range(if ctx.is_error_free() { 11 } else { 16 });
+    let choice = ctx.rng.gen_range(if ctx.is_error_free() { 12 } else { 20 });
     let (call, ret_ty) = match choice {
         0 => ("count(*)".to_owned(), ExprTy::Int8),
         1 => (
@@ -1342,37 +1599,53 @@ fn gen_agg(ctx: &mut GenCtx, scope: &Scope, ctes: &[CteDef], depth: usize) -> (S
             ExprTy::Numeric,
         ),
         3 => (
-            format!("avg({distinct}{})", arg(ctx, ExprTy::Int4)),
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Int2)),
             ExprTy::Numeric,
         ),
         4 => (
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Int4)),
+            ExprTy::Numeric,
+        ),
+        5 => (
             format!("avg({distinct}{})", arg(ctx, ExprTy::Int8)),
             ExprTy::Numeric,
         ),
-        5 => {
+        6 => {
             let idx = ctx.rng.gen_range(ExprTy::ORDERABLE.len());
             let t = ExprTy::ORDERABLE.get(idx).copied().unwrap_or(ExprTy::Int4);
             let fn_name = if ctx.rng.gen_bool() { "min" } else { "max" };
             (format!("{fn_name}({distinct}{})", arg(ctx, t)), t)
         }
-        6..=9 => gen_stat_agg(ctx, scope, ctes, depth),
-        10 => (
+        7..=10 => gen_stat_agg(ctx, scope, ctes, depth),
+        11 => (
             format!("count({distinct}{})", arg(ctx, ExprTy::Text)),
             ExprTy::Int8,
         ),
-        11 => (
+        12 => (
             format!("sum({distinct}{})", arg(ctx, ExprTy::Numeric)),
             ExprTy::Numeric,
         ),
-        12 => (
+        13 => (
             format!("avg({distinct}{})", arg(ctx, ExprTy::Numeric)),
             ExprTy::Numeric,
         ),
-        13 => (
+        14 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Int2)),
+            ExprTy::Int8,
+        ),
+        15 => (
             format!("sum({distinct}{})", arg(ctx, ExprTy::Int4)),
             ExprTy::Int8,
         ),
-        14 => (
+        16 => (
+            format!("sum({distinct}{})", arg(ctx, ExprTy::Float4)),
+            ExprTy::Float4,
+        ),
+        17 => (
+            format!("avg({distinct}{})", arg(ctx, ExprTy::Float4)),
+            ExprTy::Real,
+        ),
+        18 => (
             format!("sum({distinct}{})", arg(ctx, ExprTy::Real)),
             ExprTy::Real,
         ),
@@ -1390,21 +1663,31 @@ fn gen_stat_agg(
     ctes: &[CteDef],
     depth: usize,
 ) -> (String, ExprTy) {
-    let n_choices = if ctx.is_error_free() { 2 } else { 4 };
+    let n_choices = if ctx.is_error_free() { 3 } else { 6 };
     let (arg_ty, ret_ty, fns): (ExprTy, ExprTy, &[&str]) = match ctx.rng.gen_range(n_choices) {
         0 => (
-            ExprTy::Int4,
+            ExprTy::Int2,
             ExprTy::Numeric,
             &["stddev_samp", "stddev_pop", "var_samp", "var_pop"],
         ),
         1 => (
+            ExprTy::Int4,
+            ExprTy::Numeric,
+            &["stddev_samp", "stddev_pop", "var_samp", "var_pop"],
+        ),
+        2 => (
             ExprTy::Int8,
             ExprTy::Numeric,
             &["stddev", "stddev_pop", "variance", "var_pop"],
         ),
-        2 => (
+        3 => (
             ExprTy::Numeric,
             ExprTy::Numeric,
+            &["stddev_samp", "stddev_pop", "var_samp", "var_pop"],
+        ),
+        4 => (
+            ExprTy::Float4,
+            ExprTy::Real,
             &["stddev_samp", "stddev_pop", "var_samp", "var_pop"],
         ),
         _ => (
@@ -2069,6 +2352,58 @@ fn gen_with_plan(
     (format!("WITH {} {body_sql}", defs.join(", ")), body_out)
 }
 
+/// Recursive `LATERAL` dependent join (`INNER JOIN LATERAL` or `LEFT JOIN LATERAL`) where the
+/// right-hand derived table correlates with the left-hand `FROM` source (plus any enclosing
+/// `outer_scopes`).
+fn gen_lateral_join_plan(
+    ctx: &mut GenCtx,
+    outer_scopes: &[Scope],
+    ctes: &[CteDef],
+    depth: usize,
+    subq_depth: usize,
+) -> (String, Scope) {
+    let child_depth = depth.saturating_sub(1);
+    let (left_sql, left_scope) = gen_from_source(ctx, ctes, child_depth, 0);
+    let lateral_outer = push_scope(outer_scopes, &left_scope);
+    let (right_plan_sql, right_out) = gen_plan(
+        ctx,
+        &lateral_outer,
+        ctes,
+        child_depth,
+        subq_depth.saturating_sub(1),
+    );
+    let right_alias = ctx.fresh_alias();
+    let right_scope = right_out.qualify(&right_alias);
+    let combined = left_scope.concat(&right_scope);
+
+    let kind = if ctx.rng.gen_bool() {
+        "INNER JOIN LATERAL"
+    } else {
+        "LEFT JOIN LATERAL"
+    };
+    let on_pred = if ctx.rng.gen_range(3) == 0 {
+        "TRUE".to_owned()
+    } else if let Some((l_col, r_col)) = left_scope.pick_equijoin_pair(&right_scope, &mut ctx.rng) {
+        if ctx.rng.gen_bool() {
+            format!("{l_col} = {r_col}")
+        } else {
+            let extra = gen_expr(ctx, &combined, &[], ctes, ExprTy::Bool, 1, 0);
+            format!("({l_col} = {r_col} AND {extra})")
+        }
+    } else {
+        gen_expr(ctx, &combined, &[], ctes, ExprTy::Bool, 1, 0)
+    };
+
+    let wh = gen_correlated_where(ctx, &combined, outer_scopes, ctes, subq_depth);
+    let (projs, out_scope) = gen_projection_list(ctx, &combined, outer_scopes, ctes, 1, subq_depth);
+    (
+        format!(
+            "SELECT {projs} FROM {left_sql} {kind} ({right_plan_sql}) AS {right_alias} ON {on_pred}{wh}"
+        ),
+        out_scope,
+    )
+}
+
 /// True recursive relational plan generator with `k`-level correlated scope threading.
 ///
 /// Returns `(sql, output_scope)` where `output_scope` lists the unique unqualified output column
@@ -2094,14 +2429,15 @@ fn gen_plan_body(
     if depth == 0 {
         return gen_filter_project_plan(ctx, outer_scopes, ctes, 0, subq_depth);
     }
-    let choice = ctx.rng.gen_range(if allow_with { 7 } else { 6 });
+    let choice = ctx.rng.gen_range(if allow_with { 8 } else { 7 });
     match choice {
         0 => gen_filter_project_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         1 => gen_join_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         2 => gen_group_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         3 if !ctx.is_error_free() => gen_window_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         4 => gen_setop_plan(ctx, outer_scopes, ctes, depth, subq_depth),
-        5 if allow_with => gen_with_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        5 => gen_lateral_join_plan(ctx, outer_scopes, ctes, depth, subq_depth),
+        6 if allow_with => gen_with_plan(ctx, outer_scopes, ctes, depth, subq_depth),
         _ => {
             // Double-nested derived table with outer filter / distinct.
             let (inner_sql, inner_out) =
@@ -2386,16 +2722,48 @@ fn gen_chaos_expr_shapes(ctx: &mut GenCtx) -> String {
     }
 }
 
+/// Targeted Family 4: `INNER JOIN LATERAL` and `LEFT JOIN LATERAL` mixing uncorrelated
+/// (triggers `depJoin_to_join`) and correlated right-hand derived tables, with safe and
+/// error-bearing `SMALLINT`, `FLOAT4`, and `TIME` expressions.
+fn gen_chaos_lateral(ctx: &mut GenCtx) -> String {
+    let a0 = ctx.fresh_alias();
+    let a1 = ctx.fresh_alias();
+    let lat = ctx.fresh_alias();
+    let kind = if ctx.rng.gen_bool() {
+        "INNER JOIN LATERAL"
+    } else {
+        "LEFT JOIN LATERAL"
+    };
+    let inner_wh = match ctx.rng.gen_range(4) {
+        0 => format!(" WHERE {a1}.i2 = {a0}.i2"),
+        1 => format!(" WHERE {a1}.tm >= {a0}.tm AND (1 / {a1}.a) <> 0"),
+        2 => format!(" WHERE {a1}.f4 IS NOT NULL"),
+        _ => format!(" WHERE ({a1}.i2 + CAST(1 AS SMALLINT)) = {a0}.i2"),
+    };
+    let on_pred = match ctx.rng.gen_range(3) {
+        0 => "TRUE".to_owned(),
+        1 => format!("{a0}.tm <= {lat}.tm"),
+        _ => format!("({a0}.a = {lat}.a) AND ({lat}.f4 IS NOT NULL OR {a0}.flag)"),
+    };
+    format!(
+        "SELECT {a0}.a, {a0}.i2, {a0}.f4, {a0}.tm, {lat}.i2 AS l_i2, {lat}.f4 AS l_f4, {lat}.tm AS l_tm \
+         FROM t1 AS {a0} {kind} \
+         (SELECT {a1}.a, {a1}.i2, ({a1}.f4 + {a1}.f4) AS f4, ({a1}.tm + {a1}.iv) AS tm \
+          FROM t2 AS {a1}{inner_wh}) AS {lat} ON {on_pred}"
+    )
+}
+
 /// Generate `count` deterministic chaos falsification cases from `seed`: ~50% standard recursive
 /// `GenMode::All` queries and ~50% targeted low/zero-coverage LHS shapes (self-set-ops,
-/// right-nested inner joins, stacked filters, and idempotent/tautological/erroring expressions).
+/// right-nested inner joins, stacked filters, idempotent/tautological/erroring expressions, and
+/// `LATERAL` dependent joins).
 pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffCase> {
     let mut ctx = GenCtx::new(seed, GenMode::All);
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let mut setup = vec![
-            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
-            "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
+            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
+            "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
         ];
         let n1 = if ctx.rng.gen_range(8) == 0 {
             0
@@ -2406,7 +2774,7 @@ pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffC
             let mut rows = Vec::with_capacity(n1);
             for _ in 0..n1 {
                 rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     ctx.rng.pick(INT4_VALS),
                     ctx.rng.pick(INT8_VALS),
                     ctx.rng.pick(NUMERIC_VALS),
@@ -2417,6 +2785,9 @@ pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffC
                     ctx.rng.pick(DATE_VALS),
                     ctx.rng.pick(TS_VALS),
                     ctx.rng.pick(IV_VALS),
+                    ctx.rng.pick(INT2_VALS),
+                    ctx.rng.pick(FLOAT4_TABLE_VALS),
+                    ctx.rng.pick(TIME_VALS),
                 ));
             }
             setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
@@ -2430,7 +2801,7 @@ pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffC
             let mut rows = Vec::with_capacity(n2);
             for _ in 0..n2 {
                 rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {})",
+                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     ctx.rng.pick(INT4_VALS),
                     ctx.rng.pick(INT8_VALS),
                     ctx.rng.pick(NUMERIC_VALS),
@@ -2439,6 +2810,9 @@ pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffC
                     ctx.rng.pick(DATE_VALS),
                     ctx.rng.pick(TS_VALS),
                     ctx.rng.pick(IV_VALS),
+                    ctx.rng.pick(INT2_VALS),
+                    ctx.rng.pick(FLOAT4_TABLE_VALS),
+                    ctx.rng.pick(TIME_VALS),
                 ));
             }
             setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));
@@ -2447,11 +2821,12 @@ pub(super) fn generate_falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffC
         let (query, ordered) = if i % 2 == 0 {
             gen_query(&mut ctx)
         } else {
-            let q = match (i / 2) % 4 {
+            let q = match (i / 2) % 5 {
                 0 => gen_chaos_self_setop(&mut ctx),
                 1 => gen_chaos_right_nested_join(&mut ctx),
                 2 => gen_chaos_stacked_filter(&mut ctx),
-                _ => gen_chaos_expr_shapes(&mut ctx),
+                3 => gen_chaos_expr_shapes(&mut ctx),
+                _ => gen_chaos_lateral(&mut ctx),
             };
             (q, false)
         };
@@ -2479,8 +2854,8 @@ fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let mut setup = vec![
-            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
-            "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL)".to_owned(),
+            "CREATE TABLE t1(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, c CHAR(4), flag BOOLEAN, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
+            "CREATE TABLE t2(a INT, b BIGINT, n NUMERIC, r DOUBLE PRECISION, s TEXT, d DATE, ts TIMESTAMP, iv INTERVAL, i2 SMALLINT, f4 FLOAT4, tm TIME)".to_owned(),
         ];
         let n1 = if ef {
             1 + ctx.rng.gen_range(5)
@@ -2491,7 +2866,7 @@ fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
             let mut rows = Vec::with_capacity(n1);
             for _ in 0..n1 {
                 rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
+                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     ctx.rng.pick(INT4_VALS),
                     ctx.rng.pick(INT8_VALS),
                     ctx.rng.pick(num_pool),
@@ -2502,6 +2877,9 @@ fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
                     ctx.rng.pick(date_pool),
                     ctx.rng.pick(ts_pool),
                     ctx.rng.pick(iv_pool),
+                    ctx.rng.pick(INT2_VALS),
+                    ctx.rng.pick(FLOAT4_TABLE_VALS),
+                    ctx.rng.pick(TIME_VALS),
                 ));
             }
             setup.push(format!("INSERT INTO t1 VALUES {}", rows.join(", ")));
@@ -2515,7 +2893,7 @@ fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
             let mut rows = Vec::with_capacity(n2);
             for _ in 0..n2 {
                 rows.push(format!(
-                    "({}, {}, {}, {}, {}, {}, {}, {})",
+                    "({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})",
                     ctx.rng.pick(INT4_VALS),
                     ctx.rng.pick(INT8_VALS),
                     ctx.rng.pick(num_pool),
@@ -2524,6 +2902,9 @@ fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
                     ctx.rng.pick(date_pool),
                     ctx.rng.pick(ts_pool),
                     ctx.rng.pick(iv_pool),
+                    ctx.rng.pick(INT2_VALS),
+                    ctx.rng.pick(FLOAT4_TABLE_VALS),
+                    ctx.rng.pick(TIME_VALS),
                 ));
             }
             setup.push(format!("INSERT INTO t2 VALUES {}", rows.join(", ")));

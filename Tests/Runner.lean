@@ -72,6 +72,8 @@ def aggregate (p : Json) (group : Option (List Nat)) (calls : List Json) : Json 
   json% {"aggregate": {"input": $(p), "group": $(group), "calls": $(calls)}}
 def letRel (bound body : Json) : Json :=
   json% {"letRel": {"bound": $(bound), "body": $(body)}}
+def letRec (all : Bool) (base step body : Json) : Json :=
+  json% {"letRec": {"all": $(all), "base": $(base), "step": $(step), "body": $(body)}}
 def relRef (depth : Nat) : Json :=
   json% {"relRef": {"depth": $(depth)}}
 /-- `SELECT es` with no `FROM`. -/
@@ -208,7 +210,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":20}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":21}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -1133,5 +1135,51 @@ private def pcol (d i : Nat) : Json := json% {"col": {"depth": $(d), "index": $(
       (bin "and" (bin "eq" (col 0) (pcol 1 0)) (bool true)))
     1 [.num 2] (norm := true))
   = r#"{"rows":{"errorFree":true,"rewritten":true,"rows":[[2]],"types":["int4"]}}"#
+
+/-! ### Recursive CTEs (`letRec`, protocol 21) -/
+
+-- Decoding `letRec` and rejecting unknown fields
+#guard parseRequest (query (letRec true (select [int4 1]) (relRef 0) (relRef 0)) 1)
+  matches .ok (.query ⟨[], .letRec true _ (.relRef 0) (.relRef 0), [], none, 0, 1⟩ false [])
+#guard answer (query (Json.mkObj [("letRec", json% {"all": true, "base": $(select [int4 1]),
+    "step": $(relRef 0), "body": $(relRef 0), "cycle": true})]) 1)
+  = malformed "unknown field `cycle` in `letRec`"
+-- `UNION ALL` counting 1..5
+#guard answer (query (letRec true
+    (select [int4 1])
+    (project (filter (relRef 0) (op "lt" [col 0, int4 5])) [op "add" [col 0, int4 1]])
+    (relRef 0)) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[1],[2],[3],[4],[5]],"types":["int4"]}}"#
+-- `UNION` (distinct) cycle termination: `1 -> 2 -> 3 -> 1`
+#guard answer (query (letRec false
+    (select [int4 1])
+    (project (relRef 0) [ite (bin "eq" (col 0) (int4 3)) (int4 1) (op "add" [col 0, int4 1])])
+    (relRef 0)) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[1],[2],[3]],"types":["int4"]}}"#
+-- Non-terminating `UNION ALL` exhausts recursion fuel -> `tooLarge`
+#guard answer (query (letRec true
+    (select [int4 1])
+    (project (relRef 0) [op "add" [col 0, int4 1]])
+    (relRef 0)) 1)
+  = r#"{"tooLarge":2000000}"#
+-- Widening `step` (`int4`) to `base` (`int`) succeeds, while narrowing (`int` to `int4`) fails
+#guard answer (query (letRec true
+    (select [int 1])
+    (project (filter (relRef 0) (op "lt" [col 0, int 2])) [int4 2])
+    (relRef 0)) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[1],[2]],"types":["int"]}}"#
+#guard answer (query (letRec true
+    (select [int4 1])
+    (project (filter (relRef 0) (op "lt" [col 0, int4 2])) [int 2])
+    (relRef 0)) 1)
+  = fail "recursive query column has type int4 in non-recursive term but int in recursive term"
+-- `normalize: true` on `letRec` (`n < 3 AND TRUE` simplifies inside `step`)
+#guard answer (Json.mkObj [("op", "query"), ("normalize", .bool true),
+    ("query", rawQuery (letRec true
+      (select [int4 1])
+      (project (filter (relRef 0) (bin "and" (op "lt" [col 0, int4 3]) (bool true)))
+        [op "add" [col 0, int4 1]])
+      (relRef 0)) 1)]).compress
+  = r#"{"rows":{"errorFree":false,"rewritten":true,"rows":[[1],[2],[3]],"types":["int4"]}}"#
 
 end Sqlemma.Tests.Runner

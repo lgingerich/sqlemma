@@ -414,6 +414,13 @@ impl RawPlan {
                 bound.walk(frames, f);
                 body.walk(frames, f);
             }
+            RawPlan::LetRec {
+                base, step, body, ..
+            } => {
+                base.walk(frames, f);
+                step.walk(frames, f);
+                body.walk(frames, f);
+            }
         }
     }
 
@@ -461,6 +468,13 @@ impl RawPlan {
             | RawPlan::Window { input, .. } => input.walk_mut(frames, f),
             RawPlan::LetRel { bound, body } => {
                 bound.walk_mut(frames, f);
+                body.walk_mut(frames, f);
+            }
+            RawPlan::LetRec {
+                base, step, body, ..
+            } => {
+                base.walk_mut(frames, f);
+                step.walk_mut(frames, f);
                 body.walk_mut(frames, f);
             }
         }
@@ -637,6 +651,12 @@ pub enum RawPlan {
     },
     LetRel {
         bound: Box<RawPlan>,
+        body: Box<RawPlan>,
+    },
+    LetRec {
+        all: bool,
+        base: Box<RawPlan>,
+        step: Box<RawPlan>,
         body: Box<RawPlan>,
     },
     RelRef {

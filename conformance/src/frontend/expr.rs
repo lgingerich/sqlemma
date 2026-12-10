@@ -213,6 +213,193 @@ pub(crate) fn contains_aggregate(e: &Expr) -> bool {
     }
 }
 
+/// Whether any subquery nested inside `e` satisfies `pred`.
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive match over sqlparser::ast::Expr"
+)]
+pub(crate) fn expr_any_subquery(e: &Expr, pred: &impl Fn(&Query) -> bool) -> bool {
+    match e {
+        Expr::Subquery(q) | Expr::Exists { subquery: q, .. } => pred(q),
+        Expr::In {
+            expr: a, target, ..
+        } => {
+            expr_any_subquery(a, pred)
+                || match target {
+                    InTarget::List(list) => list.iter().any(|x| expr_any_subquery(x, pred)),
+                    InTarget::Subquery(q) => pred(q),
+                    InTarget::Unnest(u) => expr_any_subquery(u, pred),
+                    InTarget::Table { .. } => false,
+                }
+        }
+        Expr::AnyOp { left, right, .. } | Expr::AllOp { left, right, .. } => {
+            expr_any_subquery(left, pred) || expr_any_subquery(right, pred)
+        }
+        Expr::Function(f) => {
+            let in_args = match &f.args {
+                FunctionArguments::List(list) => {
+                    list.args.iter().any(|a| {
+                        let arg_expr = match a {
+                            FunctionArg::Unnamed(ae)
+                            | FunctionArg::Named { arg: ae, .. }
+                            | FunctionArg::ExprNamed { arg: ae, .. } => ae,
+                        };
+                        match arg_expr {
+                            FunctionArgExpr::Expr(x) => expr_any_subquery(x, pred),
+                            FunctionArgExpr::Wildcard
+                            | FunctionArgExpr::QualifiedWildcard(_)
+                            | FunctionArgExpr::WildcardWithOptions(_) => false,
+                        }
+                    }) || list.clauses.iter().any(|c| match c {
+                        FunctionArgumentClause::OrderBy(items) => {
+                            items.iter().any(|i| expr_any_subquery(&i.expr, pred))
+                        }
+                        FunctionArgumentClause::IgnoreOrRespectNulls(_)
+                        | FunctionArgumentClause::Where(_)
+                        | FunctionArgumentClause::Limit(_)
+                        | FunctionArgumentClause::OnOverflow(_)
+                        | FunctionArgumentClause::Having(_)
+                        | FunctionArgumentClause::Separator(_)
+                        | FunctionArgumentClause::JsonNullClause(_)
+                        | FunctionArgumentClause::JsonReturningClause(_) => false,
+                    })
+                }
+                FunctionArguments::Subquery(q) => pred(q),
+                FunctionArguments::None => false,
+            };
+            let in_over = match &f.over {
+                Some(WindowType::WindowSpec(spec)) => {
+                    spec.partition_by.iter().any(|x| expr_any_subquery(x, pred))
+                        || spec
+                            .order_by
+                            .iter()
+                            .any(|o| expr_any_subquery(&o.expr, pred))
+                }
+                Some(WindowType::NamedWindow(_)) | None => false,
+            };
+            in_args
+                || in_over
+                || f.filter
+                    .as_deref()
+                    .is_some_and(|x| expr_any_subquery(x, pred))
+        }
+        Expr::Nested(a)
+        | Expr::IsNull(a)
+        | Expr::IsNotNull(a)
+        | Expr::IsFalse(a)
+        | Expr::IsNotFalse(a)
+        | Expr::IsTrue(a)
+        | Expr::IsNotTrue(a)
+        | Expr::IsUnknown(a)
+        | Expr::IsNotUnknown(a)
+        | Expr::UnaryOp { expr: a, .. }
+        | Expr::Cast { expr: a, .. }
+        | Expr::Extract { expr: a, .. }
+        | Expr::Collate { expr: a, .. }
+        | Expr::AtTimeZone { timestamp: a, .. }
+        | Expr::Ceil { expr: a, .. }
+        | Expr::Floor { expr: a, .. } => expr_any_subquery(a, pred),
+        Expr::Interval(iv) => expr_any_subquery(&iv.value, pred),
+        Expr::IsNotDistinctFrom(a, b)
+        | Expr::IsDistinctFrom(a, b)
+        | Expr::BinaryOp {
+            left: a, right: b, ..
+        } => expr_any_subquery(a, pred) || expr_any_subquery(b, pred),
+        Expr::Between {
+            expr: a, low, high, ..
+        } => {
+            expr_any_subquery(a, pred)
+                || expr_any_subquery(low, pred)
+                || expr_any_subquery(high, pred)
+        }
+        Expr::Case {
+            operand,
+            conditions,
+            else_result,
+            ..
+        } => {
+            operand
+                .as_deref()
+                .is_some_and(|x| expr_any_subquery(x, pred))
+                || conditions.iter().any(|w| {
+                    expr_any_subquery(&w.condition, pred) || expr_any_subquery(&w.result, pred)
+                })
+                || else_result
+                    .as_deref()
+                    .is_some_and(|x| expr_any_subquery(x, pred))
+        }
+        Expr::Like {
+            expr: a,
+            pattern,
+            escape_char,
+            ..
+        }
+        | Expr::ILike {
+            expr: a,
+            pattern,
+            escape_char,
+            ..
+        }
+        | Expr::SimilarTo {
+            expr: a,
+            pattern,
+            escape_char,
+            ..
+        } => {
+            expr_any_subquery(a, pred)
+                || expr_any_subquery(pattern, pred)
+                || escape_char
+                    .as_deref()
+                    .is_some_and(|x| expr_any_subquery(x, pred))
+        }
+        Expr::Substring {
+            expr: a,
+            substring_from,
+            substring_for,
+            ..
+        } => {
+            expr_any_subquery(a, pred)
+                || substring_from
+                    .as_deref()
+                    .is_some_and(|x| expr_any_subquery(x, pred))
+                || substring_for
+                    .as_deref()
+                    .is_some_and(|x| expr_any_subquery(x, pred))
+        }
+        Expr::Tuple(xs) | Expr::Array(sqlparser::ast::Array { elem: xs, .. }) => {
+            xs.iter().any(|x| expr_any_subquery(x, pred))
+        }
+        Expr::Identifier(_)
+        | Expr::CompoundIdentifier(_)
+        | Expr::CompoundFieldAccess { .. }
+        | Expr::JsonAccess { .. }
+        | Expr::IsJson { .. }
+        | Expr::IsNormalized { .. }
+        | Expr::RLike { .. }
+        | Expr::Convert { .. }
+        | Expr::Position { .. }
+        | Expr::Trim { .. }
+        | Expr::Overlay { .. }
+        | Expr::Value(_)
+        | Expr::Prefixed { .. }
+        | Expr::TypedString(_)
+        | Expr::GroupingSets(_)
+        | Expr::Cube(_)
+        | Expr::Rollup(_)
+        | Expr::Struct { .. }
+        | Expr::Named { .. }
+        | Expr::Dictionary(_)
+        | Expr::Map(_)
+        | Expr::MatchAgainst { .. }
+        | Expr::Wildcard(_)
+        | Expr::QualifiedWildcard(..)
+        | Expr::OuterJoin(_)
+        | Expr::Prior(_)
+        | Expr::Lambda(_)
+        | Expr::MemberOf(_) => false,
+    }
+}
+
 /// Translates `e`, whose columns are resolved in `scope` and its enclosing query levels; `cat`
 /// names the tables of its subqueries.
 pub(crate) fn expr(cat: &Catalog, scope: &Scope, e: &Expr) -> Result<RawExpr> {

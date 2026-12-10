@@ -1788,6 +1788,52 @@ pub fn boundary_cases() -> Vec<DiffCase> {
                 (TypeName::Text, serde_json::json!("ok"), "'ok'"),
             ],
         ),
+        // Recursive CTEs (`WITH RECURSIVE`) — M5.16
+        case(
+            "with_recursive_union_all_1_to_5",
+            &[],
+            "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM cnt WHERE n < 5) \
+             SELECT n FROM cnt ORDER BY n",
+            true,
+        ),
+        case(
+            "with_recursive_graph_cycle_union_distinct",
+            &[
+                "CREATE TABLE edge(src INT, dst INT)",
+                "INSERT INTO edge VALUES (1, 2), (2, 3), (3, 1), (3, 4), (4, 2)",
+            ],
+            "WITH RECURSIVE reach(node) AS ( \
+                SELECT 1 \
+                UNION \
+                SELECT e.dst FROM reach r JOIN edge e ON r.node = e.src \
+             ) SELECT node FROM reach ORDER BY node",
+            true,
+        ),
+        case(
+            "with_recursive_non_recursive_cte",
+            &[
+                "CREATE TABLE t(a INT)",
+                "INSERT INTO t VALUES (10), (20), (30)",
+            ],
+            "WITH RECURSIVE c AS (SELECT a FROM t WHERE a >= 20) SELECT a FROM c ORDER BY a",
+            true,
+        ),
+        case(
+            "with_recursive_where_join_order_limit",
+            &[
+                "CREATE TABLE label(id INT, name TEXT)",
+                "INSERT INTO label VALUES (1, 'one'), (2, 'two'), (3, 'three'), (4, 'four'), (5, 'five')",
+            ],
+            "WITH RECURSIVE cnt(n) AS ( \
+                SELECT 1 \
+                UNION ALL \
+                SELECT n + 1 FROM cnt WHERE n < 5 AND TRUE \
+             ) SELECT cnt.n, label.name \
+               FROM cnt JOIN label ON cnt.n = label.id \
+               WHERE cnt.n >= 2 AND TRUE \
+               ORDER BY cnt.n DESC LIMIT 3",
+            true,
+        ),
     ]
 }
 

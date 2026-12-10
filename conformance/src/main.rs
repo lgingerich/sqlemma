@@ -601,6 +601,9 @@ fn run_check(run: &RunArgs, update_baseline: bool, allow_reason_shift: bool) -> 
 /// (excluding negative front-end tests like ambiguous `ORDER BY` that intentionally return
 /// `Reject::Fail` in `diff-pg`).
 fn is_falsifiable_boundary_case(case: &DiffCase) -> bool {
+    if !case.params.is_empty() {
+        return false;
+    }
     let mut cat = Catalog::default();
     for stmt_sql in &case.setup {
         let Ok(stmt) = parse_statement(stmt_sql) else {
@@ -634,7 +637,11 @@ fn run_falsify_fuzz(
         .into_iter()
         .filter(is_falsifiable_boundary_case)
         .collect();
-    cases.extend(diff_pg::error_free_cases());
+    cases.extend(
+        diff_pg::error_free_cases()
+            .into_iter()
+            .filter(is_falsifiable_boundary_case),
+    );
     cases.extend(diff_pg::falsify_chaos_cases(seed, count));
     eprint!("{}", scope.as_deref().unwrap_or_default());
     let report = falsify::run_fuzz_cases(

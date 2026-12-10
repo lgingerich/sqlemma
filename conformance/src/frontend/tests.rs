@@ -737,12 +737,8 @@ fn unsupported_constructs_name_the_construct() {
         ),
         ("SELECT a FROM t1 GROUP BY ALL", "group by all"),
         (
-            "WITH RECURSIVE w AS (SELECT 1) SELECT * FROM w",
-            "recursive with",
-        ),
-        (
-            "SELECT a FROM t1 WHERE EXISTS (WITH RECURSIVE w AS (SELECT 1) SELECT * FROM w)",
-            "recursive with",
+            "WITH RECURSIVE w(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM w LIMIT 3) SELECT * FROM w",
+            "order by or limit in recursive cte",
         ),
         (
             "SELECT (SELECT max(t1.a) FROM t2) FROM t1",
@@ -1787,14 +1783,16 @@ fn with_cte_aliases_shadowing_subqueries_and_errors() {
         ))
     );
 
-    // `WITH RECURSIVE` is unsupported.
-    assert_eq!(
+    // Non-recursive CTE inside `WITH RECURSIVE` translates as `LetRel` (matching PostgreSQL).
+    assert!(matches!(
         query_of(
             &cat,
             &parse_statement("WITH RECURSIVE c AS (SELECT 1) SELECT * FROM c").unwrap()
-        ),
-        Err(Reject::Unsupported("recursive with".into()))
-    );
+        )
+        .unwrap()
+        .plan,
+        RawPlan::LetRel { .. }
+    ));
 }
 
 #[test]
@@ -2682,5 +2680,108 @@ fn statement_parameters_depth_and_prepare() {
             &parse_statement("PREPARE p AS SELECT a FROM t1").unwrap()
         ),
         Err(Reject::Unsupported(ref r)) if r == "untyped PREPARE"
+    ));
+}
+
+#[test]
+fn with_recursive_cte_translation_and_validation() {
+    let cat = catalog();
+
+    // `UNION ALL` counting 1..5 emits `LetRec { all: true, .. }`
+    let q = query_of(
+        &cat,
+        &parse_statement(
+            "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM cnt WHERE n < 5) \
+             SELECT n FROM cnt",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(q.plan, RawPlan::LetRec { all: true, .. }));
+
+    // `UNION` (distinct) emits `LetRec { all: false, .. }`
+    let q = query_of(
+        &cat,
+        &parse_statement(
+            "WITH RECURSIVE r(n) AS (SELECT 1 UNION SELECT n + 1 FROM r WHERE n < 3) \
+             SELECT n FROM r",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(q.plan, RawPlan::LetRec { all: false, .. }));
+
+    // Partial column alias list works (matching PostgreSQL)
+    let q = query_of(
+        &cat,
+        &parse_statement(
+            "WITH RECURSIVE r(x) AS (SELECT 1, 2 AS y UNION ALL SELECT x + 1, y FROM r WHERE x < 3) \
+             SELECT x, y FROM r",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(q.plan, RawPlan::LetRec { all: true, .. }));
+
+    // Non-recursive CTE followed by recursive CTE referencing it
+    let q = query_of(
+        &cat,
+        &parse_statement(
+            "WITH RECURSIVE seed(n) AS (SELECT 1), \
+             cnt(n) AS (SELECT n FROM seed UNION ALL SELECT n + 1 FROM cnt WHERE n < 3) \
+             SELECT n FROM cnt",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(matches!(
+        q.plan,
+        RawPlan::LetRel {
+            body,
+            ..
+        } if matches!(*body, RawPlan::LetRec { all: true, .. })
+    ));
+
+    // Ill-formed recursive CTEs fail (matching PostgreSQL §7.8.2)
+    for bad in [
+        "WITH RECURSIVE t(n) AS (SELECT n FROM t) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 INTERSECT SELECT n FROM t) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 EXCEPT SELECT n FROM t) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT n FROM t UNION ALL SELECT 1) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT a.n FROM t a JOIN t b ON a.n = b.n) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n FROM t GROUP BY n) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT DISTINCT n FROM t) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT t1.a FROM t1 LEFT JOIN t ON t1.a = t.n) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT a FROM t1 WHERE EXISTS (SELECT 1 FROM t)) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT x.n FROM (SELECT n FROM t) x) SELECT * FROM t",
+        "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n, n FROM t) SELECT * FROM t",
+    ] {
+        let res = query_of(&cat, &parse_statement(bad).unwrap());
+        assert!(
+            matches!(res, Err(Reject::Fail(_))),
+            "expected Fail for `{bad}`, got {res:?}"
+        );
+    }
+
+    // Forward / mutually recursive CTEs and ORDER BY / LIMIT on recursive CTE wrapper are unsupported
+    assert!(matches!(
+        query_of(
+            &cat,
+            &parse_statement(
+                "WITH RECURSIVE a(n) AS (SELECT n FROM b), b(n) AS (SELECT 1 UNION ALL SELECT n FROM a) SELECT * FROM a"
+            )
+            .unwrap()
+        ),
+        Err(Reject::Unsupported(_))
+    ));
+    assert!(matches!(
+        query_of(
+            &cat,
+            &parse_statement(
+                "WITH RECURSIVE t(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM t WHERE n < 5 LIMIT 3) SELECT * FROM t"
+            )
+            .unwrap()
+        ),
+        Err(Reject::Unsupported(_))
     ));
 }

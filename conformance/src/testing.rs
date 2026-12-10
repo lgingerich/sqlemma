@@ -98,6 +98,7 @@ fn scanned(plan: &RawPlan) -> Option<&str> {
         | RawPlan::DepJoin { .. }
         | RawPlan::SetOp { .. }
         | RawPlan::LetRel { .. }
+        | RawPlan::LetRec { .. }
         | RawPlan::RelRef { .. } => None,
     }
 }

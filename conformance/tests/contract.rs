@@ -1525,3 +1525,70 @@ fn statement_parameters_wire_contract() {
         ))
     );
 }
+
+#[test]
+fn let_rec_wire_contract() {
+    let mut runner = runner_with(None);
+    let c0 = RawExpr::col(0);
+
+    // `UNION ALL` counting 1..5
+    let count_plan = RawPlan::LetRec {
+        all: true,
+        base: bx(select(vec![int(1)])),
+        step: bx(RawPlan::Project {
+            input: bx(RawPlan::Filter {
+                input: bx(RawPlan::RelRef { depth: 0 }),
+                pred: RawExpr::And(
+                    bx(op(Operator::Lt, vec![c0.clone(), int(5)])),
+                    bx(boolean(true)),
+                ),
+            }),
+            exprs: vec![op(Operator::Add, vec![c0.clone(), int(1)])],
+        }),
+        body: bx(RawPlan::RelRef { depth: 0 }),
+    };
+    let count_q = query(count_plan, 1);
+    assert_eq!(
+        runner.query(&count_q),
+        Ok(result_fallible(
+            &[TypeName::Int],
+            vec![
+                vec![Value::Int(1)],
+                vec![Value::Int(2)],
+                vec![Value::Int(3)],
+                vec![Value::Int(4)],
+                vec![Value::Int(5)],
+            ]
+        ))
+    );
+    // `normalize: true` simplifies `AND TRUE` inside `step`
+    let norm = runner.query_with_args(&count_q, &[], true).unwrap();
+    assert!(norm.rewritten);
+    assert_eq!(norm.rows.len(), 5);
+
+    // `UNION` (distinct) cycle termination: `1 -> 2 -> 3 -> 1`
+    let cycle_plan = RawPlan::LetRec {
+        all: false,
+        base: bx(select(vec![int(1)])),
+        step: bx(RawPlan::Project {
+            input: bx(RawPlan::RelRef { depth: 0 }),
+            exprs: vec![RawExpr::Ite(
+                bx(RawExpr::Eq(bx(c0.clone()), bx(int(3)))),
+                bx(int(1)),
+                bx(op(Operator::Add, vec![c0, int(1)])),
+            )],
+        }),
+        body: bx(RawPlan::RelRef { depth: 0 }),
+    };
+    assert_eq!(
+        runner.query(&query(cycle_plan, 1)),
+        Ok(result_fallible(
+            &[TypeName::Int],
+            vec![
+                vec![Value::Int(1)],
+                vec![Value::Int(2)],
+                vec![Value::Int(3)],
+            ]
+        ))
+    );
+}

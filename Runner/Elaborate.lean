@@ -635,6 +635,9 @@ def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
   | .letRel bound body => do
     let ⟨a, _⟩ ← elabPlan Γ [] bound
     elabPlanTypes (.rel a :: Γ) expected body
+  | .letRec _ base _ body => do
+    let ⟨a, _⟩ ← elabPlan Γ [] base
+    elabPlanTypes (.rel a :: Γ) expected body
   | .relRef depth => match relVarAt Γ depth with
     | some ⟨s, _⟩ => pure (s.map some)
     | none => throw (.fail s!"relation {depth} is out of range")
@@ -706,6 +709,17 @@ def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) (p : RawPlan)
     let ⟨a, b⟩ ← elabPlan Γ [] bound
     let ⟨s, p⟩ ← elabPlan (.rel a :: Γ) expected body
     return ⟨s, .letRel b p⟩
+  | .letRec all base step body => do
+    let ⟨a, base'⟩ ← elabPlan Γ [] base
+    let ⟨b, step'⟩ ← elabPlan (.rel a :: Γ) (a.map some) step
+    unless a.length = b.length do
+      throw (.fail s!"recursive query has {a.length} columns in non-recursive term and {b.length} in recursive term")
+    for (bt, at_) in b.zip a do
+      unless bt = at_ || (fe.promote bt at_).isSome do
+        throw (.fail s!"recursive query column has type {fe.tyName at_} in non-recursive term but {fe.tyName bt} in recursive term")
+    let step'' ← widenPlan fe a step'
+    let ⟨s, body'⟩ ← elabPlan (.rel a :: Γ) expected body
+    return ⟨s, .letRec all base' step'' body'⟩
   | .relRef depth => match relVarAt Γ depth with
     | some ⟨s, v⟩ => pure ⟨s, .relRef v⟩
     | none => throw (.fail s!"relation {depth} is out of range")

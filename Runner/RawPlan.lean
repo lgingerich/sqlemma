@@ -136,6 +136,10 @@ inductive RawPlan where
   | window (input : RawPlan) (calls : List RawWinCall)
   /-- Non-recursive CTE binding: `bound` is bound as the innermost relation frame for `body`. -/
   | letRel (bound body : RawPlan)
+  /-- Recursive CTE binding (`WITH RECURSIVE`): `base` seeds the working table (deduplicated
+  when `all = false`), `step` iterates over the working table at relation depth 0, and `body`
+  reads the accumulated result at relation depth 0. -/
+  | letRec (all : Bool) (base step body : RawPlan)
   /-- Reference to the relation variable `depth` relation frames out (skipping row frames). -/
   | relRef (depth : Nat)
 
@@ -181,6 +185,8 @@ def RawPlan.readsFrame (depth : Nat) : RawPlan → Bool
   | .depJoin _ l r c => l.readsFrame depth || r.readsFrame (depth + 1) || c.readsFrame (depth + 1)
   | .setOp _ _ l r => l.readsFrame depth || r.readsFrame depth
   | .letRel b body => b.readsFrame depth || body.readsFrame depth
+  | .letRec _ base step body =>
+    base.readsFrame depth || step.readsFrame depth || body.readsFrame depth
   | .relRef _ => false
 
 end
@@ -443,6 +449,10 @@ def plan : Nat → Json → M RawPlan
     | "letRel" =>
       onlyFields "`letRel`" v ["bound", "body"]
       return .letRel (← sub (← field v "bound")) (← sub (← field v "body"))
+    | "letRec" =>
+      onlyFields "`letRec`" v ["all", "base", "step", "body"]
+      return .letRec (← boolField v "all") (← sub (← field v "base"))
+        (← sub (← field v "step")) (← sub (← field v "body"))
     | "relRef" =>
       onlyFields "`relRef`" v ["depth"]
       return .relRef (← natField v "depth")

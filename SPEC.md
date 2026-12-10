@@ -158,6 +158,7 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type
   | setOp : SetOp → (all : Bool) → Plan D Γ s → Plan D Γ s → Plan D Γ s
   | limit : Plan D Γ s → List (SortKey s) → (fetch : Option Nat) → (offset : Nat) → Plan D Γ s
   | letRel : Plan D Γ a → Plan D (.rel a :: Γ) s → Plan D Γ s
+  | letRec : (all : Bool) → Plan D Γ a → Plan D (.rel a :: Γ) a → Plan D (.rel a :: Γ) s → Plan D Γ s
   | relRef : RelVar Γ s → Plan D Γ s
 inductive Rows (D : Dialect) : Ctx D → Schema D → Type
   | nil : Rows D Γ s
@@ -391,6 +392,7 @@ There is one error value.
 - **Joins** evaluate the condition on every pair, including for `semi` and `anti`.
 - **A `depJoin`** evaluates its right side once per left row, so not at all when the left is empty. A `join` of any kind evaluates its right side once, even when the left is empty.
 - **`letRel b body`** evaluates `b` once, even when `body` never reads it, and its error is the plan's.
+- **`letRec all base step body`** evaluates `base` (deduplicating when `all = false`), iterates `step` over the working table until empty (with `exec` returning `.outOfFuel` → `tooLarge` if recursion fuel is exhausted), and evaluates `body` with the accumulated bag; any error in `base`, a reached `step` iteration, or `body` is the plan's.
 
 This is the most error-prone reading SQL permits at run time. An engine that short-circuits `AND`, stops a semi-join at the first match, or skips dead rows is an error-removing refinement of it. A query that needs a guaranteed guard uses `CASE`.
 
@@ -424,7 +426,8 @@ On a query with a constant subexpression that can fail, PostgreSQL is therefore 
 | `join single` | As `left`, but an error if any left row has more than one match |
 | `depJoin k` | As `join k`, with the right side evaluated separately for each left row |
 | `letRel b body` | Evaluate `b` once; evaluate `body` with the relation variable bound to that bag |
-| `relRef v` | The bag bound to `v` by the enclosing `letRel` |
+| `letRec all base step body` | Evaluate `base` (deduplicating when `all = false`), iterate `step` over the working table (bound at `relRef .here`) until empty (`UNION ALL` appends; `UNION` keeps only rows with unseen keys), and evaluate `body` with the accumulated bag |
+| `relRef v` | The bag bound to `v` by the enclosing `letRel` or `letRec` |
 | `scalar q` | `NULL` for no rows, the value for one row; for more, an error or any row's value, by mode |
 | `quant any q e` | Kleene `OR` of `e` over the rows of `q`; `FALSE` when empty |
 | `quant all q e` | Kleene `AND` of `e` over the rows of `q`; `TRUE` when empty |
@@ -946,7 +949,7 @@ Everything in the Subqueries row of §2, and §8.2.
 Data-driven expansion of PostgreSQL **read-query** coverage, prioritized by the `unsupported` histograms from `conformance tpc`, `conformance sqltest`, and `conformance check`. DML (`UPDATE`, `DELETE`, etc.) remains deferred (§10).
 
 - **Data types and scalar operators (TPC-H / TPC-DS blockers first):** `CHAR(n)` (blank-padded text, **M5.1 — done**), `NUMERIC`/`DECIMAL` (exact decimal arithmetic, scale, non-injective `gkey`, **M5.2 — done**), `DATE`/`TIMESTAMP`/`INTERVAL` and `EXTRACT` (**M5.3 — done**), `LIKE` / `NOT LIKE` and `SUBSTRING` (**M5.4 — done**), `text → date` casts / date-string literal comparisons, `ROUND`, and `UPPER`/`LOWER` (**M5.6 — done**), statistical aggregates (`stddev_samp`/`stddev`, `stddev_pop`, `var_samp`/`variance`, `var_pop`, **M5.7 — done**), `ABS` (**M5.9 — done**), `SMALLINT` (`int2`, **M5.11 — done**), `FLOAT4` (`float4` / 32-bit IEEE-754 `Float32`, keeping `REAL` as `float8` for `sqllogictest` compatibility, **M5.12 — done**), `TIME` (`time without time zone`, **M5.13 — done**), and `TIMESTAMPTZ` (`timestamp with time zone`, **M5.14 — done**).
-- **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), window functions (`Plan.window`: `OVER`, `PARTITION BY`, `ORDER BY`, `ROWS`/`RANGE` framing, `row_number`/`rank`/`dense_rank`/window aggregates, **M5.9 — done** — reaching **22/22 TPC-H** and **103/103 TPC-DS** representable, 0 fail), `LATERAL` derived tables (`INNER`/`LEFT`/`CROSS`/comma `JOIN LATERAL`, wired directly to proved `Plan.depJoin`, **M5.10 — done**), statement parameters (`$1`, `$2`, … bound in the outermost row frame `[.row params]` of `Query D params out`, with `evalQ`/`execQ`/`Query.Rel` quantified over `args : Row D params`, wire protocol v20 `RawQuery.params` + `Request.query.args`, and typed `PREPARE` support in the front end, **M5.15 — done**), and recursive CTEs (`WITH RECURSIVE`), each with formal semantics, evaluator agreement, conformance validation, analyses, and rewrite laws.
+- **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), window functions (`Plan.window`: `OVER`, `PARTITION BY`, `ORDER BY`, `ROWS`/`RANGE` framing, `row_number`/`rank`/`dense_rank`/window aggregates, **M5.9 — done** — reaching **22/22 TPC-H** and **103/103 TPC-DS** representable, 0 fail), `LATERAL` derived tables (`INNER`/`LEFT`/`CROSS`/comma `JOIN LATERAL`, wired directly to proved `Plan.depJoin`, **M5.10 — done**), statement parameters (`$1`, `$2`, … bound in the outermost row frame `[.row params]` of `Query D params out`, with `evalQ`/`execQ`/`Query.Rel` quantified over `args : Row D params`, wire protocol v20 `RawQuery.params` + `Request.query.args`, and typed `PREPARE` support in the front end, **M5.15 — done**), and recursive CTEs (`WITH RECURSIVE`: `Plan.letRec` with inductive working-table fixpoint semantics, fuel-bounded `exec` with `ExecErr.outOfFuel` → `tooLarge`, `letRec_congr`, `applyAt`/normalizer descent into `base`/`step`/`body`, wire protocol v21, and PostgreSQL §7.8.2 front-end validation, **M5.16 — done**). **M5 is complete.**
 
 ---
 

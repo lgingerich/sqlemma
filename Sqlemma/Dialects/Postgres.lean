@@ -106,8 +106,9 @@ conformance corpus (`testdata/sqllogictest`):
   - `ROUND` (PostgreSQL manual §9.3): `round(numeric)` rounds half away from
     zero to scale `0` (checked against PostgreSQL `NUMERIC` bounds, `opErrorFree = false`);
     `round(numeric, int4)` rounds half away from zero to `s` decimal places
-    (`scale = max 0 s`, erroring if `|s| > 1000` to prevent unbounded decimal
-    expansion); `round(real)` rounds half to even (`dround`, error-free).
+    (clamping positive `s` to `16383`, returning `0` for `s < -131072`, and checking
+    PostgreSQL `NUMERIC` bounds on the result); `round(real)` rounds half to even
+    (`dround`, error-free).
 * **Blank-padded text (`bpchar`, `CHAR(n)`):** follows PostgreSQL manual §8.3
   and `varchar.c` (`bcTruelen` / `bpchar_text`):
   - Comparison (`cmp`), SQL `=`, and grouping (`gkey`) strip trailing ASCII
@@ -135,7 +136,7 @@ conformance corpus (`testdata/sqllogictest`):
     yet remain distinct values (`keyIsId .interval = false`, `eqIsKeyEq .interval = true`).
   - `date → timestamp`, `date ± interval`, `timestamp ± interval`, `date ± int4`,
     and `interval` unary `-`/`+`/`-` enforce PostgreSQL's temporal bounds (`DATE`:
-    `4713-01-01 BC` .. `5874897-12-31 AD`; `TIMESTAMP`: `4713-01-01 00:00:00 BC` ..
+    `4714-11-24 BC` .. `5874897-12-31 AD`; `TIMESTAMP`: `4714-11-24 00:00:00 BC` ..
     `294276-12-31 23:59:59.999999 AD`; `INTERVAL`: `int32` months/days, `int64` usec)
     and have `opErrorFree = false`. `timestamp → date` cannot overflow (`TIMESTAMP`
     range ⊂ `DATE` range) and keeps `opErrorFree = true`. `date - date` returns `int4`
@@ -143,9 +144,9 @@ conformance corpus (`testdata/sqllogictest`):
   - `EXTRACT(field FROM date/timestamp)` returns exact `numeric` (PostgreSQL 14+ §9.9.1),
     skipping year 0 for BC dates (`1 BC` → `-1`).
   - `text → date` (`textToDate`) parses ISO `YYYY-M-D` / `YYYY-MM-DD` strings (4+-digit
-    positive year, optional trailing `BC`/`AD`, optional leading/trailing ASCII whitespace),
-    validating calendar days and PostgreSQL `DATE` bounds, and raises
-    `invalid_datetime_format` (`SQLSTATE 22007`) on invalid input.
+    positive year, optional trailing `BC`/`AD`, optional leading/trailing ASCII whitespace)
+    and `'epoch'` (`1970-01-01`), validating calendar days and PostgreSQL `DATE` bounds,
+    and raises `invalid_datetime_format` (`SQLSTATE 22007`) on invalid input.
 * **Default `NULL` ordering:** `NULL` sorts as larger than any non-null value
   (`NULLS LAST` for `ASC`, `NULLS FIRST` for `DESC`), set explicitly on every
   `SortKey` by the conformance front end.

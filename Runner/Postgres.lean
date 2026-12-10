@@ -115,10 +115,12 @@ def parseReal (s : String) : Option Float := do
     some (if p.neg then -mag else mag)
 
 /-- Parse an exact decimal, scientific, or special (`NaN`, `±Infinity`, `±Inf`) literal
-into a `Numeric`, preserving scale. Returns `none` on malformed syntax or absurdly large
-exponents (`|netExp| > 1000`). -/
+into a `Numeric`, preserving scale and enforcing PostgreSQL's `NUMERIC` bounds
+(`numericMaxIntDigits = 131072`, `numericMaxScale = 16383`; checked before computing
+`10 ^ exp` to avoid OOM on huge exponents). Returns `none` on malformed syntax or
+out-of-range values. -/
 def parseNumeric (s : String) : Option Numeric :=
-  let trimmed := String.ofList ((s.toList.dropWhile isAsciiSpace).reverse.dropWhile isAsciiSpace).reverse
+  let trimmed := trimAscii s
   let low := trimmed.toLower
   if low == "nan" then some .nan
   else if low == "infinity" || low == "+infinity" || low == "inf" || low == "+inf" then some .posInf
@@ -126,56 +128,80 @@ def parseNumeric (s : String) : Option Numeric :=
   else do
     let p ← parseDecimalParts trimmed
     let netExp : Int := p.exp - Int.ofNat p.fracDigits
-    if netExp > 1000 || netExp < -1000 then none
-    else
-      let mantissa : Nat := p.intPart * (10 ^ p.fracDigits) + p.fracPart
+    let mantissa : Nat :=
+      if p.intPart == 0 then p.fracPart
+      else p.intPart * (10 ^ p.fracDigits) + p.fracPart
+    if mantissa == 0 then
       if netExp ≥ 0 then
-        let mag : Nat := mantissa * (10 ^ netExp.toNat)
-        let coeff : Int := if p.neg then -(Int.ofNat mag) else Int.ofNat mag
-        some (.finite coeff 0)
+        some (.finite 0 0)
       else
-        let coeff : Int := if p.neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
-        some (.finite coeff (-netExp).toNat)
+        let scale := (-netExp).toNat
+        if scale > numericMaxScale then none
+        else some (.finite 0 scale)
+    else
+      let sigDigits : Nat := (Nat.repr mantissa).length
+      if netExp ≥ 0 then
+        let shift := netExp.toNat
+        if sigDigits + shift > numericMaxIntDigits then none
+        else
+          let mag : Nat := mantissa * (10 ^ shift)
+          let coeff : Int := if p.neg then -(Int.ofNat mag) else Int.ofNat mag
+          let n : Numeric := .finite coeff 0
+          if isValidNumeric n then some n else none
+      else
+        let scale := (-netExp).toNat
+        if scale > numericMaxScale then none
+        else if sigDigits > numericMaxIntDigits + scale then none
+        else
+          let coeff : Int := if p.neg then -(Int.ofNat mantissa) else Int.ofNat mantissa
+          let n : Numeric := .finite coeff scale
+          if isValidNumeric n then some n else none
 
 /-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]][ BC|AD]"` (or ISO `'T'`/`'t'`
-separator) into microseconds since `2000-01-01 00:00:00`, enforcing PostgreSQL's `TIMESTAMP` range
-(`4713-01-01 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
-def parseTimestamp (s : String) : Option Int := do
-  let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
-  if let some isBC := parseEraSuffix rest then
-    let days ← resolveCivilDate yVal mVal dVal isBC
-    let ts := days * usecPerDay
-    if isValidTimestamp ts then some ts else none
-  else match rest with
-    | sep :: r =>
-      if sep != ' ' && sep != 'T' && sep != 't' then none
-      else
-        let (hh, hDigits, r) := parseDigits r
-        if hDigits == 0 || hDigits > 2 || hh ≥ 24 then none
-        else match r with
-          | ':' :: r =>
-            let (mm, mDigits, r) := parseDigits r
-            if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
-            else match r with
-              | ':' :: r =>
-                let (ss, sDigits, r) := parseDigits r
-                if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
-                else
-                  let fracAndTail : Option (Nat × List Char) := match r with
-                    | '.' :: r'' =>
-                      let (fVal, fDigits, tail) := parseDigits r''
-                      if fDigits == 0 || fDigits > 6 then none
-                      else some (fVal * (10 ^ (6 - fDigits)), tail)
-                    | r' => some (0, r')
-                  let (us, tail) ← fracAndTail
-                  let isBC ← parseEraSuffix tail
-                  let days ← resolveCivilDate yVal mVal dVal isBC
-                  let ts := days * usecPerDay + Int.ofNat hh * usecPerHour +
-                    Int.ofNat mm * usecPerMin + Int.ofNat ss * usecPerSec + Int.ofNat us
-                  if isValidTimestamp ts then some ts else none
-              | _ => none
-          | _ => none
-    | [] => none
+separator, including ISO `24:00:00` midnight rollover), or the special value `'epoch'`
+(`1970-01-01 00:00:00`), into microseconds since `2000-01-01 00:00:00`, enforcing PostgreSQL's
+`TIMESTAMP` range (`4714-11-24 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
+def parseTimestamp (s : String) : Option Int :=
+  if (trimAscii s).toLower == "epoch" then
+    some (daysFromCivil 1970 1 1 * usecPerDay)
+  else do
+    let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
+    if let some isBC := parseEraSuffix rest then
+      let days ← resolveCivilDate yVal mVal dVal isBC
+      let ts := days * usecPerDay
+      if isValidTimestamp ts then some ts else none
+    else match rest with
+      | sep :: r =>
+        if sep != ' ' && sep != 'T' && sep != 't' then none
+        else
+          let (hh, hDigits, r) := parseDigits r
+          if hDigits == 0 || hDigits > 2 || hh > 24 then none
+          else match r with
+            | ':' :: r =>
+              let (mm, mDigits, r) := parseDigits r
+              if mDigits == 0 || mDigits > 2 || mm ≥ 60 then none
+              else match r with
+                | ':' :: r =>
+                  let (ss, sDigits, r) := parseDigits r
+                  if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
+                  else
+                    let fracAndTail : Option (Nat × List Char) := match r with
+                      | '.' :: r'' =>
+                        let (fVal, fDigits, tail) := parseDigits r''
+                        if fDigits == 0 || fDigits > 6 then none
+                        else some (fVal * (10 ^ (6 - fDigits)), tail)
+                      | r' => some (0, r')
+                    let (us, tail) ← fracAndTail
+                    if hh == 24 && (mm != 0 || ss != 0 || us != 0) then none
+                    else do
+                      let isBC ← parseEraSuffix tail
+                      let days ← resolveCivilDate yVal mVal dVal isBC
+                      let ts := days * usecPerDay + Int.ofNat hh * usecPerHour +
+                        Int.ofNat mm * usecPerMin + Int.ofNat ss * usecPerSec + Int.ofNat us
+                      if isValidTimestamp ts then some ts else none
+                | _ => none
+            | _ => none
+      | [] => none
 
 /-- Parse an `INTERVAL` literal JSON object `{"months": ..., "days": ..., "usec": ...}`,
 enforcing PostgreSQL's `Interval` component bounds (`int32` months/days, `int64` usec). -/

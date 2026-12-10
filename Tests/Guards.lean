@@ -1191,8 +1191,8 @@ def call3 {Γ : Ctx P} {a b c r : Postgres.Ty} (f : Postgres.Op [a, b, c] r)
 #guard runE (call2 .roundN2 (num 1250 0) (int4 (-2))) = some [["1300"]]
 #guard runE (call2 .roundN2 (num (-12500) 1) (int4 (-2))) = some [["-1300"]]
 #guard runE (call2 .roundN2 (num 499 1) (int4 (-2))) = some [["0"]]
-#guard runE (call2 .roundN2 (num 1 0) (int4 1001)) = none
-#guard runE (call2 .roundN2 (num 1 0) (int4 (-1001))) = none
+#guard runE (call2 .roundN2 (num 1 0) (int4 (-1001))) = some [["0"]]
+#guard runE (call2 .roundN2 (num 1 0) (int4 (-200000))) = some [["0"]]
 #guard runE (call2 .roundN2 (null .numeric) (int4 1001)) = some [["NULL"]]
 #guard runE (call2 .roundN2 (num 1 0) (null .int4)) = some [["NULL"]]
 #guard runE (.call .roundR1 (.cons (real 2.5) .nil)) = some [["2.000000"]]
@@ -1512,7 +1512,7 @@ def errAggDialect : Dialect := { Postgres with
 #guard runE (.call .dateToTimestamp (.cons (dt 300000 1 1) .nil)) = none
 #guard runE (.call .dateToTimestamp (.cons (dt 294276 12 31) .nil)) = some [["294276-12-31 00:00:00"]]
 #guard runE (call2 .dateAddInt4 (dt 5874897 12 31) (int4 1)) = none
-#guard runE (call2 .dateSubInt4 (dt (-4712) 1 1) (int4 1)) = none
+#guard runE (call2 .dateSubInt4 (dt (-4713) 11 24) (int4 1)) = none
 #guard runE (call2 .addInterval (ivLit 0 2147483647 0) (ivLit 0 1 0)) = none
 #guard runE (call2 .subInterval (ivLit (-2147483648) 0 0) (ivLit 1 0 0)) = none
 #guard runE (.call .negIntervalOp (.cons (ivLit (-2147483648) 0 0) .nil)) = none
@@ -1521,9 +1521,12 @@ def errAggDialect : Dialect := { Postgres with
 #guard runE (call2 .dateSubInterval (dt 2000 1 1) (ivLit (-2147483648) 0 0)) = none
 #guard runE (call2 .timestampSubInterval (tsLit 0) (ivLit 0 (-2147483648) 0)) = none
 #guard Postgres.parseDate "5874898-01-01" = none
-#guard Postgres.parseDate "4714-12-31 BC" = none
-#guard Postgres.parseDate "4713-01-01 BC" = some Postgres.dateMinDays
+#guard Postgres.parseDate "4714-11-23 BC" = none
+#guard Postgres.parseDate "4714-11-24 BC" = some Postgres.dateMinDays
 #guard Postgres.parseDate "5874897-12-31" = some Postgres.dateMaxDays
+#guard Postgres.parseDate "epoch" = some (Postgres.daysFromCivil 1970 1 1)
+#guard Postgres.parseDate "  EPOCH  " = some (Postgres.daysFromCivil 1970 1 1)
+#guard runE (.call .textToDate (.cons (txt "epoch") .nil)) = some [["1970-01-01"]]
 #guard Postgres.opErrorFree .dateToTimestamp = false
 #guard Postgres.opErrorFree .dateAddInterval = false
 #guard Postgres.opErrorFree .dateSubInterval = false
@@ -1558,5 +1561,16 @@ def errAggDialect : Dialect := { Postgres with
 #guard Postgres.isValidNumeric (.finite 1 16383) = true
 #guard Postgres.isValidNumeric (.finite 1 16384) = false
 #guard runE (call2 .mulN (num 1 10000) (num 1 10000)) = none
+-- `round(numeric, int4)` at PostgreSQL's real `NUMERIC` bounds (`131072` int digits, `16383` scale)
+#guard (Postgres.evalRoundN2 (.finite (44 * (10 : Int) ^ 131070) 0) (-131071 : Int32)).toOption
+  = some (some (.finite (4 * (10 : Int) ^ 131071) 0))
+#guard (Postgres.evalRoundN2 (.finite (55 * (10 : Int) ^ 131070) 0) (-131072 : Int32)).toOption
+  = none
+#guard (Postgres.evalRoundN2 (.finite 5 16383) (1000000 : Int32)).toOption
+  = some (some (.finite 5 16383))
+#guard (Postgres.evalRoundN2 (.finite 5 16383) (16383 : Int32)).toOption
+  = some (some (.finite 5 16383))
+#guard (Postgres.evalRoundN2 (.finite 12345 2) (-2147483648 : Int32)).toOption
+  = some (some (.finite 0 0))
 
 end Sqlemma.Tests

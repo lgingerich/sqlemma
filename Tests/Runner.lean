@@ -868,14 +868,52 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
 #guard withT (query (select [scalarQ (select [int 42])]) 1)
   = r#"{"rows":{"errorFree":false,"rows":[[42]],"types":["int"]}}"#
 
-/-! ### Temporal literal bounds & BC parsing -/
+/-! ### Temporal literal bounds, BC parsing, `'epoch'`, `24:00:00`, & `NUMERIC` bounds -/
 
 #guard answer (query (select [date "5874898-01-01"]) 1) = fail "invalid date literal 5874898-01-01"
+#guard answer (query (select [date "4714-11-23 BC"]) 1) = fail "invalid date literal 4714-11-23 BC"
+#guard answer (query (select [date "4714-11-24 BC"]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"date":"4714-11-24 BC"}]],"types":["date"]}}"#
 #guard answer (query (select [date "99-01-08"]) 1) = fail "invalid date literal 99-01-08"
 #guard answer (query (select [timestamp "300000-01-01 00:00:00"]) 1) = fail "invalid timestamp literal 300000-01-01 00:00:00"
+#guard answer (query (select [timestamp "4714-11-23 23:59:59.999999 BC"]) 1)
+  = fail "invalid timestamp literal 4714-11-23 23:59:59.999999 BC"
+#guard answer (query (select [timestamp "4714-11-24 00:00:00 BC"]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"timestamp":"4714-11-24 00:00:00 BC"}]],"types":["timestamp"]}}"#
 #guard answer (query (select [interval 0 2147483648 0]) 1) = fail "interval literal (0m, 2147483648d, 0us) is out of range"
 #guard answer (query (select [date "0001-12-22 BC", timestamp "0001-12-22 12:30:00.5 BC"]) 2)
   = r#"{"rows":{"errorFree":true,"rows":[[{"date":"0001-12-22 BC"},{"timestamp":"0001-12-22 12:30:00.5 BC"}]],"types":["date","timestamp"]}}"#
+-- ISO `24:00:00` midnight rollover and rejection of non-zero minutes/seconds/usecs or overflow
+#guard Sqlemma.Runner.Postgres.parseTimestamp "1999-12-31 24:00:00" = some 0
+#guard Sqlemma.Runner.Postgres.parseTimestamp "1999-12-31 24:00:00.000000" = some 0
+#guard Sqlemma.Runner.Postgres.parseTimestamp "1999-12-31 24:00:01" = none
+#guard Sqlemma.Runner.Postgres.parseTimestamp "1999-12-31 24:00:00.000001" = none
+#guard Sqlemma.Runner.Postgres.parseTimestamp "294276-12-31 24:00:00" = none
+#guard answer (query (select [timestamp "1999-12-31 24:00:00"]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"timestamp":"2000-01-01 00:00:00"}]],"types":["timestamp"]}}"#
+-- Deterministic `'epoch'` for `DATE` and `TIMESTAMP`
+#guard Sqlemma.Runner.Postgres.parseTimestamp "epoch"
+  = some (Sqlemma.Postgres.daysFromCivil 1970 1 1 * Sqlemma.Postgres.usecPerDay)
+#guard Sqlemma.Runner.Postgres.parseTimestamp "  Epoch  "
+  = some (Sqlemma.Postgres.daysFromCivil 1970 1 1 * Sqlemma.Postgres.usecPerDay)
+#guard answer (query (select [date "epoch", timestamp "epoch"]) 2)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"date":"1970-01-01"},{"timestamp":"1970-01-01 00:00:00"}]],"types":["date","timestamp"]}}"#
+-- `parseNumeric` with real PostgreSQL `NUMERIC` bounds (checked before `10 ^ exp`)
+#guard Sqlemma.Runner.Postgres.parseNumeric "4.4e131071"
+  = some (.finite (44 * (10 : Int) ^ 131070) 0)
+#guard Sqlemma.Runner.Postgres.parseNumeric "5e-16383" = some (.finite 5 16383)
+#guard Sqlemma.Runner.Postgres.parseNumeric "0e-16383" = some (.finite 0 16383)
+#guard Sqlemma.Runner.Postgres.parseNumeric "0e200000" = some (.finite 0 0)
+#guard Sqlemma.Runner.Postgres.parseNumeric "0e-20000" = none
+#guard Sqlemma.Runner.Postgres.parseNumeric "1e131072" = none
+#guard Sqlemma.Runner.Postgres.parseNumeric "1e-16384" = none
+#guard Sqlemma.Runner.Postgres.parseNumeric "1e999999999" = none
+#guard answer (query (select [bin "eq" (call "round" [numeric "4.4e131071", int4 (-131071)]) (numeric "4e131071")]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[true]],"types":["bool"]}}"#
+#guard answer (query (select [call "round" [numeric "5.5e131071", int4 (-131072)]]) 1)
+  = r#"{"error":null}"#
+#guard answer (query (select [bin "eq" (call "round" [numeric "5e-16383", int4 1000000]) (numeric "5e-16383")]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[true]],"types":["bool"]}}"#
 
 /-! ### `normalize` flag in `query` requests and `rewritten` in `rows` (protocol 14) -/
 

@@ -298,36 +298,6 @@ def evalCastNumeric (p s : Nat) : Numeric → Except Unit (Option Numeric)
     if c.natAbs < 10 ^ p then .ok (some (.finite c s))
     else .error ()
 
-/-- Evaluate `ROUND(x)` on `numeric`: preserves `NaN`/`±Infinity`, rounds finite values
-half away from zero to scale `0` (PostgreSQL manual §9.3). -/
-def evalRoundN1 : Numeric → Numeric
-  | .nan => .nan
-  | .posInf => .posInf
-  | .negInf => .negInf
-  | .finite coeff scale => .finite (roundHalfAwayFromZero coeff (10 ^ scale)) 0
-
-/-- Evaluate `ROUND(x, s)` on `(numeric, int4)`: preserves `NaN`/`±Infinity`, rounds finite
-values half away from zero to `s` decimal places (PostgreSQL manual §9.3). Raises an error
-on finite values if `|s| > 1000` to prevent unbounded decimal expansion. -/
-def evalRoundN2 (x : Numeric) (s : Int32) : Except Unit (Option Numeric) :=
-  match x with
-  | .nan => .ok (some .nan)
-  | .posInf => .ok (some .posInf)
-  | .negInf => .ok (some .negInf)
-  | .finite coeff scale =>
-    let si := s.toInt
-    if si > 1000 || si < -1000 then .error ()
-    else if si ≥ 0 then
-      let sn := si.toNat
-      if sn ≥ scale then
-        .ok (some (.finite (coeff * Int.ofNat (10 ^ (sn - scale))) sn))
-      else
-        .ok (some (.finite (roundHalfAwayFromZero coeff (10 ^ (scale - sn))) sn))
-    else
-      let k := (-si).toNat
-      let q := roundHalfAwayFromZero coeff (10 ^ (scale + k))
-      .ok (some (.finite (q * Int.ofNat (10 ^ k)) 0))
-
 /-- Maximum display scale of PostgreSQL `NUMERIC` (`NUMERIC_MAX_DISPLAY_SCALE = 16383`,
 PostgreSQL manual §8.1.2). -/
 def numericMaxScale : Nat := 16383
@@ -353,6 +323,41 @@ def isValidNumeric : Numeric → Bool
 (`numeric_value_out_of_range`, SQLSTATE 22003). -/
 def checkedNumeric (n : Numeric) : Except Unit (Option Numeric) :=
   if isValidNumeric n then .ok (some n) else .error ()
+
+/-- Evaluate `ROUND(x)` on `numeric`: preserves `NaN`/`±Infinity`, rounds finite values
+half away from zero to scale `0` (PostgreSQL manual §9.3). -/
+def evalRoundN1 : Numeric → Numeric
+  | .nan => .nan
+  | .posInf => .posInf
+  | .negInf => .negInf
+  | .finite coeff scale => .finite (roundHalfAwayFromZero coeff (10 ^ scale)) 0
+
+/-- Evaluate `ROUND(x, s)` on `(numeric, int4)`: preserves `NaN`/`±Infinity`, rounds finite
+values half away from zero to `s` decimal places (PostgreSQL manual §9.3, `numeric_round`).
+Positive `s` is clamped to `numericMaxScale` (`16383`); negative `s` with `-s > numericMaxIntDigits`
+(`131072`) returns `0`; otherwise the rounded result is checked against PostgreSQL's `NUMERIC`
+bounds (`numeric_value_out_of_range`, SQLSTATE 22003). -/
+def evalRoundN2 (x : Numeric) (s : Int32) : Except Unit (Option Numeric) :=
+  match x with
+  | .nan => .ok (some .nan)
+  | .posInf => .ok (some .posInf)
+  | .negInf => .ok (some .negInf)
+  | .finite coeff scale =>
+    let si := s.toInt
+    if si ≥ 0 then
+      let sn := min si.toNat numericMaxScale
+      if sn ≥ scale then
+        checkedNumeric (.finite (coeff * Int.ofNat (10 ^ (sn - scale))) sn)
+      else
+        checkedNumeric (.finite (roundHalfAwayFromZero coeff (10 ^ (scale - sn))) sn)
+    else
+      let k := (-si).toNat
+      if k > numericMaxIntDigits then
+        .ok (some (.finite 0 0))
+      else
+        let q := roundHalfAwayFromZero coeff (10 ^ (scale + k))
+        if q == 0 then .ok (some (.finite 0 0))
+        else checkedNumeric (.finite (q * Int.ofNat (10 ^ k)) 0)
 
 end Postgres
 

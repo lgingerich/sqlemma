@@ -97,24 +97,27 @@ def addIntervalToTimestamp (ts : Int) (iv : Interval) : Int :=
   let day' : Int := addMonthsClamped day iv.months + iv.days
   day' * usecPerDay + tod + iv.usec
 
-/-- Minimum PostgreSQL `DATE` (`4713-01-01 BC`, astronomical year `-4712`; PostgreSQL manual §8.5). -/
-def dateMinDays : Int := daysFromCivil (-4712) 1 1
+/-- Minimum PostgreSQL `DATE` (`4714-11-24 BC`, astronomical year `-4713`; Julian day 0 =
+`4713-01-01 BC` in the Julian calendar = `4714-11-24 BC` in the proleptic Gregorian calendar;
+PostgreSQL `DATE_MIN_JULIAN = 0`, manual §8.5). -/
+def dateMinDays : Int := daysFromCivil (-4713) 11 24
 
 /-- Maximum PostgreSQL `DATE` (`5874897-12-31 AD`; PostgreSQL manual §8.5). -/
 def dateMaxDays : Int := daysFromCivil 5874897 12 31
 
-/-- Minimum PostgreSQL `TIMESTAMP` (`4713-01-01 00:00:00 BC`; PostgreSQL manual §8.5). -/
-def tsMinUsec : Int := daysFromCivil (-4712) 1 1 * usecPerDay
+/-- Minimum PostgreSQL `TIMESTAMP` (`4714-11-24 00:00:00 BC`, astronomical year `-4713`;
+PostgreSQL `DATE_MIN_JULIAN = 0`, manual §8.5). -/
+def tsMinUsec : Int := daysFromCivil (-4713) 11 24 * usecPerDay
 
 /-- Maximum PostgreSQL `TIMESTAMP` (`294276-12-31 23:59:59.999999 AD`; PostgreSQL manual §8.5). -/
 def tsMaxUsec : Int := (daysFromCivil 294276 12 31 + 1) * usecPerDay - 1
 
-/-- Whether `days` lies within PostgreSQL's `DATE` range (`4713-01-01 BC` .. `5874897-12-31 AD`). -/
+/-- Whether `days` lies within PostgreSQL's `DATE` range (`4714-11-24 BC` .. `5874897-12-31 AD`). -/
 def isValidDate (days : Int) : Bool :=
   decide (dateMinDays ≤ days ∧ days ≤ dateMaxDays)
 
 /-- Whether `ts` lies within PostgreSQL's `TIMESTAMP` range
-(`4713-01-01 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
+(`4714-11-24 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
 def isValidTimestamp (ts : Int) : Bool :=
   decide (tsMinUsec ≤ ts ∧ ts ≤ tsMaxUsec)
 
@@ -160,6 +163,10 @@ def formatDate (days : Int) : String :=
 /-- Whether `c` is ASCII whitespace (`' '`, `'\t'`, `'\n'`, `'\r'`). -/
 def isAsciiSpace (c : Char) : Bool :=
   c == ' ' || c == '\t' || c == '\n' || c == '\r'
+
+/-- Trim leading and trailing ASCII whitespace from a string. -/
+def trimAscii (s : String) : String :=
+  String.ofList ((s.toList.dropWhile isAsciiSpace).reverse.dropWhile isAsciiSpace).reverse
 
 /-- Parse ASCII decimal digits into `(value, digitCount, rest)`. -/
 def parseDigits (cs : List Char) : Nat × Nat × List Char :=
@@ -208,7 +215,7 @@ def parseDateChars (cs : List Char) : Option (Nat × Nat × Nat × List Char) :=
 
 /-- Convert parsed positive `(yVal, mVal, dVal)` and `isBC` into proleptic Gregorian days since
 `2000-01-01`, validating month `1..12`, day `1..daysInMonth y mVal`, and PostgreSQL `DATE` range
-(`4713-01-01 BC` .. `5874897-12-31 AD`). -/
+(`4714-11-24 BC` .. `5874897-12-31 AD`). -/
 def resolveCivilDate (yVal mVal dVal : Nat) (isBC : Bool) : Option Int :=
   let y : Int := if isBC then 1 - Int.ofNat yVal else Int.ofNat yVal
   if 1 ≤ mVal && mVal ≤ 12 && 1 ≤ dVal && dVal ≤ daysInMonth y mVal then
@@ -217,12 +224,15 @@ def resolveCivilDate (yVal mVal dVal : Nat) (isBC : Bool) : Option Int :=
   else none
 
 /-- Parse an ISO `DATE` string `YYYY-M-D` / `YYYY-MM-DD` with optional trailing `BC`/`AD`
-(case-insensitive) and optional leading/trailing ASCII whitespace into proleptic Gregorian days
-since `2000-01-01` (PostgreSQL `date_in`). -/
-def parseDate (s : String) : Option Int := do
-  let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
-  let isBC ← parseEraSuffix rest
-  resolveCivilDate yVal mVal dVal isBC
+(case-insensitive), or the special value `'epoch'` (`1970-01-01`), with optional leading/trailing
+ASCII whitespace into proleptic Gregorian days since `2000-01-01` (PostgreSQL `date_in`). -/
+def parseDate (s : String) : Option Int :=
+  if (trimAscii s).toLower == "epoch" then
+    some (daysFromCivil 1970 1 1)
+  else do
+    let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
+    let isBC ← parseEraSuffix rest
+    resolveCivilDate yVal mVal dVal isBC
 
 /-- Strip trailing `'0'` characters from a character list. -/
 def dropTrailingZeros (cs : List Char) : List Char :=

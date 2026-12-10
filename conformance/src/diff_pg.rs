@@ -100,6 +100,71 @@ impl PsqlOracle {
         Self { psql, url }
     }
 
+    /// Query `datcollate` and `datctype` from the target PostgreSQL database (`pg_database`,
+    /// compatible with PostgreSQL 16+ where `SHOW lc_collate` / `SHOW lc_ctype` were removed).
+    fn query_locale(&self) -> Option<(String, String)> {
+        let mut child = Command::new(&self.psql)
+            .arg("-X")
+            .arg("--no-psqlrc")
+            .arg("-q")
+            .arg("-A")
+            .arg("-t")
+            .arg("-P")
+            .arg(format!("fieldsep={PSQL_FIELD_SEP}"))
+            .arg("--dbname")
+            .arg(&self.url)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(
+                b"SELECT datcollate, datctype FROM pg_database WHERE datname = current_database();\n",
+            );
+        }
+        let output = child.wait_with_output().ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Self::parse_locale_output(&stdout)
+    }
+
+    /// Parse the single-row `datcollate<FS>datctype` stdout from `psql -A -t`.
+    #[must_use]
+    pub fn parse_locale_output(stdout: &str) -> Option<(String, String)> {
+        let line = stdout.lines().map(str::trim).find(|l| !l.is_empty())?;
+        let (lc_collate, lc_ctype) = line.split_once(PSQL_FIELD_SEP)?;
+        let lc_collate = lc_collate.trim();
+        let lc_ctype = lc_ctype.trim();
+        if lc_collate.is_empty() || lc_ctype.is_empty() {
+            return None;
+        }
+        Some((lc_collate.to_owned(), lc_ctype.to_owned()))
+    }
+
+    /// Returns `true` if `locale` is `C` or `POSIX` (case-insensitive).
+    #[must_use]
+    pub fn is_c_locale(locale: &str) -> bool {
+        locale.eq_ignore_ascii_case("c") || locale.eq_ignore_ascii_case("posix")
+    }
+
+    /// Check the target PostgreSQL database's `lc_collate` and `lc_ctype` and print a concise
+    /// warning to `stderr` if either is not `C` or `POSIX`.
+    pub fn warn_if_non_c_locale(&self) {
+        if let Some((lc_collate, lc_ctype)) = self.query_locale()
+            && (!Self::is_c_locale(&lc_collate) || !Self::is_c_locale(&lc_ctype))
+        {
+            eprintln!(
+                "warning: PostgreSQL locale is lc_collate={lc_collate}, lc_ctype={lc_ctype}; \
+                 sqlemma models C/POSIX collation (SPEC.md §5). \
+                 Consider a C-locale database: \
+                 createdb -T template0 --lc-collate=C --lc-ctype=C sqlemma_diff"
+            );
+        }
+    }
+
     /// Build the SQL script sent to `psql` on stdin. Everything runs inside a `BEGIN; ... ROLLBACK;`
     /// transaction so each case is isolated and leaves zero tables behind.
     #[must_use]
@@ -1466,6 +1531,29 @@ mod tests {
                 panic!("{}: generated invalid SQL `{}`: {msg}", c.name, c.query);
             }
         }
+    }
+
+    #[test]
+    fn parse_locale_output_and_c_locale_check() {
+        assert_eq!(
+            PsqlOracle::parse_locale_output(&format!("C{PSQL_FIELD_SEP}POSIX\n")),
+            Some(("C".to_owned(), "POSIX".to_owned()))
+        );
+        assert_eq!(
+            PsqlOracle::parse_locale_output(&format!("\nen_US.UTF-8{PSQL_FIELD_SEP}en_US.UTF-8\n")),
+            Some(("en_US.UTF-8".to_owned(), "en_US.UTF-8".to_owned()))
+        );
+        assert_eq!(PsqlOracle::parse_locale_output("C\n"), None);
+        assert_eq!(
+            PsqlOracle::parse_locale_output(&format!("C{PSQL_FIELD_SEP}\n")),
+            None
+        );
+        assert!(PsqlOracle::is_c_locale("C"));
+        assert!(PsqlOracle::is_c_locale("c"));
+        assert!(PsqlOracle::is_c_locale("POSIX"));
+        assert!(PsqlOracle::is_c_locale("posix"));
+        assert!(!PsqlOracle::is_c_locale("en_US.UTF-8"));
+        assert!(!PsqlOracle::is_c_locale("C.UTF-8"));
     }
 
     #[test]

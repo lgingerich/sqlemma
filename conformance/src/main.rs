@@ -335,7 +335,7 @@ fn main() -> Result<ExitCode> {
             suite,
             seed,
             count,
-            psql,
+            &psql,
             &regress_dir,
             regress_files.as_deref(),
             all_regress,
@@ -357,6 +357,69 @@ fn parse_diff_suite(s: &str) -> Result<DiffSuite, String> {
     }
 }
 
+fn print_regress_report(suite: DiffSuite, report: &diff_pg_regress::RegressReport) {
+    println!("suite                {suite:?}");
+    println!("files                {}", report.files);
+    println!("pass                 {}", report.pass);
+    println!("errorFree=true       {}", report.error_free_count);
+    println!("unsupported          {}", report.unsupported);
+    println!(
+        "error_free_violation {}",
+        report.count_kind(RegressFindingKind::ErrorFreeViolation)
+    );
+    println!(
+        "row_mismatch         {}",
+        report.count_kind(RegressFindingKind::RowMismatch)
+    );
+    println!(
+        "order_mismatch       {}",
+        report.count_kind(RegressFindingKind::OrderMismatch)
+    );
+    println!(
+        "sqlemma_err_pg_ok    {}",
+        report.count_kind(RegressFindingKind::SqlemmaErrPgOk)
+    );
+    println!(
+        "sqlemma_ok_pg_err    {}",
+        report.count_kind(RegressFindingKind::SqlemmaOkPgErr)
+    );
+    if !report.unsupported_by_reason.is_empty() {
+        let mut reasons: Vec<(&String, &usize)> = report.unsupported_by_reason.iter().collect();
+        reasons.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        println!("top unsupported reasons:");
+        for (reason, cnt) in reasons.into_iter().take(25) {
+            println!("  {cnt:>6}  {reason}");
+        }
+    }
+    for f in report
+        .findings
+        .iter()
+        .filter(|f| f.kind != RegressFindingKind::OrderMismatch)
+    {
+        println!("\n[{}] {} #{}", f.kind, f.file, f.index);
+        println!("  sql:      {}", f.sql);
+        println!("  sqlemma:  {}", f.sqlemma);
+        println!("  postgres: {}", f.postgres);
+    }
+    let order_mismatches: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == RegressFindingKind::OrderMismatch)
+        .collect();
+    if !order_mismatches.is_empty() {
+        println!(
+            "\n--- order mismatches ({}, bag-equal) ---",
+            order_mismatches.len()
+        );
+        for f in order_mismatches {
+            println!("\n[{}] {} #{}", f.kind, f.file, f.index);
+            println!("  sql:      {}", f.sql);
+            println!("  sqlemma:  {}", f.sqlemma);
+            println!("  postgres: {}", f.postgres);
+        }
+    }
+}
+
 /// `diff-pg`: runs differential checks against a live PostgreSQL instance via `psql`.
 #[expect(clippy::too_many_arguments, reason = "CLI subcommand dispatch")]
 fn run_diff_pg(
@@ -365,7 +428,7 @@ fn run_diff_pg(
     suite: DiffSuite,
     seed: u64,
     count: usize,
-    psql: PathBuf,
+    psql: &Path,
     regress_dir: &Path,
     regress_files: Option<&str>,
     all_regress: bool,
@@ -376,49 +439,16 @@ fn run_diff_pg(
     };
     let started = Instant::now();
     let mut engine = args.start()?;
+    let mut oracle = PsqlOracle::new(psql.to_path_buf(), url.clone());
+    oracle.warn_if_non_c_locale();
     if suite == DiffSuite::Regress {
         let files =
             diff_pg_regress::resolve_regress_files(regress_dir, regress_files, all_regress)?;
-        let report = diff_pg_regress::run_regress_files(&mut engine, &psql, &url, &files)?;
-        println!("suite                {suite:?}");
-        println!("files                {}", report.files);
-        println!("pass                 {}", report.pass);
-        println!("errorFree=true       {}", report.error_free_count);
-        println!("unsupported          {}", report.unsupported);
-        println!(
-            "error_free_violation {}",
-            report.count_kind(RegressFindingKind::ErrorFreeViolation)
-        );
-        println!(
-            "row_mismatch         {}",
-            report.count_kind(RegressFindingKind::RowMismatch)
-        );
-        println!(
-            "sqlemma_err_pg_ok    {}",
-            report.count_kind(RegressFindingKind::SqlemmaErrPgOk)
-        );
-        println!(
-            "sqlemma_ok_pg_err    {}",
-            report.count_kind(RegressFindingKind::SqlemmaOkPgErr)
-        );
-        if !report.unsupported_by_reason.is_empty() {
-            let mut reasons: Vec<(&String, &usize)> = report.unsupported_by_reason.iter().collect();
-            reasons.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-            println!("top unsupported reasons:");
-            for (reason, cnt) in reasons.into_iter().take(25) {
-                println!("  {cnt:>6}  {reason}");
-            }
-        }
-        for f in &report.findings {
-            println!("\n[{}] {} #{}", f.kind, f.file, f.index);
-            println!("  sql:      {}", f.sql);
-            println!("  sqlemma:  {}", f.sqlemma);
-            println!("  postgres: {}", f.postgres);
-        }
+        let report = diff_pg_regress::run_regress_files(&mut engine, psql, &url, &files)?;
+        print_regress_report(suite, &report);
         print_wall_time(started);
         return Ok(exit_code(report.findings.is_empty()));
     }
-    let mut oracle = PsqlOracle::new(psql, url);
     let cases = diff_pg::collect_cases(suite, seed, count);
     let report = diff_pg::run_cases(&mut engine, &mut oracle, &cases)?;
     println!("suite                {suite:?}");

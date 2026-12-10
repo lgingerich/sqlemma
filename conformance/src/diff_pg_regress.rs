@@ -102,6 +102,9 @@ pub enum RegressFindingKind {
     ErrorFreeViolation,
     /// Both returned rows, but the values or row counts differed.
     RowMismatch,
+    /// Both returned the same multiset of rows on an `ORDER BY` query, but in a different order
+    /// (e.g. non-deterministic tie-breaking or locale collation difference).
+    OrderMismatch,
     /// `sqlemma` errored while PostgreSQL succeeded.
     SqlemmaErrPgOk,
     /// `sqlemma` returned `Rows { error_free: false, .. }` while PostgreSQL errored.
@@ -113,6 +116,7 @@ impl fmt::Display for RegressFindingKind {
         match self {
             Self::ErrorFreeViolation => write!(f, "ERROR-FREE VIOLATION"),
             Self::RowMismatch => write!(f, "ROW MISMATCH"),
+            Self::OrderMismatch => write!(f, "ORDER MISMATCH"),
             Self::SqlemmaErrPgOk => write!(f, "SQLEMMA ERR / PG OK"),
             Self::SqlemmaOkPgErr => write!(f, "SQLEMMA OK / PG ERR"),
         }
@@ -1117,7 +1121,7 @@ impl PersistentPsqlSession {
         };
         writeln!(
             stdin,
-            "SAVEPOINT sp;\n{body}\n;\n\\if :ERROR\n\\echo {PSQL_ERR_SENTINEL}\n\\echo :LAST_ERROR_MESSAGE\n\\else\n\\echo {PSQL_OK_SENTINEL}\n\\endif\nROLLBACK TO SAVEPOINT sp;\nRELEASE SAVEPOINT sp;\n\\echo {PSQL_END_SENTINEL}"
+            "SAVEPOINT sp;\n{body}\n;\n\\if :ERROR\n\\echo {PSQL_ERR_SENTINEL}\n\\echo :LAST_ERROR_MESSAGE\n\\else\n\\echo {PSQL_OK_SENTINEL} :ROW_COUNT\n\\endif\nROLLBACK TO SAVEPOINT sp;\nRELEASE SAVEPOINT sp;\n\\echo {PSQL_END_SENTINEL}"
         )?;
         stdin.flush()?;
         self.read_framed_response()
@@ -1127,6 +1131,7 @@ impl PersistentPsqlSession {
         let mut output_buf = String::new();
         let mut err_buf = String::new();
         let mut saw_ok = false;
+        let mut ok_row_count: Option<usize> = None;
         let mut saw_err = false;
         let mut line = String::new();
         loop {
@@ -1143,8 +1148,11 @@ impl PersistentPsqlSession {
                 break;
             }
             if !saw_ok && !saw_err {
-                if trimmed == PSQL_OK_SENTINEL {
+                if let Some(rest) = trimmed.strip_prefix(PSQL_OK_SENTINEL)
+                    && (rest.is_empty() || rest.starts_with(' '))
+                {
                     saw_ok = true;
+                    ok_row_count = rest.trim().parse::<usize>().ok();
                     continue;
                 }
                 if trimmed == PSQL_ERR_SENTINEL {
@@ -1159,8 +1167,37 @@ impl PersistentPsqlSession {
         if saw_err {
             Ok(PgOutcome::Error(err_buf.trim().to_owned()))
         } else {
-            Ok(PgOutcome::Rows(PsqlOracle::parse_output(&output_buf)))
+            Ok(PgOutcome::Rows(parse_psql_rows(&output_buf, ok_row_count)))
         }
+    }
+}
+
+/// Parse `psql -A -t` stdout into rows, preserving 0-column result sets (`SELECT`,
+/// `SELECT UNION SELECT`, etc.) where `psql -A -t` emits zero bytes despite `:ROW_COUNT > 0`.
+#[must_use]
+pub fn parse_psql_rows(output_buf: &str, row_count: Option<usize>) -> Vec<Vec<Option<String>>> {
+    if output_buf.is_empty() {
+        return vec![Vec::new(); row_count.unwrap_or(0)];
+    }
+    PsqlOracle::parse_output(output_buf)
+}
+
+/// Classify a row-vs-row comparison between `sqlemma` and PostgreSQL without weakening
+/// `result_sets_match`. Returns `None` on match, `Some(OrderMismatch)` when an `ORDER BY` query
+/// is bag-equal but ordered differently, and `Some(RowMismatch)` otherwise.
+#[must_use]
+pub fn classify_row_comparison(
+    sq_rows: &[Vec<crate::protocol::Value>],
+    types: &[crate::raw::TypeName],
+    pg_rows: &[Vec<Option<String>>],
+    ordered: bool,
+) -> Option<RegressFindingKind> {
+    if result_sets_match(sq_rows, types, pg_rows, ordered) {
+        None
+    } else if ordered && result_sets_match(sq_rows, types, pg_rows, false) {
+        Some(RegressFindingKind::OrderMismatch)
+    } else {
+        Some(RegressFindingKind::RowMismatch)
     }
 }
 
@@ -1553,17 +1590,17 @@ fn eval_and_compare_query(
                 report.error_free_count += 1;
             }
             let ordered = !raw_query.order.is_empty();
-            if result_sets_match(&res.rows, &res.types, &pg_rows, ordered) {
-                report.pass += 1;
-            } else {
+            if let Some(kind) = classify_row_comparison(&res.rows, &res.types, &pg_rows, ordered) {
                 report.findings.push(RegressFinding {
                     file: file_name.to_owned(),
                     index: query_idx,
-                    kind: RegressFindingKind::RowMismatch,
+                    kind,
                     sql: sql.to_owned(),
                     sqlemma: format!("{:?}", res.rows),
                     postgres: format!("{pg_rows:?}"),
                 });
+            } else {
+                report.pass += 1;
             }
         }
     }
@@ -1695,6 +1732,71 @@ SELECT * FROM t;
         poison_scoped(&mut cat, &Changes::Unknown, "UPDATE t SET x = 1", "Update");
         assert!(matches!(cat.get("t"), Some(CatalogEntry::Poisoned(_))));
         assert!(matches!(cat.get("u"), Some(CatalogEntry::Table(_))));
+    }
+
+    #[test]
+    fn parse_psql_rows_preserves_zero_column_queries() {
+        // `SELECT UNION SELECT`: 1 row, 0 columns -> psql -A -t emits zero bytes, :ROW_COUNT = 1.
+        let one_empty_row = parse_psql_rows("", Some(1));
+        assert_eq!(one_empty_row, vec![Vec::<Option<String>>::new()]);
+        assert!(result_sets_match(&[vec![]], &[], &one_empty_row, false));
+
+        // `SELECT UNION ALL SELECT`: 2 rows, 0 columns.
+        let two_empty_rows = parse_psql_rows("", Some(2));
+        assert_eq!(two_empty_rows, vec![vec![], vec![]]);
+        assert!(result_sets_match(
+            &[vec![], vec![]],
+            &[],
+            &two_empty_rows,
+            false
+        ));
+
+        // `SELECT WHERE false`: 0 rows, 0 columns.
+        let empty: Vec<Vec<Option<String>>> = Vec::new();
+        assert_eq!(parse_psql_rows("", Some(0)), empty);
+        assert_eq!(parse_psql_rows("", None), empty);
+
+        // Single-column empty string (`SELECT ''`) emits "\n" (non-empty), NOT 0-column rows.
+        assert_eq!(
+            parse_psql_rows("\n", Some(1)),
+            vec![vec![Some(String::new())]]
+        );
+    }
+
+    #[test]
+    fn classify_row_comparison_separates_order_mismatch_from_row_mismatch() {
+        use crate::protocol::Value;
+        use crate::raw::TypeName;
+
+        let sq = vec![vec![Value::Int(1)], vec![Value::Int(2)]];
+        let pg_same = vec![vec![Some("1".to_owned())], vec![Some("2".to_owned())]];
+        let pg_swapped = vec![vec![Some("2".to_owned())], vec![Some("1".to_owned())]];
+        let pg_diff = vec![vec![Some("1".to_owned())], vec![Some("3".to_owned())]];
+
+        // Exact ordered match passes.
+        assert_eq!(
+            classify_row_comparison(&sq, &[TypeName::Int4], &pg_same, true),
+            None
+        );
+        // Unordered bag-equal passes.
+        assert_eq!(
+            classify_row_comparison(&sq, &[TypeName::Int4], &pg_swapped, false),
+            None
+        );
+        // Ordered query that is bag-equal but differently ordered -> OrderMismatch.
+        assert_eq!(
+            classify_row_comparison(&sq, &[TypeName::Int4], &pg_swapped, true),
+            Some(RegressFindingKind::OrderMismatch)
+        );
+        // Value mismatch -> RowMismatch regardless of ordered flag.
+        assert_eq!(
+            classify_row_comparison(&sq, &[TypeName::Int4], &pg_diff, true),
+            Some(RegressFindingKind::RowMismatch)
+        );
+        assert_eq!(
+            classify_row_comparison(&sq, &[TypeName::Int4], &pg_diff, false),
+            Some(RegressFindingKind::RowMismatch)
+        );
     }
 
     #[test]

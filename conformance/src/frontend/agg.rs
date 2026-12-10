@@ -65,7 +65,36 @@ pub(crate) fn classify_aggregate(name: &str, arity: usize) -> Option<AggKind> {
         // With several arguments `min` and `max` are scalar functions in some engines.
         "min" if arity == 1 => Some(AggKind::Supported(AggOp::Min)),
         "max" if arity == 1 => Some(AggKind::Supported(AggOp::Max)),
-        "total" | "group_concat" | "string_agg" => Some(AggKind::Unsupported),
+        "total"
+        | "group_concat"
+        | "string_agg"
+        | "bool_and"
+        | "bool_or"
+        | "every"
+        | "bit_and"
+        | "bit_or"
+        | "bit_xor"
+        | "array_agg"
+        | "json_agg"
+        | "jsonb_agg"
+        | "json_object_agg"
+        | "jsonb_object_agg"
+        | "xmlagg"
+        | "any_value"
+        | "range_agg"
+        | "range_intersect_agg"
+        | "corr"
+        | "covar_pop"
+        | "covar_samp"
+        | "regr_avgx"
+        | "regr_avgy"
+        | "regr_count"
+        | "regr_intercept"
+        | "regr_r2"
+        | "regr_slope"
+        | "regr_sxx"
+        | "regr_sxy"
+        | "regr_syy" => Some(AggKind::Unsupported),
         _ => None,
     }
 }

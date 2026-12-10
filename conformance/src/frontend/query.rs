@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use sqlparser::ast::{
-    Cte, Distinct, Expr, Fetch, GroupByExpr, Join, JoinConstraint, JoinOperator, LimitClause,
-    Offset, OrderBy, OrderByExpr, OrderByKind, OrderByOptions, OrderBySort, Query, Select,
-    SelectFlavor, SelectItem, SelectItemQualifiedWildcardKind, SetExpr, SetOperator, SetQuantifier,
-    TableAlias, TableAliasColumnDef, TableFactor, TableWithJoins, Values,
-    WildcardAdditionalOptions, With,
+    Cte, Distinct, Expr, Fetch, Function, FunctionArg, FunctionArgExpr, FunctionArguments,
+    GroupByExpr, Join, JoinConstraint, JoinOperator, LimitClause, ObjectNamePart, Offset, OrderBy,
+    OrderByExpr, OrderByKind, OrderByOptions, OrderBySort, Query, Select, SelectFlavor, SelectItem,
+    SelectItemQualifiedWildcardKind, SetExpr, SetOperator, SetQuantifier, TableAlias,
+    TableAliasColumnDef, TableFactor, TableWithJoins, Values, WildcardAdditionalOptions, With,
 };
 
 use super::agg::AggBuilder;
@@ -335,10 +335,10 @@ fn translate(env: &Env<'_>, s: &SetExpr) -> Result<Translated> {
         }
         SetExpr::Values(values) => {
             let (plan, arity) = values_plan(env, values)?;
-            Ok(Translated::Other(Body {
-                plan,
-                names: vec![None; arity],
-            }))
+            // PostgreSQL assigns default column names `column1`, `column2`, ... to bare `VALUES`
+            // lists (PostgreSQL manual §7.7).
+            let names = (1..=arity).map(|i| Some(format!("column{i}"))).collect();
+            Ok(Translated::Other(Body { plan, names }))
         }
         SetExpr::Insert(_)
         | SetExpr::Update(_)
@@ -733,39 +733,109 @@ fn expand_projection<'a>(
 /// Maximum number of grouping sets expanded into a `UNION ALL` plan.
 const MAX_GROUPING_SETS: usize = 64;
 
+/// Expand `ROLLUP(g_1, ..., g_n)` into its `n + 1` prefix grouping sets (longest to empty).
+fn expand_rollup<'a>(groups: &[Vec<&'a Expr>]) -> Result<Vec<Vec<&'a Expr>>> {
+    if groups.len() + 1 > MAX_GROUPING_SETS {
+        return unsupported("too many grouping sets");
+    }
+    let mut out = Vec::with_capacity(groups.len() + 1);
+    for k in (0..=groups.len()).rev() {
+        let mut set = Vec::new();
+        for g in groups.iter().take(k) {
+            set.extend_from_slice(g);
+        }
+        out.push(set);
+    }
+    Ok(out)
+}
+
+/// Expand `CUBE(g_1, ..., g_n)` into its `2^n` subset grouping sets (full to empty).
+fn expand_cube<'a>(groups: &[Vec<&'a Expr>]) -> Result<Vec<Vec<&'a Expr>>> {
+    let n = groups.len();
+    let count = 1usize
+        .checked_shl(u32::try_from(n).unwrap_or(u32::MAX))
+        .filter(|&c| c <= MAX_GROUPING_SETS)
+        .ok_or_else(|| super::Reject::Unsupported("too many grouping sets".into()))?;
+    let mut out = Vec::with_capacity(count);
+    for mask in (0..count).rev() {
+        let mut set = Vec::new();
+        for (i, g) in groups.iter().enumerate() {
+            if (mask & (1usize << (n - 1 - i))) != 0 {
+                set.extend_from_slice(g);
+            }
+        }
+        out.push(set);
+    }
+    Ok(out)
+}
+
+/// Whether a nested grouping function call is `ROLLUP` or `CUBE`.
+enum GroupingFnKind {
+    Rollup,
+    Cube,
+}
+
+/// If `f` is a nested `ROLLUP(...)` or `CUBE(...)` parsed as a function call inside
+/// `GROUPING SETS (...)`, extract its kind and group-element slices.
+fn nested_grouping_fn(f: &Function) -> Option<(GroupingFnKind, Vec<Vec<&Expr>>)> {
+    let Function {
+        name,
+        uses_odbc_syntax,
+        parameters,
+        args,
+        within_group,
+        filter,
+        null_treatment,
+        over,
+    } = f;
+    if *uses_odbc_syntax
+        || !matches!(parameters, FunctionArguments::None)
+        || !within_group.is_empty()
+        || filter.is_some()
+        || null_treatment.is_some()
+        || over.is_some()
+    {
+        return None;
+    }
+    let [ObjectNamePart::Identifier(ident)] = name.0.as_slice() else {
+        return None;
+    };
+    let kind = match ident_name(ident).as_str() {
+        "rollup" => GroupingFnKind::Rollup,
+        "cube" => GroupingFnKind::Cube,
+        _ => return None,
+    };
+    let FunctionArguments::List(list) = args else {
+        return None;
+    };
+    if list.duplicate_treatment.is_some() || !list.clauses.is_empty() {
+        return None;
+    }
+    let mut groups = Vec::with_capacity(list.args.len());
+    for arg in &list.args {
+        let FunctionArg::Unnamed(FunctionArgExpr::Expr(e)) = arg else {
+            return None;
+        };
+        if let Expr::Tuple(elems) = e {
+            groups.push(elems.iter().collect());
+        } else if let Expr::Nested(inner) = e {
+            groups.push(vec![inner.as_ref()]);
+        } else {
+            groups.push(vec![e]);
+        }
+    }
+    Some((kind, groups))
+}
+
 /// Expand a single `GROUP BY` element into a list of grouping sets (`ROLLUP`, `CUBE`,
 /// `GROUPING SETS`, tuple, or plain expression; PostgreSQL manual §7.2.4).
 fn expand_grouping_elem(e: &Expr) -> Result<Vec<Vec<&Expr>>> {
     if let Expr::Rollup(groups) = e {
-        if groups.len() + 1 > MAX_GROUPING_SETS {
-            return unsupported("too many grouping sets");
-        }
-        let mut out = Vec::with_capacity(groups.len() + 1);
-        for k in (0..=groups.len()).rev() {
-            let mut set = Vec::new();
-            for g in groups.iter().take(k) {
-                set.extend(g.iter());
-            }
-            out.push(set);
-        }
-        Ok(out)
+        let refs: Vec<Vec<&Expr>> = groups.iter().map(|g| g.iter().collect()).collect();
+        expand_rollup(&refs)
     } else if let Expr::Cube(groups) = e {
-        let n = groups.len();
-        let count = 1usize
-            .checked_shl(u32::try_from(n).unwrap_or(u32::MAX))
-            .filter(|&c| c <= MAX_GROUPING_SETS)
-            .ok_or_else(|| super::Reject::Unsupported("too many grouping sets".into()))?;
-        let mut out = Vec::with_capacity(count);
-        for mask in (0..count).rev() {
-            let mut set = Vec::new();
-            for (i, g) in groups.iter().enumerate() {
-                if (mask & (1usize << (n - 1 - i))) != 0 {
-                    set.extend(g.iter());
-                }
-            }
-            out.push(set);
-        }
-        Ok(out)
+        let refs: Vec<Vec<&Expr>> = groups.iter().map(|g| g.iter().collect()).collect();
+        expand_cube(&refs)
     } else if let Expr::GroupingSets(sets) = e {
         let mut out = Vec::new();
         for s in sets {
@@ -776,8 +846,17 @@ fn expand_grouping_elem(e: &Expr) -> Result<Vec<Vec<&Expr>>> {
             out.extend(expanded);
         }
         Ok(out)
+    } else if let Expr::Function(f) = e
+        && let Some((kind, groups)) = nested_grouping_fn(f)
+    {
+        match kind {
+            GroupingFnKind::Rollup => expand_rollup(&groups),
+            GroupingFnKind::Cube => expand_cube(&groups),
+        }
     } else if let Expr::Tuple(elems) = e {
         expand_grouping_list(elems)
+    } else if let Expr::Nested(inner) = e {
+        expand_grouping_elem(inner)
     } else {
         Ok(vec![vec![e]])
     }

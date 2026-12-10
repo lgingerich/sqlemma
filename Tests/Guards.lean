@@ -1428,13 +1428,20 @@ def errAggDialect : Dialect := { Postgres with
 #guard Postgres.evalNumericToReal (.finite 0 400) matches .ok (some 0.0)
 #guard Postgres.opErrorFree .numericToReal = false
 
--- Welford `statCountReal`: finite values whose square would underflow/overflow succeed
+-- Youngs-Cramer `statCountReal`: finite values whose square would underflow/overflow succeed,
+-- and large-offset inputs match PostgreSQL `float8_accum` without cancellation/drift
 #guard Postgres.evalAgg () (.statR .stddevSamp) [.cons (some (1e-200 : Float)) .nil] matches .ok none
 #guard (match Postgres.evalAgg () (.statR .varPop) [.cons (some (1e-200 : Float)) .nil] with
   | .ok (some (v : Float)) => v == 0.0 | _ => false)
 #guard (match Postgres.evalAgg () (.statR .varPop)
   [.cons (some (1e160 : Float)) .nil, .cons (some (1e160 : Float)) .nil] with
   | .ok (some (v : Float)) => v == 0.0 | _ => false)
+#guard (match Postgres.evalAgg () (.statR .varPop)
+  [.cons (some (100000003.0 : Float)) .nil,
+   .cons (some (100000004.0 : Float)) .nil,
+   .cons (some (100000006.0 : Float)) .nil,
+   .cons (some (100000007.0 : Float)) .nil] with
+  | .ok (some (v : Float)) => v == 2.5 | _ => false)
 
 -- `select_div_scale` matches PostgreSQL `numeric.c` (`f1 ≤ f2` gives 20 decimals for `1 / 1`)
 #guard (Postgres.divNumericNonZero (.finite 5 3) (.finite 3 0)).toString = "0.00166666666666666667"

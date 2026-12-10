@@ -2035,3 +2035,80 @@ fn window_functions_lowering_and_errors() {
             .contains("UNBOUNDED PRECEDING")
     );
 }
+
+#[test]
+fn float4_is_unsupported_while_real_remains_supported() {
+    assert_eq!(
+        query("SELECT CAST(1 AS float4)"),
+        Err(Reject::Unsupported("type Float4".into()))
+    );
+    assert!(query("SELECT CAST(1 AS real)").is_ok());
+    assert!(query("SELECT CAST(1 AS float8)").is_ok());
+}
+
+#[test]
+fn grouping_sets_nested_rollup_and_cube() {
+    fn count_union_branches(p: &RawPlan) -> usize {
+        if let RawPlan::SetOp {
+            op: SetOpKind::Union,
+            all: true,
+            left,
+            right,
+        } = p
+        {
+            count_union_branches(left) + count_union_branches(right)
+        } else {
+            1
+        }
+    }
+
+    // `GROUPING SETS (ROLLUP(a, b), a)` expands to 4 grouping sets: (a, b), (a), (), (a).
+    let rollup_nested =
+        plan_of("SELECT a, b, sum(c), count(*) FROM t1 GROUP BY GROUPING SETS (ROLLUP(a, b), a)");
+    let RawPlan::Project { input, .. } = rollup_nested else {
+        panic!("expected outer Project");
+    };
+    let RawPlan::LetRel { body, .. } = *input else {
+        panic!("expected LetRel for multi-branch grouping sets");
+    };
+    assert_eq!(count_union_branches(&body), 4);
+
+    // `GROUPING SETS (CUBE(a, b), ())` expands to 5 grouping sets: (a, b), (a), (b), (), ().
+    let cube_nested = plan_of(
+        "SELECT a, b, GROUPING(a, b), sum(c) FROM t1 GROUP BY GROUPING SETS (CUBE(a, b), ())",
+    );
+    let RawPlan::Project { input, .. } = cube_nested else {
+        panic!("expected outer Project");
+    };
+    let RawPlan::LetRel { body, .. } = *input else {
+        panic!("expected LetRel for multi-branch grouping sets");
+    };
+    assert_eq!(count_union_branches(&body), 5);
+}
+
+#[test]
+fn unsupported_pg_aggregates_report_unsupported_not_group_by_error() {
+    assert_eq!(
+        query("SELECT count(*), regr_sxx(a, b) FROM t1"),
+        Err(Reject::Unsupported("aggregate".into()))
+    );
+    assert_eq!(
+        query("SELECT covar_pop(a, b) FROM t1"),
+        Err(Reject::Unsupported("aggregate".into()))
+    );
+    assert_eq!(
+        query("SELECT count(*), bool_and(a > 0) FROM t1"),
+        Err(Reject::Unsupported("aggregate".into()))
+    );
+}
+
+#[test]
+fn bare_values_assigns_default_column_names() {
+    let q1 = query("SELECT column1, column2 FROM (VALUES (1, 2)) AS v").unwrap();
+    assert_eq!(q1.width, 2);
+    let q2 = query("SELECT v.column2, v.column1 FROM (VALUES (1, 2)) AS v").unwrap();
+    assert_eq!(q2.width, 2);
+    let q3 = query("SELECT x, y FROM (VALUES (1, 2)) AS v(x, y)").unwrap();
+    assert_eq!(q3.width, 2);
+    assert!(fails("SELECT column1 FROM (VALUES (1, 2)) AS v(x, y)").contains("unknown column"));
+}

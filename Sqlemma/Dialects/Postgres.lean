@@ -152,11 +152,12 @@ conformance corpus (`testdata/sqllogictest`):
 
 Known gaps from PostgreSQL (`SPEC.md` §5, §6.3):
 
-* **`REAL` / `FLOAT4` is evaluated as `float8` (deliberate M2 simplification).**
+* **`REAL` is evaluated as `float8` (deliberate M2 simplification).**
   PostgreSQL types `REAL` and `FLOAT4` as 32-bit IEEE-754 binary32 (`float4`),
   while `FLOAT`, `DOUBLE PRECISION` and `FLOAT8` are 64-bit (`float8`). `Postgres`
-  uses one 64-bit floating-point type `.real` for both. *Ceiling:* 32-bit
-  rounding differences and overflows between `±3.4e38` and `±1.8e308` are not
+  uses one 64-bit floating-point type `.real` (the front end rejects `FLOAT4` as
+  unsupported and maps `REAL` to `.real` for `sqllogictest` compatibility). *Ceiling:*
+  32-bit rounding differences and overflows between `±3.4e38` and `±1.8e308` are not
   reproduced. *Upgrade path:* add a separate `float4` type and `float4 ↔ float8`
   casts.
 * **Plan-time constant folding is not modelled.** PostgreSQL evaluates constant
@@ -919,8 +920,9 @@ inductive StatKind where
   `stat4`/`stat8` accumulate exact unbounded `Int` `(sum, sumSq, count)` (`aggPermInvariant = true`,
   `aggErrorFree = true`), while `sumN`/`avgN`/`statN` enforce PostgreSQL's `NUMERIC` bounds
   (`aggPermInvariant = true`, `aggErrorFree = false`). `statR k` on `float8` accumulates
-  left-to-right via Welford's online algorithm (`aggPermInvariant = false`, `aggErrorFree = false`)
-  and returns `real`. All four have `aggOnEmpty = none` and `aggDupInsensitive = false`. -/
+  left-to-right via the Youngs-Cramer online algorithm matching PostgreSQL's `float8_accum`
+  (`aggPermInvariant = false`, `aggErrorFree = false`) and returns `real`. All four have
+  `aggOnEmpty = none` and `aggDupInsensitive = false`. -/
 inductive AggOp : List Ty → Ty → Type where
   | countStar : AggOp [] .int
   | count (t : Ty) : AggOp [t] .int
@@ -1009,9 +1011,12 @@ def statCountN : List (Args [.numeric]) → Numeric × Numeric × Nat
     let (s1, s2, n) := statCountN xs
     (addNumeric x s1, addNumeric (mulNumeric x x) s2, n + 1)
 
-/-- Left-to-right Welford online `(mean, m2, count)` accumulator for non-`NULL` `float8`
-arguments (matching PostgreSQL's `float8_accum` in `src/backend/utils/adt/float.c`).
-Avoids eager `x * x` underflow/overflow on finite values such as `1e-200` or repeated `1e160`. -/
+/-- Left-to-right Youngs-Cramer online `(sx, sxx, count)` accumulator for non-`NULL` `float8`
+arguments, matching PostgreSQL's `float8_accum` (`src/backend/utils/adt/float.c`).
+Computes `Sx += x; tmp = x * N - Sx; Sxx += tmp * tmp / (N * (N - 1))`, which avoids
+both catastrophic cancellation of `E[X^2] - E[X]^2` and Welford's `mean + delta / n`
+rounding drift on large-offset inputs like `[100000003, 100000004, 100000006, 100000007]`,
+as well as eager `x * x` underflow/overflow on values such as `1e-200` or repeated `1e160`. -/
 def statCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Float × Nat)) :=
   xs.foldlM (init := none) fun acc row =>
     match row with
@@ -1019,26 +1024,26 @@ def statCountReal (xs : List (Args [.real])) : Except Unit (Option (Float × Flo
     | .cons (some (x : Float)) .nil =>
       match acc with
       | none =>
-        let m2 := if x.isNaN || x.isInf then 0.0 / 0.0 else 0.0
-        .ok (some (x, m2, 1))
-      | some (mean, m2, n) =>
+        let sxx := if x.isNaN || x.isInf then 0.0 / 0.0 else 0.0
+        .ok (some (x, sxx, 1))
+      | some (sx, sxx, n) =>
         let n' := n + 1
-        if m2.isNaN || x.isNaN || x.isInf || mean.isInf then
+        if sxx.isNaN || x.isNaN || x.isInf || sx.isInf then
           .ok (some (0.0 / 0.0, 0.0 / 0.0, n'))
         else
-          let delta := x - mean
-          if delta.isInf then .error ()
+          let sx' := sx + x
+          if sx'.isInf then .error ()
           else
-            let mean' := mean + delta / Float.ofNat n'
-            let delta2 := x - mean'
-            if delta2.isInf then .error ()
+            let nf := Float.ofNat n'
+            let tmp := x * nf - sx'
+            if tmp.isInf then .error ()
             else
-              let term := delta * delta2
+              let term := tmp * tmp / (nf * Float.ofNat n)
               if term.isInf then .error ()
               else
-                let m2' := m2 + term
-                if m2'.isInf then .error ()
-                else .ok (some (mean', m2', n'))
+                let sxx' := sxx + term
+                if sxx'.isInf then .error ()
+                else .ok (some (sx', sxx', n'))
 
 /-- Finalize a statistical aggregate from non-negative variance `v` (clamping `-0.0`/tiny negative
 rounding artifacts to `0.0`). -/
@@ -1085,22 +1090,22 @@ def numStatToNumeric (k : StatKind) (s1 s2 : Numeric) (n : Nat) : Option Numeric
     let nNum : Numeric := .finite (Int.ofNat n) 0
     subNumeric (mulNumeric nNum s2) (mulNumeric s1 s1)
 
-/-- Statistical aggregate from Welford `float8` `(mean, m2, count)`. -/
-def realStatToReal (k : StatKind) (mean m2 : Float) (n : Nat) : Except Unit (Option Float) :=
+/-- Statistical aggregate from Youngs-Cramer `float8` `(sx, sxx, count)`. -/
+def realStatToReal (k : StatKind) (sx sxx : Float) (n : Nat) : Except Unit (Option Float) :=
   if n == 0 then .ok none
   else if n == 1 then
     match k with
     | .varSamp | .stddevSamp => .ok none
     | .varPop | .stddevPop =>
-      if mean.isNaN || mean.isInf || m2.isNaN then .ok (some (0.0 / 0.0))
+      if sx.isNaN || sx.isInf || sxx.isNaN then .ok (some (0.0 / 0.0))
       else .ok (some 0.0)
-  else if m2.isNaN then
+  else if sxx.isNaN then
     .ok (some (0.0 / 0.0))
   else
     let den := match k with
       | .varSamp | .stddevSamp => Float.ofNat (n - 1)
       | .varPop | .stddevPop => Float.ofNat n
-    .ok (some (finalizeStat k (m2 / den)))
+    .ok (some (finalizeStat k (sxx / den)))
 
 /-- The meaning of each `Postgres` aggregate function. -/
 def evalAgg {args : List Ty} {ret : Ty} (_ : Unit) :

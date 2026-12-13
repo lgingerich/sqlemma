@@ -6,7 +6,7 @@ sqlemma is a library of proved properties of SQL operations: which filters can b
 
 A plan is a Lean type indexed by the bindings in scope and the types of its output columns, so a plan that refers to a missing column or mixes up types does not type-check. Each rewrite is an ordinary function from a plan to a rewritten plan and the guarantee it certifies, together with a proof that the result satisfies that guarantee on every database — whether full equivalence or a stated, weaker relation when the rule only removes errors or narrows an implementation-defined choice.
 
-The design (the plan language, the semantics, what is proved, and what is only trusted) is in [`SPEC.md`](SPEC.md). For an exploratory sketch of how a query engine optimizer could eventually integrate with sqlemma (as a verified rewrite/move generator or via translation validation), see [`docs/optimizer-integration-sketch.md`](docs/optimizer-integration-sketch.md).
+The design (the plan language, the semantics, what is proved, and what is only trusted) is in [`SPEC.md`](SPEC.md). For an exploratory sketch of how a query engine optimizer could eventually integrate with sqlemma (as a verified rewrite/move generator or via translation validation), see [`docs/optimizer-integration-sketch.md`](docs/optimizer-integration-sketch.md). Verified Apache DataFusion 47.0.0 bugs discovered by `sqlemma-datafusion`'s differential and bisection suites are cataloged in [`docs/datafusion-bugs.md`](docs/datafusion-bugs.md).
 
 ## Where the project is
 

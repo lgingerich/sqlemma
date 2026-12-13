@@ -1,16 +1,28 @@
-//! Differential, rewrite, translation-validator, TPC-H, and fuzz testing harness for
-//! `sqlemma-datafusion`.
-//!
-//! Provides:
-//! - Deterministic seeded Arrow [`MemTable`] fixtures and wire [`TableData`] export;
-//! - Arrow [`RecordBatch`] → `sqlemma-api` wire JSON row conversion and bag comparison;
-//! - A hand-crafted boundary matrix covering all 15 Arrow types, 3VL, arithmetic edge cases,
-//!   joins, set operations, limits, and opaque barriers;
-//! - A deterministic zero-dependency xorshift64 SQL fuzzer;
-//! - A 3-way oracle comparing live `DataFusion`, Lean `DataFusion` `exec`, and
-//!   [`SqlemmaOptimizerRule`] (at `Equiv` and `RefinesRemoveErr`) plus `errorFree` soundness;
-//! - A translation-validator suite over `DataFusion`'s built-in optimizer;
-//! - A synthetic TPC-H smoke suite (Q1, Q3, Q5, Q6, Q10, Q12, Q14, Q19).
+//! Differential, rewrite, translation-validator, optimizer-bisection, per-rule falsification,
+//! TPC-H, `sqllogictest`, and fuzz testing harness for `sqlemma-datafusion`.
+
+mod chaos;
+mod falsify;
+mod opt_diff;
+mod slt;
+mod tpch;
+
+pub use chaos::{generate_chaos_cases, generate_error_free_cases};
+pub use falsify::{
+    RuleFalsifyReport, RuleFalsifyStats, format_rule_falsify_report, run_rule_falsify_suite,
+    walk_plan_paths,
+};
+pub use opt_diff::{
+    BisectResult, BisectStage, ExecResult, OptDiffFinding, OptDiffKind, OptDiffReport,
+    baseline_logical_rules, bisect_df_rules, build_baseline_ctx, execute_sql_catch_panic,
+    format_opt_diff_report, record_batches_to_canonical_bag, run_opt_diff_on_context,
+    run_opt_diff_suite, safe_physical_rules,
+};
+pub use slt::{SltReport, format_slt_report, run_slt_smoke_suite};
+pub use tpch::{
+    TpchFullQueryResult, TpchFullReport, TpchQueryResult, TpchReport, format_tpch_full_report,
+    register_tpch_tables, run_tpch_full_suite, run_tpch_smoke_suite, tpch_smoke_queries,
+};
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -111,34 +123,14 @@ pub struct ValidatorReport {
     pub errors: Vec<String>,
 }
 
-/// Outcome of one TPC-H smoke query.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TpchQueryResult {
-    /// Query name (e.g. `Q1`).
-    pub name: String,
-    /// Number of output rows.
-    pub rows: usize,
-    /// Number of rewrite steps applied by `SqlemmaOptimizerRule`.
-    pub trace_len: usize,
-}
-
-/// Summary from [`run_tpch_smoke_suite`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TpchReport {
-    /// Per-query results.
-    pub queries: Vec<TpchQueryResult>,
-    /// Failures encountered (must be empty).
-    pub failures: Vec<ThreeWayFailure>,
-}
-
 /// Deterministic xorshift64 pseudo-random number generator (zero external dependencies).
 #[derive(Clone, Debug)]
-struct Rng {
+pub(super) struct Rng {
     state: u64,
 }
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(super) fn new(seed: u64) -> Self {
         let state = if seed == 0 {
             0x9e37_79b9_7f4a_7c15
         } else {
@@ -147,7 +139,7 @@ impl Rng {
         Self { state }
     }
 
-    fn next_u64(&mut self) -> u64 {
+    pub(super) fn next_u64(&mut self) -> u64 {
         let mut x = self.state;
         x ^= x << 13;
         x ^= x >> 7;
@@ -156,7 +148,7 @@ impl Rng {
         x
     }
 
-    fn gen_range(&mut self, bound: usize) -> usize {
+    pub(super) fn gen_range(&mut self, bound: usize) -> usize {
         if bound <= 1 {
             return 0;
         }
@@ -166,11 +158,11 @@ impl Rng {
         usize::try_from(self.next_u64() % bound_u64).unwrap_or(0)
     }
 
-    fn gen_bool(&mut self, num: usize, den: usize) -> bool {
+    pub(super) fn gen_bool(&mut self, num: usize, den: usize) -> bool {
         self.gen_range(den) < num
     }
 
-    fn choose<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+    pub(super) fn choose<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
         if items.is_empty() {
             None
         } else {
@@ -1452,7 +1444,7 @@ fn value_has_opaque(v: &Value) -> bool {
     }
 }
 
-async fn execute_df_plan(
+pub(super) async fn execute_df_plan(
     ctx: &SessionContext,
     plan: datafusion::logical_expr::LogicalPlan,
 ) -> Result<Vec<Vec<Value>>, String> {
@@ -1861,550 +1853,6 @@ pub async fn run_builtin_validator_suite(
                 report.errors.push(format!("{}: {err}", case.name));
             }
         }
-    }
-
-    Ok(report)
-}
-
-#[allow(clippy::too_many_lines)]
-fn register_tpch_tables(ctx: &SessionContext) -> Result<(), AdapterError> {
-    // region (5 rows)
-    let region_schema = Arc::new(Schema::new(vec![
-        Field::new("r_regionkey", DataType::Int32, false),
-        Field::new("r_name", DataType::Utf8, false),
-    ]));
-    let region_batch = RecordBatch::try_new(
-        Arc::clone(&region_schema),
-        vec![
-            Arc::new(Int32Array::from(vec![0, 1, 2, 3, 4])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                "AFRICA",
-                "AMERICA",
-                "ASIA",
-                "EUROPE",
-                "MIDDLE EAST",
-            ])) as ArrayRef,
-        ],
-    )
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let _ = ctx.register_table(
-        "region",
-        Arc::new(MemTable::try_new(region_schema, vec![vec![region_batch]])?),
-    )?;
-
-    // nation (6 rows)
-    let nation_schema = Arc::new(Schema::new(vec![
-        Field::new("n_nationkey", DataType::Int32, false),
-        Field::new("n_name", DataType::Utf8, false),
-        Field::new("n_regionkey", DataType::Int32, false),
-    ]));
-    let nation_batch = RecordBatch::try_new(
-        Arc::clone(&nation_schema),
-        vec![
-            Arc::new(Int32Array::from(vec![0, 1, 2, 3, 4, 5])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                "ALGERIA",
-                "ARGENTINA",
-                "INDIA",
-                "JAPAN",
-                "FRANCE",
-                "GERMANY",
-            ])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![0, 1, 2, 2, 3, 3])) as ArrayRef,
-        ],
-    )
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let _ = ctx.register_table(
-        "nation",
-        Arc::new(MemTable::try_new(nation_schema, vec![vec![nation_batch]])?),
-    )?;
-
-    // part (6 rows)
-    let part_schema = Arc::new(Schema::new(vec![
-        Field::new("p_partkey", DataType::Int32, false),
-        Field::new("p_brand", DataType::Utf8, true),
-        Field::new("p_type", DataType::Utf8, true),
-        Field::new("p_size", DataType::Int32, true),
-        Field::new("p_container", DataType::Utf8, true),
-    ]));
-    let part_batch = RecordBatch::try_new(
-        Arc::clone(&part_schema),
-        vec![
-            Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5, 6])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                Some("Brand#12"),
-                Some("Brand#23"),
-                Some("Brand#34"),
-                Some("Brand#12"),
-                Some("Brand#99"),
-                None,
-            ])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                Some("PROMO BURNISHED TIN"),
-                Some("STANDARD ANODIZED STEEL"),
-                Some("PROMO PLATED BRASS"),
-                Some("SMALL BRUSHED NICKEL"),
-                Some("PROMO POLISHED COPPER"),
-                None,
-            ])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![
-                Some(5),
-                Some(8),
-                Some(12),
-                Some(3),
-                Some(20),
-                None,
-            ])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                Some("SM CASE"),
-                Some("MED BAG"),
-                Some("LG BOX"),
-                Some("SM PACK"),
-                Some("JUMBO DRUM"),
-                None,
-            ])) as ArrayRef,
-        ],
-    )
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let _ = ctx.register_table(
-        "part",
-        Arc::new(MemTable::try_new(part_schema, vec![vec![part_batch]])?),
-    )?;
-
-    // supplier (5 rows)
-    let supplier_schema = Arc::new(Schema::new(vec![
-        Field::new("s_suppkey", DataType::Int32, false),
-        Field::new("s_name", DataType::Utf8, false),
-        Field::new("s_nationkey", DataType::Int32, false),
-    ]));
-    let supplier_batch = RecordBatch::try_new(
-        Arc::clone(&supplier_schema),
-        vec![
-            Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                "Supp#1", "Supp#2", "Supp#3", "Supp#4", "Supp#5",
-            ])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![2, 3, 4, 5, 1])) as ArrayRef,
-        ],
-    )
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let _ = ctx.register_table(
-        "supplier",
-        Arc::new(MemTable::try_new(
-            supplier_schema,
-            vec![vec![supplier_batch]],
-        )?),
-    )?;
-
-    // partsupp (6 rows)
-    let partsupp_schema = Arc::new(Schema::new(vec![
-        Field::new("ps_partkey", DataType::Int32, false),
-        Field::new("ps_suppkey", DataType::Int32, false),
-        Field::new("ps_availqty", DataType::Int32, false),
-        Field::new("ps_supplycost", DataType::Decimal128(15, 2), false),
-    ]));
-    let ps_cost = Decimal128Array::from(vec![1000, 2500, 1800, 4200, 950, 3100])
-        .with_precision_and_scale(15, 2)
-        .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let partsupp_batch = RecordBatch::try_new(
-        Arc::clone(&partsupp_schema),
-        vec![
-            Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5, 6])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5, 1])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![100, 50, 200, 75, 30, 10])) as ArrayRef,
-            Arc::new(ps_cost) as ArrayRef,
-        ],
-    )
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let _ = ctx.register_table(
-        "partsupp",
-        Arc::new(MemTable::try_new(
-            partsupp_schema,
-            vec![vec![partsupp_batch]],
-        )?),
-    )?;
-
-    // customer (6 rows)
-    let customer_schema = Arc::new(Schema::new(vec![
-        Field::new("c_custkey", DataType::Int32, false),
-        Field::new("c_name", DataType::Utf8, false),
-        Field::new("c_nationkey", DataType::Int32, false),
-        Field::new("c_acctbal", DataType::Decimal128(15, 2), true),
-        Field::new("c_mktsegment", DataType::Utf8, true),
-    ]));
-    let c_bal = Decimal128Array::from(vec![
-        Some(50_000),
-        Some(120_000),
-        Some(-5_000),
-        Some(75_000),
-        Some(30_000),
-        None,
-    ])
-    .with_precision_and_scale(15, 2)
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let customer_batch = RecordBatch::try_new(
-        Arc::clone(&customer_schema),
-        vec![
-            Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5, 6])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                "Cust#1", "Cust#2", "Cust#3", "Cust#4", "Cust#5", "Cust#6",
-            ])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![2, 3, 4, 5, 2, 1])) as ArrayRef,
-            Arc::new(c_bal) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                Some("BUILDING"),
-                Some("AUTOMOBILE"),
-                Some("BUILDING"),
-                Some("MACHINERY"),
-                Some("BUILDING"),
-                None,
-            ])) as ArrayRef,
-        ],
-    )
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let _ = ctx.register_table(
-        "customer",
-        Arc::new(MemTable::try_new(
-            customer_schema,
-            vec![vec![customer_batch]],
-        )?),
-    )?;
-
-    // orders (8 rows; Date32 days since 1970-01-01: 1994-01-01 = 8766, 1995-03-15 = 9204)
-    let orders_schema = Arc::new(Schema::new(vec![
-        Field::new("o_orderkey", DataType::Int32, false),
-        Field::new("o_custkey", DataType::Int32, false),
-        Field::new("o_orderdate", DataType::Date32, false),
-        Field::new("o_orderpriority", DataType::Utf8, true),
-        Field::new("o_shippriority", DataType::Int32, false),
-    ]));
-    let orders_batch = RecordBatch::try_new(
-        Arc::clone(&orders_schema),
-        vec![
-            Arc::new(Int32Array::from(vec![10, 20, 30, 40, 50, 60, 70, 80])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![1, 2, 3, 4, 5, 1, 3, 6])) as ArrayRef,
-            Arc::new(Date32Array::from(vec![
-                8780, // 1994-01-15
-                8900, // 1994-05-15
-                9100, // 1994-12-01
-                9150, // 1995-01-20
-                9200, // 1995-03-11
-                9300, // 1995-06-19
-                8700, // 1993-10-27
-                9400, // 1995-09-27
-            ])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                Some("1-URGENT"),
-                Some("2-HIGH"),
-                Some("3-MEDIUM"),
-                Some("1-URGENT"),
-                Some("5-LOW"),
-                Some("2-HIGH"),
-                Some("3-MEDIUM"),
-                None,
-            ])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![0, 0, 1, 0, 2, 0, 1, 0])) as ArrayRef,
-        ],
-    )
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let _ = ctx.register_table(
-        "orders",
-        Arc::new(MemTable::try_new(orders_schema, vec![vec![orders_batch]])?),
-    )?;
-
-    // lineitem (12 rows)
-    let lineitem_schema = Arc::new(Schema::new(vec![
-        Field::new("l_orderkey", DataType::Int32, false),
-        Field::new("l_partkey", DataType::Int32, false),
-        Field::new("l_suppkey", DataType::Int32, false),
-        Field::new("l_quantity", DataType::Decimal128(15, 2), false),
-        Field::new("l_extendedprice", DataType::Decimal128(15, 2), false),
-        Field::new("l_discount", DataType::Decimal128(15, 2), false),
-        Field::new("l_tax", DataType::Decimal128(15, 2), false),
-        Field::new("l_returnflag", DataType::Utf8, false),
-        Field::new("l_linestatus", DataType::Utf8, false),
-        Field::new("l_shipdate", DataType::Date32, false),
-        Field::new("l_commitdate", DataType::Date32, false),
-        Field::new("l_receiptdate", DataType::Date32, false),
-        Field::new("l_shipinstruct", DataType::Utf8, true),
-        Field::new("l_shipmode", DataType::Utf8, true),
-    ]));
-    let l_qty = Decimal128Array::from(vec![
-        500, 1500, 2200, 3000, 800, 1200, 1800, 2500, 400, 900, 1100, 2000,
-    ])
-    .with_precision_and_scale(15, 2)
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let l_price = Decimal128Array::from(vec![
-        10_000, 25_000, 40_000, 60_000, 15_000, 22_000, 33_000, 45_000, 8_000, 19_000, 27_000,
-        35_000,
-    ])
-    .with_precision_and_scale(15, 2)
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let l_disc = Decimal128Array::from(vec![5, 6, 7, 2, 6, 5, 8, 4, 6, 7, 5, 3])
-        .with_precision_and_scale(15, 2)
-        .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let l_tax = Decimal128Array::from(vec![4, 5, 2, 6, 3, 4, 5, 2, 4, 3, 5, 6])
-        .with_precision_and_scale(15, 2)
-        .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let lineitem_batch = RecordBatch::try_new(
-        Arc::clone(&lineitem_schema),
-        vec![
-            Arc::new(Int32Array::from(vec![
-                10, 10, 20, 30, 30, 40, 50, 60, 70, 70, 80, 50,
-            ])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![1, 2, 3, 1, 4, 2, 3, 5, 1, 3, 6, 1])) as ArrayRef,
-            Arc::new(Int32Array::from(vec![1, 2, 3, 1, 4, 2, 3, 5, 1, 3, 1, 2])) as ArrayRef,
-            Arc::new(l_qty) as ArrayRef,
-            Arc::new(l_price) as ArrayRef,
-            Arc::new(l_disc) as ArrayRef,
-            Arc::new(l_tax) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                "R", "N", "A", "R", "N", "R", "N", "A", "R", "R", "N", "N",
-            ])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                "F", "O", "F", "F", "O", "F", "O", "F", "F", "F", "O", "O",
-            ])) as ArrayRef,
-            Arc::new(Date32Array::from(vec![
-                8800, // 1994-02-04
-                8850, // 1994-03-26
-                8950, // 1994-07-04
-                9210, // 1995-03-21
-                9220, // 1995-03-31
-                9180, // 1995-02-19
-                9230, // 1995-04-10
-                9380, // 1995-09-07
-                8710, // 1993-11-06
-                8720, // 1993-11-16
-                9420, // 1995-10-17
-                9390, // 1995-09-17
-            ])) as ArrayRef,
-            Arc::new(Date32Array::from(vec![
-                8810, 8860, 8960, 9215, 9225, 9185, 9235, 9385, 8715, 8725, 9425, 9395,
-            ])) as ArrayRef,
-            Arc::new(Date32Array::from(vec![
-                8820, 8870, 8970, 9220, 9230, 9190, 9240, 9390, 8720, 8730, 9430, 9400,
-            ])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                Some("DELIVER IN PERSON"),
-                Some("DELIVER IN PERSON"),
-                Some("COLLECT COD"),
-                Some("DELIVER IN PERSON"),
-                Some("TAKE BACK RETURN"),
-                Some("DELIVER IN PERSON"),
-                Some("DELIVER IN PERSON"),
-                Some("NONE"),
-                Some("DELIVER IN PERSON"),
-                Some("DELIVER IN PERSON"),
-                None,
-                Some("DELIVER IN PERSON"),
-            ])) as ArrayRef,
-            Arc::new(StringArray::from(vec![
-                Some("AIR"),
-                Some("MAIL"),
-                Some("SHIP"),
-                Some("AIR REG"),
-                Some("TRUCK"),
-                Some("MAIL"),
-                Some("SHIP"),
-                Some("AIR"),
-                Some("MAIL"),
-                Some("SHIP"),
-                None,
-                Some("AIR"),
-            ])) as ArrayRef,
-        ],
-    )
-    .map_err(|e| AdapterError::DataFusion(e.into()))?;
-    let _ = ctx.register_table(
-        "lineitem",
-        Arc::new(MemTable::try_new(
-            lineitem_schema,
-            vec![vec![lineitem_batch]],
-        )?),
-    )?;
-
-    Ok(())
-}
-
-/// Representative TPC-H smoke queries (Q1, Q3, Q5, Q6, Q10, Q12, Q14, Q19).
-#[allow(clippy::too_many_lines)]
-pub fn tpch_smoke_queries() -> Vec<DiffCase> {
-    let specs: &[(&str, &str)] = &[
-        (
-            "Q1",
-            "SELECT l_returnflag, l_linestatus, SUM(l_quantity) AS sum_qty, \
-             SUM(l_extendedprice) AS sum_base_price, COUNT(*) AS count_order \
-             FROM lineitem \
-             WHERE l_shipdate <= DATE '1998-09-02' \
-             GROUP BY l_returnflag, l_linestatus \
-             ORDER BY l_returnflag, l_linestatus",
-        ),
-        (
-            "Q3",
-            "SELECT l.l_orderkey, SUM(l.l_extendedprice * (1 - l.l_discount)) AS revenue, \
-             o.o_orderdate, o.o_shippriority \
-             FROM customer c \
-             INNER JOIN orders o ON c.c_custkey = o.o_custkey \
-             INNER JOIN lineitem l ON l.l_orderkey = o.o_orderkey \
-             WHERE c.c_mktsegment = 'BUILDING' \
-               AND o.o_orderdate < DATE '1995-03-15' \
-               AND l.l_shipdate > DATE '1995-03-15' \
-             GROUP BY l.l_orderkey, o.o_orderdate, o.o_shippriority \
-             ORDER BY revenue DESC, o.o_orderdate ASC \
-             LIMIT 10",
-        ),
-        (
-            "Q5",
-            "SELECT n.n_name, SUM(l.l_extendedprice * (1 - l.l_discount)) AS revenue \
-             FROM customer c \
-             INNER JOIN orders o ON c.c_custkey = o.o_custkey \
-             INNER JOIN lineitem l ON l.l_orderkey = o.o_orderkey \
-             INNER JOIN supplier s ON l.l_suppkey = s.s_suppkey AND c.c_nationkey = s.s_nationkey \
-             INNER JOIN nation n ON s.s_nationkey = n.n_nationkey \
-             INNER JOIN region r ON n.n_regionkey = r.r_regionkey \
-             WHERE r.r_name = 'ASIA' \
-               AND o.o_orderdate >= DATE '1994-01-01' \
-               AND o.o_orderdate < DATE '1995-01-01' \
-             GROUP BY n.n_name \
-             ORDER BY revenue DESC",
-        ),
-        (
-            "Q6",
-            "SELECT SUM(l_extendedprice * l_discount) AS revenue \
-             FROM lineitem \
-             WHERE l_shipdate >= DATE '1994-01-01' \
-               AND l_shipdate < DATE '1995-01-01' \
-               AND l_discount >= 0.05 AND l_discount <= 0.07 \
-               AND l_quantity < 24",
-        ),
-        (
-            "Q10",
-            "SELECT c.c_custkey, c.c_name, SUM(l.l_extendedprice * (1 - l.l_discount)) AS revenue, \
-             c.c_acctbal, n.n_name \
-             FROM customer c \
-             INNER JOIN orders o ON c.c_custkey = o.o_custkey \
-             INNER JOIN lineitem l ON l.l_orderkey = o.o_orderkey \
-             INNER JOIN nation n ON c.c_nationkey = n.n_nationkey \
-             WHERE o.o_orderdate >= DATE '1993-10-01' \
-               AND o.o_orderdate < DATE '1994-01-01' \
-               AND l.l_returnflag = 'R' \
-             GROUP BY c.c_custkey, c.c_name, c.c_acctbal, n.n_name \
-             ORDER BY revenue DESC \
-             LIMIT 20",
-        ),
-        (
-            "Q12",
-            "SELECT l.l_shipmode, \
-             SUM(CASE WHEN o.o_orderpriority = '1-URGENT' OR o.o_orderpriority = '2-HIGH' THEN 1 ELSE 0 END) AS high_line_count, \
-             SUM(CASE WHEN o.o_orderpriority <> '1-URGENT' AND o.o_orderpriority <> '2-HIGH' THEN 1 ELSE 0 END) AS low_line_count \
-             FROM orders o \
-             INNER JOIN lineitem l ON o.o_orderkey = l.l_orderkey \
-             WHERE (l.l_shipmode = 'MAIL' OR l.l_shipmode = 'SHIP') \
-               AND l.l_commitdate < l.l_receiptdate \
-               AND l.l_shipdate < l.l_commitdate \
-               AND l.l_receiptdate >= DATE '1994-01-01' \
-               AND l.l_receiptdate < DATE '1995-01-01' \
-             GROUP BY l.l_shipmode \
-             ORDER BY l.l_shipmode",
-        ),
-        (
-            "Q14",
-            "SELECT SUM(CASE WHEN p.p_type LIKE 'PROMO%' THEN l.l_extendedprice * (1 - l.l_discount) ELSE 0 END) AS promo_rev, \
-             SUM(l.l_extendedprice * (1 - l.l_discount)) AS total_rev \
-             FROM lineitem l \
-             INNER JOIN part p ON l.l_partkey = p.p_partkey \
-             WHERE l.l_shipdate >= DATE '1995-09-01' \
-               AND l.l_shipdate < DATE '1995-10-01'",
-        ),
-        (
-            "Q19",
-            "SELECT SUM(l.l_extendedprice * (1 - l.l_discount)) AS revenue \
-             FROM lineitem l \
-             INNER JOIN part p ON p.p_partkey = l.l_partkey \
-             WHERE (p.p_brand = 'Brand#12' \
-                    AND (p.p_container = 'SM CASE' OR p.p_container = 'SM PACK') \
-                    AND l.l_quantity >= 1 AND l.l_quantity <= 11 \
-                    AND p.p_size >= 1 AND p.p_size <= 5 \
-                    AND (l.l_shipmode = 'AIR' OR l.l_shipmode = 'AIR REG') \
-                    AND l.l_shipinstruct = 'DELIVER IN PERSON') \
-                OR (p.p_brand = 'Brand#23' \
-                    AND (p.p_container = 'MED BAG' OR p.p_container = 'MED BOX') \
-                    AND l.l_quantity >= 10 AND l.l_quantity <= 20 \
-                    AND p.p_size >= 1 AND p.p_size <= 10 \
-                    AND (l.l_shipmode = 'AIR' OR l.l_shipmode = 'AIR REG') \
-                    AND l.l_shipinstruct = 'DELIVER IN PERSON')",
-        ),
-    ];
-
-    specs
-        .iter()
-        .map(|(name, sql)| DiffCase {
-            name: (*name).to_owned(),
-            sql: (*sql).to_owned(),
-        })
-        .collect()
-}
-
-/// Run the synthetic TPC-H smoke suite in live `DataFusion` with and without
-/// [`SqlemmaOptimizerRule`] (at `Guarantee::Equiv`) and verify identical Arrow outputs.
-pub async fn run_tpch_smoke_suite(api_bin: &Path, fuel: u64) -> Result<TpchReport, AdapterError> {
-    let raw_state = SessionStateBuilder::new()
-        .with_default_features()
-        .with_optimizer_rules(vec![])
-        .build();
-    let raw_ctx = SessionContext::new_with_state(raw_state);
-
-    let rule = Arc::new(SqlemmaOptimizerRule::spawn(
-        api_bin,
-        Guarantee::Equiv,
-        fuel,
-    )?);
-    let opt_state = SessionStateBuilder::new()
-        .with_default_features()
-        .with_optimizer_rules(vec![Arc::clone(&rule) as _])
-        .build();
-    let opt_ctx = SessionContext::new_with_state(opt_state);
-
-    register_tpch_tables(&raw_ctx)?;
-    register_tpch_tables(&opt_ctx)?;
-
-    let mut report = TpchReport::default();
-    for case in tpch_smoke_queries() {
-        let raw_plan = raw_ctx.state().create_logical_plan(&case.sql).await?;
-        let wire_schema: Vec<String> = raw_plan
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| arrow_to_wire_ty(f.data_type()).map(str::to_owned))
-            .collect::<Result<Vec<_>, _>>()?;
-
-        let trace_len = match rule.optimize_with_report(&raw_plan)? {
-            Some((_, norm)) => norm.trace.len(),
-            None => 0,
-        };
-
-        let raw_batches = raw_ctx.sql(&case.sql).await?.collect().await?;
-        let opt_batches = opt_ctx.sql(&case.sql).await?.collect().await?;
-
-        let raw_rows = record_batches_to_wire_rows(&raw_batches)?;
-        let opt_rows = record_batches_to_wire_rows(&opt_batches)?;
-        let raw_bag = canonical_sorted_bag(&raw_rows, &wire_schema);
-        let opt_bag = canonical_sorted_bag(&opt_rows, &wire_schema);
-
-        if raw_bag != opt_bag {
-            report.failures.push(ThreeWayFailure {
-                case_name: case.name.clone(),
-                sql: case.sql.clone(),
-                check: "tpch".to_owned(),
-                detail: format!("bag mismatch:\n  raw: {raw_bag:?}\n  opt: {opt_bag:?}"),
-            });
-        }
-
-        report.queries.push(TpchQueryResult {
-            name: case.name,
-            rows: raw_rows.len(),
-            trace_len,
-        });
     }
 
     Ok(report)

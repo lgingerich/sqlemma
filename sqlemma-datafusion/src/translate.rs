@@ -8,7 +8,7 @@ use datafusion::common::{
 };
 use datafusion::logical_expr::logical_plan::builder::build_join_schema;
 use datafusion::logical_expr::{
-    BinaryExpr, Case, Cast, Distinct, EmptyRelation, Expr, ExprSchemable, Filter, Join,
+    Aggregate, BinaryExpr, Case, Cast, Distinct, EmptyRelation, Expr, ExprSchemable, Filter, Join,
     JoinConstraint, JoinType, Limit, LogicalPlan, Operator, Projection, Sort, SortExpr,
     SubqueryAlias, TableScan, Union, Volatility,
 };
@@ -1091,6 +1091,20 @@ fn reconstruct_plan_inner(
             let obj = req_obj(body, "filter")?;
             let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, alias_counter)?;
             let pred = reconstruct_expr(ctx, input.schema().as_ref(), req_field(obj, "pred")?)?;
+            // Merge stacked `Filter(b, Filter(a, p))` into `Filter(a AND b, p)` when `b` is
+            // statically error-free (sound by `filterMerge_sound`). This avoids DataFusion's
+            // `FilterExec` interval-analysis bug where an outer `FilterExec` over an unsatisfiable
+            // inner `FilterExec` attempts to cast a literal to `DataType::Null`.
+            if let LogicalPlan::Filter(inner) = input {
+                if expr_is_statically_error_free(&pred, inner.input.schema().as_ref()) {
+                    let combined = inner.predicate.and(pred);
+                    return Ok(LogicalPlan::Filter(Filter::try_new(combined, inner.input)?));
+                }
+                return Ok(LogicalPlan::Filter(Filter::try_new(
+                    pred,
+                    Arc::new(LogicalPlan::Filter(inner)),
+                )?));
+            }
             Ok(LogicalPlan::Filter(Filter::try_new(pred, Arc::new(input))?))
         }
         "project" => {
@@ -1518,9 +1532,137 @@ fn reconstruct_opaque_plan(
         aligned_children.push(aligned);
     }
 
+    // DataFusion's SQL planner can produce an `Aggregate` with duplicate `group_expr` entries
+    // (e.g. `GROUP BY col0, col0`) whose logical `DFSchema` has deduplicated fields while
+    // physical `AggregateExec` still emits one column per `group_expr`. If `sqlemma` eliminates
+    // an identity `Projection` above the `Aggregate`, the bare `AggregateExec` would emit extra
+    // columns unless we deduplicate `group_expr` to match `agg.schema`.
+    if let LogicalPlan::Aggregate(agg) = &entry.template
+        && aligned_children.len() == 1
+        && !agg
+            .group_expr
+            .iter()
+            .any(|e| matches!(e, Expr::GroupingSet(_)))
+        && agg.group_expr.len() + agg.aggr_expr.len() > agg.schema.fields().len()
+    {
+        let mut deduped_group = Vec::with_capacity(agg.group_expr.len());
+        for g in &agg.group_expr {
+            if !deduped_group.contains(g) {
+                deduped_group.push(g.clone());
+            }
+        }
+        if deduped_group.len() + agg.aggr_expr.len() == agg.schema.fields().len() {
+            let child = aligned_children.remove(0);
+            return Ok(LogicalPlan::Aggregate(Aggregate::try_new_with_schema(
+                Arc::new(child),
+                deduped_group,
+                agg.aggr_expr.clone(),
+                Arc::clone(&agg.schema),
+            )?));
+        }
+    }
+
     Ok(entry
         .template
         .with_new_exprs(entry.template.expressions(), aligned_children)?)
+}
+
+#[allow(clippy::wildcard_enum_match_arm)]
+fn is_error_free_cast(src: &DataType, dst: &DataType) -> bool {
+    if src == dst {
+        return true;
+    }
+    matches!(
+        (src, dst),
+        (
+            DataType::Int8,
+            DataType::Int16 | DataType::Int32 | DataType::Int64
+        ) | (DataType::Int16, DataType::Int32 | DataType::Int64)
+            | (DataType::Int32, DataType::Int64)
+            | (
+                DataType::UInt8,
+                DataType::UInt16
+                    | DataType::UInt32
+                    | DataType::UInt64
+                    | DataType::Int16
+                    | DataType::Int32
+                    | DataType::Int64
+            )
+            | (
+                DataType::UInt16,
+                DataType::UInt32 | DataType::UInt64 | DataType::Int32 | DataType::Int64
+            )
+            | (DataType::UInt32, DataType::UInt64 | DataType::Int64)
+            | (DataType::Float32, DataType::Float64)
+            | (
+                DataType::Int8
+                    | DataType::Int16
+                    | DataType::Int32
+                    | DataType::Int64
+                    | DataType::UInt8
+                    | DataType::UInt16
+                    | DataType::UInt32
+                    | DataType::UInt64,
+                DataType::Float32 | DataType::Float64
+            )
+    )
+}
+
+/// Conservative static check that `expr` cannot raise a runtime error on any input row.
+///
+/// Mirrors `filterMerge_sound`'s side condition: used only when coalescing stacked `Filter`
+/// nodes during reconstruction so merging can never introduce a spurious error on filtered rows.
+#[allow(clippy::wildcard_enum_match_arm)]
+fn expr_is_statically_error_free(expr: &Expr, schema: &DFSchema) -> bool {
+    match expr {
+        Expr::Column(_) | Expr::Literal(_) => true,
+        Expr::Alias(a) => expr_is_statically_error_free(&a.expr, schema),
+        Expr::Not(e)
+        | Expr::IsNull(e)
+        | Expr::IsNotNull(e)
+        | Expr::IsTrue(e)
+        | Expr::IsFalse(e)
+        | Expr::IsUnknown(e)
+        | Expr::IsNotTrue(e)
+        | Expr::IsNotFalse(e)
+        | Expr::IsNotUnknown(e) => expr_is_statically_error_free(e, schema),
+        Expr::BinaryExpr(bin) => {
+            matches!(
+                bin.op,
+                Operator::And
+                    | Operator::Or
+                    | Operator::Eq
+                    | Operator::NotEq
+                    | Operator::Lt
+                    | Operator::LtEq
+                    | Operator::Gt
+                    | Operator::GtEq
+                    | Operator::IsDistinctFrom
+                    | Operator::IsNotDistinctFrom
+            ) && expr_is_statically_error_free(&bin.left, schema)
+                && expr_is_statically_error_free(&bin.right, schema)
+        }
+        Expr::Between(b) => {
+            expr_is_statically_error_free(&b.expr, schema)
+                && expr_is_statically_error_free(&b.low, schema)
+                && expr_is_statically_error_free(&b.high, schema)
+        }
+        Expr::InList(in_list) => {
+            expr_is_statically_error_free(&in_list.expr, schema)
+                && in_list
+                    .list
+                    .iter()
+                    .all(|e| expr_is_statically_error_free(e, schema))
+        }
+        Expr::Cast(cast) => {
+            expr_is_statically_error_free(&cast.expr, schema)
+                && cast
+                    .expr
+                    .get_type(schema)
+                    .is_ok_and(|src_dt| is_error_free_cast(&src_dt, &cast.data_type))
+        }
+        _ => false,
+    }
 }
 
 fn align_plan_schema(plan: LogicalPlan, target: &DFSchema) -> Result<LogicalPlan, AdapterError> {

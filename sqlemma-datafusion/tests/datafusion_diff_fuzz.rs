@@ -441,3 +441,55 @@ async fn regression_utf8_to_date32_cast_stays_opaque() {
     );
     assert!(report.failures.is_empty(), "{summary}");
 }
+
+#[tokio::test]
+async fn regression_duplicate_group_by_preserves_column_count() {
+    let cases = vec![
+        DiffCase {
+            name: "dup_group_by_single".to_owned(),
+            sql: "SELECT cor0.i32 FROM t_ints AS cor0 GROUP BY cor0.i32, cor0.i32".to_owned(),
+        },
+        DiffCase {
+            name: "dup_group_by_distinct".to_owned(),
+            sql: "SELECT DISTINCT cor0.i32 FROM t_ints AS cor0 GROUP BY cor0.i32, cor0.i32"
+                .to_owned(),
+        },
+        DiffCase {
+            name: "dup_group_by_aliased".to_owned(),
+            sql: "SELECT cor0.i32 AS c0 FROM t_ints cor0 GROUP BY cor0.i32, cor0.i32".to_owned(),
+        },
+    ];
+    let report = run_three_way_suite(&api_bin(), &cases, 60)
+        .await
+        .unwrap_or_else(|e| panic!("run_three_way_suite failed: {e}"));
+    let summary = format_three_way_report("reg_dup_group_by", &report);
+    assert_eq!(report.plan_skipped, 0, "{summary}");
+    assert!(report.failures.is_empty(), "{summary}");
+}
+
+#[tokio::test]
+async fn regression_unsatisfiable_stacked_filter_does_not_cast_to_null() {
+    let cases = vec![
+        DiffCase {
+            name: "unsat_between_int64_cast".to_owned(),
+            sql: "SELECT id FROM t_floats WHERE (id BETWEEN 88 AND 72) AND id > 5 AND f32 < 48.40"
+                .to_owned(),
+        },
+        DiffCase {
+            name: "unsat_bounds_float64_cast".to_owned(),
+            sql: "SELECT id FROM t_floats WHERE id < 66 AND ((id = 7)) AND ((id >= 72 AND id <= 34) AND ((f32 < 90.94))) AND f32 > 4.60"
+                .to_owned(),
+        },
+        DiffCase {
+            name: "erroring_outer_filter_not_merged".to_owned(),
+            sql: "SELECT i32 FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) sub WHERE 10 / i32 > 0"
+                .to_owned(),
+        },
+    ];
+    let report = run_three_way_suite(&api_bin(), &cases, 60)
+        .await
+        .unwrap_or_else(|e| panic!("run_three_way_suite failed: {e}"));
+    let summary = format_three_way_report("reg_unsat_filter_cast", &report);
+    assert_eq!(report.plan_skipped, 0, "{summary}");
+    assert!(report.failures.is_empty(), "{summary}");
+}

@@ -653,9 +653,23 @@ pub fn build_fuzz_fixture() -> Result<FuzzFixture, AdapterError> {
         .with_optimizer_rules(vec![])
         .build();
     let raw_ctx = SessionContext::new_with_state(raw_state);
+    // Filter out two DataFusion 47 physical optimizer rules in `exec_ctx`:
+    // 1. `LimitPushdown`: without logical `EliminateLimit`, pushes `LIMIT 0` into `SortExec`,
+    //    which panics in `TopK::try_new` (`assertion failed: k > 0`).
+    // 2. `ProjectionPushdown`: unsoundly swaps fallible projections (e.g. `i32 / i32`) below
+    //    `FilterExec`, introducing divide-by-zero errors on rows that the filter would discard.
+    let exec_phys: Vec<_> = SessionStateBuilder::new()
+        .with_default_features()
+        .build()
+        .physical_optimizers()
+        .iter()
+        .filter(|r| !matches!(r.name(), "LimitPushdown" | "ProjectionPushdown"))
+        .cloned()
+        .collect();
     let exec_state = SessionStateBuilder::new()
         .with_default_features()
         .with_optimizer_rules(vec![Arc::new(ReplaceDistinctWithAggregate::new())])
+        .with_physical_optimizer_rules(exec_phys)
         .build();
     let exec_ctx = SessionContext::new_with_state(exec_state);
     let default_ctx = SessionContext::new();
@@ -867,6 +881,123 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "order_limit_offset",
             "SELECT k, v FROM t_right ORDER BY k ASC NULLS LAST, v ASC NULLS LAST LIMIT 3 OFFSET 1",
         ),
+        (
+            "order_limit_zero",
+            "SELECT k, v FROM t_right WHERE k IS NOT NULL AND TRUE ORDER BY k ASC NULLS LAST LIMIT 0",
+        ),
+        (
+            "order_limit_zero_offset",
+            "SELECT k, v FROM t_right ORDER BY k DESC NULLS FIRST, v ASC NULLS LAST LIMIT 0 OFFSET 1",
+        ),
+        (
+            "order_desc_nulls_first",
+            "SELECT k, v FROM t_right ORDER BY k DESC NULLS FIRST, v DESC NULLS LAST LIMIT 4 OFFSET 1",
+        ),
+        (
+            "float64_order_desc_nulls_first",
+            "SELECT id, f64 FROM t_floats ORDER BY f64 DESC NULLS FIRST, id ASC LIMIT 6 OFFSET 1",
+        ),
+        (
+            "float32_order_asc_nulls_first",
+            "SELECT id, f32 FROM t_floats ORDER BY f32 ASC NULLS FIRST, id ASC LIMIT 6",
+        ),
+        // IS DISTINCT FROM / IS NOT DISTINCT FROM on floats & NULLs
+        (
+            "float64_is_distinct_from_self",
+            "SELECT id, f64 IS DISTINCT FROM f64 FROM t_floats",
+        ),
+        (
+            "float64_is_not_distinct_from_zero",
+            "SELECT id, f64 IS NOT DISTINCT FROM 0.0, f64 IS DISTINCT FROM -0.0 FROM t_floats",
+        ),
+        (
+            "float64_is_not_distinct_from_null",
+            "SELECT id, f64 IS NOT DISTINCT FROM CAST(NULL AS DOUBLE), f64 IS DISTINCT FROM CAST(NULL AS DOUBLE) FROM t_floats",
+        ),
+        (
+            "float32_is_not_distinct_from",
+            "SELECT id, f32 IS NOT DISTINCT FROM f32, f32 IS DISTINCT FROM CAST(0.0 AS FLOAT) FROM t_floats",
+        ),
+        // Float32 arithmetic & comparisons
+        (
+            "float32_arith",
+            "SELECT id, f32 + CAST(1.0 AS FLOAT), f32 - CAST(0.5 AS FLOAT), f32 * CAST(2.0 AS FLOAT), -f32 FROM t_floats",
+        ),
+        (
+            "float32_cmp",
+            "SELECT id, f32 = f32, f32 <> f32, f32 < CAST(1.0 AS FLOAT), f32 >= CAST(0.0 AS FLOAT) FROM t_floats",
+        ),
+        // LEFT SEMI / LEFT ANTI / FULL OUTER joins with WHERE
+        (
+            "join_left_semi_where",
+            "SELECT m.k, m.s FROM t_mixed m WHERE m.k IS NOT NULL AND EXISTS (SELECT 1 FROM t_right r WHERE r.k = m.k AND r.v > 10)",
+        ),
+        (
+            "join_left_anti_where",
+            "SELECT m.k, m.s FROM t_mixed m WHERE m.b IS NOT NULL AND NOT EXISTS (SELECT 1 FROM t_right r WHERE r.k = m.k)",
+        ),
+        (
+            "join_full_where_null_reject",
+            "SELECT m.k AS mk, r.k AS rk, r.v FROM t_mixed m FULL OUTER JOIN t_right r ON m.k = r.k WHERE m.k > 1 AND r.v IS NOT NULL",
+        ),
+        // CASE WHEN / COALESCE / NULLIF
+        (
+            "case_when_multi_branch",
+            "SELECT k, CASE WHEN k IS NULL THEN -1 WHEN k > 2 THEN k * 10 ELSE k END FROM t_mixed",
+        ),
+        (
+            "coalesce_nullif",
+            "SELECT k, COALESCE(NULLIF(k, 2), -99), NULLIF(s, 'Alpha') FROM t_mixed",
+        ),
+        (
+            "nullif_floats",
+            "SELECT id, NULLIF(f64, 0.0), COALESCE(f64, -1.0) FROM t_floats",
+        ),
+        // Decimal128 arithmetic & comparisons
+        (
+            "decimal128_arith",
+            "SELECT k, d + d, d - d, -d FROM t_mixed WHERE d IS NOT NULL",
+        ),
+        (
+            "decimal128_mul_div",
+            "SELECT k, d * d, d / CAST(2.00 AS DECIMAL(10, 2)) FROM t_mixed WHERE d IS NOT NULL",
+        ),
+        (
+            "decimal128_pred_filter",
+            "SELECT k, d FROM t_mixed WHERE d > CAST(0.00 AS DECIMAL(10, 2)) AND d <= CAST(123.45 AS DECIMAL(10, 2))",
+        ),
+        // Date32 & Timestamp range comparisons
+        (
+            "date32_range_order",
+            "SELECT k, dt FROM t_mixed WHERE dt > DATE '1969-01-01' AND dt < DATE '2025-01-01' ORDER BY dt DESC NULLS FIRST, k ASC",
+        ),
+        (
+            "timestamp_range_cmp",
+            "SELECT k, ts FROM t_mixed WHERE ts >= TIMESTAMP '1970-01-01 00:00:00' OR ts IS NULL ORDER BY ts ASC NULLS FIRST, k ASC",
+        ),
+        // CAST chains
+        (
+            "cast_chain_ints",
+            "SELECT CAST(CAST(i8 AS SMALLINT) AS BIGINT), CAST(CAST(u8 AS INT UNSIGNED) AS DOUBLE) FROM t_ints",
+        ),
+        (
+            "cast_chain_floats",
+            "SELECT id, CAST(CAST(f32 AS DOUBLE) AS FLOAT) FROM t_floats WHERE f32 IS NOT NULL",
+        ),
+        // String ops (UPPER / LOWER / ||)
+        (
+            "utf8_nested_ops",
+            "SELECT k, UPPER(s || '_end'), LOWER(UPPER(s)) FROM t_mixed WHERE LOWER(s) >= 'alpha'",
+        ),
+        // Nested UNION ALL + Filter pushdown
+        (
+            "union_all_filter_pushdown",
+            "SELECT k FROM (SELECT k FROM t_mixed UNION ALL SELECT k FROM t_right) u WHERE k > 1 AND TRUE",
+        ),
+        (
+            "union_all_nested_three_way",
+            "SELECT k FROM (SELECT k FROM t_mixed UNION ALL SELECT k FROM t_right UNION ALL SELECT k FROM t_empty) u WHERE k IS NOT NULL",
+        ),
         // Opaque barriers (ScalarUDF & Aggregate / Window)
         (
             "opaque_udf_filter",
@@ -936,6 +1067,29 @@ fn gen_float_expr(rng: &mut Rng, col: &str, depth: usize) -> String {
     }
 }
 
+fn gen_f32_expr(rng: &mut Rng, col: &str, depth: usize) -> String {
+    if depth == 0 || rng.gen_bool(1, 2) {
+        return match rng.gen_range(5) {
+            0..=2 => col.to_owned(),
+            3 => match rng.gen_range(4) {
+                0 => "CAST(0.0 AS FLOAT)".to_owned(),
+                1 => "CAST(-0.0 AS FLOAT)".to_owned(),
+                2 => "CAST(1.0 AS FLOAT)".to_owned(),
+                _ => "CAST(-2.5 AS FLOAT)".to_owned(),
+            },
+            _ => "CAST(NULL AS FLOAT)".to_owned(),
+        };
+    }
+    let lhs = gen_f32_expr(rng, col, depth - 1);
+    let rhs = gen_f32_expr(rng, col, depth - 1);
+    match rng.gen_range(4) {
+        0 => format!("({lhs} + {rhs})"),
+        1 => format!("({lhs} - {rhs})"),
+        2 => format!("({lhs} * {rhs})"),
+        _ => format!("({lhs} / {rhs})"),
+    }
+}
+
 fn gen_cmp_op(rng: &mut Rng) -> &'static str {
     const OPS: &[&str] = &[
         "=",
@@ -987,7 +1141,7 @@ fn gen_pred_for_table(rng: &mut Rng, table: &str, depth: usize) -> String {
             }
             _ => format!("(i64 {} 1)", gen_cmp_op(rng)),
         },
-        "t_floats" => match rng.gen_range(7) {
+        "t_floats" => match rng.gen_range(11) {
             0 => "TRUE".to_owned(),
             1 => "f64 IS NULL".to_owned(),
             2 => "f64 IS NOT NULL".to_owned(),
@@ -997,9 +1151,16 @@ fn gen_pred_for_table(rng: &mut Rng, table: &str, depth: usize) -> String {
                 let e = gen_float_expr(rng, "f64", 1);
                 format!("({e} {} 1.0)", gen_cmp_op(rng))
             }
+            6 => format!("(f32 {} CAST(0.0 AS FLOAT))", gen_cmp_op(rng)),
+            7 => format!("(f32 {} f32)", gen_cmp_op(rng)),
+            8 => {
+                let e = gen_f32_expr(rng, "f32", 1);
+                format!("({e} {} CAST(1.0 AS FLOAT))", gen_cmp_op(rng))
+            }
+            9 => "(f32 IS NOT DISTINCT FROM CAST(-0.0 AS FLOAT))".to_owned(),
             _ => format!("(id {} 5)", gen_cmp_op(rng)),
         },
-        "t_mixed" => match rng.gen_range(8) {
+        "t_mixed" => match rng.gen_range(13) {
             0 => "b".to_owned(),
             1 => "NOT b".to_owned(),
             2 => "b IS NULL".to_owned(),
@@ -1007,6 +1168,11 @@ fn gen_pred_for_table(rng: &mut Rng, table: &str, depth: usize) -> String {
             4 => format!("(k {} {})", gen_cmp_op(rng), rng.gen_range(6)),
             5 => format!("(s {} 'beta')", gen_cmp_op(rng)),
             6 => "((s || '!') > 'A')".to_owned(),
+            7 => format!("(LOWER(s) {} 'beta')", gen_cmp_op(rng)),
+            8 => format!("(UPPER(s) {} 'ALPHA')", gen_cmp_op(rng)),
+            9 => format!("(d {} CAST(1.00 AS DECIMAL(10, 2)))", gen_cmp_op(rng)),
+            10 => format!("(dt {} DATE '1970-01-01')", gen_cmp_op(rng)),
+            11 => format!("(ts {} TIMESTAMP '1970-01-01 00:00:00')", gen_cmp_op(rng)),
             _ => format!("(b {} TRUE)", gen_cmp_op(rng)),
         },
         "t_right" => match rng.gen_range(6) {
@@ -1026,9 +1192,10 @@ fn gen_pred_for_table(rng: &mut Rng, table: &str, depth: usize) -> String {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn gen_single_fuzz_query(rng: &mut Rng) -> String {
     const TABLES: &[&str] = &["t_ints", "t_floats", "t_mixed", "t_right", "t_empty"];
-    match rng.gen_range(9) {
+    match rng.gen_range(13) {
         // 0: Filter(Scan)
         0 => {
             let tbl = rng.choose(TABLES).copied().unwrap_or("t_mixed");
@@ -1044,8 +1211,8 @@ fn gen_single_fuzz_query(rng: &mut Rng) -> String {
             let cols = default_select_cols(tbl);
             format!("SELECT {cols} FROM (SELECT * FROM {tbl} WHERE {p1}) AS sub WHERE {p2}")
         }
-        // 2: Project with expressions
-        2 => match rng.gen_range(3) {
+        // 2: Project with expressions (int, float64, float32, utf8, decimal128)
+        2 => match rng.gen_range(5) {
             0 => {
                 let e1 = gen_int_expr(rng, "i32", 1);
                 let pred = gen_pred_for_table(rng, "t_ints", 1);
@@ -1056,9 +1223,20 @@ fn gen_single_fuzz_query(rng: &mut Rng) -> String {
                 let pred = gen_pred_for_table(rng, "t_floats", 1);
                 format!("SELECT id, {e1} AS c1 FROM t_floats WHERE {pred}")
             }
+            2 => {
+                let e1 = gen_f32_expr(rng, "f32", 1);
+                let pred = gen_pred_for_table(rng, "t_floats", 1);
+                format!("SELECT id, {e1} AS c1 FROM t_floats WHERE {pred}")
+            }
+            3 => {
+                let pred = gen_pred_for_table(rng, "t_mixed", 1);
+                format!(
+                    "SELECT k, s || '_sfx' AS c1, UPPER(s) AS c2, LOWER(s) AS c3 FROM t_mixed WHERE {pred}"
+                )
+            }
             _ => {
                 let pred = gen_pred_for_table(rng, "t_mixed", 1);
-                format!("SELECT k, s || '_sfx' AS c1, UPPER(s) AS c2 FROM t_mixed WHERE {pred}")
+                format!("SELECT k, d + d AS c1, d - d AS c2, -d AS c3 FROM t_mixed WHERE {pred}")
             }
         },
         // 3: Distinct
@@ -1086,23 +1264,136 @@ fn gen_single_fuzz_query(rng: &mut Rng) -> String {
                 "SELECT m.k AS mk, r.k AS rk, r.v FROM t_mixed m {join_kw} t_right r ON m.k = r.k WHERE {post_pred}"
             )
         }
-        // 5: UNION ALL
+        // 5: LEFT SEMI (EXISTS) / LEFT ANTI (NOT EXISTS) + WHERE
         5 => {
-            let p1 = gen_pred_for_table(rng, "t_mixed", 1);
-            let p2 = gen_pred_for_table(rng, "t_right", 1);
-            format!("SELECT k FROM t_mixed WHERE {p1} UNION ALL SELECT k FROM t_right WHERE {p2}")
-        }
-        // 6: ORDER BY + LIMIT / OFFSET
-        6 => {
-            let lim = rng.gen_range(5);
-            let off = rng.gen_range(3);
-            let pred = gen_pred_for_table(rng, "t_right", 1);
+            let kw = if rng.gen_bool(1, 2) {
+                "EXISTS"
+            } else {
+                "NOT EXISTS"
+            };
+            let outer_pred = gen_pred_for_table(rng, "t_mixed", 1);
+            let inner_pred = match rng.gen_range(3) {
+                0 => "r.k = m.k".to_owned(),
+                1 => "r.k = m.k AND r.v > 10".to_owned(),
+                _ => "r.k = m.k AND r.tag IS NOT NULL".to_owned(),
+            };
             format!(
-                "SELECT k, v FROM t_right WHERE {pred} ORDER BY k ASC NULLS LAST, v ASC NULLS LAST LIMIT {lim} OFFSET {off}"
+                "SELECT m.k, m.s FROM t_mixed m WHERE ({outer_pred}) AND {kw} (SELECT 1 FROM t_right r WHERE {inner_pred})"
             )
         }
-        // 7: GROUP BY + Aggregate (opaquePlan barrier)
+        // 6: UNION ALL (including nested UNION ALL + outer Filter pushdown)
+        6 => {
+            let p1 = gen_pred_for_table(rng, "t_mixed", 1);
+            let p2 = gen_pred_for_table(rng, "t_right", 1);
+            match rng.gen_range(3) {
+                0 => format!(
+                    "SELECT k FROM t_mixed WHERE {p1} UNION ALL SELECT k FROM t_right WHERE {p2}"
+                ),
+                1 => format!(
+                    "SELECT k FROM (SELECT k FROM t_mixed WHERE {p1} UNION ALL SELECT k FROM t_right WHERE {p2}) u WHERE k > 1 AND k IS NOT NULL"
+                ),
+                _ => format!(
+                    "SELECT k FROM (SELECT k FROM t_mixed WHERE {p1} UNION ALL SELECT k FROM t_right WHERE {p2} UNION ALL SELECT k FROM t_empty) u WHERE k IS DISTINCT FROM 2"
+                ),
+            }
+        }
+        // 7: ORDER BY ... NULLS FIRST/LAST + LIMIT / OFFSET across types
         7 => {
+            let lim = rng.gen_range(5);
+            let off = rng.gen_range(3);
+            let dir = if rng.gen_bool(1, 2) { "ASC" } else { "DESC" };
+            let nulls = if rng.gen_bool(1, 2) {
+                "NULLS FIRST"
+            } else {
+                "NULLS LAST"
+            };
+            match rng.gen_range(3) {
+                0 => {
+                    let pred = gen_pred_for_table(rng, "t_right", 1);
+                    format!(
+                        "SELECT k, v FROM t_right WHERE {pred} ORDER BY k {dir} {nulls}, v ASC NULLS LAST LIMIT {lim} OFFSET {off}"
+                    )
+                }
+                1 => {
+                    let pred = gen_pred_for_table(rng, "t_floats", 1);
+                    let col = if rng.gen_bool(1, 2) { "f64" } else { "f32" };
+                    format!(
+                        "SELECT id, {col} FROM t_floats WHERE {pred} ORDER BY {col} {dir} {nulls}, id ASC LIMIT {lim} OFFSET {off}"
+                    )
+                }
+                _ => {
+                    let pred = gen_pred_for_table(rng, "t_mixed", 1);
+                    let col = match rng.gen_range(3) {
+                        0 => "d",
+                        1 => "dt",
+                        _ => "ts",
+                    };
+                    format!(
+                        "SELECT k, {col} FROM t_mixed WHERE {pred} ORDER BY {col} {dir} {nulls}, k ASC LIMIT {lim} OFFSET {off}"
+                    )
+                }
+            }
+        }
+        // 8: CASE WHEN / COALESCE / NULLIF
+        8 => match rng.gen_range(3) {
+            0 => {
+                let pred = gen_pred_for_table(rng, "t_mixed", 1);
+                format!(
+                    "SELECT k, CASE WHEN b THEN k ELSE CAST(-1 AS INT) END AS c1, COALESCE(k, CAST(0 AS INT)) AS c2 FROM t_mixed WHERE {pred}"
+                )
+            }
+            1 => {
+                let pred = gen_pred_for_table(rng, "t_mixed", 1);
+                format!(
+                    "SELECT k, NULLIF(k, 2) AS c1, COALESCE(NULLIF(s, 'Alpha'), 'fallback') AS c2 FROM t_mixed WHERE {pred}"
+                )
+            }
+            _ => {
+                let pred = gen_pred_for_table(rng, "t_floats", 1);
+                format!(
+                    "SELECT id, NULLIF(f64, 0.0) AS c1, COALESCE(f64, -1.0) AS c2 FROM t_floats WHERE {pred}"
+                )
+            }
+        },
+        // 9: CAST chains
+        9 => match rng.gen_range(3) {
+            0 => {
+                let pred = gen_pred_for_table(rng, "t_ints", 1);
+                format!(
+                    "SELECT CAST(CAST(i8 AS SMALLINT) AS BIGINT) AS c1, CAST(CAST(u8 AS INT UNSIGNED) AS DOUBLE) AS c2 FROM t_ints WHERE {pred}"
+                )
+            }
+            1 => {
+                let pred = gen_pred_for_table(rng, "t_floats", 1);
+                format!(
+                    "SELECT id, CAST(CAST(f32 AS DOUBLE) AS FLOAT) AS c1 FROM t_floats WHERE {pred}"
+                )
+            }
+            _ => {
+                let pred = gen_pred_for_table(rng, "t_ints", 1);
+                format!(
+                    "SELECT i32, CAST(CAST(i16 AS INT) AS DOUBLE) AS c1 FROM t_ints WHERE {pred}"
+                )
+            }
+        },
+        // 10: IS DISTINCT FROM / IS NOT DISTINCT FROM on floats & NULLs
+        10 => {
+            let op = if rng.gen_bool(1, 2) {
+                "IS DISTINCT FROM"
+            } else {
+                "IS NOT DISTINCT FROM"
+            };
+            let rhs = match rng.gen_range(4) {
+                0 => "0.0",
+                1 => "-0.0",
+                2 => "f64",
+                _ => "CAST(NULL AS DOUBLE)",
+            };
+            let pred = gen_pred_for_table(rng, "t_floats", 1);
+            format!("SELECT id, f64 {op} {rhs} AS cmp FROM t_floats WHERE {pred}")
+        }
+        // 11: GROUP BY + Aggregate (opaquePlan barrier)
+        11 => {
             let pred = gen_pred_for_table(rng, "t_right", 1);
             let agg = match rng.gen_range(4) {
                 0 => "COUNT(v)",
@@ -1112,7 +1403,7 @@ fn gen_single_fuzz_query(rng: &mut Rng) -> String {
             };
             format!("SELECT k, {agg} AS a FROM t_right WHERE {pred} GROUP BY k")
         }
-        // 8: ScalarUDF (opaqueOp barrier)
+        // 12: ScalarUDF (opaqueOp barrier)
         _ => {
             let pred = gen_pred_for_table(rng, "t_ints", 1);
             format!("SELECT i64, double_i64(i64) AS d FROM t_ints WHERE {pred}")
@@ -1339,16 +1630,29 @@ pub async fn run_three_way_suite(
         }
 
         // Check 2a: SqlemmaOptimizerRule at Guarantee::Equiv
-        if let Some((rebuilt, norm, changed)) = SqlemmaOptimizerRule::optimize_with_client(
+        let equiv_opt = match SqlemmaOptimizerRule::optimize_with_client(
             &mut client,
             &unoptimized,
             Guarantee::Equiv,
             fuel,
-        )? {
+        ) {
+            Ok(opt) => opt,
+            Err(err) => {
+                report.failures.push(ThreeWayFailure {
+                    case_name: case.name.clone(),
+                    sql: case.sql.clone(),
+                    check: "equiv(optimize)".to_owned(),
+                    detail: format!("optimize_with_client failed: {err}"),
+                });
+                None
+            }
+        };
+        if let Some((rebuilt, norm, changed)) = equiv_opt {
             report.equiv_checked += 1;
             if changed {
                 report.equiv_rewritten += 1;
             }
+            let rebuilt_display = rebuilt.display_indent().to_string();
             let df_opt = if changed {
                 execute_df_plan(&fixture.exec_ctx, rebuilt).await
             } else {
@@ -1391,7 +1695,7 @@ pub async fn run_three_way_suite(
                         sql: case.sql.clone(),
                         check: "equiv".to_owned(),
                         detail: format!(
-                            "raw succeeded ({} rows), but Equiv-rewritten plan errored: {err}",
+                            "raw succeeded ({} rows), but Equiv-rewritten plan errored: {err}\n  rebuilt:\n{rebuilt_display}",
                             raw_rows.len()
                         ),
                     });
@@ -1411,16 +1715,29 @@ pub async fn run_three_way_suite(
         }
 
         // Check 2b: SqlemmaOptimizerRule at Guarantee::RefinesRemoveErr
-        if let Some((rebuilt, norm, changed)) = SqlemmaOptimizerRule::optimize_with_client(
+        let refines_opt = match SqlemmaOptimizerRule::optimize_with_client(
             &mut client,
             &unoptimized,
             Guarantee::RefinesRemoveErr,
             fuel,
-        )? {
+        ) {
+            Ok(opt) => opt,
+            Err(err) => {
+                report.failures.push(ThreeWayFailure {
+                    case_name: case.name.clone(),
+                    sql: case.sql.clone(),
+                    check: "refinesRemoveErr(optimize)".to_owned(),
+                    detail: format!("optimize_with_client failed: {err}"),
+                });
+                None
+            }
+        };
+        if let Some((rebuilt, norm, changed)) = refines_opt {
             report.refines_checked += 1;
             if changed {
                 report.refines_rewritten += 1;
             }
+            let rebuilt_display = rebuilt.display_indent().to_string();
             let df_opt = if changed {
                 execute_df_plan(&fixture.exec_ctx, rebuilt).await
             } else {
@@ -1463,7 +1780,7 @@ pub async fn run_three_way_suite(
                             sql: case.sql.clone(),
                             check: "refinesRemoveErr".to_owned(),
                             detail: format!(
-                                "raw succeeded ({} rows), but RefinesRemoveErr-rewritten plan errored: {err}",
+                                "raw succeeded ({} rows), but RefinesRemoveErr-rewritten plan errored: {err}\n  rebuilt:\n{rebuilt_display}",
                                 raw_rows.len()
                             ),
                         });

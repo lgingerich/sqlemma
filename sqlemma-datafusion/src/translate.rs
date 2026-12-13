@@ -180,14 +180,17 @@ fn is_float_wire_ty(ty: &str) -> bool {
 }
 
 fn is_cast_lowerable(src: &DataType, dst: &DataType) -> bool {
-    // Parameterized types (`Decimal128(p, s)`, `Timestamp(unit, tz)`) carry Arrow parameters
-    // not represented in `DataFusion.Ty`; keep casts involving them as `opaqueOp` so
-    // reconstruction never loses precision, scale, time unit, or timezone.
-    let simple = |dt: &DataType| {
+    // Only lower casts that `DataFusion.evalCast` in `Sqlemma/Dialects/DataFusion.lean`
+    // actually models:
+    // - Identity casts on non-parameterized types (`Boolean`, integers, floats, `Utf8`, `Date32`);
+    // - All numeric-to-numeric casts (`Int8..Int64`, `UInt8..UInt64`, `Float32`, `Float64`).
+    // Parameterized types (`Decimal128(p, s)`, `Timestamp(unit, tz)`) and unmodeled casts such as
+    // `Utf8 -> Date32` or `Int32 -> Utf8` stay as `opaqueOp` so semantics and Arrow metadata are
+    // preserved losslessly.
+    let is_numeric = |dt: &DataType| {
         matches!(
             dt,
-            DataType::Boolean
-                | DataType::Int8
+            DataType::Int8
                 | DataType::Int16
                 | DataType::Int32
                 | DataType::Int64
@@ -197,11 +200,12 @@ fn is_cast_lowerable(src: &DataType, dst: &DataType) -> bool {
                 | DataType::UInt64
                 | DataType::Float32
                 | DataType::Float64
-                | DataType::Utf8
-                | DataType::Date32
         )
     };
-    simple(src) && simple(dst)
+    let is_simple = |dt: &DataType| {
+        is_numeric(dt) || matches!(dt, DataType::Boolean | DataType::Utf8 | DataType::Date32)
+    };
+    (src == dst && is_simple(src)) || (is_numeric(src) && is_numeric(dst))
 }
 
 /// Lower a `DataFusion` [`LogicalPlan`] into `sqlemma`'s `PlanJson` and schema [`Constraint`]s.
@@ -1439,13 +1443,16 @@ fn reconstruct_limit(
             let col_expr = column_expr_at(plan.schema().as_ref(), col_idx)?;
             sort_exprs.push(SortExpr::new(col_expr, !desc, nulls_first));
         }
-        let sort_fetch = if offset == 0 { fetch } else { None };
+        // DataFusion's TopK physical operator panics (`assertion failed: k > 0`) on
+        // `Sort { fetch: Some(0) }`. Keep `LIMIT 0` as an outer `LogicalPlan::Limit` node.
+        let fold_fetch_into_sort = offset == 0 && fetch != Some(0);
+        let sort_fetch = if fold_fetch_into_sort { fetch } else { None };
         plan = LogicalPlan::Sort(Sort {
             expr: sort_exprs,
             input: Arc::new(plan),
             fetch: sort_fetch,
         });
-        if offset == 0 {
+        if fold_fetch_into_sort {
             return Ok(plan);
         }
     }

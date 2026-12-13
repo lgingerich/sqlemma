@@ -112,3 +112,51 @@ async fn tpch_smoke_suite_with_sqlemma_optimizer() {
         report.failures
     );
 }
+
+#[tokio::test]
+async fn regression_order_limit_zero_does_not_panic_topk() {
+    use sqlemma_datafusion::fuzz::DiffCase;
+
+    let cases = vec![
+        DiffCase {
+            name: "order_limit_zero_equiv".to_owned(),
+            sql: "SELECT k, v FROM t_right WHERE k IS NOT NULL AND TRUE ORDER BY k ASC NULLS LAST LIMIT 0".to_owned(),
+        },
+        DiffCase {
+            name: "order_limit_zero_offset".to_owned(),
+            sql: "SELECT k, v FROM t_right WHERE k IS NOT NULL AND TRUE ORDER BY k DESC NULLS FIRST LIMIT 0 OFFSET 1".to_owned(),
+        },
+    ];
+    let report = run_three_way_suite(&api_bin(), &cases, 60)
+        .await
+        .unwrap_or_else(|e| panic!("run_three_way_suite failed: {e}"));
+    let summary = format_three_way_report("reg_limit_zero", &report);
+    assert_eq!(report.plan_skipped, 0, "{summary}");
+    assert!(report.failures.is_empty(), "{summary}");
+}
+
+#[tokio::test]
+async fn regression_utf8_to_date32_cast_stays_opaque() {
+    use sqlemma_datafusion::fuzz::DiffCase;
+
+    let cases = vec![
+        DiffCase {
+            name: "date32_ne_literal".to_owned(),
+            sql: "SELECT k, b, s FROM t_mixed WHERE (dt <> DATE '1970-01-01')".to_owned(),
+        },
+        DiffCase {
+            name: "date32_lt_literal".to_owned(),
+            sql: "SELECT k FROM t_mixed WHERE (dt < DATE '1970-01-01') AND TRUE".to_owned(),
+        },
+    ];
+    let report = run_three_way_suite(&api_bin(), &cases, 60)
+        .await
+        .unwrap_or_else(|e| panic!("run_three_way_suite failed: {e}"));
+    let summary = format_three_way_report("reg_date32_cast", &report);
+    assert_eq!(report.plan_skipped, 0, "{summary}");
+    assert_eq!(
+        report.exec_opaque_skipped, 2,
+        "Utf8 -> Date32 casts must stay opaqueOp rather than erroring in DataFusion.evalCast:\n{summary}"
+    );
+    assert!(report.failures.is_empty(), "{summary}");
+}

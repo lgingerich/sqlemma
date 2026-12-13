@@ -844,11 +844,11 @@ sqlemma/
 │   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
 ├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison, unified multi-engine diff
 │   ├── src/lib.rs              -- crate root (8 modules: `coverage`, `diff`, `frontend`, `protocol`, `raw`, `runner`, `slt`, `util`)
-│   ├── src/main.rs             -- `check`, `falsify`, `sqltest`, `tpc`, `diff-pg`, and `diff`: CLI, runner start, baseline file
+│   ├── src/main.rs             -- thin CLI entrypoint (`check`, `falsify`, `sqltest`, `tpc`, `diff-pg`, `diff`)
 │   ├── src/frontend/           -- SQL text → requests: names, `*`, desugaring, statements, poisoning
 │   ├── src/coverage/           -- `sqltest` (SQL:2016) and `tpc` (TPC-H / TPC-DS) front-end coverage reports (§9.1)
-│   ├── src/slt/                -- SQLite `sqllogictest` reader, cursor, file pass, `check`, `falsify`, scheduler, checkpoints, baseline/exclusions
-│   ├── src/diff/               -- `DiffCase`, shared `Rng`, `engine` (`SqlEngine`), `runner` (3-way/opt-diff/falsify/validate/TPC-H/SLT),
+│   ├── src/slt/                -- SQLite `sqllogictest` driver (`driver.rs`), reader, cursor, file pass, `check`, `falsify`, scheduler, checkpoints, baseline/exclusions
+│   ├── src/diff/               -- `DiffCase`, shared `Rng`, `engine` (`SqlEngine`), `runner` (suite dispatch + 3-way/opt-diff/falsify/validate/TPC-H/SLT),
 │   │                           --   `generator` (capability-aware generators), `postgres` + `pg_gen` + `pg_regress` (`diff-pg`), and `datafusion/` (`--features datafusion`)
 │   ├── src/raw.rs              -- the plans of the wire protocol (`Runner/RawPlan.lean`)
 │   ├── src/protocol.rs         -- requests, responses, the version (`Runner/Protocol.lean`)

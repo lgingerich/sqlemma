@@ -130,6 +130,8 @@ def Probe.ofPredicateLaw (name : String) (g : Guarantee)
     Probe D :=
   Probe.ofLaw name g fun p => (predicatePairs f p).map (⟨_, ·⟩)
 
+mutual
+
 /-- Every node of a plan, in pre-order: the plan itself first, then the nodes of
 its children from left to right. A node's position in this list is its index in
 the report.
@@ -154,6 +156,14 @@ def Plan.nodes {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List (Σ s, Pla
   | _, .letRel b body => ⟨_, .letRel b body⟩ :: Plan.nodes b
   | _, .letRec all base step body => ⟨_, .letRec all base step body⟩ :: Plan.nodes base
   | _, .relRef v => [⟨_, .relRef v⟩]
+  | _, .opaquePlan op ps => ⟨_, .opaquePlan op ps⟩ :: Plans.nodes ps
+
+/-- Every node of each plan in a `Plans` list, in pre-order. -/
+def Plans.nodes {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → List (Σ s, Plan D Γ s)
+  | _, .nil => []
+  | _, .cons p ps => Plan.nodes p ++ Plans.nodes ps
+
+end
 
 /-- A rendered row: its JSON encoding, which is what rows are compared by, and its
 values. -/
@@ -165,10 +175,11 @@ encodings are equal lists. -/
 abbrev Outcome := Except Unit (List RenderedRow)
 
 /-- The outcome of an evaluation, rendered by `render` and sorted. Returns `none`
-when `exec` ran out of recursive CTE fuel (skipped by the falsifier). -/
+when `exec` ran out of recursive CTE fuel or hit an uninterpreted opaque operator
+(skipped by the falsifier). -/
 def Outcome.of (render : {s : Schema D} → Row D s → List Json) {s : Schema D} :
     Except ExecErr (List (Row D s)) → Option Outcome
-  | .error .outOfFuel => none
+  | .error .outOfFuel | .error .opaqueOp => none
   | .error .sql => some (.error ())
   | .ok rows =>
     some (.ok <|

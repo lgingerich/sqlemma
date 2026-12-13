@@ -56,6 +56,7 @@ def Expr.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) : {t : D.Ty} →
   | _, .notDistinct e₁ e₂ => e₁.countRel x + e₂.countRel x
   | _, .scalar _ q => q.countRel x
   | _, .quant _ q e => q.countRel x + e.countRel (.there x)
+  | _, .opaqueOp _ es => es.countRel x
 
 /-- Count syntactic occurrences of relation variable `x` in an expression list. -/
 def Exprs.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
@@ -81,6 +82,13 @@ def Plan.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
   | _, .letRec _ base step body =>
     base.countRel x + step.countRel (.there x) + body.countRel (.there x)
   | _, .relRef v => if v.sameAs x then 1 else 0
+  | _, .opaquePlan _ ps => ps.countRel x
+
+/-- Count syntactic occurrences of relation variable `x` in a plan list. -/
+def Plans.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
+    {ss : List (Schema D)} → Plans D Γ ss → Nat
+  | _, .nil => 0
+  | _, .cons p ps => p.countRel x + ps.countRel x
 
 /-- Count syntactic occurrences of relation variable `x` in `VALUES` rows. -/
 def Rows.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :

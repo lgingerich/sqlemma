@@ -58,6 +58,8 @@ inductive Step where
   | step
   /-- The body plan of `letRel` or `letRec`. -/
   | body
+  /-- The `idx`-th child plan of `opaquePlan` (0-based). -/
+  | child (idx : Nat)
   deriving DecidableEq, Repr
 
 /-- A path from a plan's root to a descendant plan node (`[]` is the root). -/
@@ -78,6 +80,17 @@ def ApplyResult.map {Γ₁ Γ₂ : Ctx D} {s₁ s₂ : Schema D}
   | .applied q g => .applied (f q) g
   | .noMatch => .noMatch
   | .badPath => .badPath
+
+/-- Apply `f` to the `idx`-th child plan of `ps`, rebuilding the enclosing plan
+with `rebuild`. Returns `.badPath` when `idx` is out of range. -/
+def applyAtPlans {Γ : Ctx D} {out : Schema D}
+    (f : {s : Schema D} → Plan D Γ s → ApplyResult D Γ s) :
+    Nat → {ss : List (Schema D)} → Plans D Γ ss → (Plans D Γ ss → Plan D Γ out) →
+    ApplyResult D Γ out
+  | _, _, .nil, _ => .badPath
+  | 0, _, .cons p ps, rebuild => (f p).map fun p' => rebuild (.cons p' ps)
+  | idx + 1, _, .cons p ps, rebuild =>
+    applyAtPlans f idx ps fun ps' => rebuild (.cons p ps')
 
 /-- Apply rule `r` at the descendant node addressed by `path` (`SPEC.md` §8.3).
 Returns `.applied q g` when `path` is valid and `r` fires at that node,
@@ -115,6 +128,8 @@ def applyAt : Path → Rule D → {Γ : Ctx D} → {s : Schema D} → Plan D Γ 
     (applyAt rest r step).map fun step' => .letRec all base step' body
   | .body :: rest, r, _, _, .letRec all base step body =>
     (applyAt rest r body).map fun body' => .letRec all base step body'
+  | .child idx :: rest, r, _, _, .opaquePlan op ps =>
+    applyAtPlans (applyAt rest r) idx ps (.opaquePlan op)
   | _ :: _, _, _, _, _ => .badPath
 
 /-! ## Rule catalog -/

@@ -126,12 +126,13 @@ def execWinCalls (env : D.Env) {s : Schema D} (indexed : List (Nat × Row D s)) 
 /-- Default iteration limit for recursive CTEs (`Plan.letRec`). -/
 def defaultRecFuel : Nat := 1000
 
-/-- Error returned by `exec`: either a SQL runtime error (`.sql`, corresponding
-to `.error ()` in `eval`) or exhausting the recursive CTE iteration budget
-(`.outOfFuel`). -/
+/-- Error returned by `exec`: a SQL runtime error (`.sql`, corresponding to
+`.error ()` in `eval`), exhausting the recursive CTE iteration budget
+(`.outOfFuel`), or encountering an uninterpreted opaque operator (`.opaqueOp`). -/
 inductive ExecErr : Type where
   | sql
   | outOfFuel
+  | opaqueOp
   deriving DecidableEq, Repr
 
 /-- Lift a SQL error (`Except Unit`) into `Except ExecErr`. -/
@@ -216,6 +217,7 @@ def execE (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ)
     let rows ← exec env db ρ q fuel
     let ts ← rows.mapM fun r => do pure (truthOf (← execE env db (.row r ρ) e fuel))
     pure (ofTruth (k.truth ts))
+  | .opaqueOp _ _ => .error .opaqueOp
 
 /-- Evaluate a list of expressions into a row. -/
 def execEs (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ)
@@ -337,6 +339,7 @@ def exec (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ)
     let rows ← exec env db ρ p fuel
     let wrows ← ExecErr.ofSql (execWinCalls env (enumRows rows) calls)
     pure (List.zipWith Row.append rows wrows)
+  | .opaquePlan _ _ => .error .opaqueOp
 
 /-- Evaluate the rows of a `values` plan. -/
 def execRows (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ)
@@ -412,6 +415,7 @@ def Expr.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} (ρ : Valu
   | .notDistinct a c => .notDistinct (Expr.hoist env db ρ a fuel) (Expr.hoist env db ρ c fuel)
   | .scalar m q => .scalar m (Plan.hoistSub env db ρ q fuel)
   | .quant k q e => .quant k (Plan.hoistSub env db ρ q fuel) e
+  | .opaqueOp op es => .opaqueOp op (Exprs.hoist env db ρ es fuel)
 
 /-- `Expr.hoist` on each expression of a list. -/
 def Exprs.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} (ρ : Valuation D Γ)
@@ -422,6 +426,8 @@ def Exprs.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} (ρ : Val
   | .cons e es => .cons (Expr.hoist env db ρ e fuel) (Exprs.hoist env db ρ es fuel)
 
 end
+
+mutual
 
 /-- A plan whose nodes' expressions are put through `Expr.hoist`: their subqueries
 that do not read the node's row are evaluated once, under `ρ`. -/
@@ -443,6 +449,16 @@ def Plan.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ)
   | .letRel b body => .letRel (Plan.hoist env db ρ b fuel) body
   | .letRec all base step body => .letRec all (Plan.hoist env db ρ base fuel) step body
   | .relRef v => .relRef v
+  | .opaquePlan op ps => .opaquePlan op (Plans.hoist env db ρ ps fuel)
+
+/-- `Plan.hoist` on each plan of a list. -/
+def Plans.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ)
+    {ss : List (Schema D)} (ps : Plans D Γ ss) (fuel : Nat := defaultRecFuel) : Plans D Γ ss :=
+  match ps with
+  | .nil => .nil
+  | .cons p ps => .cons (Plan.hoist env db ρ p fuel) (Plans.hoist env db ρ ps fuel)
+
+end
 
 /-- Evaluate a query under statement parameter arguments `args`: evaluate the
 plan in `.row args .nil`, with its uncorrelated subqueries computed once

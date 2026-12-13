@@ -290,7 +290,7 @@ private theorem extractEquiRightCols_spec [LawfulDialect D] (M : Model D) {Γ : 
                   exact evalE_eq_head_key_eq M ρ ht ca cb x y₁ y₂ h₁ h₂
                 | inr _ => simp only [hs₁, hs₂] at hr; subst hr; rfl
   | var _ | lit _ | call _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _ | isNull _ | notDistinct _ _
-  | scalar _ _ | quant _ _ _ =>
+  | scalar _ _ | quant _ _ _ | opaqueOp _ _ =>
     simp only [extractEquiRightColsAux]; rfl
 
 /-! ## `LEFT JOIN` cardinality collapse under at-most-one match per left row -/
@@ -804,7 +804,7 @@ private theorem matchesExactFKCond_spec [LawfulDialect D] (M : Model D) {Γ : Ct
       simp only [Row.select, Row.key, HList.cons.injEq, and_true]
       exact hiff
     | var _ | lit _ | call _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _ | isNull _ | notDistinct _ _
-    | scalar _ _ | quant _ _ _ =>
+    | scalar _ _ | quant _ _ _ | opaqueOp _ _ =>
       simp only [matchesExactFKCond, isEquiPair, Bool.or_self, Bool.false_eq_true] at hc
   | _, .cons ca (.cons ca' cas'), .cons cb (.cons cb' cbs'), .and e₁ e₂, hc, x, hnn, y => by
     simp only [matchesExactFKCond, Bool.and_eq_true] at hc

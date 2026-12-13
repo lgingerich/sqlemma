@@ -995,7 +995,7 @@ private abbrev anyOfTrueFalse : Expr Postgres [] Postgres.boolTy := .scalar .any
 analysis answers `false` on it. -/
 example : ¬ Expr.Deterministic [] anyOfTrueFalse := by
   intro h
-  let M : Model Postgres := ⟨⟨fun _ => []⟩, {}⟩
+  let M : Model Postgres := { db := ⟨fun _ => []⟩, env := {} }
   have hb := exec_mem_eval M .nil defaultRecFuel trueFalse
   let r₁ : Row Postgres [Postgres.boolTy] := .cons (some true) .nil
   let r₂ : Row Postgres [Postgres.boolTy] := .cons (some false) .nil

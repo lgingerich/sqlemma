@@ -157,6 +157,11 @@ theorem Expr.rewriteFirst_sound {C : List (Constraint D)} {r : ExprRule D}
     · exact hr _ _ _ h
     · obtain ⟨⟨e', _⟩, he, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
       exact quant_congr k (Rel.refl g C q) (Expr.rewriteFirst_sound hr e e' g he)
+  | _, _, .opaqueOp op es, _, g, h => by
+    rcases orElse_eq_some h with h | h
+    · exact hr _ _ _ h
+    · obtain ⟨⟨es', _⟩, hes, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+      exact opaqueExpr_congr op (Exprs.rewriteFirst_sound hr es es' g hes)
 
 /-- If the expression rule `r` is sound under constraints `C`, then rewriting
 the first expression of a list in which `r` fires gives a list related to the
@@ -227,6 +232,7 @@ theorem Plan.rewriteExpr_sound [LawfulDialect D] {C : List (Constraint D)} {r : 
   | limit _ _ _ _ => nomatch h
   | aggregate _ _ _ => nomatch h
   | window _ _ => nomatch h
+  | opaquePlan _ _ => nomatch h
 
 -- The examples of the lift use real rules, whose soundness is proved after this
 -- module: `Laws/Boolean.lean` lifts `andTrue` to a filter predicate's root and
@@ -311,6 +317,20 @@ theorem Rule.equivOnly_sound {C : List (Constraint D)} {r : Rule D}
     cases h
     exact hr hq
   · cases h
+
+/-- `Rule.belowPlans` is sound when the rule it applies is. -/
+theorem Rule.belowPlans_sound {C : List (Constraint D)} {r : Rule D}
+    (hr : ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      r p = some (q, g) → Rel g C p q) :
+    ∀ {Γ : Ctx D} {ss : List (Schema D)} {ps ps' : Plans D Γ ss} {g : Guarantee},
+      Rule.belowPlans r ps = some (ps', g) → Plans.Rel g C ps ps'
+  | _, _, .nil, _, _, h => by cases h
+  | _, _, .cons p ps, _, g, h => by
+    rcases orElse_eq_some h with hp | hps
+    · obtain ⟨⟨p', _⟩, hp', ⟨⟩⟩ := Option.map_eq_some_iff.mp hp
+      exact evalPlans_congr (hr hp') (Plans.Rel.refl g C ps)
+    · obtain ⟨⟨ps', _⟩, hps', ⟨⟩⟩ := Option.map_eq_some_iff.mp hps
+      exact evalPlans_congr (Rel.refl g C p) (Rule.belowPlans_sound hr hps')
 
 /-- `Rule.below` is sound when the rule it applies is: each node is a congruence
 in its input plans. -/
@@ -407,6 +427,9 @@ theorem Rule.below_sound {C : List (Constraint D)} {r : Rule D}
         rw [hstep] at h
         obtain ⟨⟨body', _⟩, hbody, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
         exact letRec_congr all (Rel.refl _ C base) (Rel.refl _ C step) (hr hbody)
+  | opaquePlan op ps =>
+    obtain ⟨⟨ps', _⟩, hps, ⟨⟩⟩ := Option.map_eq_some_iff.mp h
+    exact opaquePlan_congr op (Rule.belowPlans_sound hr hps)
 
 /-- `Rule.anywhere` is sound when the rule it applies is. -/
 theorem Rule.anywhere_sound {C : List (Constraint D)} {r : Rule D}

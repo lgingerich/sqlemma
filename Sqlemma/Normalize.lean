@@ -69,6 +69,16 @@ def tryRulesAtRoot (C : List (Constraint D)) (level : Guarantee) :
 def TraceStep.consStep (st : Step) (t : TraceStep) : TraceStep :=
   { t with path := st :: t.path }
 
+/-- Apply `f` to the first child plan in `ps` where it fires, tagging the trace
+step with `Step.child idx`. -/
+def stepPhasePlans {Γ : Ctx D}
+    (f : {s : Schema D} → Plan D Γ s → Option (Plan D Γ s × TraceStep)) :
+    Nat → {ss : List (Schema D)} → Plans D Γ ss → Option (Plans D Γ ss × TraceStep)
+  | _, _, .nil => none
+  | idx, _, .cons p ps =>
+    ((f p).map fun (p', t) => (.cons p' ps, t.consStep (.child idx))).orElse fun _ =>
+      (stepPhasePlans f (idx + 1) ps).map fun (ps', t) => (.cons p ps', t)
+
 /-- Apply `tryRulesAtRoot C level names` at the first node in pre-order where a
 rule fires with guarantee at or above `level`, descending at most `depth` levels
 of plan inputs. -/
@@ -119,6 +129,9 @@ def stepPhase (C : List (Constraint D)) (level : Guarantee) (names : List String
               (.letRec all base step' body, t.consStep .step)).orElse fun _ =>
             (stepPhase C level names depth body).map fun (body', t) =>
               (.letRec all base step body', t.consStep .body)
+      | .opaquePlan op ps =>
+        (stepPhasePlans (stepPhase C level names depth) 0 ps).map fun (ps', t) =>
+          (.opaquePlan op ps', t)
       | .scan _ | .values _ | .relRef _ => none
 
 /-- Iterate `stepPhase` up to `fuel` times (using `depth` for tree descent on

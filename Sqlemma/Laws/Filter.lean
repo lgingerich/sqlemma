@@ -323,4 +323,13 @@ example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
       (.setOp .union true (.filter (.scan t) e) (.filter (.filter (.scan t) (.not e)) e)) :=
   filter_push_union (.scan t) (.filter (.scan t) (.not e)) e
 
+/-- Concrete example (M7.1): `filter_split_equiv` on an error-free opaque UDF predicate. -/
+example [LawfulDialect D] (u : D.Ty) (a : Expr D [.row [u]] D.boolTy) :
+    let t : Table D := ⟨"t", [u]⟩
+    let op : OpaqueOp D [u] D.boolTy :=
+      { name := "ef_udf", errorFree := true, strict := false, deterministic := true }
+    let b : Expr D [.row [u]] D.boolTy := .opaqueOp op (.cons (.var (.here Col.here)) .nil)
+    Equiv (Γ := []) [] (.filter (.scan t) (.and a b)) (.filter (.filter (.scan t) a) b) :=
+  filter_split_equiv (.scan ⟨"t", [u]⟩) a _ (Expr.errorFree_sound rfl)
+
 end Sqlemma

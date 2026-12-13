@@ -58,6 +58,7 @@ theorem evalE_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     simp only [Expr.rename, evalE, eval_rename M h q]
     congr 1; funext b; congr 2; funext r
     exact congrArg (Outcomes.map truthOf) (evalE_rename M (h.lift_row r) e)
+  | _, .opaqueOp _ es => by simp only [Expr.rename, evalE, evalEs_rename M h es]
 
 /-- Evaluating a renamed expression list under an agreeing valuation gives the
 same outcomes. -/
@@ -135,6 +136,17 @@ theorem eval_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     | keys _ => simp only [Plan.rename, eval, eval_rename M h p]
   | _, .window p _ => by
     simp only [Plan.rename, eval, eval_rename M h p]
+  | _, .opaquePlan _ ps => by
+    simp only [Plan.rename, eval, evalPlans_rename M h ps]
+
+/-- Evaluating a renamed plan list under an agreeing valuation gives the same
+outcomes. -/
+theorem evalPlans_rename (M : Model D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
+    {v : Valuation D Γ} {v' : Valuation D Γ'} (h : RenAgrees ρ v v') :
+    {ss : List (Schema D)} → (ps : Plans D Γ ss) → evalPlans M v' (ps.rename ρ) = evalPlans M v ps
+  | _, .nil => rfl
+  | _, .cons p ps => by
+    simp only [Plans.rename, evalPlans, eval_rename M h p, evalPlans_rename M h ps]
 
 /-- Evaluating renamed `VALUES` rows under an agreeing valuation gives the same
 outcomes. -/
@@ -311,6 +323,7 @@ theorem evalE_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
     simp only [Expr.subst, evalE, eval_subst M h q]
     congr 1; funext b; congr 2; funext r
     exact congrArg (Outcomes.map truthOf) (evalE_subst M (h.lift_row r) e)
+  | _, .opaqueOp _ es => by simp only [Expr.subst, evalE, evalEs_subst M h es]
 
 /-- Evaluating a substituted expression list under an agreeing valuation gives
 the same outcomes. -/
@@ -388,6 +401,17 @@ theorem eval_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
     | keys _ => simp only [Plan.subst, eval, eval_subst M h p]
   | _, .window p _ => by
     simp only [Plan.subst, eval, eval_subst M h p]
+  | _, .opaquePlan _ ps => by
+    simp only [Plan.subst, eval, evalPlans_subst M h ps]
+
+/-- Evaluating a substituted plan list under an agreeing valuation gives the same
+outcomes. -/
+theorem evalPlans_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
+    {v : Valuation D Γ} {v' : Valuation D Γ'} (h : SubAgrees M σ v v') :
+    {ss : List (Schema D)} → (ps : Plans D Γ ss) → evalPlans M v' (ps.subst σ) = evalPlans M v ps
+  | _, .nil => rfl
+  | _, .cons p ps => by
+    simp only [Plans.subst, evalPlans, eval_subst M h p, evalPlans_subst M h ps]
 
 /-- Evaluating substituted `VALUES` rows under an agreeing valuation gives the
 same outcomes. -/
@@ -494,6 +518,7 @@ theorem evalE_substRel (M : Model D) {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'}
     simp only [Expr.substRel, evalE, eval_substRel M h q]
     congr 1; funext b; congr 2; funext r
     exact congrArg (Outcomes.map truthOf) (evalE_substRel M (h.lift_row r) e)
+  | _, .opaqueOp _ es => by simp only [Expr.substRel, evalE, evalEs_substRel M h es]
 
 /-- Evaluating a relation-substituted expression list under an agreeing valuation
 gives the same outcomes. -/
@@ -571,6 +596,18 @@ theorem eval_substRel (M : Model D) {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'}
     | keys _ => simp only [Plan.substRel, eval, eval_substRel M h p]
   | _, .window p _ => by
     simp only [Plan.substRel, eval, eval_substRel M h p]
+  | _, .opaquePlan _ ps => by
+    simp only [Plan.substRel, eval, evalPlans_substRel M h ps]
+
+/-- Evaluating a relation-substituted plan list under an agreeing valuation gives
+the same outcomes. -/
+theorem evalPlans_substRel (M : Model D) {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'}
+    {v : Valuation D Γ} {v' : Valuation D Γ'} (h : RelSubAgrees M σ v v') :
+    {ss : List (Schema D)} → (ps : Plans D Γ ss) →
+    evalPlans M v' (ps.substRel σ) = evalPlans M v ps
+  | _, .nil => rfl
+  | _, .cons p ps => by
+    simp only [Plans.substRel, evalPlans, eval_substRel M h p, evalPlans_substRel M h ps]
 
 /-- Evaluating relation-substituted `VALUES` rows under an agreeing valuation
 gives the same outcomes. -/

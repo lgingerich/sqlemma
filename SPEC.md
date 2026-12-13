@@ -140,6 +140,7 @@ inductive Expr (D : Dialect) : Ctx D → D.Ty → Type
   | notDistinct : Expr D Γ t → Expr D Γ t → Expr D Γ D.boolTy
   | scalar : ScalarMode → Plan D Γ [t] → Expr D Γ t
   | quant : Quant → Plan D Γ s → Expr D (.row s :: Γ) D.boolTy → Expr D Γ D.boolTy
+  | opaqueOp : OpaqueOp D ts t → Exprs D Γ ts → Expr D Γ t
 inductive Exprs (D : Dialect) : Ctx D → Schema D → Type
   | nil : Exprs D Γ []
   | cons : Expr D Γ t → Exprs D Γ ts → Exprs D Γ (t :: ts)
@@ -160,6 +161,10 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type
   | letRel : Plan D Γ a → Plan D (.rel a :: Γ) s → Plan D Γ s
   | letRec : (all : Bool) → Plan D Γ a → Plan D (.rel a :: Γ) a → Plan D (.rel a :: Γ) s → Plan D Γ s
   | relRef : RelVar Γ s → Plan D Γ s
+  | opaquePlan : OpaquePlan D ins out → Plans D Γ ins → Plan D Γ out
+inductive Plans (D : Dialect) : Ctx D → List (Schema D) → Type
+  | nil : Plans D Γ []
+  | cons : Plan D Γ s → Plans D Γ ss → Plans D Γ (s :: ss)
 inductive Rows (D : Dialect) : Ctx D → Schema D → Type
   | nil : Rows D Γ s
   | cons : Exprs D Γ s → Rows D Γ s → Rows D Γ s
@@ -183,6 +188,7 @@ structure Query (D : Dialect) (params out : Schema D) where
 - `JoinKind` grows to `inner | left | full | semi | anti | antiNA | mark | mark2 | single`. `k.out` gives `a ++ b` for `inner`, `left`, `full` and `single`; `a` for `semi`, `anti` and `antiNA`; `a ++ [boolTy]` for the mark kinds.
 - `DepKind` is `JoinKind` without `full` (`inner | left | semi | anti | antiNA | mark | mark2 | single`), with `DepKind.toJoin : DepKind → JoinKind`. A dependent `full` join is unrepresentable rather than given a meaning: its unmatched right rows would have to exist independently of the left row they were computed for, PostgreSQL rejects it (`FULL JOIN LATERAL` with a reference to the left side: "the combining JOIN type must be INNER or LEFT for a LATERAL reference"), and no suite could validate a semantics invented for it.
 - `SetOp` is `union | intersect | except`. `ScalarMode` is `errorOnMany | anyRow`. `Quant` is `any | all`.
+- `OpaqueOp D args ret` (`name`, `payload`, `errorFree`, `strict`, `deterministic`, all flags defaulting to `false`) describes an uninterpreted scalar operator / UDF, and `OpaquePlan D ins out` (`name`, `payload`, `errorFree`, `deterministic`, defaulting to `false`) describes an uninterpreted relational operator (M7.1). The constructors are named `Expr.opaqueOp` and `Plan.opaquePlan` (rather than `opaque`) because `opaque` is both a Lean 4 keyword and a forbidden escape-hatch token (§13). Volatile functions live in `Expr.opaqueOp` with `deterministic := false`.
 
 **Derived forms** (helper definitions, not constructors)
 
@@ -204,7 +210,7 @@ structure Query (D : Dialect) (params out : Schema D) where
 
 These follow from how Lean's kernel and pattern matcher behave and are binding on all core code:
 
-1. **List-shaped children are explicit members of the mutual block** (`Exprs`, `Rows`). `List (Expr …)` and `HList (Expr …)` are rejected by the kernel because the context is an index.
+1. **List-shaped children are explicit members of the mutual block** (`Exprs`, `Plans`, `Rows`). `List (Expr …)` and `HList (Expr …)` are rejected by the kernel because the context is an index.
 2. **No function takes a plan whose schema index is a compound term.** Functions take `Plan D Γ s` for a variable `s` and learn its shape by matching. Matching on `Plan D Γ (a ++ b)` fails.
 3. **No casts in theorem statements.** `(a ++ b) ++ c` and `a ++ (b ++ c)` are not definitionally equal; a rule that reassociates or permutes columns restores the original schema with a `project`, and never states an equation between schemas.
 4. **Structural recursion only** in rules, analyses and the evaluator, with an explicit `fuel : Nat` where a fixed point is needed.
@@ -352,6 +358,12 @@ When `gkey` is not injective, `distinct`, grouping and the set operations return
 structure Model (D : Dialect) where
   db  : DB D            -- a finite bag of rows for each table
   env : D.Env
+  interpOp   : ∀ {ts : Schema D} {t : D.Ty},
+                 OpaqueOp D ts t → Row D ts → Outcomes (Option (D.Val t)) := ...
+  interpPlan : ∀ {ins : List (Schema D)} {out : Schema D},
+                 OpaquePlan D ins out → HList (Bag D) ins → Outcomes (Bag D out) := ...
+  -- plus totality (`*_nonempty`) and flag obligations (`*_errorFree`, `interpOp_strict`, `*_deterministic`),
+  -- all with default values so existing `Model` constructions need not supply them.
 
 abbrev Bag (s : Schema D) := Multiset (Row D s)
 abbrev Outcomes (α : Type) := Set (Except Unit α)
@@ -366,7 +378,7 @@ noncomputable def evalQ (M : Model D) : Query D params out → Row D params → 
 - Each outcome is either `error ()` or a result. A set with more than one element means implementation-defined choice.
 - `eval` is set-valued from M1 so its type never changes, although every Core plan has exactly one outcome when `gkey` is injective. A Core query can have several: ties in its ordering.
 - **Totality** is a theorem: `eval` is never empty.
-- `Model` is a structure so that later additions (interpretations of uninterpreted functions) do not change any signature.
+- `Model` is a structure with default-valued `interpOp` and `interpPlan` fields (M7.1), so interpretations of uninterpreted scalar and relational operators extend `Model` without changing any law signature. Every `Model` satisfies totality (`interpOp_nonempty`, `interpPlan_nonempty`) and the declared flags on `OpaqueOp`/`OpaquePlan` (`errorFree` → `.error () ∉ ...`; `strict` → `Row.hasNull xs = true → interpOp op xs = Outcomes.pure none`; `deterministic` → `∃ r, ... = {r}`). In `exec`, encountering an opaque operator returns `.error .opaqueOp` (mapped to `unsupported "opaque operator"` in `Runner/Handler.lean` and skipped by the falsifier).
 
 ### 6.2 Sources of choice
 
@@ -689,11 +701,11 @@ For every query the pipeline can represent, and every node where a rule fires, t
 Nothing here is designed in detail, and none of it is started before M4 is complete.
 
 - **DML (`UPDATE`, `DELETE`, etc.):** read queries are the priority; DML is deferred as a later decision.
-- **Public API.** How engines consume the laws and the normalizer is undecided: candidates are a wire format with an elaborator and its inverse, a C ABI, and per-engine adapters. Decisions 2 and 10 of §3 exist so that none of these is ruled out.
-- **Opaque operators and uninterpreted functions**, which let real engine plans pass through with unknown parts intact; volatile functions would live inside opaque operators.
 - **An error-adding relation** (`RefinesAddErr`: the rewrite may fail where the original did not, but never returns a wrong result). Error-removing and error-adding rewrites cannot be interleaved soundly, so it comes with a phase discipline.
 - **More dialects:** additional dialects (e.g. SQLite, MySQL, DuckDB) and non-deterministic collations in PostgreSQL.
 - **A verified result checker**, so that queries with several acceptable answers can be tested.
+
+(Opaque operators / uninterpreted functions and the public API moved out of Deferred into **M7**.)
 
 ---
 
@@ -979,6 +991,16 @@ Verified rewrite laws, rules, catalog/normalizer integration, and falsification 
 2. **M6.2 — `Plan.window` rewrite laws.** Upgrade `Plan.errorFree` on `.window` via `WinFn.errorFree`/`WinCall.errorFree`/`WinCalls.errorFree` (`Analyses/Static.lean`), semantic `WinCalls.ErrorFree` (`Analyses/Property.lean`), and `WinCalls.errorFree_sound` (`Analyses/ErrorFreeSound.lean`). Add `windowNil`, `windowEmpty`, `projectDropWindow`, and `filterPushWindow` (`Rewrite/Window.lean`), their semantic laws, `_sound` theorems and non-vacuity examples (`Laws/Window.lean`), and `#guard` fire/near-miss and counterexample regression tests (`Tests/M6Rewrite.lean`). *Done.*
 3. **M6.3 — `Plan.letRec` rewrite laws.** Add `letRecUnused` (always `.refinesRemoveErr`, never `.equiv`, because a recursive fixpoint may diverge even when `base` and `step` are error-free), `letRecEmptyBase`, `letRecEmptyStep`, `filterPushLetRec`, and `projectPushLetRec` (`Rewrite/LetRec.lean`), their semantic laws, `_sound` theorems and non-vacuity examples (`Laws/LetRec.lean`), and `#guard` fire/near-miss and counterexample regression tests (`Tests/M6Rewrite.lean`). *Done.*
 4. **M6.4 — Catalog, normalizer, falsification and exit.** Wire the 15 M6 rules into `Catalog.lean` (100 verified catalog rules), `CatalogSound.lean`, `Normalize.lean` (simplify, filter-push, and project phases), `Runner/Falsify/Inputs.lean`, `Runner/Falsify/Registry.lean`, `Tests/RegistrySound.lean`, `Tests/Falsify.lean`, and `Tests/Normalize.lean`. *Done:* `lake build --wfail`, `lake test` (9,303 declarations within standard axioms, 92 files clean, 83 modules replayed by `leanchecker`), `cargo fmt --check` / `cargo clippy` / `cargo test` (211 tests), `check` (19 smoke files: 90,229 pass, 0 fail), and `falsify` (19 smoke files: 90,931 queries falsified, 18,530,142 comparisons checked — every M6 `@lhs` probe exercised at all certified guarantees — 3,364 skipped, 0 violations, 0 fail). **M6 is closed.**
+
+### M7 — Opaque operators & Public API
+
+Opaque/uninterpreted operators so real engine plans pass through `sqlemma` with unknown expressions and relational operators intact, followed by a versioned public optimization/equivalence API.
+
+**Steps.**
+
+1. **M7.1 — Opaque operators and uninterpreted functions (`Expr.opaqueOp`, `Plan.opaquePlan`, `Plans`).** Add `OpaqueOp`, `OpaquePlan`, `Expr.opaqueOp`, `Plan.opaquePlan`, and mutual `Plans` (`Core/Plan.lean`); extend `Subst`, `Eq`, `Exec` (`ExecErr.opaqueOp`), `Semantics` (`Model.interpOp`, `Model.interpPlan` with default values and flag obligations, `evalPlans`), `ExecHoist`, `ExecSound`, static and uniqueness analyses and their soundness proofs, `Laws/Subst`, `Laws/Congruence` (`opaqueExpr_congr`, `opaquePlan_congr`, `evalPlans_congr`), `Rewrite/Rule` / `Laws/Rule`, `Rewrite/LetRel`, `Rewrite/Subquery` / `Laws/Subquery`, `Catalog` (`Step.child`, `applyAtPlans`) / `CatalogSound`, `Normalize` (`stepPhasePlans`) / `NormalizeSound`, `Runner/`, and `Tests/Opaque.lean`.
+2. **M7.2 — Wire serialization & round-trip (`RawPlan` ↔ typed IR) for opaque operators and public optimize/check-equiv endpoints.** Expose `normalize`, `applyAt`, and `checkEquiv` over the JSON-lines protocol with typed plan/constraint/trace serialization and round-tripping of opaque nodes.
+3. **M7.3 — Public API client, CLI, documentation, and exit.** Provide a clean public API surface, end-to-end integration tests, and full verification.
 
 ---
 

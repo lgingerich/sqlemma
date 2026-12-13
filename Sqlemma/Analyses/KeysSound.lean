@@ -221,6 +221,11 @@ theorem evalE_respectsKeys [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ ρ' 
       rw [Bool.eq_iff_iff, Row.keyEqVal_iff_map_gkey, Row.keyEqVal_iff_map_gkey, hx, hy]
     rw [hkey]
     exact agree_refl _ _
+  | _, .opaqueOp _ es, h => by
+    simp only [Expr.respectsKeys, Bool.and_eq_true] at h
+    refine agree_bind (evalEs_respectsKeys M hρ es h.2) fun xs xs' hk => ?_
+    rw [Row.eq_of_key_eq h.1.2 hk]
+    exact agree_refl _ _
 
 /-- If `es.respectsKeys = true`, then on key-equal valuations `es` fails alike
 or returns rows with the same grouping keys. -/
@@ -446,6 +451,12 @@ theorem evalE_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ 
     exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ q h.1) fun b =>
       subsingleton_map (evalQuant_subsingleton k b fun r =>
         subsingleton_map (evalE_subsingleton_of_deterministic M (.row r ρ) e h.2))
+  | _, .opaqueOp op es, h => by
+    simp only [Expr.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_bind (evalEs_subsingleton_of_deterministic M ρ es h.2) fun xs => by
+      obtain ⟨r, hr⟩ := M.interpOp_deterministic op xs h.1
+      rw [hr]
+      exact Set.subsingleton_singleton
 
 /-- If `es.deterministic = true`, then `evalEs M ρ es` has at most one outcome. -/
 theorem evalEs_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ : Ctx D}
@@ -572,6 +583,24 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
       Outcomes.subsingleton_bind (distinctOutcomes_subsingleton h.2 _) fun reps =>
         evalBagMap_subsingleton reps fun kv =>
           subsingleton_map (evalAggCalls_subsingleton M.env aggs _ h.1.2)
+  | _, .opaquePlan op ps, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_bind (evalPlans_subsingleton_of_deterministic M ρ ps h.2) fun bs => by
+      obtain ⟨r, hr⟩ := M.interpPlan_deterministic op bs h.1
+      rw [hr]
+      exact Set.subsingleton_singleton
+
+/-- If `ps.deterministic = true`, then `evalPlans M ρ ps` has at most one outcome. -/
+theorem evalPlans_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) : {ss : List (Schema D)} → (ps : Plans D Γ ss) → ps.deterministic = true →
+      (evalPlans M ρ ps).Subsingleton
+  | _, .nil, _ => Set.subsingleton_singleton
+  | _, .cons p ps, h => by
+    simp only [Plans.deterministic, Bool.and_eq_true] at h
+    exact Outcomes.subsingleton_both
+      (eval_subsingleton_of_deterministic M ρ p h.1)
+      (evalPlans_subsingleton_of_deterministic M ρ ps h.2)
+      (fun _ _ => Set.subsingleton_singleton)
 
 end
 

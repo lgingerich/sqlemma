@@ -579,6 +579,7 @@ theorem Plan.atMostOneRow_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
     subst hout
     simp only [Multiset.card_singleton, Nat.le_refl]
   | _, .window _ _, h => by cases h
+  | _, .opaquePlan _ _, h => by cases h
   | _, .aggregate p (.keys _) _, h => fun M hM ρ b hb => by
     simp only [Plan.atMostOneRow] at h
     simp only [eval] at hb
@@ -620,7 +621,7 @@ private theorem select_of_extractCols (M : Model D) {Γ : Ctx D} (ρ : Valuation
           simp only [Row.select, hval, select_of_extractCols M ρ hrow cs hrest]
       | there _ => cases h
     | lit _ | call _ _ | and _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _
-      | isNull _ | eq _ _ | notDistinct _ _ | scalar _ _ | quant _ _ _ =>
+      | isNull _ | eq _ _ | notDistinct _ _ | scalar _ _ | quant _ _ _ | opaqueOp _ _ =>
       rw [hget] at h; cases h
 
 /-- `evalBagMap` over `Exprs` whose `extractCols cols = some origs` maps `b` to a bag
@@ -1147,6 +1148,7 @@ theorem Plan.uniqueKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     subst hout
     simp only [Multiset.map_singleton, Multiset.nodup_singleton]
   | _, _, .window _ _, _, h => by cases h
+  | _, _, .opaquePlan _ _, _, h => by cases h
   | _, _, .aggregate p (.keys _) _, _, h => fun M hM ρ b hb => by
     simp only [Plan.uniqueKeys, Bool.or_eq_true] at h
     simp only [eval] at hb
@@ -1202,7 +1204,8 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
   | _, _, _, .join .mark2 _ _ _, _, _, h | _, _, _, .join .single _ _ _, _, _, h
   | _, _, _, .depJoin .inner _ _ _, _, _, h | _, _, _, .depJoin .left _ _ _, _, _, h
   | _, _, _, .depJoin .mark _ _ _, _, _, h | _, _, _, .depJoin .mark2 _ _ _, _, _, h
-  | _, _, _, .depJoin .single _ _ _, _, _, h | _, _, _, .relRef _, _, _, h =>
+  | _, _, _, .depJoin .single _ _ _, _, _, h | _, _, _, .relRef _, _, _, h
+  | _, _, _, .opaquePlan _ _, _, _, h =>
     fun M hM ρ b hb _ hr₁ _ hr₂ hkey => funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
   | _, _, _, .join .semi l _ _, _, _, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
     simp only [Plan.funcDepCol, Bool.or_eq_true] at h
@@ -1376,7 +1379,7 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
             exact Plan.funcDepCol_sound hproj M hM ρ b₀ hb₀ x₁ hx₁ x₂ hx₂ hkey
         | there _ => cases hproj
       | call _ _ | and _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _
-        | isNull _ | eq _ _ | notDistinct _ _ | scalar _ _ | quant _ _ _ =>
+        | isNull _ | eq _ _ | notDistinct _ _ | scalar _ _ | quant _ _ _ | opaqueOp _ _ =>
         rw [hget] at hproj; cases hproj
   | _, _, _, .join .inner l r _, lhs, col, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
     simp only [Plan.funcDepCol, Bool.or_eq_true] at h

@@ -146,6 +146,36 @@ theorem to_removeErr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s :
 
 end Rows.Rel
 
+namespace Plans.Rel
+
+/-- `Plans.Rel g C` is reflexive. -/
+theorem refl (g : Guarantee) (C : List (Constraint D)) {Γ : Ctx D} {ss : List (Schema D)}
+    (ps : Plans D Γ ss) : Plans.Rel g C ps ps :=
+  fun M _ ρ => Outcomes.Rel.refl g (evalPlans M ρ ps)
+
+/-- `Plans.Rel g C` is transitive. -/
+theorem trans {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {ss : List (Schema D)}
+    {ps₁ ps₂ ps₃ : Plans D Γ ss} (h₁ : Plans.Rel g C ps₁ ps₂) (h₂ : Plans.Rel g C ps₂ ps₃) :
+    Plans.Rel g C ps₁ ps₃ :=
+  fun M hM ρ => Outcomes.Rel.trans (h₁ M hM ρ) (h₂ M hM ρ)
+
+/-- Plan list equivalence is symmetric. -/
+theorem symm {C : List (Constraint D)} {Γ : Ctx D} {ss : List (Schema D)}
+    {ps₁ ps₂ : Plans D Γ ss} (h : Plans.Equiv C ps₁ ps₂) : Plans.Equiv C ps₂ ps₁ :=
+  fun M hM ρ => Outcomes.Rel.symm (h M hM ρ)
+
+/-- `Plans.Equiv` implies every guarantee `g`. -/
+theorem of_equiv (g : Guarantee) {C : List (Constraint D)} {Γ : Ctx D} {ss : List (Schema D)}
+    {ps₁ ps₂ : Plans D Γ ss} (h : Plans.Equiv C ps₁ ps₂) : Plans.Rel g C ps₁ ps₂ :=
+  fun M hM ρ => Outcomes.Rel.of_equiv g (h M hM ρ)
+
+/-- Every guarantee `g` implies `Plans.RefinesRemoveErr`. -/
+theorem to_removeErr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {ss : List (Schema D)}
+    {ps₁ ps₂ : Plans D Γ ss} (h : Plans.Rel g C ps₁ ps₂) : Plans.RefinesRemoveErr C ps₁ ps₂ :=
+  fun M hM ρ => Outcomes.Rel.to_removeErr (h M hM ρ)
+
+end Plans.Rel
+
 namespace Query.Rel
 
 /-- `Query.Rel g C` is reflexive. -/
@@ -266,6 +296,13 @@ theorem quant_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D} {s : 
     Outcomes.Rel.map ofTruth
       (Outcomes.Rel.evalQuant k b fun r => Outcomes.Rel.map truthOf (he M hM (.row r ρ)))
 
+/-- Congruence of `Expr.opaqueOp` in its argument list. -/
+theorem opaqueExpr_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+    {ts : Schema D} {t : D.Ty} (op : OpaqueOp D ts t) {es₁ es₂ : Exprs D Γ ts}
+    (h : Exprs.Rel g C es₁ es₂) :
+    Expr.Rel g C (.opaqueOp op es₁) (.opaqueOp op es₂) :=
+  fun M hM ρ => Outcomes.Rel.bind (h M hM ρ) (fun _ => Outcomes.Rel.refl g _)
+
 /-! ## Congruence for `Exprs` and `Rows` -/
 
 /-- Congruence of `Exprs.cons` in its head expression and tail list. -/
@@ -283,6 +320,21 @@ theorem rows_cons_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
     Rows.Rel g C (.cons es₁ rs₁) (.cons es₂ rs₂) :=
   fun M hM ρ =>
     Outcomes.Rel.both (hes M hM ρ) (hrs M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+
+/-- Congruence of `Plans.cons` in its head plan and tail plan list. -/
+theorem evalPlans_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {ss : List (Schema D)} {p₁ p₂ : Plan D Γ s} {ps₁ ps₂ : Plans D Γ ss}
+    (hp : Rel g C p₁ p₂) (hps : Plans.Rel g C ps₁ ps₂) :
+    Plans.Rel g C (.cons p₁ ps₁) (.cons p₂ ps₂) :=
+  fun M hM ρ =>
+    Outcomes.Rel.both (hp M hM ρ) (hps M hM ρ) (fun _ _ => Outcomes.Rel.refl g _)
+
+/-- Congruence of `Plan.opaquePlan` in its input plan list. -/
+theorem opaquePlan_congr {g : Guarantee} {C : List (Constraint D)} {Γ : Ctx D}
+    {ins : List (Schema D)} {out : Schema D} (op : OpaquePlan D ins out)
+    {ps₁ ps₂ : Plans D Γ ins} (h : Plans.Rel g C ps₁ ps₂) :
+    Rel g C (.opaquePlan op ps₁) (.opaquePlan op ps₂) :=
+  fun M hM ρ => Outcomes.Rel.bind (h M hM ρ) (fun _ => Outcomes.Rel.refl g _)
 
 /-! ## Congruence for every Core `Plan` constructor and `Query` -/
 

@@ -108,6 +108,9 @@ def Expr.rewriteFirst (r : ExprRule D) : {Γ : Ctx D} → {t : D.Ty} → Expr D 
   | _, _, .scalar m q => r (.scalar m q)
   | _, _, .quant k q e =>
     (r (.quant k q e)).orElse fun _ => (Expr.rewriteFirst r e).map fun (e', g) => (.quant k q e', g)
+  | _, _, .opaqueOp op es =>
+    (r (.opaqueOp op es)).orElse fun _ =>
+      (Exprs.rewriteFirst r es).map fun (es', g) => (.opaqueOp op es', g)
 
 /-- Rewrite the first expression of a list, from the left, in which `r` fires
 (`Expr.rewriteFirst`). `none` if `r` fires in none of them. -/
@@ -150,6 +153,7 @@ def Plan.rewriteExpr (r : ExprRule D) : Rule D
   | _, _, .letRel _ _ => none
   | _, _, .letRec _ _ _ _ => none
   | _, _, .relRef _ => none
+  | _, _, .opaquePlan _ _ => none
 
 /-! ## Composing rules
 
@@ -197,11 +201,20 @@ def Rule.equivOnly (r : Rule D) : Rule D := fun p =>
   | some (q, .equiv) => some (q, .equiv)
   | _ => none
 
+/-- Apply `r` to the first plan in a `Plans` list on which it fires. -/
+def Rule.belowPlans (r : Rule D) {Γ : Ctx D} :
+    {ss : List (Schema D)} → Plans D Γ ss → Option (Plans D Γ ss × Guarantee)
+  | _, .nil => none
+  | _, .cons p ps =>
+    ((r p).map fun (p', g) => (.cons p' ps, g)).orElse fun _ =>
+      (Rule.belowPlans r ps).map fun (ps', g) => (.cons p ps', g)
+
 /-- Apply `r` to the first input plan of a node, from the left, on which it fires:
 the input of `filter`, `project`, `distinct`, `limit` and `aggregate`, either side
-of a `join`, a set operation and a `depJoin` (its right side included), and the
-bound plan and body of a `letRel`. It never looks inside an expression, so it never
-reaches a subquery. Sound when `r` is (`Rule.below_sound`). -/
+of a `join`, a set operation and a `depJoin` (its right side included), the bound
+plan and body of a `letRel`, the inputs of `letRec`, and the child plans of
+`opaquePlan`. It never looks inside an expression, so it never reaches a subquery.
+Sound when `r` is (`Rule.below_sound`). -/
 def Rule.below (r : Rule D) : Rule D
   | _, _, .filter p e => (r p).map fun (p', g) => (.filter p' e, g)
   | _, _, .project p es => (r p).map fun (p', g) => (.project p' es, g)
@@ -225,6 +238,8 @@ def Rule.below (r : Rule D) : Rule D
     ((r base).map fun (base', g) => (.letRec all base' step body, g)).orElse fun _ =>
       ((r step).map fun (step', g) => (.letRec all base step' body, g)).orElse fun _ =>
         (r body).map fun (body', g) => (.letRec all base step body', g)
+  | _, _, .opaquePlan op ps =>
+    (Rule.belowPlans r ps).map fun (ps', g) => (.opaquePlan op ps', g)
   | _, _, _ => none
 
 /-- Apply `r` at the first node, in pre-order, where it fires, descending at most
@@ -241,6 +256,8 @@ def Rule.iterate (r : Rule D) : Nat → Rule D
   | 0 => fun _ => none
   | fuel + 1 => Rule.andThen r (Rule.iterate r fuel)
 
+mutual
+
 /-- Whether a plan holds a `depJoin` among its nodes, looking `fuel` levels of
 input plans deep (`Rule.below`'s positions) and answering `true` where the fuel
 runs out. -/
@@ -256,5 +273,13 @@ def Plan.hasDepJoin {Γ : Ctx D} : Nat → {s : Schema D} → Plan D Γ s → Bo
   | n + 1, _, .letRel b body => Plan.hasDepJoin n b || Plan.hasDepJoin n body
   | n + 1, _, .letRec _ base step body =>
     Plan.hasDepJoin n base || Plan.hasDepJoin n step || Plan.hasDepJoin n body
+  | n + 1, _, .opaquePlan _ ps => Plans.hasDepJoin n ps
+
+/-- Whether any plan in a `Plans` list holds a `depJoin`. -/
+def Plans.hasDepJoin {Γ : Ctx D} (n : Nat) : {ss : List (Schema D)} → Plans D Γ ss → Bool
+  | _, .nil => false
+  | _, .cons p ps => Plan.hasDepJoin n p || Plans.hasDepJoin n ps
+
+end
 
 end Sqlemma

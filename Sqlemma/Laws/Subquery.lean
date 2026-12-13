@@ -322,6 +322,10 @@ theorem Expr.extractSub_spec [LawfulDialect D] (M : Model D) :
     congr 1; funext v
     simp only [evalE, Outcomes.bind_pure]
     rfl
+  | _, _, .opaqueOp op es, _, _, _, h, ρ => by
+    simp only [Expr.extractSub, Option.map_eq_some_iff] at h
+    obtain ⟨⟨_, _, es'⟩, hes, ⟨⟩⟩ := h
+    simp only [evalE, Exprs.extractSub_spec M es _ es' hes ρ, Outcomes.bind_assoc]
 
 /-- What `Exprs.extractSub` returns evaluates to the original list
 (`Expr.extractSub_spec`). -/

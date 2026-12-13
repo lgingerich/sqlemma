@@ -80,6 +80,7 @@ def Expr.subqueryFree : {Γ : Ctx D} → {t : D.Ty} → Expr D Γ t → Bool
   | _, _, .notDistinct a b => a.subqueryFree && b.subqueryFree
   | _, _, .scalar _ _ => false
   | _, _, .quant _ _ _ => false
+  | _, _, .opaqueOp _ es => Exprs.subqueryFree es
 
 /-- Whether a list of expressions holds no subquery. -/
 def Exprs.subqueryFree : {Γ : Ctx D} → {ts : Schema D} → Exprs D Γ ts → Bool
@@ -92,6 +93,8 @@ end
 def Rows.subqueryFree {Γ : Ctx D} {s : Schema D} : Rows D Γ s → Bool
   | .nil => true
   | .cons es rs => es.subqueryFree && rs.subqueryFree
+
+mutual
 
 /-- Whether a plan holds neither a dependent join nor a subquery, looking `fuel`
 levels of input plans deep and answering `false` where the fuel runs out. -/
@@ -110,6 +113,14 @@ def Plan.decorrelated {Γ : Ctx D} : Nat → {s : Schema D} → Plan D Γ s → 
   | n + 1, _, .letRel b body => Plan.decorrelated n b && Plan.decorrelated n body
   | n + 1, _, .letRec _ base step body =>
     Plan.decorrelated n base && Plan.decorrelated n step && Plan.decorrelated n body
+  | n + 1, _, .opaquePlan _ ps => Plans.decorrelated n ps
+
+/-- Whether every plan in a `Plans` list is decorrelated. -/
+def Plans.decorrelated {Γ : Ctx D} (n : Nat) : {ss : List (Schema D)} → Plans D Γ ss → Bool
+  | _, .nil => true
+  | _, .cons p ps => Plan.decorrelated n p && Plans.decorrelated n ps
+
+end
 
 end Sqlemma
 

@@ -38,12 +38,6 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-- A model for evaluation: a finite database and a statement environment
-(`SPEC.md` §6.1). -/
-structure Model (D : Dialect) where
-  db : DB D
-  env : D.Env
-
 /-- A finite bag of rows of schema `s` (`SPEC.md` §6.1). -/
 abbrev Bag (D : Dialect) (s : Schema D) := Multiset (Row D s)
 
@@ -82,6 +76,43 @@ def both {α β γ : Type} (ox : Outcomes α) (oy : Outcomes β) (g : α → β 
       | _, _ => r = .error () }
 
 end Outcomes
+
+/-- A model for evaluation: a finite database, a statement environment, and
+interpretations of uninterpreted scalar (`OpaqueOp`) and relational
+(`OpaquePlan`) operators respecting their declared flags (`SPEC.md` §6.1). -/
+structure Model (D : Dialect) where
+  db : DB D
+  env : D.Env
+  interpOp : ∀ {ts : Schema D} {t : D.Ty},
+      OpaqueOp D ts t → Row D ts → Outcomes (Option (D.Val t)) :=
+    fun _ _ => Outcomes.pure none
+  interpPlan : ∀ {ins : List (Schema D)} {out : Schema D},
+      OpaquePlan D ins out → HList (Bag D) ins → Outcomes (Bag D out) :=
+    fun _ _ => Outcomes.pure 0
+  interpOp_nonempty : ∀ {ts : Schema D} {t : D.Ty} (op : OpaqueOp D ts t) (xs : Row D ts),
+      (interpOp op xs).Nonempty := by
+    intro _ _ _ _; exact ⟨.ok none, rfl⟩
+  interpOp_errorFree : ∀ {ts : Schema D} {t : D.Ty} (op : OpaqueOp D ts t) (xs : Row D ts),
+      op.errorFree = true → .error () ∉ interpOp op xs := by
+    intro _ _ _ _ _ h; cases h
+  interpOp_strict : ∀ {ts : Schema D} {t : D.Ty} (op : OpaqueOp D ts t) (xs : Row D ts),
+      op.strict = true → Row.hasNull xs = true → interpOp op xs = Outcomes.pure none := by
+    intro _ _ _ _ _ _; rfl
+  interpOp_deterministic : ∀ {ts : Schema D} {t : D.Ty} (op : OpaqueOp D ts t) (xs : Row D ts),
+      op.deterministic = true → ∃ r, interpOp op xs = {r} := by
+    intro _ _ _ _ _; exact ⟨.ok none, rfl⟩
+  interpPlan_nonempty : ∀ {ins : List (Schema D)} {out : Schema D}
+      (op : OpaquePlan D ins out) (bs : HList (Bag D) ins),
+      (interpPlan op bs).Nonempty := by
+    intro _ _ _ _; exact ⟨.ok 0, rfl⟩
+  interpPlan_errorFree : ∀ {ins : List (Schema D)} {out : Schema D}
+      (op : OpaquePlan D ins out) (bs : HList (Bag D) ins),
+      op.errorFree = true → .error () ∉ interpPlan op bs := by
+    intro _ _ _ _ _ h; cases h
+  interpPlan_deterministic : ∀ {ins : List (Schema D)} {out : Schema D}
+      (op : OpaquePlan D ins out) (bs : HList (Bag D) ins),
+      op.deterministic = true → ∃ r, interpPlan op bs = {r} := by
+    intro _ _ _ _ _; exact ⟨.ok 0, rfl⟩
 
 /-- `out` is a valid `DISTINCT` representative of bag `b` (`SPEC.md` §5.1, §6.4):
 every row of `out` comes from `b`, no two rows of `out` share a grouping key,
@@ -381,6 +412,8 @@ def evalE (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
   | _, .quant k q e =>
     (eval M ρ q).bind fun b =>
       (evalQuant k b fun r => (evalE M (.row r ρ) e).map truthOf).map ofTruth
+  | _, .opaqueOp op es =>
+    (evalEs M ρ es).bind fun xs => M.interpOp op xs
 
 /-- Evaluate a list of scalar expressions into a row, evaluating every expression
 symmetrically (`SPEC.md` §6.3). -/
@@ -467,6 +500,16 @@ def eval (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
       overLists b fun xs =>
         (evalWinCalls M.env (enumRows xs) calls).map fun wrows =>
           (List.zipWith Row.append xs wrows : Bag D _)
+  | _, .opaquePlan op ps =>
+    (evalPlans M ρ ps).bind fun bs => M.interpPlan op bs
+
+/-- Evaluate a list of relational plans into a heterogeneous list of bags,
+evaluating every plan symmetrically (`SPEC.md` §6.3). -/
+def evalPlans (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {ss : List (Schema D)} → Plans D Γ ss → Outcomes (HList (Bag D) ss)
+  | _, .nil => Outcomes.pure .nil
+  | _, .cons p ps =>
+    Outcomes.both (eval M ρ p) (evalPlans M ρ ps) fun b bs => Outcomes.pure (.cons b bs)
 
 /-- Evaluate the rows of a `values` plan into a bag, evaluating every row
 symmetrically. -/
@@ -631,6 +674,32 @@ abbrev RefinesRemoveErr (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
   Rel .refinesRemoveErr C rs₁ rs₂
 
 end Rows
+
+namespace Plans
+
+/-- Plan list `ps₂` satisfies guarantee `g` with respect to `ps₁` under
+constraints `C`. -/
+def Rel (g : Guarantee) (C : List (Constraint D)) {Γ : Ctx D} {ss : List (Schema D)}
+    (ps₁ ps₂ : Plans D Γ ss) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ),
+    Outcomes.Rel g (evalPlans M ρ ps₁) (evalPlans M ρ ps₂)
+
+/-- Plan list equivalence (`O₂ = O₁`) under constraints `C`. -/
+abbrev Equiv (C : List (Constraint D)) {Γ : Ctx D} {ss : List (Schema D)}
+    (ps₁ ps₂ : Plans D Γ ss) : Prop :=
+  Rel .equiv C ps₁ ps₂
+
+/-- Plan list choice refinement (`O₂ ⊆ O₁`) under constraints `C`. -/
+abbrev Refines (C : List (Constraint D)) {Γ : Ctx D} {ss : List (Schema D)}
+    (ps₁ ps₂ : Plans D Γ ss) : Prop :=
+  Rel .refines C ps₁ ps₂
+
+/-- Plan list error-removing refinement under constraints `C`. -/
+abbrev RefinesRemoveErr (C : List (Constraint D)) {Γ : Ctx D} {ss : List (Schema D)}
+    (ps₁ ps₂ : Plans D Γ ss) : Prop :=
+  Rel .refinesRemoveErr C ps₁ ps₂
+
+end Plans
 
 namespace Query
 

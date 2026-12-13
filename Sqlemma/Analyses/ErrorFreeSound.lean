@@ -183,6 +183,10 @@ theorem evalE_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valua
     exact Outcomes.error_not_mem_bind (eval_errorFree M ρ q h.1) fun b _ =>
       Outcomes.error_not_mem_map (error_not_mem_evalQuant k b fun r =>
         Outcomes.error_not_mem_map (evalE_errorFree M (.row r ρ) e h.2))
+  | _, .opaqueOp op es, h => by
+    simp only [Expr.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_bind (evalEs_errorFree M ρ es h.2) fun xs _ =>
+      M.interpOp_errorFree op xs h.1
 
 /-- If `es.errorFree = true`, then `evalEs M ρ es` never contains `.error ()`. -/
 theorem evalEs_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
@@ -278,6 +282,19 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
       Outcomes.error_not_mem_bind (error_not_mem_distinctOutcomes _) fun reps _ =>
         error_not_mem_evalBagMap fun kv =>
           Outcomes.error_not_mem_map (evalAggCalls_errorFree M.env aggs _ h.2)
+  | _, .opaquePlan op ps, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_bind (evalPlans_errorFree M ρ ps h.2) fun bs _ =>
+      M.interpPlan_errorFree op bs h.1
+
+/-- If `ps.errorFree = true`, then `evalPlans M ρ ps` never contains `.error ()`. -/
+theorem evalPlans_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {ss : List (Schema D)} → (ps : Plans D Γ ss) → ps.errorFree = true → .error () ∉ evalPlans M ρ ps
+  | _, .nil, _ => Outcomes.error_not_mem_pure _
+  | _, .cons p ps, h => by
+    simp only [Plans.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ p h.1) (evalPlans_errorFree M ρ ps h.2)
+      (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
 
 /-- If `rs.errorFree = true`, then `evalRows M ρ rs` never contains `.error ()`. -/
 theorem evalRows_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :

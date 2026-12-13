@@ -96,6 +96,7 @@ def Plan.atMostOneRow (C : List (Constraint D)) {Γ : Ctx D} :
   | _, .aggregate _ .scalar _ => true
   | _, .aggregate p (.keys _) _ => Plan.atMostOneRow C p
   | _, .window _ _ => false
+  | _, .opaquePlan _ _ => false
 
 /-- Whether column selection `cols` is guaranteed to be a unique key of `p`
 under constraints `C` (`SPEC.md` §7): no two rows of `p` agree on `cols` by
@@ -164,6 +165,7 @@ def Plan.uniqueKeys (C : List (Constraint D)) {Γ : Ctx D} :
   | _, _, .aggregate (ks := gks) p (.keys _) _, cols =>
     Plan.atMostOneRow C p || ((Cols.id gks).map Col.inl).subset cols
   | _, _, .window _ _, _ => false
+  | _, _, .opaquePlan _ _, _ => false
 
 /-- Whether `lhs` functionally determines single column `col` on plan `p` under
 constraints `C`. -/
@@ -244,6 +246,8 @@ def Plan.funcDepCol (C : List (Constraint D)) {Γ : Ctx D} :
       Plan.funcDepCol C body lhs col
   | _, _, _, .relRef v, lhs, col =>
     lhs.contains col || Plan.uniqueKeys C (.relRef v) lhs
+  | _, _, _, .opaquePlan op ps, lhs, col =>
+    lhs.contains col || Plan.uniqueKeys C (.opaquePlan op ps) lhs
 
 /-- Whether functional dependency `lhs → rhs` is guaranteed on plan `p` under
 constraints `C` (`SPEC.md` §7): any two rows agreeing on `lhs` by grouping-key

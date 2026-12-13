@@ -102,6 +102,7 @@ def Expr.errorFree {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .scalar .errorOnMany _ => false
   | _, .scalar .anyRow q => q.errorFree
   | _, .quant _ q e => q.errorFree && e.errorFree
+  | _, .opaqueOp op es => op.errorFree && es.errorFree
 
 /-- Whether every expression in a list is guaranteed never to raise a runtime error. -/
 def Exprs.errorFree {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
@@ -137,6 +138,12 @@ def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .letRel b body => b.errorFree && body.errorFree
   | _, .letRec _ _ _ _ => false
   | _, .relRef _ => true
+  | _, .opaquePlan op ps => op.errorFree && ps.errorFree
+
+/-- Whether every plan in a list is guaranteed never to raise a runtime error. -/
+def Plans.errorFree {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → Bool
+  | _, .nil => true
+  | _, .cons p ps => p.errorFree && ps.errorFree
 
 /-- Whether every row of a `values` plan is guaranteed never to raise a runtime error. -/
 def Rows.errorFree {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
@@ -264,6 +271,7 @@ def Expr.truthSet {Γ : Ctx D} (known : {t : D.Ty} → Var Γ t → TruthSet) :
   | _, .notDistinct _ _ => .notNull
   | _, .scalar _ _ => .any
   | _, .quant _ _ _ => .any
+  | _, .opaqueOp op es => if op.strict && es.anyNull known then .null else .any
 
 /-- Whether some expression of a list must be `NULL` whenever the list
 evaluates, given what is `known` about each variable. -/
@@ -420,6 +428,7 @@ def Plan.notNullColsWith (C : List (Constraint D)) {Γ : Ctx D} :
       match i.split with
       | .inl ck => n.contains (Cols.get cols ck)
       | .inr _ => false
+  | s, .opaquePlan _ _ => .ofFn s fun _ => false
 
 /-- The columns that are non-`NULL` in every row of a `values` plan: all of them
 when there is no row. -/
@@ -483,6 +492,7 @@ def Expr.respectsKeys {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .notDistinct a b => a.respectsKeys && b.respectsKeys
   | _, .scalar _ _ => false
   | _, .quant _ _ _ => false
+  | _, .opaqueOp (ts := ts) op es => op.deterministic && ts.all D.keyIsId && es.respectsKeys
 
 /-- Whether every expression in a list gives key-equal results on key-equal inputs. -/
 def Exprs.respectsKeys {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
@@ -526,6 +536,7 @@ def Expr.deterministic {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .scalar .errorOnMany q => q.deterministic
   | _, .scalar .anyRow _ => false
   | _, .quant _ q e => q.deterministic && e.deterministic
+  | _, .opaqueOp op es => op.deterministic && es.deterministic
 
 /-- Whether every expression in a list is guaranteed to have at most one outcome. -/
 def Exprs.deterministic {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
@@ -568,6 +579,12 @@ def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .letRel _ _ => false
   | _, .letRec _ _ _ _ => false
   | _, .relRef _ => true
+  | _, .opaquePlan op ps => op.deterministic && ps.deterministic
+
+/-- Whether every plan in a list is guaranteed to have at most one outcome. -/
+def Plans.deterministic {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → Bool
+  | _, .nil => true
+  | _, .cons p ps => p.deterministic && ps.deterministic
 
 /-- Whether every row of a `values` plan is guaranteed to have at most one outcome. -/
 def Rows.deterministic {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool

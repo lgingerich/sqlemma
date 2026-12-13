@@ -54,6 +54,7 @@ def Expr.subBound (size : String → Nat) {Γ : Ctx D} (rels : List Nat) :
   | _, .quant _ q e =>
     let (n, m) := Plan.rowBound size rels q
     max m (n * Expr.subBound size (0 :: rels) e)
+  | _, .opaqueOp _ es => Exprs.subBound size rels es
 
 /-- `Expr.subBound` over a list of expressions: the largest. -/
 def Exprs.subBound (size : String → Nat) {Γ : Ctx D} (rels : List Nat) :
@@ -141,6 +142,16 @@ def Plan.rowBound (size : String → Nat) {Γ : Ctx D} (rels : List Nat) :
   | _, .relRef v =>
     let n := rels.getD (RelVar.index v) 0
     (n, n)
+  | _, .opaquePlan _ ps => Plans.rowBound size rels ps
+
+/-- `Plan.rowBound` over a list of input plans. -/
+def Plans.rowBound (size : String → Nat) {Γ : Ctx D} (rels : List Nat) :
+    {ss : List (Schema D)} → Plans D Γ ss → Nat × Nat
+  | _, .nil => (0, 0)
+  | _, .cons p ps =>
+    let (a, ma) := Plan.rowBound size rels p
+    let (b, mb) := Plans.rowBound size rels ps
+    (a + b, max (a + b) (max ma mb))
 
 end
 

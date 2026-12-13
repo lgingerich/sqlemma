@@ -129,6 +129,7 @@ def run (maxRows : Nat) (st : State D) {params out : Schema D} (q : Query D para
   | .ok rows => pure rows
   | .error .sql => throw .error
   | .error .outOfFuel => throw (.tooLarge maxRows)
+  | .error .opaqueOp => throw (.unsupported "opaque operator")
 
 /-- The probes a `falsify` request selects: all of `probes` when it names none,
 else those whose name it lists, in registry order. A listed name that is no

@@ -386,6 +386,31 @@ def attachWinCol {s : Schema D} {ret : D.Ty}
     List (Option (D.Val ret)) :=
   indexed.map fun (idx, _) => (vals.find? (·.1 == idx)).elim none Prod.snd
 
+/-- An uninterpreted scalar operator / UDF (`SPEC.md` §4.2, §6.1).
+`args` and `ret` fix its type signature; `name` and `payload` identify it
+(opaque to the core); the Boolean flags declare semantic properties that every
+`Model` must respect (`Model.interpOp_errorFree`, `Model.interpOp_strict`,
+`Model.interpOp_deterministic`). -/
+structure OpaqueOp (D : Dialect) (args : Schema D) (ret : D.Ty) where
+  name          : String
+  payload       : String := ""
+  errorFree     : Bool   := false
+  strict        : Bool   := false
+  deterministic : Bool   := false
+  deriving DecidableEq, Repr
+
+/-- An uninterpreted relational operator (`SPEC.md` §4.2, §6.1).
+`ins` and `out` fix its input and output schemas; `name` and `payload` identify
+it (opaque to the core); the Boolean flags declare semantic properties that
+every `Model` must respect (`Model.interpPlan_errorFree`,
+`Model.interpPlan_deterministic`). -/
+structure OpaquePlan (D : Dialect) (ins : List (Schema D)) (out : Schema D) where
+  name          : String
+  payload       : String := ""
+  errorFree     : Bool   := false
+  deterministic : Bool   := false
+  deriving DecidableEq, Repr
+
 mutual
 
 /-- Scalar expressions of type `t` in context `Γ`. -/
@@ -418,6 +443,9 @@ inductive Expr (D : Dialect) : Ctx D → D.Ty → Type where
   and the enclosing context, combined over every row by the quantifier. -/
   | quant {Γ : Ctx D} {s : Schema D} :
       Quant → Plan D Γ s → Expr D (.row s :: Γ) D.boolTy → Expr D Γ D.boolTy
+  /-- An uninterpreted scalar operator / UDF applied to arguments (`SPEC.md` §4.2). -/
+  | opaqueOp {Γ : Ctx D} {ts : Schema D} {t : D.Ty} :
+      OpaqueOp D ts t → Exprs D Γ ts → Expr D Γ t
 
 /-- A list of expressions with types `ts`. -/
 inductive Exprs (D : Dialect) : Ctx D → Schema D → Type where
@@ -466,6 +494,15 @@ inductive Plan (D : Dialect) : Ctx D → Schema D → Type where
       Plan D Γ a → Plan D (.rel a :: Γ) a → Plan D (.rel a :: Γ) s → Plan D Γ s
   /-- The rows bound to a relation variable. -/
   | relRef {Γ : Ctx D} {s : Schema D} : RelVar Γ s → Plan D Γ s
+  /-- An uninterpreted relational operator over a list of input plans (`SPEC.md` §4.2). -/
+  | opaquePlan {Γ : Ctx D} {ins : List (Schema D)} {out : Schema D} :
+      OpaquePlan D ins out → Plans D Γ ins → Plan D Γ out
+
+/-- A list of relational plans with output schemas `ss` (`SPEC.md` §4.2, §4.3). -/
+inductive Plans (D : Dialect) : Ctx D → List (Schema D) → Type where
+  | nil {Γ : Ctx D} : Plans D Γ []
+  | cons {Γ : Ctx D} {s : Schema D} {ss : List (Schema D)} :
+      Plan D Γ s → Plans D Γ ss → Plans D Γ (s :: ss)
 
 /-- The rows of a `values` plan. -/
 inductive Rows (D : Dialect) : Ctx D → Schema D → Type where

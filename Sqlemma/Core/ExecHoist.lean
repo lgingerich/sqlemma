@@ -122,6 +122,7 @@ theorem execE_rename (env : D.Env) (db : DB D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'
     simp only [Expr.rename, execE, exec_rename env db h fuel q]
     congr 1; funext rows; congr 2; funext r
     rw [execE_rename env db (h.lift_row r) fuel e]
+  | _, .opaqueOp _ _ => rfl
 
 /-- Executing a renamed expression list under an agreeing valuation gives the same
 result. -/
@@ -215,6 +216,7 @@ theorem exec_rename (env : D.Env) (db : DB D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
     | scalar => simp only [Plan.rename, exec, exec_rename env db h fuel p]
     | keys _ => simp only [Plan.rename, exec, exec_rename env db h fuel p]
   | _, .window p _ => by simp only [Plan.rename, exec, exec_rename env db h fuel p]
+  | _, .opaquePlan _ _ => rfl
 
 /-- Executing renamed `VALUES` rows under an agreeing valuation gives the same result. -/
 theorem execRows_rename (env : D.Env) (db : DB D) {Γ Γ' : Ctx D} {ρ : Ren Γ Γ'}
@@ -287,6 +289,7 @@ theorem execE_hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {s : Schema D}
     simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel a, execE_hoist env db ρ r fuel b]
   | _, .scalar _ q => by simp only [Expr.hoist, execE, exec_hoistSub env db ρ r q fuel]
   | _, .quant _ q _ => by simp only [Expr.hoist, execE, exec_hoistSub env db ρ r q fuel]
+  | _, .opaqueOp _ _ => by simp only [Expr.hoist, execE]
 
 /-- `Exprs.hoist ρ` executes, on any row extending `ρ`, as the list does. -/
 theorem execEs_hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {s : Schema D}
@@ -356,5 +359,6 @@ theorem exec_hoist (env : D.Env) (db : DB D) {Γ : Ctx D} (ρ : Valuation D Γ) 
     | scalar => simp only [Plan.hoist, exec, exec_hoist env db ρ fuel p]
     | keys _ => simp only [Plan.hoist, exec, exec_hoist env db ρ fuel p]
   | _, .window p _ => by simp only [Plan.hoist, exec, exec_hoist env db ρ fuel p]
+  | _, .opaquePlan _ _ => by simp only [Plan.hoist, exec]
 
 end Sqlemma

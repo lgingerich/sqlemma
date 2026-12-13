@@ -56,6 +56,24 @@ private theorem applyResult_map_eq_applied {Γ₁ Γ₂ : Ctx D} {s₁ s₂ : Sc
   | noMatch => cases h
   | badPath => cases h
 
+private theorem applyAtPlans_sound {C : List (Constraint D)} {Γ : Ctx D} {out : Schema D}
+    {f : {s : Schema D} → Plan D Γ s → ApplyResult D Γ s}
+    (hf : ∀ {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      f p = .applied q g → Rel g C p q) :
+    ∀ (idx : Nat) {ss : List (Schema D)} (ps : Plans D Γ ss)
+      (rebuild : Plans D Γ ss → Plan D Γ out)
+      (_hcongr : ∀ {g : Guarantee} {ps₁ ps₂ : Plans D Γ ss},
+        Plans.Rel g C ps₁ ps₂ → Rel g C (rebuild ps₁) (rebuild ps₂))
+      {q : Plan D Γ out} {g : Guarantee},
+      applyAtPlans f idx ps rebuild = .applied q g → Rel g C (rebuild ps) q
+  | _, _, .nil, _, _, _, _, h => by simp only [applyAtPlans] at h; cases h
+  | 0, _, .cons p ps, rebuild, hcongr, _, g, h => by
+    obtain ⟨p', hp', rfl⟩ := applyResult_map_eq_applied h
+    exact hcongr (evalPlans_congr (hf hp') (Plans.Rel.refl g C ps))
+  | idx + 1, _, .cons p ps, rebuild, hcongr, _, g, h =>
+    applyAtPlans_sound hf idx ps (fun ps' => rebuild (.cons p ps'))
+      (fun hps => hcongr (evalPlans_congr (Rel.refl _ C p) hps)) h
+
 /-- If rule `r` is sound under constraints `C`, then applying `r` at any `path`
 in a plan satisfies the returned guarantee `g` (`SPEC.md` §8.3). -/
 theorem applyAt_sound [LawfulDialect D] {C : List (Constraint D)} {r : Rule D}
@@ -107,6 +125,8 @@ theorem applyAt_sound [LawfulDialect D] {C : List (Constraint D)} {r : Rule D}
       exact letRel_congr (Rel.refl g C _) (applyAt_sound hr rest hbody')
     · obtain ⟨body', hbody', rfl⟩ := applyResult_map_eq_applied h
       exact letRec_congr _ (Rel.refl g C _) (Rel.refl g C _) (applyAt_sound hr rest hbody')
+    · exact applyAtPlans_sound (fun h' => applyAt_sound hr rest h') _ _ _
+        (fun hps => opaquePlan_congr _ hps) h
 
 /-- Every entry in `catalog C` satisfies the guarantee it emits under `C`
 (`SPEC.md` §8.3, §13 item 7). -/

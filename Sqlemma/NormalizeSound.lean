@@ -72,6 +72,23 @@ private theorem orElse_eq_some {α : Type} {o : Option α} {f : Unit → Option 
   | none => exact Or.inr h
   | some _ => exact Or.inl h
 
+private theorem stepPhasePlans_sound {C : List (Constraint D)} {level : Guarantee} {Γ : Ctx D}
+    {f : {s : Schema D} → Plan D Γ s → Option (Plan D Γ s × TraceStep)}
+    (hf : ∀ {s : Schema D} {p q : Plan D Γ s} {t : TraceStep},
+      f p = some (q, t) → Rel level C p q) :
+    ∀ (idx : Nat) {ss : List (Schema D)} {ps ps' : Plans D Γ ss} {t : TraceStep},
+      stepPhasePlans f idx ps = some (ps', t) → Plans.Rel level C ps ps'
+  | _, _, .nil, _, _, h => by cases h
+  | idx, _, .cons p ps, _, _, h => by
+    simp only [stepPhasePlans] at h
+    rcases orElse_eq_some h with hp | hps
+    · obtain ⟨⟨p', _⟩, hp', heq⟩ := Option.map_eq_some_iff.mp hp
+      cases heq
+      exact evalPlans_congr (hf hp') (Plans.Rel.refl level C ps)
+    · obtain ⟨⟨ps', _⟩, hps', heq⟩ := Option.map_eq_some_iff.mp hps
+      cases heq
+      exact evalPlans_congr (Rel.refl level C p) (stepPhasePlans_sound hf (idx + 1) hps')
+
 /-- `stepPhase` returns a plan related to its input at `level`. -/
 theorem stepPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
     (names : List String) :
@@ -159,6 +176,11 @@ theorem stepPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Gua
             cases heq
             exact letRec_congr all (Rel.refl level C base) (Rel.refl level C step)
               (stepPhase_sound names depth hbody')
+      | opaquePlan op ps =>
+        obtain ⟨⟨ps', _⟩, hps', heq⟩ := Option.map_eq_some_iff.mp hchild
+        cases heq
+        exact opaquePlan_congr op
+          (stepPhasePlans_sound (fun h' => stepPhase_sound names depth h') 0 hps')
 
 /-- `runPhase` returns a plan related to its input at `level`. -/
 theorem runPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}

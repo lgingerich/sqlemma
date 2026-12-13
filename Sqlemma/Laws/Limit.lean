@@ -310,6 +310,7 @@ private theorem pullThroughExprs_cmpVal {M : Model D} {Γ : Ctx D} {ρ : Valuati
   | notDistinct _ _ => cases hp
   | scalar _ _ => cases hp
   | quant _ _ _ => cases hp
+  | opaqueOp _ _ => cases hp
 
 private theorem pullSortKeys_cmpRows {M : Model D} {Γ : Ctx D} {ρ : Valuation D Γ}
     {s ts : Schema D} (es : Exprs D (.row s :: Γ) ts) :

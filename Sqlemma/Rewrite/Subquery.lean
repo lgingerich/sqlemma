@@ -118,6 +118,7 @@ def Expr.extractSub : {Γ : Ctx D} → {t : D.Ty} → Expr D Γ t →
   | _, _, .scalar .anyRow _ => none
   | _, _, .quant .any q e => some ⟨_, .quant .any q e, .var (.here .here)⟩
   | _, _, .quant .all q e => some ⟨_, .quant .any q (.not e), .not (.var (.here .here))⟩
+  | _, _, .opaqueOp op es => (Exprs.extractSub es).map fun ⟨u, sub, es'⟩ => ⟨u, sub, .opaqueOp op es'⟩
 
 /-- The first subquery in a strict position of a list of expressions, from the
 left (`Expr.extractSub`), and the list with it replaced by the new frame's

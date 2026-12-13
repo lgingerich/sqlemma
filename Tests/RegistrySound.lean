@@ -105,7 +105,7 @@ private theorem probeSound_ofPredicateLaw [LawfulDialect D] {C : List (Constrain
     cases hpair
     exact join_congr k (Rel.refl g C l) (Rel.refl g C r) (hf c x y hxy)
   | scan _ | values _ | project _ _ | distinct _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _
-      | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ =>
+      | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ | opaquePlan _ _ =>
     cases hmem
 
 /-- Every probe in `Sqlemma.Runner.rules` is sound. -/
@@ -236,7 +236,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
       cases h
       exact filter_partition p₀ e
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _
-      | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ => cases h
+      | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
     cases p with
     | filter p₀ e =>
@@ -249,7 +249,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         cases h
         exact filter_partition_refines p₀ e (Expr.errorFree_sound hne)
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _
-      | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ => cases h
+      | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
     cases p with
     | filter p₀ e =>
@@ -264,7 +264,7 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
         exact filter_partition_equiv p₀ e (Expr.errorFree_sound hne.1)
           (Expr.deterministic_sound hne.2.1) (Plan.deterministic_sound hne.2.2)
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _
-      | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ => cases h
+      | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
 
 /-- Every probe in `Sqlemma.Runner.probes` satisfies the guarantee it claims. -/
 theorem registry_probes_sound [LawfulDialect D] {C : List (Constraint D)} :

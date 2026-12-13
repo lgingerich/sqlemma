@@ -418,10 +418,10 @@ theorem leftJoinToInner_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       | inner | full | semi | anti | antiNA | mark | mark2 | single => cases h
     | scan _ | values _ | filter _ _ | project _ _ | distinct _ | setOp _ _ _ _
       | limit _ _ _ _ | aggregate _ _ _ | window _ _ | depJoin _ _ _ _ | letRel _ _
-      | letRec _ _ _ _ | relRef _ => cases h
+      | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
   | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _
     | limit _ _ _ _ | aggregate _ _ _ | window _ _ | depJoin _ _ _ _ | letRel _ _
-    | letRec _ _ _ _ | relRef _ => cases h
+    | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
 
 /-- Soundness of `fullJoinToLeft`. -/
 theorem fullJoinToLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -451,9 +451,23 @@ theorem fullJoinToLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
       | inner | left | semi | anti | antiNA | mark | mark2 | single => cases h
     | scan _ | values _ | filter _ _ | project _ _ | distinct _ | setOp _ _ _ _
       | limit _ _ _ _ | aggregate _ _ _ | window _ _ | depJoin _ _ _ _ | letRel _ _
-      | letRec _ _ _ _ | relRef _ => cases h
+      | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
   | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _
     | limit _ _ _ _ | aggregate _ _ _ | window _ _ | depJoin _ _ _ _ | letRel _ _
-    | letRec _ _ _ _ | relRef _ => cases h
+    | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
+
+/-- Concrete example (M7.1): `LEFT JOIN` reduces to `INNER JOIN` at `Equiv` under
+a filter applying a strict, error-free opaque UDF to a right-side column. -/
+example [LawfulDialect D] (t : D.Ty) :
+    let l : Table D := ⟨"l", [t]⟩
+    let r : Table D := ⟨"r", [t]⟩
+    let op : OpaqueOp D [t] D.boolTy :=
+      { name := "strict_udf", errorFree := true, strict := true, deterministic := true }
+    let e : Expr D [.row (l.schema ++ r.schema)] D.boolTy :=
+      .opaqueOp op (.cons (.var (.here (Col.inr Col.here))) .nil)
+    Equiv (Γ := []) []
+      (.filter (.join .left (.scan l) (.scan r) (.lit (some (D.ofBool true)))) e)
+      (.filter (.join .inner (.scan l) (.scan r) (.lit (some (D.ofBool true)))) e) :=
+  left_join_to_inner_equiv _ _ _ _ .here (Expr.nullRejects_sound rfl) (Expr.errorFree_sound rfl)
 
 end Sqlemma

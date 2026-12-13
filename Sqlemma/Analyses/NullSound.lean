@@ -217,6 +217,17 @@ private theorem evalE_truthSet [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ 
     exact TruthSet.has_notNull _
   | _, .scalar _ _, _, _ => TruthSet.has_any _
   | _, .quant _ _ _, _, _ => TruthSet.has_any _
+  | _, .opaqueOp op es, x, hx => by
+    obtain ⟨xs, hxs, hfx⟩ := Outcomes.ok_mem_bind.mp hx
+    simp only [Expr.truthSet]
+    split
+    · rename_i h
+      simp only [Bool.and_eq_true] at h
+      have hnull := evalEs_anyNull M hτ hρ es xs hxs h.2
+      rw [M.interpOp_strict op xs h.1 hnull] at hfx
+      cases Outcomes.ok_mem_pure.mp hfx
+      rfl
+    · exact TruthSet.has_any _
 
 /-- If `es.anyNull` holds, every row `es` can evaluate to has a `NULL`. -/
 private theorem evalEs_anyNull [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ : Valuation D Γ}
@@ -637,6 +648,9 @@ theorem eval_notNullColsWith [LawfulDialect D] (C : List (Constraint D)) (M : Mo
       obtain ⟨r₀, hr₀, hr₀sel⟩ := Multiset.mem_map.mp (hrep.1 kv hkv)
       rw [← Col.eq_inl_of_split i hs, Row.get_append_inl, ← hr₀sel, Row.get_select]
       exact eval_notNullColsWith C M hM ρ p b₀ hb₀ r₀ hr₀ t (Cols.get cols ck) h
+  | _, .opaquePlan _ _, _, _, _, _, _, _, h => by
+    simp only [Plan.notNullColsWith, ColSet.contains_ofFn] at h
+    cases h
 
 /-- No row of a `values` plan is `NULL` at a column of `rs.notNullCols`. -/
 theorem evalRows_notNullCols [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :

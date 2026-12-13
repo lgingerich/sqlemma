@@ -259,6 +259,14 @@ def Expr.beq {Γ : Ctx D} {t : D.Ty} (e₁ e₂ : Expr D Γ t) : Bool :=
         | rfl => decide (k₁ = k₂) && Plan.beq q₁ q₂ && Expr.beq e₁' e₂'
       else false
     | _ => false
+  | .opaqueOp (ts := ts₁) op₁ es₁ =>
+    match e₂ with
+    | .opaqueOp (ts := ts₂) op₂ es₂ =>
+      if h : ts₁ = ts₂ then
+        match h with
+        | rfl => decide (op₁ = op₂) && Exprs.beq es₁ es₂
+      else false
+    | _ => false
 termination_by structural e₁
 
 /-- Structural syntactic equality on expression lists. -/
@@ -405,7 +413,28 @@ def Plan.beq {Γ : Ctx D} {s₁ s₂ : Schema D} (p₁ : Plan D Γ s₁) (p₂ :
         | rfl => decide (v₁ = v₂)
       else false
     | _ => false
+  | .opaquePlan (ins := ins₁) op₁ ps₁ =>
+    match p₂ with
+    | .opaquePlan (ins := ins₂) op₂ ps₂ =>
+      if hs : s₁ = s₂ then
+        if hins : ins₁ = ins₂ then
+          match hs, hins with
+          | rfl, rfl => decide (op₁ = op₂) && Plans.beq ps₁ ps₂
+        else false
+      else false
+    | _ => false
 termination_by structural p₁
+
+/-- Structural syntactic equality on plan lists. -/
+def Plans.beq {Γ : Ctx D} {ss : List (Schema D)} (ps₁ ps₂ : Plans D Γ ss) : Bool :=
+  match ps₁ with
+  | .nil =>
+    match ps₂ with
+    | .nil => true
+  | .cons p₁ ps₁ =>
+    match ps₂ with
+    | .cons p₂ ps₂ => Plan.beq p₁ p₂ && Plans.beq ps₁ ps₂
+termination_by structural ps₁
 
 /-- Structural syntactic equality on `values` row lists. -/
 def Rows.beq {Γ : Ctx D} {s : Schema D} (rs₁ rs₂ : Rows D Γ s) : Bool :=
@@ -454,6 +483,9 @@ theorem Expr.beq_refl : {Γ : Ctx D} → {t : D.Ty} → (e : Expr D Γ t) → Ex
     exact Plan.beq_refl q
   | _, _, .quant _ q e => by
     simp only [Expr.beq, dite_true, decide_true, Bool.true_and, Plan.beq_refl q, Expr.beq_refl e]
+  | _, _, .opaqueOp _ es => by
+    simp only [Expr.beq, dite_true, decide_true, Bool.true_and]
+    exact Exprs.beq_refl es
 
 /-- `Exprs.beq` is reflexive. -/
 theorem Exprs.beq_refl : {Γ : Ctx D} → {ts : Schema D} → (es : Exprs D Γ ts) →
@@ -495,6 +527,16 @@ theorem Plan.beq_refl : {Γ : Ctx D} → {s : Schema D} → (p : Plan D Γ s) �
     simp only [Plan.beq, dite_true, decide_true,
       Plan.beq_refl base, Plan.beq_refl step, Plan.beq_refl body, Bool.and_self]
   | _, _, .relRef _ => by simp only [Plan.beq, dite_true, decide_true]
+  | _, _, .opaquePlan _ ps => by
+    simp only [Plan.beq, dite_true, decide_true, Bool.true_and]
+    exact Plans.beq_refl ps
+
+/-- `Plans.beq` is reflexive. -/
+theorem Plans.beq_refl : {Γ : Ctx D} → {ss : List (Schema D)} → (ps : Plans D Γ ss) →
+    Plans.beq ps ps = true
+  | _, _, .nil => rfl
+  | _, _, .cons p ps => by
+    simp only [Plans.beq, Plan.beq_refl p, Plans.beq_refl ps, Bool.and_self]
 
 /-- `Rows.beq` is reflexive. -/
 theorem Rows.beq_refl : {Γ : Ctx D} → {s : Schema D} → (rs : Rows D Γ s) →
@@ -608,6 +650,16 @@ theorem Expr.eq_of_beq {Γ : Ctx D} {t : D.Ty} (e₁ : Expr D Γ t) :
         simp only [Bool.and_eq_true, decide_eq_true_eq] at h
         have hq : q₁ = q₂ := Plan.eq_of_beq_aux q₁ q₂ rfl h.1.2
         rw [h.1.1, hq, Expr.eq_of_beq e₁' e₂' h.2]
+      · cases h
+    | _ => simp only [Expr.beq, Bool.false_eq_true] at h
+  | .opaqueOp op₁ es₁ => fun e₂ h => by
+    cases e₂ with
+    | opaqueOp op₂ es₂ =>
+      simp only [Expr.beq] at h
+      split at h
+      · rename_i hts; cases hts
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        rw [h.1, Exprs.eq_of_beq es₁ es₂ h.2]
       · cases h
     | _ => simp only [Expr.beq, Bool.false_eq_true] at h
 termination_by structural e₁
@@ -791,7 +843,31 @@ theorem Plan.eq_of_beq_aux {Γ : Ctx D} {s₁ s₂ : Schema D} (p₁ : Plan D Γ
       simp only [Plan.beq, dite_true, decide_eq_true_eq] at h
       rw [h]
     | _ => simp only [Plan.beq, Bool.false_eq_true] at h
+  | .opaquePlan op₁ ps₁ => fun p₂ hs h => by
+    subst s₂
+    cases p₂ with
+    | opaquePlan op₂ ps₂ =>
+      simp only [Plan.beq, dite_true] at h
+      split at h
+      · rename_i hins; cases hins
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at h
+        rw [h.1, Plans.eq_of_beq ps₁ ps₂ h.2]
+      · cases h
+    | _ => simp only [Plan.beq, Bool.false_eq_true] at h
 termination_by structural p₁
+
+/-- `Plans.beq` implies equality. -/
+theorem Plans.eq_of_beq {Γ : Ctx D} {ss : List (Schema D)} (ps₁ : Plans D Γ ss) :
+    (ps₂ : Plans D Γ ss) → Plans.beq ps₁ ps₂ = true → ps₁ = ps₂ :=
+  match ps₁ with
+  | .nil => fun ps₂ _ => by cases ps₂; rfl
+  | .cons p₁ ps₁ => fun ps₂ h => by
+    cases ps₂ with
+    | cons p₂ ps₂ =>
+      simp only [Plans.beq, Bool.and_eq_true] at h
+      have hp : p₁ = p₂ := Plan.eq_of_beq_aux p₁ p₂ rfl h.1
+      rw [hp, Plans.eq_of_beq ps₁ ps₂ h.2]
+termination_by structural ps₁
 
 /-- `Rows.beq` implies equality. -/
 theorem Rows.eq_of_beq {Γ : Ctx D} {s : Schema D} (rs₁ : Rows D Γ s) :
@@ -827,6 +903,10 @@ instance {Γ : Ctx D} {ts : Schema D} : DecidableEq (Exprs D Γ ts) := fun a b =
 instance {Γ : Ctx D} {s : Schema D} : DecidableEq (Plan D Γ s) := fun a b =>
   if h : Plan.beq a b = true then isTrue (Plan.eq_of_beq a b h)
   else isFalse fun hab => h (hab ▸ Plan.beq_refl a)
+
+instance {Γ : Ctx D} {ss : List (Schema D)} : DecidableEq (Plans D Γ ss) := fun a b =>
+  if h : Plans.beq a b = true then isTrue (Plans.eq_of_beq a b h)
+  else isFalse fun hab => h (hab ▸ Plans.beq_refl a)
 
 instance {Γ : Ctx D} {s : Schema D} : DecidableEq (Rows D Γ s) := fun a b =>
   if h : Rows.beq a b = true then isTrue (Rows.eq_of_beq a b h)

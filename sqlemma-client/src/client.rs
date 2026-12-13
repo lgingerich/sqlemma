@@ -112,8 +112,9 @@ struct Process {
 }
 
 impl Process {
-    fn spawn(path: &FsPath) -> Result<Self, ClientError> {
+    fn spawn(path: &FsPath, args: &[&str]) -> Result<Self, ClientError> {
         let mut child = Command::new(path)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -211,9 +212,20 @@ pub struct Client {
 }
 
 impl Client {
-    /// Spawn `sqlemma-api` at `bin`, perform the `hello` handshake, and verify [`API_VERSION`].
+    /// Spawn `sqlemma-api` at `bin` using its default dialect (`postgres`), perform
+    /// the `hello` handshake, and verify [`API_VERSION`].
     pub fn spawn(bin: impl AsRef<FsPath>) -> Result<Self, ClientError> {
-        let mut process = Process::spawn(bin.as_ref())?;
+        Self::spawn_with_args(bin.as_ref(), &[])
+    }
+
+    /// Spawn `sqlemma-api` at `bin` with `--dialect <dialect>` (e.g. `"postgres"` or
+    /// `"datafusion"`), perform the `hello` handshake, and verify [`API_VERSION`].
+    pub fn spawn_with_dialect(bin: impl AsRef<FsPath>, dialect: &str) -> Result<Self, ClientError> {
+        Self::spawn_with_args(bin.as_ref(), &["--dialect", dialect])
+    }
+
+    fn spawn_with_args(bin: &FsPath, args: &[&str]) -> Result<Self, ClientError> {
+        let mut process = Process::spawn(bin, args)?;
 
         let handshake = (|| -> Result<HelloInfo, ClientError> {
             let info = expect_response!(process.roundtrip(&WireRequest::Hello)?, Hello, "hello")?;

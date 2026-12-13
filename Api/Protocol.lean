@@ -4,8 +4,8 @@ import Sqlemma.Normalize
 /-!
 # Public API wire protocol (`sqlemma-api`)
 
-Versioned (`apiVersion = 1`) JSON-lines request and response types for the
-public `sqlemma-api` executable (`SPEC.md` §11, §12 M7.2).
+Versioned (`apiVersion = 1`) dialect-polymorphic JSON-lines request and response
+types for the public `sqlemma-api` executable (`SPEC.md` §11, §12 M7.2, M8.2).
 
 Requests are dispatched by `"op"` and reject any unknown field (`onlyFields`).
 Responses are single-key JSON objects whose top-level key identifies the
@@ -20,22 +20,22 @@ open Lean (Json)
 /-- The version of the public API wire protocol. -/
 def apiVersion : Nat := 1
 
-/-- A closed `Postgres` plan packaged with its output schema. -/
-abbrev ClosedPlan := Σ s : Schema Postgres, Plan Postgres [] s
+/-- A closed `D` plan packaged with its output schema. -/
+abbrev ClosedPlan (D : Dialect) := Σ s : Schema D, Plan D [] s
 
-/-- A request to `sqlemma-api`. -/
-inductive Request where
+/-- A request to `sqlemma-api` for dialect `D`. -/
+inductive Request (D : Dialect) where
   | hello
   | catalog
-  | normalize (constraints : List (Constraint Postgres)) (plan : ClosedPlan)
+  | normalize (constraints : List (Constraint D)) (plan : ClosedPlan D)
       (level : Guarantee) (fuel : Nat)
-  | checkEquiv (constraints : List (Constraint Postgres))
-      (planA planB : ClosedPlan) (fuel : Nat)
-  | applyAt (constraints : List (Constraint Postgres)) (plan : ClosedPlan)
+  | checkEquiv (constraints : List (Constraint D))
+      (planA planB : ClosedPlan D) (fuel : Nat)
+  | applyAt (constraints : List (Constraint D)) (plan : ClosedPlan D)
       (path : Path) (rule : String)
-  | verifyTrace (constraints : List (Constraint Postgres))
-      (before after : ClosedPlan) (trace : List (Path × String))
-  | expand (constraints : List (Constraint Postgres)) (plan : ClosedPlan)
+  | verifyTrace (constraints : List (Constraint D))
+      (before after : ClosedPlan D) (trace : List (Path × String))
+  | expand (constraints : List (Constraint D)) (plan : ClosedPlan D)
       (path : Path) (groups : List RuleGroup)
 
 /-- A catalog summary entry returned by `catalog`. -/
@@ -48,33 +48,35 @@ structure PlanAnalyses where
   errorFree : Bool
   deterministic : Bool
 
-/-- A response from `sqlemma-api`. -/
-inductive Response where
+/-- A response from `sqlemma-api` for dialect `D`. -/
+inductive Response (D : Dialect) where
   | hello (version : Nat) (dialect : String) (ruleCount : Nat)
   | catalog (items : List CatalogItem)
-  | normalized (plan : ClosedPlan) (guarantee : Guarantee)
+  | normalized (plan : ClosedPlan D) (guarantee : Guarantee)
       (trace : List TraceStep) (analyses : PlanAnalyses)
   | equiv (result : EquivResult) (traceA traceB : List TraceStep)
-  | applied (plan : ClosedPlan) (guarantee : Guarantee)
+  | applied (plan : ClosedPlan D) (guarantee : Guarantee)
   | appliedNoMatch
   | appliedBadPath
   | verified (result : VerifyTraceResult)
-  | expanded {s : Schema Postgres} (moves : List (Move Postgres [] s))
+  | expanded {s : Schema D} (moves : List (Move D [] s))
   | error (message : String)
 
 /-! ## Request decoding -/
 
-/-- Decode a list of `Constraint Postgres` from a JSON array. -/
-def decodeConstraints (j : Json) : DecodeM (List (Constraint Postgres)) := do
-  (← reqElems j).mapM decodeConstraint
+/-- Decode a list of `Constraint D` from a JSON array. -/
+def decodeConstraints {D : Dialect} (C : DialectCodec D) (j : Json) :
+    DecodeM (List (Constraint D)) := do
+  (← reqElems j).mapM (decodeConstraint C)
 
 /-- Decode one `(path, rule)` trace entry for `verifyTrace`. -/
 def decodeVerifyStep (j : Json) : DecodeM (Path × String) := do
   onlyFields "a trace step" j ["path", "rule"]
   pure (← decodePath (← reqField j "path"), ← reqStr j "rule")
 
-/-- Decode a `Request` from a parsed JSON value, rejecting unknown fields. -/
-def decodeRequest (fuel : Nat) (j : Json) : DecodeM Request := do
+/-- Decode a `Request D` from a parsed JSON value, rejecting unknown fields. -/
+def decodeRequest {D : Dialect} (C : DialectCodec D) (fuel : Nat) (j : Json) :
+    DecodeM (Request D) := do
   let op ← reqStr j "op"
   let only (extra : List String) : DecodeM Unit := onlyFields s!"request `{op}`" j ("op" :: extra)
   match op with
@@ -86,44 +88,44 @@ def decodeRequest (fuel : Nat) (j : Json) : DecodeM Request := do
     pure .catalog
   | "normalize" =>
     only ["constraints", "plan", "level", "fuel"]
-    let cs ← decodeConstraints (← reqField j "constraints")
-    let plan ← decodePlan fuel [] (← reqField j "plan")
+    let cs ← decodeConstraints C (← reqField j "constraints")
+    let plan ← decodePlan C fuel [] (← reqField j "plan")
     let level ← decodeGuarantee (← reqField j "level")
     let f ← reqNat j "fuel"
     pure (.normalize cs plan level f)
   | "checkEquiv" =>
     only ["constraints", "planA", "planB", "fuel"]
-    let cs ← decodeConstraints (← reqField j "constraints")
-    let planA ← decodePlan fuel [] (← reqField j "planA")
-    let planB ← decodePlan fuel [] (← reqField j "planB")
+    let cs ← decodeConstraints C (← reqField j "constraints")
+    let planA ← decodePlan C fuel [] (← reqField j "planA")
+    let planB ← decodePlan C fuel [] (← reqField j "planB")
     let f ← reqNat j "fuel"
     pure (.checkEquiv cs planA planB f)
   | "applyAt" =>
     only ["constraints", "plan", "path", "rule"]
-    let cs ← decodeConstraints (← reqField j "constraints")
-    let plan ← decodePlan fuel [] (← reqField j "plan")
+    let cs ← decodeConstraints C (← reqField j "constraints")
+    let plan ← decodePlan C fuel [] (← reqField j "plan")
     let path ← decodePath (← reqField j "path")
     let rule ← reqStr j "rule"
     pure (.applyAt cs plan path rule)
   | "verifyTrace" =>
     only ["constraints", "before", "after", "trace"]
-    let cs ← decodeConstraints (← reqField j "constraints")
-    let before ← decodePlan fuel [] (← reqField j "before")
-    let after ← decodePlan fuel [] (← reqField j "after")
+    let cs ← decodeConstraints C (← reqField j "constraints")
+    let before ← decodePlan C fuel [] (← reqField j "before")
+    let after ← decodePlan C fuel [] (← reqField j "after")
     let trace ← (← reqElems (← reqField j "trace")).mapM decodeVerifyStep
     pure (.verifyTrace cs before after trace)
   | "expand" =>
     only ["constraints", "plan", "path", "groups"]
-    let cs ← decodeConstraints (← reqField j "constraints")
-    let plan ← decodePlan fuel [] (← reqField j "plan")
+    let cs ← decodeConstraints C (← reqField j "constraints")
+    let plan ← decodePlan C fuel [] (← reqField j "plan")
     let path ← decodePath (← reqField j "path")
     let groups ← (← reqElems (← reqField j "groups")).mapM decodeRuleGroup
     pure (.expand cs plan path groups)
   | _ => throw s!"unknown op `{op}`"
 
 /-- Parse one JSON request line using its length as the recursion fuel. -/
-def parseRequest (line : String) : DecodeM Request := do
-  decodeRequest line.length (← Json.parse line)
+def parseRequest {D : Dialect} (C : DialectCodec D) (line : String) : DecodeM (Request D) := do
+  decodeRequest C line.length (← Json.parse line)
 
 /-! ## Response encoding -/
 
@@ -139,17 +141,17 @@ def encodeEquivResult : EquivResult → Json
   | .equal => .str "equal"
   | .unknown => .str "unknown"
 
-/-- Encode a `Move Postgres [] s`. -/
-def encodeMove {s : Schema Postgres} (m : Move Postgres [] s) : Json :=
+/-- Encode a `Move D [] s`. -/
+def encodeMove {D : Dialect} (C : DialectCodec D) {s : Schema D} (m : Move D [] s) : Json :=
   Json.mkObj [
     ("rule", .str m.rule),
     ("group", encodeRuleGroup m.group),
     ("path", encodePath m.path),
-    ("plan", encodePlan m.plan),
+    ("plan", encodePlan C m.plan),
     ("guarantee", encodeGuarantee m.guarantee)]
 
-/-- Encode a `Response` as a single-key JSON object. -/
-def Response.toJson : Response → Json
+/-- Encode a `Response D` as a single-key JSON object. -/
+def Response.toJson {D : Dialect} (C : DialectCodec D) : Response D → Json
   | .hello version dialect ruleCount =>
     Json.mkObj [("hello", Json.mkObj [
       ("apiVersion", encodeNat version),
@@ -160,7 +162,7 @@ def Response.toJson : Response → Json
       Json.mkObj [("name", .str i.name), ("group", encodeRuleGroup i.group)]).toArray)]
   | .normalized ⟨_, p⟩ g trace analyses =>
     Json.mkObj [("normalized", Json.mkObj [
-      ("plan", encodePlan p),
+      ("plan", encodePlan C p),
       ("guarantee", encodeGuarantee g),
       ("trace", .arr (trace.map encodeTraceStep).toArray),
       ("analyses", Json.mkObj [
@@ -174,7 +176,7 @@ def Response.toJson : Response → Json
   | .applied ⟨_, p⟩ g =>
     Json.mkObj [("applied", Json.mkObj [
       ("status", .str "applied"),
-      ("plan", encodePlan p),
+      ("plan", encodePlan C p),
       ("guarantee", encodeGuarantee g)])]
   | .appliedNoMatch =>
     Json.mkObj [("applied", Json.mkObj [("status", .str "noMatch")])]
@@ -191,7 +193,7 @@ def Response.toJson : Response → Json
       ("reason", .str reason)])]
   | .expanded moves =>
     Json.mkObj [("expanded", Json.mkObj [
-      ("moves", .arr (moves.map encodeMove).toArray)])]
+      ("moves", .arr (moves.map (encodeMove C)).toArray)])]
   | .error msg =>
     Json.mkObj [("error", .str msg)]
 

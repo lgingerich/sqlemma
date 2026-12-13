@@ -1,7 +1,9 @@
 import Api.Handler
+import Api.PostgresCodec
+import Api.DataFusionCodec
 
 /-!
-# `#guard` tests for M7.2 (`RuleGroup`, `verifyTrace`, `expandAt`, `Api.Codec`, `Api.Handler`)
+# `#guard` tests for M7.2 & M8.2 (`RuleGroup`, `verifyTrace`, `expandAt`, `Api.Codec`, `PostgresCodec`, `DataFusionCodec`, `Api.Handler`)
 -/
 
 namespace Sqlemma.Tests.Api
@@ -80,17 +82,17 @@ private def joinPlan : Plan P [] [.int, .text, .int, .bool] :=
 
 /-- Round-trip a closed `Plan Postgres [] s` through JSON text and check exact `DecidableEq`. -/
 private def roundTripPlan {s : Schema P} (p : Plan P [] s) : Bool :=
-  let text := (encodePlan p).compress
-  match Json.parse text >>= decodePlan text.length [] with
+  let text := (encodePlan postgresCodec p).compress
+  match Json.parse text >>= decodePlan postgresCodec text.length [] with
   | .ok ⟨s', p'⟩ =>
     if h : s' = s then (h ▸ p') == p else false
   | .error _ => false
 
 /-- Round-trip a `Constraint Postgres` through JSON text (encode → parse → decode → re-encode). -/
 private def roundTripConstraint (c : Constraint P) : Bool :=
-  let text := (encodeConstraint c).compress
-  match Json.parse text >>= decodeConstraint with
-  | .ok c' => (encodeConstraint c').compress == text
+  let text := (encodeConstraint postgresCodec c).compress
+  match Json.parse text >>= decodeConstraint postgresCodec with
+  | .ok c' => (encodeConstraint postgresCodec c').compress == text
   | .error _ => false
 
 -- 1. `scan`
@@ -255,7 +257,7 @@ private def scanT1Closed : Plan P [] [.int, .text] := scanT1
 private def scanT2Closed : Plan P [] [.int, .bool] := scanT2
 
 -- 1. `hello`
-#guard match parseObj (handleLine "{\"op\":\"hello\"}") with
+#guard match parseObj (handleLine postgresCodec "{\"op\":\"hello\"}") with
   | some j =>
     match j.getObjVal? "hello" with
     | .ok h =>
@@ -266,7 +268,7 @@ private def scanT2Closed : Plan P [] [.int, .bool] := scanT2
   | none => false
 
 -- 2. `catalog`
-#guard match parseObj (handleLine "{\"op\":\"catalog\"}") with
+#guard match parseObj (handleLine postgresCodec "{\"op\":\"catalog\"}") with
   | some j =>
     match j.getObjVal? "catalog" >>= (·.getArr?) with
     | .ok arr => arr.size == 100 && arr.all fun item =>
@@ -279,15 +281,15 @@ private def normReq : String :=
   (Json.mkObj [
     ("op", .str "normalize"),
     ("constraints", .arr #[]),
-    ("plan", encodePlan vtBefore),
+    ("plan", encodePlan postgresCodec vtBefore),
     ("level", .str "equiv"),
     ("fuel", .num 20)]).compress
 
-#guard match parseObj (handleLine normReq) with
+#guard match parseObj (handleLine postgresCodec normReq) with
   | some j =>
     match j.getObjVal? "normalized" with
     | .ok n =>
-      fieldEq n "plan" (encodePlan scanT1Closed) &&
+      fieldEq n "plan" (encodePlan postgresCodec scanT1Closed) &&
       fieldEq n "guarantee" (.str "equiv") &&
       (match n.getObjVal? "analyses" with
        | .ok a => fieldEq a "errorFree" (.bool true) &&
@@ -304,41 +306,41 @@ private def equivEqualReq : String :=
   (Json.mkObj [
     ("op", .str "checkEquiv"),
     ("constraints", .arr #[]),
-    ("planA", encodePlan vtBefore),
-    ("planB", encodePlan scanT1Closed),
+    ("planA", encodePlan postgresCodec vtBefore),
+    ("planB", encodePlan postgresCodec scanT1Closed),
     ("fuel", .num 20)]).compress
 
 private def equivUnknownReq : String :=
   (Json.mkObj [
     ("op", .str "checkEquiv"),
     ("constraints", .arr #[]),
-    ("planA", encodePlan scanT1Closed),
-    ("planB", encodePlan (.distinct scanT1Closed)),
+    ("planA", encodePlan postgresCodec scanT1Closed),
+    ("planB", encodePlan postgresCodec (.distinct scanT1Closed)),
     ("fuel", .num 20)]).compress
 
 private def equivMismatchReq : String :=
   (Json.mkObj [
     ("op", .str "checkEquiv"),
     ("constraints", .arr #[]),
-    ("planA", encodePlan scanT1Closed),
-    ("planB", encodePlan scanT2Closed),
+    ("planA", encodePlan postgresCodec scanT1Closed),
+    ("planB", encodePlan postgresCodec scanT2Closed),
     ("fuel", .num 20)]).compress
 
-#guard match parseObj (handleLine equivEqualReq) with
+#guard match parseObj (handleLine postgresCodec equivEqualReq) with
   | some j =>
     match j.getObjVal? "equiv" with
     | .ok e => fieldEq e "result" (.str "equal")
     | .error _ => false
   | none => false
 
-#guard match parseObj (handleLine equivUnknownReq) with
+#guard match parseObj (handleLine postgresCodec equivUnknownReq) with
   | some j =>
     match j.getObjVal? "equiv" with
     | .ok e => fieldEq e "result" (.str "unknown")
     | .error _ => false
   | none => false
 
-#guard match parseObj (handleLine equivMismatchReq) with
+#guard match parseObj (handleLine postgresCodec equivMismatchReq) with
   | some j => (j.getObjVal? "error").isOk
   | none => false
 
@@ -347,11 +349,11 @@ private def applyReq (path : Path) (rule : String) : String :=
   (Json.mkObj [
     ("op", .str "applyAt"),
     ("constraints", .arr #[]),
-    ("plan", encodePlan vtBefore),
+    ("plan", encodePlan postgresCodec vtBefore),
     ("path", encodePath path),
     ("rule", .str rule)]).compress
 
-#guard match parseObj (handleLine (applyReq [.input] "filterTrue")) with
+#guard match parseObj (handleLine postgresCodec (applyReq [.input] "filterTrue")) with
   | some j =>
     match j.getObjVal? "applied" with
     | .ok a => fieldEq a "status" (.str "applied") &&
@@ -359,21 +361,21 @@ private def applyReq (path : Path) (rule : String) : String :=
     | .error _ => false
   | none => false
 
-#guard match parseObj (handleLine (applyReq [] "joinComm")) with
+#guard match parseObj (handleLine postgresCodec (applyReq [] "joinComm")) with
   | some j =>
     match j.getObjVal? "applied" with
     | .ok a => fieldEq a "status" (.str "noMatch")
     | .error _ => false
   | none => false
 
-#guard match parseObj (handleLine (applyReq [.left] "filterTrue")) with
+#guard match parseObj (handleLine postgresCodec (applyReq [.left] "filterTrue")) with
   | some j =>
     match j.getObjVal? "applied" with
     | .ok a => fieldEq a "status" (.str "badPath")
     | .error _ => false
   | none => false
 
-#guard match parseObj (handleLine (applyReq [] "noSuchRule")) with
+#guard match parseObj (handleLine postgresCodec (applyReq [] "noSuchRule")) with
   | some j => (j.getObjVal? "error").isOk
   | none => false
 
@@ -382,8 +384,8 @@ private def verifyOkReq : String :=
   (Json.mkObj [
     ("op", .str "verifyTrace"),
     ("constraints", .arr #[]),
-    ("before", encodePlan vtBefore),
-    ("after", encodePlan scanT1Closed),
+    ("before", encodePlan postgresCodec vtBefore),
+    ("after", encodePlan postgresCodec scanT1Closed),
     ("trace", .arr #[
       Json.mkObj [("path", encodePath [.input]), ("rule", .str "filterTrue")],
       Json.mkObj [("path", encodePath []), ("rule", .str "notNot")],
@@ -393,12 +395,12 @@ private def verifyFailReq : String :=
   (Json.mkObj [
     ("op", .str "verifyTrace"),
     ("constraints", .arr #[]),
-    ("before", encodePlan vtBefore),
-    ("after", encodePlan scanT1Closed),
+    ("before", encodePlan postgresCodec vtBefore),
+    ("after", encodePlan postgresCodec scanT1Closed),
     ("trace", .arr #[
       Json.mkObj [("path", encodePath [.input]), ("rule", .str "filterTrue")]])]).compress
 
-#guard match parseObj (handleLine verifyOkReq) with
+#guard match parseObj (handleLine postgresCodec verifyOkReq) with
   | some j =>
     match j.getObjVal? "verified" with
     | .ok v => fieldEq v "verdict" (.str "certified") &&
@@ -406,7 +408,7 @@ private def verifyFailReq : String :=
     | .error _ => false
   | none => false
 
-#guard match parseObj (handleLine verifyFailReq) with
+#guard match parseObj (handleLine postgresCodec verifyFailReq) with
   | some j =>
     match j.getObjVal? "verified" with
     | .ok v => fieldEq v "verdict" (.str "failed") &&
@@ -419,11 +421,11 @@ private def expandReq (groups : List RuleGroup) : String :=
   (Json.mkObj [
     ("op", .str "expand"),
     ("constraints", .arr #[]),
-    ("plan", encodePlan joinPlan),
+    ("plan", encodePlan postgresCodec joinPlan),
     ("path", encodePath []),
     ("groups", .arr (groups.map encodeRuleGroup).toArray)]).compress
 
-#guard match parseObj (handleLine (expandReq [.joinReorder])) with
+#guard match parseObj (handleLine postgresCodec (expandReq [.joinReorder])) with
   | some j =>
     match j.getObjVal? "expanded" >>= (·.getObjVal? "moves") >>= (·.getArr?) with
     | .ok arr => arr.any fun m =>
@@ -433,16 +435,263 @@ private def expandReq (groups : List RuleGroup) : String :=
   | none => false
 
 -- 8. Malformed JSON, unknown op, and unknown field rejection
-#guard match parseObj (handleLine "{not valid json") with
+#guard match parseObj (handleLine postgresCodec "{not valid json") with
   | some j => (j.getObjVal? "error").isOk
   | none => false
 
-#guard match parseObj (handleLine "{\"op\":\"bogus\"}") with
+#guard match parseObj (handleLine postgresCodec "{\"op\":\"bogus\"}") with
   | some j => (j.getObjVal? "error").isOk
   | none => false
 
-#guard match parseObj (handleLine "{\"op\":\"hello\",\"extra\":1}") with
+#guard match parseObj (handleLine postgresCodec "{\"op\":\"hello\",\"extra\":1}") with
   | some j => (j.getObjVal? "error").isOk
+  | none => false
+
+/-! ## `DataFusion` `dataFusionCodec` round-trips and `handleLine` tests (M8.2) -/
+
+private abbrev DF := DataFusion
+
+/-- Round-trip a closed `Plan DataFusion [] s` through JSON text and check exact `DecidableEq`. -/
+private def roundTripDFPlan {s : Schema DF} (p : Plan DF [] s) : Bool :=
+  let text := (encodePlan dataFusionCodec p).compress
+  match Json.parse text >>= decodePlan dataFusionCodec text.length [] with
+  | .ok ⟨s', p'⟩ =>
+    if h : s' = s then (h ▸ p') == p else false
+  | .error _ => false
+
+/-- Round-trip a `Constraint DataFusion` through JSON text. -/
+private def roundTripDFConstraint (c : Constraint DF) : Bool :=
+  let text := (encodeConstraint dataFusionCodec c).compress
+  match Json.parse text >>= decodeConstraint dataFusionCodec with
+  | .ok c' => (encodeConstraint dataFusionCodec c').compress == text
+  | .error _ => false
+
+-- 1. `values` exercising all 15 `DataFusion.Ty` values including `-0.0`, `NaN`, `+Inf`, `Decimal128`,
+--    `int8..int64`, `uint8..uint64`, `date32`, `timestamp`, `utf8`, `bool`, and `NULL`s.
+private def dfAllTypesSchema : Schema DF :=
+  [.bool, .int8, .int16, .int32, .int64,
+   .uint8, .uint16, .uint32, .uint64,
+   .float32, .float64, .utf8, .decimal128, .date32, .timestamp]
+
+private def dfAllTypesValues : Plan DF [] dfAllTypesSchema :=
+  .values (.cons
+    (.cons (.lit (some true))
+    (.cons (.lit (some (Int8.ofInt (-128))))
+    (.cons (.lit (some (Int16.ofInt (-32000))))
+    (.cons (.lit (some (Int32.ofInt (-100000))))
+    (.cons (.lit (some (Int64.ofInt (-9000000000))))
+    (.cons (.lit (some (UInt8.ofNat 255)))
+    (.cons (.lit (some (UInt16.ofNat 65535)))
+    (.cons (.lit (some (UInt32.ofNat 4000000000)))
+    (.cons (.lit (some (UInt64.ofNat 18446744073709551615)))
+    (.cons (.lit (some (-0.0 : Float32)))
+    (.cons (.lit (some (-0.0 : Float)))
+    (.cons (.lit (some "arrow-utf8"))
+    (.cons (.lit (some ⟨-123456, 3⟩))
+    (.cons (.lit (some (Int32.ofInt 19723)))
+    (.cons (.lit (some (Int64.ofInt 1700000000000000))) .nil)))))))))))))))
+    (.cons
+      (.cons (.lit none)
+      (.cons (.lit none)
+      (.cons (.lit none)
+      (.cons (.lit none)
+      (.cons (.lit none)
+      (.cons (.lit none)
+      (.cons (.lit none)
+      (.cons (.lit none)
+      (.cons (.lit none)
+      (.cons (.lit (some (Float32.ofBits 0x7fc00000)))
+      (.cons (.lit (some (Float.ofBits 0x7ff8000000000000)))
+      (.cons (.lit none)
+      (.cons (.lit (some ⟨0, 0⟩))
+      (.cons (.lit none)
+      (.cons (.lit none) .nil)))))))))))))))
+      (.cons
+        (.cons (.lit (some false))
+        (.cons (.lit (some (Int8.ofInt 127)))
+        (.cons (.lit (some (Int16.ofInt 32767)))
+        (.cons (.lit (some (Int32.ofInt 2147483647)))
+        (.cons (.lit (some (Int64.ofInt 9223372036854775807)))
+        (.cons (.lit (some (UInt8.ofNat 0)))
+        (.cons (.lit (some (UInt16.ofNat 0)))
+        (.cons (.lit (some (UInt32.ofNat 0)))
+        (.cons (.lit (some (UInt64.ofNat 0)))
+        (.cons (.lit (some (Float32.ofBits 0x7f800000)))
+        (.cons (.lit (some (Float.ofBits 0x7ff0000000000000)))
+        (.cons (.lit (some ""))
+        (.cons (.lit (some ⟨999999999999999999999999999999, 10⟩))
+        (.cons (.lit (some (Int32.ofInt (-100))))
+        (.cons (.lit (some (Int64.ofInt (-5000000)))) .nil)))))))))))))))
+        .nil)))
+
+#guard roundTripDFPlan dfAllTypesValues
+
+-- 2. `DataFusion.Op`s (comparisons, int/uint, float, decimal, string, cast) and `AggOp`s
+private def dfTbl : Table DF := ⟨"df_t", [.int32, .uint64, .float64, .decimal128, .utf8, .bool]⟩
+private def dfScan {Γ : Ctx DF} : Plan DF Γ [.int32, .uint64, .float64, .decimal128, .utf8, .bool] :=
+  .scan dfTbl
+
+private def dfRichOps : Plan DF [] [.int32, .uint64, .float64, .decimal128, .utf8, .bool] :=
+  let cI32 : Expr DF [.row dfTbl.schema] .int32 := .var (.here .here)
+  let cU64 : Expr DF [.row dfTbl.schema] .uint64 := .var (.here (.there .here))
+  let cF64 : Expr DF [.row dfTbl.schema] .float64 := .var (.here (.there (.there .here)))
+  let cDec : Expr DF [.row dfTbl.schema] .decimal128 := .var (.here (.there (.there (.there .here))))
+  let cStr : Expr DF [.row dfTbl.schema] .utf8 := .var (.here (.there (.there (.there (.there .here)))))
+  let cBool : Expr DF [.row dfTbl.schema] .bool := .var (.here (.there (.there (.there (.there (.there .here))))))
+  .project dfScan
+    (.cons (.call (.addInt .i32) (.cons (.call (.absInt .i32) (.cons (.call (.negInt .i32) (.cons cI32 .nil)) .nil))
+                                        (.cons (.call (.divInt .i32) (.cons cI32 (.cons (.lit (some (Int32.ofInt 2))) .nil))) .nil)))
+    (.cons (.call (.modInt .u64) (.cons (.call (.mulInt .u64) (.cons cU64 (.cons (.lit (some (UInt64.ofNat 3))) .nil)))
+                                        (.cons (.lit (some (UInt64.ofNat 5))) .nil)))
+    (.cons (.call (.divFloat .f64) (.cons (.call (.negFloat .f64) (.cons (.call (.absFloat .f64) (.cons cF64 .nil)) .nil))
+                                          (.cons (.call (.cast .int32 .float64) (.cons cI32 .nil)) .nil)))
+    (.cons (.call .addDec (.cons (.call .negDec (.cons cDec .nil)) (.cons (.call .absDec (.cons cDec .nil)) .nil)))
+    (.cons (.call .concat (.cons (.call .upper (.cons cStr .nil)) (.cons (.call .lower (.cons cStr .nil)) .nil)))
+    (.cons (.and cBool (.call (.lt .float64) (.cons cF64 (.cons (.lit (some (1.0 : Float))) .nil))))
+      .nil))))))
+
+#guard roundTripDFPlan dfRichOps
+
+private def dfRichAgg : Plan DF [] [.int64, .int64, .int64, .uint64, .float64, .decimal128, .float64, .float64, .utf8, .int32] :=
+  .aggregate dfScan .scalar
+    (.cons { args := [], op := .countStar, argCols := .nil, distinct := false, filter := none, order := [] }
+    (.cons { args := [.int32], op := .count .int32, argCols := .cons .here .nil, distinct := true, filter := none, order := [] }
+    (.cons { args := [.int32], op := .sumInt .i32, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+    (.cons { args := [.uint64], op := .sumInt .u64, argCols := .cons (.there .here) .nil, distinct := false, filter := none, order := [] }
+    (.cons { args := [.float64], op := .sumFloat .f64, argCols := .cons (.there (.there .here)) .nil, distinct := false, filter := none, order := [] }
+    (.cons { args := [.decimal128], op := .sumDec, argCols := .cons (.there (.there (.there .here))) .nil, distinct := false, filter := none, order := [] }
+    (.cons { args := [.int32], op := .avgInt .i32, argCols := .cons .here .nil, distinct := false, filter := none, order := [] }
+    (.cons { args := [.float64], op := .avgFloat .f64, argCols := .cons (.there (.there .here)) .nil, distinct := false, filter := none, order := [] }
+    (.cons { args := [.utf8], op := .min .utf8, argCols := .cons (.there (.there (.there (.there .here)))) .nil, distinct := false, filter := none, order := [] }
+    (.cons { args := [.int32], op := .max .int32, argCols := .cons .here .nil, distinct := false,
+             filter := some (.there (.there (.there (.there (.there .here))))), order := [] }
+      .nil))))))))))
+
+#guard roundTripDFPlan dfRichAgg
+
+-- 3. `opaqueOp`, `opaquePlan`, `window` (with `rankTy = .uint64`), and `Constraint` on `DataFusion`
+private def dfOpaqueOp : OpaqueOp DF [.float64, .utf8] .bool :=
+  { name := "df.udf_match", payload := "arrow-v1", errorFree := true, strict := true, deterministic := true }
+
+private def dfOpaquePlan : OpaquePlan DF [dfTbl.schema] [.uint64] :=
+  { name := "df.parquet_exec", payload := "row_groups=4", errorFree := true, deterministic := true }
+
+private def dfRichOpaque : Plan DF [] [.uint64] :=
+  .opaquePlan dfOpaquePlan
+    (.cons (.filter dfScan (.opaqueOp dfOpaqueOp
+      (.cons (.var (.here (.there (.there .here))))
+      (.cons (.var (.here (.there (.there (.there (.there .here)))))) .nil)))) .nil)
+
+#guard roundTripDFPlan dfRichOpaque
+#guard roundTripDFConstraint (.primaryKey dfTbl (.cons .here .nil))
+
+-- 4. `handleLine dataFusionCodec`: `hello` reports `"dialect": "datafusion"` and `ruleCount: 100`
+#guard match parseObj (handleLine dataFusionCodec "{\"op\":\"hello\"}") with
+  | some j =>
+    match j.getObjVal? "hello" with
+    | .ok h =>
+      fieldEq h "apiVersion" (.num 1) &&
+      fieldEq h "dialect" (.str "datafusion") &&
+      fieldEq h "ruleCount" (.num 100)
+    | .error _ => false
+  | none => false
+
+-- 5. `handleLine dataFusionCodec`: `normalize` splits `filter` on `float64` division at `.equiv`
+--    (non-trapping IEEE-754 float division has `opErrorFree = true` in `DataFusion`),
+--    while `int32` division stays unsplit at `.equiv`.
+private def dfDivTbl : Table DF := ⟨"nums", [.float64, .float64, .int32, .int32]⟩
+
+private def dfFloatDivFilter : Plan DF [] dfDivTbl.schema :=
+  let f0 : Expr DF [.row dfDivTbl.schema] .float64 := .var (.here .here)
+  let f1 : Expr DF [.row dfDivTbl.schema] .float64 := .var (.here (.there .here))
+  let p1 : Expr DF [.row dfDivTbl.schema] .bool :=
+    .call (.gt .float64) (.cons f0 (.cons (.lit (some (0.0 : Float))) .nil))
+  let p2 : Expr DF [.row dfDivTbl.schema] .bool :=
+    .call (.gt .float64) (.cons (.call (.divFloat .f64) (.cons f0 (.cons f1 .nil)))
+                                (.cons (.lit (some (1.0 : Float))) .nil))
+  .filter (.scan dfDivTbl) (.and p1 p2)
+
+private def dfIntDivFilter : Plan DF [] dfDivTbl.schema :=
+  let i0 : Expr DF [.row dfDivTbl.schema] .int32 := .var (.here (.there (.there .here)))
+  let i1 : Expr DF [.row dfDivTbl.schema] .int32 := .var (.here (.there (.there (.there .here))))
+  let p1 : Expr DF [.row dfDivTbl.schema] .bool :=
+    .call (.gt .int32) (.cons i0 (.cons (.lit (some (Int32.ofInt 0))) .nil))
+  let p2 : Expr DF [.row dfDivTbl.schema] .bool :=
+    .call (.gt .int32) (.cons (.call (.divInt .i32) (.cons i0 (.cons i1 .nil)))
+                              (.cons (.lit (some (Int32.ofInt 1))) .nil))
+  .filter (.scan dfDivTbl) (.and p1 p2)
+
+private def dfNormReq {s : Schema DF} (p : Plan DF [] s) : String :=
+  (Json.mkObj [
+    ("op", .str "normalize"),
+    ("constraints", .arr #[]),
+    ("plan", encodePlan dataFusionCodec p),
+    ("level", .str "equiv"),
+    ("fuel", .num 20)]).compress
+
+#guard match parseObj (handleLine dataFusionCodec (dfNormReq dfFloatDivFilter)) with
+  | some j =>
+    match j.getObjVal? "normalized" with
+    | .ok n =>
+      fieldEq n "guarantee" (.str "equiv") &&
+      (match n.getObjVal? "trace" >>= (·.getArr?) with
+       | .ok arr => arr.any fun step => fieldEq step "rule" (.str "filterSplit")
+       | .error _ => false)
+    | .error _ => false
+  | none => false
+
+#guard match parseObj (handleLine dataFusionCodec (dfNormReq dfIntDivFilter)) with
+  | some j =>
+    match j.getObjVal? "normalized" with
+    | .ok n =>
+      fieldEq n "plan" (encodePlan dataFusionCodec dfIntDivFilter) &&
+      (match n.getObjVal? "trace" >>= (·.getArr?) with
+       | .ok arr => arr.isEmpty
+       | .error _ => false)
+    | .error _ => false
+  | none => false
+
+-- 6. `handleLine dataFusionCodec`: `verifyTrace` and `expand`
+private def dfVtBefore : Plan DF [] dfDivTbl.schema :=
+  .filter (.filter (.scan dfDivTbl) (.lit (some true))) (.not (.not (.lit (some true))))
+
+private def dfVerifyReq : String :=
+  (Json.mkObj [
+    ("op", .str "verifyTrace"),
+    ("constraints", .arr #[]),
+    ("before", encodePlan dataFusionCodec dfVtBefore),
+    ("after", encodePlan dataFusionCodec (.scan dfDivTbl : Plan DF [] dfDivTbl.schema)),
+    ("trace", .arr #[
+      Json.mkObj [("path", encodePath [.input]), ("rule", .str "filterTrue")],
+      Json.mkObj [("path", encodePath []), ("rule", .str "notNot")],
+      Json.mkObj [("path", encodePath []), ("rule", .str "filterTrue")]])]).compress
+
+#guard match parseObj (handleLine dataFusionCodec dfVerifyReq) with
+  | some j =>
+    match j.getObjVal? "verified" with
+    | .ok v => fieldEq v "verdict" (.str "certified") &&
+               fieldEq v "guarantee" (.str "equiv")
+    | .error _ => false
+  | none => false
+
+private def dfJoinPlan : Plan DF [] (dfDivTbl.schema ++ dfDivTbl.schema) :=
+  .join .inner (.scan dfDivTbl) (.scan dfDivTbl) (.lit (some true))
+
+private def dfExpandReq : String :=
+  (Json.mkObj [
+    ("op", .str "expand"),
+    ("constraints", .arr #[]),
+    ("plan", encodePlan dataFusionCodec dfJoinPlan),
+    ("path", encodePath []),
+    ("groups", .arr #[encodeRuleGroup .joinReorder])]).compress
+
+#guard match parseObj (handleLine dataFusionCodec dfExpandReq) with
+  | some j =>
+    match j.getObjVal? "expanded" >>= (·.getObjVal? "moves") >>= (·.getArr?) with
+    | .ok arr => arr.any fun m =>
+      fieldEq m "rule" (.str "joinComm") &&
+      fieldEq m "group" (.str "joinReorder")
+    | .error _ => false
   | none => false
 
 end Sqlemma.Tests.Api

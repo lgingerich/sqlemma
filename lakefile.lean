@@ -55,7 +55,7 @@ bidirectional typed IR JSON codec, versioned wire protocol, and pure request
 handler. Imports no Mathlib. -/
 @[default_target]
 lean_lib Api where
-  roots := #[`Api.Codec, `Api.Protocol, `Api.Handler]
+  roots := #[`Api.Codec, `Api.PostgresCodec, `Api.DataFusionCodec, `Api.Protocol, `Api.Handler]
 
 /-- `sqlemma-api`: the public JSON-lines optimization and verification server. -/
 @[default_target]

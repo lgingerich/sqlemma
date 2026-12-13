@@ -4,20 +4,21 @@ import Sqlemma.Analyses.Static
 /-!
 # Public API request handler
 
-Pure, total request handler for `sqlemma-api` (`SPEC.md` §11, §12 M7.2).
-`handle` dispatches all 7 protocol endpoints (`hello`, `catalog`, `normalize`,
-`checkEquiv`, `applyAt`, `verifyTrace`, `expand`), and `handleLine` decodes a
-JSON line, runs `handle`, and encodes the compressed JSON response.
+Pure, total, dialect-polymorphic request handler for `sqlemma-api`
+(`SPEC.md` §11, §12 M7.2, M8.2). `handle` dispatches all 7 protocol endpoints
+(`hello`, `catalog`, `normalize`, `checkEquiv`, `applyAt`, `verifyTrace`,
+`expand`), and `handleLine` decodes a JSON line, runs `handle`, and encodes
+the compressed JSON response.
 -/
 
 namespace Sqlemma.Api
 
-/-- Handle one decoded API request. -/
-def handle : Request → Response
+/-- Handle one decoded API request for dialect `D`. -/
+def handle {D : Dialect} (C : DialectCodec D) : Request D → Response D
   | .hello =>
-    .hello apiVersion "postgres" (catalog (D := Postgres) []).length
+    .hello apiVersion C.name (catalog (D := D) []).length
   | .catalog =>
-    let items := (catalog (D := Postgres) []).map fun e =>
+    let items := (catalog (D := D) []).map fun e =>
       { name := e.name, group := e.group : CatalogItem }
     .catalog items
   | .normalize cs ⟨s, p⟩ level fuel =>
@@ -29,14 +30,15 @@ def handle : Request → Response
     }
     .normalized ⟨s, p'⟩ g trace analyses
   | .checkEquiv cs ⟨sA, pA⟩ ⟨sB, pB⟩ fuel =>
+    have : DecidableEq D.Ty := D.tyDecEq
     if h : sA = sB then
-      let pB' : Plan Postgres [] sA := h ▸ pB
+      let pB' : Plan D [] sA := h ▸ pB
       let (normA, traceA) := normalize cs .equiv fuel pA
       let (normB, traceB) := normalize cs .equiv fuel pB'
       let res : EquivResult := if normA == normB then .equal else .unknown
       .equiv res traceA traceB
     else
-      .error s!"plan schemas do not match: {encodeSchema sA} vs {encodeSchema sB}"
+      .error s!"plan schemas do not match: {encodeSchema C sA} vs {encodeSchema C sB}"
   | .applyAt cs ⟨s, p⟩ path ruleName =>
     match catalogLookup cs ruleName with
     | none => .error s!"unknown rule `{ruleName}`"
@@ -46,19 +48,20 @@ def handle : Request → Response
       | .noMatch => .appliedNoMatch
       | .badPath => .appliedBadPath
   | .verifyTrace cs ⟨sB, before⟩ ⟨sA, after⟩ trace =>
+    have : DecidableEq D.Ty := D.tyDecEq
     if h : sA = sB then
-      let after' : Plan Postgres [] sB := h ▸ after
+      let after' : Plan D [] sB := h ▸ after
       .verified (verifyTrace cs trace before after')
     else
-      .error s!"plan schemas do not match: {encodeSchema sB} vs {encodeSchema sA}"
+      .error s!"plan schemas do not match: {encodeSchema C sB} vs {encodeSchema C sA}"
   | .expand cs ⟨_, p⟩ path groups =>
     .expanded (expandAt cs groups path p)
 
 /-- Handle one JSON-lines request string and return the compressed JSON response line. -/
-def handleLine (line : String) : String :=
-  let resp := match parseRequest line with
-    | .ok req => handle req
+def handleLine {D : Dialect} (C : DialectCodec D) (line : String) : String :=
+  let resp := match parseRequest C line with
+    | .ok req => handle C req
     | .error msg => .error s!"malformed request: {msg}"
-  resp.toJson.compress
+  (resp.toJson C).compress
 
 end Sqlemma.Api

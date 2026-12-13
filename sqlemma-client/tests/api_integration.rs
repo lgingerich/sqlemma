@@ -379,3 +379,155 @@ fn spawn_nonexistent_binary_returns_spawn_error() {
     let res = Client::spawn("/nonexistent/path/to/sqlemma-api");
     assert!(matches!(res, Err(ClientError::Spawn { .. })));
 }
+
+#[test]
+fn datafusion_hello_and_catalog() {
+    let mut client =
+        Client::spawn_with_dialect(api_bin(), "datafusion").expect("failed to spawn datafusion");
+    let info = client.hello();
+    assert_eq!(info.api_version, API_VERSION);
+    assert_eq!(info.dialect, "datafusion");
+    assert_eq!(info.rule_count, 100);
+
+    let rules = client.catalog().expect("datafusion catalog failed");
+    assert_eq!(rules.len(), 100);
+}
+
+#[test]
+fn datafusion_normalize_float64_div_equiv_vs_int32_div() {
+    use serde_json::json;
+
+    let mut client =
+        Client::spawn_with_dialect(api_bin(), "datafusion").expect("failed to spawn datafusion");
+    let t = Table::new("nums", &["float64", "float64", "int32", "int32"]);
+
+    // 1. DataFusion float64 division is non-trapping (opErrorFree = true), so
+    //    filter(t, col0 > 0.0 AND (col0 / col1) > 1.0) splits at Guarantee::Equiv.
+    let f0 = expr::var(0, 0);
+    let f1 = expr::var(0, 1);
+    let f0_gt_0 = expr::call(
+        json!({ "name": "gt", "ty": "float64" }),
+        vec![
+            f0.clone(),
+            json!({ "lit": { "ty": "float64", "value": 0.0_f64.to_bits() } }),
+        ],
+    );
+    let fdiv = expr::call(json!({ "name": "divFloat", "ty": "float64" }), vec![f0, f1]);
+    let fdiv_gt_1 = expr::call(
+        json!({ "name": "gt", "ty": "float64" }),
+        vec![
+            fdiv,
+            json!({ "lit": { "ty": "float64", "value": 1.0_f64.to_bits() } }),
+        ],
+    );
+    let float_plan = PlanJson::filter(PlanJson::scan(&t), expr::and(f0_gt_0, fdiv_gt_1));
+
+    let float_norm = client
+        .normalize(&[], &float_plan, Guarantee::Equiv, 20)
+        .expect("normalize datafusion float64 div failed");
+    assert_eq!(float_norm.guarantee, Guarantee::Equiv);
+    assert!(
+        float_norm.trace.iter().any(|s| s.rule == "filterSplit"),
+        "expected filterSplit on float64 div at Equiv, got: {:?}",
+        float_norm.trace
+    );
+    assert!(float_norm.analyses.error_free);
+
+    // 2. DataFusion int32 division traps on division by zero (opErrorFree = false),
+    //    so filter(t, col2 > 0 AND (col2 / col3) > 1) stays unsplit at Guarantee::Equiv,
+    //    and splits only at Guarantee::RefinesRemoveErr.
+    let i0 = expr::var(0, 2);
+    let i1 = expr::var(0, 3);
+    let i0_gt_0 = expr::call(
+        json!({ "name": "gt", "ty": "int32" }),
+        vec![i0.clone(), json!({ "lit": { "ty": "int32", "value": 0 } })],
+    );
+    let idiv = expr::call(json!({ "name": "divInt", "ty": "int32" }), vec![i0, i1]);
+    let idiv_gt_1 = expr::call(
+        json!({ "name": "gt", "ty": "int32" }),
+        vec![idiv, json!({ "lit": { "ty": "int32", "value": 1 } })],
+    );
+    let int_plan = PlanJson::filter(PlanJson::scan(&t), expr::and(i0_gt_0, idiv_gt_1));
+
+    let int_norm_equiv = client
+        .normalize(&[], &int_plan, Guarantee::Equiv, 20)
+        .expect("normalize datafusion int32 div at Equiv failed");
+    assert_eq!(int_norm_equiv.plan, int_plan);
+    assert_eq!(int_norm_equiv.trace.len(), 0);
+
+    let int_norm_ref = client
+        .normalize(&[], &int_plan, Guarantee::RefinesRemoveErr, 20)
+        .expect("normalize datafusion int32 div at RefinesRemoveErr failed");
+    assert_eq!(int_norm_ref.guarantee, Guarantee::RefinesRemoveErr);
+    assert!(
+        int_norm_ref.trace.iter().any(|s| s.rule == "filterSplit"),
+        "expected filterSplit on int32 div at RefinesRemoveErr, got: {:?}",
+        int_norm_ref.trace
+    );
+}
+
+#[test]
+fn datafusion_opaque_roundtrip_and_verify_trace() {
+    let mut client =
+        Client::spawn_with_dialect(api_bin(), "datafusion").expect("failed to spawn datafusion");
+    let t = Table::new("events", &["uint64", "utf8", "bool"]);
+
+    let op_desc = OpaqueOpDesc {
+        name: "df.regex_match".to_owned(),
+        payload: "pattern=^foo".to_owned(),
+        args: vec!["utf8".to_owned()],
+        ret: "bool".to_owned(),
+        error_free: true,
+        strict: true,
+        deterministic: true,
+    };
+    let plan_desc = OpaquePlanDesc {
+        name: "df.parquet_scan_wrapper".to_owned(),
+        payload: "compression=zstd".to_owned(),
+        ins: vec![vec![
+            "uint64".to_owned(),
+            "utf8".to_owned(),
+            "bool".to_owned(),
+        ]],
+        out: vec!["uint64".to_owned(), "utf8".to_owned(), "bool".to_owned()],
+        error_free: true,
+        deterministic: true,
+    };
+
+    let inner_pred = expr::opaque_op(&op_desc, vec![expr::var(0, 1)]);
+    let below = PlanJson::filter(
+        PlanJson::scan(&t),
+        expr::and(inner_pred.clone(), expr::lit_bool(Some(true))),
+    );
+    let before = PlanJson::filter(
+        PlanJson::opaque_plan(&plan_desc, vec![below]),
+        expr::and(expr::var(0, 2), expr::lit_bool(Some(true))),
+    );
+
+    let norm = client
+        .normalize(&[], &before, Guarantee::Equiv, 40)
+        .expect("normalize datafusion opaque plan failed");
+
+    let expected_below = PlanJson::filter(PlanJson::scan(&t), inner_pred);
+    let expected_after = PlanJson::filter(
+        PlanJson::opaque_plan(&plan_desc, vec![expected_below]),
+        expr::var(0, 2),
+    );
+    assert_eq!(norm.plan, expected_after);
+    assert_eq!(norm.guarantee, Guarantee::Equiv);
+
+    let trace_pairs: Vec<(Path, String)> = norm
+        .trace
+        .iter()
+        .map(|s| (s.path.clone(), s.rule.clone()))
+        .collect();
+    let verdict = client
+        .verify_trace(&[], &before, &norm.plan, &trace_pairs)
+        .expect("verify_trace on datafusion plan failed");
+    assert_eq!(
+        verdict,
+        VerifyVerdict::Certified {
+            guarantee: Guarantee::Equiv,
+        }
+    );
+}

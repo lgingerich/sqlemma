@@ -74,7 +74,7 @@ pub type Path = Vec<Step>;
 pub struct Table {
     /// Table name.
     pub name: String,
-    /// Ordered column type names (canonical `Postgres` type names).
+    /// Ordered column type names (canonical type names for the active dialect).
     pub schema: Vec<String>,
 }
 
@@ -138,9 +138,9 @@ pub struct OpaqueOpDesc {
     pub name: String,
     /// Opaque engine metadata payload preserved losslessly.
     pub payload: String,
-    /// Canonical `Postgres` argument types.
+    /// Canonical argument types for the active dialect.
     pub args: Vec<String>,
-    /// Canonical `Postgres` return type.
+    /// Canonical return type for the active dialect.
     pub ret: String,
     /// True if the operator never raises a runtime error.
     pub error_free: bool,
@@ -168,7 +168,7 @@ pub struct OpaquePlanDesc {
     pub deterministic: bool,
 }
 
-/// A serialized `Postgres` typed IR plan (`Api/Codec.lean`).
+/// A serialized typed IR plan (`Api/Codec.lean`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PlanJson(pub Value);
@@ -291,6 +291,11 @@ pub mod expr {
         obj([("isNull", inner)])
     }
 
+    /// Dialect scalar operator call (`Expr.call`).
+    pub fn call(op: Value, args: Vec<Value>) -> Value {
+        obj([("call", obj([("op", op), ("args", Value::Array(args))]))])
+    }
+
     /// Opaque scalar operator call (`Expr.opaqueOp`).
     pub fn opaque_op(op: &OpaqueOpDesc, args: Vec<Value>) -> Value {
         obj([(
@@ -396,7 +401,7 @@ pub enum EquivResult {
 pub struct HelloInfo {
     /// Wire protocol version.
     pub api_version: u64,
-    /// SQL dialect name (currently `"postgres"`).
+    /// SQL dialect name (e.g. `"postgres"` or `"datafusion"`).
     pub dialect: String,
     /// Number of verified rules in the catalog.
     pub rule_count: usize,

@@ -808,11 +808,13 @@ sqlemma/
 │   ├── CatalogSound.lean       -- applyAt_sound, catalog_sound, verifyTrace_sound, expandAt_sound proof
 │   ├── Normalize.lean          -- multi-phase normalize, checkEquiv (M4.3) compute
 │   └── NormalizeSound.lean     -- normalize_sound, checkEquiv_sound (M4.3) proof
-├── Api/                        -- Public optimization & verification API (no Mathlib, M7.2)
-│   ├── Codec.lean              -- bidirectional strict lossless JSON codec for `Postgres` typed IR
-│   ├── Protocol.lean           -- versioned (`apiVersion = 1`) JSON-lines requests & responses
+├── Api/                        -- Public optimization & verification API (no Mathlib, M7.2, M8.2)
+│   ├── Codec.lean              -- dialect-polymorphic strict lossless JSON codec (`DialectCodec D`)
+│   ├── PostgresCodec.lean      -- `DialectCodec Postgres` (`postgres`)
+│   ├── DataFusionCodec.lean    -- `DialectCodec DataFusion` (`datafusion`)
+│   ├── Protocol.lean           -- versioned (`apiVersion = 1`) dialect-polymorphic JSON-lines requests & responses
 │   ├── Handler.lean            -- pure total `handle` / `handleLine` for all 7 endpoints
-│   └── Main.lean               -- `sqlemma-api`: the public JSON-lines stdio server
+│   └── Main.lean               -- `sqlemma-api`: the public JSON-lines stdio server (`--dialect postgres|datafusion`)
 ├── sqlemma-client/             -- Rust client crate for `sqlemma-api` (M7.3)
 │   ├── src/lib.rs              -- public re-exports and crate docs
 │   ├── src/error.rs            -- typed `thiserror` `ClientError`
@@ -1025,7 +1027,7 @@ Second lawful dialect (`DataFusion` / Apache Arrow SQL semantics), multi-dialect
 **Steps.**
 
 1. **M8.1 — `DataFusion` dialect, `LawfulDialect` proof, and tests.** Add `Sqlemma/Dialects/DataFusion.lean` (compute: Arrow types `bool`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`, `utf8`, `decimal128`, `date32`, `timestamp`; IEEE-754 non-trapping float arithmetic with `opErrorFree = true`; IEEE-754 float `=` with `eqIsKeyEq = false` vs. total-order `gkey`; checked integer and `decimal128` arithmetic; total vs. fallible casts; aggregates), `Sqlemma/Dialects/DataFusionLawful.lean` (proof: `LawfulDialect DataFusion` and concrete `filter_split_equiv` / `normalize_sound` examples), and `Tests/DataFusion.lean`.
-2. **M8.2 — Multi-dialect `sqlemma-api` and `sqlemma-client`.** Extend `Api/Codec.lean`, `Api/Protocol.lean`, `Api/Handler.lean`, and `sqlemma-client` with dialect selection (`postgres` | `datafusion`) and bidirectional JSON encoding for `DataFusion` types, values, operators, and aggregates.
+2. **M8.2 — Multi-dialect `sqlemma-api` and `sqlemma-client`.** Refactor `Api/Codec.lean` around `DialectCodec D`, extract `Api/PostgresCodec.lean`, add `Api/DataFusionCodec.lean`, parameterize `Api/Protocol.lean` / `Api/Handler.lean` / `Api/Main.lean` (`--dialect postgres|datafusion`), add `Client::spawn_with_dialect` in `sqlemma-client`, and add Lean `#guard` and Rust end-to-end tests for `DataFusion`. *Done.*
 3. **M8.3 — Apache DataFusion adapter crate and end-to-end validation.** Add a Rust adapter crate bridging DataFusion `LogicalPlan` / `Expr` to `sqlemma-client` (translating supported nodes and wrapping unsupported ones as `opaquePlan` / `opaqueOp`), implementing a verified `OptimizerRule`, and validating against real DataFusion query execution.
 
 ---

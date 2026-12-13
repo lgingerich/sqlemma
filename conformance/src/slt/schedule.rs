@@ -16,7 +16,7 @@
 //!
 //! **Stopping and resuming.** The run's [`Observer`] is told of each file's result when it is
 //! complete, and of how far each unfinished file got ([`FileState`], partial) at every progress
-//! tick and when the run ends; `falsify --results` keeps both (`crate::checkpoint`). Once the
+//! tick and when the run ends; `falsify --results` keeps both (`super::checkpoint`). Once the
 //! observer says to stop, no unit and no query job starts, and the files not finished are left
 //! unfinished. A later run is given each unfinished file's [`Partial`] and runs only the jobs it
 //! does not count, after checking that the file's statement pass left the same jobs. Since a
@@ -32,15 +32,46 @@ use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::cursor::{Cursor, CursorError};
-use crate::exclusions::Exclusions;
-use crate::file::{FilePass, QueryJob, run_statements};
+use super::config::Exclusions;
+use super::cursor::{Cursor, CursorError};
+use super::file::{FilePass, QueryJob, run_statements};
+use super::report::{FileResult, FileRun};
+use super::suite::{Record, SuiteError};
 use crate::frontend::PARSER_STACK;
-use crate::mode::{QueryMode, run_job};
 use crate::protocol::Change;
-use crate::result::{FileResult, FileRun};
-use crate::runner::Engine;
-use crate::suite::{Record, SuiteError};
+use crate::runner::{Engine, EngineError};
+
+/// A run's mode: the request it makes for each query job, and how it counts the answer.
+pub trait QueryMode: Sync {
+    /// What the mode finds in a file's queries beside their statuses, counted per file.
+    type Found: Default + Send;
+    /// What the mode keeps of the answer to one job's request until it is counted.
+    type Answer;
+    /// Makes the mode's request for `job` of `engine`, which is at the job's point of its file's
+    /// log, and reduces the answer to what [`QueryMode::tally`] counts.
+    fn ask<E: Engine>(&self, engine: &mut E, job: &QueryJob) -> Result<Self::Answer, EngineError>;
+    /// Counts the answer to `job`'s request, or why there is none, into its file's statuses and
+    /// findings.
+    fn tally(
+        &self,
+        result: &mut FileResult,
+        found: &mut Self::Found,
+        job: &QueryJob,
+        answer: Result<Self::Answer, CursorError>,
+    );
+}
+
+/// Makes `mode`'s request for `job`, a query job of `file` whose log is `log`, at the job's own
+/// point of that log: the query sees the tables as they were when its record was reached.
+pub fn run_job<M: QueryMode, E: Engine>(
+    mode: &M,
+    cursor: &mut Cursor<E>,
+    file: usize,
+    log: &[Change],
+    job: &QueryJob,
+) -> Result<M::Answer, CursorError> {
+    cursor.request(file, job.log(log), |engine| mode.ask(engine, job))
+}
 
 #[derive(Debug, Error)]
 pub enum ScheduleError {
@@ -839,13 +870,12 @@ where
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use super::super::check::Check;
+    use super::super::suite::parse;
+    use super::super::testing::{Counting, Fake, check_file};
     use super::*;
-    use crate::check::Check;
     use crate::protocol::{FalsifyReport, ResultSet};
     use crate::raw::RawQuery;
-    use crate::runner::EngineError;
-    use crate::suite::parse;
-    use crate::testing::{Counting, Fake, check_file};
 
     /// Small files exercising statements between queries, poison, a failing statement, a
     /// timeout and an engine-specific record.

@@ -15,7 +15,7 @@ use conformance::diff_gen::{
 };
 use conformance::engine::{BisectStage, SqlEngine};
 use conformance::engine_df::DataFusionEngine;
-use conformance::selection::smoke_files;
+use conformance::slt::config::list_file;
 
 type TestResult = Result<(), Box<dyn Error>>;
 
@@ -377,7 +377,7 @@ fn tpch_full_22_queries_sqlemma_and_opt_diff() -> TestResult {
 #[test]
 fn slt_smoke_suite_on_datafusion() -> TestResult {
     let mut engine = DataFusionEngine::with_sqlemma_api(api_bin())?;
-    let files = smoke_files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("smoke.txt"))?;
+    let files = list_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("smoke.txt"))?;
     let report = run_slt_suite(&mut engine, &slt_root(), &files, Some(50), 60)?;
     let summary = format_slt_report(&report);
     eprintln!("{summary}");

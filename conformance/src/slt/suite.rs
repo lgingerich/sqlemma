@@ -35,6 +35,10 @@ pub enum TypeLetter {
 
 /// How a query's values are put in order before comparison.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[expect(
+    clippy::enum_variant_names,
+    reason = "matches sqllogictest keywords: nosort, rowsort, valuesort"
+)]
 pub enum SortMode {
     NoSort,
     RowSort,

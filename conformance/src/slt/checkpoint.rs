@@ -5,7 +5,7 @@
 //! **Format.** JSON lines. The first line is the header, `{"sqlemmaFalsifyResults": F}`, where
 //! `F` is the [`Fingerprint`] of everything that decides the results. Each other line is one
 //! file's state, `{"file", "progress", "result", "found"}`: its statuses and findings over the
-//! query jobs `progress` counts (`crate::schedule::Progressed`), complete once every job is
+//! query jobs `progress` counts (`super::schedule::Progressed`), complete once every job is
 //! counted. A file may have several lines; the last one holds, and must count at least the jobs
 //! of the one before it. Opening a results file rewrites it with one line per file.
 //!
@@ -28,8 +28,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::result::FileResult;
-use crate::schedule::{FileState, Partial, Progressed};
+use super::report::FileResult;
+use super::schedule::{FileState, Partial, Progressed};
 
 /// The version of the results file's format.
 pub const FORMAT: u64 = 1;
@@ -314,11 +314,10 @@ impl<F: Serialize + DeserializeOwned + Clone + PartialEq> Results<F> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::falsify::{Falsified, Found};
+    use super::super::report::{Excluded, FailKind, Failure};
     use super::*;
-    use crate::falsify::{Falsified, Found};
     use crate::protocol::{Outcome, ProbeTally, Relation, Value, Violation};
-    use crate::result::{Excluded, Failure};
-    use crate::status::FailKind;
 
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

@@ -14,15 +14,13 @@ use std::thread;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::cursor::CursorError;
+use super::cursor::CursorError;
+use super::file::QueryJob;
+use super::report::{FailKind, FileResult, FileRun, Status, Summary};
+use super::schedule::QueryMode;
 use crate::diff_pg::{DiffCase, PreparedCase, prepare_case};
-use crate::file::QueryJob;
-use crate::mode::QueryMode;
 use crate::protocol::{FalsifyReport, Outcome, ProbeTally, Value, Violation};
-use crate::report::Summary;
-use crate::result::{FileResult, FileRun};
 use crate::runner::{Engine, EngineError};
-use crate::status::{FailKind, Status};
 
 /// The default bound on the intermediate row count of either side of a comparison. Chosen so
 /// that the smoke set falsifies in a few minutes (`SPEC.md` §9.4); `falsify --falsify-rows`
@@ -554,15 +552,15 @@ pub fn render_fuzz(report: &FuzzReport) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::exclusions::Exclusions;
-    use crate::protocol::Relation;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::checkpoint::{Fingerprint, Results};
-    use crate::schedule::{FileState, Observer, Options, Quiet, run_files};
-    use crate::suite::parse;
-    use crate::testing::{Counting, FAKE_PROBES, Fake};
+    use super::super::checkpoint::{FORMAT, Fingerprint, Results};
+    use super::super::config::Exclusions;
+    use super::super::schedule::{FileState, Observer, Options, Quiet, run_files};
+    use super::super::suite::parse;
+    use super::super::testing::{Counting, FAKE_PROBES, Fake};
+    use super::*;
+    use crate::protocol::Relation;
 
     fn falsify_with(
         files: &[(&str, &str)],
@@ -916,7 +914,7 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&path);
         let fingerprint = Fingerprint {
-            format: crate::checkpoint::FORMAT,
+            format: FORMAT,
             protocol: crate::protocol::PROTOCOL_VERSION,
             runner: "r".into(),
             harness: "h".into(),

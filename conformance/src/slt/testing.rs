@@ -3,17 +3,17 @@
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::check::Check;
-use crate::cursor::Cursor;
-use crate::file::{FilePass, run_statements};
-use crate::mode::{QueryMode, run_job};
+use super::check::Check;
+use super::cursor::Cursor;
+use super::file::{FilePass, run_statements};
+use super::report::FileResult;
+use super::schedule::{QueryMode, run_job};
+use super::suite::Record;
 use crate::protocol::{
     Change, FalsifyReport, Outcome, ProbeTally, Relation, ResultSet, Value, Violation,
 };
 use crate::raw::{Literal, RawExpr, RawPlan, RawQuery, TypeName};
-use crate::result::FileResult;
 use crate::runner::{Engine, EngineError};
-use crate::suite::Record;
 
 /// Runs a whole file on one engine as `check` does, without a schedule: its statements, then
 /// its queries in order. The schedule must give the same result with any number of engines.

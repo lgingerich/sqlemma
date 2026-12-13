@@ -15,9 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Parser, Subcommand};
-use conformance::baseline::Baseline;
-use conformance::check::{self, Check};
-use conformance::checkpoint::{FORMAT, Fingerprint, Results, md5_hex, md5_of_names};
+use conformance::coverage::{sqltest, tpc};
 use conformance::diff::{
     self, format_cross_engine_report, format_opt_diff_report, format_rule_falsify_report,
     format_slt_report, format_three_way_report, format_tpch_report, format_validator_report,
@@ -32,19 +30,18 @@ use conformance::engine::{DialectCapabilities, FloatDivByZero, SqlEngine};
 #[cfg(feature = "datafusion")]
 use conformance::engine_df::DataFusionEngine;
 use conformance::engine_pg::PostgresEngine;
-use conformance::exclusions::{self, Exclusions};
-use conformance::falsify::{self, DEFAULT_FALSIFY_ROWS, Falsified, Falsify, select_probes};
-use conformance::file::Work;
 use conformance::frontend::{Action, Catalog, Reject, parse_statement, plan_statement, query_of};
-use conformance::progress::{Earlier, Estimator, Planned, show_duration};
 use conformance::protocol::PROTOCOL_VERSION;
-use conformance::result::FileRun;
 use conformance::runner::{Runner, default_program};
-use conformance::schedule::{FileState, Observer, Options, Partial, Progress, run_files};
-use conformance::selection::{corpus_files, list_file, normalize, smoke_files};
-use conformance::sqltest;
-use conformance::suite::read_file;
-use conformance::tpc;
+use conformance::slt::check::{self, Check};
+use conformance::slt::checkpoint::{FORMAT, Fingerprint, Results, md5_hex, md5_of_names};
+use conformance::slt::config::{
+    Baseline, Exclusions, corpus_files, list_file, load_exclusions, normalize,
+};
+use conformance::slt::falsify::{self, DEFAULT_FALSIFY_ROWS, Falsified, Falsify, select_probes};
+use conformance::slt::progress::{Earlier, Estimator, Planned, show_duration};
+use conformance::slt::schedule::{FileState, Observer, Options, Partial, Progress, run_files};
+use conformance::slt::{FileRun, Work, read_file};
 
 /// The crate's directory, where the baseline, exclusions and smoke list live.
 const CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");
@@ -812,7 +809,7 @@ fn execute_single_suite<E: SqlEngine>(
         }
         UnifiedSuite::Slt => {
             let crate_dir = Path::new(CRATE_DIR);
-            let files = smoke_files(&crate_dir.join("smoke.txt"))?;
+            let files = list_file(&crate_dir.join("smoke.txt"))?;
             let suite_root = suite_root();
             let report = diff::run_slt_suite(
                 engine,
@@ -1415,7 +1412,7 @@ impl Selection {
         } else if stratified {
             (list_file(&crate_dir.join("falsify.txt"))?, "stratified")
         } else {
-            (smoke_files(&crate_dir.join("smoke.txt"))?, "smoke")
+            (list_file(&crate_dir.join("smoke.txt"))?, "smoke")
         };
         if files.is_empty() {
             bail!("no test files to run");
@@ -1429,7 +1426,7 @@ impl Selection {
 
     /// `exclusions.toml`, checked against the corpus on a full run.
     fn exclusions(&self) -> Result<Exclusions> {
-        let exclusions = exclusions::load(&exclusions_path())?;
+        let exclusions = load_exclusions(&exclusions_path())?;
         if self.full
             && let Some(file) = exclusions.keys().find(|f| !self.files.contains(f))
         {
@@ -1486,7 +1483,7 @@ fn default_results_path(selection: &Selection, filter: Option<&[String]>) -> Pat
         .join(format!("{name}.jsonl"))
 }
 
-/// The fingerprint of a falsification run (`crate::checkpoint`).
+/// The fingerprint of a falsification run (`conformance::slt::checkpoint`).
 fn fingerprint(
     run: &RunArgs,
     falsify_rows: u64,
@@ -1555,7 +1552,7 @@ mod tests {
     #[test]
     fn stratified_falsify_list_is_valid_unique_and_covers_smoke() {
         let crate_dir = Path::new(CRATE_DIR);
-        let smoke = smoke_files(&crate_dir.join("smoke.txt")).unwrap();
+        let smoke = list_file(&crate_dir.join("smoke.txt")).unwrap();
         let stratified = list_file(&crate_dir.join("falsify.txt")).unwrap();
         let unique: std::collections::BTreeSet<&str> =
             stratified.iter().map(String::as_str).collect();

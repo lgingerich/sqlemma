@@ -4,23 +4,22 @@
 //! interprets the statements, keeping the catalog and the log of changes the runner accepted,
 //! and decides every record it can without the runner. What is left is a [`QueryJob`] per query
 //! to run, each at its point of the log; what is done with one is the run's mode
-//! (`crate::mode`), and `crate::schedule` spreads the jobs of many files over several engines.
+//! (`super::schedule::QueryMode`), and `super::schedule` spreads the jobs of many files over several engines.
 
 use std::collections::{BTreeMap, HashSet};
 
 use sqlparser::ast::Statement;
 
-use crate::cursor::Cursor;
+use super::cursor::Cursor;
+use super::report::{Excluded, FileResult, Status};
+use super::suite::{Condition, QueryRecord, Record, RecordKind};
 use crate::frontend::{
     Action, Catalog, Changes, StatementPlan, parse_statement, parse_statements, plan_statement,
     query_of,
 };
 use crate::protocol::Change;
 use crate::raw::RawQuery;
-use crate::result::{Excluded, FileResult};
 use crate::runner::Engine;
-use crate::status::Status;
-use crate::suite::{Condition, QueryRecord, Record, RecordKind};
 use crate::util::variant_name;
 
 /// The `sqllogictest` engine name this harness validates (`SPEC.md` §5, §9.2).
@@ -321,10 +320,10 @@ impl QueryJob {
 
 #[cfg(test)]
 mod tests {
+    use super::super::report::FailKind;
+    use super::super::suite::parse;
+    use super::super::testing::{Fake, check_file};
     use super::*;
-    use crate::status::FailKind;
-    use crate::suite::parse;
-    use crate::testing::{Fake, check_file};
 
     fn run_with(text: &str, exclusions: &BTreeMap<u32, String>) -> (FileResult, Vec<String>) {
         let records = parse(text).unwrap();

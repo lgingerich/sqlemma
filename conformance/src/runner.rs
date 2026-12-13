@@ -1,7 +1,7 @@
 //! The [`Engine`] interface and its implementation by a `sqlemma-run` process: one JSON line per
 //! request and per response, and a timeout per request. A runner that times out, crashes or
 //! answers outside the protocol is killed, and the next request starts a fresh one with no
-//! tables; bringing it back to a file's state is [`crate::cursor::Cursor`]'s job. A runner that
+//! tables; bringing it back to a file's state is `crate::slt::cursor::Cursor`'s job. A runner that
 //! does not speak this crate's [`PROTOCOL_VERSION`] is refused when it starts.
 
 use std::io::{BufRead, BufReader, Write};

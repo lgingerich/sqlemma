@@ -1,4 +1,7 @@
-//! Result comparison by the rules of SQLite's `sqllogictest.c` and `slt_sqlite.c` (in the
+//! `conformance check` (`SPEC.md` §9.3): every query is evaluated and its rows compared with its
+//! record ([`Check`]), and the run is held against `baseline.toml`.
+//!
+//! Result comparison follows the rules of SQLite's `sqllogictest.c` and `slt_sqlite.c` (in the
 //! corpus under `src/`): values are rendered one per line, sorted by the record's sort mode, and
 //! compared line by line, or as an MD5 hash above the hash threshold.
 //!
@@ -15,17 +18,79 @@
 
 use md5::{Digest, Md5};
 
+use super::cursor::CursorError;
+use super::file::QueryJob;
+use super::report::{FailKind, FileResult, FileRun, Status, Summary};
+use super::schedule::QueryMode;
+use super::suite::{QueryRecord, SortMode, TypeLetter};
 use crate::protocol::{
     DateText, Float4Bits, IntervalValue, NumericText, RealBits, ResultSet, TimeText, TimestampText,
     TimestamptzText, Value,
 };
 use crate::raw::TypeName;
-use crate::status::Status;
-use crate::suite::{QueryRecord, SortMode, TypeLetter};
+use crate::runner::{Engine, EngineError};
+
+/// `check`: evaluate each query and compare it with its record.
+pub struct Check;
+
+impl QueryMode for Check {
+    type Found = ();
+    type Answer = Status;
+
+    fn ask<E: Engine>(&self, engine: &mut E, job: &QueryJob) -> Result<Status, EngineError> {
+        let rows = engine.query(&job.query)?;
+        Ok(compare(&job.record, job.threshold, &rows))
+    }
+
+    /// A request that did not succeed takes the status of its error: `unsupported`, resource
+    /// limit, or a fail.
+    fn tally(
+        &self,
+        result: &mut FileResult,
+        (): &mut (),
+        job: &QueryJob,
+        answer: Result<Status, CursorError>,
+    ) {
+        let status = answer.unwrap_or_else(Status::from);
+        result.tally(job.line, &job.record.sql, &job.record.expected, status);
+    }
+}
+
+/// The report of a check run: totals, the `unsupported` histogram, every excluded record with
+/// its reason, every file error, every fail, and every file below its baseline
+/// (`regressions`).
+pub fn render(runs: &[FileRun<()>], regressions: &[String]) -> String {
+    let summary = Summary::of(runs);
+    let mut out = String::new();
+    summary.write_totals(&mut out, &[("pass", summary.pass)]);
+    summary.write_unsupported(&mut out);
+    summary.write_excluded(&mut out);
+    summary.write_file_errors(&mut out);
+    summary.write_fails(&mut out, true);
+    if !regressions.is_empty() {
+        out.push('\n');
+    }
+    for regression in regressions {
+        out.push_str("below baseline: ");
+        out.push_str(regression);
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether a check run passed: no fail, no file error, and no file below its baseline.
+pub fn passed(runs: &[FileRun<()>], regressions: &[String]) -> bool {
+    let summary = Summary::of(runs);
+    summary.fails.is_empty() && summary.errors.is_empty() && regressions.is_empty()
+}
+
+// ---------------------------------------------------------------------------
+// Result comparison
+// ---------------------------------------------------------------------------
 
 fn wrong(actual: Vec<String>) -> Status {
     Status::Fail {
-        kind: crate::status::FailKind::Other,
+        kind: FailKind::Other,
         reason: "wrong result".to_owned(),
         actual,
     }
@@ -87,7 +152,7 @@ pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) ->
         }
         let mut rendered = Vec::with_capacity(row.len());
         for ((value, &ty), &letter) in row.iter().zip(&result.types).zip(letters) {
-            match render(value, ty, letter) {
+            match render_value(value, ty, letter) {
                 Some(text) => rendered.push(text),
                 None => return Status::fail("malformed result: value does not match its type"),
             }
@@ -116,7 +181,7 @@ pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) ->
 /// the empty string is `(empty)`; in other strings every byte outside printable ASCII becomes
 /// `@`; reals (and `numeric` under `R`) are formatted to three decimal places (`%.3f`, matching
 /// `slt_odbc3.c` / `slt_sqlite.c`), while `numeric` under `T` keeps its exact decimal text.
-fn render(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
+fn render_value(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<String> {
     match (value, ty) {
         (Value::Null, _) => Some("NULL".to_owned()),
         (Value::Int(n), TypeName::Int) => Some(n.to_string()),
@@ -207,6 +272,46 @@ fn hash(values: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::slt::report::Failure;
+
+    fn run(result: FileResult) -> Vec<FileRun<()>> {
+        vec![FileRun {
+            file: "a.test".into(),
+            result,
+            found: (),
+        }]
+    }
+
+    #[test]
+    fn a_fail_a_file_error_or_a_regression_fails_the_run() {
+        let clean = run(FileResult {
+            pass: 2,
+            ..FileResult::default()
+        });
+        assert!(passed(&clean, &[]));
+        assert!(!passed(&clean, &["a.test: 2 pass, baseline 3".into()]));
+        assert!(!passed(&run(FileResult::failed("bad".into())), &[]));
+        let failed = run(FileResult {
+            fails: vec![Failure {
+                line: 3,
+                sql: "SELECT 1".into(),
+                expected: vec!["1".into()],
+                actual: vec!["2".into()],
+                kind: FailKind::Timeout,
+                reason: "timeout".into(),
+            }],
+            ..FileResult::default()
+        });
+        assert!(!passed(&failed, &[]), "a timeout fails a check run");
+        let report = render(&failed, &["a.test: 0 pass, baseline 1".into()]);
+        for line in [
+            "fail                 1 (timeout: 1, other: 0)\n",
+            "a.test:3: timeout\n  sql:      SELECT 1\n  expected: 1\n  actual:   2\n",
+            "below baseline: a.test: 0 pass, baseline 1\n",
+        ] {
+            assert!(report.contains(line), "{line:?} in {report}");
+        }
+    }
 
     fn result(types: Vec<TypeName>, rows: Vec<Vec<Value>>) -> ResultSet {
         ResultSet {
@@ -280,7 +385,7 @@ mod tests {
     #[test]
     fn renders_unprintable_bytes_as_at_signs() {
         assert_eq!(
-            render(
+            render_value(
                 &Value::Text("a\tb\u{e9}".into()),
                 TypeName::Text,
                 TypeLetter::Text
@@ -288,15 +393,15 @@ mod tests {
             Some("a@b@@".into())
         );
         assert_eq!(
-            render(&Value::Int(-7), TypeName::Int, TypeLetter::Integer),
+            render_value(&Value::Int(-7), TypeName::Int, TypeLetter::Integer),
             Some("-7".into())
         );
         assert_eq!(
-            render(&Value::Int(-7), TypeName::Int4, TypeLetter::Integer),
+            render_value(&Value::Int(-7), TypeName::Int4, TypeLetter::Integer),
             Some("-7".into())
         );
         assert_eq!(
-            render(
+            render_value(
                 &Value::Int(i64::from(i32::MAX) + 1),
                 TypeName::Int4,
                 TypeLetter::Integer
@@ -304,19 +409,19 @@ mod tests {
             None
         );
         assert_eq!(
-            render(&Value::real(1.5), TypeName::Real, TypeLetter::Real),
+            render_value(&Value::real(1.5), TypeName::Real, TypeLetter::Real),
             Some("1.500".into())
         );
         assert_eq!(
-            render(&Value::numeric("1.50"), TypeName::Numeric, TypeLetter::Real),
+            render_value(&Value::numeric("1.50"), TypeName::Numeric, TypeLetter::Real),
             Some("1.500".into())
         );
         assert_eq!(
-            render(&Value::numeric("1.50"), TypeName::Numeric, TypeLetter::Text),
+            render_value(&Value::numeric("1.50"), TypeName::Numeric, TypeLetter::Text),
             Some("1.50".into())
         );
         assert_eq!(
-            render(&Value::Int(1), TypeName::Text, TypeLetter::Text),
+            render_value(&Value::Int(1), TypeName::Text, TypeLetter::Text),
             None
         );
     }

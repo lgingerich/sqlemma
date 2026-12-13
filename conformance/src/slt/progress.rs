@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use crate::schedule::{FileProgress, Phase};
+use super::schedule::{FileProgress, Phase};
 
 /// A duration as `1h05m`, `3m07s` or `12s`.
 pub fn show_duration(d: Duration) -> String {

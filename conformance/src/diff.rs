@@ -14,7 +14,7 @@ use crate::engine::{
     BisectResult, EngineOutcome, GuaranteeLevel, RewriteCheckOutcome, SqlEngine, SqlEngineError,
     SqlemmaEvalOutcome, ValidateOutcome,
 };
-use crate::suite::{Condition, RecordKind, read_file};
+use crate::slt::suite::{Condition, RecordKind, read_file};
 
 /// One recorded failure from a 3-way oracle, per-rule falsification, SLT, or TPC-H run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1035,7 +1035,7 @@ fn query_mentions_any(sql: &str, poisoned: &HashSet<String>) -> bool {
 }
 
 /// Replay `sqllogictest` (`.test`) files under `suite_root` on `engine`, reusing
-/// [`crate::suite::read_file`] (no duplicate parser).
+/// [`crate::slt::suite::read_file`] (no duplicate parser).
 ///
 /// Filters records by `engine.capabilities().slt_engine_tag`, applies DDL/DML via
 /// [`SqlEngine::apply_ddl`], skips/poisons unsupported DDL (`UPDATE`, `DELETE`, `CREATE VIEW`,

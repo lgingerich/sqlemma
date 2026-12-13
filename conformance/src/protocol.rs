@@ -79,7 +79,7 @@ pub struct Float4Bits {
 /// An IEEE-754 binary64 value on the wire, carrying its exact 64-bit representation.
 ///
 /// The types of a falsification report also serialize, exactly as the runner writes them, so
-/// that `falsify --results` can keep them (`crate::checkpoint`).
+/// that `falsify --results` can keep them (`crate::slt::checkpoint`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealBits {
@@ -318,7 +318,7 @@ mod tests {
     }
 
     /// A falsification report serializes back to the line the runner wrote, so that a results
-    /// file (`crate::checkpoint`) keeps exactly what was reported.
+    /// file (`crate::slt::checkpoint`) keeps exactly what was reported.
     #[test]
     fn falsify_reports_round_trip() {
         let line = r#"{"probes":[{"name":"p","relation":"refinesRemoveErr","checked":2,"skipped":1,"violated":1}],"violations":[{"probe":"p","relation":"refinesRemoveErr","node":3,"original":{"rows":{"count":2,"sample":[[null,true,-4,"x",{"real":9221120237041090560}]]}},"rewritten":{"error":null}}]}"#;

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use datafusion::arrow::datatypes::{DataType, Field, TimeUnit};
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{
-    Column, Constraint as DfConstraint, DFSchema, DFSchemaRef, ScalarValue, TableReference,
+    Column, Constraint as DfConstraint, DFSchema, ScalarValue, TableReference,
 };
 use datafusion::logical_expr::logical_plan::builder::build_join_schema;
 use datafusion::logical_expr::{
@@ -43,18 +43,12 @@ pub struct TranslationContext {
     opaque_plan_index: HashMap<String, usize>,
     opaque_exprs: Vec<OpaqueExprEntry>,
     opaque_expr_index: HashMap<String, usize>,
-    root_schema: Option<DFSchemaRef>,
 }
 
 impl TranslationContext {
     /// Create an empty translation context.
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// The original root output schema captured from the first lowered plan, if any.
-    pub fn root_schema(&self) -> Option<&DFSchemaRef> {
-        self.root_schema.as_ref()
     }
 
     fn register_table_scan(
@@ -211,9 +205,6 @@ pub fn lower_plan(
     ctx: &mut TranslationContext,
     plan: &LogicalPlan,
 ) -> Result<(PlanJson, Vec<Constraint>), AdapterError> {
-    if ctx.root_schema.is_none() {
-        ctx.root_schema = Some(Arc::clone(plan.schema()));
-    }
     let mut constraints = Vec::new();
     let json = lower_plan_inner(ctx, plan, &mut constraints)?;
     Ok((json, constraints))
@@ -355,12 +346,23 @@ fn lower_join(
     let right_schema = join.right.schema().as_ref();
     let left_ncols = left_schema.fields().len();
 
-    // Verify all equijoin pairs have matching wire types before lowering.
+    // If a residual join filter is present and left/right schemas collide (e.g. a
+    // LeftSemi/LeftAnti self-join with a filter), `concat_df_schemas` cannot construct
+    // a collision-free combined schema; preserve as an opaquePlan.
+    if join.filter.is_some() && schemas_have_field_collision(left_schema, right_schema) {
+        return lower_opaque_plan(ctx, full_plan, constraints);
+    }
+
+    // Verify all equijoin pairs have identical Arrow DataTypes (not just wire types) before
+    // lowering, so parameterized types like Decimal128(10, 2) vs Decimal128(38, 2) are not
+    // conflated.
     let mut conjuncts = Vec::new();
     for (l_expr, r_expr) in &join.on {
         let l_dt = l_expr.get_type(left_schema)?;
         let r_dt = r_expr.get_type(right_schema)?;
-        if arrow_to_wire_ty(&l_dt)? != arrow_to_wire_ty(&r_dt)? {
+        let _ = arrow_to_wire_ty(&l_dt)?;
+        let _ = arrow_to_wire_ty(&r_dt)?;
+        if l_dt != r_dt {
             return lower_opaque_plan(ctx, full_plan, constraints);
         }
         let l_json = lower_expr(ctx, left_schema, l_expr, 0)?;
@@ -531,7 +533,8 @@ fn lower_opaque_plan(
 
     let variant_name = plan_variant_name(plan);
     let dedup_key = format!(
-        "{variant_name}|{:?}|{in_schemas:?}|{out_schema:?}",
+        "{variant_name}|{}|{:?}|{in_schemas:?}|{out_schema:?}",
+        plan.display(),
         plan.expressions()
     );
     let id = ctx.register_opaque_plan(dedup_key, plan.clone());
@@ -641,20 +644,18 @@ fn lower_scalar(scalar: &ScalarValue) -> Result<Option<Value>, AdapterError> {
         ScalarValue::UInt64(v) => Some(lit("uint64", json!(v))),
         ScalarValue::Float32(v) => Some(lit("float32", json!(v.map(f32::to_bits)))),
         ScalarValue::Float64(v) => Some(lit("float64", json!(v.map(f64::to_bits)))),
-        ScalarValue::Utf8(v) | ScalarValue::LargeUtf8(v) | ScalarValue::Utf8View(v) => {
-            Some(lit("utf8", json!(v)))
-        }
-        ScalarValue::Decimal128(v, _prec, scale) => {
-            if *scale < 0 {
+        ScalarValue::Utf8(v) => Some(lit("utf8", json!(v))),
+        ScalarValue::Decimal128(v, prec, scale) => {
+            if *prec != 38 || *scale < 0 {
                 None
             } else {
                 let scale_u = u32::try_from(*scale).ok();
                 match (v, scale_u) {
-                    (None, Some(_)) => Some(lit("decimal128", Value::Null)),
+                    (None, Some(0)) => Some(lit("decimal128", Value::Null)),
                     (Some(coeff), Some(s)) => i64::try_from(*coeff)
                         .ok()
                         .map(|c| lit("decimal128", json!({ "coeff": c, "scale": s }))),
-                    (_, None) => None,
+                    _ => None,
                 }
             }
         }
@@ -681,9 +682,9 @@ fn lower_binary_expr(
     let l_dt = bin.left.get_type(schema)?;
     let r_dt = bin.right.get_type(schema)?;
     let l_ty = arrow_to_wire_ty(&l_dt)?;
-    let r_ty = arrow_to_wire_ty(&r_dt)?;
+    let _r_ty = arrow_to_wire_ty(&r_dt)?;
 
-    if l_ty != r_ty {
+    if l_dt != r_dt {
         return lower_opaque_expr(ctx, schema, full_expr, col_offset);
     }
 
@@ -803,7 +804,10 @@ fn expr_is_deterministic(expr: &Expr) -> bool {
                     det = false;
                 }
             }
-            Expr::ScalarSubquery(_) | Expr::InSubquery(_) | Expr::Exists(_) => {
+            Expr::ScalarSubquery(_)
+            | Expr::InSubquery(_)
+            | Expr::Exists(_)
+            | Expr::OuterReferenceColumn(_, _) => {
                 det = false;
             }
             _ => {}
@@ -814,12 +818,54 @@ fn expr_is_deterministic(expr: &Expr) -> bool {
 }
 
 #[allow(clippy::wildcard_enum_match_arm)]
+fn check_no_correlated_expr(expr: &Expr) -> Result<(), AdapterError> {
+    let mut err: Option<AdapterError> = None;
+    let _ = expr.apply(|node| {
+        if err.is_some() {
+            return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+        }
+        match node {
+            Expr::OuterReferenceColumn(_, col) => {
+                err = Some(AdapterError::UnsupportedExpr(format!(
+                    "correlated outer reference `{col}`"
+                )));
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+            }
+            Expr::ScalarSubquery(sub) if !sub.outer_ref_columns.is_empty() => {
+                err = Some(AdapterError::UnsupportedExpr(
+                    "correlated scalar subquery".to_owned(),
+                ));
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+            }
+            Expr::InSubquery(sub) if !sub.subquery.outer_ref_columns.is_empty() => {
+                err = Some(AdapterError::UnsupportedExpr(
+                    "correlated IN subquery".to_owned(),
+                ));
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+            }
+            Expr::Exists(ex) if !ex.subquery.outer_ref_columns.is_empty() => {
+                err = Some(AdapterError::UnsupportedExpr(
+                    "correlated EXISTS subquery".to_owned(),
+                ));
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+            }
+            _ => Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue),
+        }
+    });
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+#[allow(clippy::wildcard_enum_match_arm)]
 fn lower_opaque_expr(
     ctx: &mut TranslationContext,
     schema: &DFSchema,
     expr: &Expr,
     col_offset: usize,
 ) -> Result<Value, AdapterError> {
+    check_no_correlated_expr(expr)?;
     let ret_dt = expr.get_type(schema)?;
     let ret_ty = arrow_to_wire_ty(&ret_dt)?.to_owned();
 
@@ -835,7 +881,9 @@ fn lower_opaque_expr(
             let idx = match schema.index_of_column(&col) {
                 Ok(i) => i,
                 Err(e) => {
-                    first_err = Some(AdapterError::DataFusion(e));
+                    if first_err.is_none() {
+                        first_err = Some(AdapterError::DataFusion(e));
+                    }
                     return Ok(Transformed::no(Expr::Column(col)));
                 }
             };
@@ -843,15 +891,19 @@ fn lower_opaque_expr(
                 existing
             } else {
                 let Some(field) = schema.fields().get(idx) else {
-                    first_err = Some(AdapterError::SchemaMismatch(format!(
-                        "column index {idx} out of bounds"
-                    )));
+                    if first_err.is_none() {
+                        first_err = Some(AdapterError::SchemaMismatch(format!(
+                            "column index {idx} out of bounds"
+                        )));
+                    }
                     return Ok(Transformed::no(Expr::Column(col)));
                 };
                 let wire_ty = match arrow_to_wire_ty(field.data_type()) {
                     Ok(t) => t.to_owned(),
                     Err(e) => {
-                        first_err = Some(e);
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
                         return Ok(Transformed::no(Expr::Column(col)));
                     }
                 };
@@ -942,17 +994,15 @@ fn concat_df_schemas(left: &DFSchema, right: &DFSchema) -> Result<DFSchema, Adap
 }
 
 /// Reconstruct a `DataFusion` [`LogicalPlan`] from `sqlemma`'s `PlanJson` using the metadata
-/// captured in `ctx` during [`lower_plan`].
+/// captured in `ctx` during [`lower_plan`], aligning the output schema to `target_schema`.
 pub fn reconstruct_plan(
     ctx: &TranslationContext,
     plan_json: &PlanJson,
+    target_schema: &DFSchema,
 ) -> Result<LogicalPlan, AdapterError> {
-    let plan = reconstruct_plan_inner(ctx, plan_json.as_value())?;
-    if let Some(root_schema) = &ctx.root_schema {
-        align_plan_schema(plan, root_schema.as_ref())
-    } else {
-        Ok(plan)
-    }
+    let mut alias_counter = 0_usize;
+    let plan = reconstruct_plan_inner(ctx, plan_json.as_value(), &mut alias_counter)?;
+    align_plan_schema(plan, target_schema)
 }
 
 fn single_entry(v: &Value) -> Result<(&str, &Value), AdapterError> {
@@ -1012,6 +1062,7 @@ fn req_arr<'a>(obj: &'a Map<String, Value>, key: &str) -> Result<&'a Vec<Value>,
 fn reconstruct_plan_inner(
     ctx: &TranslationContext,
     v: &Value,
+    alias_counter: &mut usize,
 ) -> Result<LogicalPlan, AdapterError> {
     let (tag, body) = single_entry(v)?;
     match tag {
@@ -1026,52 +1077,69 @@ fn reconstruct_plan_inner(
         "values" => reconstruct_values(ctx, body),
         "filter" => {
             let obj = req_obj(body, "filter")?;
-            let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?)?;
+            let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, alias_counter)?;
             let pred = reconstruct_expr(ctx, input.schema().as_ref(), req_field(obj, "pred")?)?;
             Ok(LogicalPlan::Filter(Filter::try_new(pred, Arc::new(input))?))
         }
         "project" => {
             let obj = req_obj(body, "project")?;
-            let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?)?;
+            let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, alias_counter)?;
             let raw_exprs = req_arr(obj, "exprs")?;
             let mut exprs = Vec::with_capacity(raw_exprs.len());
             for e in raw_exprs {
                 exprs.push(reconstruct_expr(ctx, input.schema().as_ref(), e)?);
             }
-            let deduped = deduplicate_projection_exprs(exprs, input.schema().as_ref());
+            let deduped = deduplicate_projection_exprs(exprs);
             Ok(LogicalPlan::Projection(Projection::try_new(
                 deduped,
                 Arc::new(input),
             )?))
         }
         "distinct" => {
-            let input = reconstruct_plan_inner(ctx, body)?;
+            let input = reconstruct_plan_inner(ctx, body, alias_counter)?;
             Ok(LogicalPlan::Distinct(Distinct::All(Arc::new(input))))
         }
-        "join" => reconstruct_join(ctx, body),
-        "setOp" => reconstruct_set_op(ctx, body),
-        "limit" => reconstruct_limit(ctx, body),
-        "opaquePlan" => reconstruct_opaque_plan(ctx, body),
+        "join" => reconstruct_join(ctx, body, alias_counter),
+        "setOp" => reconstruct_set_op(ctx, body, alias_counter),
+        "limit" => reconstruct_limit(ctx, body, alias_counter),
+        "opaquePlan" => reconstruct_opaque_plan(ctx, body, alias_counter),
         other => Err(AdapterError::Reconstruction(format!(
             "unsupported plan node `{other}` in reconstruction"
         ))),
     }
 }
 
-fn deduplicate_projection_exprs(exprs: Vec<Expr>, input_schema: &DFSchema) -> Vec<Expr> {
-    let mut seen: HashSet<(Option<TableReference>, String)> = HashSet::new();
+fn fields_collide(
+    q1: Option<&TableReference>,
+    name1: &str,
+    q2: Option<&TableReference>,
+    name2: &str,
+) -> bool {
+    name1 == name2 && (q1 == q2 || q1.is_none() || q2.is_none())
+}
+
+fn deduplicate_projection_exprs(exprs: Vec<Expr>) -> Vec<Expr> {
+    let mut seen: Vec<(Option<TableReference>, String)> = Vec::with_capacity(exprs.len());
     let mut out = Vec::with_capacity(exprs.len());
     for (i, expr) in exprs.into_iter().enumerate() {
-        let key = expr.qualified_name();
-        let key_tuple = (key.0, key.1);
-        if seen.contains(&key_tuple) {
-            let alias = format!("__sqlemma_c{i}");
-            seen.insert((None, alias.clone()));
+        let (q, name) = expr.qualified_name();
+        let collides = seen
+            .iter()
+            .any(|(sq, sname)| fields_collide(sq.as_ref(), sname, q.as_ref(), &name));
+        if collides {
+            let mut alias = format!("__sqlemma_c{i}");
+            let mut suffix = 0_usize;
+            while seen
+                .iter()
+                .any(|(sq, sname)| fields_collide(sq.as_ref(), sname, None, &alias))
+            {
+                suffix += 1;
+                alias = format!("__sqlemma_c{i}_{suffix}");
+            }
+            seen.push((None, alias.clone()));
             out.push(expr.alias(alias));
         } else {
-            // Also check if an expression resolves cleanly in input_schema without name collision.
-            let _ = input_schema;
-            seen.insert(key_tuple);
+            seen.push((q, name));
             out.push(expr);
         }
     }
@@ -1125,11 +1193,19 @@ fn reconstruct_values(ctx: &TranslationContext, body: &Value) -> Result<LogicalP
 }
 
 fn schemas_have_field_collision(left: &DFSchema, right: &DFSchema) -> bool {
-    let left_keys: HashSet<(Option<&TableReference>, &str)> =
-        left.iter().map(|(q, f)| (q, f.name().as_str())).collect();
-    right
+    left.iter().any(|(q1, f1)| {
+        right
+            .iter()
+            .any(|(q2, f2)| fields_collide(q1, f1.name(), q2, f2.name()))
+    })
+}
+
+fn schema_has_duplicate_field_names(schema: &DFSchema) -> bool {
+    let mut names = HashSet::with_capacity(schema.fields().len());
+    schema
+        .fields()
         .iter()
-        .any(|(q, f)| left_keys.contains(&(q, f.name().as_str())))
+        .any(|f| !names.insert(f.name().as_str()))
 }
 
 #[allow(clippy::wildcard_enum_match_arm)]
@@ -1161,7 +1237,11 @@ fn expr_refs_only_schema(expr: &Expr, schema: &DFSchema) -> bool {
 }
 
 #[allow(clippy::wildcard_enum_match_arm)]
-fn reconstruct_join(ctx: &TranslationContext, body: &Value) -> Result<LogicalPlan, AdapterError> {
+fn reconstruct_join(
+    ctx: &TranslationContext,
+    body: &Value,
+    alias_counter: &mut usize,
+) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "join")?;
     let kind_str = req_str(obj, "kind")?;
     let join_type = match kind_str {
@@ -1177,12 +1257,37 @@ fn reconstruct_join(ctx: &TranslationContext, body: &Value) -> Result<LogicalPla
         }
     };
 
-    let left = reconstruct_plan_inner(ctx, req_field(obj, "left")?)?;
-    let mut right = reconstruct_plan_inner(ctx, req_field(obj, "right")?)?;
+    let left = reconstruct_plan_inner(ctx, req_field(obj, "left")?, alias_counter)?;
+    let mut right = reconstruct_plan_inner(ctx, req_field(obj, "right")?, alias_counter)?;
 
-    // Avoid DataFusion duplicate-qualified-field errors on self-joins.
+    // Avoid DataFusion duplicate-field errors on self-joins, multi-way self-joins, or
+    // unqualified-vs-qualified name collisions.
     if schemas_have_field_collision(left.schema().as_ref(), right.schema().as_ref()) {
-        right = LogicalPlan::SubqueryAlias(SubqueryAlias::try_new(Arc::new(right), "__sqlemma_r")?);
+        let alias_idx = *alias_counter;
+        *alias_counter += 1;
+        let alias_name = format!("__sqlemma_r_{alias_idx}");
+        let needs_rename = schema_has_duplicate_field_names(right.schema().as_ref())
+            || left.schema().iter().any(|(lq, lf)| {
+                lq.is_none()
+                    && right
+                        .schema()
+                        .fields()
+                        .iter()
+                        .any(|rf| rf.name() == lf.name())
+            });
+        if needs_rename {
+            let proj_exprs: Vec<Expr> = right
+                .schema()
+                .iter()
+                .enumerate()
+                .map(|(i, (q, f))| {
+                    Expr::Column(Column::from((q, f.as_ref())))
+                        .alias(format!("__sqlemma_r_{alias_idx}_c{i}"))
+                })
+                .collect();
+            right = LogicalPlan::Projection(Projection::try_new(proj_exprs, Arc::new(right))?);
+        }
+        right = LogicalPlan::SubqueryAlias(SubqueryAlias::try_new(Arc::new(right), alias_name)?);
     }
 
     let combined = concat_df_schemas(left.schema().as_ref(), right.schema().as_ref())?;
@@ -1195,9 +1300,7 @@ fn reconstruct_join(ctx: &TranslationContext, body: &Value) -> Result<LogicalPla
 
     let mut on: Vec<(Expr, Expr)> = Vec::new();
     let mut filter_parts: Vec<Expr> = Vec::new();
-    let mut null_equals_null = false;
-    let mut saw_null_eq_nothing = false;
-    let mut saw_null_eq_null = false;
+    let mut null_eq_mode: Option<bool> = None;
 
     for conj in conjuncts {
         match conj {
@@ -1206,52 +1309,32 @@ fn reconstruct_join(ctx: &TranslationContext, body: &Value) -> Result<LogicalPla
             }
             Expr::BinaryExpr(BinaryExpr {
                 left: l,
-                op: Operator::Eq,
+                op: op @ (Operator::Eq | Operator::IsNotDistinctFrom),
                 right: r,
-            }) if !saw_null_eq_null => {
-                if expr_refs_only_schema(&l, left.schema().as_ref())
+            }) => {
+                let is_null_eq = op == Operator::IsNotDistinctFrom;
+                let mode_compatible = null_eq_mode.is_none() || null_eq_mode == Some(is_null_eq);
+                if mode_compatible
+                    && expr_refs_only_schema(&l, left.schema().as_ref())
                     && expr_refs_only_schema(&r, right.schema().as_ref())
                 {
-                    saw_null_eq_nothing = true;
+                    null_eq_mode = Some(is_null_eq);
                     on.push((*l, *r));
-                } else if expr_refs_only_schema(&r, left.schema().as_ref())
+                } else if mode_compatible
+                    && expr_refs_only_schema(&r, left.schema().as_ref())
                     && expr_refs_only_schema(&l, right.schema().as_ref())
                 {
-                    saw_null_eq_nothing = true;
+                    null_eq_mode = Some(is_null_eq);
                     on.push((*r, *l));
                 } else {
-                    filter_parts.push(Expr::BinaryExpr(BinaryExpr::new(l, Operator::Eq, r)));
-                }
-            }
-            Expr::BinaryExpr(BinaryExpr {
-                left: l,
-                op: Operator::IsNotDistinctFrom,
-                right: r,
-            }) if !saw_null_eq_nothing => {
-                if expr_refs_only_schema(&l, left.schema().as_ref())
-                    && expr_refs_only_schema(&r, right.schema().as_ref())
-                {
-                    saw_null_eq_null = true;
-                    null_equals_null = true;
-                    on.push((*l, *r));
-                } else if expr_refs_only_schema(&r, left.schema().as_ref())
-                    && expr_refs_only_schema(&l, right.schema().as_ref())
-                {
-                    saw_null_eq_null = true;
-                    null_equals_null = true;
-                    on.push((*r, *l));
-                } else {
-                    filter_parts.push(Expr::BinaryExpr(BinaryExpr::new(
-                        l,
-                        Operator::IsNotDistinctFrom,
-                        r,
-                    )));
+                    filter_parts.push(Expr::BinaryExpr(BinaryExpr::new(l, op, r)));
                 }
             }
             other => filter_parts.push(other),
         }
     }
 
+    let null_equals_null = null_eq_mode.unwrap_or(false);
     let filter = filter_parts.into_iter().reduce(Expr::and);
     let schema = Arc::new(build_join_schema(
         left.schema().as_ref(),
@@ -1271,7 +1354,11 @@ fn reconstruct_join(ctx: &TranslationContext, body: &Value) -> Result<LogicalPla
     }))
 }
 
-fn reconstruct_set_op(ctx: &TranslationContext, body: &Value) -> Result<LogicalPlan, AdapterError> {
+fn reconstruct_set_op(
+    ctx: &TranslationContext,
+    body: &Value,
+    alias_counter: &mut usize,
+) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "setOp")?;
     let op = req_str(obj, "op")?;
     let all = req_bool(obj, "all")?;
@@ -1280,8 +1367,8 @@ fn reconstruct_set_op(ctx: &TranslationContext, body: &Value) -> Result<LogicalP
             "unsupported setOp `{op}` in DataFusion reconstruction"
         )));
     }
-    let left = reconstruct_plan_inner(ctx, req_field(obj, "left")?)?;
-    let right_raw = reconstruct_plan_inner(ctx, req_field(obj, "right")?)?;
+    let left = reconstruct_plan_inner(ctx, req_field(obj, "left")?, alias_counter)?;
+    let right_raw = reconstruct_plan_inner(ctx, req_field(obj, "right")?, alias_counter)?;
     let right = align_plan_schema(right_raw, left.schema().as_ref())?;
     let schema = Arc::clone(left.schema());
     let union_plan = LogicalPlan::Union(Union {
@@ -1295,9 +1382,13 @@ fn reconstruct_set_op(ctx: &TranslationContext, body: &Value) -> Result<LogicalP
     }
 }
 
-fn reconstruct_limit(ctx: &TranslationContext, body: &Value) -> Result<LogicalPlan, AdapterError> {
+fn reconstruct_limit(
+    ctx: &TranslationContext,
+    body: &Value,
+    alias_counter: &mut usize,
+) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "limit")?;
-    let mut plan = reconstruct_plan_inner(ctx, req_field(obj, "input")?)?;
+    let mut plan = reconstruct_plan_inner(ctx, req_field(obj, "input")?, alias_counter)?;
     let order_arr = req_arr(obj, "order")?;
     let fetch = if req_field(obj, "fetch")?.is_null() {
         None
@@ -1365,6 +1456,7 @@ fn reconstruct_limit(ctx: &TranslationContext, body: &Value) -> Result<LogicalPl
 fn reconstruct_opaque_plan(
     ctx: &TranslationContext,
     body: &Value,
+    alias_counter: &mut usize,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "opaquePlan")?;
     let op_obj = req_obj(req_field(obj, "op")?, "opaquePlan.op")?;
@@ -1388,7 +1480,7 @@ fn reconstruct_opaque_plan(
 
     let mut aligned_children = Vec::with_capacity(raw_inputs.len());
     for (raw_child, orig_child) in raw_inputs.iter().zip(orig_inputs.iter()) {
-        let child = reconstruct_plan_inner(ctx, raw_child)?;
+        let child = reconstruct_plan_inner(ctx, raw_child, alias_counter)?;
         let aligned = align_plan_schema(child, orig_child.schema().as_ref())?;
         aligned_children.push(aligned);
     }
@@ -1408,12 +1500,18 @@ fn align_plan_schema(plan: LogicalPlan, target: &DFSchema) -> Result<LogicalPlan
         )));
     }
 
-    let already_matches = cur
-        .iter()
-        .zip(target.iter())
-        .all(|((cq, cf), (tq, tf))| cq == tq && cf.name() == tf.name());
+    let already_matches = cur.iter().zip(target.iter()).all(|((cq, cf), (tq, tf))| {
+        cq == tq && cf.name() == tf.name() && cf.data_type() == tf.data_type()
+    });
     if already_matches {
         return Ok(plan);
+    }
+
+    if let LogicalPlan::EmptyRelation(empty) = plan {
+        return Ok(LogicalPlan::EmptyRelation(EmptyRelation {
+            produce_one_row: empty.produce_one_row,
+            schema: Arc::new(target.clone()),
+        }));
     }
 
     let exprs: Vec<Expr> = cur
@@ -1421,7 +1519,12 @@ fn align_plan_schema(plan: LogicalPlan, target: &DFSchema) -> Result<LogicalPlan
         .zip(target.iter())
         .map(|((cq, cf), (tq, tf))| {
             let col_expr = Expr::Column(Column::from((cq, cf.as_ref())));
-            col_expr.alias_qualified(tq.cloned(), tf.name())
+            let typed_expr = if cf.data_type() == tf.data_type() {
+                col_expr
+            } else {
+                Expr::Cast(Cast::new(Box::new(col_expr), tf.data_type().clone()))
+            };
+            typed_expr.alias_qualified(tq.cloned(), tf.name())
         })
         .collect();
     Ok(LogicalPlan::Projection(Projection::try_new(

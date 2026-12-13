@@ -64,18 +64,18 @@ impl SqlemmaOptimizerRule {
         self.fuel
     }
 
-    /// Normalize `plan` via `sqlemma-api` and return the rewritten [`LogicalPlan`] together with
-    /// the full [`NormalizeResult`] (trace, certified guarantee, and static analyses).
-    ///
-    /// Returns `Ok(None)` when the plan contains an unsupported Arrow type.
-    pub fn optimize_with_report(
+    /// Shared optimization pipeline returning `Ok(None)` when the plan contains an unsupported
+    /// Arrow type or correlated expression, or `Ok(Some((plan, norm, changed)))` otherwise.
+    fn optimize_core(
         &self,
         plan: &LogicalPlan,
-    ) -> Result<Option<(LogicalPlan, NormalizeResult)>, AdapterError> {
+    ) -> Result<Option<(LogicalPlan, NormalizeResult, bool)>, AdapterError> {
         let mut ctx = TranslationContext::new();
         let (plan_json, constraints) = match lower_plan(&mut ctx, plan) {
             Ok(pair) => pair,
-            Err(AdapterError::UnsupportedType(_)) => return Ok(None),
+            Err(AdapterError::UnsupportedType(_) | AdapterError::UnsupportedExpr(_)) => {
+                return Ok(None);
+            }
             Err(err) => return Err(err),
         };
 
@@ -89,11 +89,25 @@ impl SqlemmaOptimizerRule {
         };
 
         if norm.trace.is_empty() || norm.plan == plan_json {
-            return Ok(Some((plan.clone(), norm)));
+            return Ok(Some((plan.clone(), norm, false)));
         }
 
-        let rebuilt = reconstruct_plan(&ctx, &norm.plan)?;
-        Ok(Some((rebuilt, norm)))
+        let rebuilt = reconstruct_plan(&ctx, &norm.plan, plan.schema().as_ref())?;
+        Ok(Some((rebuilt, norm, true)))
+    }
+
+    /// Normalize `plan` via `sqlemma-api` and return the rewritten [`LogicalPlan`] together with
+    /// the full [`NormalizeResult`] (trace, certified guarantee, and static analyses).
+    ///
+    /// Returns `Ok(None)` when the plan contains an unsupported Arrow type or correlated
+    /// expression.
+    pub fn optimize_with_report(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Option<(LogicalPlan, NormalizeResult)>, AdapterError> {
+        Ok(self
+            .optimize_core(plan)?
+            .map(|(rebuilt, norm, _changed)| (rebuilt, norm)))
     }
 }
 
@@ -112,28 +126,11 @@ impl OptimizerRule for SqlemmaOptimizerRule {
         plan: LogicalPlan,
         _config: &dyn OptimizerConfig,
     ) -> DfResult<Transformed<LogicalPlan>> {
-        let mut ctx = TranslationContext::new();
-        let (plan_json, constraints) = match lower_plan(&mut ctx, &plan) {
-            Ok(pair) => pair,
-            Err(AdapterError::UnsupportedType(_)) => return Ok(Transformed::no(plan)),
-            Err(err) => return Err(DataFusionError::External(Box::new(err))),
-        };
-
-        let norm = {
-            let mut client = self.client.lock().map_err(|_| {
-                DataFusionError::Internal("sqlemma client mutex poisoned".to_owned())
-            })?;
-            client
-                .normalize(&constraints, &plan_json, self.level, self.fuel)
-                .map_err(|err| DataFusionError::External(Box::new(AdapterError::from(err))))?
-        };
-
-        if norm.trace.is_empty() || norm.plan == plan_json {
-            return Ok(Transformed::no(plan));
+        match self.optimize_core(&plan) {
+            Ok(Some((rebuilt, _norm, true))) => Ok(Transformed::yes(rebuilt)),
+            Ok(Some((_, _, false)) | None) => Ok(Transformed::no(plan)),
+            Err(AdapterError::DataFusion(err)) => Err(err),
+            Err(err) => Err(DataFusionError::External(Box::new(err))),
         }
-
-        let rebuilt = reconstruct_plan(&ctx, &norm.plan)
-            .map_err(|err| DataFusionError::External(Box::new(err)))?;
-        Ok(Transformed::yes(rebuilt))
     }
 }

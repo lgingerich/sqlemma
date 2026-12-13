@@ -2,15 +2,16 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use datafusion::arrow::array::{
-    ArrayRef, Float64Array, Int64Array, Int64Builder, ListBuilder, RecordBatch,
+    ArrayRef, Decimal128Array, Float64Array, Int64Array, Int64Builder, ListBuilder, RecordBatch,
 };
 use datafusion::arrow::datatypes::{DataType, Field, Schema};
 use datafusion::arrow::util::pretty::pretty_format_batches;
+use datafusion::common::ScalarValue;
 use datafusion::datasource::MemTable;
 use datafusion::execution::SessionStateBuilder;
 use datafusion::logical_expr::{
-    ColumnarValue, Expr, LogicalPlan, LogicalPlanBuilder, ScalarUDF, Volatility, col, create_udf,
-    lit,
+    ColumnarValue, Expr, LogicalPlan, LogicalPlanBuilder, ScalarUDF, Sort, SortExpr, Volatility,
+    col, create_udf, lit,
 };
 use datafusion::prelude::SessionContext;
 use sqlemma_datafusion::{EquivResult, Guarantee, SqlemmaOptimizerRule, TranslationValidator};
@@ -453,4 +454,271 @@ async fn translation_validator_certifies_real_rewrites_and_rejects_non_equiv() {
         .check_equiv(&diff, &scan_t)
         .expect("check_equiv non-equiv");
     assert_eq!(rep4.result, EquivResult::Unknown);
+}
+
+#[tokio::test]
+async fn regression_opaque_plan_dedup_key_distinguishes_sort_fetch() {
+    let (base_ctx, _opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+    let mut validator =
+        TranslationValidator::spawn(api_bin(), 60).expect("spawn TranslationValidator");
+
+    let scan_t = base_ctx
+        .table("t")
+        .await
+        .expect("table t")
+        .into_unoptimized_plan();
+    // Non-column sort expression `a + 1` forces lowering through `lower_opaque_plan`.
+    let sort_expr = vec![SortExpr::new(col("t.a") + lit(1_i64), true, false)];
+    let sort_fetch_5 = LogicalPlan::Sort(Sort {
+        expr: sort_expr.clone(),
+        input: Arc::new(scan_t.clone()),
+        fetch: Some(5),
+    });
+    let sort_fetch_10 = LogicalPlan::Sort(Sort {
+        expr: sort_expr,
+        input: Arc::new(scan_t),
+        fetch: Some(10),
+    });
+
+    let rep = validator
+        .check_equiv(&sort_fetch_5, &sort_fetch_10)
+        .expect("check_equiv sort fetch=5 vs fetch=10");
+    assert_eq!(
+        rep.result,
+        EquivResult::Unknown,
+        "opaque Sort plans with different fetch limits must not deduplicate to the same ID"
+    );
+}
+
+#[tokio::test]
+async fn regression_decimal10_2_filter_false_and_literal_eq() {
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+
+    let dec_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, true),
+        Field::new("d", DataType::Decimal128(10, 2), true),
+    ]));
+    let dec_array = Decimal128Array::from(vec![Some(100), Some(250), None])
+        .with_precision_and_scale(10, 2)
+        .expect("decimal128(10, 2) array");
+    let batch = RecordBatch::try_new(
+        Arc::clone(&dec_schema),
+        vec![
+            Arc::new(Int64Array::from(vec![Some(1), Some(2), Some(3)])) as ArrayRef,
+            Arc::new(dec_array) as ArrayRef,
+        ],
+    )
+    .expect("decimal batch");
+    let tbl = Arc::new(MemTable::try_new(dec_schema, vec![vec![batch]]).expect("decimal MemTable"));
+
+    base_ctx
+        .register_table("t_dec", Arc::clone(&tbl) as _)
+        .expect("register t_dec base");
+    opt_ctx
+        .register_table("t_dec", tbl as _)
+        .expect("register t_dec opt");
+
+    // 1. Filter(Scan(t_dec), FALSE) -> EmptyRelation preserving Decimal128(10, 2) schema
+    let scan_dec = base_ctx
+        .table("t_dec")
+        .await
+        .expect("table t_dec")
+        .into_unoptimized_plan();
+    let filter_false = LogicalPlanBuilder::from(scan_dec.clone())
+        .filter(lit(false))
+        .expect("filter false")
+        .build()
+        .expect("build filter false");
+    let (rebuilt_false, rep_false) = rule
+        .optimize_with_report(&filter_false)
+        .expect("optimize filter false")
+        .expect("supported plan");
+    assert!(
+        !rep_false.trace.is_empty(),
+        "expected Filter(FALSE) to rewrite to EmptyRelation"
+    );
+    assert_eq!(
+        rebuilt_false.schema().field(1).data_type(),
+        &DataType::Decimal128(10, 2)
+    );
+    let (_plan, rows_false) =
+        assert_query_equiv(&base_ctx, &opt_ctx, "SELECT id, d FROM t_dec WHERE FALSE").await;
+    assert_eq!(rows_false.len(), 0);
+
+    // 2. Filter(Scan(t_dec), d = Decimal128(100, 10, 2) AND TRUE) preserves Decimal128(10, 2)
+    let filter_eq = LogicalPlanBuilder::from(scan_dec)
+        .filter(
+            col("t_dec.d")
+                .eq(Expr::Literal(ScalarValue::Decimal128(Some(100), 10, 2)))
+                .and(lit(true)),
+        )
+        .expect("filter dec eq")
+        .build()
+        .expect("build filter dec eq");
+    let (rebuilt_eq, rep_eq) = rule
+        .optimize_with_report(&filter_eq)
+        .expect("optimize filter dec eq")
+        .expect("supported plan");
+    assert!(
+        !rep_eq.trace.is_empty(),
+        "expected AND TRUE simplification on Decimal128(10, 2) filter"
+    );
+    assert_eq!(
+        rebuilt_eq.schema().field(1).data_type(),
+        &DataType::Decimal128(10, 2)
+    );
+    // Execute the optimized plan directly via DataFusion to verify physical planning succeeds.
+    let raw_batches = base_ctx
+        .execute_logical_plan(filter_eq)
+        .await
+        .expect("exec raw dec eq")
+        .collect()
+        .await
+        .expect("collect raw dec eq");
+    let opt_batches = opt_ctx
+        .execute_logical_plan(rebuilt_eq)
+        .await
+        .expect("exec opt dec eq")
+        .collect()
+        .await
+        .expect("collect opt dec eq");
+    assert_eq!(sorted_rows(&raw_batches), sorted_rows(&opt_batches));
+    assert_eq!(sorted_rows(&opt_batches).len(), 1);
+}
+
+#[tokio::test]
+async fn regression_three_way_self_join_and_projection_collision() {
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+
+    // 1a. Left-deep 3-way self-join `(t JOIN t) JOIN t` with a rewriteable filter
+    let sql_self_join = "SELECT t1.a AS a1, t2.a AS a2, t3.a AS a3 \
+                         FROM t AS t1 \
+                         INNER JOIN t AS t2 ON t1.a = t2.a \
+                         INNER JOIN t AS t3 ON t2.a = t3.a \
+                         WHERE t1.a > 1 AND TRUE";
+    let raw_join = base_ctx
+        .state()
+        .create_logical_plan(sql_self_join)
+        .await
+        .expect("plan 3-way self-join");
+    let (_, rep_join) = rule
+        .optimize_with_report(&raw_join)
+        .expect("optimize 3-way self-join")
+        .expect("supported plan");
+    assert!(
+        !rep_join.trace.is_empty(),
+        "expected rewrite on 3-way self-join"
+    );
+    let (_plan, rows_join) = assert_query_equiv(&base_ctx, &opt_ctx, sql_self_join).await;
+    assert_ne!(rows_join.len(), 0);
+
+    // 1b. Right-deep 3-way self-join `t JOIN (t JOIN t)` (exercises duplicate column names in right)
+    let sql_right_deep = "SELECT t1.a AS a1, j.a2, j.a3 \
+                          FROM t AS t1 \
+                          INNER JOIN ( \
+                              SELECT t2.a AS a2, t3.a AS a3 \
+                              FROM t AS t2 INNER JOIN t AS t3 ON t2.a = t3.a \
+                          ) AS j ON t1.a = j.a2 \
+                          WHERE t1.a > 1 AND TRUE";
+    let raw_rd = base_ctx
+        .state()
+        .create_logical_plan(sql_right_deep)
+        .await
+        .expect("plan right-deep 3-way self-join");
+    let (_, rep_rd) = rule
+        .optimize_with_report(&raw_rd)
+        .expect("optimize right-deep 3-way self-join")
+        .expect("supported plan");
+    assert!(
+        !rep_rd.trace.is_empty(),
+        "expected rewrite on right-deep 3-way self-join"
+    );
+    let (_plan, rows_rd) = assert_query_equiv(&base_ctx, &opt_ctx, sql_right_deep).await;
+    assert_ne!(rows_rd.len(), 0);
+
+    // 2. Unqualified-vs-qualified projection/join collision
+    let sql_unqual_join = "SELECT q.a AS qa, t.a AS ta \
+                           FROM (SELECT a + 1 AS a FROM t) AS q \
+                           INNER JOIN t ON q.a = t.a \
+                           WHERE q.a > 1 AND TRUE";
+    let raw_uq = base_ctx
+        .state()
+        .create_logical_plan(sql_unqual_join)
+        .await
+        .expect("plan unqual join");
+    let (_, rep_uq) = rule
+        .optimize_with_report(&raw_uq)
+        .expect("optimize unqual join")
+        .expect("supported plan");
+    assert!(
+        !rep_uq.trace.is_empty(),
+        "expected rewrite on unqualified-vs-qualified join"
+    );
+    let (_plan, rows_uq) = assert_query_equiv(&base_ctx, &opt_ctx, sql_unqual_join).await;
+    assert_ne!(rows_uq.len(), 0);
+
+    // Direct projection with unqualified `a` + qualified `t.a` after optimizer rewrite
+    let scan_t = base_ctx
+        .table("t")
+        .await
+        .expect("table t")
+        .into_unoptimized_plan();
+    let proj_plan = LogicalPlanBuilder::from(scan_t)
+        .filter(col("t.a").gt(lit(1_i64)).and(lit(true)))
+        .expect("filter")
+        .project(vec![col("t.a"), (col("t.a") + lit(1_i64)).alias("a_plus")])
+        .expect("project")
+        .build()
+        .expect("build proj_plan");
+    let (rebuilt_proj, rep_p) = rule
+        .optimize_with_report(&proj_plan)
+        .expect("optimize proj_plan")
+        .expect("supported");
+    assert!(
+        !rep_p.trace.is_empty(),
+        "expected rewrite on direct projection plan"
+    );
+    let raw_b = base_ctx
+        .execute_logical_plan(proj_plan)
+        .await
+        .expect("exec raw proj")
+        .collect()
+        .await
+        .expect("collect raw proj");
+    let opt_b = opt_ctx
+        .execute_logical_plan(rebuilt_proj)
+        .await
+        .expect("exec opt proj")
+        .collect()
+        .await
+        .expect("collect opt proj");
+    assert_eq!(sorted_rows(&raw_b), sorted_rows(&opt_b));
+}
+
+#[tokio::test]
+async fn regression_correlated_subquery_falls_back_gracefully() {
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+    let sql = "SELECT t1.a FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a) AND TRUE";
+
+    let raw_plan = base_ctx
+        .state()
+        .create_logical_plan(sql)
+        .await
+        .expect("plan correlated subquery");
+    let report = rule
+        .optimize_with_report(&raw_plan)
+        .expect("optimize_with_report should not error on correlated subquery");
+    assert!(
+        report.is_none(),
+        "expected None (graceful no-op) for correlated subquery"
+    );
+
+    // OptimizerRule::rewrite also leaves the plan unchanged without erroring.
+    let opt_plan = opt_ctx
+        .sql(sql)
+        .await
+        .expect("plan opt sql")
+        .into_optimized_plan()
+        .expect("optimizer should gracefully skip correlated subquery");
+    assert_eq!(opt_plan, raw_plan);
 }

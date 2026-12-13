@@ -129,6 +129,8 @@ private def decDb : DB DF := ⟨fun t =>
 #guard DataFusion.opErrorFree (.cast .uint8 .int16) = true
 #guard DataFusion.opErrorFree (.cast .int32 .float64) = true
 #guard DataFusion.opErrorFree (.cast .int32 .uint8) = false
+#guard DataFusion.opErrorFree (.cast .int32 .decimal128) = false
+#guard DataFusion.opErrorFree (.cast .decimal128 .decimal128) = true
 
 #guard isOkSome (DataFusion.evalOp env (.cast .int8 .int64) (.cons (some (-5 : Int8)) .nil)) (-5 : Int64)
 #guard isErr (DataFusion.evalOp env (.cast .int32 .uint8) (.cons (some (-1 : Int32)) .nil))

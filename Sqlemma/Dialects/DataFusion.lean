@@ -14,15 +14,18 @@ genuinely different SQL engines.
 Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
 
 * **Floating-point equality vs. grouping (`float32`, `float64`):**
-  DataFusion's scalar `=` follows IEEE-754 / Arrow `arrow-ord` `eq` kernel:
-  `-0.0 = +0.0` is `TRUE` and `NaN = NaN` is `FALSE`. By contrast, `GROUP BY`
-  and `DISTINCT` group values by total order key (`-Infinity < finite < +Infinity < NaN`,
-  identifying `-0.0` with `+0.0` and all `NaN`s with each other). Therefore:
+  `DataFusion.lean` models standard IEEE-754 floating-point `=` and `<`
+  (`-0.0 = +0.0` is `TRUE`, `NaN = NaN` is `FALSE`, `NaN < x` is `FALSE`,
+  `NaN <> NaN` is `TRUE`), while `GROUP BY` and `DISTINCT` group values by
+  total order key (`-Infinity < finite < +Infinity < NaN`, identifying `-0.0`
+  with `+0.0` and all `NaN`s with each other). Therefore:
   - `eqIsKeyEq .float32 = false` and `eqIsKeyEq .float64 = false`
     (whereas `Postgres` has `eqIsKeyEq = true` at every type);
   - `keyIsId .float32 = false` and `keyIsId .float64 = false`.
-  Scalar `<`, `<=`, `>`, `>=`, and `<>` on floats also use IEEE-754 comparisons
-  (`NaN < x` is `FALSE`, `NaN <> NaN` is `TRUE`), matching `arrow-ord`.
+  Setting both flags conservatively to `false` also stays sound for Arrow 55 /
+  DataFusion 47's `f32::total_cmp`/`f64::total_cmp` semantics, since `false`
+  is strictly more conservative than `true` (disabling equality-to-grouping-key
+  and key-injectivity rewrites on floats).
 * **Non-trapping IEEE-754 floating-point arithmetic (`float32`, `float64`):**
   In DataFusion / Arrow, floating-point `+`, `-`, `*`, `/`, `%`, unary `-`, and
   `abs` follow IEEE-754 non-trapping arithmetic: `1.0 / 0.0 = +Infinity`,
@@ -649,8 +652,9 @@ def isTotalCast (src dst : Ty) : Bool :=
     | .int8, .float64 | .int16, .float64 | .int32, .float64 | .int64, .float64
     | .uint8, .float64 | .uint16, .float64 | .uint32, .float64 | .uint64, .float64 => true
     | .float32, .float64 => true
-    | .int8, .decimal128 | .int16, .decimal128 | .int32, .decimal128 | .int64, .decimal128
-    | .uint8, .decimal128 | .uint16, .decimal128 | .uint32, .decimal128 | .uint64, .decimal128 => true
+    -- Note: `int*`/`uint* → decimal128` is NOT total in Arrow/DataFusion because
+    -- `Decimal128(p, s)` can trap for narrow `(p, s)`; only `.decimal128 → .decimal128`
+    -- (handled by `src == dst` above) is total.
     | _, _ => false
 
 /-- Evaluate a cast `src → dst` on a non-null value. Every pair with `isTotalCast src dst = true`

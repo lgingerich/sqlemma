@@ -7,10 +7,6 @@ pub enum AdapterError {
     #[error("unsupported Arrow data type: {0}")]
     UnsupportedType(String),
 
-    /// A `DataFusion` `LogicalPlan` construct cannot be lowered or reconstructed.
-    #[error("unsupported logical plan construct: {0}")]
-    UnsupportedPlan(String),
-
     /// A `DataFusion` `Expr` construct cannot be lowered or reconstructed.
     #[error("unsupported expression construct: {0}")]
     UnsupportedExpr(String),

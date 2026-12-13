@@ -76,11 +76,15 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique.
+-- All catalog names are unique (100 verified rules after M6).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
+#guard catNames.length = 100
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
+#guard (catalogLookup (D := P) [] "letRelInline").isSome = true
+#guard (catalogLookup (D := P) [] "filterPushWindow").isSome = true
+#guard (catalogLookup (D := P) [] "letRecEmptyStep").isSome = true
 #guard (catalogLookup (D := P) [] "noSuchRule").isNone = true
 
 -- Every rule name referenced by any normalization phase exists in `catalog`.
@@ -187,5 +191,45 @@ private def orderedSubquery : Plan P [] [.int] :=
 #guard checkEquiv [] 20 (.filter scanA isOne) (.filter scanA isTwo) = .unknown
 -- Error-removing rewrites are not accepted by `checkEquiv` (which normalizes at `.equiv`).
 #guard checkEquiv [] 20 errAndFalse (.values .nil) = .unknown
+
+/-! ## M6 normalization: `letRel`, `window`, `letRec` -/
+
+-- Nested `letRel` with outer filter simplifies end to end (`letRelAssoc`, `letRelId`, `letRelInline`).
+private def letRelPlan : Plan P [] [.int] :=
+  .filter (.letRel (.letRel scanA (.relRef .here)) (.relRef .here)) isOne
+
+#guard (normalize [] .equiv 20 letRelPlan).1 = .filter scanA isOne
+#guard checkEquiv [] 20 letRelPlan (.filter scanA isOne) = .equal
+
+-- Unused `window` below projection is dropped; partition-key filter pushes below `window`.
+private def rnPart0 : WinCall P [.int] .int :=
+  ⟨.rowNumber, [.int], .cons .here .nil, [], .rows .unboundedPreceding .currentRow⟩
+
+private def dropWinPlan : Plan P [] [.int] :=
+  .project (.window scanA (.cons rnPart0 .nil))
+    (.cons (.var (.here (Col.inl (D := P) (b := [.int]) .here))) .nil)
+
+#guard (normalize [] .equiv 20 dropWinPlan).1 = scanA
+#guard checkEquiv [] 20 dropWinPlan scanA = .equal
+
+private def pushWinPlan : Plan P [] [.int, .int] :=
+  .filter (.window scanA (.cons rnPart0 .nil)) (.not (.isNull c0))
+
+#guard (normalize [] .equiv 20 pushWinPlan).1 =
+  .window (.filter scanA (.not (.isNull c0))) (.cons rnPart0 .nil)
+
+-- Empty-step `letRec` collapses to `letRel` and then eliminates to `scanA` (`letRecEmptyStep` → `letRelId`).
+private def emptyStepRec : Plan P [] [.int] :=
+  .letRec true scanA (.values .nil) (.relRef .here)
+
+#guard (normalize [] .equiv 20 emptyStepRec).1 = scanA
+#guard checkEquiv [] 20 emptyStepRec scanA = .equal
+
+-- Dead `letRec` stays at `.equiv` (fixpoint may diverge) and drops at `.refinesRemoveErr`.
+private def deadRec : Plan P [] [.int] :=
+  .letRec true scanA (.relRef .here) (scanB.rename (Ren.weaken (D := P) [] (.rel [.int])))
+
+#guard (normalize [] .equiv 20 deadRec).1 = deadRec
+#guard (normalize [] .refinesRemoveErr 20 deadRec).1 = scanB
 
 end Sqlemma.Tests.Normalize

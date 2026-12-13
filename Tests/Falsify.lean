@@ -387,6 +387,25 @@ def registered : List (String × Guarantee) :=
   , ("coalesceNotNull", .equiv)
   , ("coalesceSelf", .equiv)
   , ("isNullNotNull", .equiv), ("isNullNotNull", .refinesRemoveErr)
+  , ("letRelId", .equiv), ("letRelId@lhs", .equiv)
+  , ("letRelUnused", .equiv), ("letRelUnused", .refinesRemoveErr)
+  , ("letRelUnused@lhs", .equiv), ("letRelUnused@lhs", .refinesRemoveErr)
+  , ("letRelInline", .equiv), ("letRelInline", .refinesRemoveErr)
+  , ("letRelInline@lhs", .equiv), ("letRelInline@lhs", .refinesRemoveErr)
+  , ("letRelAssoc", .equiv), ("letRelAssoc@lhs", .equiv)
+  , ("filterPushLetRel", .equiv), ("filterPushLetRel@lhs", .equiv)
+  , ("projectPushLetRel", .equiv), ("projectPushLetRel@lhs", .equiv)
+  , ("windowNil", .equiv), ("windowNil@lhs", .equiv)
+  , ("windowEmpty", .equiv), ("windowEmpty@lhs", .equiv)
+  , ("projectDropWindow", .equiv), ("projectDropWindow", .refinesRemoveErr)
+  , ("projectDropWindow@lhs", .equiv), ("projectDropWindow@lhs", .refinesRemoveErr)
+  , ("filterPushWindow", .equiv), ("filterPushWindow", .refinesRemoveErr)
+  , ("filterPushWindow@lhs", .equiv), ("filterPushWindow@lhs", .refinesRemoveErr)
+  , ("letRecUnused", .refinesRemoveErr), ("letRecUnused@lhs", .refinesRemoveErr)
+  , ("letRecEmptyBase", .equiv), ("letRecEmptyBase@lhs", .equiv)
+  , ("letRecEmptyStep", .equiv), ("letRecEmptyStep@lhs", .equiv)
+  , ("filterPushLetRec", .equiv), ("filterPushLetRec@lhs", .equiv)
+  , ("projectPushLetRec", .equiv), ("projectPushLetRec@lhs", .equiv)
   , ("filter_partition", .refinesRemoveErr)
   , ("filter_partition_refines", .refines)
   , ("filter_partition_equiv", .equiv) ]
@@ -575,7 +594,36 @@ def witnesses : List (Σ s, Plan P [] s) :=
       (.join .inner (.filter (.scan tA) outerEqSub) (.limit (.scan tA) [] (some 1) 0) (bool true))
       (bool true)⟩
   , ⟨_, .depJoin .inner scanA (.values (.cons (.cons (call2 .add c0 (int 1)) .nil) .nil))
-      (.eq c0 c1)⟩ ]
+      (.eq c0 c1)⟩
+    -- CTEs (`letRel`), window functions (`window`), and recursive CTEs (`letRec`),
+    -- covering both `.equiv` and `.refinesRemoveErr` where conditional.
+  , ⟨_, .letRel scanA (.relRef .here)⟩
+  , ⟨_, .letRel scanA (.values .nil : Plan P [.rel I1] I1)⟩
+  , ⟨_, .letRel failingProject (.values .nil : Plan P [.rel I1] I1)⟩
+  , ⟨_, .letRel scanA (.filter (.relRef .here) (bool true))⟩
+  , ⟨_, .letRel failingProject (.filter (.relRef .here) (bool true))⟩
+  , ⟨_, .letRel (.letRel scanA (.relRef .here)) (.relRef .here)⟩
+  , ⟨_, .filter (.letRel scanA (.relRef .here)) isOne⟩
+  , ⟨_, .project (.letRel scanA (.relRef .here)) (.cons c0 .nil)⟩
+  , ⟨_, .window scanA .nil⟩
+  , ⟨_, .window (.values .nil : Plan P [] I1) (.cons (rnWinCall .nil) .nil)⟩
+  , ⟨_, .project (.window scanA (.cons (rnWinCall .nil) .nil))
+      (.cons (.var (.here (Col.inl (D := P) (b := [.int]) .here))) .nil)⟩
+  , ⟨_, .project (.window realValues
+        (.cons ⟨.agg .sumR (.cons .here .nil) none, [], .nil, [],
+          .rows .unboundedPreceding .unboundedFollowing⟩ .nil))
+      (.cons (.var (.here (Col.inl (D := P) (b := [.real]) .here))) .nil)⟩
+  , ⟨_, .filter (.window scanA (.cons (rnWinCall (.cons .here .nil)) .nil))
+      (.not (.isNull (.var (.here (Col.inl (D := P) (b := [.int]) .here)))))⟩
+  , ⟨_, .filter (.window realValues
+        (.cons ⟨.agg .sumR (.cons .here .nil) none, [.real], .cons .here .nil, [],
+          .rows .unboundedPreceding .unboundedFollowing⟩ .nil))
+      (.not (.isNull (.var (.here (Col.inl (D := P) (b := [.real]) .here)))))⟩
+  , ⟨_, .letRec true scanA (.values .nil) (.values .nil : Plan P [.rel I1] I1)⟩
+  , ⟨_, .letRec true (.values .nil : Plan P [] I1) (.relRef .here) (.relRef .here)⟩
+  , ⟨_, .letRec true scanA (.values .nil) (.relRef .here)⟩
+  , ⟨_, .filter (.letRec true scanA (.values .nil) (.relRef .here)) isOne⟩
+  , ⟨_, .project (.letRec true scanA (.values .nil) (.relRef .here)) (.cons c0 .nil)⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

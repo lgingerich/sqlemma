@@ -9,12 +9,15 @@ public import Sqlemma.Rewrite.Distinct
 public import Sqlemma.Rewrite.Filter
 public import Sqlemma.Rewrite.Join
 public import Sqlemma.Rewrite.JoinElim
+public import Sqlemma.Rewrite.LetRec
+public import Sqlemma.Rewrite.LetRel
 public import Sqlemma.Rewrite.Limit
 public import Sqlemma.Rewrite.OuterJoin
 public import Sqlemma.Rewrite.Project
 public import Sqlemma.Rewrite.SetOp
 public import Sqlemma.Rewrite.Subquery
 public import Sqlemma.Rewrite.Union
+public import Sqlemma.Rewrite.Window
 
 /-!
 # Rule catalog and path application
@@ -225,6 +228,22 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , .expr "coalesceNotNull" coalesceNotNull
   , .expr "coalesceSelf" coalesceSelf
   , .expr "isNullNotNull" isNullNotNull
+    -- CTEs (`letRel`), window functions (`window`), and recursive CTEs (`letRec`)
+  , ⟨"letRelId", letRelId⟩
+  , ⟨"letRelUnused", letRelUnused⟩
+  , ⟨"letRelInline", letRelInline⟩
+  , ⟨"letRelAssoc", letRelAssoc⟩
+  , ⟨"filterPushLetRel", filterPushLetRel⟩
+  , ⟨"projectPushLetRel", projectPushLetRel⟩
+  , ⟨"windowNil", windowNil⟩
+  , ⟨"windowEmpty", windowEmpty⟩
+  , ⟨"projectDropWindow", projectDropWindow⟩
+  , ⟨"filterPushWindow", filterPushWindow⟩
+  , ⟨"letRecUnused", letRecUnused⟩
+  , ⟨"letRecEmptyBase", letRecEmptyBase⟩
+  , ⟨"letRecEmptyStep", letRecEmptyStep⟩
+  , ⟨"filterPushLetRec", filterPushLetRec⟩
+  , ⟨"projectPushLetRec", projectPushLetRec⟩
   ]
 
 /-- Look up a catalog entry by name. -/

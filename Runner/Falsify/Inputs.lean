@@ -684,4 +684,124 @@ def innerSubFilters : LhsBuilder D
     | none => []
   | _, _ => []
 
+/-! ## CTEs (`letRel`), window functions (`window`), and recursive CTEs (`letRec`) -/
+
+/-- At any node `p`, `letRel p (relRef .here)` for `letRelId`. -/
+def letRelIds : LhsBuilder D
+  | _, p => [⟨_, .letRel p (.relRef .here)⟩]
+
+/-- At any node `p`, `letRel p (values .nil)` for `letRelUnused`. -/
+def letRelUnuseds : LhsBuilder D
+  | s, p => [⟨_, .letRel p (.values .nil : Plan D [.rel s] s)⟩]
+
+/-- At any node `p`, `letRel p (filter (relRef .here) TRUE)` for `letRelInline`. -/
+def letRelInlines : LhsBuilder D
+  | _, p => [⟨_, .letRel p (.filter (.relRef .here) (truthLit true))⟩]
+
+/-- At any node `p`, `letRel (letRel p (relRef .here)) (relRef .here)` for `letRelAssoc`. -/
+def letRelAssocs : LhsBuilder D
+  | _, p => [⟨_, .letRel (.letRel p (.relRef .here)) (.relRef .here)⟩]
+
+/-- At `filter p e`, `filter (letRel p (relRef .here)) e` for `filterPushLetRel`. -/
+def filteredLetRels : LhsBuilder D
+  | _, .filter p e => [⟨_, .filter (.letRel p (.relRef .here)) e⟩]
+  | _, _ => []
+
+/-- At `project p es`, `project (letRel p (relRef .here)) es` for `projectPushLetRel`. -/
+def projectedLetRels : LhsBuilder D
+  | _, .project p es => [⟨_, .project (.letRel p (.relRef .here)) es⟩]
+  | _, _ => []
+
+/-- `row_number() OVER (PARTITION BY pcols)` over schema `s`. -/
+def rnWinCall {s pks : Schema D} (pcols : Cols s pks) : WinCall D s D.rankTy :=
+  ⟨.rowNumber, pks, pcols, [], .rows .unboundedPreceding .currentRow⟩
+
+/-- Lift aggregate calls over `s` to window calls partitioned by `pcols`, so
+fallible corpus aggregates (such as `sumR`) also exercise `.refinesRemoveErr`
+on window rules. -/
+def aggCallsToWinCalls {s pks : Schema D} (pcols : Cols s pks) :
+    {as : Schema D} → AggCalls D s as → WinCalls D s as
+  | _, .nil => .nil
+  | _, .cons c cs =>
+    .cons ⟨.agg c.op c.argCols c.filter, pks, pcols, [],
+      .rows .unboundedPreceding .unboundedFollowing⟩ (aggCallsToWinCalls pcols cs)
+
+/-- At any node `p`, `window p .nil` for `windowNil`. -/
+def nilWindows : LhsBuilder D
+  | _, p => [⟨_, .window p .nil⟩]
+
+/-- At any node `p`, `window (values .nil) [row_number()]` for `windowEmpty`. -/
+def emptyWindows : LhsBuilder D
+  | s, _ => [⟨_, .window (.values .nil : Plan D [] s) (.cons (rnWinCall .nil) .nil)⟩]
+
+/-- At any node `p`, a projection of input columns over `window (capRows p) [row_number()]`,
+and at `aggregate q _ aggs`, also over `window (capRows q) (aggCallsToWinCalls .nil aggs)`,
+for `projectDropWindow`. -/
+def projectedWindows : LhsBuilder D
+  | s, p =>
+    let base : Σ u, Plan D [] u :=
+      ⟨_, .project (.window (capRows p) (.cons (rnWinCall .nil) .nil))
+        (Exprs.ofCols ((Cols.id s).map (Col.inl (b := [D.rankTy]))))⟩
+    let fromAgg : List (Σ u, Plan D [] u) := match p with
+      | .aggregate (s := s') (as := as) q _ aggs =>
+        [⟨_, .project (.window (capRows q) (aggCallsToWinCalls .nil aggs))
+          (Exprs.ofCols ((Cols.id s').map (Col.inl (b := as))))⟩]
+      | _ => []
+    base :: fromAgg
+
+/-- Build key-respecting filters on column 0 over `window (capRows q) calls`. -/
+def firstColWindowFilters {t : D.Ty} {s' ws : Schema D} (q : Plan D [] (t :: s'))
+    (calls : WinCalls D (t :: s') ws) : List (Σ u, Plan D [] u) :=
+  let c0In : Expr D [.row ((t :: s') ++ ws)] t := .var (.here (Col.inl (b := ws) .here))
+  [⟨_, .filter (.window (capRows q) calls) (.not (.isNull c0In))⟩,
+    ⟨_, .filter (.window (capRows q) calls) (.isNull c0In)⟩]
+
+/-- At any non-empty-schema node `p`, filters on `c₀` over a window partitioned
+by `c₀` (`row_number()`), and at `aggregate q _ aggs` (with non-empty input
+schema), also over `aggCallsToWinCalls [c₀] aggs`, for `filterPushWindow`. -/
+def filteredWindows : LhsBuilder D
+  | s, p =>
+    let base : List (Σ u, Plan D [] u) := match s, p with
+      | _ :: _, p' => firstColWindowFilters p' (.cons (rnWinCall (.cons .here .nil)) .nil)
+      | [], _ => []
+    let fromAgg : List (Σ u, Plan D [] u) := match p with
+      | .aggregate (s := _ :: _) q _ aggs =>
+        firstColWindowFilters q (aggCallsToWinCalls (.cons .here .nil) aggs)
+      | _ => []
+    base ++ fromAgg
+
+/-- At any node `p`, a dead recursive binding with empty step for `letRecUnused`. -/
+def letRecUnuseds : LhsBuilder D
+  | s, p => [⟨_, .letRec true (capRows p) (.values .nil) (.values .nil : Plan D [.rel s] s)⟩]
+
+/-- At any node `p`, `letRec` with empty `values` base (both `ALL` and `DISTINCT`)
+for `letRecEmptyBase`. -/
+def letRecEmptyBases : LhsBuilder D
+  | s, p =>
+    let body : Plan D [.rel s] s :=
+      .setOp .union true (.relRef .here) ((capRows p).rename (Ren.weaken [] (.rel s)))
+    [⟨_, .letRec true (.values .nil) (.relRef .here) body⟩,
+      ⟨_, .letRec false (.values .nil) (.relRef .here) body⟩]
+
+/-- At any node `p`, `letRec` with empty `values` step (both `ALL` and `DISTINCT`)
+for `letRecEmptyStep`. -/
+def letRecEmptySteps : LhsBuilder D
+  | _, p =>
+    [⟨_, .letRec true (capRows p) (.values .nil) (.relRef .here)⟩,
+      ⟨_, .letRec false (capRows p) (.values .nil) (.relRef .here)⟩]
+
+/-- At `filter p e`, `filter (letRec true (capRows p) ∅ (relRef .here)) e` for
+`filterPushLetRec`. -/
+def filteredLetRecs : LhsBuilder D
+  | _, .filter p e =>
+    [⟨_, .filter (.letRec true (capRows p) (.values .nil) (.relRef .here)) e⟩]
+  | _, _ => []
+
+/-- At `project p es`, `project (letRec true (capRows p) ∅ (relRef .here)) es`
+for `projectPushLetRec`. -/
+def projectedLetRecs : LhsBuilder D
+  | _, .project p es =>
+    [⟨_, .project (.letRec true (capRows p) (.values .nil) (.relRef .here)) es⟩]
+  | _, _ => []
+
 end Sqlemma.Runner

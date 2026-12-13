@@ -118,6 +118,7 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact ruleEntry_probes_sound filterSplit_sound
   · exact ruleEntry_probes_sound filterMerge_sound
@@ -205,6 +206,21 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_expr_sound coalesceNotNull_sound
   · exact ruleEntry_expr_sound coalesceSelf_sound
   · exact ruleEntry_expr_sound isNullNotNull_sound
+  · exact ruleEntry_probes_sound letRelId_sound
+  · exact ruleEntry_probes_sound letRelUnused_sound
+  · exact ruleEntry_probes_sound letRelInline_sound
+  · exact ruleEntry_probes_sound letRelAssoc_sound
+  · exact ruleEntry_probes_sound filterPushLetRel_sound
+  · exact ruleEntry_probes_sound projectPushLetRel_sound
+  · exact ruleEntry_probes_sound windowNil_sound
+  · exact ruleEntry_probes_sound windowEmpty_sound
+  · exact ruleEntry_probes_sound projectDropWindow_sound
+  · exact ruleEntry_probes_sound filterPushWindow_sound
+  · exact ruleEntry_probes_sound letRecUnused_sound
+  · exact ruleEntry_probes_sound letRecEmptyBase_sound
+  · exact ruleEntry_probes_sound letRecEmptyStep_sound
+  · exact ruleEntry_probes_sound filterPushLetRec_sound
+  · exact ruleEntry_probes_sound projectPushLetRec_sound
 
 /-- Every law probe in `Sqlemma.Runner.laws` is sound. -/
 theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :

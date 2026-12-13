@@ -182,6 +182,15 @@ def simplifyRules : List String :=
   -- preserved under outer `LIMIT`, `DISTINCT ON`, and aggregates, so dropping
   -- it changes the returned rows.
   , "projectId"
+  , "letRelId"
+  , "letRelUnused"
+  , "letRelInline"
+  , "letRelAssoc"
+  , "windowNil"
+  , "windowEmpty"
+  , "letRecUnused"
+  , "letRecEmptyBase"
+  , "letRecEmptyStep"
   ]
 
 /-- Phase 2: atomic decorrelation. -/
@@ -200,6 +209,9 @@ def filterPushRules : List String :=
   , "filterPushAggregate"
   , "filterPushJoinLeft"
   , "filterPushJoinRight"
+  , "filterPushLetRel"
+  , "filterPushWindow"
+  , "filterPushLetRec"
   ]
 
 /-- Phase 4: merge and prune projections, eliminate redundant joins, push limits. -/
@@ -211,6 +223,9 @@ def projectRules : List String :=
   , "leftJoinElimUnique"
   , "innerJoinElimFK"
   , "limitProject"
+  , "projectPushLetRel"
+  , "projectDropWindow"
+  , "projectPushLetRec"
   ]
 
 /-- Normalize plan `p` under constraints `C`, applying only catalog rules whose

@@ -9,12 +9,15 @@ import Sqlemma.Rewrite.Distinct
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
 import Sqlemma.Rewrite.JoinElim
+import Sqlemma.Rewrite.LetRec
+import Sqlemma.Rewrite.LetRel
 import Sqlemma.Rewrite.Limit
 import Sqlemma.Rewrite.OuterJoin
 import Sqlemma.Rewrite.Project
 import Sqlemma.Rewrite.SetOp
 import Sqlemma.Rewrite.Subquery
 import Sqlemma.Rewrite.Union
+import Sqlemma.Rewrite.Window
 
 /-!
 # Rule falsification: the registry
@@ -172,6 +175,21 @@ def rules : List (RuleEntry D) :=
   , .expr "coalesceNotNull" [.equiv] coalesceNotNull
   , .expr "coalesceSelf" [.equiv] coalesceSelf
   , .expr "isNullNotNull" [.equiv, .refinesRemoveErr] isNullNotNull
+  , .plan "letRelId" [.equiv] letRelId [letRelIds]
+  , .plan "letRelUnused" [.equiv, .refinesRemoveErr] letRelUnused [letRelUnuseds]
+  , .plan "letRelInline" [.equiv, .refinesRemoveErr] letRelInline [letRelInlines]
+  , .plan "letRelAssoc" [.equiv] letRelAssoc [letRelAssocs]
+  , .plan "filterPushLetRel" [.equiv] filterPushLetRel [filteredLetRels]
+  , .plan "projectPushLetRel" [.equiv] projectPushLetRel [projectedLetRels]
+  , .plan "windowNil" [.equiv] windowNil [nilWindows]
+  , .plan "windowEmpty" [.equiv] windowEmpty [emptyWindows]
+  , .plan "projectDropWindow" [.equiv, .refinesRemoveErr] projectDropWindow [projectedWindows]
+  , .plan "filterPushWindow" [.equiv, .refinesRemoveErr] filterPushWindow [filteredWindows]
+  , .plan "letRecUnused" [.refinesRemoveErr] letRecUnused [letRecUnuseds]
+  , .plan "letRecEmptyBase" [.equiv] letRecEmptyBase [letRecEmptyBases]
+  , .plan "letRecEmptyStep" [.equiv] letRecEmptyStep [letRecEmptySteps]
+  , .plan "filterPushLetRec" [.equiv] filterPushLetRec [filteredLetRecs]
+  , .plan "projectPushLetRec" [.equiv] projectPushLetRec [projectedLetRecs]
   ]
 
 /-- The laws with no rule (`SPEC.md` §8.1), each named by its theorem with the

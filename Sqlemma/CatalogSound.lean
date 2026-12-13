@@ -16,6 +16,8 @@ public import Sqlemma.Laws.FilterPush
 public import Sqlemma.Laws.Join
 public import Sqlemma.Laws.JoinAssoc
 public import Sqlemma.Laws.JoinElim
+public import Sqlemma.Laws.LetRec
+public import Sqlemma.Laws.LetRel
 public import Sqlemma.Laws.Limit
 public import Sqlemma.Laws.OuterJoin
 public import Sqlemma.Laws.Project
@@ -23,6 +25,7 @@ public import Sqlemma.Laws.Rule
 public import Sqlemma.Laws.SetOp
 public import Sqlemma.Laws.Subquery
 public import Sqlemma.Laws.Union
+public import Sqlemma.Laws.Window
 
 /-!
 # Soundness of the rule catalog and `applyAt`
@@ -113,6 +116,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   intro e he
   simp only [catalog, List.mem_cons, List.not_mem_nil, or_false] at he
   rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
@@ -212,6 +216,22 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceNotNull_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceSelf_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => isNullNotNull_sound he) h
+  -- CTEs (`letRel`), window functions (`window`), and recursive CTEs (`letRec`)
+  · exact letRelId_sound
+  · exact letRelUnused_sound
+  · exact letRelInline_sound
+  · exact letRelAssoc_sound
+  · exact filterPushLetRel_sound
+  · exact projectPushLetRel_sound
+  · exact windowNil_sound
+  · exact windowEmpty_sound
+  · exact projectDropWindow_sound
+  · exact filterPushWindow_sound
+  · exact letRecUnused_sound
+  · exact letRecEmptyBase_sound
+  · exact letRecEmptyStep_sound
+  · exact filterPushLetRec_sound
+  · exact projectPushLetRec_sound
 
 /-- Any entry returned by `catalogLookup C name` is sound under `C`. -/
 theorem catalogLookup_sound [LawfulDialect D] {C : List (Constraint D)} {name : String}

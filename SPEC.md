@@ -821,6 +821,13 @@ sqlemma/
 │   ├── src/types.rs            -- wire types (`Guarantee`, `RuleGroup`, `Step`, `Constraint`, `PlanJson`, ...)
 │   ├── src/client.rs           -- `Client` subprocess wrapper over JSON-lines stdio
 │   └── tests/api_integration.rs -- end-to-end integration tests against `sqlemma-api`
+├── sqlemma-datafusion/         -- Apache DataFusion adapter crate (M8.3)
+│   ├── src/lib.rs              -- public re-exports and crate docs
+│   ├── src/error.rs            -- typed `thiserror` `AdapterError`
+│   ├── src/translate.rs        -- bidirectional `LogicalPlan`/`Expr` ↔ `PlanJson` translator (`TranslationContext`)
+│   ├── src/optimizer.rs        -- verified `SqlemmaOptimizerRule` (`datafusion::optimizer::OptimizerRule`)
+│   ├── src/validator.rs        -- Pattern B `TranslationValidator` (`checkEquiv`)
+│   └── tests/datafusion_integration.rs -- live DataFusion `SessionContext` end-to-end tests
 ├── Runner/                     -- Lean side of the conformance harness (not trusted, no Mathlib)
 │   ├── RawPlan.lean            -- positional untyped plan and its JSON decoding
 │   ├── Elaborate.lean          -- RawPlan → typed IR, for any dialect's `FrontEnd`
@@ -1026,9 +1033,9 @@ Second lawful dialect (`DataFusion` / Apache Arrow SQL semantics), multi-dialect
 
 **Steps.**
 
-1. **M8.1 — `DataFusion` dialect, `LawfulDialect` proof, and tests.** Add `Sqlemma/Dialects/DataFusion.lean` (compute: Arrow types `bool`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`, `utf8`, `decimal128`, `date32`, `timestamp`; IEEE-754 non-trapping float arithmetic with `opErrorFree = true`; IEEE-754 float `=` with `eqIsKeyEq = false` vs. total-order `gkey`; checked integer and `decimal128` arithmetic; total vs. fallible casts; aggregates), `Sqlemma/Dialects/DataFusionLawful.lean` (proof: `LawfulDialect DataFusion` and concrete `filter_split_equiv` / `normalize_sound` examples), and `Tests/DataFusion.lean`.
+1. **M8.1 — `DataFusion` dialect, `LawfulDialect` proof, and tests.** Add `Sqlemma/Dialects/DataFusion.lean` (compute: Arrow types `bool`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`, `utf8`, `decimal128`, `date32`, `timestamp`; IEEE-754 non-trapping float arithmetic with `opErrorFree = true`; IEEE-754 float `=` with `eqIsKeyEq = false` vs. total-order `gkey`; checked integer and `decimal128` arithmetic; total vs. fallible casts; aggregates), `Sqlemma/Dialects/DataFusionLawful.lean` (proof: `LawfulDialect DataFusion` and concrete `filter_split_equiv` / `normalize_sound` examples), and `Tests/DataFusion.lean`. *Done.*
 2. **M8.2 — Multi-dialect `sqlemma-api` and `sqlemma-client`.** Refactor `Api/Codec.lean` around `DialectCodec D`, extract `Api/PostgresCodec.lean`, add `Api/DataFusionCodec.lean`, parameterize `Api/Protocol.lean` / `Api/Handler.lean` / `Api/Main.lean` (`--dialect postgres|datafusion`), add `Client::spawn_with_dialect` in `sqlemma-client`, and add Lean `#guard` and Rust end-to-end tests for `DataFusion`. *Done.*
-3. **M8.3 — Apache DataFusion adapter crate and end-to-end validation.** Add a Rust adapter crate bridging DataFusion `LogicalPlan` / `Expr` to `sqlemma-client` (translating supported nodes and wrapping unsupported ones as `opaquePlan` / `opaqueOp`), implementing a verified `OptimizerRule`, and validating against real DataFusion query execution.
+3. **M8.3 — Apache DataFusion adapter crate and end-to-end validation.** Add the `sqlemma-datafusion/` Rust crate bridging DataFusion 47 `LogicalPlan` / `Expr` to `sqlemma-client` via a bidirectional `TranslationContext` side table (lowering modeled nodes/expressions and wrapping unmodeled operators and UDFs as `opaquePlan` / `opaqueOp`, with graceful `Transformed::no` fallback on unsupported Arrow types), implementing `SqlemmaOptimizerRule` (`datafusion::optimizer::OptimizerRule`) and `TranslationValidator` (Pattern B `checkEquiv`), and validating end-to-end against live DataFusion `SessionContext` execution (including boolean/filter simplification, `LEFT → INNER` join conversion, non-trapping `float64` division filter split at `Equiv`, custom `ScalarUDF` preservation, optimization below `Aggregate` opaque barriers, and translation validation). *Done.* **M8 is closed.**
 
 ---
 

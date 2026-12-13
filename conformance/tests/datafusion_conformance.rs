@@ -1,6 +1,8 @@
 //! Unified `DataFusion` 56 conformance, 3-way differential oracle, optimizer-bisection,
 //! per-rule falsification, translation-validation, TPC-H, and `sqllogictest` integration tests.
 
+#![cfg(test)]
+
 use std::error::Error;
 use std::path::{Path, PathBuf};
 

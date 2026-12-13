@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = ["conformance", "sqlemma-client", "sqlemma-datafusion"]
+
+[workspace.dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+datafusion = { version = "56", default-features = false, features = ["datetime_expressions", "sql", "string_expressions", "unicode_expressions"] }
+md-5 = { version = "0.10", default-features = false }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sqlemma-client = { path = "sqlemma-client" }
+sqlemma-datafusion = { path = "sqlemma-datafusion" }
+sqlparser = { version = "0.64", default-features = false, features = ["std"] }
+thiserror = "2.0.21"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+toml = "1.2.3"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+pedantic = { level = "deny", priority = -1 }
+# Pedantic lints that fight internal test tooling with no outside callers.
+missing_errors_doc = "allow"
+must_use_candidate = "allow"
+dbg_macro = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+unwrap_used = "deny"
+wildcard_enum_match_arm = "deny"
+rest_pat_in_fully_bound_structs = "deny"

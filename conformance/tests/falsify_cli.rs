@@ -4,6 +4,8 @@
 //!
 //! The runner must be built first (`lake build`); without it these tests fail.
 
+#![cfg(test)]
+
 use std::path::PathBuf;
 use std::process::{Command, Output};
 

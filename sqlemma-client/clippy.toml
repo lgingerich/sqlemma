@@ -1,5 +1,0 @@
-# Tests may unwrap, index and panic: a failing assertion is the point of a test.
-allow-unwrap-in-tests = true
-allow-expect-in-tests = true
-allow-panic-in-tests = true
-allow-indexing-slicing-in-tests = true

@@ -14,7 +14,7 @@
 //!    every accepted query against real PostgreSQL.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -936,6 +936,65 @@ pub fn collect_cases(suite: DiffSuite, seed: u64, fuzz_count: usize) -> Vec<Diff
 #[must_use]
 pub fn default_psql() -> PathBuf {
     Path::new("psql").to_path_buf()
+}
+
+/// Format a human-readable summary and mismatch listing for a live PostgreSQL differential run.
+#[must_use]
+pub fn format_report(
+    suite: DiffSuite,
+    total_cases: usize,
+    report: &DiffReport,
+    rewrite: bool,
+) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "suite                {suite:?}");
+    let _ = writeln!(out, "cases                {total_cases}");
+    let _ = writeln!(out, "passed               {}", report.passed);
+    let _ = writeln!(out, "errorFree=true       {}", report.error_free_count);
+    if rewrite {
+        let _ = writeln!(
+            out,
+            "rewritten            {}",
+            report.rewrite.rewritten_count
+        );
+        let _ = writeln!(
+            out,
+            "rewrite errorFree    {}",
+            report.rewrite.error_free_count
+        );
+        let _ = writeln!(out, "rewrite tooLarge     {}", report.rewrite.too_large);
+        let _ = writeln!(
+            out,
+            "rewrite_divergence   {}",
+            report.count_kind(MismatchKind::RewriteDivergence)
+        );
+    }
+    if !report.unexpected_not_error_free.is_empty() {
+        let _ = writeln!(
+            out,
+            "unexpected !errorFree {} ({})",
+            report.unexpected_not_error_free.len(),
+            report.unexpected_not_error_free.join(", ")
+        );
+    }
+    let _ = writeln!(out, "skipped unsupported  {}", report.skipped_unsupported);
+    if !report.skipped_by_reason.is_empty() {
+        let _ = writeln!(out, "skipped by reason:");
+        for (reason, count) in &report.skipped_by_reason {
+            let _ = writeln!(out, "  {count:>6}  {reason}");
+        }
+    }
+    let _ = writeln!(out, "mismatches           {}", report.mismatches.len());
+    for m in &report.mismatches {
+        let _ = writeln!(out, "\n[{}] {}", m.kind, m.case.name);
+        for s in &m.case.setup {
+            let _ = writeln!(out, "  setup:    {s}");
+        }
+        let _ = writeln!(out, "  query:    {}", m.case.query);
+        let _ = writeln!(out, "  sqlemma:  {}", m.sqlemma);
+        let _ = writeln!(out, "  postgres: {}", m.postgres);
+    }
+    out
 }
 
 #[cfg(test)]

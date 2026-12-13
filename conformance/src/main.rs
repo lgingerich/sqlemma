@@ -26,7 +26,7 @@ use conformance::diff::generator::{
     boundary_cases, generate_chaos_cases, generate_error_free_cases, generate_fuzz_cases,
     targeted_optimizer_bug_probes,
 };
-use conformance::diff::pg_regress::{self, RegressFindingKind};
+use conformance::diff::pg_regress;
 use conformance::diff::postgres::{self, DiffSuite, PsqlOracle};
 #[cfg(feature = "datafusion")]
 use conformance::diff::runner::{
@@ -432,81 +432,6 @@ fn parse_diff_suite(s: &str) -> Result<DiffSuite, String> {
     }
 }
 
-fn print_regress_report(suite: DiffSuite, report: &pg_regress::RegressReport, rewrite: bool) {
-    println!("suite                {suite:?}");
-    println!("files                {}", report.files);
-    if report.skipped_non_utf8 > 0 {
-        println!("skipped_non_utf8     {}", report.skipped_non_utf8);
-    }
-    println!("pass                 {}", report.pass);
-    println!("errorFree=true       {}", report.error_free_count);
-    if rewrite {
-        println!("rewritten            {}", report.rewrite.rewritten_count);
-        println!("rewrite errorFree    {}", report.rewrite.error_free_count);
-        println!("rewrite tooLarge     {}", report.rewrite.too_large);
-        println!(
-            "rewrite_divergence   {}",
-            report.count_kind(RegressFindingKind::RewriteDivergence)
-        );
-    }
-    println!("unsupported          {}", report.unsupported);
-    println!(
-        "error_free_violation {}",
-        report.count_kind(RegressFindingKind::ErrorFreeViolation)
-    );
-    println!(
-        "row_mismatch         {}",
-        report.count_kind(RegressFindingKind::RowMismatch)
-    );
-    println!(
-        "order_mismatch       {}",
-        report.count_kind(RegressFindingKind::OrderMismatch)
-    );
-    println!(
-        "sqlemma_err_pg_ok    {}",
-        report.count_kind(RegressFindingKind::SqlemmaErrPgOk)
-    );
-    println!(
-        "sqlemma_ok_pg_err    {}",
-        report.count_kind(RegressFindingKind::SqlemmaOkPgErr)
-    );
-    if !report.unsupported_by_reason.is_empty() {
-        let mut reasons: Vec<(&String, &usize)> = report.unsupported_by_reason.iter().collect();
-        reasons.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
-        println!("top unsupported reasons:");
-        for (reason, cnt) in reasons.into_iter().take(25) {
-            println!("  {cnt:>6}  {reason}");
-        }
-    }
-    for f in report
-        .findings
-        .iter()
-        .filter(|f| f.kind != RegressFindingKind::OrderMismatch)
-    {
-        println!("\n[{}] {} #{}", f.kind, f.file, f.index);
-        println!("  sql:      {}", f.sql);
-        println!("  sqlemma:  {}", f.sqlemma);
-        println!("  postgres: {}", f.postgres);
-    }
-    let order_mismatches: Vec<_> = report
-        .findings
-        .iter()
-        .filter(|f| f.kind == RegressFindingKind::OrderMismatch)
-        .collect();
-    if !order_mismatches.is_empty() {
-        println!(
-            "\n--- order mismatches ({}, bag-equal) ---",
-            order_mismatches.len()
-        );
-        for f in order_mismatches {
-            println!("\n[{}] {} #{}", f.kind, f.file, f.index);
-            println!("  sql:      {}", f.sql);
-            println!("  sqlemma:  {}", f.sqlemma);
-            println!("  postgres: {}", f.postgres);
-        }
-    }
-}
-
 /// `diff-pg`: runs differential checks against a live PostgreSQL instance via `psql`.
 #[expect(clippy::too_many_arguments, reason = "CLI subcommand dispatch")]
 fn run_diff_pg(
@@ -532,49 +457,16 @@ fn run_diff_pg(
     if suite == DiffSuite::Regress {
         let files = pg_regress::resolve_regress_files(regress_dir, regress_files, all_regress)?;
         let report = pg_regress::run_regress_files(&mut engine, psql, &url, &files, rewrite)?;
-        print_regress_report(suite, &report, rewrite);
+        print!("{}", pg_regress::format_report(suite, &report, rewrite));
         print_wall_time(started);
         return Ok(exit_code(report.findings.is_empty()));
     }
     let cases = postgres::collect_cases(suite, seed, count);
     let report = postgres::run_cases(&mut engine, &mut oracle, &cases, rewrite)?;
-    println!("suite                {suite:?}");
-    println!("cases                {}", cases.len());
-    println!("passed               {}", report.passed);
-    println!("errorFree=true       {}", report.error_free_count);
-    if rewrite {
-        println!("rewritten            {}", report.rewrite.rewritten_count);
-        println!("rewrite errorFree    {}", report.rewrite.error_free_count);
-        println!("rewrite tooLarge     {}", report.rewrite.too_large);
-        println!(
-            "rewrite_divergence   {}",
-            report.count_kind(postgres::MismatchKind::RewriteDivergence)
-        );
-    }
-    if !report.unexpected_not_error_free.is_empty() {
-        println!(
-            "unexpected !errorFree {} ({})",
-            report.unexpected_not_error_free.len(),
-            report.unexpected_not_error_free.join(", ")
-        );
-    }
-    println!("skipped unsupported  {}", report.skipped_unsupported);
-    if !report.skipped_by_reason.is_empty() {
-        println!("skipped by reason:");
-        for (reason, count) in &report.skipped_by_reason {
-            println!("  {count:>6}  {reason}");
-        }
-    }
-    println!("mismatches           {}", report.mismatches.len());
-    for m in &report.mismatches {
-        println!("\n[{}] {}", m.kind, m.case.name);
-        for s in &m.case.setup {
-            println!("  setup:    {s}");
-        }
-        println!("  query:    {}", m.case.query);
-        println!("  sqlemma:  {}", m.sqlemma);
-        println!("  postgres: {}", m.postgres);
-    }
+    print!(
+        "{}",
+        postgres::format_report(suite, cases.len(), &report, rewrite)
+    );
     print_wall_time(started);
     Ok(exit_code(report.mismatches.is_empty()))
 }
@@ -1348,7 +1240,7 @@ fn plan(files: &[String]) -> Vec<(Planned, Work)> {
 }
 
 /// Where `--time-budget` keeps results when `--results` names no file: one file per selection
-/// and probe filter, under the crate's `target/`.
+/// and probe filter, under the workspace's `target/`.
 fn default_results_path(selection: &Selection, filter: Option<&[String]>) -> PathBuf {
     let short = |hash: String| hash.chars().take(8).collect::<String>();
     let mut name = selection.kind.to_owned();
@@ -1361,7 +1253,7 @@ fn default_results_path(selection: &Selection, filter: Option<&[String]>) -> Pat
         name.push_str(&short(md5_of_names(filter)));
     }
     Path::new(CRATE_DIR)
-        .join("target/falsify")
+        .join("../target/falsify")
         .join(format!("{name}.jsonl"))
 }
 

@@ -4,6 +4,8 @@
 //! request with a given line, a query of table `slow` by sleeping, one of `crash` by exiting, and
 //! a change of table `rows` with rows.
 
+#![cfg(test)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;

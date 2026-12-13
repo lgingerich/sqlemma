@@ -7,6 +7,8 @@
 //!
 //! The runner must be built first (`lake build`); without it these tests fail.
 
+#![cfg(test)]
+
 use std::time::Duration;
 
 use conformance::protocol::{Change, FalsifyReport, Relation, ResultSet, Value};

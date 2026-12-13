@@ -1,10 +1,8 @@
 # cache and other artifacts produced by Lean's Lake build tool
 .lake/
 
-# Rust build output of the conformance harness, API client, and DataFusion adapter
-conformance/target/
-sqlemma-client/target/
-sqlemma-datafusion/target/
+# Rust build output of the Cargo workspace (conformance, sqlemma-client, sqlemma-datafusion)
+/target/
 
 # macOS Finder metadata
 .DS_Store

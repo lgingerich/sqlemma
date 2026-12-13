@@ -15,7 +15,7 @@ pub mod datafusion;
 use crate::raw::TypeName;
 
 /// One self-contained SQL differential, fuzz, or boundary test case shared by all engines
-/// (`diff/runner.rs`, `diff/gen.rs`, `diff/postgres.rs`, `diff/pg_gen.rs`).
+/// (`diff/runner.rs`, `diff/generator.rs`, `diff/postgres.rs`, `diff/pg_gen.rs`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiffCase {
     /// Human-readable case identifier.

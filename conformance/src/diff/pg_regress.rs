@@ -7,7 +7,7 @@
 //! `varchar_tbl`).
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -15,8 +15,8 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use sqlparser::ast::Statement;
 
 use super::postgres::{
-    DiffPgError, PSQL_FIELD_SEP, PSQL_NULL_SENTINEL, PSQL_RECORD_SEP, PgOutcome, PsqlOracle,
-    RewriteStats, result_sets_match, rows_bag_equal,
+    DiffPgError, DiffSuite, PSQL_FIELD_SEP, PSQL_NULL_SENTINEL, PSQL_RECORD_SEP, PgOutcome,
+    PsqlOracle, RewriteStats, result_sets_match, rows_bag_equal,
 };
 use crate::frontend::{
     Action, Catalog, CatalogEntry, Changes, Column, Edit, Reject, parse_statement, plan_statement,
@@ -1769,6 +1769,100 @@ fn eval_and_compare_query(
         report.pass += 1;
     }
     Ok(())
+}
+
+/// Format a human-readable summary and finding listing for a PostgreSQL regression replay run.
+#[must_use]
+pub fn format_report(suite: DiffSuite, report: &RegressReport, rewrite: bool) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "suite                {suite:?}");
+    let _ = writeln!(out, "files                {}", report.files);
+    if report.skipped_non_utf8 > 0 {
+        let _ = writeln!(out, "skipped_non_utf8     {}", report.skipped_non_utf8);
+    }
+    let _ = writeln!(out, "pass                 {}", report.pass);
+    let _ = writeln!(out, "errorFree=true       {}", report.error_free_count);
+    if rewrite {
+        let _ = writeln!(
+            out,
+            "rewritten            {}",
+            report.rewrite.rewritten_count
+        );
+        let _ = writeln!(
+            out,
+            "rewrite errorFree    {}",
+            report.rewrite.error_free_count
+        );
+        let _ = writeln!(out, "rewrite tooLarge     {}", report.rewrite.too_large);
+        let _ = writeln!(
+            out,
+            "rewrite_divergence   {}",
+            report.count_kind(RegressFindingKind::RewriteDivergence)
+        );
+    }
+    let _ = writeln!(out, "unsupported          {}", report.unsupported);
+    let _ = writeln!(
+        out,
+        "error_free_violation {}",
+        report.count_kind(RegressFindingKind::ErrorFreeViolation)
+    );
+    let _ = writeln!(
+        out,
+        "row_mismatch         {}",
+        report.count_kind(RegressFindingKind::RowMismatch)
+    );
+    let _ = writeln!(
+        out,
+        "order_mismatch       {}",
+        report.count_kind(RegressFindingKind::OrderMismatch)
+    );
+    let _ = writeln!(
+        out,
+        "sqlemma_err_pg_ok    {}",
+        report.count_kind(RegressFindingKind::SqlemmaErrPgOk)
+    );
+    let _ = writeln!(
+        out,
+        "sqlemma_ok_pg_err    {}",
+        report.count_kind(RegressFindingKind::SqlemmaOkPgErr)
+    );
+    if !report.unsupported_by_reason.is_empty() {
+        let mut reasons: Vec<(&String, &usize)> = report.unsupported_by_reason.iter().collect();
+        reasons.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+        let _ = writeln!(out, "top unsupported reasons:");
+        for (reason, cnt) in reasons.into_iter().take(25) {
+            let _ = writeln!(out, "  {cnt:>6}  {reason}");
+        }
+    }
+    for f in report
+        .findings
+        .iter()
+        .filter(|f| f.kind != RegressFindingKind::OrderMismatch)
+    {
+        let _ = writeln!(out, "\n[{}] {} #{}", f.kind, f.file, f.index);
+        let _ = writeln!(out, "  sql:      {}", f.sql);
+        let _ = writeln!(out, "  sqlemma:  {}", f.sqlemma);
+        let _ = writeln!(out, "  postgres: {}", f.postgres);
+    }
+    let order_mismatches: Vec<_> = report
+        .findings
+        .iter()
+        .filter(|f| f.kind == RegressFindingKind::OrderMismatch)
+        .collect();
+    if !order_mismatches.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n--- order mismatches ({}, bag-equal) ---",
+            order_mismatches.len()
+        );
+        for f in order_mismatches {
+            let _ = writeln!(out, "\n[{}] {} #{}", f.kind, f.file, f.index);
+            let _ = writeln!(out, "  sql:      {}", f.sql);
+            let _ = writeln!(out, "  sqlemma:  {}", f.sqlemma);
+            let _ = writeln!(out, "  postgres: {}", f.postgres);
+        }
+    }
+    out
 }
 
 #[cfg(test)]

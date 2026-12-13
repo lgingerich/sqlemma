@@ -7,7 +7,7 @@ mod opt_diff;
 mod slt;
 mod tpch;
 
-pub use chaos::{generate_chaos_cases, generate_error_free_cases};
+pub use chaos::{generate_chaos_cases, generate_error_free_cases, targeted_optimizer_bug_probes};
 pub use falsify::{
     RuleFalsifyReport, RuleFalsifyStats, format_rule_falsify_report, run_rule_falsify_suite,
     walk_plan_paths,
@@ -645,17 +645,24 @@ pub fn build_fuzz_fixture() -> Result<FuzzFixture, AdapterError> {
         .with_optimizer_rules(vec![])
         .build();
     let raw_ctx = SessionContext::new_with_state(raw_state);
-    // Filter out two DataFusion 47 physical optimizer rules in `exec_ctx`:
-    // 1. `LimitPushdown`: without logical `EliminateLimit`, pushes `LIMIT 0` into `SortExec`,
-    //    which panics in `TopK::try_new` (`assertion failed: k > 0`).
-    // 2. `ProjectionPushdown`: unsoundly swaps fallible projections (e.g. `i32 / i32`) below
-    //    `FilterExec`, introducing divide-by-zero errors on rows that the filter would discard.
+    // Filter out three DataFusion 47 physical optimizer rules in `exec_ctx`:
+    // 1. `LimitPushdown` (DF-BUG-001): without logical `EliminateLimit`, pushes `LIMIT 0` into
+    //    `SortExec`, which panics in `TopKHeap::new` (`assertion failed: k > 0`).
+    // 2. `ProjectionPushdown` (DF-BUG-002): unsoundly swaps fallible projections (e.g. `i32 / i32`)
+    //    below `FilterExec`, introducing divide-by-zero errors on rows that the filter would discard.
+    // 3. `LimitAggregation` / `TopKAggregation` (DF-BUG-006): ignores `NULLS FIRST` on `MAX`/`MIN`
+    //    Top-K grouped aggregates, silently dropping all-NULL groups.
     let exec_phys: Vec<_> = SessionStateBuilder::new()
         .with_default_features()
         .build()
         .physical_optimizers()
         .iter()
-        .filter(|r| !matches!(r.name(), "LimitPushdown" | "ProjectionPushdown"))
+        .filter(|r| {
+            !matches!(
+                r.name(),
+                "LimitPushdown" | "ProjectionPushdown" | "LimitAggregation"
+            )
+        })
         .cloned()
         .collect();
     let exec_state = SessionStateBuilder::new()

@@ -10,7 +10,7 @@ use sqlemma_datafusion::fuzz::{
     format_three_way_report, format_tpch_full_report, generate_chaos_cases,
     generate_error_free_cases, generate_fuzz_cases, run_builtin_validator_suite,
     run_opt_diff_suite, run_rule_falsify_suite, run_slt_smoke_suite, run_three_way_suite,
-    run_tpch_full_suite,
+    run_tpch_full_suite, targeted_optimizer_bug_probes,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,6 +20,7 @@ enum Suite {
     Chaos,
     ErrorFree,
     OptDiff,
+    Probes,
     Falsify,
     Validate,
     Tpch,
@@ -76,7 +77,7 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--suite" => {
                 let val = iter.next().ok_or_else(|| {
-                    "--suite requires boundary|fuzz|chaos|error-free|opt-diff|falsify|validate|tpch|slt|all"
+                    "--suite requires boundary|fuzz|chaos|error-free|opt-diff|probes|falsify|validate|tpch|slt|all"
                         .to_owned()
                 })?;
                 suite = match val.as_str() {
@@ -85,6 +86,7 @@ fn parse_args() -> Result<CliArgs, String> {
                     "chaos" => Suite::Chaos,
                     "error-free" => Suite::ErrorFree,
                     "opt-diff" => Suite::OptDiff,
+                    "probes" => Suite::Probes,
                     "falsify" => Suite::Falsify,
                     "validate" => Suite::Validate,
                     "tpch" => Suite::Tpch,
@@ -92,7 +94,7 @@ fn parse_args() -> Result<CliArgs, String> {
                     "all" => Suite::All,
                     other => {
                         return Err(format!(
-                            "unknown --suite `{other}` (expected boundary|fuzz|chaos|error-free|opt-diff|falsify|validate|tpch|slt|all)"
+                            "unknown --suite `{other}` (expected boundary|fuzz|chaos|error-free|opt-diff|probes|falsify|validate|tpch|slt|all)"
                         ));
                     }
                 };
@@ -105,7 +107,7 @@ fn parse_args() -> Result<CliArgs, String> {
             }
             "--help" | "-h" => {
                 println!(
-                    "Usage: df_fuzz [--seed <u64>] [--count <usize>] [--slt-max-per-file <usize>] [--suite boundary|fuzz|chaos|error-free|opt-diff|falsify|validate|tpch|slt|all] [--api-bin <path>]"
+                    "Usage: df_fuzz [--seed <u64>] [--count <usize>] [--slt-max-per-file <usize>] [--suite boundary|fuzz|chaos|error-free|opt-diff|probes|falsify|validate|tpch|slt|all] [--api-bin <path>]"
                 );
                 return Err(String::new());
             }
@@ -219,6 +221,22 @@ async fn main() -> ExitCode {
             }
             Err(err) => {
                 eprintln!("[opt-diff] error: {err}");
+                had_failure = true;
+            }
+        }
+    }
+
+    if args.suite == Suite::Probes {
+        let cases = targeted_optimizer_bug_probes();
+        match run_opt_diff_suite(&cases).await {
+            Ok(report) => {
+                print!("{}", format_opt_diff_report("probes", &report));
+                if !report.findings.is_empty() {
+                    had_failure = true;
+                }
+            }
+            Err(err) => {
+                eprintln!("[probes] error: {err}");
                 had_failure = true;
             }
         }

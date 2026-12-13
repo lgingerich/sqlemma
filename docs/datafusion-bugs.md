@@ -9,6 +9,10 @@ This document tracks verified bugs in **Apache DataFusion 47.0.0** discovered by
 | [DF-BUG-001](#df-bug-001) | High (Crash / Panic) | `TopKHeap::new` (`datafusion-physical-plan`) / `LimitPushdown` | Panic / Assertion Failure | Verified in DataFusion 47.0.0 |
 | [DF-BUG-002](#df-bug-002) | High (Soundness) | Physical `ProjectionPushdown` (`FilterExec::try_swapping_with_projection`) | Spurious Runtime Error | Verified in DataFusion 47.0.0 (Default Config) |
 | [DF-BUG-003](#df-bug-003) | Medium (Crash / Overflow) | `Precision::<usize>::multiply` (`datafusion-common`) via `CrossJoinExec` | Panic (Debug) / Silent Wrap (Release) | Verified in DataFusion 47.0.0 |
+| [DF-BUG-004](#df-bug-004) | High (Soundness) | Logical `push_down_filter` (`LogicalPlan::Filter` merge) | Spurious Runtime Error | Verified in DataFusion 47.0.0 (Default Config) |
+| [DF-BUG-005](#df-bug-005) | Critical (Wrong Result) | Logical `push_down_filter` (`LogicalPlan::Sort` ignoring `fetch`) + `push_down_limit` | Silent Wrong Result | Verified in DataFusion 47.0.0 (Default Config) |
+| [DF-BUG-006](#df-bug-006) | Critical (Wrong Result) | Physical `TopKAggregation` (`LimitAggregation`, ignoring `nulls_first`) + `push_down_limit` | Silent Wrong Result | Verified in DataFusion 47.0.0 (Default Config) |
+| [DF-BUG-007](#df-bug-007) | Critical (Wrong Result) | Logical `eliminate_group_by_constant` (dropping all grouping keys) | Silent Wrong Result | Verified in DataFusion 47.0.0 (Default Config) |
 
 ---
 
@@ -195,3 +199,262 @@ let ctx = SessionContext::new_with_state(state);
 
 - **Impact:** Any query with genuine multi-way `CROSS JOIN`s (or custom pipelines without `EliminateCrossJoin`) crashes debug builds and corrupts physical optimizer statistics in release builds.
 - **Workaround:** Keep logical `EliminateCrossJoin` enabled for inner-joinable comma joins, or patch `Precision::<usize>::multiply` to use `checked_mul`.
+
+---
+
+## DF-BUG-004
+
+**Logical `push_down_filter` reverses nested `Filter` conjunction order (`parent` before `child`), introducing spurious runtime errors under default `SessionContext::new()`**
+
+- **Severity:** High (Optimizer Soundness Bug)
+- **Category:** Spurious Runtime Error (violates both `Equiv` and `RefinesRemoveErr`)
+- **Offending Component:** Logical `push_down_filter` (`datafusion-optimizer-47.0.0/src/push_down_filter.rs:782-804`)
+- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+
+### Root Cause
+
+When `PushDownFilter` merges a parent `LogicalPlan::Filter` with an immediately nested child `LogicalPlan::Filter`, it chains `parents_predicates` **before** `child_predicates`:
+
+```rust
+// datafusion-optimizer-47.0.0/src/push_down_filter.rs:782-794
+LogicalPlan::Filter(child_filter) => {
+    let parents_predicates = split_conjunction_owned(filter.predicate);
+
+    // remove duplicated filters
+    let child_predicates = split_conjunction_owned(child_filter.predicate);
+    let new_predicates = parents_predicates
+        .into_iter()
+        .chain(child_predicates)
+        // use IndexSet to remove dupes while preserving predicate order
+        .collect::<IndexSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+```
+
+Because DataFusion evaluates `AND` left-to-right (short-circuiting only after evaluating the left operand), placing `parents_predicates` ahead of `child_predicates` evaluates the **outer** predicate before the **inner** guard predicate. This breaks defensive subquery / CTE patterns where an inner `WHERE i32 <> 0` guards an outer fallible predicate `WHERE 10 / i32 > 0` (or via `rewrite_projection`, an outer `WHERE d > 0` over an inner `10 / i32 AS d`).
+
+### Minimal Reproducer
+
+**Table Setup:**
+```sql
+-- Table t_ints(i32 INT, ...) containing 0, 1, -1, 42, NULL
+```
+
+**SQL (reproduces under default `SessionContext::new()`):**
+```sql
+SELECT i32
+FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) sub
+WHERE 10 / i32 > 0;
+```
+*(Also reproduces through a projection: `SELECT i32, d FROM (SELECT i32, 10 / i32 AS d FROM t_ints WHERE i32 <> 0) sub WHERE d > 0;`.)*
+
+**`SessionState` Config:**
+```rust
+// Default DataFusion 47.0.0 configuration — no custom flags required!
+let ctx = SessionContext::new();
+```
+
+### Observed vs Expected
+
+- **Observed:** Fails at runtime with `Arrow error: Divide by zero error` because `push_down_filter` merges the filters into `(10 / i32 > 0) AND (i32 <> 0)`, evaluating `10 / 0` before `i32 <> 0`.
+- **Expected:** Succeeds and returns the 2 matching rows (`1`, `1` — or `1`, `1`, `42` depending on integer division `10 / 42 = 0`), matching unoptimized DataFusion execution.
+
+### Impact / Workaround
+
+- **Impact:** Standard subquery/CTE guard patterns (`WITH safe AS (SELECT ... WHERE x <> 0) SELECT ... FROM safe WHERE 10 / x > 0`) crash with spurious divide-by-zero / overflow / cast errors.
+- **Workaround:** Chain `child_predicates.into_iter().chain(parents_predicates)` when merging nested `Filter` nodes so inner guards remain before outer predicates, or avoid merging when outer predicates are fallible.
+
+---
+
+## DF-BUG-005
+
+**Logical `push_down_filter` pushes outer `WHERE` predicates below `LogicalPlan::Sort { fetch: Some(k) }` (Top-N), silently returning wrong results under default `SessionContext::new()`**
+
+- **Severity:** Critical (Silent Wrong Result)
+- **Category:** Silent Wrong Result
+- **Offending Component:** Logical `push_down_filter` (`datafusion-optimizer-47.0.0/src/push_down_filter.rs:817-822`) interacting with `push_down_limit` (`datafusion-optimizer-47.0.0/src/optimizer.rs:239-241`)
+- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+
+### Root Cause
+
+In `datafusion-optimizer-47.0.0/src/optimizer.rs:239-241`, `PushDownLimit` runs immediately before `PushDownFilter`:
+
+```rust
+// datafusion-optimizer-47.0.0/src/optimizer.rs:239-241
+// Filters can't be pushed down past Limits, we should do PushDownFilter after PushDownLimit
+Arc::new(PushDownLimit::new()),
+Arc::new(PushDownFilter::new()),
+```
+
+`PushDownLimit` fuses `Limit(fetch: Some(k)) -> Sort` into a single `LogicalPlan::Sort { fetch: Some(k), .. }` node. Immediately afterward, `PushDownFilter` matches `LogicalPlan::Sort(sort)` **without checking `sort.fetch.is_none()`** and pushes the outer `Filter` below the Top-N `Sort`:
+
+```rust
+// datafusion-optimizer-47.0.0/src/push_down_filter.rs:817-822
+LogicalPlan::Sort(sort) => {
+    let new_filter =
+        Filter::try_new(filter.predicate, Arc::clone(&sort.input))
+            .map(LogicalPlan::Filter)?;
+    insert_below(LogicalPlan::Sort(sort), new_filter)
+}
+```
+
+Pushing `WHERE` below a `LIMIT`-bearing `Sort` filters the table **before** taking the top-`k` rows instead of filtering the top-`k` rows, completely violating SQL Top-N semantics.
+
+### Minimal Reproducer
+
+**Table Setup:**
+```sql
+-- Table t_right(k INT, v INT) with rows:
+-- (1, 10), (2, 20), (2, 25), (6, 60), (NULL, 99), (3, NULL)
+```
+
+**SQL (reproduces under default `SessionContext::new()`):**
+```sql
+SELECT k, v
+FROM (
+  SELECT k, v FROM t_right ORDER BY v DESC NULLS FIRST LIMIT 3
+) sub
+WHERE k = 2;
+```
+
+**`SessionState` Config:**
+```rust
+// Default DataFusion 47.0.0 configuration — no custom flags required!
+let ctx = SessionContext::new();
+```
+
+### Observed vs Expected
+
+- **Observed:** Silently returns **2 rows**: `(2, 20)` and `(2, 25)` — because `WHERE k = 2` is pushed below `Sort { fetch: Some(3) }`.
+- **Expected:** Returns **0 rows** — the top 3 rows ordered by `v DESC NULLS FIRST` are `(3, NULL)`, `(NULL, 99)`, and `(6, 60)`, none of which satisfy `k = 2`.
+
+### Impact / Workaround
+
+- **Impact:** Any query filtering the output of a Top-N subquery or CTE (`WITH top_n AS (SELECT ... ORDER BY ... LIMIT k) SELECT ... FROM top_n WHERE ...`) silently returns completely wrong rows.
+- **Workaround:** Guard `LogicalPlan::Sort(sort)` in `push_down_filter.rs` with `if sort.fetch.is_none()` so filters are never pushed below a `fetch`-bearing `Sort`.
+
+---
+
+## DF-BUG-006
+
+**Physical `TopKAggregation` (`LimitAggregation`) ignores `NULLS FIRST` on `ORDER BY MAX/MIN(...) LIMIT k`, silently dropping all-`NULL` groups under default `SessionContext::new()`**
+
+- **Severity:** Critical (Silent Wrong Result)
+- **Category:** Silent Wrong Result
+- **Offending Component:** Physical `TopKAggregation` (`"LimitAggregation"`, `datafusion-physical-optimizer-47.0.0/src/topk_aggregation.rs:89-100`) triggered via `push_down_limit`
+- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+
+### Root Cause
+
+`TopKAggregation::transform_sort` matches `SortExec` with `fetch: Some(limit)` over a grouped `MIN`/`MAX` `AggregateExec` and pushes `limit` into the `AggregateExec`'s Top-K `PriorityMap`. However, it only inspects `order.options.descending` and **never checks `order.options.nulls_first`**:
+
+```rust
+// datafusion-physical-optimizer-47.0.0/src/topk_aggregation.rs:94-99
+let order = sort.properties().output_ordering()?;
+let order = order.iter().exactly_one().ok()?;
+let order_desc = order.options.descending;
+let order = order.expr.as_any().downcast_ref::<Column>()?;
+let mut cur_col_name = order.name().to_string();
+let limit = sort.fetch()?;
+```
+
+Because `AggregateExec`'s Top-K `PriorityMap` ignores/drops `NULL` aggregate values (treating `NULL`s as last / excluded from the heap), any query ordering by `MAX(v) DESC NULLS FIRST LIMIT k` or `MIN(v) ASC NULLS FIRST LIMIT k` silently omits groups whose aggregate result is `NULL` (all-`NULL` input values for that group) and fills the limit with non-`NULL` groups instead.
+
+### Minimal Reproducer
+
+**Table Setup:**
+```sql
+-- Table t_right(k INT, v INT) with rows:
+-- (1, 10), (2, 20), (2, 25), (6, 60), (NULL, 99), (3, NULL)
+```
+
+**SQL (reproduces under default `SessionContext::new()`):**
+```sql
+SELECT k, MAX(v) AS mv
+FROM t_right
+GROUP BY k
+ORDER BY mv DESC NULLS FIRST
+LIMIT 2;
+```
+*(Equally reproduces with `MIN(v) AS mv ... ORDER BY mv ASC NULLS FIRST LIMIT 2`, with `Float64`, and with `OFFSET`.)*
+
+**`SessionState` Config:**
+```rust
+// Default DataFusion 47.0.0 configuration — no custom flags required!
+let ctx = SessionContext::new();
+```
+
+### Observed vs Expected
+
+- **Observed:** Silently returns `(NULL, 99)` and `(6, 60)`, completely omitting `(3, NULL)`.
+- **Expected:** Returns `(3, NULL)` and `(NULL, 99)`, since group `k = 3` has `MAX(v) = NULL` and `NULLS FIRST` sorts `NULL` before `99`.
+
+### Impact / Workaround
+
+- **Impact:** Any grouped Top-K `MIN`/`MAX` query specifying `NULLS FIRST` (including default `DESC` in dialects or explicit `ORDER BY MAX(x) DESC NULLS FIRST LIMIT k`) silently drops groups with `NULL` aggregates.
+- **Workaround:** Disable `config.optimizer.enable_topk_aggregation = false` (or remove physical `LimitAggregation`), or patch `TopKAggregation::transform_sort` to bail out (`if order.options.nulls_first { return None; }`).
+
+---
+
+## DF-BUG-007
+
+**Logical `eliminate_group_by_constant` removes all grouping keys when every `GROUP BY` key is constant, turning a grouped aggregate over an empty input into an ungrouped aggregate returning 1 row instead of 0 rows under default `SessionContext::new()`**
+
+- **Severity:** Critical (Silent Wrong Result)
+- **Category:** Silent Wrong Result
+- **Offending Component:** Logical `eliminate_group_by_constant` (`datafusion-optimizer-47.0.0/src/eliminate_group_by_constant.rs:49-79`)
+- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+
+### Root Cause
+
+In `datafusion-optimizer-47.0.0/src/eliminate_group_by_constant.rs:58-70`, `EliminateGroupByConstant` only guards against removing all `group_expr`s when `aggregate.aggr_expr.is_empty()`:
+
+```rust
+// datafusion-optimizer-47.0.0/src/eliminate_group_by_constant.rs:58-70
+if const_group_expr.is_empty()
+    || (!const_group_expr.is_empty()
+        && nonconst_group_expr.is_empty()
+        && aggregate.aggr_expr.is_empty())
+{
+    return Ok(Transformed::no(LogicalPlan::Aggregate(aggregate)));
+}
+
+let simplified_aggregate = LogicalPlan::Aggregate(Aggregate::try_new(
+    aggregate.input,
+    nonconst_group_expr.into_iter().cloned().collect(),
+    aggregate.aggr_expr.clone(),
+)?);
+```
+
+When `nonconst_group_expr` is empty and `aggregate.aggr_expr` is **non-empty** (e.g., `COUNT(*)` or `SUM(v)`), the rule produces an `Aggregate` with an **empty `group_expr`**. In SQL, a grouped aggregate (`GROUP BY <const>`) over 0 input rows has 0 groups and MUST return **0 rows**, whereas an ungrouped aggregate (`group_expr = []`) over 0 input rows always synthesizes **1 row** (e.g., `COUNT(*) = 0`, `SUM(v) = NULL`).
+
+### Minimal Reproducer
+
+**Table Setup:**
+```sql
+-- Empty table t_empty(k INT, v INT), or any table with an unsatisfiable WHERE predicate
+```
+
+**SQL (reproduces under default `SessionContext::new()`):**
+```sql
+SELECT 'x' AS g, COUNT(*) AS cnt
+FROM t_empty
+GROUP BY 'x';
+```
+*(Also reproduces on non-empty tables with empty filter results, e.g. `SELECT 1 + 1 AS g, COUNT(*) AS cnt, SUM(v) AS sv FROM t_right WHERE v > 1000 GROUP BY 1 + 1;`.)*
+
+**`SessionState` Config:**
+```rust
+// Default DataFusion 47.0.0 configuration — no custom flags required!
+let ctx = SessionContext::new();
+```
+
+### Observed vs Expected
+
+- **Observed:** Silently returns **1 row**: `('x', 0)` (or `(2, 0, NULL)`).
+- **Expected:** Returns **0 rows** — a `GROUP BY` query over 0 input rows produces 0 groups.
+
+### Impact / Workaround
+
+- **Impact:** Any query with constant `GROUP BY` keys (common in generated SQL, BI tools, and constant-propagated queries after `WHERE col = 'const' ... GROUP BY col`) silently fabricates a phantom row on empty inputs.
+- **Workaround:** Disable `eliminate_group_by_constant`, or patch it to keep at least one constant grouping expression (or skip optimization) whenever `nonconst_group_expr.is_empty()`.

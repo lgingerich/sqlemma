@@ -144,6 +144,146 @@ async fn opt_diff_detects_and_bisects_df_bug_002() {
 }
 
 #[tokio::test]
+async fn opt_diff_detects_and_bisects_df_bug_004() {
+    let cases = vec![DiffCase {
+        name: "df_bug_004_push_down_filter_order_swap".to_owned(),
+        sql: "SELECT i32 FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) sub WHERE 10 / i32 > 0"
+            .to_owned(),
+    }];
+    let report = run_opt_diff_suite(&cases)
+        .await
+        .unwrap_or_else(|e| panic!("run_opt_diff_suite failed: {e}"));
+    let summary = format_opt_diff_report("df-bug-004", &report);
+    eprintln!("{summary}");
+    assert_eq!(
+        report.findings.len(),
+        1,
+        "expected opt-diff to detect DF-BUG-004:\n{summary}"
+    );
+    let finding = report
+        .findings
+        .first()
+        .unwrap_or_else(|| panic!("missing finding"));
+    assert_eq!(finding.kind, OptDiffKind::SpuriousError, "{summary}");
+    let bisect = finding
+        .bisection
+        .as_ref()
+        .unwrap_or_else(|| panic!("expected bisection result:\n{summary}"));
+    assert_eq!(bisect.stage, BisectStage::Logical, "{summary}");
+    assert!(
+        bisect.culprit_rules.iter().any(|r| r == "push_down_filter"),
+        "expected push_down_filter to be bisected as culprit:\n{summary}"
+    );
+}
+
+#[tokio::test]
+async fn opt_diff_detects_and_bisects_df_bug_005() {
+    let cases = vec![DiffCase {
+        name: "df_bug_005_push_down_filter_past_sort_fetch".to_owned(),
+        sql: "SELECT k, v FROM (SELECT k, v FROM t_right ORDER BY v DESC NULLS FIRST LIMIT 3) sub WHERE k = 2"
+            .to_owned(),
+    }];
+    let report = run_opt_diff_suite(&cases)
+        .await
+        .unwrap_or_else(|e| panic!("run_opt_diff_suite failed: {e}"));
+    let summary = format_opt_diff_report("df-bug-005", &report);
+    eprintln!("{summary}");
+    assert_eq!(
+        report.findings.len(),
+        1,
+        "expected opt-diff to detect DF-BUG-005:\n{summary}"
+    );
+    let finding = report
+        .findings
+        .first()
+        .unwrap_or_else(|| panic!("missing finding"));
+    assert_eq!(finding.kind, OptDiffKind::WrongResult, "{summary}");
+    assert_eq!(finding.baseline_outcome, "Ok(0 rows)", "{summary}");
+    assert_eq!(finding.default_outcome, "Ok(2 rows)", "{summary}");
+    let bisect = finding
+        .bisection
+        .as_ref()
+        .unwrap_or_else(|| panic!("expected bisection result:\n{summary}"));
+    assert_eq!(bisect.stage, BisectStage::Logical, "{summary}");
+    assert!(
+        bisect.culprit_rules.iter().any(|r| r == "push_down_filter")
+            && bisect.culprit_rules.iter().any(|r| r == "push_down_limit"),
+        "expected push_down_filter + push_down_limit to be bisected as culprits:\n{summary}"
+    );
+}
+
+#[tokio::test]
+async fn opt_diff_detects_and_bisects_df_bug_006() {
+    let cases = vec![DiffCase {
+        name: "df_bug_006_topk_aggregation_nulls_first".to_owned(),
+        sql: "SELECT k, MAX(v) AS mv FROM t_right GROUP BY k ORDER BY mv DESC NULLS FIRST LIMIT 2"
+            .to_owned(),
+    }];
+    let report = run_opt_diff_suite(&cases)
+        .await
+        .unwrap_or_else(|e| panic!("run_opt_diff_suite failed: {e}"));
+    let summary = format_opt_diff_report("df-bug-006", &report);
+    eprintln!("{summary}");
+    assert_eq!(
+        report.findings.len(),
+        1,
+        "expected opt-diff to detect DF-BUG-006:\n{summary}"
+    );
+    let finding = report
+        .findings
+        .first()
+        .unwrap_or_else(|| panic!("missing finding"));
+    assert_eq!(finding.kind, OptDiffKind::WrongResult, "{summary}");
+    let bisect = finding
+        .bisection
+        .as_ref()
+        .unwrap_or_else(|| panic!("expected bisection result:\n{summary}"));
+    assert_eq!(bisect.stage, BisectStage::Interaction, "{summary}");
+    assert!(
+        bisect.culprit_rules.iter().any(|r| r == "LimitAggregation")
+            && bisect.culprit_rules.iter().any(|r| r == "push_down_limit"),
+        "expected LimitAggregation + push_down_limit to be bisected as culprits:\n{summary}"
+    );
+}
+
+#[tokio::test]
+async fn opt_diff_detects_and_bisects_df_bug_007() {
+    let cases = vec![DiffCase {
+        name: "df_bug_007_eliminate_group_by_constant_empty".to_owned(),
+        sql: "SELECT 'x' AS g, COUNT(*) AS cnt FROM t_empty GROUP BY 'x'".to_owned(),
+    }];
+    let report = run_opt_diff_suite(&cases)
+        .await
+        .unwrap_or_else(|e| panic!("run_opt_diff_suite failed: {e}"));
+    let summary = format_opt_diff_report("df-bug-007", &report);
+    eprintln!("{summary}");
+    assert_eq!(
+        report.findings.len(),
+        1,
+        "expected opt-diff to detect DF-BUG-007:\n{summary}"
+    );
+    let finding = report
+        .findings
+        .first()
+        .unwrap_or_else(|| panic!("missing finding"));
+    assert_eq!(finding.kind, OptDiffKind::WrongResult, "{summary}");
+    assert_eq!(finding.baseline_outcome, "Ok(0 rows)", "{summary}");
+    assert_eq!(finding.default_outcome, "Ok(1 rows)", "{summary}");
+    let bisect = finding
+        .bisection
+        .as_ref()
+        .unwrap_or_else(|| panic!("expected bisection result:\n{summary}"));
+    assert_eq!(bisect.stage, BisectStage::Logical, "{summary}");
+    assert!(
+        bisect
+            .culprit_rules
+            .iter()
+            .any(|r| r == "eliminate_group_by_constant"),
+        "expected eliminate_group_by_constant to be bisected as culprit:\n{summary}"
+    );
+}
+
+#[tokio::test]
 async fn per_rule_falsify_on_datafusion() {
     let mut cases = boundary_cases();
     cases.extend(generate_fuzz_cases(42, 40));

@@ -154,14 +154,20 @@ pub fn baseline_logical_rules() -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
 }
 
 /// Safe physical rules for Baseline `DataFusion` 47.0.0:
-/// default physical rules minus `LimitPushdown` (DF-BUG-001) and `ProjectionPushdown` (DF-BUG-002).
+/// default physical rules minus `LimitPushdown` (DF-BUG-001), `ProjectionPushdown` (DF-BUG-002),
+/// and `LimitAggregation` / `TopKAggregation` (DF-BUG-006).
 pub fn safe_physical_rules() -> Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> {
     SessionStateBuilder::new()
         .with_default_features()
         .build()
         .physical_optimizers()
         .iter()
-        .filter(|r| !matches!(r.name(), "LimitPushdown" | "ProjectionPushdown"))
+        .filter(|r| {
+            !matches!(
+                r.name(),
+                "LimitPushdown" | "ProjectionPushdown" | "LimitAggregation"
+            )
+        })
         .cloned()
         .collect()
 }

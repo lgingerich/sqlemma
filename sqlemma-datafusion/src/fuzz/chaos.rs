@@ -289,3 +289,448 @@ pub fn generate_error_free_cases(seed: u64, count: usize) -> Vec<DiffCase> {
     }
     cases
 }
+
+/// Targeted adversarial probes designed to stress-test `DataFusion`'s trickiest logical and
+/// physical optimizer rules (`CommonSubexprEliminate`, `SimplifyExpressions`,
+/// `ScalarSubqueryToJoin`, `DecorrelatePredicateSubquery`, `EliminateOuterJoin`,
+/// `PropagateEmptyRelation`, `PushDownFilter`, `SingleDistinctToGroupBy`, `PushDownLimit`,
+/// `EliminateLimit`, `ProjectionPushdown`).
+#[allow(clippy::too_many_lines)]
+pub fn targeted_optimizer_bug_probes() -> Vec<DiffCase> {
+    let specs: &[(&str, &str)] = &[
+        // --- CommonSubexprEliminate (CSE) ---
+        (
+            "cse_case_guarded_div_same_branch",
+            "SELECT CASE WHEN i32 <> 0 THEN (10 / i32) + (10 / i32) ELSE 0 END AS c1 FROM t_ints",
+        ),
+        (
+            "cse_case_guarded_div_two_cols",
+            "SELECT CASE WHEN i32 > 0 THEN 10 / i32 ELSE 0 END AS a, CASE WHEN i32 < 0 THEN 10 / i32 ELSE 0 END AS b FROM t_ints",
+        ),
+        (
+            "cse_case_guarded_div_same_cond_two_cols",
+            "SELECT CASE WHEN i32 <> 0 THEN 10 / i32 ELSE 0 END AS a, CASE WHEN i32 <> 0 THEN (10 / i32) + 1 ELSE 0 END AS b FROM t_ints",
+        ),
+        (
+            "cse_case_guarded_div_in_when_and_then",
+            "SELECT CASE WHEN i32 <> 0 AND (10 / i32) > 1 THEN 10 / i32 ELSE 0 END AS c1 FROM t_ints",
+        ),
+        (
+            "cse_coalesce_two_guarded_cases",
+            "SELECT COALESCE(CASE WHEN i32 <> 0 THEN 10 / i32 ELSE NULL END, CASE WHEN i32 > 1 THEN 10 / i32 ELSE 0 END) AS c1 FROM t_ints",
+        ),
+        (
+            "cse_where_and_select_guarded_div",
+            "SELECT CASE WHEN i32 <> 0 THEN 10 / i32 ELSE 0 END AS c1 FROM t_ints WHERE CASE WHEN i32 <> 0 THEN 10 / i32 ELSE 0 END >= 0",
+        ),
+        (
+            "cse_int_min_div_neg1_two_cases",
+            "SELECT CASE WHEN i32 <> -2147483648 THEN i32 / -1 ELSE 0 END AS a, CASE WHEN i32 > 0 THEN i32 / -1 ELSE 0 END AS b FROM t_ints",
+        ),
+        (
+            "cse_guarded_narrowing_cast_two_cases",
+            "SELECT CASE WHEN i64 >= -10 AND i64 <= 10 THEN CAST(i64 AS TINYINT) ELSE CAST(0 AS TINYINT) END AS a, CASE WHEN i64 = 1 THEN CAST(i64 AS TINYINT) ELSE CAST(0 AS TINYINT) END AS b FROM t_ints",
+        ),
+        (
+            "cse_guarded_mod_two_cases",
+            "SELECT CASE WHEN i32 > 0 THEN 10 % i32 ELSE 0 END AS a, CASE WHEN i32 < -1 THEN 10 % i32 ELSE 0 END AS b FROM t_ints",
+        ),
+        (
+            "cse_short_circuit_and_or_div",
+            "SELECT i32 FROM t_ints WHERE (i32 <> 0 AND 10 / i32 > 1) OR (i32 > 1 AND 10 / i32 < 5)",
+        ),
+        (
+            "cse_short_circuit_or_and_div",
+            "SELECT i32 FROM t_ints WHERE (i32 = 0 OR 10 / i32 > 1) AND (i32 = 0 OR 10 / i32 < 100)",
+        ),
+        (
+            "cse_agg_guarded_div",
+            "SELECT SUM(CASE WHEN i32 <> 0 THEN 10 / i32 ELSE 0 END) AS s, MAX(CASE WHEN i32 > 0 THEN 10 / i32 ELSE 0 END) AS m FROM t_ints",
+        ),
+        // --- SimplifyExpressions ---
+        (
+            "simp_nan_eq_nan_const",
+            "SELECT CAST('NaN' AS DOUBLE) = CAST('NaN' AS DOUBLE) AS c1",
+        ),
+        (
+            "simp_nan_ne_nan_const",
+            "SELECT CAST('NaN' AS DOUBLE) <> CAST('NaN' AS DOUBLE) AS c1",
+        ),
+        (
+            "simp_nan_lt_gt_const",
+            "SELECT CAST('NaN' AS DOUBLE) < 1.0 AS a, CAST('NaN' AS DOUBLE) > 1.0 AS b, CAST('NaN' AS DOUBLE) <= CAST('NaN' AS DOUBLE) AS c FROM t_empty",
+        ),
+        (
+            "simp_neg_zero_eq_pos_zero_const",
+            "SELECT CAST('-0.0' AS DOUBLE) = CAST('0.0' AS DOUBLE) AS a, CAST('-0.0' AS DOUBLE) < CAST('0.0' AS DOUBLE) AS b",
+        ),
+        (
+            "simp_nan_distinct_const",
+            "SELECT CAST('NaN' AS DOUBLE) IS DISTINCT FROM CAST('NaN' AS DOUBLE) AS a, CAST('-0.0' AS DOUBLE) IS DISTINCT FROM CAST('0.0' AS DOUBLE) AS b",
+        ),
+        (
+            "simp_col_eq_nan_literal",
+            "SELECT id, f64 = CAST('NaN' AS DOUBLE) AS eq_nan, f64 <> CAST('NaN' AS DOUBLE) AS ne_nan FROM t_floats",
+        ),
+        (
+            "simp_col_lt_gt_nan_literal",
+            "SELECT id, f64 < CAST('NaN' AS DOUBLE) AS lt_nan, f64 > CAST('NaN' AS DOUBLE) AS gt_nan FROM t_floats",
+        ),
+        (
+            "simp_float_tautology_le_or_gt",
+            "SELECT id FROM t_floats WHERE f64 <= 1.0 OR f64 > 1.0",
+        ),
+        (
+            "simp_float_not_le_and_not_gt",
+            "SELECT id FROM t_floats WHERE NOT (f64 <= 1.0) AND NOT (f64 > 1.0)",
+        ),
+        (
+            "simp_float_mul_zero",
+            "SELECT id, f64 * 0.0 AS c1 FROM t_floats",
+        ),
+        (
+            "simp_float_sub_self",
+            "SELECT id, f64 - f64 AS c1 FROM t_floats",
+        ),
+        (
+            "simp_float_div_self",
+            "SELECT id, f64 / f64 AS c1 FROM t_floats",
+        ),
+        (
+            "simp_coalesce_short_circuit_div0",
+            "SELECT COALESCE(1, 1 / 0) AS c1",
+        ),
+        (
+            "simp_case_false_div0",
+            "SELECT CASE WHEN FALSE THEN 1 / 0 ELSE 1 END AS c1",
+        ),
+        (
+            "simp_case_true_div0",
+            "SELECT CASE WHEN TRUE THEN 1 ELSE 1 / 0 END AS c1",
+        ),
+        (
+            "simp_case_col_eq_col_null_else_div0",
+            "SELECT i32, CASE WHEN i32 = i32 THEN 1 ELSE 0 END AS c1 FROM t_ints",
+        ),
+        (
+            "simp_null_3vl_and_not",
+            "SELECT k, (b AND NOT b) AS c1, (b OR NOT b) AS c2 FROM t_mixed",
+        ),
+        (
+            "simp_null_3vl_contradiction_is_null",
+            "SELECT k FROM t_mixed WHERE (k = 1 AND k = 2) IS NULL",
+        ),
+        (
+            "simp_null_3vl_contradiction_not",
+            "SELECT k FROM t_mixed WHERE NOT (k = 1 AND k = 2)",
+        ),
+        (
+            "simp_null_3vl_range_contradiction_is_null",
+            "SELECT k FROM t_mixed WHERE (k > 5 AND k < 3) IS NULL",
+        ),
+        (
+            "simp_null_3vl_range_contradiction_not",
+            "SELECT k FROM t_mixed WHERE NOT (k > 5 AND k < 3)",
+        ),
+        (
+            "simp_null_3vl_eq_or_ne_is_null",
+            "SELECT k FROM t_mixed WHERE (k = 1 OR k <> 1) IS NULL",
+        ),
+        (
+            "simp_null_3vl_eq_or_ne_expr",
+            "SELECT k, (k = 1 OR k <> 1) AS c1, (k = 1 AND k = 2) AS c2 FROM t_mixed",
+        ),
+        (
+            "simp_float_in_nan",
+            "SELECT id, f64 FROM t_floats WHERE f64 IN (CAST('NaN' AS DOUBLE), 1.0)",
+        ),
+        (
+            "simp_float_not_in_nan",
+            "SELECT id, f64 FROM t_floats WHERE f64 NOT IN (CAST('NaN' AS DOUBLE), 1.0)",
+        ),
+        (
+            "simp_float_between_nan",
+            "SELECT id, f64 FROM t_floats WHERE f64 NOT BETWEEN 0.0 AND 1.0",
+        ),
+        (
+            "simp_col_eq_null",
+            "SELECT k FROM t_mixed WHERE k = NULL OR k IS NULL",
+        ),
+        // --- ScalarSubqueryToJoin / DecorrelatePredicateSubquery ---
+        (
+            "subq_corr_count_plus_one",
+            "SELECT m.k, (SELECT COUNT(*) + 1 FROM t_right r WHERE r.k = m.k) AS cnt FROM t_mixed m",
+        ),
+        (
+            "subq_corr_coalesce_sum",
+            "SELECT m.k, (SELECT COALESCE(SUM(r.v), 0) FROM t_right r WHERE r.k = m.k) AS sv FROM t_mixed m",
+        ),
+        (
+            "subq_corr_case_count",
+            "SELECT m.k, (SELECT CASE WHEN COUNT(*) = 0 THEN -1 ELSE SUM(r.v) END FROM t_right r WHERE r.k = m.k) AS sv FROM t_mixed m",
+        ),
+        (
+            "subq_corr_count_having_gt0",
+            "SELECT m.k, (SELECT COUNT(*) FROM t_right r WHERE r.k = m.k HAVING COUNT(*) > 0) AS cnt FROM t_mixed m",
+        ),
+        (
+            "subq_corr_count_having_eq0",
+            "SELECT m.k, (SELECT COUNT(*) FROM t_right r WHERE r.k = m.k HAVING COUNT(*) = 0) AS cnt FROM t_mixed m",
+        ),
+        (
+            "subq_corr_count_where_false",
+            "SELECT m.k, (SELECT COUNT(*) FROM t_right r WHERE r.k = m.k AND FALSE) AS cnt FROM t_mixed m",
+        ),
+        (
+            "subq_corr_count_empty_table",
+            "SELECT m.k, (SELECT COUNT(*) FROM t_empty r WHERE r.k = m.k) AS cnt FROM t_mixed m",
+        ),
+        (
+            "subq_corr_sum_empty_table",
+            "SELECT m.k, (SELECT SUM(r.v) FROM t_empty r WHERE r.k = m.k) AS sv FROM t_mixed m",
+        ),
+        (
+            "subq_corr_where_coalesce_sum_eq0",
+            "SELECT m.k FROM t_mixed m WHERE (SELECT COALESCE(SUM(r.v), 0) FROM t_right r WHERE r.k = m.k) = 0",
+        ),
+        (
+            "subq_corr_count_distinct",
+            "SELECT m.k, (SELECT COUNT(DISTINCT r.v) FROM t_right r WHERE r.k = m.k) AS cnt FROM t_mixed m",
+        ),
+        (
+            "subq_in_nan",
+            "SELECT id, f64 FROM t_floats WHERE f64 IN (SELECT f64 FROM t_floats WHERE id >= 7)",
+        ),
+        (
+            "subq_not_in_nan",
+            "SELECT id, f64 FROM t_floats WHERE f64 NOT IN (SELECT f64 FROM t_floats WHERE id = 8)",
+        ),
+        (
+            "subq_not_in_neg_zero",
+            "SELECT id, f64 FROM t_floats WHERE f64 NOT IN (SELECT f64 FROM t_floats WHERE id = 2)",
+        ),
+        (
+            "subq_not_in_empty",
+            "SELECT m.k FROM t_mixed m WHERE m.k NOT IN (SELECT e.k FROM t_empty e)",
+        ),
+        (
+            "subq_not_in_nulls",
+            "SELECT m.k FROM t_mixed m WHERE m.k NOT IN (SELECT r.k FROM t_right r)",
+        ),
+        // --- EliminateOuterJoin ---
+        (
+            "eoj_left_coalesce_eq",
+            "SELECT m.k, r.v FROM t_mixed m LEFT JOIN t_right r ON m.k = r.k WHERE COALESCE(r.v, 1) = 1",
+        ),
+        (
+            "eoj_left_case_is_null_true",
+            "SELECT m.k, r.v FROM t_mixed m LEFT JOIN t_right r ON m.k = r.k WHERE CASE WHEN r.v IS NULL THEN TRUE ELSE r.v > 0 END",
+        ),
+        (
+            "eoj_left_is_distinct_from",
+            "SELECT m.k, r.v FROM t_mixed m LEFT JOIN t_right r ON m.k = r.k WHERE r.v IS DISTINCT FROM 10",
+        ),
+        (
+            "eoj_left_is_not_true",
+            "SELECT m.k, r.v FROM t_mixed m LEFT JOIN t_right r ON m.k = r.k WHERE (r.v = 10) IS NOT TRUE",
+        ),
+        (
+            "eoj_full_coalesce_eq",
+            "SELECT m.k, r.v FROM t_mixed m FULL OUTER JOIN t_right r ON m.k = r.k WHERE COALESCE(r.v, 1) = 1",
+        ),
+        (
+            "eoj_full_is_distinct_from",
+            "SELECT m.k, r.v FROM t_mixed m FULL OUTER JOIN t_right r ON m.k = r.k WHERE m.k IS DISTINCT FROM 1",
+        ),
+        // --- PropagateEmptyRelation ---
+        (
+            "per_count_star_empty",
+            "SELECT COUNT(*) AS cnt, SUM(v) AS sv FROM t_empty",
+        ),
+        (
+            "per_count_star_where_false",
+            "SELECT COUNT(*) AS cnt, SUM(v) AS sv FROM t_right WHERE FALSE",
+        ),
+        (
+            "per_coalesce_sum_where_false",
+            "SELECT COALESCE(SUM(v), 0) AS sv FROM t_right WHERE FALSE",
+        ),
+        (
+            "per_count_where_false_having_eq0",
+            "SELECT COUNT(*) AS cnt FROM t_right WHERE FALSE HAVING COUNT(*) = 0",
+        ),
+        (
+            "per_left_join_empty",
+            "SELECT r.k, e.v FROM t_right r LEFT JOIN t_empty e ON r.k = e.k",
+        ),
+        (
+            "per_left_join_where_false",
+            "SELECT r.k, e.v FROM t_right r LEFT JOIN (SELECT k, v FROM t_right WHERE FALSE) e ON r.k = e.k",
+        ),
+        (
+            "per_full_join_empty",
+            "SELECT e.k, r.v FROM t_empty e FULL OUTER JOIN t_right r ON e.k = r.k",
+        ),
+        (
+            "per_full_join_where_false",
+            "SELECT e.k, r.v FROM (SELECT k, v FROM t_right WHERE FALSE) e FULL OUTER JOIN t_right r ON e.k = r.k",
+        ),
+        // --- PushDownFilter / PushDownLimit / EliminateLimit ---
+        (
+            "pdf_fallible_proj_under_where",
+            "SELECT a, 10 / a AS d FROM (SELECT i32 AS a FROM t_ints) sub WHERE a <> 0",
+        ),
+        (
+            "pdf_fallible_nested_where",
+            "SELECT i32, d FROM (SELECT i32, 10 / i32 AS d FROM t_ints WHERE i32 <> 0) sub WHERE d > 0",
+        ),
+        (
+            "pdf_nested_filter_order_swap",
+            "SELECT i32 FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) sub WHERE 10 / i32 > 0",
+        ),
+        (
+            "pdf_sort_fetch_filter_pushdown",
+            "SELECT k, v FROM (SELECT k, v FROM t_right ORDER BY v DESC NULLS FIRST LIMIT 3) sub WHERE k = 2",
+        ),
+        (
+            "pdf_distinct_on_filter_pushdown",
+            "SELECT k, v FROM (SELECT DISTINCT ON (k) k, v FROM t_right ORDER BY k ASC NULLS LAST, v DESC NULLS LAST) sub WHERE v = 20",
+        ),
+        (
+            "pdf_window_non_partition_where",
+            "SELECT k, v, rn FROM (SELECT k, v, ROW_NUMBER() OVER (ORDER BY v ASC NULLS LAST) AS rn FROM t_right) w WHERE k = 2",
+        ),
+        (
+            "pdf_window_unpartitioned_sum_where",
+            "SELECT k, v, s FROM (SELECT k, v, SUM(v) OVER () AS s FROM t_right) w WHERE k = 2",
+        ),
+        (
+            "pdf_limit_then_where",
+            "SELECT k, v FROM (SELECT k, v FROM t_right ORDER BY v ASC NULLS LAST LIMIT 3) sub WHERE k = 2",
+        ),
+        (
+            "pdf_union_distinct_where",
+            "SELECT k FROM (SELECT k FROM t_mixed UNION SELECT k FROM t_right) u WHERE k > 2",
+        ),
+        (
+            "pdf_except_where",
+            "SELECT k FROM (SELECT k FROM t_mixed EXCEPT SELECT k FROM t_right) u WHERE k > 1",
+        ),
+        (
+            "pdl_union_all_nested_limits",
+            "SELECT k, v FROM (SELECT k, v FROM t_right ORDER BY k ASC NULLS LAST, v ASC NULLS LAST LIMIT 2) a UNION ALL SELECT k, v FROM (SELECT k, v FROM t_right ORDER BY k DESC NULLS FIRST, v DESC NULLS FIRST LIMIT 2) b LIMIT 3",
+        ),
+        (
+            "pdl_offset_gt_rows",
+            "SELECT k, v FROM t_right ORDER BY k ASC NULLS LAST LIMIT 5 OFFSET 100",
+        ),
+        (
+            "pdl_limit_0_offset_2",
+            "SELECT k, v FROM t_right ORDER BY k ASC NULLS LAST LIMIT 0 OFFSET 2",
+        ),
+        (
+            "pdl_nested_limit_offset",
+            "SELECT k, v FROM (SELECT k, v FROM t_right ORDER BY k ASC NULLS LAST, v ASC NULLS LAST LIMIT 3 OFFSET 1) sub LIMIT 2 OFFSET 1",
+        ),
+        // --- SingleDistinctToGroupBy / Aggregate ---
+        (
+            "agg_count_distinct_f64",
+            "SELECT COUNT(DISTINCT f64) AS c1 FROM t_floats",
+        ),
+        (
+            "agg_group_count_distinct_f64_sum",
+            "SELECT id % 2 AS g, COUNT(DISTINCT f64) AS cd, SUM(f64) AS s FROM t_floats GROUP BY id % 2",
+        ),
+        (
+            "agg_min_max_floats_nan",
+            "SELECT MIN(f64) AS mn64, MAX(f64) AS mx64, MIN(f32) AS mn32, MAX(f32) AS mx32 FROM t_floats",
+        ),
+        (
+            "agg_count_distinct_empty",
+            "SELECT COUNT(DISTINCT v) AS c1 FROM t_empty",
+        ),
+        (
+            "agg_count_distinct_where_false",
+            "SELECT COUNT(DISTINCT v) AS c1 FROM t_right WHERE FALSE",
+        ),
+        (
+            "agg_group_having_limit0",
+            "SELECT k, COUNT(DISTINCT v) AS c1 FROM t_right GROUP BY k HAVING COUNT(DISTINCT v) > 0 LIMIT 0",
+        ),
+        (
+            "agg_dup_group_by_key",
+            "SELECT k, SUM(v) AS sv FROM t_right GROUP BY k, k",
+        ),
+        (
+            "agg_dup_distinct_cols",
+            "SELECT DISTINCT k, k AS k2 FROM t_right",
+        ),
+        // --- TopKAggregation (physical LimitAggregation) ---
+        (
+            "topk_agg_max_desc_nulls_first",
+            "SELECT k, MAX(v) AS mv FROM t_right GROUP BY k ORDER BY mv DESC NULLS FIRST LIMIT 2",
+        ),
+        (
+            "topk_agg_max_desc_nulls_last",
+            "SELECT k, MAX(v) AS mv FROM t_right GROUP BY k ORDER BY mv DESC NULLS LAST LIMIT 2",
+        ),
+        (
+            "topk_agg_min_asc_nulls_first",
+            "SELECT k, MIN(v) AS mv FROM t_right GROUP BY k ORDER BY mv ASC NULLS FIRST LIMIT 2",
+        ),
+        (
+            "topk_agg_min_asc_nulls_last",
+            "SELECT k, MIN(v) AS mv FROM t_right GROUP BY k ORDER BY mv ASC NULLS LAST LIMIT 2",
+        ),
+        (
+            "topk_agg_max_f64_desc_nulls_first",
+            "SELECT id, MAX(f64) AS mf FROM t_floats GROUP BY id ORDER BY mf DESC NULLS FIRST LIMIT 3",
+        ),
+        (
+            "topk_agg_min_f64_asc_nulls_first",
+            "SELECT id, MIN(f64) AS mf FROM t_floats GROUP BY id ORDER BY mf ASC NULLS FIRST LIMIT 3",
+        ),
+        (
+            "topk_agg_max_offset",
+            "SELECT k, MAX(v) AS mv FROM t_right GROUP BY k ORDER BY mv DESC NULLS FIRST LIMIT 2 OFFSET 1",
+        ),
+        (
+            "topk_agg_min_offset",
+            "SELECT k, MIN(v) AS mv FROM t_right GROUP BY k ORDER BY mv ASC NULLS FIRST LIMIT 2 OFFSET 1",
+        ),
+        (
+            "topk_agg_max_desc_nulls_first_filter_null_group",
+            "SELECT k, MAX(v) AS mv FROM t_right WHERE k IS NOT NULL GROUP BY k ORDER BY mv DESC NULLS FIRST LIMIT 2",
+        ),
+        // --- EliminateGroupByConstant ---
+        (
+            "egbc_empty_table_const_group_by",
+            "SELECT 'x' AS g, COUNT(*) AS cnt FROM t_empty GROUP BY 'x'",
+        ),
+        (
+            "egbc_empty_filter_const_group_by",
+            "SELECT 1 + 1 AS g, COUNT(*) AS cnt, SUM(v) AS sv FROM t_right WHERE v > 1000 GROUP BY 1 + 1",
+        ),
+        (
+            "egbc_empty_table_const_group_by_sum",
+            "SELECT 'x' AS g, SUM(v) AS sv FROM t_empty GROUP BY 'x'",
+        ),
+        // --- SingleDistinctToGroupBy ---
+        (
+            "sdtgb_count_distinct_sum_empty",
+            "SELECT COUNT(DISTINCT v) AS cd, SUM(v) AS sv FROM t_empty",
+        ),
+        (
+            "sdtgb_count_distinct_sum_floats",
+            "SELECT COUNT(DISTINCT f64) AS cd, SUM(f64) AS sf FROM t_floats",
+        ),
+    ];
+
+    specs
+        .iter()
+        .map(|(name, sql)| DiffCase {
+            name: (*name).to_owned(),
+            sql: (*sql).to_owned(),
+        })
+        .collect()
+}

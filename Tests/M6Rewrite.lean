@@ -1,16 +1,19 @@
 import Sqlemma.Rewrite.LetRel
+import Sqlemma.Rewrite.LetRec
 import Sqlemma.Rewrite.Window
 import Tests.Support
 
 /-!
 # `#guard` tests of M6 rewrite rules
 
-Tests for `Plan.letRel` (`Rewrite/LetRel.lean`, `SPEC.md` §12 M6.1) and
-`Plan.window` (`Rewrite/Window.lean`, `SPEC.md` §12 M6.2) rules:
+Tests for `Plan.letRel` (`Rewrite/LetRel.lean`, `SPEC.md` §12 M6.1),
+`Plan.window` (`Rewrite/Window.lean`, `SPEC.md` §12 M6.2), and
+`Plan.letRec` (`Rewrite/LetRec.lean`, `SPEC.md` §12 M6.3) rules:
 each rule fires on matching plans with the expected `Guarantee` and agrees with
 the original under `exec` (as a bag), returns `none` on near misses, and has
 counterexample regression tests pinning why side conditions (`ErrorFree`,
-`Deterministic`, `RespectsKeys`, partition-key containment) are necessary.
+`Deterministic`, `RespectsKeys`, partition-key containment, and divergence for
+`letRec`) are necessary.
 -/
 
 namespace Sqlemma.Tests.M6Rewrite
@@ -278,5 +281,114 @@ private def likeBpcharSpaceIn : Expr P [.row B1] .bool :=
     (.eq (.scalar .anyRow (nondetP.rename (Ren.weaken [] (.row (I2 ++ [.int]))))) (int 1)))
 #guard misses filterPushWindow (.filter nums isOne)
 #guard misses filterPushWindow (.window nums (.cons rnOverNone .nil))
+
+/-! ## `Plan.letRec` rewrite rules (M6.3) -/
+
+/-- A terminating recursive step: `SELECT n + 1 FROM rec WHERE n < 3`. -/
+private def recStepInc3 : Plan P [.rel I1] I1 :=
+  .project (.filter (.relRef .here) (call2 (.lt .int) c0 (int 3)))
+    (.cons (call2 .add c0 (int 1)) .nil)
+
+/-- A terminating recursive CTE generating `{1, 2, 3}` (from base `{1}`). -/
+private def recCount3 (all : Bool) : Plan P [] I1 :=
+  .letRec all (vals [some 1]) recStepInc3 (.relRef .here)
+
+/-! ### `letRecUnused` -/
+
+#guard agrees letRecUnused (.letRec true nums (.values .nil) unusedBody) .refinesRemoveErr
+#guard agrees letRecUnused (.letRec false (vals [some 1]) recStepInc3 unusedBody) .refinesRemoveErr
+#guard (letRecUnused (.letRec true boomP (.values .nil) unusedBody)).map (·.2) ==
+  some .refinesRemoveErr
+
+-- Counterexample regression: `letRecUnused` is only `.refinesRemoveErr` even when
+-- `base` and `step` are both error-free, because the fixpoint can diverge (`outOfFuel`).
+private def recDivergeUnused : Plan P [] I1 :=
+  .letRec true (vals [some 1]) (.relRef .here)
+    ((vals [some 42]).rename (Ren.weaken [] (.rel I1)))
+
+#guard (vals [some 1]).errorFree == true
+#guard (Plan.relRef .here : Plan P [.rel I1] I1).errorFree == true
+#guard (letRecUnused recDivergeUnused).map (·.2) == some .refinesRemoveErr
+#guard exec ({} : Postgres.Env) db .nil recDivergeUnused 5 matches .error .outOfFuel
+#guard run (vals [some 42]) == some [["42"]]
+
+-- Near misses: body mentions the bound relation, or plan is not a `letRec`.
+#guard misses letRecUnused (recCount3 true)
+#guard misses letRecUnused (.letRel nums unusedBody)
+#guard misses letRecUnused nums
+
+/-! ### `letRecEmptyBase` -/
+
+#guard agrees letRecEmptyBase (.letRec true none0 recStepInc3 (.relRef .here)) .equiv
+#guard agrees letRecEmptyBase (.letRec false none0 (.relRef .here) (.relRef .here)) .equiv
+#guard agrees letRecEmptyBase
+  (.letRec true none0 (.values (.cons (.cons boom .nil) .nil)) (.relRef .here)) .equiv
+-- Near misses: non-empty `values` base, non-`values` base, or not a `letRec`.
+#guard misses letRecEmptyBase (recCount3 true)
+#guard misses letRecEmptyBase (.letRec true (.filter none0 (bool true)) recStepInc3 (.relRef .here))
+#guard misses letRecEmptyBase (.letRel none0 (.relRef .here))
+
+/-! ### `letRecEmptyStep` -/
+
+#guard agrees letRecEmptyStep (.letRec true nums (.values .nil) (.relRef .here)) .equiv
+#guard agrees letRecEmptyStep (.letRec false nums (.values .nil) (.relRef .here)) .equiv
+#guard agrees letRecEmptyStep (.letRec true none0 (.values .nil) (.relRef .here)) .equiv
+#guard agrees letRecEmptyStep (.letRec false none0 (.values .nil) (.relRef .here)) .equiv
+#guard agrees letRecEmptyStep (.letRec true boomP (.values .nil) (.relRef .here)) .equiv
+#guard agrees letRecEmptyStep (.letRec false boomP (.values .nil) (.relRef .here)) .equiv
+-- `all = false` deduplicates the base bag, whereas `all = true` preserves duplicates.
+#guard runBag (.letRec true nums (.values .nil) (.relRef .here)) ==
+  some [["1"], ["1"], ["2"], ["NULL"]]
+#guard runBag (.letRec false nums (.values .nil) (.relRef .here)) ==
+  some [["1"], ["2"], ["NULL"]]
+-- Near misses: non-empty `values` step, non-`values` step, or not a `letRec`.
+#guard misses letRecEmptyStep (recCount3 true)
+#guard misses letRecEmptyStep
+  (.letRec true nums (.values (.cons (.cons (int 1) .nil) .nil)) (.relRef .here))
+#guard misses letRecEmptyStep (.letRec true nums (.filter (.relRef .here) (bool false)) (.relRef .here))
+#guard misses letRecEmptyStep (.letRel nums (.relRef .here))
+
+-- Counterexample regressions: a non-recursive `step` is NOT equivalent to `base UNION [ALL] step`.
+-- 1. With `all = false` and empty `base`, the step never runs (LHS = `[]`, RHS = `[[1]]`).
+private def nonRecStep1 : Plan P [.rel I1] I1 :=
+  .values (.cons (.cons (int 1) .nil) .nil)
+#guard runBag (.letRec false none0 nonRecStep1 (.relRef .here)) == some []
+#guard runBag (.setOp .union false none0 (vals [some 1])) == some [["1"]]
+-- 2. With `all = true` and non-empty `base`, a constant non-empty `step` diverges (`outOfFuel`),
+-- whereas `base UNION ALL step` returns `[[0], [1]]`.
+private def nonRecStepDiverge : Plan P [] I1 :=
+  .letRec true (vals [some 0]) nonRecStep1 (.relRef .here)
+#guard exec ({} : Postgres.Env) db .nil nonRecStepDiverge 5 matches .error .outOfFuel
+#guard runBag (.setOp .union true (vals [some 0]) (vals [some 1])) == some [["0"], ["1"]]
+
+/-! ### `filterPushLetRec` -/
+
+#guard agrees filterPushLetRec (.filter (recCount3 true) gtOne) .equiv
+#guard agrees filterPushLetRec (.filter (recCount3 false) isOne) .equiv
+#guard agrees filterPushLetRec
+  (.filter (.letRec true numsZ (.values .nil) (.relRef .here)) inv) .equiv
+#guard agrees filterPushLetRec
+  (.filter (.letRec true none0 recStepInc3 (.relRef .here)) inv) .equiv
+#guard agrees filterPushLetRec
+  (.filter (.letRec true boomP (.values .nil) (.relRef .here)) isOne) .equiv
+-- Near misses: filter input is not a `letRec`, or plan is not a `filter`.
+#guard misses filterPushLetRec (.filter (.letRel nums (.relRef .here)) isOne)
+#guard misses filterPushLetRec (.filter nums isOne)
+#guard misses filterPushLetRec (recCount3 true)
+
+/-! ### `projectPushLetRec` -/
+
+#guard agrees projectPushLetRec (.project (recCount3 true) addOne) .equiv
+#guard agrees projectPushLetRec (.project (recCount3 false) addOne) .equiv
+#guard agrees projectPushLetRec
+  (.project (.letRec true numsZ (.values .nil) (.relRef .here)) divOne) .equiv
+#guard agrees projectPushLetRec
+  (.project (.letRec true none0 recStepInc3 (.relRef .here)) divOne) .equiv
+#guard agrees projectPushLetRec
+  (.project (.letRec true boomP (.values .nil) (.relRef .here)) addOne) .equiv
+-- Near misses: project input is not a `letRec`, or plan is not a `project`.
+#guard misses projectPushLetRec (.project (.letRel nums (.relRef .here)) addOne)
+#guard misses projectPushLetRec (.project nums addOne)
+#guard misses projectPushLetRec (recCount3 true)
 
 end Sqlemma.Tests.M6Rewrite

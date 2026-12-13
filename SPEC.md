@@ -756,6 +756,7 @@ sqlemma/
 │   │                           --   join and a one-row `values`;
 │   │                           --   Decorrelate.lean: the atomic `decorrelate`, targets 1 to 3;
 │   │                           --   LetRel.lean: `letRel` rules and `countRel` (M6.1);
+│   │                           --   LetRec.lean: `letRec` dead-binding, empty-base/step, filter/project push (M6.3);
 │   │                           --   Window.lean: `window` rules and partition-key helpers (M6.2)
 │   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
 │   │                           --   Eval.lean: lemmas shared by the laws;
@@ -785,6 +786,8 @@ sqlemma/
 │   │                           --   (`EXISTS … EXCEPT`), 2 (`COUNT(*)`) and 3 (`NOT IN`) end to end;
 │   │                           --   LetRel.lean: `letRel` identity, dead-binding removal, inlining,
 │   │                           --   associativity, and filter/project pushdown (M6.1);
+│   │                           --   LetRec.lean: `letRec` dead-binding removal, empty-base/step
+│   │                           --   collapse, and filter/project pushdown (M6.3);
 │   │                           --   Window.lean: `window` nil/empty elimination, projection drop,
 │   │                           --   and common-`PARTITION BY` filter pushdown (M6.2)
 │   ├── Catalog.lean            -- Path, applyAt, rule catalog (M4.2)       compute
@@ -974,7 +977,7 @@ Verified rewrite laws, rules, catalog/normalizer integration, and falsification 
 
 1. **M6.1 — `Plan.letRel` rewrite laws and relation substitution.** Add `RelSub` and `substRel` (`Core/Subst.lean`), `RelSubAgrees` and `eval_substRel` (`Laws/Subst.lean`), `Plan.countRel` and the six `letRel` rules (`letRelId`, `letRelUnused`, `letRelInline`, `letRelAssoc`, `filterPushLetRel`, `projectPushLetRel` in `Rewrite/LetRel.lean`), their semantic laws, `_sound` theorems and non-vacuity examples (`Laws/LetRel.lean`), and `#guard` fire/near-miss and counterexample regression tests (`Tests/M6Rewrite.lean`).
 2. **M6.2 — `Plan.window` rewrite laws.** Upgrade `Plan.errorFree` on `.window` via `WinFn.errorFree`/`WinCall.errorFree`/`WinCalls.errorFree` (`Analyses/Static.lean`), semantic `WinCalls.ErrorFree` (`Analyses/Property.lean`), and `WinCalls.errorFree_sound` (`Analyses/ErrorFreeSound.lean`). Add `windowNil`, `windowEmpty`, `projectDropWindow`, and `filterPushWindow` (`Rewrite/Window.lean`), their semantic laws, `_sound` theorems and non-vacuity examples (`Laws/Window.lean`), and `#guard` fire/near-miss and counterexample regression tests (`Tests/M6Rewrite.lean`). *Done.*
-3. **M6.3 — `Plan.letRec` rewrite laws.** Dead recursive-binding removal, base-case / body simplifications, and empty-step / vacuous recursion laws (`Rewrite/LetRec.lean`, `Laws/LetRec.lean`).
+3. **M6.3 — `Plan.letRec` rewrite laws.** Add `letRecUnused` (always `.refinesRemoveErr`, never `.equiv`, because a recursive fixpoint may diverge even when `base` and `step` are error-free), `letRecEmptyBase`, `letRecEmptyStep`, `filterPushLetRec`, and `projectPushLetRec` (`Rewrite/LetRec.lean`), their semantic laws, `_sound` theorems and non-vacuity examples (`Laws/LetRec.lean`), and `#guard` fire/near-miss and counterexample regression tests (`Tests/M6Rewrite.lean`). *Done.*
 4. **M6.4 — Catalog, normalizer, falsification and exit.** Wire the M6 rules into `Catalog.lean`, `Normalize.lean`, `Runner/Falsify/Registry.lean`, and `Tests/RegistrySound.lean`; run `check --full` and `falsify --stratified` to close M6.
 
 ---

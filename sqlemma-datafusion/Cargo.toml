@@ -4,14 +4,24 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
+[features]
+default = []
+fuzz-cli = ["dep:tokio"]
+
 [dependencies]
 datafusion = { version = "47", default-features = false }
 serde_json = "1.0.154"
 sqlemma-client = { path = "../sqlemma-client" }
 thiserror = "2.0.21"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"], optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[[bin]]
+name = "df_fuzz"
+path = "src/bin/df_fuzz.rs"
+required-features = ["fuzz-cli"]
 
 [lints.rust]
 unsafe_code = "forbid"

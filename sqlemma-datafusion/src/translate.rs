@@ -91,8 +91,16 @@ impl TranslationContext {
     }
 }
 
+fn is_identity_projection(scan: &TableScan) -> bool {
+    let Some(proj) = &scan.projection else {
+        return true;
+    };
+    let n = scan.source.schema().fields().len();
+    proj.len() == n && proj.iter().enumerate().all(|(i, &p)| i == p)
+}
+
 fn table_scan_key(scan: &TableScan) -> String {
-    if scan.projection.is_none() && scan.filters.is_empty() && scan.fetch.is_none() {
+    if is_identity_projection(scan) && scan.filters.is_empty() && scan.fetch.is_none() {
         scan.table_name.to_string()
     } else {
         format!(
@@ -1370,7 +1378,25 @@ fn reconstruct_set_op(
     let left = reconstruct_plan_inner(ctx, req_field(obj, "left")?, alias_counter)?;
     let right_raw = reconstruct_plan_inner(ctx, req_field(obj, "right")?, alias_counter)?;
     let right = align_plan_schema(right_raw, left.schema().as_ref())?;
-    let schema = Arc::clone(left.schema());
+    // DataFusion `Union` schemas must have unqualified (`None`) fields so `type_coercion`
+    // and outer `Projection` alignment agree on field qualifiers.
+    let union_fields: Vec<(Option<TableReference>, Arc<Field>)> = left
+        .schema()
+        .fields()
+        .iter()
+        .zip(right.schema().fields().iter())
+        .map(|(lf, rf)| {
+            (
+                None,
+                Arc::new(Field::new(
+                    lf.name(),
+                    lf.data_type().clone(),
+                    lf.is_nullable() || rf.is_nullable(),
+                )),
+            )
+        })
+        .collect();
+    let schema = Arc::new(DFSchema::new_with_metadata(union_fields, HashMap::new())?);
     let union_plan = LogicalPlan::Union(Union {
         inputs: vec![Arc::new(left), Arc::new(right)],
         schema,

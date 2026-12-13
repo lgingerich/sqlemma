@@ -64,11 +64,15 @@ impl SqlemmaOptimizerRule {
         self.fuel
     }
 
-    /// Shared optimization pipeline returning `Ok(None)` when the plan contains an unsupported
-    /// Arrow type or correlated expression, or `Ok(Some((plan, norm, changed)))` otherwise.
-    fn optimize_core(
-        &self,
+    /// Shared optimization pipeline using a caller-owned [`Client`].
+    ///
+    /// Returns `Ok(None)` when the plan contains an unsupported Arrow type or correlated
+    /// expression, or `Ok(Some((plan, norm, changed)))` otherwise.
+    pub(crate) fn optimize_with_client(
+        client: &mut Client,
         plan: &LogicalPlan,
+        level: Guarantee,
+        fuel: u64,
     ) -> Result<Option<(LogicalPlan, NormalizeResult, bool)>, AdapterError> {
         let mut ctx = TranslationContext::new();
         let (plan_json, constraints) = match lower_plan(&mut ctx, plan) {
@@ -79,14 +83,7 @@ impl SqlemmaOptimizerRule {
             Err(err) => return Err(err),
         };
 
-        let norm = {
-            let mut client = self.client.lock().map_err(|_| {
-                AdapterError::DataFusion(DataFusionError::Internal(
-                    "sqlemma client mutex poisoned".to_owned(),
-                ))
-            })?;
-            client.normalize(&constraints, &plan_json, self.level, self.fuel)?
-        };
+        let norm = client.normalize(&constraints, &plan_json, level, fuel)?;
 
         if norm.trace.is_empty() || norm.plan == plan_json {
             return Ok(Some((plan.clone(), norm, false)));
@@ -94,6 +91,20 @@ impl SqlemmaOptimizerRule {
 
         let rebuilt = reconstruct_plan(&ctx, &norm.plan, plan.schema().as_ref())?;
         Ok(Some((rebuilt, norm, true)))
+    }
+
+    /// Shared optimization pipeline returning `Ok(None)` when the plan contains an unsupported
+    /// Arrow type or correlated expression, or `Ok(Some((plan, norm, changed)))` otherwise.
+    fn optimize_core(
+        &self,
+        plan: &LogicalPlan,
+    ) -> Result<Option<(LogicalPlan, NormalizeResult, bool)>, AdapterError> {
+        let mut client = self.client.lock().map_err(|_| {
+            AdapterError::DataFusion(DataFusionError::Internal(
+                "sqlemma client mutex poisoned".to_owned(),
+            ))
+        })?;
+        Self::optimize_with_client(&mut client, plan, self.level, self.fuel)
     }
 
     /// Normalize `plan` via `sqlemma-api` and return the rewritten [`LogicalPlan`] together with

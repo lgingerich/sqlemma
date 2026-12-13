@@ -13,19 +13,16 @@ genuinely different SQL engines.
 
 Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
 
-* **Floating-point equality vs. grouping (`float32`, `float64`):**
-  `DataFusion.lean` models standard IEEE-754 floating-point `=` and `<`
-  (`-0.0 = +0.0` is `TRUE`, `NaN = NaN` is `FALSE`, `NaN < x` is `FALSE`,
-  `NaN <> NaN` is `TRUE`), while `GROUP BY` and `DISTINCT` group values by
-  total order key (`-Infinity < finite < +Infinity < NaN`, identifying `-0.0`
-  with `+0.0` and all `NaN`s with each other). Therefore:
-  - `eqIsKeyEq .float32 = false` and `eqIsKeyEq .float64 = false`
-    (whereas `Postgres` has `eqIsKeyEq = true` at every type);
-  - `keyIsId .float32 = false` and `keyIsId .float64 = false`.
-  Setting both flags conservatively to `false` also stays sound for Arrow 55 /
-  DataFusion 47's `f32::total_cmp`/`f64::total_cmp` semantics, since `false`
-  is strictly more conservative than `true` (disabling equality-to-grouping-key
-  and key-injectivity rewrites on floats).
+* **Floating-point equality, ordering, and grouping (`float32`, `float64`):**
+  Arrow 55 (`arrow-ord`, `arrow-array::ArrowNativeTypeOp`) and Apache DataFusion 47
+  compare and group `Float32`/`Float64` using IEEE-754 `totalOrder`
+  (`f32::total_cmp` / `f64::total_cmp`, with `is_eq` defined as `x.to_bits() == y.to_bits()`
+  and `GROUP BY`/`DISTINCT` hashing `to_bits()`):
+  `-NaN < -Infinity < -finite < -0.0 < +0.0 < +finite < +Infinity < +NaN`,
+  so `NaN = NaN` is `TRUE`, `-0.0 = +0.0` is `FALSE`, and `-0.0 < +0.0` is `TRUE`.
+  `eqIsKeyEq` and `keyIsId` are kept conservatively `false` on `float32`/`float64`
+  (strictly weaker than `true`, so rewrites remain sound even under engines or
+  configurations that use IEEE-754 `==` on floats).
 * **Non-trapping IEEE-754 floating-point arithmetic (`float32`, `float64`):**
   In DataFusion / Arrow, floating-point `+`, `-`, `*`, `/`, `%`, unary `-`, and
   `abs` follow IEEE-754 non-trapping arithmetic: `1.0 / 0.0 = +Infinity`,
@@ -36,9 +33,15 @@ Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
   rules such as `filter_split` certify `.equiv` on float division predicates in
   `DataFusion` where they can only certify `.refinesRemoveErr` in `Postgres`.
 * **Signed and unsigned fixed-width integers (`int8`..`int64`, `uint8`..`uint64`):**
-  Arrow integer types include 8/16/32/64-bit signed and unsigned integers. Checked
-  arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-`, `abs`) raises an error on
-  overflow, underflow, or division/remainder by zero (`opErrorFree = false`).
+  Arrow integer types include 8/16/32/64-bit signed and unsigned integers.
+  In Apache DataFusion 47's default configuration (`datafusion-physical-expr`
+  `BinaryExpr` with `fail_on_overflow = false` and `NegativeExpr`), integer
+  `+`, `-`, `*`, and unary `-` use two's-complement wrapping arithmetic
+  (`add_wrapping`, `sub_wrapping`, `mul_wrapping`, `neg_wrapping`), whereas
+  `/` and `%` use checked arithmetic (`div`, `rem`, trapping on division/remainder
+  by zero and `MIN / -1` / `MIN % -1`). `opErrorFree` is kept conservatively `false`
+  on all integer arithmetic operators so rewrites stay sound even if
+  `fail_on_overflow = true` is enabled.
   `SUM` on signed integers returns `int64` and on unsigned integers returns `uint64`
   (checked for overflow); `AVG` on integers returns `float64` (`aggErrorFree = true`).
   Window ranking (`rankTy`) is `uint64` (`UInt64`).
@@ -194,31 +197,21 @@ instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .date32 => inferInstanceAs (DecidableEq Int32)
   | .timestamp => inferInstanceAs (DecidableEq Int64)
 
-/-- Total order and grouping key for IEEE-754 binary32 (`float32`):
-`-Infinity < finite < +Infinity < NaN`, mapping `-0.0` and `+0.0` both to `0`
-and all `NaN` bit patterns to `2^32`. -/
+/-- Exact IEEE-754 `totalOrder` key for binary32 (`float32`), matching Rust `f32::total_cmp`
+and Arrow 55 `arrow-ord` / `ArrowNativeTypeOp::compare`:
+`-NaN < -Infinity < -finite < -0.0 < +0.0 < +finite < +Infinity < +NaN`. -/
 def float32OrderKey (x : Float32) : Int :=
   let bits := x.toBits
-  let mag := bits &&& 0x7fffffff
-  let exp := (bits >>> 23) &&& 0xff
-  let frac := bits &&& 0x7fffff
-  if exp == 0xff && frac != 0 then (2 : Int) ^ 32
-  else if mag == 0 then 0
-  else if (bits >>> 31) == 0 then Int.ofNat mag.toNat
-  else -(Int.ofNat mag.toNat)
+  if (bits >>> 31) == 0 then Int.ofNat bits.toNat
+  else -(Int.ofNat (bits &&& 0x7fffffff).toNat) - 1
 
-/-- Total order and grouping key for IEEE-754 binary64 (`float64`):
-`-Infinity < finite < +Infinity < NaN`, mapping `-0.0` and `+0.0` both to `0`
-and all `NaN` bit patterns to `2^64`. -/
+/-- Exact IEEE-754 `totalOrder` key for binary64 (`float64`), matching Rust `f64::total_cmp`
+and Arrow 55 `arrow-ord` / `ArrowNativeTypeOp::compare`:
+`-NaN < -Infinity < -finite < -0.0 < +0.0 < +finite < +Infinity < +NaN`. -/
 def float64OrderKey (x : Float) : Int :=
   let bits := x.toBits
-  let mag := bits &&& 0x7fffffffffffffff
-  let exp := (bits >>> 52) &&& 0x7ff
-  let frac := bits &&& 0xfffffffffffff
-  if exp == 0x7ff && frac != 0 then (2 : Int) ^ 64
-  else if mag == 0 then 0
-  else if (bits >>> 63) == 0 then Int.ofNat mag.toNat
-  else -(Int.ofNat mag.toNat)
+  if (bits >>> 63) == 0 then Int.ofNat bits.toNat
+  else -(Int.ofNat (bits &&& 0x7fffffffffffffff).toNat) - 1
 
 /-- Grouping-key type: `Int` order keys for `float32`/`float64`, normalized `Decimal128`
 for `decimal128`, and value identity for all other types. -/
@@ -303,12 +296,9 @@ def cmp : (t : Ty) → Val t → Val t → Ordering
   | .timestamp, x, y => compare x.toInt y.toInt
 
 /-- SQL `=` on non-null `DataFusion` values:
-* On `float32` and `float64`, uses IEEE-754 `==` (`-0.0 = +0.0` is `true`, `NaN = NaN` is
-  `false`), matching Arrow `arrow-ord` `eq` kernel.
-* On all other types, coincides with grouping-key equality (`gkey`). -/
+Matches Arrow 55 `arrow-ord` `eq` kernel (`f32::total_cmp`/`f64::total_cmp` on floats,
+grouping-key equality on all other types). -/
 def evalEq : (t : Ty) → Val t → Val t → Except Unit (Option Bool)
-  | .float32, (x : Float32), (y : Float32) => .ok (some (Float32.beq x y))
-  | .float64, (x : Float), (y : Float) => .ok (some (Float.beq x y))
   | t, x, y => .ok (some (decide (gkey t x = gkey t y)))
 
 /-- Whether SQL `=` coincides with grouping-key equality at `t`.
@@ -571,6 +561,26 @@ def checkedInt : (w : IntTy) → Int → Except Unit (Option (Val w.toTy))
   | .u64, r =>
     if 0 ≤ r ∧ r ≤ Int.ofNat (UInt64.size - 1) then .ok (some (UInt64.ofNat r.toNat)) else .error ()
 
+/-- Two's-complement wrapping conversion from `Int` to `Val w.toTy`, matching Arrow
+`add_wrapping` / `sub_wrapping` / `mul_wrapping`. -/
+def wrappingInt : (w : IntTy) → Int → Val w.toTy
+  | .i8, r => Int8.ofInt r
+  | .i16, r => Int16.ofInt r
+  | .i32, r => Int32.ofInt r
+  | .i64, r => Int64.ofInt r
+  | .u8, r => UInt8.ofNat (r.emod (Int.ofNat UInt8.size)).toNat
+  | .u16, r => UInt16.ofNat (r.emod (Int.ofNat UInt16.size)).toNat
+  | .u32, r => UInt32.ofNat (r.emod (Int.ofNat UInt32.size)).toNat
+  | .u64, r => UInt64.ofNat (r.emod (Int.ofNat UInt64.size)).toNat
+
+/-- Two's-complement wrapping conversion from `Int` to `Val w.toTy` for a `SignedIntTy`,
+matching Arrow `neg_wrapping`. -/
+def wrappingSignedInt : (w : SignedIntTy) → Int → Val w.toTy
+  | .i8, r => Int8.ofInt r
+  | .i16, r => Int16.ofInt r
+  | .i32, r => Int32.ofInt r
+  | .i64, r => Int64.ofInt r
+
 /-- Exact integer value of any `SignedIntTy` value. -/
 def signedIntValToInt : (w : SignedIntTy) → Val w.toTy → Int
   | .i8, x => x.toInt
@@ -814,34 +824,24 @@ def strict2 {a b r : Ty} (f : Val a → Val b → Except Unit (Option (Val r))) 
   | .cons (some _) (.cons none .nil) => .ok none
   | .cons (some x) (.cons (some y) .nil) => f x y
 
-/-- IEEE-754 `<` on floats, `cmp = .lt` elsewhere. -/
+/-- `<` at any type via `cmp` (`f32::total_cmp`/`f64::total_cmp` on floats, matching Arrow 55). -/
 def evalLt : (t : Ty) → Val t → Val t → Bool
-  | .float32, (x : Float32), (y : Float32) => x < y
-  | .float64, (x : Float), (y : Float) => x < y
   | t, x, y => cmp t x y == .lt
 
-/-- IEEE-754 `<=` on floats, `cmp ≠ .gt` elsewhere. -/
+/-- `<=` at any type via `cmp` (`f32::total_cmp`/`f64::total_cmp` on floats, matching Arrow 55). -/
 def evalLe : (t : Ty) → Val t → Val t → Bool
-  | .float32, (x : Float32), (y : Float32) => x <= y
-  | .float64, (x : Float), (y : Float) => x <= y
   | t, x, y => cmp t x y != .gt
 
-/-- IEEE-754 `>` on floats, `cmp = .gt` elsewhere. -/
+/-- `>` at any type via `cmp` (`f32::total_cmp`/`f64::total_cmp` on floats, matching Arrow 55). -/
 def evalGt : (t : Ty) → Val t → Val t → Bool
-  | .float32, (x : Float32), (y : Float32) => x > y
-  | .float64, (x : Float), (y : Float) => x > y
   | t, x, y => cmp t x y == .gt
 
-/-- IEEE-754 `>=` on floats, `cmp ≠ .lt` elsewhere. -/
+/-- `>=` at any type via `cmp` (`f32::total_cmp`/`f64::total_cmp` on floats, matching Arrow 55). -/
 def evalGe : (t : Ty) → Val t → Val t → Bool
-  | .float32, (x : Float32), (y : Float32) => x >= y
-  | .float64, (x : Float), (y : Float) => x >= y
   | t, x, y => cmp t x y != .lt
 
-/-- IEEE-754 `!(x == y)` on floats, `gkey` inequality elsewhere. -/
+/-- `<>` at any type via `gkey` inequality (`total_cmp` on floats, matching Arrow 55). -/
 def evalNe : (t : Ty) → Val t → Val t → Bool
-  | .float32, (x : Float32), (y : Float32) => !(Float32.beq x y)
-  | .float64, (x : Float), (y : Float) => !(Float.beq x y)
   | t, x, y => decide (gkey t x ≠ gkey t y)
 
 /-- Evaluate a `DataFusion` scalar operator. -/
@@ -852,16 +852,16 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Env) :
   | .gt t, xs => strict2 (fun x y => .ok (some (evalGt t x y))) xs
   | .ge t, xs => strict2 (fun x y => .ok (some (evalGe t x y))) xs
   | .ne t, xs => strict2 (fun x y => .ok (some (evalNe t x y))) xs
-  | .addInt w, xs => strict2 (fun x y => checkedInt w (intValToInt w x + intValToInt w y)) xs
-  | .subInt w, xs => strict2 (fun x y => checkedInt w (intValToInt w x - intValToInt w y)) xs
-  | .mulInt w, xs => strict2 (fun x y => checkedInt w (intValToInt w x * intValToInt w y)) xs
+  | .addInt w, xs => strict2 (fun x y => .ok (some (wrappingInt w (intValToInt w x + intValToInt w y)))) xs
+  | .subInt w, xs => strict2 (fun x y => .ok (some (wrappingInt w (intValToInt w x - intValToInt w y)))) xs
+  | .mulInt w, xs => strict2 (fun x y => .ok (some (wrappingInt w (intValToInt w x * intValToInt w y)))) xs
   | .divInt w, xs => strict2 (fun x y =>
       let yi := intValToInt w y
       if yi == 0 then .error () else checkedInt w ((intValToInt w x).tdiv yi)) xs
   | .modInt w, xs => strict2 (fun x y =>
       let yi := intValToInt w y
       if yi == 0 then .error () else checkedInt w ((intValToInt w x).tmod yi)) xs
-  | .negInt w, xs => strict1 (fun x => checkedSignedInt w (-(signedIntValToInt w x))) xs
+  | .negInt w, xs => strict1 (fun x => .ok (some (wrappingSignedInt w (-(signedIntValToInt w x))))) xs
   | .absInt w, xs => strict1 (fun x => checkedSignedInt w (Int.ofNat (signedIntValToInt w x).natAbs)) xs
   | .negFloat .f32, xs => strict1 (a := .float32) (r := .float32) (fun (x : Float32) => .ok (some (-x))) xs
   | .negFloat .f64, xs => strict1 (a := .float64) (r := .float64) (fun (x : Float) => .ok (some (-x))) xs

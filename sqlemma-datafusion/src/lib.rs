@@ -14,6 +14,7 @@
 //!   `(before, after)` `DataFusion` logical plans via `checkEquiv`.
 
 mod error;
+pub mod fuzz;
 mod optimizer;
 mod translate;
 mod validator;

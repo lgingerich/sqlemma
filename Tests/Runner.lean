@@ -846,7 +846,7 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
      winCall "denseRank" [] [key 0 false false] defWinFrame,
      winCall (json% {"agg": {"op": "countStar", "args": [], "filter": null}}) [0] [] defWinFrame])
     6 [key 0 false false, key 2 false false])
-  = r#"{"rows":{"errorFree":false,"rows":[[1,"a",1,1,1,2],[1,"a",2,1,1,2],[3,null,3,3,2,1],[null,"b",4,4,3,1]],"types":["int","text","int","int","int","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[1,"a",1,1,1,2],[1,"a",2,1,1,2],[3,null,3,3,2,1],[null,"b",4,4,3,1]],"types":["int","text","int","int","int","int"]}}"#
 #guard answer (query (select [call "abs" [int4 (-9)], call "abs" [numeric "-3.50"]]) 2)
   = r#"{"rows":{"errorFree":false,"rows":[[9,{"numeric":"3.50"}]],"types":["int4","numeric"]}}"#
 

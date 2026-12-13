@@ -1,14 +1,16 @@
 import Sqlemma.Rewrite.LetRel
+import Sqlemma.Rewrite.Window
 import Tests.Support
 
 /-!
 # `#guard` tests of M6 rewrite rules
 
-Tests for `Plan.letRel` rules (`Rewrite/LetRel.lean`, `SPEC.md` §12 M6.1):
+Tests for `Plan.letRel` (`Rewrite/LetRel.lean`, `SPEC.md` §12 M6.1) and
+`Plan.window` (`Rewrite/Window.lean`, `SPEC.md` §12 M6.2) rules:
 each rule fires on matching plans with the expected `Guarantee` and agrees with
 the original under `exec` (as a bag), returns `none` on near misses, and has
-counterexample regression tests pinning why `ErrorFree` and `Deterministic`
-side conditions are necessary.
+counterexample regression tests pinning why side conditions (`ErrorFree`,
+`Deterministic`, `RespectsKeys`, partition-key containment) are necessary.
 -/
 
 namespace Sqlemma.Tests.M6Rewrite
@@ -122,5 +124,159 @@ private def divOne : Exprs P [.row I1] I1 := .cons (call2 .div (int 1) c0) .nil
 -- Near misses: project input is not a `letRel`, or plan is not a `project`.
 #guard misses projectPushLetRel (.project nums addOne)
 #guard misses projectPushLetRel (.letRel nums (.relRef .here))
+
+/-! ## `Plan.window` error-freedom analysis (M6.2) -/
+
+private abbrev I2 : Schema P := [.int, .int]
+private abbrev IR : Schema P := [.int, .real]
+private abbrev B1 : Schema P := [.bpchar]
+
+private def winFrameAll : WinFrame := .rows .unboundedPreceding .unboundedFollowing
+
+private def rnOverNone {s : Schema P} : WinCall P s .int :=
+  ⟨.rowNumber, [], .nil, [], .rows .unboundedPreceding .currentRow⟩
+
+private def rnOverCol0 : WinCall P I2 .int :=
+  ⟨.rowNumber, [.int], .cons .here .nil, [⟨.int, .there .here, false, false⟩],
+    .rows .unboundedPreceding .currentRow⟩
+
+private def rankOverCol01 : WinCall P I2 .int :=
+  ⟨.rank, I2, .cons .here (.cons (.there .here) .nil), [], winFrameAll⟩
+
+private def rnOverCol1 : WinCall P I2 .int :=
+  ⟨.rowNumber, [.int], .cons (.there .here) .nil, [], winFrameAll⟩
+
+private def sumROverCol0 : WinCall P IR .real :=
+  ⟨.agg .sumR (.cons (.there .here) .nil) none, [.int], .cons .here .nil, [], winFrameAll⟩
+
+private def twoCols : Plan P [] I2 :=
+  .values
+    (.cons (.cons (int 1) (.cons (int 10) .nil))
+      (.cons (.cons (int 1) (.cons (int 20) .nil))
+        (.cons (.cons (int 2) (.cons (int 30) .nil)) .nil)))
+
+private def overflowWinInput : Plan P [] IR :=
+  .values
+    (.cons (.cons (int 1) (.cons (real 1.0) .nil))
+      (.cons (.cons (int 2) (.cons (real 1.0e308) .nil))
+        (.cons (.cons (int 2) (.cons (real 1.0e308) .nil)) .nil)))
+
+#guard (Plan.window nums (.cons rnOverNone .nil)).errorFree == true
+#guard (Plan.window twoCols (.cons rnOverCol0 (.cons rankOverCol01 .nil))).errorFree == true
+#guard (Plan.window boomP (.cons rnOverNone .nil)).errorFree == false
+#guard (Plan.window overflowWinInput (.cons sumROverCol0 .nil)).errorFree == false
+
+/-! ## `windowNil` -/
+
+#guard agrees windowNil (.window nums .nil) .equiv
+#guard agrees windowNil (.window none0 .nil) .equiv
+#guard agrees windowNil (.window boomP .nil) .equiv
+-- Near misses: non-empty window calls, or not a `window`.
+#guard misses windowNil (.window nums (.cons rnOverNone .nil))
+#guard misses windowNil nums
+
+/-! ## `windowEmpty` -/
+
+#guard agrees windowEmpty (.window none0 (.cons rnOverNone .nil)) .equiv
+#guard agrees windowEmpty (.window (Plan.values .nil : Plan P [] IR) (.cons sumROverCol0 .nil)) .equiv
+-- Near misses: non-empty `values`, or not a `values` input, or not a `window`.
+#guard misses windowEmpty (.window nums (.cons rnOverNone .nil))
+#guard misses windowEmpty (.window (.filter none0 (bool true)) (.cons rnOverNone .nil))
+#guard misses windowEmpty none0
+
+/-! ## `projectDropWindow` -/
+
+private def projCol0 {ws : Schema P} : Exprs P [.row (I1 ++ ws)] I1 :=
+  .cons (.var (.here (Col.inl .here))) .nil
+
+private def projWinOut : Exprs P [.row (I1 ++ [.int])] I1 :=
+  .cons (.var (.here (Col.inr .here))) .nil
+
+private def projIRCol0 : Exprs P [.row (IR ++ [.real])] I1 :=
+  .cons (.var (.here (Col.inl .here))) .nil
+
+#guard agrees projectDropWindow (.project (.window nums (.cons rnOverNone .nil)) projCol0) .equiv
+#guard agrees projectDropWindow (.project (.window none0 (.cons rnOverNone .nil)) projCol0) .equiv
+-- Potentially failing window aggregate certifies `.refinesRemoveErr`, not `.equiv`.
+#guard (projectDropWindow (.project (.window overflowWinInput (.cons sumROverCol0 .nil)) projIRCol0)).map
+  (·.2) == some .refinesRemoveErr
+-- Counterexample regression: dropping a failing window call removes the runtime overflow error,
+-- so `calls.ErrorFree` is required for `.equiv`.
+#guard run (.project (.window overflowWinInput (.cons sumROverCol0 .nil)) projIRCol0) == none
+#guard run (.project overflowWinInput (.cons (.var (.here .here)) .nil)) ==
+  some [["1"], ["2"], ["2"]]
+-- Near misses: projection reads the window output column, or input is not a `window`.
+#guard misses projectDropWindow (.project (.window nums (.cons rnOverNone .nil)) projWinOut)
+#guard misses projectDropWindow (.project nums (.cons c0 .nil))
+#guard misses projectDropWindow (.window nums (.cons rnOverNone .nil))
+
+/-! ## `filterPushWindow` -/
+
+private def eqI2Col0 {ws : Schema P} (n : Int) : Expr P [.row (I2 ++ ws)] .bool :=
+  .eq (.var (.here (Col.inl .here))) (int n)
+
+private def eqI2Col1 {ws : Schema P} (n : Int) : Expr P [.row (I2 ++ ws)] .bool :=
+  .eq (.var (.here (Col.inl (.there .here)))) (int n)
+
+private def eqIRCol0 (n : Int) : Expr P [.row (IR ++ [.real])] .bool :=
+  .eq (.var (.here (Col.inl .here))) (int n)
+
+-- Single call partitioned by col 0: filter on col 0 pushes with `.equiv`.
+#guard agrees filterPushWindow (.filter (.window twoCols (.cons rnOverCol0 .nil)) (eqI2Col0 1)) .equiv
+-- Multiple calls with `partitionBy` `(col 0, col 1)` and `(col 1)`:
+-- filter on intersection (`col 1`) pushes, while filter on `col 0` misses.
+#guard agrees filterPushWindow
+  (.filter (.window twoCols (.cons rankOverCol01 (.cons rnOverCol1 .nil))) (eqI2Col1 10)) .equiv
+#guard misses filterPushWindow
+  (.filter (.window twoCols (.cons rankOverCol01 (.cons rnOverCol1 .nil))) (eqI2Col0 1))
+-- Constant predicate pushes through unpartitioned window.
+#guard agrees filterPushWindow (.filter (.window nums (.cons rnOverNone .nil)) (bool true)) .equiv
+-- Potentially failing window aggregate certifies `.refinesRemoveErr`, not `.equiv`.
+#guard (filterPushWindow (.filter (.window overflowWinInput (.cons sumROverCol0 .nil)) (eqIRCol0 1))).map
+  (·.2) == some .refinesRemoveErr
+-- Counterexample regression (`calls.ErrorFree` needed for `.equiv`):
+-- partition 2 overflows in `sumR`; pushing `col 0 = 1` drops partition 2 before evaluating `sumR`.
+#guard run (.filter (.window overflowWinInput (.cons sumROverCol0 .nil)) (eqIRCol0 1)) == none
+#guard (run (.window (.filter overflowWinInput (.eq (.var (.here .here)) (int 1)))
+  (.cons sumROverCol0 .nil))).isSome == true
+
+-- Counterexample regression (partition-key containment required):
+-- `row_number() OVER ()` over `[1, 2]` with filter `col 0 = 2` gives `[2, 2]` originally,
+-- but `[2, 1]` when pushed below the window.
+private def win12 : Plan P [] I1 := vals [some 1, some 2]
+#guard misses filterPushWindow
+  (.filter (.window win12 (.cons rnOverNone .nil)) (.eq (.var (.here (Col.inl .here))) (int 2)))
+#guard run (.filter (.window win12 (.cons rnOverNone .nil))
+  (.eq (.var (.here (Col.inl .here))) (int 2))) == some [["2", "2"]]
+#guard run (.window (.filter win12 (.eq c0 (int 2))) (.cons rnOverNone .nil)) == some [["2", "1"]]
+
+-- Counterexample regression (`RespectsKeys` required):
+-- `bpchar` `'a'` and `'a '` share the same grouping/partition key (`"a"`),
+-- so `row_number() OVER (PARTITION BY col 0)` puts both in one partition (`('a', 1), ('a ', 2)`).
+-- Filtering by `col 0 LIKE 'a '` (which preserves trailing spaces and fails `respectsKeys`)
+-- gives `('a ', 2)` above the window, but `('a ', 1)` below the window.
+private def bpcharRows : Plan P [] B1 :=
+  .values (.cons (.cons (.lit (some "a")) .nil) (.cons (.cons (.lit (some "a ")) .nil) .nil))
+private def rnOverBpchar : WinCall P B1 .int :=
+  ⟨.rowNumber, B1, .cons .here .nil, [], .rows .unboundedPreceding .currentRow⟩
+private def likeBpcharSpace {ws : Schema P} : Expr P [.row (B1 ++ ws)] .bool :=
+  .call .likeBpchar (.cons (.var (.here (Col.inl .here))) (.cons (txt "a ") .nil))
+private def likeBpcharSpaceIn : Expr P [.row B1] .bool :=
+  .call .likeBpchar (.cons (.var (.here .here)) (.cons (txt "a ") .nil))
+
+#guard misses filterPushWindow (.filter (.window bpcharRows (.cons rnOverBpchar .nil)) likeBpcharSpace)
+#guard run (.filter (.window bpcharRows (.cons rnOverBpchar .nil)) likeBpcharSpace) ==
+  some [["a ", "2"]]
+#guard run (.window (.filter bpcharRows likeBpcharSpaceIn) (.cons rnOverBpchar .nil)) ==
+  some [["a ", "1"]]
+
+-- Near misses: filter reads window output column, nondeterministic predicate, or not a `window`.
+#guard misses filterPushWindow
+  (.filter (.window twoCols (.cons rnOverCol0 .nil)) (.eq (.var (.here (Col.inr .here))) (int 1)))
+#guard misses filterPushWindow
+  (.filter (.window twoCols (.cons rnOverCol0 .nil))
+    (.eq (.scalar .anyRow (nondetP.rename (Ren.weaken [] (.row (I2 ++ [.int]))))) (int 1)))
+#guard misses filterPushWindow (.filter nums isOne)
+#guard misses filterPushWindow (.window nums (.cons rnOverNone .nil))
 
 end Sqlemma.Tests.M6Rewrite

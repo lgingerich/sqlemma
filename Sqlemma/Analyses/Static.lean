@@ -54,6 +54,24 @@ def AggCalls.errorFree {s : Schema D} : {as : Schema D} → AggCalls D s as → 
   | _, .nil => true
   | _, .cons c cs => c.errorFree && cs.errorFree
 
+/-- Whether a window function can never raise an error: ranking functions never
+fail, and a window aggregate never fails when its dialect aggregate operator is
+error-free. -/
+def WinFn.errorFree {s : Schema D} : {ret : D.Ty} → WinFn D s ret → Bool
+  | _, .rowNumber => true
+  | _, .rank => true
+  | _, .denseRank => true
+  | _, .agg op _ _ => D.aggErrorFree op
+
+/-- Whether a window call can never raise an error. -/
+def WinCall.errorFree {s : Schema D} {ret : D.Ty} (c : WinCall D s ret) : Bool :=
+  c.fn.errorFree
+
+/-- Whether every window call in a list can never raise an error. -/
+def WinCalls.errorFree {s : Schema D} : {ws : Schema D} → WinCalls D s ws → Bool
+  | _, .nil => true
+  | _, .cons c cs => c.errorFree && cs.errorFree
+
 mutual
 
 /-- Whether an expression is guaranteed never to raise a runtime error
@@ -114,7 +132,7 @@ def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .setOp _ _ l r => l.errorFree && r.errorFree
   | _, .limit p _ _ _ => p.errorFree
   | _, .aggregate p _ aggs => p.errorFree && aggs.errorFree
-  | _, .window _ _ => false
+  | _, .window p calls => p.errorFree && calls.errorFree
   | _, .depJoin k l r c => k != .single && l.errorFree && r.errorFree && c.errorFree
   | _, .letRel b body => b.errorFree && body.errorFree
   | _, .letRec _ _ _ _ => false

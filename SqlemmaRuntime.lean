@@ -31,6 +31,7 @@ public import Sqlemma.Rewrite.DepJoin
 public import Sqlemma.Rewrite.DepJoinPush
 public import Sqlemma.Rewrite.Decorrelate
 public import Sqlemma.Rewrite.LetRel
+public import Sqlemma.Rewrite.Window
 public import Sqlemma.Catalog
 public import Sqlemma.Normalize
 

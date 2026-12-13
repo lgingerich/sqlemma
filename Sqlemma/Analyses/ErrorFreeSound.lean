@@ -42,6 +42,76 @@ private theorem evalAggCalls_errorFree [LawfulDialect D] (env : D.Env) {s : Sche
       (evalAggCalls_errorFree env cs grp h.2)
       (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
 
+private theorem evalWinFn_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D}
+    (frame : WinFrame) (part : List (Nat × Row D s)) (peerStart peerEnd groupIdx offset : Nat) :
+    {ret : D.Ty} → (fn : WinFn D s ret) → fn.errorFree = true →
+    evalWinFn env frame part peerStart peerEnd groupIdx offset fn ≠ .error ()
+  | _, .rowNumber, _ => by simp only [evalWinFn, pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+  | _, .rank, _ => by simp only [evalWinFn, pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+  | _, .denseRank, _ => by simp only [evalWinFn, pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+  | _, .agg op _ _, h => LawfulDialect.aggErrorFree_spec op h env _
+
+private theorem evalWinPartition_evalRun_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D}
+    {ret : D.Ty} (call : WinCall D s ret) (part : List (Nat × Row D s))
+    (h : call.errorFree = true) (peerStart peerEnd groupIdx : Nat) :
+    ∀ (offset : Nat) (run : List (Nat × Row D s)),
+      evalWinPartition.evalRun env call part peerStart peerEnd groupIdx offset run ≠ .error ()
+  | _, [] => by simp only [evalWinPartition.evalRun, pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+  | offset, (idx, r) :: rest => by
+    simp only [evalWinPartition.evalRun, bind, Except.bind]
+    have hfn := evalWinFn_errorFree env call.frame part peerStart peerEnd groupIdx offset call.fn h
+    cases hv : evalWinFn env call.frame part peerStart peerEnd groupIdx offset call.fn with
+    | error u => cases u; exact absurd hv hfn
+    | ok v =>
+      have htail := evalWinPartition_evalRun_errorFree env call part h peerStart peerEnd groupIdx
+        (offset + 1) rest
+      cases ht : evalWinPartition.evalRun env call part peerStart peerEnd groupIdx (offset + 1) rest with
+      | error u => cases u; exact absurd ht htail
+      | ok tail => simp only [pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+
+private theorem evalWinPartition_evalRuns_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D}
+    {ret : D.Ty} (call : WinCall D s ret) (part : List (Nat × Row D s))
+    (h : call.errorFree = true) :
+    ∀ (startIdx groupIdx : Nat) (runs : List (List (Nat × Row D s))),
+      evalWinPartition.evalRuns env call part startIdx groupIdx runs ≠ .error ()
+  | _, _, [] => by simp only [evalWinPartition.evalRuns, pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+  | startIdx, groupIdx, run :: rest => by
+    simp only [evalWinPartition.evalRuns, bind, Except.bind]
+    have hhead := evalWinPartition_evalRun_errorFree env call part h startIdx (startIdx + run.length)
+      groupIdx startIdx run
+    cases hh : evalWinPartition.evalRun env call part startIdx (startIdx + run.length) groupIdx startIdx run with
+    | error u => cases u; exact absurd hh hhead
+    | ok head =>
+      have htail := evalWinPartition_evalRuns_errorFree env call part h (startIdx + run.length)
+        (groupIdx + 1) rest
+      cases ht : evalWinPartition.evalRuns env call part (startIdx + run.length) (groupIdx + 1) rest with
+      | error u => cases u; exact absurd ht htail
+      | ok tail => simp only [pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+
+private theorem evalWinPart_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (part : List (Nat × Row D s)) (h : call.errorFree = true) :
+    .error () ∉ evalWinPart env call part := by
+  rintro ⟨sorted, _, _, heq⟩
+  exact evalWinPartition_evalRuns_errorFree env call sorted h 0 0 _ heq.symm
+
+private theorem evalWinCall_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (indexed : List (Nat × Row D s)) (h : call.errorFree = true) :
+    .error () ∉ evalWinCall env call indexed :=
+  Outcomes.error_not_mem_map
+    (error_not_mem_evalListMap (fun _ => evalWinPart_errorFree env call _ h) _)
+
+private theorem evalWinCalls_errorFree [LawfulDialect D] (env : D.Env) {s : Schema D}
+    (indexed : List (Nat × Row D s)) :
+    {ws : Schema D} → (calls : WinCalls D s ws) →
+    calls.errorFree = true → .error () ∉ evalWinCalls env indexed calls
+  | _, .nil, _ => Outcomes.error_not_mem_pure _
+  | _, .cons c cs, h => by
+    simp only [WinCalls.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both
+      (evalWinCall_errorFree env c indexed h.1)
+      (evalWinCalls_errorFree env indexed cs h.2)
+      (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
+
 /-- A scalar subquery in `anyRow` mode never fails on its own. -/
 private theorem error_not_mem_scalarOutcomes_anyRow {t : D.Ty} (b : Bag D [t]) :
     .error () ∉ scalarOutcomes .anyRow b := by
@@ -192,7 +262,11 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
       fun _ _ _ _ ⟨_, _, heq⟩ => by cases heq
   | _, .limit p _ _ _, h =>
     Outcomes.error_not_mem_bind (eval_errorFree M ρ p h) fun _ _ ⟨_, _, _, heq⟩ => by cases heq
-  | _, .window _ _, h => by cases h
+  | _, .window p calls, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_bind (eval_errorFree M ρ p h.1) fun _ _ =>
+      error_not_mem_overLists fun xs =>
+        Outcomes.error_not_mem_map (evalWinCalls_errorFree M.env (enumRows xs) calls h.2)
   | _, .aggregate p .scalar aggs, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h
     exact Outcomes.error_not_mem_bind (eval_errorFree M ρ p h.1) fun b _ =>
@@ -233,6 +307,12 @@ statically error-free satisfies `AggCalls.ErrorFree` (`SPEC.md` §7). -/
 theorem AggCalls.errorFree_sound [LawfulDialect D] {s as : Schema D}
     {aggs : AggCalls D s as} (h : aggs.errorFree = true) : AggCalls.ErrorFree aggs :=
   fun env grp => evalAggCalls_errorFree env aggs grp h
+
+/-- Soundness of `WinCalls.errorFree`: a window call list that is statically
+error-free satisfies `WinCalls.ErrorFree` (`SPEC.md` §7). -/
+theorem WinCalls.errorFree_sound [LawfulDialect D] {s ws : Schema D}
+    {calls : WinCalls D s ws} (h : calls.errorFree = true) : WinCalls.ErrorFree calls :=
+  fun env indexed => evalWinCalls_errorFree env indexed calls h
 
 /-- Soundness of `Plan.errorFree`: no evaluation of a statically error-free plan
 yields `.error ()`, under any constraints `C` (`SPEC.md` §7). -/

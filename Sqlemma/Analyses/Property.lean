@@ -48,6 +48,11 @@ environment and every group bag, `aggs` never produces `.error ()`
 def AggCalls.ErrorFree {s as : Schema D} (aggs : AggCalls D s as) : Prop :=
   ∀ (env : D.Env) (grp : Bag D s), .error () ∉ evalAggCalls env aggs grp
 
+/-- Semantic error-freedom of a window call list: for every dialect environment
+and every indexed row list, `calls` never produces `.error ()` (`SPEC.md` §7). -/
+def WinCalls.ErrorFree {s ws : Schema D} (calls : WinCalls D s ws) : Prop :=
+  ∀ (env : D.Env) (indexed : List (Nat × Row D s)), .error () ∉ evalWinCalls env indexed calls
+
 /-- Semantic error-freedom of a plan under constraints `C`: for every model
 `M ⊨ C` and valuation `ρ`, no evaluation of `p` yields `.error ()`
 (`SPEC.md` §7). -/

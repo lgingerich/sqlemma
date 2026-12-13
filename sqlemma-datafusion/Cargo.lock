@@ -2124,7 +2124,6 @@ dependencies = [
  "datafusion",
  "serde_json",
  "sqlemma-client",
- "sqlemma-datafusion",
  "thiserror",
  "tokio",
 ]

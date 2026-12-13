@@ -1,6 +1,6 @@
-# Verified Apache DataFusion 56.0.0 Bugs Found by `sqlemma-datafusion`
+# Verified Apache DataFusion 56.0.0 Bugs Found by `sqlemma`
 
-This document tracks open, verified bugs reproducing on **Apache DataFusion 56.0.0** found by `sqlemma-datafusion`'s differential testing, fuzzing, and optimizer bisection suites (`df_fuzz` / `tests/datafusion_diff_fuzz.rs`). Bug IDs are preserved to stay consistent with test names in `sqlemma-datafusion/tests/datafusion_diff_fuzz.rs`.
+This document tracks open, verified bugs reproducing on **Apache DataFusion 56.0.0** found by `sqlemma`'s unified multi-engine differential testing, fuzzing, and optimizer bisection suites (`conformance diff --engine datafusion` / `conformance/tests/datafusion_conformance.rs`). Bug IDs are preserved to stay consistent with test names in `conformance/tests/datafusion_conformance.rs`.
 
 ## Summary
 

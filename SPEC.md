@@ -827,10 +827,7 @@ sqlemma/
 │   ├── src/translate.rs        -- bidirectional `LogicalPlan`/`Expr` ↔ `PlanJson` translator (`TranslationContext`)
 │   ├── src/optimizer.rs        -- verified `SqlemmaOptimizerRule` (`datafusion::optimizer::OptimizerRule`)
 │   ├── src/validator.rs        -- Pattern B `TranslationValidator` (`checkEquiv`)
-│   ├── src/fuzz.rs             -- 3-way differential/fuzz/validator/TPC-H harness against live DataFusion and Lean `exec`
-│   ├── src/bin/df_fuzz.rs      -- `df_fuzz` CLI runner (`--features fuzz-cli`)
-│   ├── tests/datafusion_integration.rs -- live DataFusion `SessionContext` end-to-end tests
-│   └── tests/datafusion_diff_fuzz.rs   -- boundary, seeded fuzz, built-in validator, TPC-H smoke, and regression tests
+│   └── tests/datafusion_integration.rs -- live DataFusion `SessionContext` end-to-end tests
 ├── Runner/                     -- Lean side of the conformance harness (not trusted, no Mathlib)
 │   ├── RawPlan.lean            -- positional untyped plan and its JSON decoding
 │   ├── Elaborate.lean          -- RawPlan → typed IR, for any dialect's `FrontEnd`
@@ -843,8 +840,8 @@ sqlemma/
 │   ├── Protocol.lean           -- requests, responses, their JSON, the protocol version
 │   ├── Handler.lean            -- table state and the step from a request to a response
 │   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
-├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison
-│   ├── src/main.rs             -- `check`, `falsify`, `sqltest` and `tpc`: CLI, runner start, baseline file
+├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison, unified multi-engine diff
+│   ├── src/main.rs             -- `check`, `falsify`, `sqltest`, `tpc`, `diff-pg`, and `diff`: CLI, runner start, baseline file
 │   ├── src/selection.rs        -- which files a run reads: named, the smoke set, the corpus
 │   ├── src/suite.rs            -- the crate's own reader of SQLite `sqllogictest` files,
 │   │                           --   following the corpus's `src/sqllogictest.c`
@@ -859,6 +856,12 @@ sqlemma/
 │   ├── src/falsify.rs          -- `falsify` (§9.4): the query mode, its tallies, report and verdict
 │   ├── src/sqltest.rs          -- `sqltest` (§9.1): SQL:2016 standard-feature coverage report
 │   ├── src/tpc.rs              -- `tpc` (§9.1): TPC-H and TPC-DS front-end coverage report
+│   ├── src/engine.rs           -- `SqlEngine` trait, `DialectCapabilities`, and normalized value/outcome model
+│   ├── src/engine_pg.rs        -- `PostgresEngine`: live PostgreSQL (`psql`) + `sqlemma-run` backend for `diff`
+│   ├── src/engine_df.rs        -- `DataFusionEngine`: live DataFusion + `sqlemma-api` backend (`--features datafusion`)
+│   ├── src/engine_df_fixtures.rs -- synthetic fixtures, TPC-H tables, and `sqllogictest` runner for `DataFusionEngine`
+│   ├── src/diff.rs             -- unified multi-engine 3-way diff, opt-diff bisection, falsify, validate, TPC-H, SLT, and cross-engine runners
+│   ├── src/diff_gen.rs         -- unified capability-aware boundary, fuzz, chaos, error-free, and optimizer-probe generators
 │   ├── src/diff_pg.rs          -- `diff-pg`: opt-in live PostgreSQL differential & rewrite harness
 │   ├── src/diff_pg_gen.rs      -- deterministic SQL fuzz generators for `diff-pg` and `falsify --fuzz`
 │   ├── src/diff_pg_regress.rs  -- PostgreSQL regression test replay for `diff-pg`
@@ -875,6 +878,7 @@ sqlemma/
 │   ├── tests/contract.rs       -- every wire shape against the built `sqlemma-run`
 │   ├── tests/runner.rs         -- the client against a stub runner: timeout, crash, protocol
 │   ├── tests/falsify_cli.rs    -- `falsify` end to end: exit statuses, resuming, refusals
+│   ├── tests/datafusion_conformance.rs -- DataFusion boundary, fuzz, chaos, opt-diff, validator, TPC-H, SLT, and regression tests (`--features datafusion`)
 │   ├── baseline.toml
 │   ├── exclusions.toml
 │   ├── falsify.txt
@@ -1038,7 +1042,7 @@ Second lawful dialect (`DataFusion` / Apache Arrow SQL semantics), multi-dialect
 
 1. **M8.1 — `DataFusion` dialect, `LawfulDialect` proof, and tests.** Add `Sqlemma/Dialects/DataFusion.lean` (compute: Arrow 60 / DataFusion 56 types `bool`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`, `utf8`, `decimal128`, `date32`, `timestamp`; IEEE-754 non-trapping float arithmetic with `opErrorFree = true`; DataFusion 56 normalized `total_cmp` float equality/scalar comparison/grouping (`-0.0 = +0.0`, `NaN = NaN`) with unnormalized `total_cmp` (`-0.0 < +0.0`) for `ORDER BY`/`MIN`/`MAX` and `eqIsKeyEq`/`keyIsId` kept conservatively `false`; wrapping integer `+`/`-`/`*`/unary `-` and checked `/`/`%` trapping on div-by-zero and `MIN / -1` / `MIN % -1` with `opErrorFree` kept conservatively `false`; checked `decimal128` arithmetic; total vs. fallible casts; aggregates), `Sqlemma/Dialects/DataFusionLawful.lean` (proof: `LawfulDialect DataFusion` and concrete `filter_split_equiv` / `normalize_sound` examples), and `Tests/DataFusion.lean`. *Done.*
 2. **M8.2 — Multi-dialect `sqlemma-api` and `sqlemma-client`.** Refactor `Api/Codec.lean` around `DialectCodec D`, extract `Api/PostgresCodec.lean`, add `Api/DataFusionCodec.lean`, parameterize `Api/Protocol.lean` / `Api/Handler.lean` / `Api/Main.lean` (`--dialect postgres|datafusion`), add `Client::spawn_with_dialect` in `sqlemma-client`, and add Lean `#guard` and Rust end-to-end tests for `DataFusion`. *Done.*
-3. **M8.3 — Apache DataFusion adapter crate and end-to-end validation.** Add the `sqlemma-datafusion/` Rust crate bridging DataFusion 56 `LogicalPlan` / `Expr` to `sqlemma-client` via a bidirectional `TranslationContext` side table (lowering modeled nodes/expressions and wrapping unmodeled operators and UDFs as `opaquePlan` / `opaqueOp`, with graceful `Transformed::no` fallback on unsupported Arrow types), implementing `SqlemmaOptimizerRule` (`datafusion::optimizer::OptimizerRule`) and `TranslationValidator` (Pattern B `checkEquiv`), and validating end-to-end against live DataFusion `SessionContext` execution (including boolean/filter simplification, `LEFT → INNER` join conversion, non-trapping `float64` division filter split at `Equiv`, custom `ScalarUDF` preservation, optimization below `Aggregate` opaque barriers, and translation validation). Extended with a dialect-polymorphic `exec` endpoint in `sqlemma-api` / `sqlemma-client` (`Client::exec`, bringing `sqlemma-api` to 8 endpoints) and a 3-way differential/fuzz/validator/TPC-H test harness (`sqlemma-datafusion/src/fuzz.rs`, `df_fuzz` CLI under `--features fuzz-cli`, and `tests/datafusion_diff_fuzz.rs`) comparing live DataFusion execution against Lean `DataFusion` `exec`, `SqlemmaOptimizerRule` at `Equiv` and `RefinesRemoveErr`, `errorFree` soundness, DataFusion's built-in optimizer via `TranslationValidator`, and synthetic TPC-H smoke queries (Q1, Q3, Q5, Q6, Q10, Q12, Q14, Q19). *Done.* **M8 is closed.**
+3. **M8.3 — Apache DataFusion adapter crate and end-to-end validation.** Add the `sqlemma-datafusion/` Rust crate bridging DataFusion 56 `LogicalPlan` / `Expr` to `sqlemma-client` via a bidirectional `TranslationContext` side table (lowering modeled nodes/expressions and wrapping unmodeled operators and UDFs as `opaquePlan` / `opaqueOp`, with graceful `Transformed::no` fallback on unsupported Arrow types), implementing `SqlemmaOptimizerRule` (`datafusion::optimizer::OptimizerRule`) and `TranslationValidator` (Pattern B `checkEquiv`), and validating end-to-end against live DataFusion `SessionContext` execution (including boolean/filter simplification, `LEFT → INNER` join conversion, non-trapping `float64` division filter split at `Equiv`, custom `ScalarUDF` preservation, optimization below `Aggregate` opaque barriers, and translation validation). Extended with a dialect-polymorphic `exec` endpoint in `sqlemma-api` / `sqlemma-client` (`Client::exec`, bringing `sqlemma-api` to 8 endpoints) and a unified multi-engine differential/fuzz/validator/TPC-H/SLT harness in `conformance/` (`conformance/src/{engine,engine_pg,engine_df,engine_df_fixtures,diff,diff_gen}.rs`, `conformance diff --engine datafusion` under `--features datafusion`, and `conformance/tests/datafusion_conformance.rs`) comparing live DataFusion execution against Lean `DataFusion` `exec`, `SqlemmaOptimizerRule` at `Equiv` and `RefinesRemoveErr`, `errorFree` soundness, DataFusion's built-in optimizer via `TranslationValidator`, synthetic TPC-H smoke queries (Q1, Q3, Q5, Q6, Q10, Q12, Q14, Q19), `sqllogictest` files, and cross-engine comparison (`--cross-engine`). *Done.* **M8 is closed.**
 
 ---
 

@@ -1,14 +1,15 @@
 import Api.Protocol
 import Sqlemma.Analyses.Static
+import Sqlemma.Core.Exec
 
 /-!
 # Public API request handler
 
 Pure, total, dialect-polymorphic request handler for `sqlemma-api`
-(`SPEC.md` §11, §12 M7.2, M8.2). `handle` dispatches all 7 protocol endpoints
+(`SPEC.md` §11, §12 M7.2, M8.2). `handle` dispatches all 8 protocol endpoints
 (`hello`, `catalog`, `normalize`, `checkEquiv`, `applyAt`, `verifyTrace`,
-`expand`), and `handleLine` decodes a JSON line, runs `handle`, and encodes
-the compressed JSON response.
+`expand`, `exec`), and `handleLine` decodes a JSON line, runs `handle`, and
+encodes the compressed JSON response.
 -/
 
 namespace Sqlemma.Api
@@ -56,6 +57,11 @@ def handle {D : Dialect} (C : DialectCodec D) : Request D → Response D
       .error s!"plan schemas do not match: {encodeSchema C sB} vs {encodeSchema C sA}"
   | .expand cs ⟨_, p⟩ path groups =>
     .expanded (expandAt cs groups path p)
+  | .exec tables ⟨_, p⟩ =>
+    let ef := p.errorFree
+    match exec C.defaultEnv (dbOfTables tables) .nil p with
+    | .ok rows => .execOk rows ef
+    | .error err => .execErr err ef
 
 /-- Handle one JSON-lines request string and return the compressed JSON response line. -/
 def handleLine {D : Dialect} (C : DialectCodec D) (line : String) : String :=

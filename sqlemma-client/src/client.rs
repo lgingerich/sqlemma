@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::ClientError;
 use crate::types::{
-    API_VERSION, ApplyOutcome, CatalogRule, CheckEquivResult, Constraint, Guarantee, HelloInfo,
-    Move, NormalizeResult, Path, PlanJson, RuleGroup, Step, VerifyVerdict,
+    API_VERSION, ApplyOutcome, CatalogRule, CheckEquivResult, Constraint, ExecOutcome, Guarantee,
+    HelloInfo, Move, NormalizeResult, Path, PlanJson, RuleGroup, Step, TableData, VerifyVerdict,
 };
 
 #[derive(Serialize)]
@@ -52,6 +52,10 @@ enum WireRequest<'a> {
         path: &'a [Step],
         groups: &'a [RuleGroup],
     },
+    Exec {
+        tables: &'a [TableData],
+        plan: &'a PlanJson,
+    },
 }
 
 #[derive(Deserialize)]
@@ -69,6 +73,7 @@ enum WireResponse {
     Applied(ApplyOutcome),
     Verified(VerifyVerdict),
     Expanded(ExpandedPayload),
+    Exec(ExecOutcome),
     Error(String),
 }
 
@@ -82,6 +87,7 @@ impl WireResponse {
             Self::Applied(_) => "applied",
             Self::Verified(_) => "verified",
             Self::Expanded(_) => "expanded",
+            Self::Exec(_) => "exec",
             Self::Error(_) => "error",
         }
     }
@@ -352,5 +358,15 @@ impl Client {
         };
         expect_response!(self.process.roundtrip(&req)?, Expanded, "expanded")
             .map(|payload| payload.moves)
+    }
+
+    /// Execute `plan` against the concrete table datasets `tables` under the active dialect.
+    pub fn exec(
+        &mut self,
+        tables: &[TableData],
+        plan: &PlanJson,
+    ) -> Result<ExecOutcome, ClientError> {
+        let req = WireRequest::Exec { tables, plan };
+        expect_response!(self.process.roundtrip(&req)?, Exec, "exec")
     }
 }

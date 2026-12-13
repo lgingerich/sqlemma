@@ -276,6 +276,7 @@ end DataFusionCodec
 /-- Bidirectional JSON `DialectCodec` for the `DataFusion` dialect. -/
 def dataFusionCodec : DialectCodec DataFusion where
   name := "datafusion"
+  defaultEnv := {}
   encodeTy := DataFusionCodec.encodeTy
   decodeTy := DataFusionCodec.decodeTy
   encodeVal := DataFusionCodec.encodeVal

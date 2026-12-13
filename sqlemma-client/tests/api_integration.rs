@@ -2,8 +2,9 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 
 use sqlemma_client::{
-    API_VERSION, ApplyOutcome, Client, ClientError, Constraint, EquivResult, Guarantee,
-    OpaqueOpDesc, OpaquePlanDesc, Path, PlanJson, RuleGroup, Step, Table, VerifyVerdict, expr,
+    API_VERSION, ApplyOutcome, Client, ClientError, Constraint, EquivResult, ExecOutcome,
+    Guarantee, OpaqueOpDesc, OpaquePlanDesc, Path, PlanJson, RuleGroup, Step, Table, TableData,
+    VerifyVerdict, expr,
 };
 
 fn api_bin() -> PathBuf {
@@ -530,4 +531,179 @@ fn datafusion_opaque_roundtrip_and_verify_trace() {
             guarantee: Guarantee::Equiv,
         }
     );
+}
+
+#[test]
+fn postgres_exec_rows_runtime_error_and_opaque() {
+    use serde_json::json;
+
+    let mut client = spawn_client();
+    let t = Table::new("t", &["int", "text"]);
+    let tables = vec![TableData {
+        name: "t".to_owned(),
+        schema: vec!["int".to_owned(), "text".to_owned()],
+        rows: vec![
+            vec![json!(1), json!("a")],
+            vec![json!(2), json!(null)],
+            vec![json!(3), json!("c")],
+        ],
+    }];
+
+    // 1. Normal rows with filter
+    let filter_plan = PlanJson::filter(
+        PlanJson::scan(&t),
+        expr::call(
+            json!({ "name": "gt", "ty": "int" }),
+            vec![expr::var(0, 0), expr::lit_int(Some(1))],
+        ),
+    );
+    let ok = client
+        .exec(&tables, &filter_plan)
+        .expect("postgres exec failed");
+    assert_eq!(
+        ok,
+        ExecOutcome::Ok {
+            rows: vec![vec![json!(2), json!(null)], vec![json!(3), json!("c")]],
+            error_free: true,
+        }
+    );
+
+    // 2. Runtime error: int4 division by zero
+    let d = Table::new("d", &["int4", "int4"]);
+    let div_tables = vec![TableData {
+        name: "d".to_owned(),
+        schema: vec!["int4".to_owned(), "int4".to_owned()],
+        rows: vec![vec![json!(10), json!(0)]],
+    }];
+    let div_plan = PlanJson::project(
+        PlanJson::scan(&d),
+        vec![expr::call(
+            json!({ "name": "div4" }),
+            vec![expr::var(0, 0), expr::var(0, 1)],
+        )],
+    );
+    let err = client
+        .exec(&div_tables, &div_plan)
+        .expect("postgres exec div-by-zero failed");
+    assert_eq!(err, ExecOutcome::RuntimeError { error_free: false });
+
+    // 3. Opaque operator -> ExecOutcome::OpaqueOp
+    let op_desc = OpaqueOpDesc {
+        name: "pg.custom_pred".to_owned(),
+        payload: "v1".to_owned(),
+        args: vec!["int".to_owned()],
+        ret: "bool".to_owned(),
+        error_free: true,
+        strict: true,
+        deterministic: true,
+    };
+    let opaque_plan = PlanJson::filter(
+        PlanJson::scan(&t),
+        expr::opaque_op(&op_desc, vec![expr::var(0, 0)]),
+    );
+    let opaque = client
+        .exec(&tables, &opaque_plan)
+        .expect("postgres exec opaqueOp failed");
+    assert_eq!(opaque, ExecOutcome::OpaqueOp { error_free: true });
+}
+
+#[test]
+fn datafusion_exec_float_div_int_div_and_opaque() {
+    use serde_json::json;
+
+    let mut client =
+        Client::spawn_with_dialect(api_bin(), "datafusion").expect("failed to spawn datafusion");
+    let t = Table::new("nums", &["float64", "float64", "int32", "int32"]);
+
+    // 1. Non-trapping float64 1.0 / 0.0 -> Ok with +Infinity bit pattern, error_free: true
+    let tables = vec![TableData {
+        name: "nums".to_owned(),
+        schema: vec![
+            "float64".to_owned(),
+            "float64".to_owned(),
+            "int32".to_owned(),
+            "int32".to_owned(),
+        ],
+        rows: vec![
+            vec![
+                json!(1.0_f64.to_bits()),
+                json!(0.0_f64.to_bits()),
+                json!(10),
+                json!(2),
+            ],
+            vec![
+                json!(6.0_f64.to_bits()),
+                json!(2.0_f64.to_bits()),
+                json!(9),
+                json!(3),
+            ],
+        ],
+    }];
+    let float_div_plan = PlanJson::project(
+        PlanJson::scan(&t),
+        vec![expr::call(
+            json!({ "name": "divFloat", "ty": "float64" }),
+            vec![expr::var(0, 0), expr::var(0, 1)],
+        )],
+    );
+    let ok = client
+        .exec(&tables, &float_div_plan)
+        .expect("datafusion exec float64 div failed");
+    assert_eq!(
+        ok,
+        ExecOutcome::Ok {
+            rows: vec![
+                vec![json!((1.0_f64 / 0.0_f64).to_bits())],
+                vec![json!(3.0_f64.to_bits())],
+            ],
+            error_free: true,
+        }
+    );
+
+    // 2. Trapping int32 division by zero -> RuntimeError, error_free: false
+    let zero_tables = vec![TableData {
+        name: "nums".to_owned(),
+        schema: vec![
+            "float64".to_owned(),
+            "float64".to_owned(),
+            "int32".to_owned(),
+            "int32".to_owned(),
+        ],
+        rows: vec![vec![
+            json!(1.0_f64.to_bits()),
+            json!(2.0_f64.to_bits()),
+            json!(10),
+            json!(0),
+        ]],
+    }];
+    let int_div_plan = PlanJson::project(
+        PlanJson::scan(&t),
+        vec![expr::call(
+            json!({ "name": "divInt", "ty": "int32" }),
+            vec![expr::var(0, 2), expr::var(0, 3)],
+        )],
+    );
+    let err = client
+        .exec(&zero_tables, &int_div_plan)
+        .expect("datafusion exec int32 div-by-zero failed");
+    assert_eq!(err, ExecOutcome::RuntimeError { error_free: false });
+
+    // 3. Opaque operator -> OpaqueOp
+    let op_desc = OpaqueOpDesc {
+        name: "df.custom_pred".to_owned(),
+        payload: "v1".to_owned(),
+        args: vec!["int32".to_owned()],
+        ret: "bool".to_owned(),
+        error_free: true,
+        strict: true,
+        deterministic: true,
+    };
+    let opaque_plan = PlanJson::filter(
+        PlanJson::scan(&t),
+        expr::opaque_op(&op_desc, vec![expr::var(0, 2)]),
+    );
+    let opaque = client
+        .exec(&tables, &opaque_plan)
+        .expect("datafusion exec opaqueOp failed");
+    assert_eq!(opaque, ExecOutcome::OpaqueOp { error_free: true });
 }

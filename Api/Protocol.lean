@@ -1,4 +1,5 @@
 import Api.Codec
+import Sqlemma.Core.Exec
 import Sqlemma.Normalize
 
 /-!
@@ -10,7 +11,7 @@ types for the public `sqlemma-api` executable (`SPEC.md` §11, §12 M7.2, M8.2).
 Requests are dispatched by `"op"` and reject any unknown field (`onlyFields`).
 Responses are single-key JSON objects whose top-level key identifies the
 response kind (`hello`, `catalog`, `normalized`, `equiv`, `applied`,
-`verified`, `expanded`, or `error`).
+`verified`, `expanded`, `exec`, or `error`).
 -/
 
 namespace Sqlemma.Api
@@ -37,6 +38,7 @@ inductive Request (D : Dialect) where
       (before after : ClosedPlan D) (trace : List (Path × String))
   | expand (constraints : List (Constraint D)) (plan : ClosedPlan D)
       (path : Path) (groups : List RuleGroup)
+  | exec (tables : List (TableData D)) (plan : ClosedPlan D)
 
 /-- A catalog summary entry returned by `catalog`. -/
 structure CatalogItem where
@@ -60,6 +62,8 @@ inductive Response (D : Dialect) where
   | appliedBadPath
   | verified (result : VerifyTraceResult)
   | expanded {s : Schema D} (moves : List (Move D [] s))
+  | execOk {s : Schema D} (rows : List (Row D s)) (errorFree : Bool)
+  | execErr (err : ExecErr) (errorFree : Bool)
   | error (message : String)
 
 /-! ## Request decoding -/
@@ -121,6 +125,11 @@ def decodeRequest {D : Dialect} (C : DialectCodec D) (fuel : Nat) (j : Json) :
     let path ← decodePath (← reqField j "path")
     let groups ← (← reqElems (← reqField j "groups")).mapM decodeRuleGroup
     pure (.expand cs plan path groups)
+  | "exec" =>
+    only ["tables", "plan"]
+    let tables ← (← reqElems (← reqField j "tables")).mapM (decodeTableData C)
+    let plan ← decodePlan C fuel [] (← reqField j "plan")
+    pure (.exec tables plan)
   | _ => throw s!"unknown op `{op}`"
 
 /-- Parse one JSON request line using its length as the recursion fuel. -/
@@ -194,6 +203,23 @@ def Response.toJson {D : Dialect} (C : DialectCodec D) : Response D → Json
   | .expanded moves =>
     Json.mkObj [("expanded", Json.mkObj [
       ("moves", .arr (moves.map (encodeMove C)).toArray)])]
+  | .execOk rows errorFree =>
+    Json.mkObj [("exec", Json.mkObj [
+      ("status", .str "ok"),
+      ("rows", .arr (rows.map fun r => .arr (encodeRow C r).toArray).toArray),
+      ("errorFree", .bool errorFree)])]
+  | .execErr .sql errorFree =>
+    Json.mkObj [("exec", Json.mkObj [
+      ("status", .str "runtimeError"),
+      ("errorFree", .bool errorFree)])]
+  | .execErr .outOfFuel errorFree =>
+    Json.mkObj [("exec", Json.mkObj [
+      ("status", .str "outOfFuel"),
+      ("errorFree", .bool errorFree)])]
+  | .execErr .opaqueOp errorFree =>
+    Json.mkObj [("exec", Json.mkObj [
+      ("status", .str "opaqueOp"),
+      ("errorFree", .bool errorFree)])]
   | .error msg =>
     Json.mkObj [("error", .str msg)]
 

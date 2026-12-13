@@ -694,4 +694,165 @@ private def dfExpandReq : String :=
     | .error _ => false
   | none => false
 
+/-! ## `exec` endpoint tests (`postgresCodec` and `dataFusionCodec`) -/
+
+private def execReq {D : Dialect} (C : DialectCodec D) (tables : List Json)
+    {s : Schema D} (p : Plan D [] s) : String :=
+  (Json.mkObj [
+    ("op", .str "exec"),
+    ("tables", .arr tables.toArray),
+    ("plan", encodePlan C p)]).compress
+
+-- 1. Postgres `exec`: normal rows with filter (`status: "ok"`, `errorFree: true`)
+private def pgExecTable : Json :=
+  Json.mkObj [
+    ("name", .str "t1"),
+    ("schema", .arr #[.str "int", .str "text"]),
+    ("rows", .arr #[
+      .arr #[.num 1, .str "a"],
+      .arr #[.num 2, .null],
+      .arr #[.num 3, .str "c"]])]
+
+private def pgExecFilterPlan : Plan P [] [.int, .text] :=
+  .filter scanT1 (.call (.gt .int) (.cons (.var (.here .here)) (.cons (litInt 1) .nil)))
+
+#guard match parseObj (handleLine postgresCodec (execReq postgresCodec [pgExecTable] pgExecFilterPlan)) with
+  | some j =>
+    match j.getObjVal? "exec" with
+    | .ok e =>
+      fieldEq e "status" (.str "ok") &&
+      fieldEq e "errorFree" (.bool true) &&
+      fieldEq e "rows" (.arr #[.arr #[.num 2, .null], .arr #[.num 3, .str "c"]])
+    | .error _ => false
+  | none => false
+
+-- 2. Postgres `exec`: `int4` div-by-zero → `status: "runtimeError"`, `errorFree: false`
+private def pgDivTbl : Table P := ⟨"d", [.int4, .int4]⟩
+
+private def pgDivTableJson : Json :=
+  Json.mkObj [
+    ("name", .str "d"),
+    ("schema", .arr #[.str "int4", .str "int4"]),
+    ("rows", .arr #[.arr #[.num 10, .num 0]])]
+
+private def pgDivPlan : Plan P [] [.int4] :=
+  .project (.scan pgDivTbl)
+    (.cons (.call .div4 (.cons (.var (.here .here)) (.cons (.var (.here (.there .here))) .nil))) .nil)
+
+#guard match parseObj (handleLine postgresCodec (execReq postgresCodec [pgDivTableJson] pgDivPlan)) with
+  | some j =>
+    match j.getObjVal? "exec" with
+    | .ok e =>
+      fieldEq e "status" (.str "runtimeError") &&
+      fieldEq e "errorFree" (.bool false)
+    | .error _ => false
+  | none => false
+
+-- 3. Postgres `exec`: `opaqueOp` → `status: "opaqueOp"`, `errorFree: true` (since `sampleOpaqueOp.errorFree = true`)
+private def pgOpaqueExecPlan : Plan P [] [.int, .text] :=
+  .filter scanT1 (.opaqueOp sampleOpaqueOp
+    (.cons (.var (.here .here)) (.cons (.var (.here (.there .here))) .nil)))
+
+#guard match parseObj (handleLine postgresCodec (execReq postgresCodec [pgExecTable] pgOpaqueExecPlan)) with
+  | some j =>
+    match j.getObjVal? "exec" with
+    | .ok e =>
+      fieldEq e "status" (.str "opaqueOp") &&
+      fieldEq e "errorFree" (.bool true)
+    | .error _ => false
+  | none => false
+
+-- 4. DataFusion `exec`: normal rows with non-trapping `float64` `1.0 / 0.0` → `status: "ok"`, `errorFree: true`
+private def dfDivDataJson : Json :=
+  Json.mkObj [
+    ("name", .str "nums"),
+    ("schema", .arr #[.str "float64", .str "float64", .str "int32", .str "int32"]),
+    ("rows", .arr #[
+      .arr #[encodeNat (1.0 : Float).toBits.toNat, encodeNat (0.0 : Float).toBits.toNat, .num 10, .num 2],
+      .arr #[encodeNat (6.0 : Float).toBits.toNat, encodeNat (2.0 : Float).toBits.toNat, .num 9, .num 3]])]
+
+private def dfFloatDivProj : Plan DF [] [.float64] :=
+  .project (.scan dfDivTbl)
+    (.cons (.call (.divFloat .f64)
+      (.cons (.var (.here .here)) (.cons (.var (.here (.there .here))) .nil))) .nil)
+
+#guard match parseObj (handleLine dataFusionCodec (execReq dataFusionCodec [dfDivDataJson] dfFloatDivProj)) with
+  | some j =>
+    match j.getObjVal? "exec" with
+    | .ok e =>
+      fieldEq e "status" (.str "ok") &&
+      fieldEq e "errorFree" (.bool true) &&
+      fieldEq e "rows" (.arr #[
+        .arr #[encodeNat (1.0 / 0.0 : Float).toBits.toNat],
+        .arr #[encodeNat (3.0 : Float).toBits.toNat]])
+    | .error _ => false
+  | none => false
+
+-- 5. DataFusion `exec`: `int32` division on safe rows (`status: "ok"`, `errorFree: false`)
+private def dfIntDivProj : Plan DF [] [.int32] :=
+  .project (.scan dfDivTbl)
+    (.cons (.call (.divInt .i32)
+      (.cons (.var (.here (.there (.there .here))))
+        (.cons (.var (.here (.there (.there (.there .here))))) .nil))) .nil)
+
+#guard match parseObj (handleLine dataFusionCodec (execReq dataFusionCodec [dfDivDataJson] dfIntDivProj)) with
+  | some j =>
+    match j.getObjVal? "exec" with
+    | .ok e =>
+      fieldEq e "status" (.str "ok") &&
+      fieldEq e "errorFree" (.bool false) &&
+      fieldEq e "rows" (.arr #[.arr #[.num 5], .arr #[.num 3]])
+    | .error _ => false
+  | none => false
+
+-- 6. DataFusion `exec`: `int32` div-by-zero → `status: "runtimeError"`, `errorFree: false`
+private def dfIntDivZeroJson : Json :=
+  Json.mkObj [
+    ("name", .str "nums"),
+    ("schema", .arr #[.str "float64", .str "float64", .str "int32", .str "int32"]),
+    ("rows", .arr #[
+      .arr #[encodeNat (1.0 : Float).toBits.toNat, encodeNat (2.0 : Float).toBits.toNat, .num 10, .num 0]])]
+
+#guard match parseObj (handleLine dataFusionCodec (execReq dataFusionCodec [dfIntDivZeroJson] dfIntDivProj)) with
+  | some j =>
+    match j.getObjVal? "exec" with
+    | .ok e =>
+      fieldEq e "status" (.str "runtimeError") &&
+      fieldEq e "errorFree" (.bool false)
+    | .error _ => false
+  | none => false
+
+-- 7. DataFusion `exec`: `opaqueOp` → `status: "opaqueOp"`, `errorFree: true`
+private def dfOpaqueExecPlan : Plan DF [] dfTbl.schema :=
+  .filter dfScan (.opaqueOp dfOpaqueOp
+    (.cons (.var (.here (.there (.there .here))))
+      (.cons (.var (.here (.there (.there (.there (.there .here)))))) .nil)))
+
+private def dfTblDataJson : Json :=
+  Json.mkObj [
+    ("name", .str "df_t"),
+    ("schema", .arr #[.str "int32", .str "uint64", .str "float64", .str "decimal128", .str "utf8", .str "bool"]),
+    ("rows", .arr #[
+      .arr #[.num 1, .num 2, encodeNat (1.5 : Float).toBits.toNat, Json.mkObj [("coeff", .num 10), ("scale", .num 1)], .str "hi", .bool true]])]
+
+#guard match parseObj (handleLine dataFusionCodec (execReq dataFusionCodec [dfTblDataJson] dfOpaqueExecPlan)) with
+  | some j =>
+    match j.getObjVal? "exec" with
+    | .ok e =>
+      fieldEq e "status" (.str "opaqueOp") &&
+      fieldEq e "errorFree" (.bool true)
+    | .error _ => false
+  | none => false
+
+-- 8. `exec`: strict table dataset validation rejects wrong row arity and unknown fields
+#guard match parseObj (handleLine postgresCodec (execReq postgresCodec [
+    Json.mkObj [("name", .str "t1"), ("schema", .arr #[.str "int", .str "text"]), ("rows", .arr #[.arr #[.num 1]])]] scanT1Closed)) with
+  | some j => (j.getObjVal? "error").isOk
+  | none => false
+
+#guard match parseObj (handleLine postgresCodec (execReq postgresCodec [
+    Json.mkObj [("name", .str "t1"), ("schema", .arr #[.str "int", .str "text"]), ("rows", .arr #[]), ("extra", .num 1)]] scanT1Closed)) with
+  | some j => (j.getObjVal? "error").isOk
+  | none => false
+
 end Sqlemma.Tests.Api

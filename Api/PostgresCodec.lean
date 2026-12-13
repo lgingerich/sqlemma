@@ -498,6 +498,7 @@ end PostgresCodec
 /-- Bidirectional JSON `DialectCodec` for the `Postgres` dialect. -/
 def postgresCodec : DialectCodec Postgres where
   name := "postgres"
+  defaultEnv := {}
   encodeTy := PostgresCodec.encodeTy
   decodeTy := PostgresCodec.decodeTy
   encodeVal := PostgresCodec.encodeVal

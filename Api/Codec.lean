@@ -78,6 +78,7 @@ def reqOptNat (j : Json) (k : String) : DecodeM (Option Nat) := do
 operators, and aggregate operators. -/
 structure DialectCodec (D : Dialect) where
   name : String
+  defaultEnv : D.Env
   encodeTy : D.Ty → Json
   decodeTy : Json → DecodeM D.Ty
   encodeVal : (t : D.Ty) → D.Val t → Json
@@ -189,6 +190,43 @@ def encodeOptVal {D : Dialect} (C : DialectCodec D) (t : D.Ty) : Option (D.Val t
 def decodeOptVal {D : Dialect} (C : DialectCodec D) (t : D.Ty) : Json → DecodeM (Option (D.Val t))
   | .null => pure none
   | j => some <$> C.decodeVal t j
+
+/-- Encode a typed `Row D s` as a list of JSON values. -/
+def encodeRow {D : Dialect} (C : DialectCodec D) : {s : Schema D} → Row D s → List Json
+  | [], .nil => []
+  | t :: _, .cons v r => encodeOptVal C t v :: encodeRow C r
+
+/-- Decode a typed `Row D s` from a list of JSON values with strict arity checking. -/
+def decodeRow {D : Dialect} (C : DialectCodec D) : (s : Schema D) → List Json → DecodeM (Row D s)
+  | [], [] => pure .nil
+  | t :: ts, j :: js => do
+    let v ← decodeOptVal C t j
+    let r ← decodeRow C ts js
+    pure (.cons v r)
+  | ts, js => throw s!"expected {ts.length} row values, got {js.length}"
+
+/-- A base table together with its concrete list of rows for execution. -/
+structure TableData (D : Dialect) where
+  table : Table D
+  rows : List (Row D table.schema)
+
+/-- Decode a `TableData D` from a JSON object `{"name", "schema", "rows"}`. -/
+def decodeTableData {D : Dialect} (C : DialectCodec D) (j : Json) : DecodeM (TableData D) := do
+  onlyFields "a table dataset" j ["name", "schema", "rows"]
+  let name ← reqStr j "name"
+  let schema ← decodeSchema C (← reqField j "schema")
+  let rawRows ← reqElems (← reqField j "rows")
+  let rows ← rawRows.mapM fun r => do decodeRow C schema (← reqElems r)
+  pure { table := { name, schema }, rows }
+
+/-- Build a `DB D` from a list of `TableData D`, returning `[]` for unlisted tables. -/
+def dbOfTables {D : Dialect} (tables : List (TableData D)) : DB D :=
+  { rows := fun t =>
+      let rec go : List (TableData D) → List (Row D t.schema)
+        | [] => []
+        | td :: rest =>
+          if h : td.table = t then h ▸ td.rows else go rest
+      go tables }
 
 /-! ## Dialect-independent enumerations (`Guarantee`, `RuleGroup`, `Step`, etc.) -/
 

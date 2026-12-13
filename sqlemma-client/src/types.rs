@@ -431,3 +431,46 @@ pub struct CheckEquivResult {
     /// Normalization trace applied to `planB`.
     pub trace_b: Vec<TraceStep>,
 }
+
+/// A base table together with its concrete rows for execution (`exec`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TableData {
+    /// Table name.
+    pub name: String,
+    /// Ordered column type names (canonical type names for the active dialect).
+    pub schema: Vec<String>,
+    /// Concrete rows, each encoded as a JSON array of dialect values matching `schema`.
+    pub rows: Vec<Vec<Value>>,
+}
+
+/// Outcome returned by `exec`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum ExecOutcome {
+    /// Execution succeeded and produced `rows`.
+    #[serde(rename_all = "camelCase")]
+    Ok {
+        /// Output rows, each encoded as a JSON array of dialect values.
+        rows: Vec<Vec<Value>>,
+        /// True if the executed plan is statically proved error-free.
+        error_free: bool,
+    },
+    /// Execution raised a SQL runtime error (`ExecErr.sql`).
+    #[serde(rename_all = "camelCase")]
+    RuntimeError {
+        /// True if the executed plan is statically proved error-free.
+        error_free: bool,
+    },
+    /// Execution exhausted the recursive CTE iteration budget (`ExecErr.outOfFuel`).
+    #[serde(rename_all = "camelCase")]
+    OutOfFuel {
+        /// True if the executed plan is statically proved error-free.
+        error_free: bool,
+    },
+    /// Execution encountered an uninterpreted opaque operator (`ExecErr.opaqueOp`).
+    #[serde(rename_all = "camelCase")]
+    OpaqueOp {
+        /// True if the executed plan is statically proved error-free.
+        error_free: bool,
+    },
+}

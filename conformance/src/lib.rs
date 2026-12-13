@@ -9,6 +9,12 @@ pub mod compare;
 pub mod cursor;
 pub mod diff_pg;
 pub mod diff_pg_regress;
+pub mod engine;
+#[cfg(feature = "datafusion")]
+pub mod engine_df;
+#[cfg(feature = "datafusion")]
+mod engine_df_fixtures;
+pub mod engine_pg;
 pub mod exclusions;
 pub mod falsify;
 pub mod file;

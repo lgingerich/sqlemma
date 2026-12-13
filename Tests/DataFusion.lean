@@ -1,0 +1,174 @@
+import Sqlemma.Dialects.DataFusion
+import Sqlemma.Core.Exec
+import Sqlemma.Normalize
+
+/-!
+# `DataFusion` dialect `#guard` tests (M8.1)
+
+Pins `DataFusion` semantics and rewrite behavior:
+* IEEE-754 non-trapping float division (`1.0 / 0.0 = +Inf`, `0.0 / 0.0 = NaN`);
+* IEEE-754 float equality (`NaN = NaN` is `false`, `-0.0 = +0.0` is `true`, `eqIsKeyEq = false`);
+* `DISTINCT` grouping of `-0.0`/`+0.0` and `NaN`/`NaN` via total order key;
+* Checked unsigned (`uint8`) overflow/underflow and signed (`int32`) division by zero;
+* `Decimal128` scale normalization (`1.0` and `1.00` share grouping key, `DISTINCT` deduplicates);
+* Widening vs. narrowing casts;
+* `filterSplit` certifying `.equiv` on `float64` division (vs. `.refinesRemoveErr` on `int32` division)
+  and `normalize` simplifying `DataFusion` plans.
+-/
+
+namespace Sqlemma.Tests.DataFusion
+
+abbrev DF := DataFusion
+
+private def env : DF.Env := {}
+
+private def posInf : Float := 1.0 / 0.0
+private def negZero : Float := -(0.0 : Float)
+private def nanF : Float := 0.0 / 0.0
+
+private def isOkSome {α : Type} [DecidableEq α] (e : Except Unit (Option α)) (v : α) : Bool :=
+  match e with
+  | .ok (some x) => decide (x = v)
+  | _ => false
+
+private def isErr {α : Type} (e : Except Unit α) : Bool :=
+  match e with
+  | .error () => true
+  | .ok _ => false
+
+/-! ## IEEE-754 non-trapping float arithmetic -/
+
+#guard match DataFusion.evalOp env (.divFloat .f64)
+    (.cons (some (1.0 : Float)) (.cons (some (0.0 : Float)) .nil)) with
+  | .ok (some (v : Float)) => v.isInf && v > 0.0
+  | _ => false
+
+#guard match DataFusion.evalOp env (.divFloat .f64)
+    (.cons (some (0.0 : Float)) (.cons (some (0.0 : Float)) .nil)) with
+  | .ok (some (v : Float)) => v.isNaN
+  | _ => false
+
+#guard match DataFusion.evalOp env (.divFloat .f32)
+    (.cons (some (1.0 : Float32)) (.cons (some (0.0 : Float32)) .nil)) with
+  | .ok (some (v : Float32)) => v.isInf && v > (0.0 : Float32)
+  | _ => false
+
+#guard DataFusion.opErrorFree (.divFloat .f64) = true
+#guard DataFusion.opErrorFree (.divFloat .f32) = true
+
+/-! ## IEEE-754 float equality vs. `DISTINCT` grouping -/
+
+#guard DataFusion.eqIsKeyEq .float64 = false
+#guard DataFusion.eqIsKeyEq .float32 = false
+#guard isOkSome (DataFusion.evalEq .float64 nanF nanF) false
+#guard isOkSome (DataFusion.evalEq .float64 negZero (0.0 : Float)) true
+#guard isOkSome (DataFusion.evalOp env (.ne .float64)
+    (.cons (some nanF) (.cons (some nanF) .nil))) true
+#guard isOkSome (DataFusion.evalOp env (.lt .float64)
+    (.cons (some nanF) (.cons (some (1.0 : Float)) .nil))) false
+
+private def fTable : Table DF := ⟨"f", [.float64]⟩
+private def fDb : DB DF := ⟨fun t =>
+  match t with
+  | ⟨"f", [.float64]⟩ =>
+    [ .cons (some (0.0 : Float)) .nil,
+      .cons (some negZero) .nil,
+      .cons (some nanF) .nil,
+      .cons (some (posInf - posInf)) .nil ]
+  | _ => []⟩
+
+-- `DISTINCT` groups `-0.0` with `+0.0` and all `NaN`s together (4 rows → 2 distinct rows).
+#guard match exec env fDb .nil (.distinct (.scan fTable)) defaultRecFuel with
+  | .ok rows => rows.length == 2
+  | .error _ => false
+
+/-! ## Checked integer arithmetic (`uint8`, `int32`) -/
+
+#guard isErr (DataFusion.evalOp env (.addInt .u8)
+    (.cons (some (255 : UInt8)) (.cons (some (1 : UInt8)) .nil)))
+
+#guard isErr (DataFusion.evalOp env (.subInt .u8)
+    (.cons (some (0 : UInt8)) (.cons (some (1 : UInt8)) .nil)))
+
+#guard isOkSome (DataFusion.evalOp env (.addInt .u8)
+    (.cons (some (200 : UInt8)) (.cons (some (55 : UInt8)) .nil))) (255 : UInt8)
+
+#guard isErr (DataFusion.evalOp env (.divInt .i32)
+    (.cons (some (10 : Int32)) (.cons (some (0 : Int32)) .nil)))
+
+#guard isOkSome (DataFusion.evalOp env (.divInt .i32)
+    (.cons (some (10 : Int32)) (.cons (some (3 : Int32)) .nil))) (3 : Int32)
+
+#guard isErr (DataFusion.evalOp env (.negInt .i8)
+    (.cons (some Int8.minValue) .nil))
+
+/-! ## `Decimal128` scale normalization and `DISTINCT` -/
+
+private def dec10 : DataFusion.Decimal128 := ⟨10, 1⟩   -- 1.0
+private def dec100 : DataFusion.Decimal128 := ⟨100, 2⟩ -- 1.00
+
+#guard DataFusion.gkey .decimal128 dec10 = DataFusion.gkey .decimal128 dec100
+#guard isOkSome (DataFusion.evalEq .decimal128 dec10 dec100) true
+#guard DataFusion.keyIsId .decimal128 = false
+#guard DataFusion.eqIsKeyEq .decimal128 = true
+
+private def decTable : Table DF := ⟨"d", [.decimal128]⟩
+private def decDb : DB DF := ⟨fun t =>
+  match t with
+  | ⟨"d", [.decimal128]⟩ =>
+    [ .cons (some dec10) .nil, .cons (some dec100) .nil ]
+  | _ => []⟩
+
+#guard match exec env decDb .nil (.distinct (.scan decTable)) defaultRecFuel with
+  | .ok rows => rows.length == 1
+  | .error _ => false
+
+/-! ## Casts and aggregates -/
+
+#guard DataFusion.opErrorFree (.cast .int8 .int64) = true
+#guard DataFusion.opErrorFree (.cast .uint8 .int16) = true
+#guard DataFusion.opErrorFree (.cast .int32 .float64) = true
+#guard DataFusion.opErrorFree (.cast .int32 .uint8) = false
+
+#guard isOkSome (DataFusion.evalOp env (.cast .int8 .int64) (.cons (some (-5 : Int8)) .nil)) (-5 : Int64)
+#guard isErr (DataFusion.evalOp env (.cast .int32 .uint8) (.cons (some (-1 : Int32)) .nil))
+
+#guard isOkSome (DataFusion.evalAgg env .countStar []) (0 : Int64)
+#guard isOkSome (DataFusion.evalAgg env (.sumInt .u8)
+    [.cons (some (200 : UInt8)) .nil, .cons (some (100 : UInt8)) .nil]) (300 : UInt64)
+
+/-! ## Rewrites and `normalize` on `DataFusion` -/
+
+private def c0f : Expr DF [.row [.float64]] .float64 := .var (.here .here)
+private def xPos : Expr DF [.row [.float64]] DF.boolTy :=
+  .call (.gt .float64) (.cons c0f (.cons (.lit (some (0.0 : Float))) .nil))
+private def invGtTwo : Expr DF [.row [.float64]] DF.boolTy :=
+  .call (.gt .float64)
+    (.cons (.call (.divFloat .f64) (.cons (.lit (some (1.0 : Float))) (.cons c0f .nil)))
+      (.cons (.lit (some (2.0 : Float))) .nil))
+
+-- `filterSplit` certifies `.equiv` on `float64` division in `DataFusion`!
+#guard filterSplit (.filter (.scan fTable) (.and xPos invGtTwo)) =
+  some (.filter (.filter (.scan fTable) xPos) invGtTwo, .equiv)
+
+-- By contrast, `int32` division is checked (`opErrorFree = false`), so `filterSplit` certifies `.refinesRemoveErr`.
+private def iTable : Table DF := ⟨"i", [.int32]⟩
+private def c0i : Expr DF [.row [.int32]] .int32 := .var (.here .here)
+private def iPos : Expr DF [.row [.int32]] DF.boolTy :=
+  .call (.gt .int32) (.cons c0i (.cons (.lit (some (0 : Int32))) .nil))
+private def iInvGtTwo : Expr DF [.row [.int32]] DF.boolTy :=
+  .call (.gt .int32)
+    (.cons (.call (.divInt .i32) (.cons (.lit (some (10 : Int32))) (.cons c0i .nil)))
+      (.cons (.lit (some (2 : Int32))) .nil))
+
+#guard filterSplit (.filter (.scan iTable) (.and iPos iInvGtTwo)) =
+  some (.filter (.filter (.scan iTable) iPos) iInvGtTwo, .refinesRemoveErr)
+
+-- `normalize` simplifies DataFusion plans (e.g. `filter true` and `andSelf`).
+#guard (normalize (D := DF) (Γ := []) [] .equiv 10 (.filter (.scan fTable) (.lit (some true)))).1 =
+  .scan fTable
+
+#guard (normalize (D := DF) (Γ := []) [] .equiv 10 (.filter (.scan fTable) (.and xPos xPos))).1 =
+  .filter (.scan fTable) xPos
+
+end Sqlemma.Tests.DataFusion

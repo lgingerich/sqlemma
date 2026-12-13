@@ -17,6 +17,7 @@ import Tests.Normalize
 import Tests.M6Rewrite
 import Tests.Opaque
 import Tests.Api
+import Tests.DataFusion
 
 /-!
 # `lake test`

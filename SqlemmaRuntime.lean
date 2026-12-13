@@ -12,6 +12,7 @@ public import Sqlemma.Dialects.Postgres.Numeric
 public import Sqlemma.Dialects.Postgres.Temporal
 public import Sqlemma.Dialects.Postgres.Like
 public import Sqlemma.Dialects.Postgres
+public import Sqlemma.Dialects.DataFusion
 public import Sqlemma.Analyses.Static
 public import Sqlemma.Analyses.Unique
 public import Sqlemma.Rewrite.Rule

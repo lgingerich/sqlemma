@@ -1,0 +1,1144 @@
+module
+
+public import Sqlemma.Core.Dialect
+
+/-!
+# The `DataFusion` dialect
+
+Apache DataFusion / Apache Arrow SQL semantics (`SPEC.md` §5, §12 M8).
+
+This is the second lawful dialect in `sqlemma`, demonstrating that the polymorphic
+IR, semantics, static analyses, rewrite rules, and normalizer work unchanged across
+genuinely different SQL engines.
+
+Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
+
+* **Floating-point equality vs. grouping (`float32`, `float64`):**
+  DataFusion's scalar `=` follows IEEE-754 / Arrow `arrow-ord` `eq` kernel:
+  `-0.0 = +0.0` is `TRUE` and `NaN = NaN` is `FALSE`. By contrast, `GROUP BY`
+  and `DISTINCT` group values by total order key (`-Infinity < finite < +Infinity < NaN`,
+  identifying `-0.0` with `+0.0` and all `NaN`s with each other). Therefore:
+  - `eqIsKeyEq .float32 = false` and `eqIsKeyEq .float64 = false`
+    (whereas `Postgres` has `eqIsKeyEq = true` at every type);
+  - `keyIsId .float32 = false` and `keyIsId .float64 = false`.
+  Scalar `<`, `<=`, `>`, `>=`, and `<>` on floats also use IEEE-754 comparisons
+  (`NaN < x` is `FALSE`, `NaN <> NaN` is `TRUE`), matching `arrow-ord`.
+* **Non-trapping IEEE-754 floating-point arithmetic (`float32`, `float64`):**
+  In DataFusion / Arrow, floating-point `+`, `-`, `*`, `/`, `%`, unary `-`, and
+  `abs` follow IEEE-754 non-trapping arithmetic: `1.0 / 0.0 = +Infinity`,
+  `0.0 / 0.0 = NaN`, and overflow produces `±Infinity` without raising an error.
+  Hence **`opErrorFree = true`** for all floating-point arithmetic operators (and
+  `aggErrorFree = true` for `sumFloat`, `avgFloat`), whereas `Postgres` traps on
+  division by zero and overflow (`opErrorFree = false`). Consequently, rewrite
+  rules such as `filter_split` certify `.equiv` on float division predicates in
+  `DataFusion` where they can only certify `.refinesRemoveErr` in `Postgres`.
+* **Signed and unsigned fixed-width integers (`int8`..`int64`, `uint8`..`uint64`):**
+  Arrow integer types include 8/16/32/64-bit signed and unsigned integers. Checked
+  arithmetic (`+`, `-`, `*`, `/`, `%`, unary `-`, `abs`) raises an error on
+  overflow, underflow, or division/remainder by zero (`opErrorFree = false`).
+  `SUM` on signed integers returns `int64` and on unsigned integers returns `uint64`
+  (checked for overflow); `AVG` on integers returns `float64` (`aggErrorFree = true`).
+  Window ranking (`rankTy`) is `uint64` (`UInt64`).
+* **Exact decimals (`decimal128`):**
+  Arrow `Decimal128` stores a signed 128-bit coefficient (`|coeff| ≤ 10^38 - 1`)
+  and scale (`scale ≤ 38`). `Val .decimal128` preserves scale so `1.0` (`⟨10, 1⟩`)
+  and `1.00` (`⟨100, 2⟩`) are distinct values, while `gkey` (`Decimal128.normalize`)
+  strips trailing fractional zeros and maps zero to `⟨0, 0⟩` (`keyIsId .decimal128 = false`,
+  `eqIsKeyEq .decimal128 = true`).
+* **Temporal types (`date32`, `timestamp`):**
+  `date32` is `Int32` days since Unix epoch `1970-01-01`; `timestamp` is `Int64`
+  ticks since `1970-01-01 00:00:00 UTC`. Both have `keyIsId = true` and `eqIsKeyEq = true`.
+* **Strings (`utf8`):**
+  UTF-8 strings compared lexicographically by Unicode scalar value (`keyIsId = true`,
+  `eqIsKeyEq = true`). `concat`, `upper`, and `lower` are strict and error-free.
+-/
+
+@[expose] public section
+
+namespace Sqlemma
+
+namespace DataFusion
+
+/-- Session environment for `DataFusion` (`SPEC.md` §5). -/
+structure Env where
+  deriving DecidableEq, Repr
+
+/-- Exact Arrow `Decimal128` value (`coeff × 10^(-scale)`). -/
+structure Decimal128 where
+  coeff : Int
+  scale : Nat
+  deriving DecidableEq, Repr
+
+namespace Decimal128
+
+/-- Maximum absolute coefficient for Arrow `Decimal128` (38 decimal digits: `10^38 - 1`). -/
+def maxCoeff : Int := (10 : Int) ^ 38 - 1
+
+/-- Maximum scale for Arrow `Decimal128`. -/
+def maxScale : Nat := 38
+
+/-- Strip trailing fractional zeros by structural recursion on the scale. -/
+def stripTrailingZeros (c : Int) : Nat → Int × Nat
+  | 0 => (c, 0)
+  | s + 1 =>
+    if c % 10 == 0 then stripTrailingZeros (c / 10) s
+    else (c, s + 1)
+
+/-- Canonical grouping key for `Decimal128`: strips trailing fractional zeros and
+normalizes every zero representation to `⟨0, 0⟩`. -/
+def normalize (d : Decimal128) : Decimal128 :=
+  if d.coeff == 0 then ⟨0, 0⟩
+  else
+    let (c, s) := stripTrailingZeros d.coeff d.scale
+    ⟨c, s⟩
+
+/-- Exact total preorder on `Decimal128`: compares `a.coeff * 10^b.scale` with
+`b.coeff * 10^a.scale`. -/
+def cmp (a b : Decimal128) : Ordering :=
+  compare (a.coeff * Int.ofNat (10 ^ b.scale)) (b.coeff * Int.ofNat (10 ^ a.scale))
+
+/-- Unchecked exact addition of two `Decimal128` values (result scale `max a.scale b.scale`). -/
+def addRaw (a b : Decimal128) : Decimal128 :=
+  let s := max a.scale b.scale
+  ⟨a.coeff * Int.ofNat (10 ^ (s - a.scale)) + b.coeff * Int.ofNat (10 ^ (s - b.scale)), s⟩
+
+/-- Checked `Decimal128` constructor enforcing Arrow's 38-digit precision and scale bounds. -/
+def checked (d : Decimal128) : Except Unit (Option Decimal128) :=
+  if -maxCoeff ≤ d.coeff ∧ d.coeff ≤ maxCoeff ∧ d.scale ≤ maxScale then
+    .ok (some d)
+  else
+    .error ()
+
+end Decimal128
+
+/-- Column types of `DataFusion` (Apache Arrow SQL types). -/
+inductive Ty where
+  | bool
+  | int8
+  | int16
+  | int32
+  | int64
+  | uint8
+  | uint16
+  | uint32
+  | uint64
+  | float32
+  | float64
+  | utf8
+  | decimal128
+  | date32
+  | timestamp
+  deriving DecidableEq, Repr
+
+/-- Non-null values for each `DataFusion` column type. -/
+def Val : Ty → Type
+  | .bool => Bool
+  | .int8 => Int8
+  | .int16 => Int16
+  | .int32 => Int32
+  | .int64 => Int64
+  | .uint8 => UInt8
+  | .uint16 => UInt16
+  | .uint32 => UInt32
+  | .uint64 => UInt64
+  | .float32 => Float32
+  | .float64 => Float
+  | .utf8 => String
+  | .decimal128 => Decimal128
+  | .date32 => Int32
+  | .timestamp => Int64
+
+/-- Decidable identity on IEEE-754 `Float` via `Float.toBits` (exact bit-pattern
+equality, distinguishing `-0.0` from `+0.0`). -/
+def floatDecEq (x y : Float) : Decidable (x = y) :=
+  if h : x.toBits = y.toBits then
+    isTrue (by
+      cases x with | ofModel mx =>
+      cases y with | ofModel my =>
+      cases mx; cases my
+      simp only [Float.toBits] at h
+      subst h; rfl)
+  else
+    isFalse (fun heq => h (congrArg Float.toBits heq))
+
+/-- Decidable identity on IEEE-754 `Float32` via `Float32.toBits` (exact bit-pattern
+equality, distinguishing `-0.0` from `+0.0`). -/
+def float32DecEq (x y : Float32) : Decidable (x = y) :=
+  if h : x.toBits = y.toBits then
+    isTrue (by
+      cases x with | ofModel mx =>
+      cases y with | ofModel my =>
+      cases mx; cases my
+      simp only [Float32.toBits] at h
+      subst h; rfl)
+  else
+    isFalse (fun heq => h (congrArg Float32.toBits heq))
+
+instance valDecEq : (t : Ty) → DecidableEq (Val t)
+  | .bool => inferInstanceAs (DecidableEq Bool)
+  | .int8 => inferInstanceAs (DecidableEq Int8)
+  | .int16 => inferInstanceAs (DecidableEq Int16)
+  | .int32 => inferInstanceAs (DecidableEq Int32)
+  | .int64 => inferInstanceAs (DecidableEq Int64)
+  | .uint8 => inferInstanceAs (DecidableEq UInt8)
+  | .uint16 => inferInstanceAs (DecidableEq UInt16)
+  | .uint32 => inferInstanceAs (DecidableEq UInt32)
+  | .uint64 => inferInstanceAs (DecidableEq UInt64)
+  | .float32 => float32DecEq
+  | .float64 => floatDecEq
+  | .utf8 => inferInstanceAs (DecidableEq String)
+  | .decimal128 => inferInstanceAs (DecidableEq Decimal128)
+  | .date32 => inferInstanceAs (DecidableEq Int32)
+  | .timestamp => inferInstanceAs (DecidableEq Int64)
+
+/-- Total order and grouping key for IEEE-754 binary32 (`float32`):
+`-Infinity < finite < +Infinity < NaN`, mapping `-0.0` and `+0.0` both to `0`
+and all `NaN` bit patterns to `2^32`. -/
+def float32OrderKey (x : Float32) : Int :=
+  let bits := x.toBits
+  let mag := bits &&& 0x7fffffff
+  let exp := (bits >>> 23) &&& 0xff
+  let frac := bits &&& 0x7fffff
+  if exp == 0xff && frac != 0 then (2 : Int) ^ 32
+  else if mag == 0 then 0
+  else if (bits >>> 31) == 0 then Int.ofNat mag.toNat
+  else -(Int.ofNat mag.toNat)
+
+/-- Total order and grouping key for IEEE-754 binary64 (`float64`):
+`-Infinity < finite < +Infinity < NaN`, mapping `-0.0` and `+0.0` both to `0`
+and all `NaN` bit patterns to `2^64`. -/
+def float64OrderKey (x : Float) : Int :=
+  let bits := x.toBits
+  let mag := bits &&& 0x7fffffffffffffff
+  let exp := (bits >>> 52) &&& 0x7ff
+  let frac := bits &&& 0xfffffffffffff
+  if exp == 0x7ff && frac != 0 then (2 : Int) ^ 64
+  else if mag == 0 then 0
+  else if (bits >>> 63) == 0 then Int.ofNat mag.toNat
+  else -(Int.ofNat mag.toNat)
+
+/-- Grouping-key type: `Int` order keys for `float32`/`float64`, normalized `Decimal128`
+for `decimal128`, and value identity for all other types. -/
+def GKey : Ty → Type
+  | .bool => Bool
+  | .int8 => Int8
+  | .int16 => Int16
+  | .int32 => Int32
+  | .int64 => Int64
+  | .uint8 => UInt8
+  | .uint16 => UInt16
+  | .uint32 => UInt32
+  | .uint64 => UInt64
+  | .float32 => Int
+  | .float64 => Int
+  | .utf8 => String
+  | .decimal128 => Decimal128
+  | .date32 => Int32
+  | .timestamp => Int64
+
+instance keyDecEq : (t : Ty) → DecidableEq (GKey t)
+  | .bool => inferInstanceAs (DecidableEq Bool)
+  | .int8 => inferInstanceAs (DecidableEq Int8)
+  | .int16 => inferInstanceAs (DecidableEq Int16)
+  | .int32 => inferInstanceAs (DecidableEq Int32)
+  | .int64 => inferInstanceAs (DecidableEq Int64)
+  | .uint8 => inferInstanceAs (DecidableEq UInt8)
+  | .uint16 => inferInstanceAs (DecidableEq UInt16)
+  | .uint32 => inferInstanceAs (DecidableEq UInt32)
+  | .uint64 => inferInstanceAs (DecidableEq UInt64)
+  | .float32 => inferInstanceAs (DecidableEq Int)
+  | .float64 => inferInstanceAs (DecidableEq Int)
+  | .utf8 => inferInstanceAs (DecidableEq String)
+  | .decimal128 => inferInstanceAs (DecidableEq Decimal128)
+  | .date32 => inferInstanceAs (DecidableEq Int32)
+  | .timestamp => inferInstanceAs (DecidableEq Int64)
+
+/-- Grouping key of a non-null `DataFusion` value. -/
+def gkey : (t : Ty) → Val t → GKey t
+  | .bool, v => v
+  | .int8, v => v
+  | .int16, v => v
+  | .int32, v => v
+  | .int64, v => v
+  | .uint8, v => v
+  | .uint16, v => v
+  | .uint32, v => v
+  | .uint64, v => v
+  | .float32, v => float32OrderKey v
+  | .float64, v => float64OrderKey v
+  | .utf8, v => v
+  | .decimal128, v => Decimal128.normalize v
+  | .date32, v => v
+  | .timestamp, v => v
+
+/-- Lexicographic comparison of strings by Unicode scalar value. -/
+def cmpText : List Char → List Char → Ordering
+  | [], [] => .eq
+  | [], _ :: _ => .lt
+  | _ :: _, [] => .gt
+  | c :: cs, d :: ds => (compare c.val d.val).then (cmpText cs ds)
+
+/-- Total preorder on non-null `DataFusion` values (`ORDER BY` / `MIN` / `MAX`):
+booleans `FALSE < TRUE`, integers numerically, floats by `float32OrderKey`/`float64OrderKey`
+(`-Inf < finite < +Inf < NaN`, `-0.0 = +0.0`), UTF-8 strings by code point, and
+`decimal128` by exact rational value. -/
+def cmp : (t : Ty) → Val t → Val t → Ordering
+  | .bool, x, y => compare (α := Bool) x y
+  | .int8, x, y => compare x.toInt y.toInt
+  | .int16, x, y => compare x.toInt y.toInt
+  | .int32, x, y => compare x.toInt y.toInt
+  | .int64, x, y => compare x.toInt y.toInt
+  | .uint8, x, y => compare (Int.ofNat x.toNat) (Int.ofNat y.toNat)
+  | .uint16, x, y => compare (Int.ofNat x.toNat) (Int.ofNat y.toNat)
+  | .uint32, x, y => compare (Int.ofNat x.toNat) (Int.ofNat y.toNat)
+  | .uint64, x, y => compare (Int.ofNat x.toNat) (Int.ofNat y.toNat)
+  | .float32, x, y => compare (float32OrderKey x) (float32OrderKey y)
+  | .float64, x, y => compare (float64OrderKey x) (float64OrderKey y)
+  | .utf8, x, y => cmpText x.toList y.toList
+  | .decimal128, x, y => Decimal128.cmp x y
+  | .date32, x, y => compare x.toInt y.toInt
+  | .timestamp, x, y => compare x.toInt y.toInt
+
+/-- SQL `=` on non-null `DataFusion` values:
+* On `float32` and `float64`, uses IEEE-754 `==` (`-0.0 = +0.0` is `true`, `NaN = NaN` is
+  `false`), matching Arrow `arrow-ord` `eq` kernel.
+* On all other types, coincides with grouping-key equality (`gkey`). -/
+def evalEq : (t : Ty) → Val t → Val t → Except Unit (Option Bool)
+  | .float32, (x : Float32), (y : Float32) => .ok (some (Float32.beq x y))
+  | .float64, (x : Float), (y : Float) => .ok (some (Float.beq x y))
+  | t, x, y => .ok (some (decide (gkey t x = gkey t y)))
+
+/-- Whether SQL `=` coincides with grouping-key equality at `t`.
+`false` for `float32` and `float64` (since `NaN = NaN` is `false` under IEEE-754 `==`,
+whereas `gkey` maps all `NaN`s to the same key), `true` for all other types. -/
+def eqIsKeyEq : Ty → Bool
+  | .float32 | .float64 => false
+  | .bool | .int8 | .int16 | .int32 | .int64
+  | .uint8 | .uint16 | .uint32 | .uint64
+  | .utf8 | .decimal128 | .date32 | .timestamp => true
+
+/-- Whether `gkey t` is injective on `Val t`.
+`false` for `float32`/`float64` (`-0.0` and `+0.0` share key `0`) and `decimal128`
+(`1.0` and `1.00` share key `1`), `true` for all other types. -/
+def keyIsId : Ty → Bool
+  | .float32 | .float64 | .decimal128 => false
+  | .bool | .int8 | .int16 | .int32 | .int64
+  | .uint8 | .uint16 | .uint32 | .uint64
+  | .utf8 | .date32 | .timestamp => true
+
+/-! ## Parameterized scalar operators -/
+
+/-- Signed fixed-width integer widths in `DataFusion`. -/
+inductive SignedIntTy where
+  | i8
+  | i16
+  | i32
+  | i64
+  deriving DecidableEq, Repr
+
+/-- The `Ty` corresponding to a `SignedIntTy`. -/
+def SignedIntTy.toTy : SignedIntTy → Ty
+  | .i8 => .int8
+  | .i16 => .int16
+  | .i32 => .int32
+  | .i64 => .int64
+
+/-- All fixed-width integer widths (signed and unsigned) in `DataFusion`. -/
+inductive IntTy where
+  | i8
+  | i16
+  | i32
+  | i64
+  | u8
+  | u16
+  | u32
+  | u64
+  deriving DecidableEq, Repr
+
+/-- The `Ty` corresponding to an `IntTy`. -/
+def IntTy.toTy : IntTy → Ty
+  | .i8 => .int8
+  | .i16 => .int16
+  | .i32 => .int32
+  | .i64 => .int64
+  | .u8 => .uint8
+  | .u16 => .uint16
+  | .u32 => .uint32
+  | .u64 => .uint64
+
+/-- Floating-point widths in `DataFusion`. -/
+inductive FloatTy where
+  | f32
+  | f64
+  deriving DecidableEq, Repr
+
+/-- The `Ty` corresponding to a `FloatTy`. -/
+def FloatTy.toTy : FloatTy → Ty
+  | .f32 => .float32
+  | .f64 => .float64
+
+/-- Compact parameterized scalar operators of `DataFusion`. -/
+inductive Op : List Ty → Ty → Type where
+  /-- `<` at any type (IEEE-754 on floats, `cmp` elsewhere). -/
+  | lt (t : Ty) : Op [t, t] .bool
+  /-- `<=` at any type (IEEE-754 on floats, `cmp` elsewhere). -/
+  | le (t : Ty) : Op [t, t] .bool
+  /-- `>` at any type (IEEE-754 on floats, `cmp` elsewhere). -/
+  | gt (t : Ty) : Op [t, t] .bool
+  /-- `>=` at any type (IEEE-754 on floats, `cmp` elsewhere). -/
+  | ge (t : Ty) : Op [t, t] .bool
+  /-- `<>` at any type (IEEE-754 `!(x == y)` on floats, `gkey` inequality elsewhere). -/
+  | ne (t : Ty) : Op [t, t] .bool
+  /-- Checked `+` on signed or unsigned integers. -/
+  | addInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- Checked `-` on signed or unsigned integers. -/
+  | subInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- Checked `*` on signed or unsigned integers. -/
+  | mulInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- Checked `/` on signed or unsigned integers (truncating toward zero). -/
+  | divInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- Checked `%` on signed or unsigned integers (sign of dividend). -/
+  | modInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- Checked unary `-` on signed integers (`MIN` overflows). -/
+  | negInt (w : SignedIntTy) : Op [w.toTy] w.toTy
+  /-- Checked `ABS` on signed integers (`MIN` overflows). -/
+  | absInt (w : SignedIntTy) : Op [w.toTy] w.toTy
+  /-- IEEE-754 non-trapping unary `-` on floats. -/
+  | negFloat (w : FloatTy) : Op [w.toTy] w.toTy
+  /-- IEEE-754 non-trapping `ABS` on floats. -/
+  | absFloat (w : FloatTy) : Op [w.toTy] w.toTy
+  /-- IEEE-754 non-trapping `+` on floats. -/
+  | addFloat (w : FloatTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- IEEE-754 non-trapping `-` on floats. -/
+  | subFloat (w : FloatTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- IEEE-754 non-trapping `*` on floats. -/
+  | mulFloat (w : FloatTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- IEEE-754 non-trapping `/` on floats (`1.0 / 0.0 = +Inf`, `0.0 / 0.0 = NaN`). -/
+  | divFloat (w : FloatTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- IEEE-754 non-trapping `%` on floats (`x % 0.0 = NaN`). -/
+  | modFloat (w : FloatTy) : Op [w.toTy, w.toTy] w.toTy
+  /-- Checked unary `-` on `decimal128`. -/
+  | negDec : Op [.decimal128] .decimal128
+  /-- Checked `ABS` on `decimal128`. -/
+  | absDec : Op [.decimal128] .decimal128
+  /-- Checked `+` on `decimal128`. -/
+  | addDec : Op [.decimal128, .decimal128] .decimal128
+  /-- Checked `-` on `decimal128`. -/
+  | subDec : Op [.decimal128, .decimal128] .decimal128
+  /-- Checked `*` on `decimal128`. -/
+  | mulDec : Op [.decimal128, .decimal128] .decimal128
+  /-- Checked `/` on `decimal128`. -/
+  | divDec : Op [.decimal128, .decimal128] .decimal128
+  /-- Checked `%` on `decimal128`. -/
+  | modDec : Op [.decimal128, .decimal128] .decimal128
+  /-- String concatenation `||`. -/
+  | concat : Op [.utf8, .utf8] .utf8
+  /-- ASCII `UPPER(utf8)`. -/
+  | upper : Op [.utf8] .utf8
+  /-- ASCII `LOWER(utf8)`. -/
+  | lower : Op [.utf8] .utf8
+  /-- Type cast `src → dst` (`opErrorFree = isTotalCast src dst`). -/
+  | cast (src dst : Ty) : Op [src] dst
+
+/-- Unindexed representation of `DataFusion.Op` for O(n) decidable equality. -/
+inductive OpRepr where
+  | lt (t : Ty) | le (t : Ty) | gt (t : Ty) | ge (t : Ty) | ne (t : Ty)
+  | addInt (w : IntTy) | subInt (w : IntTy) | mulInt (w : IntTy)
+  | divInt (w : IntTy) | modInt (w : IntTy)
+  | negInt (w : SignedIntTy) | absInt (w : SignedIntTy)
+  | negFloat (w : FloatTy) | absFloat (w : FloatTy)
+  | addFloat (w : FloatTy) | subFloat (w : FloatTy) | mulFloat (w : FloatTy)
+  | divFloat (w : FloatTy) | modFloat (w : FloatTy)
+  | negDec | absDec | addDec | subDec | mulDec | divDec | modDec
+  | concat | upper | lower
+  | cast (src dst : Ty)
+  deriving DecidableEq
+
+/-- Forget the type indices of `DataFusion.Op`. -/
+def opToRepr {args : List Ty} {ret : Ty} : Op args ret → OpRepr
+  | .lt t => .lt t
+  | .le t => .le t
+  | .gt t => .gt t
+  | .ge t => .ge t
+  | .ne t => .ne t
+  | .addInt w => .addInt w
+  | .subInt w => .subInt w
+  | .mulInt w => .mulInt w
+  | .divInt w => .divInt w
+  | .modInt w => .modInt w
+  | .negInt w => .negInt w
+  | .absInt w => .absInt w
+  | .negFloat w => .negFloat w
+  | .absFloat w => .absFloat w
+  | .addFloat w => .addFloat w
+  | .subFloat w => .subFloat w
+  | .mulFloat w => .mulFloat w
+  | .divFloat w => .divFloat w
+  | .modFloat w => .modFloat w
+  | .negDec => .negDec
+  | .absDec => .absDec
+  | .addDec => .addDec
+  | .subDec => .subDec
+  | .mulDec => .mulDec
+  | .divDec => .divDec
+  | .modDec => .modDec
+  | .concat => .concat
+  | .upper => .upper
+  | .lower => .lower
+  | .cast src dst => .cast src dst
+
+/-- Reconstruct a typed `DataFusion.Op` from its unindexed `OpRepr`. -/
+def opFromRepr : OpRepr → Σ (args : List Ty) (ret : Ty), Op args ret
+  | .lt t => ⟨[t, t], .bool, .lt t⟩
+  | .le t => ⟨[t, t], .bool, .le t⟩
+  | .gt t => ⟨[t, t], .bool, .gt t⟩
+  | .ge t => ⟨[t, t], .bool, .ge t⟩
+  | .ne t => ⟨[t, t], .bool, .ne t⟩
+  | .addInt w => ⟨[w.toTy, w.toTy], w.toTy, .addInt w⟩
+  | .subInt w => ⟨[w.toTy, w.toTy], w.toTy, .subInt w⟩
+  | .mulInt w => ⟨[w.toTy, w.toTy], w.toTy, .mulInt w⟩
+  | .divInt w => ⟨[w.toTy, w.toTy], w.toTy, .divInt w⟩
+  | .modInt w => ⟨[w.toTy, w.toTy], w.toTy, .modInt w⟩
+  | .negInt w => ⟨[w.toTy], w.toTy, .negInt w⟩
+  | .absInt w => ⟨[w.toTy], w.toTy, .absInt w⟩
+  | .negFloat w => ⟨[w.toTy], w.toTy, .negFloat w⟩
+  | .absFloat w => ⟨[w.toTy], w.toTy, .absFloat w⟩
+  | .addFloat w => ⟨[w.toTy, w.toTy], w.toTy, .addFloat w⟩
+  | .subFloat w => ⟨[w.toTy, w.toTy], w.toTy, .subFloat w⟩
+  | .mulFloat w => ⟨[w.toTy, w.toTy], w.toTy, .mulFloat w⟩
+  | .divFloat w => ⟨[w.toTy, w.toTy], w.toTy, .divFloat w⟩
+  | .modFloat w => ⟨[w.toTy, w.toTy], w.toTy, .modFloat w⟩
+  | .negDec => ⟨[.decimal128], .decimal128, .negDec⟩
+  | .absDec => ⟨[.decimal128], .decimal128, .absDec⟩
+  | .addDec => ⟨[.decimal128, .decimal128], .decimal128, .addDec⟩
+  | .subDec => ⟨[.decimal128, .decimal128], .decimal128, .subDec⟩
+  | .mulDec => ⟨[.decimal128, .decimal128], .decimal128, .mulDec⟩
+  | .divDec => ⟨[.decimal128, .decimal128], .decimal128, .divDec⟩
+  | .modDec => ⟨[.decimal128, .decimal128], .decimal128, .modDec⟩
+  | .concat => ⟨[.utf8, .utf8], .utf8, .concat⟩
+  | .upper => ⟨[.utf8], .utf8, .upper⟩
+  | .lower => ⟨[.utf8], .utf8, .lower⟩
+  | .cast src dst => ⟨[src], dst, .cast src dst⟩
+
+theorem opFromRepr_toRepr {args : List Ty} {ret : Ty} (x : Op args ret) :
+    opFromRepr (opToRepr x) = ⟨args, ret, x⟩ := by
+  cases x <;> rfl
+
+/-- Decidable equality on `DataFusion.Op`. -/
+def opDecEq {args : List Ty} {ret : Ty} (a b : Op args ret) : Decidable (a = b) :=
+  if h : opToRepr a = opToRepr b then
+    isTrue (by
+      have h1 : (⟨args, ret, a⟩ : Σ (as : List Ty) (r : Ty), Op as r) = ⟨args, ret, b⟩ := by
+        rw [← opFromRepr_toRepr a, ← opFromRepr_toRepr b, h]
+      cases h1; rfl)
+  else
+    isFalse (fun heq => h (congrArg opToRepr heq))
+
+instance {args : List Ty} {ret : Ty} : DecidableEq (Op args ret) := opDecEq
+
+/-! ## Scalar operator evaluation helpers -/
+
+/-- Exact integer value of any `IntTy` value. -/
+def intValToInt : (w : IntTy) → Val w.toTy → Int
+  | .i8, x => x.toInt
+  | .i16, x => x.toInt
+  | .i32, x => x.toInt
+  | .i64, x => x.toInt
+  | .u8, x => Int.ofNat x.toNat
+  | .u16, x => Int.ofNat x.toNat
+  | .u32, x => Int.ofNat x.toNat
+  | .u64, x => Int.ofNat x.toNat
+
+/-- Checked conversion from `Int` to `Val w.toTy`. -/
+def checkedInt : (w : IntTy) → Int → Except Unit (Option (Val w.toTy))
+  | .i8, r =>
+    if Int8.minValue.toInt ≤ r ∧ r ≤ Int8.maxValue.toInt then .ok (some (Int8.ofInt r)) else .error ()
+  | .i16, r =>
+    if Int16.minValue.toInt ≤ r ∧ r ≤ Int16.maxValue.toInt then .ok (some (Int16.ofInt r)) else .error ()
+  | .i32, r =>
+    if Int32.minValue.toInt ≤ r ∧ r ≤ Int32.maxValue.toInt then .ok (some (Int32.ofInt r)) else .error ()
+  | .i64, r =>
+    if Int64.minValue.toInt ≤ r ∧ r ≤ Int64.maxValue.toInt then .ok (some (Int64.ofInt r)) else .error ()
+  | .u8, r =>
+    if 0 ≤ r ∧ r ≤ Int.ofNat (UInt8.size - 1) then .ok (some (UInt8.ofNat r.toNat)) else .error ()
+  | .u16, r =>
+    if 0 ≤ r ∧ r ≤ Int.ofNat (UInt16.size - 1) then .ok (some (UInt16.ofNat r.toNat)) else .error ()
+  | .u32, r =>
+    if 0 ≤ r ∧ r ≤ Int.ofNat (UInt32.size - 1) then .ok (some (UInt32.ofNat r.toNat)) else .error ()
+  | .u64, r =>
+    if 0 ≤ r ∧ r ≤ Int.ofNat (UInt64.size - 1) then .ok (some (UInt64.ofNat r.toNat)) else .error ()
+
+/-- Exact integer value of any `SignedIntTy` value. -/
+def signedIntValToInt : (w : SignedIntTy) → Val w.toTy → Int
+  | .i8, x => x.toInt
+  | .i16, x => x.toInt
+  | .i32, x => x.toInt
+  | .i64, x => x.toInt
+
+/-- Checked conversion from `Int` to `Val w.toTy` for a `SignedIntTy`. -/
+def checkedSignedInt : (w : SignedIntTy) → Int → Except Unit (Option (Val w.toTy))
+  | .i8, r => checkedInt .i8 r
+  | .i16, r => checkedInt .i16 r
+  | .i32, r => checkedInt .i32 r
+  | .i64, r => checkedInt .i64 r
+
+/-- Convert an exact `Int` to `Float` (total, rounding to nearest IEEE-754 binary64). -/
+def intToFloat : Int → Float
+  | .ofNat k => Float.ofNat k
+  | .negSucc k => -(Float.ofNat (k + 1))
+
+/-- Convert an exact `Int` to `Float32` (total, rounding to nearest IEEE-754 binary32). -/
+def intToFloat32 (n : Int) : Float32 := (intToFloat n).toFloat32
+
+/-- IEEE-754 non-trapping floating-point remainder (`x % y`, matching Rust `f64::rem`). -/
+def float64Rem (x y : Float) : Float :=
+  if x.isNaN || y.isNaN || x.isInf || y == 0.0 then 0.0 / 0.0
+  else if y.isInf then x
+  else
+    let q := x / y
+    let t := if q < 0.0 then Float.ceil q else Float.floor q
+    x - t * y
+
+/-- IEEE-754 non-trapping 32-bit floating-point remainder (`x % y`, matching Rust `f32::rem`). -/
+def float32Rem (x y : Float32) : Float32 :=
+  (float64Rem x.toFloat y.toFloat).toFloat32
+
+/-- Truncate a finite `Float` toward zero into `Int`, or `none` for `NaN`, `±Infinity`,
+or magnitudes `≥ 2^65`. -/
+def floatToIntTrunc (x : Float) : Option Int :=
+  let bits := x.toBits
+  let sign := (bits >>> 63) != 0
+  let expBits := ((bits >>> 52) &&& 0x7ff).toNat
+  let frac := (bits &&& 0xfffffffffffff).toNat
+  if expBits == 0x7ff then none
+  else if expBits < 1023 then some 0
+  else
+    let exp := expBits - 1023
+    if exp ≥ 65 then none
+    else
+      let sig := (1 <<< 52) + frac
+      let mag : Nat :=
+        if exp ≥ 52 then sig <<< (exp - 52)
+        else sig >>> (52 - exp)
+      some (if sign then -(Int.ofNat mag) else Int.ofNat mag)
+
+/-- ASCII uppercase conversion (`'a'..'z' → 'A'..'Z'`). -/
+def asciiUpper (s : String) : String :=
+  String.ofList (s.toList.map fun c =>
+    if 'a' ≤ c && c ≤ 'z' then Char.ofNat (c.toNat - 32) else c)
+
+/-- ASCII lowercase conversion (`'A'..'Z' → 'a'..'z'`). -/
+def asciiLower (s : String) : String :=
+  String.ofList (s.toList.map fun c =>
+    if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c)
+
+/-- Whether `cast src dst` is total (widening or identity, never fails). -/
+def isTotalCast (src dst : Ty) : Bool :=
+  if src == dst then true
+  else
+    match src, dst with
+    | .int8, .int16 | .int8, .int32 | .int8, .int64 => true
+    | .int16, .int32 | .int16, .int64 => true
+    | .int32, .int64 => true
+    | .uint8, .uint16 | .uint8, .uint32 | .uint8, .uint64
+    | .uint8, .int16 | .uint8, .int32 | .uint8, .int64 => true
+    | .uint16, .uint32 | .uint16, .uint64 | .uint16, .int32 | .uint16, .int64 => true
+    | .uint32, .uint64 | .uint32, .int64 => true
+    | .int8, .float32 | .int16, .float32 | .int32, .float32 | .int64, .float32
+    | .uint8, .float32 | .uint16, .float32 | .uint32, .float32 | .uint64, .float32 => true
+    | .int8, .float64 | .int16, .float64 | .int32, .float64 | .int64, .float64
+    | .uint8, .float64 | .uint16, .float64 | .uint32, .float64 | .uint64, .float64 => true
+    | .float32, .float64 => true
+    | .int8, .decimal128 | .int16, .decimal128 | .int32, .decimal128 | .int64, .decimal128
+    | .uint8, .decimal128 | .uint16, .decimal128 | .uint32, .decimal128 | .uint64, .decimal128 => true
+    | _, _ => false
+
+/-- Evaluate a cast `src → dst` on a non-null value. Every pair with `isTotalCast src dst = true`
+returns `.ok (some _)`; narrowing and fallible casts check bounds and return `.error ()` on
+overflow or unrepresentable values. -/
+def evalCast : (src dst : Ty) → Val src → Except Unit (Option (Val dst))
+  -- Identity casts
+  | .bool, .bool, x => .ok (some x)
+  | .int8, .int8, x => .ok (some x)
+  | .int16, .int16, x => .ok (some x)
+  | .int32, .int32, x => .ok (some x)
+  | .int64, .int64, x => .ok (some x)
+  | .uint8, .uint8, x => .ok (some x)
+  | .uint16, .uint16, x => .ok (some x)
+  | .uint32, .uint32, x => .ok (some x)
+  | .uint64, .uint64, x => .ok (some x)
+  | .float32, .float32, x => .ok (some x)
+  | .float64, .float64, x => .ok (some x)
+  | .utf8, .utf8, x => .ok (some x)
+  | .decimal128, .decimal128, x => .ok (some x)
+  | .date32, .date32, x => .ok (some x)
+  | .timestamp, .timestamp, x => .ok (some x)
+  -- Widening signed integer casts (total)
+  | .int8, .int16, x => .ok (some (Int16.ofInt x.toInt))
+  | .int8, .int32, x => .ok (some (Int32.ofInt x.toInt))
+  | .int8, .int64, x => .ok (some (Int64.ofInt x.toInt))
+  | .int16, .int32, x => .ok (some (Int32.ofInt x.toInt))
+  | .int16, .int64, x => .ok (some (Int64.ofInt x.toInt))
+  | .int32, .int64, x => .ok (some (Int64.ofInt x.toInt))
+  -- Widening unsigned integer casts (total)
+  | .uint8, .uint16, x => .ok (some (UInt16.ofNat x.toNat))
+  | .uint8, .uint32, x => .ok (some (UInt32.ofNat x.toNat))
+  | .uint8, .uint64, x => .ok (some (UInt64.ofNat x.toNat))
+  | .uint8, .int16, x => .ok (some (Int16.ofInt (Int.ofNat x.toNat)))
+  | .uint8, .int32, x => .ok (some (Int32.ofInt (Int.ofNat x.toNat)))
+  | .uint8, .int64, x => .ok (some (Int64.ofInt (Int.ofNat x.toNat)))
+  | .uint16, .uint32, x => .ok (some (UInt32.ofNat x.toNat))
+  | .uint16, .uint64, x => .ok (some (UInt64.ofNat x.toNat))
+  | .uint16, .int32, x => .ok (some (Int32.ofInt (Int.ofNat x.toNat)))
+  | .uint16, .int64, x => .ok (some (Int64.ofInt (Int.ofNat x.toNat)))
+  | .uint32, .uint64, x => .ok (some (UInt64.ofNat x.toNat))
+  | .uint32, .int64, x => .ok (some (Int64.ofInt (Int.ofNat x.toNat)))
+  -- Integer to float casts (total)
+  | .int8, .float32, x => .ok (some (intToFloat32 x.toInt))
+  | .int16, .float32, x => .ok (some (intToFloat32 x.toInt))
+  | .int32, .float32, x => .ok (some (intToFloat32 x.toInt))
+  | .int64, .float32, x => .ok (some (intToFloat32 x.toInt))
+  | .uint8, .float32, x => .ok (some (intToFloat32 (Int.ofNat x.toNat)))
+  | .uint16, .float32, x => .ok (some (intToFloat32 (Int.ofNat x.toNat)))
+  | .uint32, .float32, x => .ok (some (intToFloat32 (Int.ofNat x.toNat)))
+  | .uint64, .float32, x => .ok (some (intToFloat32 (Int.ofNat x.toNat)))
+  | .int8, .float64, x => .ok (some (intToFloat x.toInt))
+  | .int16, .float64, x => .ok (some (intToFloat x.toInt))
+  | .int32, .float64, x => .ok (some (intToFloat x.toInt))
+  | .int64, .float64, x => .ok (some (intToFloat x.toInt))
+  | .uint8, .float64, x => .ok (some (intToFloat (Int.ofNat x.toNat)))
+  | .uint16, .float64, x => .ok (some (intToFloat (Int.ofNat x.toNat)))
+  | .uint32, .float64, x => .ok (some (intToFloat (Int.ofNat x.toNat)))
+  | .uint64, .float64, x => .ok (some (intToFloat (Int.ofNat x.toNat)))
+  -- Float32 to Float64 (total)
+  | .float32, .float64, x => .ok (some x.toFloat)
+  -- Integer to Decimal128 (total: every 64-bit integer fits in 38 digits)
+  | .int8, .decimal128, x => .ok (some ⟨x.toInt, 0⟩)
+  | .int16, .decimal128, x => .ok (some ⟨x.toInt, 0⟩)
+  | .int32, .decimal128, x => .ok (some ⟨x.toInt, 0⟩)
+  | .int64, .decimal128, x => .ok (some ⟨x.toInt, 0⟩)
+  | .uint8, .decimal128, x => .ok (some ⟨Int.ofNat x.toNat, 0⟩)
+  | .uint16, .decimal128, x => .ok (some ⟨Int.ofNat x.toNat, 0⟩)
+  | .uint32, .decimal128, x => .ok (some ⟨Int.ofNat x.toNat, 0⟩)
+  | .uint64, .decimal128, x => .ok (some ⟨Int.ofNat x.toNat, 0⟩)
+  -- Narrowing / cross-sign integer casts (checked)
+  | .int8, .uint8, x => checkedInt .u8 x.toInt
+  | .int8, .uint16, x => checkedInt .u16 x.toInt
+  | .int8, .uint32, x => checkedInt .u32 x.toInt
+  | .int8, .uint64, x => checkedInt .u64 x.toInt
+  | .int16, .int8, x => checkedInt .i8 x.toInt
+  | .int16, .uint8, x => checkedInt .u8 x.toInt
+  | .int16, .uint16, x => checkedInt .u16 x.toInt
+  | .int16, .uint32, x => checkedInt .u32 x.toInt
+  | .int16, .uint64, x => checkedInt .u64 x.toInt
+  | .int32, .int8, x => checkedInt .i8 x.toInt
+  | .int32, .int16, x => checkedInt .i16 x.toInt
+  | .int32, .uint8, x => checkedInt .u8 x.toInt
+  | .int32, .uint16, x => checkedInt .u16 x.toInt
+  | .int32, .uint32, x => checkedInt .u32 x.toInt
+  | .int32, .uint64, x => checkedInt .u64 x.toInt
+  | .int64, .int8, x => checkedInt .i8 x.toInt
+  | .int64, .int16, x => checkedInt .i16 x.toInt
+  | .int64, .int32, x => checkedInt .i32 x.toInt
+  | .int64, .uint8, x => checkedInt .u8 x.toInt
+  | .int64, .uint16, x => checkedInt .u16 x.toInt
+  | .int64, .uint32, x => checkedInt .u32 x.toInt
+  | .int64, .uint64, x => checkedInt .u64 x.toInt
+  | .uint8, .int8, x => checkedInt .i8 (Int.ofNat x.toNat)
+  | .uint16, .int8, x => checkedInt .i8 (Int.ofNat x.toNat)
+  | .uint16, .int16, x => checkedInt .i16 (Int.ofNat x.toNat)
+  | .uint16, .uint8, x => checkedInt .u8 (Int.ofNat x.toNat)
+  | .uint32, .int8, x => checkedInt .i8 (Int.ofNat x.toNat)
+  | .uint32, .int16, x => checkedInt .i16 (Int.ofNat x.toNat)
+  | .uint32, .int32, x => checkedInt .i32 (Int.ofNat x.toNat)
+  | .uint32, .uint8, x => checkedInt .u8 (Int.ofNat x.toNat)
+  | .uint32, .uint16, x => checkedInt .u16 (Int.ofNat x.toNat)
+  | .uint64, .int8, x => checkedInt .i8 (Int.ofNat x.toNat)
+  | .uint64, .int16, x => checkedInt .i16 (Int.ofNat x.toNat)
+  | .uint64, .int32, x => checkedInt .i32 (Int.ofNat x.toNat)
+  | .uint64, .int64, x => checkedInt .i64 (Int.ofNat x.toNat)
+  | .uint64, .uint8, x => checkedInt .u8 (Int.ofNat x.toNat)
+  | .uint64, .uint16, x => checkedInt .u16 (Int.ofNat x.toNat)
+  | .uint64, .uint32, x => checkedInt .u32 (Int.ofNat x.toNat)
+  -- Float narrowing & float-to-int casts
+  | .float64, .float32, x => .ok (some x.toFloat32)
+  | .float32, .int8, x => match floatToIntTrunc x.toFloat with | some n => checkedInt .i8 n | none => .error ()
+  | .float32, .int16, x => match floatToIntTrunc x.toFloat with | some n => checkedInt .i16 n | none => .error ()
+  | .float32, .int32, x => match floatToIntTrunc x.toFloat with | some n => checkedInt .i32 n | none => .error ()
+  | .float32, .int64, x => match floatToIntTrunc x.toFloat with | some n => checkedInt .i64 n | none => .error ()
+  | .float32, .uint8, x => match floatToIntTrunc x.toFloat with | some n => checkedInt .u8 n | none => .error ()
+  | .float32, .uint16, x => match floatToIntTrunc x.toFloat with | some n => checkedInt .u16 n | none => .error ()
+  | .float32, .uint32, x => match floatToIntTrunc x.toFloat with | some n => checkedInt .u32 n | none => .error ()
+  | .float32, .uint64, x => match floatToIntTrunc x.toFloat with | some n => checkedInt .u64 n | none => .error ()
+  | .float64, .int8, x => match floatToIntTrunc x with | some n => checkedInt .i8 n | none => .error ()
+  | .float64, .int16, x => match floatToIntTrunc x with | some n => checkedInt .i16 n | none => .error ()
+  | .float64, .int32, x => match floatToIntTrunc x with | some n => checkedInt .i32 n | none => .error ()
+  | .float64, .int64, x => match floatToIntTrunc x with | some n => checkedInt .i64 n | none => .error ()
+  | .float64, .uint8, x => match floatToIntTrunc x with | some n => checkedInt .u8 n | none => .error ()
+  | .float64, .uint16, x => match floatToIntTrunc x with | some n => checkedInt .u16 n | none => .error ()
+  | .float64, .uint32, x => match floatToIntTrunc x with | some n => checkedInt .u32 n | none => .error ()
+  | .float64, .uint64, x => match floatToIntTrunc x with | some n => checkedInt .u64 n | none => .error ()
+  -- Decimal128 to float / int
+  | .decimal128, .float64, d =>
+    .ok (some (intToFloat d.coeff / Float.ofNat (10 ^ d.scale)))
+  | .decimal128, .float32, d =>
+    .ok (some (intToFloat d.coeff / Float.ofNat (10 ^ d.scale)).toFloat32)
+  | .decimal128, .int8, d => checkedInt .i8 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
+  | .decimal128, .int16, d => checkedInt .i16 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
+  | .decimal128, .int32, d => checkedInt .i32 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
+  | .decimal128, .int64, d => checkedInt .i64 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
+  | .decimal128, .uint8, d => checkedInt .u8 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
+  | .decimal128, .uint16, d => checkedInt .u16 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
+  | .decimal128, .uint32, d => checkedInt .u32 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
+  | .decimal128, .uint64, d => checkedInt .u64 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
+  -- All other casts are fallible / unmodeled
+  | _, _, _ => .error ()
+
+/-- An argument list for a `DataFusion` operator. -/
+abbrev Args (args : List Ty) := HList (fun t => Option (Val t)) args
+
+/-- Lift a strict unary function on non-null values to an argument list. -/
+def strict1 {a r : Ty} (f : Val a → Except Unit (Option (Val r))) :
+    Args [a] → Except Unit (Option (Val r))
+  | .cons none .nil => .ok none
+  | .cons (some x) .nil => f x
+
+/-- Lift a strict binary function on non-null values to an argument list. -/
+def strict2 {a b r : Ty} (f : Val a → Val b → Except Unit (Option (Val r))) :
+    Args [a, b] → Except Unit (Option (Val r))
+  | .cons none (.cons _ .nil) => .ok none
+  | .cons (some _) (.cons none .nil) => .ok none
+  | .cons (some x) (.cons (some y) .nil) => f x y
+
+/-- IEEE-754 `<` on floats, `cmp = .lt` elsewhere. -/
+def evalLt : (t : Ty) → Val t → Val t → Bool
+  | .float32, (x : Float32), (y : Float32) => x < y
+  | .float64, (x : Float), (y : Float) => x < y
+  | t, x, y => cmp t x y == .lt
+
+/-- IEEE-754 `<=` on floats, `cmp ≠ .gt` elsewhere. -/
+def evalLe : (t : Ty) → Val t → Val t → Bool
+  | .float32, (x : Float32), (y : Float32) => x <= y
+  | .float64, (x : Float), (y : Float) => x <= y
+  | t, x, y => cmp t x y != .gt
+
+/-- IEEE-754 `>` on floats, `cmp = .gt` elsewhere. -/
+def evalGt : (t : Ty) → Val t → Val t → Bool
+  | .float32, (x : Float32), (y : Float32) => x > y
+  | .float64, (x : Float), (y : Float) => x > y
+  | t, x, y => cmp t x y == .gt
+
+/-- IEEE-754 `>=` on floats, `cmp ≠ .lt` elsewhere. -/
+def evalGe : (t : Ty) → Val t → Val t → Bool
+  | .float32, (x : Float32), (y : Float32) => x >= y
+  | .float64, (x : Float), (y : Float) => x >= y
+  | t, x, y => cmp t x y != .lt
+
+/-- IEEE-754 `!(x == y)` on floats, `gkey` inequality elsewhere. -/
+def evalNe : (t : Ty) → Val t → Val t → Bool
+  | .float32, (x : Float32), (y : Float32) => !(Float32.beq x y)
+  | .float64, (x : Float), (y : Float) => !(Float.beq x y)
+  | t, x, y => decide (gkey t x ≠ gkey t y)
+
+/-- Evaluate a `DataFusion` scalar operator. -/
+def evalOp {args : List Ty} {ret : Ty} (_ : Env) :
+    Op args ret → Args args → Except Unit (Option (Val ret))
+  | .lt t, xs => strict2 (fun x y => .ok (some (evalLt t x y))) xs
+  | .le t, xs => strict2 (fun x y => .ok (some (evalLe t x y))) xs
+  | .gt t, xs => strict2 (fun x y => .ok (some (evalGt t x y))) xs
+  | .ge t, xs => strict2 (fun x y => .ok (some (evalGe t x y))) xs
+  | .ne t, xs => strict2 (fun x y => .ok (some (evalNe t x y))) xs
+  | .addInt w, xs => strict2 (fun x y => checkedInt w (intValToInt w x + intValToInt w y)) xs
+  | .subInt w, xs => strict2 (fun x y => checkedInt w (intValToInt w x - intValToInt w y)) xs
+  | .mulInt w, xs => strict2 (fun x y => checkedInt w (intValToInt w x * intValToInt w y)) xs
+  | .divInt w, xs => strict2 (fun x y =>
+      let yi := intValToInt w y
+      if yi == 0 then .error () else checkedInt w ((intValToInt w x).tdiv yi)) xs
+  | .modInt w, xs => strict2 (fun x y =>
+      let yi := intValToInt w y
+      if yi == 0 then .error () else checkedInt w ((intValToInt w x).tmod yi)) xs
+  | .negInt w, xs => strict1 (fun x => checkedSignedInt w (-(signedIntValToInt w x))) xs
+  | .absInt w, xs => strict1 (fun x => checkedSignedInt w (Int.ofNat (signedIntValToInt w x).natAbs)) xs
+  | .negFloat .f32, xs => strict1 (a := .float32) (r := .float32) (fun (x : Float32) => .ok (some (-x))) xs
+  | .negFloat .f64, xs => strict1 (a := .float64) (r := .float64) (fun (x : Float) => .ok (some (-x))) xs
+  | .absFloat .f32, xs => strict1 (a := .float32) (r := .float32) (fun (x : Float32) => .ok (some x.abs)) xs
+  | .absFloat .f64, xs => strict1 (a := .float64) (r := .float64) (fun (x : Float) => .ok (some x.abs)) xs
+  | .addFloat .f32, xs => strict2 (a := .float32) (b := .float32) (r := .float32) (fun (x y : Float32) => .ok (some (x + y))) xs
+  | .addFloat .f64, xs => strict2 (a := .float64) (b := .float64) (r := .float64) (fun (x y : Float) => .ok (some (x + y))) xs
+  | .subFloat .f32, xs => strict2 (a := .float32) (b := .float32) (r := .float32) (fun (x y : Float32) => .ok (some (x - y))) xs
+  | .subFloat .f64, xs => strict2 (a := .float64) (b := .float64) (r := .float64) (fun (x y : Float) => .ok (some (x - y))) xs
+  | .mulFloat .f32, xs => strict2 (a := .float32) (b := .float32) (r := .float32) (fun (x y : Float32) => .ok (some (x * y))) xs
+  | .mulFloat .f64, xs => strict2 (a := .float64) (b := .float64) (r := .float64) (fun (x y : Float) => .ok (some (x * y))) xs
+  | .divFloat .f32, xs => strict2 (a := .float32) (b := .float32) (r := .float32) (fun (x y : Float32) => .ok (some (x / y))) xs
+  | .divFloat .f64, xs => strict2 (a := .float64) (b := .float64) (r := .float64) (fun (x y : Float) => .ok (some (x / y))) xs
+  | .modFloat .f32, xs => strict2 (a := .float32) (b := .float32) (r := .float32) (fun (x y : Float32) => .ok (some (float32Rem x y))) xs
+  | .modFloat .f64, xs => strict2 (a := .float64) (b := .float64) (r := .float64) (fun (x y : Float) => .ok (some (float64Rem x y))) xs
+  | .negDec, xs => strict1 (a := .decimal128) (r := .decimal128) (fun (d : Decimal128) => Decimal128.checked ⟨-d.coeff, d.scale⟩) xs
+  | .absDec, xs => strict1 (a := .decimal128) (r := .decimal128) (fun (d : Decimal128) => Decimal128.checked ⟨Int.ofNat d.coeff.natAbs, d.scale⟩) xs
+  | .addDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) => Decimal128.checked (Decimal128.addRaw a b)) xs
+  | .subDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) => Decimal128.checked (Decimal128.addRaw a ⟨-b.coeff, b.scale⟩)) xs
+  | .mulDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) => Decimal128.checked ⟨a.coeff * b.coeff, a.scale + b.scale⟩) xs
+  | .divDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) =>
+      if b.coeff == 0 then .error ()
+      else
+        let s := max a.scale b.scale
+        let num := a.coeff * Int.ofNat (10 ^ (s + b.scale - a.scale))
+        Decimal128.checked ⟨num.tdiv b.coeff, s⟩) xs
+  | .modDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) =>
+      if b.coeff == 0 then .error ()
+      else
+        let s := max a.scale b.scale
+        let a' := a.coeff * Int.ofNat (10 ^ (s - a.scale))
+        let b' := b.coeff * Int.ofNat (10 ^ (s - b.scale))
+        Decimal128.checked ⟨a'.tmod b', s⟩) xs
+  | .concat, xs => strict2 (a := .utf8) (b := .utf8) (r := .utf8) (fun (a b : String) => .ok (some (a ++ b))) xs
+  | .upper, xs => strict1 (a := .utf8) (r := .utf8) (fun (s : String) => .ok (some (asciiUpper s))) xs
+  | .lower, xs => strict1 (a := .utf8) (r := .utf8) (fun (s : String) => .ok (some (asciiLower s))) xs
+  | .cast src dst, xs => strict1 (evalCast src dst) xs
+
+/-- Every `DataFusion` scalar operator is strict (`NULL` in → `NULL` out). -/
+def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
+
+/-- Whether a `DataFusion` scalar operator never fails:
+* `true` for comparisons, IEEE-754 float arithmetic (non-trapping), string operators,
+  and widening/identity casts (`isTotalCast src dst`);
+* `false` for checked integer arithmetic, checked `decimal128` arithmetic, and
+  narrowing/fallible casts. -/
+def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
+  | .lt _ | .le _ | .gt _ | .ge _ | .ne _ => true
+  | .addInt _ | .subInt _ | .mulInt _ | .divInt _ | .modInt _
+  | .negInt _ | .absInt _ => false
+  | .negFloat _ | .absFloat _
+  | .addFloat _ | .subFloat _ | .mulFloat _ | .divFloat _ | .modFloat _ => true
+  | .negDec | .absDec | .addDec | .subDec | .mulDec | .divDec | .modDec => false
+  | .concat | .upper | .lower => true
+  | .cast src dst => isTotalCast src dst
+
+/-! ## Aggregate operators -/
+
+/-- Result type of `SUM` on an integer type in `DataFusion`: `int64` for signed
+integers, `uint64` for unsigned integers. -/
+def sumIntRet : IntTy → Ty
+  | .i8 | .i16 | .i32 | .i64 => .int64
+  | .u8 | .u16 | .u32 | .u64 => .uint64
+
+/-- Aggregate operators of `DataFusion`. -/
+inductive AggOp : List Ty → Ty → Type where
+  | countStar : AggOp [] .int64
+  | count (t : Ty) : AggOp [t] .int64
+  | sumInt (w : IntTy) : AggOp [w.toTy] (sumIntRet w)
+  | sumFloat (w : FloatTy) : AggOp [w.toTy] w.toTy
+  | sumDec : AggOp [.decimal128] .decimal128
+  | avgInt (w : IntTy) : AggOp [w.toTy] .float64
+  | avgFloat (w : FloatTy) : AggOp [w.toTy] .float64
+  | min (t : Ty) : AggOp [t] t
+  | max (t : Ty) : AggOp [t] t
+
+/-- Unindexed representation of `DataFusion.AggOp` for O(n) decidable equality. -/
+inductive AggOpRepr where
+  | countStar
+  | count (t : Ty)
+  | sumInt (w : IntTy)
+  | sumFloat (w : FloatTy)
+  | sumDec
+  | avgInt (w : IntTy)
+  | avgFloat (w : FloatTy)
+  | min (t : Ty)
+  | max (t : Ty)
+  deriving DecidableEq
+
+/-- Forget the type indices of `DataFusion.AggOp`. -/
+def aggOpToRepr {args : List Ty} {ret : Ty} : AggOp args ret → AggOpRepr
+  | .countStar => .countStar
+  | .count t => .count t
+  | .sumInt w => .sumInt w
+  | .sumFloat w => .sumFloat w
+  | .sumDec => .sumDec
+  | .avgInt w => .avgInt w
+  | .avgFloat w => .avgFloat w
+  | .min t => .min t
+  | .max t => .max t
+
+/-- Reconstruct a typed `DataFusion.AggOp` from its unindexed `AggOpRepr`. -/
+def aggOpFromRepr : AggOpRepr → Σ (args : List Ty) (ret : Ty), AggOp args ret
+  | .countStar => ⟨[], .int64, .countStar⟩
+  | .count t => ⟨[t], .int64, .count t⟩
+  | .sumInt w => ⟨[w.toTy], sumIntRet w, .sumInt w⟩
+  | .sumFloat w => ⟨[w.toTy], w.toTy, .sumFloat w⟩
+  | .sumDec => ⟨[.decimal128], .decimal128, .sumDec⟩
+  | .avgInt w => ⟨[w.toTy], .float64, .avgInt w⟩
+  | .avgFloat w => ⟨[w.toTy], .float64, .avgFloat w⟩
+  | .min t => ⟨[t], t, .min t⟩
+  | .max t => ⟨[t], t, .max t⟩
+
+theorem aggOpFromRepr_toRepr {args : List Ty} {ret : Ty} (x : AggOp args ret) :
+    aggOpFromRepr (aggOpToRepr x) = ⟨args, ret, x⟩ := by
+  cases x <;> rfl
+
+/-- Decidable equality on `DataFusion.AggOp`. -/
+def aggOpDecEq {args : List Ty} {ret : Ty} (a b : AggOp args ret) : Decidable (a = b) :=
+  if h : aggOpToRepr a = aggOpToRepr b then
+    isTrue (by
+      have h1 : (⟨args, ret, a⟩ : Σ (as : List Ty) (r : Ty), AggOp as r) = ⟨args, ret, b⟩ := by
+        rw [← aggOpFromRepr_toRepr a, ← aggOpFromRepr_toRepr b, h]
+      cases h1; rfl)
+  else
+    isFalse (fun heq => h (congrArg aggOpToRepr heq))
+
+instance {args : List Ty} {ret : Ty} : DecidableEq (AggOp args ret) := aggOpDecEq
+
+/-- Count non-`NULL` values in a single-column argument list. -/
+def countNonNull {t : Ty} : List (Args [t]) → Nat
+  | [] => 0
+  | .cons none .nil :: xs => countNonNull xs
+  | .cons (some _) .nil :: xs => countNonNull xs + 1
+
+/-- Exact integer sum and non-`NULL` count of integer-valued arguments. -/
+def sumCountInt (w : IntTy) : List (Args [w.toTy]) → Int × Nat
+  | [] => (0, 0)
+  | .cons none .nil :: xs => sumCountInt w xs
+  | .cons (some x) .nil :: xs =>
+    let (s, n) := sumCountInt w xs
+    (intValToInt w x + s, n + 1)
+
+/-- Checked conversion of an integer sum to `Val (sumIntRet w)`. -/
+def checkedSumInt (w : IntTy) (s : Int) : Except Unit (Option (Val (sumIntRet w))) :=
+  match w with
+  | .i8 | .i16 | .i32 | .i64 => checkedInt .i64 s
+  | .u8 | .u16 | .u32 | .u64 => checkedInt .u64 s
+
+/-- Exact `Decimal128` sum and non-`NULL` count. -/
+def sumCountDec : List (Args [.decimal128]) → Decimal128 × Nat
+  | [] => (⟨0, 0⟩, 0)
+  | .cons none .nil :: xs => sumCountDec xs
+  | .cons (some x) .nil :: xs =>
+    let (s, n) := sumCountDec xs
+    (Decimal128.addRaw x s, n + 1)
+
+/-- Left-to-right IEEE-754 non-trapping sum and non-`NULL` count for `Float32`. -/
+def sumCountFloat32 (xs : List (Args [.float32])) : Option (Float32 × Nat) :=
+  xs.foldl (init := none) fun acc row =>
+    match row with
+    | .cons none .nil => acc
+    | .cons (some (x : Float32)) .nil =>
+      match acc with
+      | none => some (x, 1)
+      | some (s, n) => some (s + x, n + 1)
+
+/-- Left-to-right IEEE-754 non-trapping sum and non-`NULL` count for `Float`. -/
+def sumCountFloat64 (xs : List (Args [.float64])) : Option (Float × Nat) :=
+  xs.foldl (init := none) fun acc row =>
+    match row with
+    | .cons none .nil => acc
+    | .cons (some (x : Float)) .nil =>
+      match acc with
+      | none => some (x, 1)
+      | some (s, n) => some (s + x, n + 1)
+
+/-- Widen `float32` aggregate argument rows to `float64` for `avgFloat .f32`. -/
+def widenFloat32Args (xs : List (Args [.float32])) : List (Args [.float64]) :=
+  xs.map fun
+    | .cons none .nil => .cons none .nil
+    | .cons (some x) .nil => .cons (some x.toFloat) .nil
+
+/-- Fold non-`NULL` values of a single-column argument list with `pick`. -/
+def foldNonNull {t : Ty} (pick : Val t → Val t → Val t) : List (Args [t]) → Option (Val t)
+  | [] => none
+  | .cons none .nil :: xs => foldNonNull pick xs
+  | .cons (some x) .nil :: xs =>
+    match foldNonNull pick xs with
+    | none => some x
+    | some y => some (pick x y)
+
+/-- Evaluate a `DataFusion` aggregate function. -/
+def evalAgg {args : List Ty} {ret : Ty} (_ : Env) :
+    AggOp args ret → List (Args args) → Except Unit (Option (Val ret))
+  | .countStar, xs => .ok (some (Int64.ofInt (Int.ofNat xs.length)))
+  | .count _, xs => .ok (some (Int64.ofInt (Int.ofNat (countNonNull xs))))
+  | .sumInt w, xs =>
+    let (s, n) := sumCountInt w xs
+    if n == 0 then .ok none else checkedSumInt w s
+  | .sumFloat .f32, xs =>
+    match sumCountFloat32 xs with
+    | none => .ok none
+    | some (s, _) => .ok (some s)
+  | .sumFloat .f64, xs =>
+    match sumCountFloat64 xs with
+    | none => .ok none
+    | some (s, _) => .ok (some s)
+  | .sumDec, xs =>
+    let (s, n) := sumCountDec xs
+    if n == 0 then .ok none else Decimal128.checked s
+  | .avgInt w, xs =>
+    let (s, n) := sumCountInt w xs
+    if n == 0 then .ok none else .ok (some (intToFloat s / Float.ofNat n))
+  | .avgFloat .f32, xs =>
+    match sumCountFloat64 (widenFloat32Args xs) with
+    | none => .ok none
+    | some (s, n) => .ok (some (s / Float.ofNat n))
+  | .avgFloat .f64, xs =>
+    match sumCountFloat64 xs with
+    | none => .ok none
+    | some (s, n) => .ok (some (s / Float.ofNat n))
+  | .min t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .gt then y else x) xs)
+  | .max t, xs => .ok (foldNonNull (fun x y => if cmp t x y == .lt then y else x) xs)
+
+/-- Value of each `DataFusion` aggregate on an empty group (`0` for `count`, `NULL` for others). -/
+def aggOnEmpty {args : List Ty} {ret : Ty} : AggOp args ret → Option (Val ret)
+  | .countStar | .count _ => some (Int64.ofInt 0)
+  | .sumInt _ | .sumFloat _ | .sumDec | .avgInt _ | .avgFloat _ | .min _ | .max _ => none
+
+/-- Whether `evalAgg` is invariant under row permutations. -/
+def aggPermInvariant {args : List Ty} {ret : Ty} : AggOp args ret → Bool
+  | .countStar | .count _ | .sumInt _ | .sumDec | .avgInt _ => true
+  | .sumFloat _ | .avgFloat _ => false
+  | .min t | .max t => keyIsId t
+
+/-- Whether `evalAgg` depends only on the set of input rows (insensitive to duplicates and order). -/
+def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
+  | .min t | .max t => keyIsId t
+  | .countStar | .count _ | .sumInt _ | .sumFloat _ | .sumDec | .avgInt _ | .avgFloat _ => false
+
+/-- Whether `evalAgg` never fails. -/
+def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
+  | .countStar | .count _ | .sumFloat _ | .avgInt _ | .avgFloat _ | .min _ | .max _ => true
+  | .sumInt _ | .sumDec => false
+
+end DataFusion
+
+/-- The `DataFusion` dialect (Apache DataFusion / Arrow SQL semantics).
+Floating-point arithmetic is IEEE-754 non-trapping (`opErrorFree = true`), and
+floating-point `=` is IEEE-754 `==` (`NaN = NaN` is `false`, so `eqIsKeyEq = false`
+on `float32`/`float64`), while `GROUP BY`/`DISTINCT` group by total order key. -/
+def DataFusion : Dialect where
+  Ty := DataFusion.Ty
+  tyDecEq := inferInstance
+  boolTy := .bool
+  Val := DataFusion.Val
+  valDecEq := DataFusion.valDecEq
+  ofBool b := b
+  toBool b := b
+  GKey := DataFusion.GKey
+  keyDecEq := DataFusion.keyDecEq
+  gkey := DataFusion.gkey
+  cmp := DataFusion.cmp
+  evalEq := DataFusion.evalEq
+  eqIsKeyEq := DataFusion.eqIsKeyEq
+  keyIsId := DataFusion.keyIsId
+  Env := DataFusion.Env
+  Op := DataFusion.Op
+  opDecEq := inferInstance
+  evalOp := DataFusion.evalOp
+  opStrict := DataFusion.opStrict
+  opErrorFree := DataFusion.opErrorFree
+  AggOp := DataFusion.AggOp
+  aggOpDecEq := inferInstance
+  evalAgg := DataFusion.evalAgg
+  aggOnEmpty := DataFusion.aggOnEmpty
+  aggPermInvariant := DataFusion.aggPermInvariant
+  aggDupInsensitive := DataFusion.aggDupInsensitive
+  aggErrorFree := DataFusion.aggErrorFree
+  rankTy := .uint64
+  ofRank n := UInt64.ofNat n
+
+end Sqlemma

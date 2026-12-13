@@ -702,7 +702,7 @@ Nothing here is designed in detail, and none of it is started before M4 is compl
 
 - **DML (`UPDATE`, `DELETE`, etc.):** read queries are the priority; DML is deferred as a later decision.
 - **An error-adding relation** (`RefinesAddErr`: the rewrite may fail where the original did not, but never returns a wrong result). Error-removing and error-adding rewrites cannot be interleaved soundly, so it comes with a phase discipline.
-- **More dialects:** additional dialects (e.g. SQLite, MySQL, DuckDB) and non-deterministic collations in PostgreSQL.
+- **More dialects:** additional dialects (e.g. SQLite, MySQL, DuckDB) and non-deterministic collations in PostgreSQL. (`DataFusion`, the second lawful dialect, is in **M8**.)
 - **A verified result checker**, so that queries with several acceptable answers can be tested.
 
 (Opaque operators / uninterpreted functions and the public API moved out of Deferred into **M7**.)
@@ -751,7 +751,9 @@ sqlemma/
 │   │   │   ├── Numeric.lean    -- exact arbitrary-precision NUMERIC        compute
 │   │   │   └── Temporal.lean   -- date, time, timestamp, timestamptz, interval compute
 │   │   ├── Postgres.lean       -- the first instance (PostgreSQL)          compute
-│   │   └── PostgresLawful.lean -- lawfulness; examples needing a flag      proof
+│   │   ├── PostgresLawful.lean -- lawfulness; examples needing a flag      proof
+│   │   ├── DataFusion.lean     -- the second instance (Apache DataFusion)  compute
+│   │   └── DataFusionLawful.lean -- lawfulness; DataFusion law examples    proof
 │   ├── Analyses/
 │   │   ├── Static.lean         -- errorFree, notNull/notNullWith, nullRejects, respectsKeys, deterministic compute
 │   │   ├── Unique.lean         -- atMostOneRow, uniqueKeys, funcDeps       compute
@@ -890,6 +892,7 @@ sqlemma/
     ├── M6Rewrite.lean          -- #guard tests and counterexamples for M6 rewrite rules (`letRel`, `window`, `letRec`)
     ├── Opaque.lean             -- #guard tests for opaque operators (`opaqueOp`, `opaquePlan`, M7.1)
     ├── Api.lean                -- #guard tests for `verifyTrace`, `expandAt`, typed IR JSON codec, and `sqlemma-api` (M7.2)
+    ├── DataFusion.lean         -- #guard tests for `DataFusion` dialect semantics and rewrites (M8.1)
     ├── AxiomCheck.lean         -- the axiom check, over both umbrellas
     └── Main.lean               -- `sqlemma-test`: layering and escape-hatch scan
 ```
@@ -1014,6 +1017,16 @@ Opaque/uninterpreted operators so real engine plans pass through `sqlemma` with 
 1. **M7.1 — Opaque operators and uninterpreted functions (`Expr.opaqueOp`, `Plan.opaquePlan`, `Plans`).** Add `OpaqueOp`, `OpaquePlan`, `Expr.opaqueOp`, `Plan.opaquePlan`, and mutual `Plans` (`Core/Plan.lean`); extend `Subst`, `Eq`, `Exec` (`ExecErr.opaqueOp`), `Semantics` (`Model.interpOp`, `Model.interpPlan` with default values and flag obligations, `evalPlans`), `ExecHoist`, `ExecSound`, static and uniqueness analyses and their soundness proofs, `Laws/Subst`, `Laws/Congruence` (`opaqueExpr_congr`, `opaquePlan_congr`, `evalPlans_congr`), `Rewrite/Rule` / `Laws/Rule`, `Rewrite/LetRel`, `Rewrite/Subquery` / `Laws/Subquery`, `Catalog` (`Step.child`, `applyAtPlans`) / `CatalogSound`, `Normalize` (`stepPhasePlans`) / `NormalizeSound`, `Runner/`, and `Tests/Opaque.lean`. *Done.*
 2. **M7.2 — Rule groups, verified `verifyTrace` & `expandAt`, bidirectional typed IR JSON codec, and `sqlemma-api` executable.** Add `RuleGroup` (tagging all 100 catalog entries), `VerifyTraceResult` / `verifyTrace`, and `Move` / `expandAt` (`Sqlemma/Catalog.lean`) with soundness proofs `verifyTrace_sound` and `expandAt_sound` (`Sqlemma/CatalogSound.lean`); add Mathlib-free `Api/` (`Codec.lean`, `Protocol.lean`, `Handler.lean`, `Main.lean`) and `sqlemma-api` executable exposing `hello`, `catalog`, `normalize`, `checkEquiv`, `applyAt`, `verifyTrace`, and `expand` over strict, lossless typed-IR JSON lines (including round-tripping `opaqueOp`/`opaquePlan` and all `Postgres` types/ops/constraints); add `#guard` tests (`Tests/Api.lean`) and include `Api/` in `sqlemma-test`'s escape-hatch and layering scan. *Done.*
 3. **M7.3 — Public API client, end-to-end integration tests, documentation, and exit.** Add the `sqlemma-client/` Rust crate (`Client`, typed `ClientError`, wire types matching `Api/Codec.lean` and `Api/Protocol.lean`, `PlanJson` / `expr` builders) with end-to-end integration tests against `sqlemma-api` covering all 7 endpoints, opaque barriers, constraints, move generation (`expand`), translation validation (`verifyTrace`), and `LEFT JOIN` → `INNER JOIN` on strict opaque predicates; update `SPEC.md`, `README.md`, and `.gitignore`. *Done.* **M7 is closed.**
+
+### M8 — DataFusion Dialect & Engine Adapter
+
+Second lawful dialect (`DataFusion` / Apache Arrow SQL semantics), multi-dialect support in `sqlemma-api` and `sqlemma-client`, and a real Apache DataFusion `OptimizerRule` integration crate.
+
+**Steps.**
+
+1. **M8.1 — `DataFusion` dialect, `LawfulDialect` proof, and tests.** Add `Sqlemma/Dialects/DataFusion.lean` (compute: Arrow types `bool`, `int8`..`int64`, `uint8`..`uint64`, `float32`, `float64`, `utf8`, `decimal128`, `date32`, `timestamp`; IEEE-754 non-trapping float arithmetic with `opErrorFree = true`; IEEE-754 float `=` with `eqIsKeyEq = false` vs. total-order `gkey`; checked integer and `decimal128` arithmetic; total vs. fallible casts; aggregates), `Sqlemma/Dialects/DataFusionLawful.lean` (proof: `LawfulDialect DataFusion` and concrete `filter_split_equiv` / `normalize_sound` examples), and `Tests/DataFusion.lean`.
+2. **M8.2 — Multi-dialect `sqlemma-api` and `sqlemma-client`.** Extend `Api/Codec.lean`, `Api/Protocol.lean`, `Api/Handler.lean`, and `sqlemma-client` with dialect selection (`postgres` | `datafusion`) and bidirectional JSON encoding for `DataFusion` types, values, operators, and aggregates.
+3. **M8.3 — Apache DataFusion adapter crate and end-to-end validation.** Add a Rust adapter crate bridging DataFusion `LogicalPlan` / `Expr` to `sqlemma-client` (translating supported nodes and wrapping unsupported ones as `opaquePlan` / `opaqueOp`), implementing a verified `OptimizerRule`, and validating against real DataFusion query execution.
 
 ---
 

@@ -12,6 +12,7 @@ public import Sqlemma.Core.JoinRows
 public import Sqlemma.Core.ExecHoist
 public import Sqlemma.Core.ExecSound
 public import Sqlemma.Dialects.PostgresLawful
+public import Sqlemma.Dialects.DataFusionLawful
 public import Sqlemma.Analyses.Property
 public import Sqlemma.Analyses.ErrorFreeSound
 public import Sqlemma.Analyses.NullSound

@@ -1,8 +1,9 @@
 # cache and other artifacts produced by Lean's Lake build tool
 .lake/
 
-# Rust build output of the conformance harness
+# Rust build output of the conformance harness and API client
 conformance/target/
+sqlemma-client/target/
 
 # macOS Finder metadata
 .DS_Store

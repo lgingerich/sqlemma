@@ -811,6 +811,12 @@ sqlemma/
 │   ├── Protocol.lean           -- versioned (`apiVersion = 1`) JSON-lines requests & responses
 │   ├── Handler.lean            -- pure total `handle` / `handleLine` for all 7 endpoints
 │   └── Main.lean               -- `sqlemma-api`: the public JSON-lines stdio server
+├── sqlemma-client/             -- Rust client crate for `sqlemma-api` (M7.3)
+│   ├── src/lib.rs              -- public re-exports and crate docs
+│   ├── src/error.rs            -- typed `thiserror` `ClientError`
+│   ├── src/types.rs            -- wire types (`Guarantee`, `RuleGroup`, `Step`, `Constraint`, `PlanJson`, ...)
+│   ├── src/client.rs           -- `Client` subprocess wrapper over JSON-lines stdio
+│   └── tests/api_integration.rs -- end-to-end integration tests against `sqlemma-api`
 ├── Runner/                     -- Lean side of the conformance harness (not trusted, no Mathlib)
 │   ├── RawPlan.lean            -- positional untyped plan and its JSON decoding
 │   ├── Elaborate.lean          -- RawPlan → typed IR, for any dialect's `FrontEnd`
@@ -1005,9 +1011,9 @@ Opaque/uninterpreted operators so real engine plans pass through `sqlemma` with 
 
 **Steps.**
 
-1. **M7.1 — Opaque operators and uninterpreted functions (`Expr.opaqueOp`, `Plan.opaquePlan`, `Plans`).** Add `OpaqueOp`, `OpaquePlan`, `Expr.opaqueOp`, `Plan.opaquePlan`, and mutual `Plans` (`Core/Plan.lean`); extend `Subst`, `Eq`, `Exec` (`ExecErr.opaqueOp`), `Semantics` (`Model.interpOp`, `Model.interpPlan` with default values and flag obligations, `evalPlans`), `ExecHoist`, `ExecSound`, static and uniqueness analyses and their soundness proofs, `Laws/Subst`, `Laws/Congruence` (`opaqueExpr_congr`, `opaquePlan_congr`, `evalPlans_congr`), `Rewrite/Rule` / `Laws/Rule`, `Rewrite/LetRel`, `Rewrite/Subquery` / `Laws/Subquery`, `Catalog` (`Step.child`, `applyAtPlans`) / `CatalogSound`, `Normalize` (`stepPhasePlans`) / `NormalizeSound`, `Runner/`, and `Tests/Opaque.lean`.
+1. **M7.1 — Opaque operators and uninterpreted functions (`Expr.opaqueOp`, `Plan.opaquePlan`, `Plans`).** Add `OpaqueOp`, `OpaquePlan`, `Expr.opaqueOp`, `Plan.opaquePlan`, and mutual `Plans` (`Core/Plan.lean`); extend `Subst`, `Eq`, `Exec` (`ExecErr.opaqueOp`), `Semantics` (`Model.interpOp`, `Model.interpPlan` with default values and flag obligations, `evalPlans`), `ExecHoist`, `ExecSound`, static and uniqueness analyses and their soundness proofs, `Laws/Subst`, `Laws/Congruence` (`opaqueExpr_congr`, `opaquePlan_congr`, `evalPlans_congr`), `Rewrite/Rule` / `Laws/Rule`, `Rewrite/LetRel`, `Rewrite/Subquery` / `Laws/Subquery`, `Catalog` (`Step.child`, `applyAtPlans`) / `CatalogSound`, `Normalize` (`stepPhasePlans`) / `NormalizeSound`, `Runner/`, and `Tests/Opaque.lean`. *Done.*
 2. **M7.2 — Rule groups, verified `verifyTrace` & `expandAt`, bidirectional typed IR JSON codec, and `sqlemma-api` executable.** Add `RuleGroup` (tagging all 100 catalog entries), `VerifyTraceResult` / `verifyTrace`, and `Move` / `expandAt` (`Sqlemma/Catalog.lean`) with soundness proofs `verifyTrace_sound` and `expandAt_sound` (`Sqlemma/CatalogSound.lean`); add Mathlib-free `Api/` (`Codec.lean`, `Protocol.lean`, `Handler.lean`, `Main.lean`) and `sqlemma-api` executable exposing `hello`, `catalog`, `normalize`, `checkEquiv`, `applyAt`, `verifyTrace`, and `expand` over strict, lossless typed-IR JSON lines (including round-tripping `opaqueOp`/`opaquePlan` and all `Postgres` types/ops/constraints); add `#guard` tests (`Tests/Api.lean`) and include `Api/` in `sqlemma-test`'s escape-hatch and layering scan. *Done.*
-3. **M7.3 — Public API client, CLI, documentation, and exit.** Provide a clean public API surface, end-to-end integration tests, and full verification.
+3. **M7.3 — Public API client, end-to-end integration tests, documentation, and exit.** Add the `sqlemma-client/` Rust crate (`Client`, typed `ClientError`, wire types matching `Api/Codec.lean` and `Api/Protocol.lean`, `PlanJson` / `expr` builders) with end-to-end integration tests against `sqlemma-api` covering all 7 endpoints, opaque barriers, constraints, move generation (`expand`), translation validation (`verifyTrace`), and `LEFT JOIN` → `INNER JOIN` on strict opaque predicates; update `SPEC.md`, `README.md`, and `.gitignore`. *Done.* **M7 is closed.**
 
 ---
 

@@ -6,6 +6,7 @@ pub mod check;
 pub mod checkpoint;
 pub mod config;
 mod cursor;
+pub mod driver;
 pub mod falsify;
 mod file;
 pub mod progress;

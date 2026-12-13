@@ -14,7 +14,11 @@ use super::engine::{
     BisectResult, EngineOutcome, GuaranteeLevel, RewriteCheckOutcome, SqlEngine, SqlEngineError,
     SqlemmaEvalOutcome, ValidateOutcome,
 };
-use super::generator::tpch_smoke_queries;
+use super::generator::{
+    boundary_cases, generate_chaos_cases, generate_error_free_cases, generate_fuzz_cases,
+    targeted_optimizer_bug_probes, tpch_smoke_queries,
+};
+use crate::slt::config::list_file;
 use crate::slt::suite::{Condition, RecordKind, read_file};
 
 /// One recorded failure from a 3-way oracle, per-rule falsification, SLT, or TPC-H run.
@@ -1398,6 +1402,197 @@ pub fn format_tpch_report(label: &str, report: &TpchReport) -> String {
         );
     }
     out
+}
+
+/// Which unified differential suite to run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SuiteKind {
+    Boundary,
+    Fuzz,
+    Chaos,
+    ErrorFree,
+    OptDiff,
+    Probes,
+    Falsify,
+    Validate,
+    Tpch,
+    Slt,
+    All,
+}
+
+impl SuiteKind {
+    /// Whether this suite requires a live `sqlemma-api` backend.
+    pub const fn needs_sqlemma_api(self) -> bool {
+        matches!(
+            self,
+            Self::Boundary
+                | Self::Fuzz
+                | Self::Chaos
+                | Self::ErrorFree
+                | Self::Falsify
+                | Self::Validate
+                | Self::Tpch
+                | Self::Slt
+                | Self::All
+        )
+    }
+}
+
+/// Parameters for [`execute_suite`].
+pub struct SuiteConfig<'a> {
+    pub seed: u64,
+    pub count: usize,
+    pub slt_max_per_file: Option<usize>,
+    pub fuel: u64,
+    pub crate_dir: &'a Path,
+    pub tpc_root: &'a Path,
+    pub slt_root: &'a Path,
+}
+
+fn ensure_standard_fixture<E: SqlEngine>(engine: &mut E) -> Result<(), SqlEngineError> {
+    if engine.features().supports_standard_fixture() {
+        engine.load_standard_fixture()?;
+    }
+    Ok(())
+}
+
+fn execute_all_suites<E: SqlEngine>(
+    engine: &mut E,
+    cfg: &SuiteConfig<'_>,
+) -> Result<bool, SqlEngineError> {
+    let features = engine.features();
+    let mut ok = true;
+    if features.supports_sqlemma_exec() || features.supports_rewrite() {
+        for sub in [
+            SuiteKind::Boundary,
+            SuiteKind::Fuzz,
+            SuiteKind::Chaos,
+            SuiteKind::ErrorFree,
+        ] {
+            ok &= execute_suite(engine, sub, cfg)?;
+        }
+    }
+    if features.supports_unoptimized() {
+        ok &= execute_suite(engine, SuiteKind::OptDiff, cfg)?;
+        ok &= execute_suite(engine, SuiteKind::Probes, cfg)?;
+    }
+    if features.supports_rule_falsify() {
+        ok &= execute_suite(engine, SuiteKind::Falsify, cfg)?;
+    }
+    if features.supports_validate_builtin() {
+        ok &= execute_suite(engine, SuiteKind::Validate, cfg)?;
+    }
+    if features.supports_tpch_fixture() {
+        ok &= execute_suite(engine, SuiteKind::Tpch, cfg)?;
+    }
+    if features.supports_unoptimized() || features.supports_rewrite() {
+        ok &= execute_suite(engine, SuiteKind::Slt, cfg)?;
+    }
+    Ok(ok)
+}
+
+/// Execute one unified differential suite (printing its report to stdout) and return whether it
+/// passed with zero failures/findings.
+pub fn execute_suite<E: SqlEngine>(
+    engine: &mut E,
+    suite: SuiteKind,
+    cfg: &SuiteConfig<'_>,
+) -> Result<bool, SqlEngineError> {
+    let caps = engine.capabilities();
+    match suite {
+        SuiteKind::Boundary => {
+            ensure_standard_fixture(engine)?;
+            let cases = boundary_cases(caps);
+            let report = run_three_way_suite(engine, &cases, cfg.fuel)?;
+            print!("{}", format_three_way_report("boundary", &report));
+            Ok(report.failures.is_empty())
+        }
+        SuiteKind::Fuzz => {
+            ensure_standard_fixture(engine)?;
+            let cases = generate_fuzz_cases(caps, cfg.seed, cfg.count);
+            let report = run_three_way_suite(engine, &cases, cfg.fuel)?;
+            print!(
+                "{}",
+                format_three_way_report(
+                    &format!("fuzz(seed={},n={})", cfg.seed, cfg.count),
+                    &report
+                )
+            );
+            Ok(report.failures.is_empty())
+        }
+        SuiteKind::Chaos => {
+            ensure_standard_fixture(engine)?;
+            let cases = generate_chaos_cases(caps, cfg.seed, cfg.count);
+            let report = run_three_way_suite(engine, &cases, cfg.fuel)?;
+            print!(
+                "{}",
+                format_three_way_report(
+                    &format!("chaos(seed={},n={})", cfg.seed, cfg.count),
+                    &report
+                )
+            );
+            Ok(report.failures.is_empty())
+        }
+        SuiteKind::ErrorFree => {
+            ensure_standard_fixture(engine)?;
+            let cases = generate_error_free_cases(caps, cfg.seed, cfg.count);
+            let report = run_three_way_suite(engine, &cases, cfg.fuel)?;
+            print!(
+                "{}",
+                format_three_way_report(
+                    &format!("error-free(seed={},n={})", cfg.seed, cfg.count),
+                    &report
+                )
+            );
+            Ok(report.failures.is_empty())
+        }
+        SuiteKind::OptDiff => {
+            ensure_standard_fixture(engine)?;
+            let mut cases = boundary_cases(caps);
+            cases.extend(generate_fuzz_cases(caps, cfg.seed, cfg.count));
+            cases.extend(generate_chaos_cases(caps, cfg.seed, cfg.count / 2));
+            let report = run_opt_diff_suite(engine, &cases)?;
+            print!("{}", format_opt_diff_report("opt-diff", &report));
+            Ok(report.findings.is_empty())
+        }
+        SuiteKind::Probes => {
+            ensure_standard_fixture(engine)?;
+            let cases = targeted_optimizer_bug_probes(caps);
+            let report = run_opt_diff_suite(engine, &cases)?;
+            print!("{}", format_opt_diff_report("probes", &report));
+            Ok(report.findings.is_empty())
+        }
+        SuiteKind::Falsify => {
+            ensure_standard_fixture(engine)?;
+            let mut cases = boundary_cases(caps);
+            cases.extend(generate_fuzz_cases(caps, cfg.seed, cfg.count));
+            let report = run_rule_falsify_suite(engine, &cases)?;
+            print!("{}", format_rule_falsify_report("falsify", &report));
+            Ok(report.failures.is_empty())
+        }
+        SuiteKind::Validate => {
+            ensure_standard_fixture(engine)?;
+            let mut cases = boundary_cases(caps);
+            cases.extend(generate_fuzz_cases(caps, cfg.seed, cfg.count));
+            let report = run_validate_suite(engine, &cases, cfg.fuel)?;
+            print!("{}", format_validator_report("validate", &report));
+            Ok(report.errors.is_empty())
+        }
+        SuiteKind::Tpch => {
+            let report = run_tpch_suite(engine, cfg.tpc_root, false, cfg.fuel)?;
+            print!("{}", format_tpch_report("tpch-22", &report));
+            Ok(report.sqlemma_failures.is_empty() && report.opt_diff.findings.is_empty())
+        }
+        SuiteKind::Slt => {
+            let files = list_file(&cfg.crate_dir.join("smoke.txt"))
+                .map_err(|e| SqlEngineError::Engine(e.to_string()))?;
+            let report =
+                run_slt_suite(engine, cfg.slt_root, &files, cfg.slt_max_per_file, cfg.fuel)?;
+            print!("{}", format_slt_report(&report));
+            Ok(report.sqlemma_failures.is_empty() && report.opt_diff_findings.is_empty())
+        }
+        SuiteKind::All => execute_all_suites(engine, cfg),
+    }
 }
 
 #[cfg(test)]

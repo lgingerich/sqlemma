@@ -96,6 +96,29 @@ pub fn default_program() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../.lake/build/bin/sqlemma-run")
 }
 
+/// The API executable `lake build sqlemma-api` writes, relative to this crate.
+pub fn default_api_bin() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../.lake/build/bin/sqlemma-api")
+}
+
+/// Start a `sqlemma-run` process at `program` so a missing, stale, or mismatched runner fails
+/// once before a run starts rather than failing every record.
+pub fn start_runner(
+    program: &Path,
+    timeout: u64,
+    max_rows: Option<u64>,
+) -> Result<Runner, EngineError> {
+    if !program.is_file() {
+        return Err(EngineError::Spawn(format!(
+            "no runner at {}: build it with `lake build sqlemma-run`",
+            program.display()
+        )));
+    }
+    let mut engine = Runner::new(program.to_owned(), Duration::from_secs(timeout), max_rows);
+    engine.start()?;
+    Ok(engine)
+}
+
 /// A running `sqlemma-run` process.
 struct Process {
     child: Child,

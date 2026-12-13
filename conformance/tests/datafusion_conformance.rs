@@ -17,13 +17,10 @@ use conformance::diff::runner::{
     format_three_way_report, format_tpch_report, format_validator_report, run_opt_diff_suite,
     run_rule_falsify_suite, run_slt_suite, run_three_way_suite, run_tpch_suite, run_validate_suite,
 };
+use conformance::runner::default_api_bin;
 use conformance::slt::config::list_file;
 
 type TestResult = Result<(), Box<dyn Error>>;
-
-fn api_bin() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.lake/build/bin/sqlemma-api")
-}
 
 fn tpc_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../testdata/lingo-db")
@@ -40,7 +37,7 @@ fn df_with_fixture() -> Result<DataFusionEngine, Box<dyn Error>> {
 }
 
 fn df_api_with_fixture() -> Result<DataFusionEngine, Box<dyn Error>> {
-    let mut engine = DataFusionEngine::with_sqlemma_api(api_bin())?;
+    let mut engine = DataFusionEngine::with_sqlemma_api(default_api_bin())?;
     engine.load_standard_fixture()?;
     Ok(engine)
 }
@@ -338,7 +335,7 @@ fn builtin_optimizer_translation_validation() -> TestResult {
 
 #[test]
 fn tpch_smoke_suite_with_sqlemma_optimizer() -> TestResult {
-    let mut engine = DataFusionEngine::with_sqlemma_api(api_bin())?;
+    let mut engine = DataFusionEngine::with_sqlemma_api(default_api_bin())?;
     let report = run_tpch_suite(&mut engine, &tpc_root(), true, 60)?;
     let summary = format_tpch_report("tpch-smoke", &report);
     eprintln!("{summary}");
@@ -356,7 +353,7 @@ fn tpch_smoke_suite_with_sqlemma_optimizer() -> TestResult {
 
 #[test]
 fn tpch_full_22_queries_sqlemma_and_opt_diff() -> TestResult {
-    let mut engine = DataFusionEngine::with_sqlemma_api(api_bin())?;
+    let mut engine = DataFusionEngine::with_sqlemma_api(default_api_bin())?;
     let report = run_tpch_suite(&mut engine, &tpc_root(), false, 60)?;
     let summary = format_tpch_report("tpch-22", &report);
     eprintln!("{summary}");
@@ -378,7 +375,7 @@ fn tpch_full_22_queries_sqlemma_and_opt_diff() -> TestResult {
 
 #[test]
 fn slt_smoke_suite_on_datafusion() -> TestResult {
-    let mut engine = DataFusionEngine::with_sqlemma_api(api_bin())?;
+    let mut engine = DataFusionEngine::with_sqlemma_api(default_api_bin())?;
     let files = list_file(&Path::new(env!("CARGO_MANIFEST_DIR")).join("smoke.txt"))?;
     let report = run_slt_suite(&mut engine, &slt_root(), &files, Some(50), 60)?;
     let summary = format_slt_report(&report);

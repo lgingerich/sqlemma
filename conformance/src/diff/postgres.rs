@@ -50,6 +50,24 @@ pub enum DiffSuite {
     Regress,
 }
 
+impl std::str::FromStr for DiffSuite {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "all" => Ok(Self::All),
+            "boundary" => Ok(Self::Boundary),
+            "error-free" => Ok(Self::ErrorFree),
+            "fuzz" => Ok(Self::Fuzz),
+            "error-free-fuzz" => Ok(Self::ErrorFreeFuzz),
+            "regress" => Ok(Self::Regress),
+            other => Err(format!(
+                "unknown suite `{other}`: expected all, boundary, error-free, fuzz, error-free-fuzz, or regress"
+            )),
+        }
+    }
+}
+
 fn pg_param_type_sql(ty: TypeName) -> &'static str {
     match ty {
         TypeName::Int => "int8",

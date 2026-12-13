@@ -1,55 +1,35 @@
-//! `conformance check`: runs test files of the corpus through `sqlemma-run` and holds the
-//! results against `baseline.toml`. `conformance falsify`: runs the same files and sends every
-//! query `check` would evaluate as a `falsify` request instead (`SPEC.md` §9.4), optionally
-//! keeping each file's result in a results file so that a run can be stopped and resumed.
-//! `conformance sqltest`: runs the pinned SQL:2016 `sqltest` suite and prints a per-feature
-//! front-end coverage report (`SPEC.md` §9.1). `conformance tpc`: runs the pinned TPC-H and
-//! TPC-DS queries over their empty tables and prints how many each front end represents (§9.1).
+//! `conformance` CLI entrypoint: parses arguments and dispatches to the `slt`, `coverage`,
+//! and `diff` drivers.
 
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+#[cfg(feature = "datafusion")]
+use anyhow::Context as _;
+use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand};
 use conformance::coverage::{sqltest, tpc};
-use conformance::diff::DiffCase;
 #[cfg(feature = "datafusion")]
 use conformance::diff::datafusion::DataFusionEngine;
-#[cfg(feature = "datafusion")]
-use conformance::diff::engine::SqlEngine;
-#[cfg(feature = "datafusion")]
-use conformance::diff::generator::{
-    boundary_cases, generate_chaos_cases, generate_error_free_cases, generate_fuzz_cases,
-    targeted_optimizer_bug_probes,
-};
 use conformance::diff::pg_regress;
 use conformance::diff::postgres::{self, DiffSuite, PsqlOracle};
 #[cfg(feature = "datafusion")]
-use conformance::diff::runner::{
-    self as diff_runner, format_opt_diff_report, format_rule_falsify_report, format_slt_report,
-    format_three_way_report, format_tpch_report, format_validator_report,
+use conformance::diff::runner::{SuiteConfig, SuiteKind, execute_suite};
+#[cfg(feature = "datafusion")]
+use conformance::runner::default_api_bin;
+use conformance::runner::{Runner, default_program, start_runner};
+use conformance::slt::driver::{
+    FalsifyOutcome, RunConfig, run_check, run_falsify, run_falsify_fuzz,
 };
-use conformance::frontend::{Action, Catalog, Reject, parse_statement, plan_statement, query_of};
-use conformance::protocol::PROTOCOL_VERSION;
-use conformance::runner::{Runner, default_program};
-use conformance::slt::check::{self, Check};
-use conformance::slt::checkpoint::{FORMAT, Fingerprint, Results, md5_hex, md5_of_names};
-use conformance::slt::config::{
-    Baseline, Exclusions, corpus_files, list_file, load_exclusions, normalize,
-};
-use conformance::slt::falsify::{self, DEFAULT_FALSIFY_ROWS, Falsified, Falsify, select_probes};
-use conformance::slt::progress::{Earlier, Estimator, Planned, show_duration};
-use conformance::slt::schedule::{FileState, Observer, Options, Partial, Progress, run_files};
-use conformance::slt::{FileRun, Work, read_file};
+use conformance::slt::falsify::DEFAULT_FALSIFY_ROWS;
 
 /// The crate's directory, where the baseline, exclusions and smoke list live.
 const CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");
 
 /// The suite root: test file paths are relative to it.
+#[cfg(feature = "datafusion")]
 const SUITE_ROOT: &str = "../testdata/sqllogictest";
 
 /// The SQL:2016 `sqltest` suite root, relative to `CRATE_DIR`.
@@ -57,18 +37,6 @@ const SQLTEST_ROOT: &str = "../testdata/sqltest";
 
 /// The TPC-H and TPC-DS source root (`lingo-db`), relative to `CRATE_DIR`.
 const TPC_ROOT: &str = "../testdata/lingo-db";
-
-/// Query records per unit of work under `check`. A unit costs at most one replay of its file's
-/// statements, which for the corpus's largest files is about a thousand inserts, so units are
-/// kept large enough for that to be small beside the queries.
-const QUERIES_PER_UNIT: usize = 64;
-
-/// Query records per unit of work under `falsify`, where a query costs far more than under
-/// `check`, so that the last units of a file spread over the workers.
-const FALSIFY_QUERIES_PER_UNIT: usize = 8;
-
-/// How often a run prints its progress (and records its unfinished files).
-const PROGRESS_EVERY: Duration = Duration::from_secs(60);
 
 /// The exit status of a `falsify` run that stopped before every selected file was done (its
 /// time budget was spent) and found nothing wrong so far: neither a pass (0) nor a finding (1).
@@ -105,6 +73,19 @@ struct RunArgs {
     max_rows: Option<u64>,
     /// Test files to run, relative to the suite root (testdata/sqllogictest).
     files: Vec<String>,
+}
+
+impl RunArgs {
+    fn as_config(&self) -> RunConfig<'_> {
+        RunConfig {
+            full: self.full,
+            runner: &self.runner,
+            jobs: self.jobs,
+            timeout: self.timeout,
+            max_rows: self.max_rows,
+            files: &self.files,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -190,7 +171,7 @@ enum Command {
         #[arg(long)]
         pg_url: Option<String>,
         /// Which suite to run: `all`, `boundary`, `error-free`, `fuzz`, `error-free-fuzz`, or `regress`.
-        #[arg(long, default_value = "all", value_parser = parse_diff_suite)]
+        #[arg(long, default_value = "all")]
         suite: DiffSuite,
         /// PRNG seed for the `fuzz` suite.
         #[arg(long, default_value_t = 1)]
@@ -246,6 +227,25 @@ enum UnifiedSuite {
     All,
 }
 
+#[cfg(feature = "datafusion")]
+impl From<UnifiedSuite> for SuiteKind {
+    fn from(s: UnifiedSuite) -> Self {
+        match s {
+            UnifiedSuite::Boundary => Self::Boundary,
+            UnifiedSuite::Fuzz => Self::Fuzz,
+            UnifiedSuite::Chaos => Self::Chaos,
+            UnifiedSuite::ErrorFree => Self::ErrorFree,
+            UnifiedSuite::OptDiff => Self::OptDiff,
+            UnifiedSuite::Probes => Self::Probes,
+            UnifiedSuite::Falsify => Self::Falsify,
+            UnifiedSuite::Validate => Self::Validate,
+            UnifiedSuite::Tpch => Self::Tpch,
+            UnifiedSuite::Slt => Self::Slt,
+            UnifiedSuite::All => Self::All,
+        }
+    }
+}
+
 /// CLI arguments for `conformance diff`.
 #[derive(Args)]
 #[cfg_attr(
@@ -276,7 +276,7 @@ struct DiffArgs {
     fuel: u64,
 }
 
-/// The runner of a coverage report (`sqltest`, `tpc`).
+/// The runner of a coverage report (`sqltest`, `tpc`, `diff-pg`).
 #[derive(Args)]
 struct EngineArgs {
     /// The runner executable.
@@ -290,36 +290,11 @@ struct EngineArgs {
     max_rows: Option<u64>,
 }
 
-impl RunArgs {
-    /// A worker's runner, started on its first request.
-    fn engine(&self) -> Runner {
-        Runner::new(
-            self.runner.clone(),
-            Duration::from_secs(self.timeout),
-            self.max_rows,
-        )
-    }
-}
-
 impl EngineArgs {
     /// The runner, started, so that a missing or stale runner is one error before the report.
     fn start(&self) -> Result<Runner> {
-        start_runner(&self.runner, self.timeout, self.max_rows)
+        Ok(start_runner(&self.runner, self.timeout, self.max_rows)?)
     }
-}
-
-/// A runner of `program`, started, so that a missing, stale or mismatched runner is one error
-/// before a run, not a fail of every record.
-fn start_runner(program: &Path, timeout: u64, max_rows: Option<u64>) -> Result<Runner> {
-    if !program.is_file() {
-        bail!(
-            "no runner at {}: build it with `lake build sqlemma-run`",
-            program.display()
-        );
-    }
-    let mut engine = Runner::new(program.to_owned(), Duration::from_secs(timeout), max_rows);
-    engine.start()?;
-    Ok(engine)
 }
 
 /// A duration such as `90s`, `30m`, `2h` or `1h30m`.
@@ -364,7 +339,11 @@ fn main() -> Result<ExitCode> {
             run,
             update_baseline,
             allow_reason_shift,
-        } => run_check(&run, update_baseline, allow_reason_shift),
+        } => Ok(exit_code(run_check(
+            &run.as_config(),
+            update_baseline,
+            allow_reason_shift,
+        )?)),
         Command::Falsify {
             run,
             stratified,
@@ -376,16 +355,29 @@ fn main() -> Result<ExitCode> {
             time_budget,
             probes,
         } => {
+            let cfg = run.as_config();
             if fuzz {
-                run_falsify_fuzz(&run, seed, count, falsify_rows, probes.as_deref())
-            } else {
-                run_falsify(
-                    &run,
-                    stratified,
+                Ok(exit_code(run_falsify_fuzz(
+                    &cfg,
+                    seed,
+                    count,
                     falsify_rows,
-                    results,
-                    time_budget,
                     probes.as_deref(),
+                )?))
+            } else {
+                Ok(
+                    match run_falsify(
+                        &cfg,
+                        stratified,
+                        falsify_rows,
+                        results,
+                        time_budget,
+                        probes.as_deref(),
+                    )? {
+                        FalsifyOutcome::Passed => ExitCode::SUCCESS,
+                        FalsifyOutcome::Failed => ExitCode::FAILURE,
+                        FalsifyOutcome::Unfinished => ExitCode::from(EXIT_UNFINISHED),
+                    },
                 )
             }
         }
@@ -415,20 +407,6 @@ fn main() -> Result<ExitCode> {
             rewrite,
         ),
         Command::Diff(args) => run_unified_diff(&args),
-    }
-}
-
-fn parse_diff_suite(s: &str) -> Result<DiffSuite, String> {
-    match s {
-        "all" => Ok(DiffSuite::All),
-        "boundary" => Ok(DiffSuite::Boundary),
-        "error-free" => Ok(DiffSuite::ErrorFree),
-        "fuzz" => Ok(DiffSuite::Fuzz),
-        "error-free-fuzz" => Ok(DiffSuite::ErrorFreeFuzz),
-        "regress" => Ok(DiffSuite::Regress),
-        other => Err(format!(
-            "unknown suite `{other}`: expected all, boundary, error-free, fuzz, error-free-fuzz, or regress"
-        )),
     }
 }
 
@@ -472,27 +450,6 @@ fn run_diff_pg(
 }
 
 #[cfg(feature = "datafusion")]
-fn default_api_bin() -> PathBuf {
-    Path::new(CRATE_DIR).join("../.lake/build/bin/sqlemma-api")
-}
-
-#[cfg(feature = "datafusion")]
-fn suite_needs_sqlemma_api(suite: UnifiedSuite) -> bool {
-    matches!(
-        suite,
-        UnifiedSuite::Boundary
-            | UnifiedSuite::Fuzz
-            | UnifiedSuite::Chaos
-            | UnifiedSuite::ErrorFree
-            | UnifiedSuite::Falsify
-            | UnifiedSuite::Validate
-            | UnifiedSuite::Tpch
-            | UnifiedSuite::Slt
-            | UnifiedSuite::All
-    )
-}
-
-#[cfg(feature = "datafusion")]
 fn build_datafusion_engine(args: &DiffArgs, needs_api: bool) -> Result<DataFusionEngine> {
     if needs_api {
         let bin = args.api_bin.clone().unwrap_or_else(default_api_bin);
@@ -505,156 +462,6 @@ fn build_datafusion_engine(args: &DiffArgs, needs_api: bool) -> Result<DataFusio
         DataFusionEngine::with_sqlemma_api(&bin).context("failed to initialize DataFusionEngine")
     } else {
         DataFusionEngine::new().context("failed to initialize DataFusionEngine")
-    }
-}
-
-#[cfg(not(feature = "datafusion"))]
-fn datafusion_feature_error() -> anyhow::Error {
-    anyhow::anyhow!(
-        "engine `datafusion` requires building conformance with `--features datafusion` \
-         (e.g. `cargo run --release --features datafusion -- diff --engine datafusion ...`)"
-    )
-}
-
-#[cfg(feature = "datafusion")]
-#[allow(clippy::too_many_lines)]
-fn execute_single_suite<E: SqlEngine>(
-    engine: &mut E,
-    suite: UnifiedSuite,
-    args: &DiffArgs,
-) -> Result<bool> {
-    let caps = engine.capabilities();
-    let features = engine.features();
-    match suite {
-        UnifiedSuite::Boundary => {
-            if features.supports_standard_fixture() {
-                engine.load_standard_fixture()?;
-            }
-            let cases = boundary_cases(caps);
-            let report = diff_runner::run_three_way_suite(engine, &cases, args.fuel)?;
-            print!("{}", format_three_way_report("boundary", &report));
-            Ok(report.failures.is_empty())
-        }
-        UnifiedSuite::Fuzz => {
-            if features.supports_standard_fixture() {
-                engine.load_standard_fixture()?;
-            }
-            let cases = generate_fuzz_cases(caps, args.seed, args.count);
-            let report = diff_runner::run_three_way_suite(engine, &cases, args.fuel)?;
-            let label = format!("fuzz(seed={},n={})", args.seed, args.count);
-            print!("{}", format_three_way_report(&label, &report));
-            Ok(report.failures.is_empty())
-        }
-        UnifiedSuite::Chaos => {
-            if features.supports_standard_fixture() {
-                engine.load_standard_fixture()?;
-            }
-            let cases = generate_chaos_cases(caps, args.seed, args.count);
-            let report = diff_runner::run_three_way_suite(engine, &cases, args.fuel)?;
-            let label = format!("chaos(seed={},n={})", args.seed, args.count);
-            print!("{}", format_three_way_report(&label, &report));
-            Ok(report.failures.is_empty())
-        }
-        UnifiedSuite::ErrorFree => {
-            if features.supports_standard_fixture() {
-                engine.load_standard_fixture()?;
-            }
-            let cases = generate_error_free_cases(caps, args.seed, args.count);
-            let report = diff_runner::run_three_way_suite(engine, &cases, args.fuel)?;
-            let label = format!("error-free(seed={},n={})", args.seed, args.count);
-            print!("{}", format_three_way_report(&label, &report));
-            Ok(report.failures.is_empty())
-        }
-        UnifiedSuite::OptDiff => {
-            if features.supports_standard_fixture() {
-                engine.load_standard_fixture()?;
-            }
-            let mut cases = boundary_cases(caps);
-            cases.extend(generate_fuzz_cases(caps, args.seed, args.count));
-            cases.extend(generate_chaos_cases(caps, args.seed, args.count / 2));
-            let report = diff_runner::run_opt_diff_suite(engine, &cases)?;
-            print!("{}", format_opt_diff_report("opt-diff", &report));
-            Ok(report.findings.is_empty())
-        }
-        UnifiedSuite::Probes => {
-            if features.supports_standard_fixture() {
-                engine.load_standard_fixture()?;
-            }
-            let cases = targeted_optimizer_bug_probes(caps);
-            let report = diff_runner::run_opt_diff_suite(engine, &cases)?;
-            print!("{}", format_opt_diff_report("probes", &report));
-            Ok(report.findings.is_empty())
-        }
-        UnifiedSuite::Falsify => {
-            if features.supports_standard_fixture() {
-                engine.load_standard_fixture()?;
-            }
-            let mut cases = boundary_cases(caps);
-            cases.extend(generate_fuzz_cases(caps, args.seed, args.count));
-            let report = diff_runner::run_rule_falsify_suite(engine, &cases)?;
-            print!("{}", format_rule_falsify_report("falsify", &report));
-            Ok(report.failures.is_empty())
-        }
-        UnifiedSuite::Validate => {
-            if features.supports_standard_fixture() {
-                engine.load_standard_fixture()?;
-            }
-            let mut cases = boundary_cases(caps);
-            cases.extend(generate_fuzz_cases(caps, args.seed, args.count));
-            let report = diff_runner::run_validate_suite(engine, &cases, args.fuel)?;
-            print!("{}", format_validator_report("validate", &report));
-            Ok(report.errors.is_empty())
-        }
-        UnifiedSuite::Tpch => {
-            let tpc_root = Path::new(CRATE_DIR).join(TPC_ROOT);
-            let report = diff_runner::run_tpch_suite(engine, &tpc_root, false, args.fuel)?;
-            print!("{}", format_tpch_report("tpch-22", &report));
-            Ok(report.sqlemma_failures.is_empty() && report.opt_diff.findings.is_empty())
-        }
-        UnifiedSuite::Slt => {
-            let crate_dir = Path::new(CRATE_DIR);
-            let files = list_file(&crate_dir.join("smoke.txt"))?;
-            let suite_root = suite_root();
-            let report = diff_runner::run_slt_suite(
-                engine,
-                &suite_root,
-                &files,
-                args.slt_max_per_file,
-                args.fuel,
-            )?;
-            print!("{}", format_slt_report(&report));
-            Ok(report.sqlemma_failures.is_empty() && report.opt_diff_findings.is_empty())
-        }
-        UnifiedSuite::All => {
-            let mut ok = true;
-            if features.supports_sqlemma_exec() || features.supports_rewrite() {
-                for sub in [
-                    UnifiedSuite::Boundary,
-                    UnifiedSuite::Fuzz,
-                    UnifiedSuite::Chaos,
-                    UnifiedSuite::ErrorFree,
-                ] {
-                    ok &= execute_single_suite(engine, sub, args)?;
-                }
-            }
-            if features.supports_unoptimized() {
-                ok &= execute_single_suite(engine, UnifiedSuite::OptDiff, args)?;
-                ok &= execute_single_suite(engine, UnifiedSuite::Probes, args)?;
-            }
-            if features.supports_rule_falsify() {
-                ok &= execute_single_suite(engine, UnifiedSuite::Falsify, args)?;
-            }
-            if features.supports_validate_builtin() {
-                ok &= execute_single_suite(engine, UnifiedSuite::Validate, args)?;
-            }
-            if features.supports_tpch_fixture() {
-                ok &= execute_single_suite(engine, UnifiedSuite::Tpch, args)?;
-            }
-            if features.supports_unoptimized() || features.supports_rewrite() {
-                ok &= execute_single_suite(engine, UnifiedSuite::Slt, args)?;
-            }
-            Ok(ok)
-        }
     }
 }
 
@@ -671,14 +478,29 @@ fn run_unified_diff(args: &DiffArgs) -> Result<ExitCode> {
         #[cfg(feature = "datafusion")]
         EngineChoice::Datafusion => {
             let started = Instant::now();
-            let needs_api = suite_needs_sqlemma_api(args.suite);
-            let mut engine = build_datafusion_engine(args, needs_api)?;
-            let passed = execute_single_suite(&mut engine, args.suite, args)?;
+            let suite: SuiteKind = args.suite.into();
+            let mut engine = build_datafusion_engine(args, suite.needs_sqlemma_api())?;
+            let crate_dir = Path::new(CRATE_DIR);
+            let tpc_root = crate_dir.join(TPC_ROOT);
+            let slt_root = crate_dir.join(SUITE_ROOT);
+            let cfg = SuiteConfig {
+                seed: args.seed,
+                count: args.count,
+                slt_max_per_file: args.slt_max_per_file,
+                fuel: args.fuel,
+                crate_dir,
+                tpc_root: &tpc_root,
+                slt_root: &slt_root,
+            };
+            let passed = execute_suite(&mut engine, suite, &cfg)?;
             print_wall_time(started);
             Ok(exit_code(passed))
         }
         #[cfg(not(feature = "datafusion"))]
-        EngineChoice::Datafusion => Err(datafusion_feature_error()),
+        EngineChoice::Datafusion => bail!(
+            "engine `datafusion` requires building conformance with `--features datafusion` \
+             (e.g. `cargo run --release --features datafusion -- diff --engine datafusion ...`)"
+        ),
     }
 }
 
@@ -710,582 +532,6 @@ fn run_tpc(args: &EngineArgs) -> Result<ExitCode> {
     print!("{}", tpc::render(&reports, "testdata/lingo-db"));
     print_wall_time(started);
     Ok(exit_code(reports.iter().all(|r| r.fails() == 0)))
-}
-
-/// `check`: the run, its report, and the baseline ratchet.
-fn run_check(run: &RunArgs, update_baseline: bool, allow_reason_shift: bool) -> Result<ExitCode> {
-    let started = Instant::now();
-    start_runner(&run.runner, run.timeout, run.max_rows)?;
-    let selection = Selection::of(run, false)?;
-    let exclusions = selection.exclusions()?;
-    let suite = suite_root();
-    // Larger files first, so the run does not end waiting for one.
-    let mut order = selection.files.clone();
-    order.sort_by_cached_key(|f| {
-        std::cmp::Reverse(std::fs::metadata(suite.join(f)).map_or(0, |m| m.len()))
-    });
-    let planned = plan(&order);
-    let watch = Watch::<()> {
-        started,
-        deadline: None,
-        results: None,
-        recorded: Mutex::new(BTreeMap::new()),
-        estimator: Estimator {
-            run: planned.iter().map(|(p, _)| p.clone()).collect(),
-            earlier: Vec::new(),
-            jobs: run.jobs.max(1),
-        },
-    };
-    let ran = run_files(
-        &order,
-        Vec::new(),
-        &exclusions,
-        |file: &str| read_file(&suite.join(file)),
-        || run.engine(),
-        &Check,
-        &Options {
-            jobs: run.jobs.max(1),
-            queries_per_unit: QUERIES_PER_UNIT,
-            every: Some(PROGRESS_EVERY),
-        },
-        &watch,
-    )?;
-    let mut runs = ran.runs;
-    runs.sort_by(|a, b| a.file.cmp(&b.file));
-    let baseline_path = Path::new(CRATE_DIR).join("baseline.toml");
-    let baseline = Baseline::load(&baseline_path)?;
-    let regressions = baseline.regressions_with(&runs, run.full, allow_reason_shift);
-    print!("{}", check::render(&runs, &regressions));
-    print_wall_time(started);
-    // A fail does not stop the update: the baseline is a ratchet whatever else fails, and the run
-    // still exits nonzero below.
-    if update_baseline {
-        baseline
-            .raised(&runs, run.full, allow_reason_shift)?
-            .save(&baseline_path)?;
-        println!("baseline updated");
-    }
-    Ok(exit_code(check::passed(&runs, &regressions)))
-}
-
-/// Whether a hand-written `boundary_cases()` entry is a valid query for `falsify --fuzz`
-/// (excluding negative front-end tests like ambiguous `ORDER BY` that intentionally return
-/// `Reject::Fail` in `diff-pg`).
-fn is_falsifiable_boundary_case(case: &DiffCase) -> bool {
-    if !case.params.is_empty() {
-        return false;
-    }
-    let mut cat = Catalog::default();
-    for stmt_sql in &case.setup {
-        let Ok(stmt) = parse_statement(stmt_sql) else {
-            return false;
-        };
-        if let Action::Apply { edit, .. } = plan_statement(&cat, &stmt).action {
-            cat.apply(edit);
-        }
-    }
-    !matches!(
-        parse_statement(&case.query).and_then(|s| query_of(&cat, &s)),
-        Err(Reject::Fail(_))
-    )
-}
-
-/// `falsify --fuzz`: runs boundary, error-free, and chaos-fuzzed queries through `falsify`.
-fn run_falsify_fuzz(
-    run: &RunArgs,
-    seed: u64,
-    count: usize,
-    falsify_rows: u64,
-    probes: Option<&str>,
-) -> Result<ExitCode> {
-    let started = Instant::now();
-    let registry = start_runner(&run.runner, run.timeout, run.max_rows)?.probe_names()?;
-    let filter = probes.map(|p| select_probes(p, &registry)).transpose()?;
-    let scope = filter
-        .as_ref()
-        .map(|selected| falsify::scope_line(selected, registry.len()));
-    let mut cases: Vec<DiffCase> = postgres::boundary_cases()
-        .into_iter()
-        .filter(is_falsifiable_boundary_case)
-        .collect();
-    cases.extend(
-        postgres::error_free_cases()
-            .into_iter()
-            .filter(is_falsifiable_boundary_case),
-    );
-    cases.extend(postgres::falsify_chaos_cases(seed, count));
-    eprint!("{}", scope.as_deref().unwrap_or_default());
-    let report = falsify::run_fuzz_cases(
-        &cases,
-        run.jobs.max(1),
-        falsify_rows,
-        filter.as_deref(),
-        || run.engine(),
-    );
-    if let Some(scope) = scope.as_deref() {
-        print!("{scope}");
-    }
-    print!("{}", falsify::render_fuzz(&report));
-    println!("seed                 {seed}");
-    println!("chaos count          {count}");
-    println!("row limit            {falsify_rows}");
-    if let Some(scope) = scope.as_deref() {
-        print!("{scope}");
-    }
-    print_wall_time(started);
-    Ok(exit_code(falsify::fuzz_passed(&report)))
-}
-
-/// `falsify`: the run, resumed from and kept in a results file if asked, and its verdict.
-fn run_falsify(
-    run: &RunArgs,
-    stratified: bool,
-    falsify_rows: u64,
-    results: Option<PathBuf>,
-    time_budget: Option<Duration>,
-    probes: Option<&str>,
-) -> Result<ExitCode> {
-    let started = Instant::now();
-    let deadline = time_budget.map(|b| started + b);
-    let registry = start_runner(&run.runner, run.timeout, run.max_rows)?.probe_names()?;
-    let filter = probes.map(|p| select_probes(p, &registry)).transpose()?;
-    let selection = Selection::of(run, stratified)?;
-    let exclusions = selection.exclusions()?;
-    let suite = suite_root();
-    let path = results
-        .or_else(|| time_budget.map(|_| default_results_path(&selection, filter.as_deref())));
-    let opened = match &path {
-        Some(path) => {
-            let fingerprint =
-                fingerprint(run, falsify_rows, &registry, filter.as_ref(), &selection)?;
-            Some(open_results(path, &fingerprint)?)
-        }
-        None => None,
-    };
-    let recorded = selected_records(opened.as_ref(), &selection.files);
-    // A file recorded complete is not run again.
-    let to_run: Vec<String> = selection
-        .files
-        .iter()
-        .filter(|f| !recorded.get(*f).is_some_and(|p| p.progress.complete()))
-        .cloned()
-        .collect();
-    let planned = cheap_first(&to_run);
-    let order: Vec<String> = planned.iter().map(|p| p.name.clone()).collect();
-    let earlier = earlier_files(&recorded);
-    let jobs = run.jobs.max(1);
-    let scope = filter
-        .as_ref()
-        .map(|selected| falsify::scope_line(selected, registry.len()));
-    if let Some(path) = &path {
-        let done = earlier.len();
-        let (selected, part) = (selection.files.len(), recorded.len() - done);
-        let path = path.display();
-        eprintln!(
-            "results file {path}: {done} of {selected} files recorded complete, {part} in part"
-        );
-    }
-    eprint!("{}", scope.as_deref().unwrap_or_default());
-    let watch = Watch {
-        started,
-        deadline,
-        results: opened.as_ref(),
-        recorded: Mutex::new(recorded.clone()),
-        estimator: Estimator {
-            run: planned,
-            earlier,
-            jobs,
-        },
-    };
-    let mode = Falsify {
-        max_rows: falsify_rows,
-        probes: filter.clone(),
-    };
-    let resume = order.iter().map(|f| recorded.get(f).cloned()).collect();
-    let ran = run_files(
-        &order,
-        resume,
-        &exclusions,
-        |file: &str| read_file(&suite.join(file)),
-        || run.engine(),
-        &mode,
-        &Options {
-            jobs,
-            queries_per_unit: FALSIFY_QUERIES_PER_UNIT,
-            every: Some(PROGRESS_EVERY),
-        },
-        &watch,
-    )?;
-    // Without a results file, the run's own results; with one, every selected file's last
-    // record, this run's and earlier runs', which is what one uninterrupted run would give.
-    let (complete_runs, partial_runs) = if opened.is_some() {
-        let now = watch.recorded.into_inner();
-        split_recorded(
-            &selection.files,
-            &now.unwrap_or_else(PoisonError::into_inner),
-        )
-    } else {
-        let mut runs = ran.runs;
-        runs.sort_by(|a, b| a.file.cmp(&b.file));
-        (runs, Vec::new())
-    };
-    let report = Report {
-        started,
-        falsify_rows,
-        scope: scope.as_deref(),
-    };
-    if ran.unfinished.is_empty()
-        && partial_runs.is_empty()
-        && complete_runs.len() == selection.files.len()
-    {
-        report.finished(&complete_runs);
-        return Ok(exit_code(falsify::passed(&complete_runs)));
-    }
-    Ok(report.unfinished(
-        &complete_runs,
-        &partial_runs,
-        selection.files.len(),
-        time_budget,
-        path.as_deref(),
-    ))
-}
-
-/// The files ordered cheap first, so that a run stopped early has covered most of the corpus,
-/// and its progress shows the cost of every directory soon: by `Work::cost`, then by name, so
-/// the order is deterministic. The order changes no result.
-fn cheap_first(files: &[String]) -> Vec<Planned> {
-    let counting = Instant::now();
-    let mut planned = plan(files);
-    planned.sort_by(|(a, wa), (b, wb)| wa.cost().cmp(&wb.cost()).then(a.name.cmp(&b.name)));
-    eprintln!(
-        "{} files to run, {} query records, counted in {:.1} s",
-        planned.len(),
-        planned.iter().map(|(p, _)| p.weight).sum::<u64>(),
-        counting.elapsed().as_secs_f64()
-    );
-    planned.into_iter().map(|(p, _)| p).collect()
-}
-
-/// The files recorded complete before this run, for the estimate.
-fn earlier_files(recorded: &BTreeMap<String, Partial<Falsified>>) -> Vec<Earlier> {
-    recorded
-        .iter()
-        .filter(|(_, p)| p.progress.complete())
-        .map(|(f, p)| Earlier {
-            name: f.clone(),
-            weight: read_work(f).queries,
-            seconds: p.progress.seconds,
-        })
-        .collect()
-}
-
-/// Opens a results file, printing what opening it found worth saying.
-fn open_results(path: &Path, fingerprint: &Fingerprint) -> Result<Results<Falsified>> {
-    let opened = Results::<Falsified>::open(path, fingerprint)?;
-    for note in &opened.notes {
-        eprintln!("note: {note}");
-    }
-    Ok(opened)
-}
-
-/// The records of the selected files in a results file, if any.
-fn selected_records(
-    opened: Option<&Results<Falsified>>,
-    files: &[String],
-) -> BTreeMap<String, Partial<Falsified>> {
-    opened.map_or_else(BTreeMap::new, |r| {
-        r.recorded
-            .iter()
-            .filter(|(f, _)| files.contains(f))
-            .map(|(f, p)| (f.clone(), p.clone()))
-            .collect()
-    })
-}
-
-/// A file recorded part of: its result so far, the jobs counted, and its jobs.
-type PartRun = (FileRun<Falsified>, usize, usize);
-
-/// The selected files' recorded results, complete and partial, in file order.
-fn split_recorded(
-    files: &[String],
-    recorded: &BTreeMap<String, Partial<Falsified>>,
-) -> (Vec<FileRun<Falsified>>, Vec<PartRun>) {
-    let mut complete = Vec::new();
-    let mut partial = Vec::new();
-    for file in files {
-        if let Some(p) = recorded.get(file) {
-            let run = FileRun {
-                file: file.clone(),
-                result: p.result.clone(),
-                found: p.found.clone(),
-            };
-            if p.progress.complete() {
-                complete.push(run);
-            } else {
-                partial.push((run, p.progress.counted(), p.progress.jobs));
-            }
-        }
-    }
-    (complete, partial)
-}
-
-/// How a falsification run's report is printed.
-struct Report<'a> {
-    started: Instant,
-    falsify_rows: u64,
-    /// What a filtered run covers (`falsify::scope_line`), printed first and last.
-    scope: Option<&'a str>,
-}
-
-impl Report<'_> {
-    /// The report of a run where every selected file is done.
-    fn finished(&self, runs: &[FileRun<Falsified>]) {
-        if let Some(scope) = self.scope {
-            print!("{scope}");
-        }
-        print!("{}", falsify::render(runs));
-        println!("row limit            {}", self.falsify_rows);
-        if let Some(scope) = self.scope {
-            print!("{scope}");
-        }
-        print_wall_time(self.started);
-    }
-
-    /// The report of a run whose time budget ran out: what is known so far, never as a pass,
-    /// and how to continue. Exits 1 if something was found, else [`EXIT_UNFINISHED`].
-    fn unfinished(
-        &self,
-        complete_runs: &[FileRun<Falsified>],
-        partial_runs: &[PartRun],
-        selected: usize,
-        time_budget: Option<Duration>,
-        path: Option<&Path>,
-    ) -> ExitCode {
-        let falsify_rows = self.falsify_rows;
-        let scope = self.scope;
-        let started = self.started;
-        let mut so_far = complete_runs.to_vec();
-        so_far.extend(partial_runs.iter().map(|(r, _, _)| r.clone()));
-        so_far.sort_by(|a, b| a.file.cmp(&b.file));
-        println!(
-            "falsify NOT FINISHED: the time budget ({}) ran out with {} of {} selected files done; \
-         this is not a verdict",
-            time_budget.map_or_else(|| "none".to_owned(), show_duration),
-            complete_runs.len(),
-            selected
-        );
-        if let Some(scope) = scope {
-            print!("{scope}");
-        }
-        println!("\nwhat the done and partly done files found so far:");
-        print!("{}", falsify::render(&so_far));
-        println!("row limit            {falsify_rows}");
-        if !partial_runs.is_empty() {
-            let shown: Vec<String> = partial_runs
-                .iter()
-                .map(|(r, counted, jobs)| format!("{} ({counted}/{jobs} queries)", r.file))
-                .collect();
-            println!("partly done (kept, resumed next run): {}", shown.join(", "));
-        }
-        let not_started = selected - complete_runs.len() - partial_runs.len();
-        println!("not started: {not_started} files");
-        if let Some(path) = path {
-            println!("results kept in {}", path.display());
-        }
-        let args: Vec<String> = std::env::args().skip(1).collect();
-        println!(
-            "to continue, run the same command again: cargo run --release -- {}",
-            args.join(" ")
-        );
-        print_wall_time(started);
-        if falsify::passed(&so_far) {
-            ExitCode::from(EXIT_UNFINISHED)
-        } else {
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// What a run tells its caller: it stops at the deadline, keeps every file's state in the
-/// results file (and in memory), prints a line per finished file and the progress report.
-struct Watch<'a, F> {
-    started: Instant,
-    deadline: Option<Instant>,
-    results: Option<&'a Results<F>>,
-    /// The last state of every file, recorded before this run or by it.
-    recorded: Mutex<BTreeMap<String, Partial<F>>>,
-    estimator: Estimator,
-}
-
-impl<F> Observer<F> for Watch<'_, F>
-where
-    F: serde::Serialize + serde::de::DeserializeOwned + Clone + PartialEq + Send + Sync,
-{
-    fn stop(&self) -> bool {
-        self.deadline.is_some_and(|d| Instant::now() >= d)
-    }
-
-    fn record(&self, state: &FileState<'_, F>) -> Result<(), String> {
-        if let Some(results) = self.results {
-            results.append(state).map_err(|e| e.to_string())?;
-            self.recorded
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(
-                    state.file.to_owned(),
-                    Partial {
-                        result: state.result.clone(),
-                        found: state.found.clone(),
-                        progress: state.progress.clone(),
-                    },
-                );
-        }
-        if state.progress.complete() {
-            eprintln!(
-                "[{:>6.1} s] {}",
-                self.started.elapsed().as_secs_f64(),
-                state.file
-            );
-        }
-        Ok(())
-    }
-
-    fn note(&self, message: &str) {
-        eprintln!("note: {message}");
-    }
-
-    fn tick(&self, progress: &Progress) {
-        eprint!(
-            "{}",
-            self.estimator.render(progress.elapsed, &progress.files)
-        );
-    }
-}
-
-/// The files a run selected: named on the command line, the smoke set, the stratified
-/// falsification corpus, or the whole corpus.
-struct Selection {
-    files: Vec<String>,
-    /// `full`, `stratified`, `smoke` or `files`, for the default results file's name.
-    kind: &'static str,
-    full: bool,
-}
-
-impl Selection {
-    fn of(run: &RunArgs, stratified: bool) -> Result<Selection> {
-        let crate_dir = Path::new(CRATE_DIR);
-        let (files, kind) = if !run.files.is_empty() {
-            let files = run
-                .files
-                .iter()
-                .map(|f| normalize(f))
-                .collect::<Result<Vec<_>, _>>()?;
-            (files, "files")
-        } else if run.full {
-            (corpus_files(&suite_root())?, "full")
-        } else if stratified {
-            (list_file(&crate_dir.join("falsify.txt"))?, "stratified")
-        } else {
-            (list_file(&crate_dir.join("smoke.txt"))?, "smoke")
-        };
-        if files.is_empty() {
-            bail!("no test files to run");
-        }
-        Ok(Selection {
-            files,
-            kind,
-            full: run.full,
-        })
-    }
-
-    /// `exclusions.toml`, checked against the corpus on a full run.
-    fn exclusions(&self) -> Result<Exclusions> {
-        let exclusions = load_exclusions(&exclusions_path())?;
-        if self.full
-            && let Some(file) = exclusions.keys().find(|f| !self.files.contains(f))
-        {
-            bail!("exclusions.toml names {file}, which is not in the corpus");
-        }
-        Ok(exclusions)
-    }
-}
-
-fn suite_root() -> PathBuf {
-    Path::new(CRATE_DIR).join(SUITE_ROOT)
-}
-
-fn exclusions_path() -> PathBuf {
-    Path::new(CRATE_DIR).join("exclusions.toml")
-}
-
-/// The work of a file, counted before the run (`Work::of`); none if it cannot be read, which
-/// the run itself then reports.
-fn read_work(file: &str) -> Work {
-    read_file(&suite_root().join(file)).map_or_else(|_| Work::default(), |r| Work::of(&r))
-}
-
-/// The files, each with its weight for the progress estimate and its work.
-fn plan(files: &[String]) -> Vec<(Planned, Work)> {
-    files
-        .iter()
-        .map(|f| {
-            let work = read_work(f);
-            let planned = Planned {
-                name: f.clone(),
-                weight: work.queries,
-            };
-            (planned, work)
-        })
-        .collect()
-}
-
-/// Where `--time-budget` keeps results when `--results` names no file: one file per selection
-/// and probe filter, under the workspace's `target/`.
-fn default_results_path(selection: &Selection, filter: Option<&[String]>) -> PathBuf {
-    let short = |hash: String| hash.chars().take(8).collect::<String>();
-    let mut name = selection.kind.to_owned();
-    if selection.kind == "files" {
-        name.push('-');
-        name.push_str(&short(md5_of_names(&selection.files)));
-    }
-    if let Some(filter) = filter {
-        name.push_str("-probes-");
-        name.push_str(&short(md5_of_names(filter)));
-    }
-    Path::new(CRATE_DIR)
-        .join("../target/falsify")
-        .join(format!("{name}.jsonl"))
-}
-
-/// The fingerprint of a falsification run (`conformance::slt::checkpoint`).
-fn fingerprint(
-    run: &RunArgs,
-    falsify_rows: u64,
-    registry: &[String],
-    filter: Option<&Vec<String>>,
-    selection: &Selection,
-) -> Result<Fingerprint> {
-    let hash_file = |path: &Path| -> Result<String> {
-        let bytes =
-            std::fs::read(path).with_context(|| format!("cannot read {}", path.display()))?;
-        Ok(md5_hex(&bytes))
-    };
-    let harness = std::env::current_exe().context("cannot find the harness binary")?;
-    Ok(Fingerprint {
-        format: FORMAT,
-        protocol: PROTOCOL_VERSION,
-        runner: hash_file(&run.runner)?,
-        harness: hash_file(&harness)?,
-        registry: md5_of_names(registry),
-        registry_size: registry.len(),
-        probes: filter.cloned(),
-        falsify_rows,
-        max_rows: run.max_rows,
-        timeout: run.timeout,
-        exclusions: hash_file(&exclusions_path())?,
-        selection: md5_of_names(&selection.files),
-        files: selection.files.len(),
-    })
 }
 
 fn exit_code(passed: bool) -> ExitCode {
@@ -1321,32 +567,5 @@ mod tests {
         assert!(parse_duration("m").is_err());
         assert!(parse_duration("5x").is_err());
         assert!(parse_duration("").is_err());
-    }
-
-    #[test]
-    fn stratified_falsify_list_is_valid_unique_and_covers_smoke() {
-        let crate_dir = Path::new(CRATE_DIR);
-        let smoke = list_file(&crate_dir.join("smoke.txt")).unwrap();
-        let stratified = list_file(&crate_dir.join("falsify.txt")).unwrap();
-        let unique: std::collections::BTreeSet<&str> =
-            stratified.iter().map(String::as_str).collect();
-        assert_eq!(
-            unique.len(),
-            stratified.len(),
-            "falsify.txt has duplicate entries"
-        );
-        for file in &smoke {
-            assert!(
-                unique.contains(file.as_str()),
-                "falsify.txt is missing smoke file {file}"
-            );
-        }
-        let suite = suite_root();
-        for file in &stratified {
-            assert!(
-                suite.join(file).is_file(),
-                "falsify.txt names missing file {file}"
-            );
-        }
     }
 }

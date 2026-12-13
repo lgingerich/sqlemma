@@ -5,8 +5,8 @@ public import Sqlemma.Analyses.KeysSound
 public import Sqlemma.Core.Bag
 public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.JoinRows
+public import Sqlemma.Laws.Eval
 public import Sqlemma.Laws.Subst
-public import Sqlemma.Rewrite.Aggregate
 public import Sqlemma.Rewrite.Window
 
 /-!
@@ -229,16 +229,6 @@ private theorem zipWith_append_nil {s : Schema D} :
 
 /-! ## `window_nil` -/
 
-private theorem evalEs_toExprsNil {M : Model D} {Γ : Ctx D} {s : Schema D} (ρ : Valuation D Γ)
-    (r : Row D s) :
-    {ks : Schema D} → (cols : Cols s ks) →
-    evalEs M (.row r ρ) (cols.toExprsNil (Γ := Γ)) = Outcomes.pure (Row.append (r.select cols) .nil)
-  | [], .nil => rfl
-  | _ :: _, .cons c cs => by
-    simp only [Cols.toExprsNil, evalEs, evalE, Valuation.lookup, Row.select, Row.append,
-      evalEs_toExprsNil ρ r cs, Outcomes.both_pure_right, Outcomes.bind_pure]
-    rfl
-
 private theorem row_append_nil_eq_cast :
     {s : Schema D} → (r : Row D s) → Row.append r .nil = (List.append_nil s).symm ▸ r
   | [], .nil => rfl
@@ -438,36 +428,11 @@ private theorem project_drop_window_rel [LawfulDialect D] {C : List (Constraint 
         evalEs M (.row row ρ) (es.rename (Ren.mapHead Col.inl))) =
       (overLists b fun xs => evalWinCalls M.env (enumRows xs) calls).bind fun _ =>
         evalBagMap b (fun r => evalEs M (.row r ρ) es) := by
+    rw [bind_overLists, bind_overLists]
     ext o
-    constructor
-    · rintro (⟨rfl, xs, hxs, herr⟩ | ⟨b', ⟨xs, hxs, hb'⟩, ho⟩)
-      · have hmem : .error () ∈ ((evalWinCalls M.env (enumRows xs) calls).map fun wrows =>
-            (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind
-              (fun b' => evalBagMap b' fun row =>
-                evalEs M (.row row ρ) (es.rename (Ren.mapHead Col.inl))) :=
-          Or.inl ⟨rfl, herr⟩
-        rw [hbind xs hxs] at hmem
-        rcases hmem with ⟨_, h1⟩ | ⟨w, hw, h2⟩
-        · exact Or.inl ⟨rfl, xs, hxs, h1⟩
-        · exact Or.inr ⟨w, ⟨xs, hxs, hw⟩, h2⟩
-      · have hmem : o ∈ ((evalWinCalls M.env (enumRows xs) calls).map fun wrows =>
-            (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind
-              (fun b' => evalBagMap b' fun row =>
-                evalEs M (.row row ρ) (es.rename (Ren.mapHead Col.inl))) :=
-          Or.inr ⟨b', hb', ho⟩
-        rw [hbind xs hxs] at hmem
-        rcases hmem with ⟨rfl, h1⟩ | ⟨w, hw, h2⟩
-        · exact Or.inl ⟨rfl, xs, hxs, h1⟩
-        · exact Or.inr ⟨w, ⟨xs, hxs, hw⟩, h2⟩
-    · rintro (⟨rfl, xs, hxs, herr⟩ | ⟨w, ⟨xs, hxs, hw⟩, ho⟩)
-      · exact Or.inl ⟨rfl, xs, hxs, ⟨.error (), herr, rfl⟩⟩
-      · have hmem : o ∈ (evalWinCalls M.env (enumRows xs) calls).bind fun _ =>
-            evalBagMap b (fun r => evalEs M (.row r ρ) es) :=
-          Or.inr ⟨w, hw, ho⟩
-        rw [← hbind xs hxs] at hmem
-        rcases hmem with ⟨rfl, h1⟩ | ⟨b', hb', h2⟩
-        · exact Or.inl ⟨rfl, xs, hxs, h1⟩
-        · exact Or.inr ⟨b', ⟨xs, hxs, hb'⟩, h2⟩
+    simp only [overLists, Set.mem_ofPred_eq]
+    exact ⟨fun ⟨xs, hxs, ho⟩ => ⟨xs, hxs, hbind xs hxs ▸ ho⟩,
+      fun ⟨xs, hxs, ho⟩ => ⟨xs, hxs, (hbind xs hxs).symm ▸ ho⟩⟩
   rw [hlhs]
   have hne : (overLists b fun xs => evalWinCalls M.env (enumRows xs) calls).Nonempty := by
     obtain ⟨r, hr⟩ := evalWinCalls_nonempty M.env (enumRows b.toList) calls
@@ -808,45 +773,6 @@ private theorem fst_mem_of_ok_mem_evalWinPart {env : D.Env} {s : Schema D} {ret 
     rw [← Multiset.map_coe, ← Multiset.map_coe, hperm]
   exact Multiset.mem_coe.mp (hmp ▸ Multiset.mem_coe.mpr hp1)
 
-private theorem exists_perm_of_perm_map {α β : Type} (f : α → β) :
-    ∀ {l : List β} {xs : List α}, l.Perm (xs.map f) →
-      ∃ orig : List α, orig.Perm xs ∧ l = orig.map f := by
-  intro l xs h
-  suffices ∀ {l₁ l₂ : List β}, l₁.Perm l₂ → ∀ {xs : List α}, l₂ = xs.map f →
-      ∃ orig : List α, orig.Perm xs ∧ l₁ = orig.map f from this h rfl
-  intro l₁ l₂ hp
-  induction hp with
-  | nil =>
-    intro xs hxs
-    cases xs with
-    | nil => exact ⟨[], .nil, rfl⟩
-    | cons _ _ => cases hxs
-  | @cons a l₁ l₂ _ ih =>
-    intro xs hxs
-    cases xs with
-    | nil => cases hxs
-    | cons x xs' =>
-      simp only [List.map_cons, List.cons.injEq] at hxs
-      obtain ⟨rfl, htail⟩ := hxs
-      obtain ⟨orig, horig, rfl⟩ := ih htail
-      exact ⟨x :: orig, .cons x horig, rfl⟩
-  | @swap a b l =>
-    intro xs hxs
-    cases xs with
-    | nil => cases hxs
-    | cons x xs₁ =>
-      cases xs₁ with
-      | nil => cases hxs
-      | cons y zs =>
-        simp only [List.map_cons, List.cons.injEq] at hxs
-        obtain ⟨rfl, rfl, rfl⟩ := hxs
-        exact ⟨y :: x :: zs, List.Perm.swap x y zs, rfl⟩
-  | trans _ _ ih₁ ih₂ =>
-    intro xs hxs
-    obtain ⟨orig₂, horig₂, h2⟩ := ih₂ hxs
-    obtain ⟨orig₁, horig₁, h1⟩ := ih₁ h2
-    exact ⟨orig₁, horig₁.trans horig₂, h1⟩
-
 private theorem evalWinPart_map_fst (env : D.Env) {s : Schema D} {ret : D.Ty}
     (call : WinCall D s ret) (part : List (Nat × Row D s)) (φ : Nat → Nat) :
     evalWinPart env call (part.map (Prod.map φ id)) =
@@ -854,8 +780,9 @@ private theorem evalWinPart_map_fst (env : D.Env) {s : Schema D} {ret : D.Ty}
   ext o
   constructor
   · rintro ⟨sorted, hperm, hpw, rfl⟩
-    obtain ⟨orig, horig_perm, rfl⟩ :=
-      exists_perm_of_perm_map (Prod.map φ id) (Multiset.coe_eq_coe.mp hperm)
+    obtain ⟨orig, rfl, horig_perm⟩ :=
+      (congrFun (congrFun (List.eq_map_comp_perm (Prod.map φ id)) sorted) part).mpr
+        (Multiset.coe_eq_coe.mp hperm)
     refine ⟨evalWinPartition env call orig, ⟨orig, Multiset.coe_eq_coe.mpr horig_perm, ?_, rfl⟩, ?_⟩
     · have hpw' : (orig.map (Prod.map φ id)).Pairwise (fun a b => cmpRows call.orderBy a.2 b.2 ≠ .gt) := hpw
       rw [List.pairwise_map] at hpw'
@@ -1018,6 +945,169 @@ private theorem enumRows_fst_lt {α : Type} {xs : List α} {p : Nat × α} (h : 
     p.1 < xs.length := by
   simpa only [Nat.zero_add] using enumRowsAux_fst_lt 0 xs p h
 
+private theorem eq_of_fst_eq_of_nodup {α β : Type} :
+    ∀ {l : List (α × β)}, (l.map Prod.fst).Nodup →
+      ∀ a ∈ l, ∀ b ∈ l, a.1 = b.1 → a = b
+  | [], _, _, ha, _, _, _ => nomatch ha
+  | z :: zs, hnd, a, ha, b, hb, hab => by
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    rcases List.mem_cons.mp ha with rfl | ha' <;>
+      rcases List.mem_cons.mp hb with rfl | hb'
+    · rfl
+    · exact absurd (List.mem_map.mpr ⟨b, hb', hab.symm⟩) hnd.1
+    · exact absurd (List.mem_map.mpr ⟨a, ha', hab⟩) hnd.1
+    · exact eq_of_fst_eq_of_nodup hnd.2 a ha' b hb' hab
+
+private theorem exists_of_mem_forall₂_right {α β : Type} {R : α → β → Prop} :
+    ∀ {ks : List α} {ps : List β}, List.Forall₂ R ks ps →
+      ∀ p ∈ ps, ∃ k ∈ ks, R k p
+  | _, _, .nil, _, hp => nomatch hp
+  | _, _, .cons (a := k) hp hrest, p', hp' => by
+    rcases List.mem_cons.mp hp' with rfl | hp''
+    · exact ⟨k, List.mem_cons_self, hp⟩
+    · obtain ⟨k', hk', hpk'⟩ := exists_of_mem_forall₂_right hrest p' hp''
+      exact ⟨k', List.mem_cons_of_mem _ hk', hpk'⟩
+
+private theorem attachWinCol_filter_eq (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (keep : Row D s → Bool) (xs : List (Row D s))
+    (φ : Nat → Nat)
+    (hφ_eq : (enumRows (xs.filter keep)).map (Prod.map φ id) =
+      (enumRows xs).filter fun x => keep x.2)
+    (hφ_inj : ∀ i j, i < (xs.filter keep).length → j < (xs.filter keep).length → φ i = φ j → i = j)
+    (keepKey : RowKey D call.partSchema → Bool)
+    (hpart_drop : ∀ k, keepKey k = false →
+      ∀ x ∈ (enumRows xs).filter (fun x => Row.key (x.2.select call.partitionBy) == k),
+        keep x.2 = false)
+    {pkeys pkeysKeep : List (RowKey D call.partSchema)}
+    {partsFull partsKeep : List (List (Nat × Option (D.Val ret)))}
+    (hFull : List.Forall₂ (fun k p => .ok p ∈ evalWinPart env call
+      ((enumRows xs).filter fun x => Row.key (x.2.select call.partitionBy) == k)) pkeys partsFull)
+    (hKeep : List.Forall₂ (fun k p => .ok p ∈ evalWinPart env call
+      ((enumRows (xs.filter keep)).filter fun x => Row.key (x.2.select call.partitionBy) == k))
+      pkeysKeep partsKeep)
+    (hmatch : filterWith keepKey pkeys partsFull = partsKeep.map (List.map (Prod.map φ id))) :
+    filterWith keep xs (attachWinCol (enumRows xs) partsFull.flatten) =
+      attachWinCol (enumRows (xs.filter keep)) partsKeep.flatten := by
+  let indexed := enumRows xs
+  let xsKeep := xs.filter keep
+  let indexedKeep := enumRows xsKeep
+  let keptIndexed := indexed.filter fun x => keep x.2
+  let keyOf : Nat × Row D s → RowKey D call.partSchema :=
+    fun (_, r) => Row.key (r.select call.partitionBy)
+  let Ffull := fun k => evalWinPart env call (indexed.filter fun x => keyOf x == k)
+  let Fkeep := fun k => evalWinPart env call (indexedKeep.filter fun x => keyOf x == k)
+  rw [filterWith_attachWinCol]
+  change attachWinCol keptIndexed partsFull.flatten = attachWinCol indexedKeep partsKeep.flatten
+  dsimp only [keptIndexed, indexed, indexedKeep, xsKeep]
+  rw [← hφ_eq]
+  simp only [attachWinCol, List.map_map]
+  refine List.map_congr_left fun ⟨idx, r⟩ hmem => ?_
+  simp only [Function.comp_apply, Prod.map_fst]
+  have hidx_in_kept : (φ idx, r) ∈ keptIndexed := by
+    dsimp only [keptIndexed, indexed]
+    rw [← hφ_eq]
+    exact List.mem_map.mpr ⟨(idx, r), hmem, rfl⟩
+  have hidx_keep : keep r = true := (List.mem_filter.mp hidx_in_kept).2
+  have hidx_in_idx : (φ idx, r) ∈ indexed := (List.mem_filter.mp hidx_in_kept).1
+  have hdrop_disj : ∀ k p, keepKey k = false → .ok p ∈ Ffull k → ∀ q ∈ p, q.1 ≠ φ idx := by
+    intro k p hk hp q hq heq
+    obtain ⟨y, hy, hy1⟩ := List.mem_map.mp (fst_mem_of_ok_mem_evalWinPart hp q hq)
+    have hy_keep : keep y.2 = false := hpart_drop k hk y hy
+    have hy_eq : y = (φ idx, r) :=
+      eq_of_fst_eq_of_nodup (enumRows_map_fst_nodup xs) y (List.mem_filter.mp hy).1
+        (φ idx, r) hidx_in_idx (hy1.trans heq)
+    rw [hy_eq, hidx_keep] at hy_keep
+    cases hy_keep
+  have hfind_filter : ∀ {ks : List (RowKey D call.partSchema)}
+      {ps : List (List (Nat × Option (D.Val ret)))},
+      List.Forall₂ (fun k p => .ok p ∈ Ffull k) ks ps →
+      ps.flatten.find? (·.1 == φ idx) = (filterWith keepKey ks ps).flatten.find? (·.1 == φ idx) := by
+    intro ks ps hfa
+    induction hfa with
+    | nil => rfl
+    | @cons k p ks' ps' hp _ ih =>
+      simp only [List.flatten_cons, filterWith]
+      cases hk : keepKey k with
+      | false =>
+        simp only [Bool.false_eq_true, ↓reduceIte]
+        rw [find?_flatten_append_disjoint (φ idx) p ps'.flatten (hdrop_disj k p hk hp), ih]
+      | true =>
+        simp only [↓reduceIte, List.flatten_cons, List.find?_append, ih]
+  rw [hfind_filter hFull, hmatch, ← List.map_flatten]
+  have hidx_lt : idx < xsKeep.length := enumRows_fst_lt hmem
+  have hinj_all : ∀ q ∈ partsKeep.flatten, (φ q.1 == φ idx) = (q.1 == idx) := by
+    intro q hq
+    obtain ⟨part, hpart_mem, hq_part⟩ := List.mem_flatten.mp hq
+    obtain ⟨_, _, hpart_ok⟩ := exists_of_mem_forall₂_right hKeep part hpart_mem
+    obtain ⟨y, hy, hy1⟩ := List.mem_map.mp (fst_mem_of_ok_mem_evalWinPart hpart_ok q hq_part)
+    have hq_lt : q.1 < xsKeep.length := by
+      rw [← hy1]
+      exact enumRows_fst_lt (List.mem_filter.mp hy).1
+    apply Bool.eq_iff_iff.mpr
+    simp only [beq_iff_eq]
+    exact ⟨hφ_inj q.1 idx hq_lt hidx_lt, congrArg φ⟩
+  have hfind := find?_map_fst_of_inj φ idx partsKeep.flatten hinj_all
+  cases hf1 : (partsKeep.flatten.map (Prod.map φ id)).find? (·.1 == φ idx) <;>
+    cases hf2 : partsKeep.flatten.find? (·.1 == idx) <;>
+    simp only [hf1, hf2, Option.elim_none, Option.elim_some] at hfind ⊢
+  · cases hfind
+  · cases hfind
+  · exact Option.some.inj hfind
+
+private theorem forall₂_filterWith_fwd {κ α β : Type} (keepKey : κ → Bool) (f : α → β)
+    {Ffull : κ → Outcomes β} {Fkeep : κ → Outcomes α}
+    (hF_keep : ∀ k, keepKey k = true → Ffull k = (Fkeep k).map f) :
+    ∀ {ks : List κ} {ps : List β},
+      List.Forall₂ (fun k p => .ok p ∈ Ffull k) ks ps →
+      ∃ psKeep, List.Forall₂ (fun k p => .ok p ∈ Fkeep k) (ks.filter keepKey) psKeep ∧
+        filterWith keepKey ks ps = psKeep.map f
+  | _, _, .nil => ⟨[], .nil, rfl⟩
+  | _, _, .cons (a := k) hp hrest => by
+    obtain ⟨psKeep, hKeep, hmatch⟩ := forall₂_filterWith_fwd keepKey f hF_keep hrest
+    simp only [List.filter_cons, filterWith]
+    cases hk : keepKey k with
+    | false => exact ⟨psKeep, hKeep, hmatch⟩
+    | true =>
+      rw [hF_keep k hk] at hp
+      obtain ⟨pKeep, hpKeep, rfl⟩ := Outcomes.ok_mem_map.mp hp
+      exact ⟨pKeep :: psKeep, .cons hpKeep hKeep, by
+        simp only [↓reduceIte, List.map_cons, hmatch]⟩
+
+private theorem forall₂_filterWith_bwd {κ α β : Type} (keepKey : κ → Bool) (f : α → β)
+    {Ffull : κ → Outcomes β} {Fkeep : κ → Outcomes α}
+    (hF_keep : ∀ k, keepKey k = true → Ffull k = (Fkeep k).map f)
+    (hne_full : ∀ k, (Ffull k).Nonempty) :
+    ∀ {ks : List κ} {psKeep : List α},
+      (∀ k ∈ ks, .error () ∉ Ffull k) →
+      List.Forall₂ (fun k p => .ok p ∈ Fkeep k) (ks.filter keepKey) psKeep →
+      ∃ psFull, List.Forall₂ (fun k p => .ok p ∈ Ffull k) ks psFull ∧
+        filterWith keepKey ks psFull = psKeep.map f
+  | [], _, _, hfa => by cases hfa; exact ⟨[], .nil, rfl⟩
+  | k :: ks', psKeep, hne, hfa => by
+    simp only [List.filter_cons] at hfa
+    cases hk : keepKey k with
+    | false =>
+      simp only [hk] at hfa
+      obtain ⟨psFull', hFull', hmatch'⟩ := forall₂_filterWith_bwd keepKey f hF_keep hne_full
+        (fun k' hk' => hne k' (List.mem_cons_of_mem _ hk')) hfa
+      obtain ⟨okp, hokp⟩ := hne_full k
+      cases okp with
+      | error u => cases u; exact absurd hokp (hne k List.mem_cons_self)
+      | ok p =>
+        exact ⟨p :: psFull', .cons hokp hFull', by
+          simp only [filterWith, hk, Bool.false_eq_true, ↓reduceIte, hmatch']⟩
+    | true =>
+      simp only [hk, ↓reduceIte] at hfa
+      cases hfa with
+      | @cons _ pKeep _ psKeep' hpKeep hfa' =>
+        obtain ⟨psFull', hFull', hmatch'⟩ := forall₂_filterWith_bwd keepKey f hF_keep hne_full
+          (fun k' hk' => hne k' (List.mem_cons_of_mem _ hk')) hfa'
+        have hpFull : .ok (f pKeep) ∈ Ffull k := by
+          rw [hF_keep k hk]
+          exact Outcomes.ok_mem_map.mpr ⟨pKeep, hpKeep, rfl⟩
+        exact ⟨f pKeep :: psFull', .cons hpFull hFull', by
+          simp only [filterWith, hk, ↓reduceIte, List.map_cons, hmatch']⟩
+
 private theorem evalWinCall_filter_rel [LawfulDialect D] (env : D.Env) {s : Schema D} {ret : D.Ty}
     (call : WinCall D s ret) (keep : Row D s → Bool)
     (hconst : ∀ r₁ r₂ : Row D s,
@@ -1049,8 +1139,7 @@ private theorem evalWinCall_filter_rel [LawfulDialect D] (env : D.Env) {s : Sche
       exact List.mem_map.mpr ⟨(idx, r), hx, rfl⟩
     simp only [keepKey, keyOf]
     cases hkr : keep r with
-    | true =>
-      exact (decide_eq_true ⟨r, hrx, rfl, hkr⟩).symm
+    | true => exact (decide_eq_true ⟨r, hrx, rfl, hkr⟩).symm
     | false =>
       symm
       rw [decide_eq_false_iff_not]
@@ -1092,143 +1181,16 @@ private theorem evalWinCall_filter_rel [LawfulDialect D] (env : D.Env) {s : Sche
   have hF_keep : ∀ k, keepKey k = true → Ffull k = (Fkeep k).map (List.map (Prod.map φ id)) := by
     intro k hk
     simp only [Ffull, Fkeep, hpart_keep k hk, evalWinPart_map_fst]
-  have hattach_eq : ∀ (partsFull partsKeep : List (List (Nat × Option (D.Val ret)))),
-      List.Forall₂ (fun k p => .ok p ∈ Ffull k) pkeys partsFull →
-      List.Forall₂ (fun k p => .ok p ∈ Fkeep k) pkeysKeep partsKeep →
-      filterWith keepKey pkeys partsFull = partsKeep.map (List.map (Prod.map φ id)) →
-      filterWith keep xs (attachWinCol indexed partsFull.flatten) =
-        attachWinCol indexedKeep partsKeep.flatten := by
-    intro partsFull partsKeep hFull hKeep hmatch
-    rw [filterWith_attachWinCol]
-    change attachWinCol keptIndexed partsFull.flatten = attachWinCol indexedKeep partsKeep.flatten
-    dsimp only [keptIndexed, indexed, indexedKeep, xsKeep]
-    rw [← hφ_eq]
-    simp only [attachWinCol, List.map_map]
-    refine List.map_congr_left fun ⟨idx, r⟩ hmem => ?_
-    simp only [Function.comp_apply, Prod.map_fst]
-    -- Show `partsFull.flatten.find? (·.1 == φ idx)` equals
-    -- `((partsKeep.map (List.map (Prod.map φ id))).flatten).find? (·.1 == φ idx)`.
-    have hidx_in_kept : (φ idx, r) ∈ keptIndexed := by
-      dsimp only [keptIndexed, indexed]
-      rw [← hφ_eq]
-      exact List.mem_map.mpr ⟨(idx, r), hmem, rfl⟩
-    have hidx_keep : keep r = true := (List.mem_filter.mp hidx_in_kept).2
-    have hidx_in_idx : (φ idx, r) ∈ indexed := (List.mem_filter.mp hidx_in_kept).1
-    have hdrop_disj : ∀ k p, keepKey k = false → .ok p ∈ Ffull k → ∀ q ∈ p, q.1 ≠ φ idx := by
-      intro k p hk hp q hq heq
-      have hq_fst := fst_mem_of_ok_mem_evalWinPart hp q hq
-      obtain ⟨y, hy, hy1⟩ := List.mem_map.mp hq_fst
-      have hy_keep : keep y.2 = false := hpart_drop k hk y hy
-      have hy_in : y ∈ indexed := (List.mem_filter.mp hy).1
-      have hnodup := enumRows_map_fst_nodup xs
-      have hy_eq : y = (φ idx, r) := by
-        have hmem_y : y ∈ indexed := hy_in
-        have hmem_i : (φ idx, r) ∈ indexed := hidx_in_idx
-        have hsame_fst : y.1 = (φ idx, r).1 := hy1.trans heq
-        -- Two elements of `indexed` with the same `fst` are equal since `(indexed.map Prod.fst).Nodup`.
-        have hgen : ∀ (l : List (Nat × Row D s)), (l.map Prod.fst).Nodup →
-            ∀ a ∈ l, ∀ b ∈ l, a.1 = b.1 → a = b := by
-          intro l
-          induction l with
-          | nil => intro _ _ ha; cases ha
-          | cons z zs ih =>
-            intro hnd a ha b hb hab
-            simp only [List.map_cons, List.nodup_cons] at hnd
-            rcases List.mem_cons.mp ha with rfl | ha' <;>
-              rcases List.mem_cons.mp hb with rfl | hb'
-            · rfl
-            · exact absurd (List.mem_map.mpr ⟨b, hb', hab.symm⟩) hnd.1
-            · exact absurd (List.mem_map.mpr ⟨a, ha', hab⟩) hnd.1
-            · exact ih hnd.2 a ha' b hb' hab
-        exact hgen indexed hnodup y hmem_y (φ idx, r) hmem_i hsame_fst
-      rw [hy_eq] at hy_keep
-      rw [hidx_keep] at hy_keep
-      cases hy_keep
-    have hfind_filter : ∀ (ks : List (RowKey D call.partSchema))
-        (ps : List (List (Nat × Option (D.Val ret)))),
-        List.Forall₂ (fun k p => .ok p ∈ Ffull k) ks ps →
-        ps.flatten.find? (·.1 == φ idx) = (filterWith keepKey ks ps).flatten.find? (·.1 == φ idx) := by
-      intro ks ps hfa
-      induction hfa with
-      | nil => rfl
-      | @cons k p ks' ps' hp _ ih =>
-        simp only [List.flatten_cons, filterWith]
-        cases hk : keepKey k with
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          rw [find?_flatten_append_disjoint (φ idx) p ps'.flatten (hdrop_disj k p hk hp), ih]
-        | true =>
-          simp only [↓reduceIte, List.flatten_cons, List.find?_append, ih]
-    rw [hfind_filter pkeys partsFull hFull, hmatch]
-    have hmap_flat : (partsKeep.map (List.map (Prod.map φ id))).flatten =
-        partsKeep.flatten.map (Prod.map φ id) := by
-      rw [List.map_flatten]
-    rw [hmap_flat]
-    have hidx_lt : idx < xsKeep.length := enumRows_fst_lt hmem
-    have hinj_all : ∀ q ∈ partsKeep.flatten, (φ q.1 == φ idx) = (q.1 == idx) := by
-      intro q hq
-      obtain ⟨part, hpart_mem, hq_part⟩ := List.mem_flatten.mp hq
-      -- `part` came from `Fkeep k` for some `k ∈ pkeysKeep`, so `q.1 < xsKeep.length`.
-      have hpart_ex : ∃ k ∈ pkeysKeep, .ok part ∈ Fkeep k := by
-        have hgen : ∀ {ks : List (RowKey D call.partSchema)} {ps : List (List (Nat × Option (D.Val ret)))},
-            List.Forall₂ (fun k p => .ok p ∈ Fkeep k) ks ps →
-            ∀ p ∈ ps, ∃ k ∈ ks, .ok p ∈ Fkeep k := by
-          intro ks ps hfa
-          induction hfa with
-          | nil => intro _ hp; cases hp
-          | @cons k p ks' ps' hp _ ih =>
-            intro p' hp'
-            rcases List.mem_cons.mp hp' with rfl | hp''
-            · exact ⟨k, List.mem_cons_self, hp⟩
-            · obtain ⟨k', hk', hpk'⟩ := ih p' hp''
-              exact ⟨k', List.mem_cons_of_mem _ hk', hpk'⟩
-        exact hgen hKeep part hpart_mem
-      obtain ⟨k, _, hpart_ok⟩ := hpart_ex
-      have hq_fst := fst_mem_of_ok_mem_evalWinPart hpart_ok q hq_part
-      obtain ⟨y, hy, hy1⟩ := List.mem_map.mp hq_fst
-      have hq_lt : q.1 < xsKeep.length := by
-        rw [← hy1]
-        exact enumRows_fst_lt (List.mem_filter.mp hy).1
-      apply Bool.eq_iff_iff.mpr
-      simp only [beq_iff_eq]
-      exact ⟨hφ_inj q.1 idx hq_lt hidx_lt, congrArg φ⟩
-    have hfind := find?_map_fst_of_inj φ idx partsKeep.flatten hinj_all
-    -- Convert `elim none (fun p => some p.2)` to `elim none Prod.snd`
-    cases hf1 : (partsKeep.flatten.map (Prod.map φ id)).find? (·.1 == φ idx) <;>
-      cases hf2 : partsKeep.flatten.find? (·.1 == idx) <;>
-      simp only [hf1, hf2, Option.elim_none, Option.elim_some] at hfind ⊢
-    · cases hfind
-    · cases hfind
-    · exact Option.some.inj hfind
-  -- Now prove the three conjuncts!
   refine ⟨?_, ?_, ?_⟩
   · -- (1) Forward (ok)
     intro col hcol
     obtain ⟨partsFull, hpartsFull, rfl⟩ := Outcomes.ok_mem_map.mp hcol
     have hfa := ok_mem_evalListMap_iff.mp hpartsFull
-    -- Extract `partsKeep` for `pkeysKeep = pkeys.filter keepKey`.
-    have hex : ∀ (ks : List (RowKey D call.partSchema))
-        (ps : List (List (Nat × Option (D.Val ret)))),
-        List.Forall₂ (fun k p => .ok p ∈ Ffull k) ks ps →
-        ∃ psKeep, List.Forall₂ (fun k p => .ok p ∈ Fkeep k) (ks.filter keepKey) psKeep ∧
-          filterWith keepKey ks ps = psKeep.map (List.map (Prod.map φ id)) := by
-      intro ks ps hfa'
-      induction hfa' with
-      | nil => exact ⟨[], .nil, rfl⟩
-      | @cons k p ks' ps' hp _ ih =>
-        obtain ⟨psKeep, hKeep, hmatch⟩ := ih
-        simp only [List.filter_cons, filterWith]
-        cases hk : keepKey k with
-        | false => exact ⟨psKeep, hKeep, hmatch⟩
-        | true =>
-          rw [hF_keep k hk] at hp
-          obtain ⟨pKeep, hpKeep, rfl⟩ := Outcomes.ok_mem_map.mp hp
-          exact ⟨pKeep :: psKeep, .cons hpKeep hKeep, by
-            simp only [↓reduceIte, List.map_cons, hmatch]⟩
-    obtain ⟨partsKeep, hKeep, hmatch⟩ := hex pkeys partsFull hfa
+    obtain ⟨partsKeep, hKeep, hmatch⟩ :=
+      forall₂_filterWith_fwd keepKey (List.map (Prod.map φ id)) hF_keep hfa
     rw [← hpkeysKeep_eq] at hKeep
     refine Outcomes.ok_mem_map.mpr ⟨partsKeep, ok_mem_evalListMap_iff.mpr hKeep, ?_⟩
-    exact hattach_eq partsFull partsKeep hfa hKeep hmatch
+    exact attachWinCol_filter_eq env call keep xs φ hφ_eq hφ_inj keepKey hpart_drop hfa hKeep hmatch
   · -- (2) Backward (ok, assuming no error on full)
     intro hnoerr colKeep hcolKeep
     obtain ⟨partsKeep, hpartsKeep, rfl⟩ := Outcomes.ok_mem_map.mp hcolKeep
@@ -1238,53 +1200,15 @@ private theorem evalWinCall_filter_rel [LawfulDialect D] (env : D.Env) {s : Sche
     have hnoerr_k : ∀ k ∈ pkeys, .error () ∉ Ffull k := fun k hk herr =>
       hnoerr_list ((error_mem_evalListMap_iff (fun k' _ => evalWinPart_nonempty env call _)).mpr
         ⟨k, hk, herr⟩)
-    -- Assemble `partsFull` from `partsKeep` and arbitrary `.ok` outcomes on dropped keys.
-    have hex : ∀ (ks : List (RowKey D call.partSchema))
-        (psKeep : List (List (Nat × Option (D.Val ret)))),
-        (∀ k ∈ ks, .error () ∉ Ffull k) →
-        List.Forall₂ (fun k p => .ok p ∈ Fkeep k) (ks.filter keepKey) psKeep →
-        ∃ psFull, List.Forall₂ (fun k p => .ok p ∈ Ffull k) ks psFull ∧
-          filterWith keepKey ks psFull = psKeep.map (List.map (Prod.map φ id)) := by
-      intro ks
-      induction ks with
-      | nil =>
-        intro psKeep _ hfa
-        cases hfa
-        exact ⟨[], .nil, rfl⟩
-      | cons k ks' ih =>
-        intro psKeep hne hfa
-        simp only [List.filter_cons] at hfa
-        cases hk : keepKey k with
-        | false =>
-          simp only [hk] at hfa
-          obtain ⟨psFull', hFull', hmatch'⟩ := ih psKeep
-            (fun k' hk' => hne k' (List.mem_cons_of_mem _ hk')) hfa
-          obtain ⟨okp, hokp⟩ := evalWinPart_nonempty env call (indexed.filter fun x => keyOf x == k)
-          cases okp with
-          | error u =>
-            cases u
-            exact absurd hokp (hne k List.mem_cons_self)
-          | ok p =>
-            exact ⟨p :: psFull', .cons hokp hFull', by
-              simp only [filterWith, hk, Bool.false_eq_true, ↓reduceIte, hmatch']⟩
-        | true =>
-          simp only [hk, ↓reduceIte] at hfa
-          cases hfa with
-          | @cons _ pKeep _ psKeep' hpKeep hfa' =>
-            obtain ⟨psFull', hFull', hmatch'⟩ := ih psKeep'
-              (fun k' hk' => hne k' (List.mem_cons_of_mem _ hk')) hfa'
-            have hpFull : .ok (List.map (Prod.map φ id) pKeep) ∈ Ffull k := by
-              rw [hF_keep k hk]
-              exact Outcomes.ok_mem_map.mpr ⟨pKeep, hpKeep, rfl⟩
-            exact ⟨List.map (Prod.map φ id) pKeep :: psFull', .cons hpFull hFull', by
-              simp only [filterWith, hk, ↓reduceIte, List.map_cons, hmatch']⟩
     change List.Forall₂ (fun k p => .ok p ∈ Fkeep k) pkeysKeep partsKeep at hKeep
     rw [hpkeysKeep_eq] at hKeep
-    obtain ⟨partsFull, hFull, hmatch⟩ := hex pkeys partsKeep hnoerr_k hKeep
+    obtain ⟨partsFull, hFull, hmatch⟩ :=
+      forall₂_filterWith_bwd keepKey (List.map (Prod.map φ id)) hF_keep
+        (fun k => evalWinPart_nonempty env call _) hnoerr_k hKeep
     rw [← hpkeysKeep_eq] at hKeep
     refine ⟨attachWinCol indexed partsFull.flatten,
       Outcomes.ok_mem_map.mpr ⟨partsFull, ok_mem_evalListMap_iff.mpr hFull, rfl⟩, ?_⟩
-    exact hattach_eq partsFull partsKeep hFull hKeep hmatch
+    exact attachWinCol_filter_eq env call keep xs φ hφ_eq hφ_inj keepKey hpart_drop hFull hKeep hmatch
   · -- (3) Backward (error)
     intro herrKeep
     obtain ⟨r, hr, heq⟩ := herrKeep
@@ -1303,6 +1227,24 @@ private theorem evalWinCall_filter_rel [LawfulDialect D] (env : D.Env) {s : Sche
       have hne_full : ∀ k' ∈ pkeys, (Ffull k').Nonempty := fun _ _ =>
         evalWinPart_nonempty env call _
       exact ⟨.error (), (error_mem_evalListMap_iff hne_full).mpr ⟨k, hk_pkeys, hk_full_err⟩, rfl⟩
+
+private theorem filterWith_enumRows_nil {s : Schema D} (keep : Row D s → Bool) (xs : List (Row D s)) :
+    filterWith keep xs ((enumRows xs).map fun _ => (Row.nil : Row D [])) =
+      (enumRows (xs.filter keep)).map fun _ => (Row.nil : Row D []) := by
+  have hm := filterWith_map_indexed keep (fun _ => (Row.nil : Row D [])) (enumRows xs)
+  rw [enumRows_map_snd] at hm
+  rw [hm]
+  have hlen : ((enumRows xs).filter fun x => keep x.2).length =
+      (enumRows (xs.filter keep)).length := by
+    have h1 : (((enumRows xs).filter fun x => keep x.2).map Prod.snd) = xs.filter keep := by
+      have := filter_map_comm_of_key Prod.snd (fun x : Nat × Row D s => keep x.2) keep
+        (enumRows xs) (fun _ _ => rfl)
+      rw [enumRows_map_snd] at this
+      exact this
+    have h2 : ((enumRows (xs.filter keep)).map Prod.snd) = xs.filter keep :=
+      enumRows_map_snd _
+    rw [← List.length_map (f := Prod.snd), h1, ← List.length_map (f := Prod.snd), h2]
+  simp only [List.map_const', hlen]
 
 private theorem evalWinCalls_filter_rel [LawfulDialect D] (env : D.Env) {s : Schema D}
     (keep : Row D s → Bool) (xs : List (Row D s)) :
@@ -1323,41 +1265,12 @@ private theorem evalWinCalls_filter_rel [LawfulDialect D] (env : D.Env) {s : Sch
     refine ⟨?_, ?_, ?_⟩
     · intro wrows hw
       cases Outcomes.ok_mem_pure.mp hw
-      have h1 : filterWith keep xs ((enumRows xs).map fun _ => (Row.nil : Row D [])) =
-          (enumRows (xs.filter keep)).map fun _ => (Row.nil : Row D []) := by
-        have hm := filterWith_map_indexed keep (fun _ => (Row.nil : Row D [])) (enumRows xs)
-        rw [enumRows_map_snd] at hm
-        rw [hm]
-        have hlen : ((enumRows xs).filter fun x => keep x.2).length =
-            (enumRows (xs.filter keep)).length := by
-          have h1 : (((enumRows xs).filter fun x => keep x.2).map Prod.snd) = xs.filter keep := by
-            have := filter_map_comm_of_key Prod.snd (fun x : Nat × Row D s => keep x.2) keep
-              (enumRows xs) (fun _ _ => rfl)
-            rw [enumRows_map_snd] at this
-            exact this
-          have h2 : ((enumRows (xs.filter keep)).map Prod.snd) = xs.filter keep :=
-            enumRows_map_snd _
-          rw [← List.length_map (f := Prod.snd), h1, ← List.length_map (f := Prod.snd), h2]
-        simp only [List.map_const', hlen]
-      rw [h1]
+      rw [filterWith_enumRows_nil]
       exact Set.mem_singleton _
     · intro _ wrowsKeep hw
       cases Outcomes.ok_mem_pure.mp hw
-      refine ⟨(enumRows xs).map fun _ => (Row.nil : Row D []), Set.mem_singleton _, ?_⟩
-      have hm := filterWith_map_indexed keep (fun _ => (Row.nil : Row D [])) (enumRows xs)
-      rw [enumRows_map_snd] at hm
-      rw [hm]
-      have hlen : ((enumRows xs).filter fun x => keep x.2).length =
-          (enumRows (xs.filter keep)).length := by
-        have h1 : (((enumRows xs).filter fun x => keep x.2).map Prod.snd) = xs.filter keep := by
-          have := filter_map_comm_of_key Prod.snd (fun x : Nat × Row D s => keep x.2) keep
-            (enumRows xs) (fun _ _ => rfl)
-          rw [enumRows_map_snd] at this
-          exact this
-        have h2 : ((enumRows (xs.filter keep)).map Prod.snd) = xs.filter keep :=
-          enumRows_map_snd _
-        rw [← List.length_map (f := Prod.snd), h1, ← List.length_map (f := Prod.snd), h2]
-      simp only [List.map_const', hlen]
+      exact ⟨(enumRows xs).map fun _ => (Row.nil : Row D []), Set.mem_singleton _,
+        filterWith_enumRows_nil keep xs⟩
     · intro herr
       exact absurd herr (Outcomes.error_not_mem_pure _)
   | _, .cons c cs, _, pcols, hp, hconst => by
@@ -1444,25 +1357,6 @@ private theorem evalE_rename_pcols_inl (M : Model D) {Γ : Ctx D} {s ws pks : Sc
     }
   rw [h1, evalE_rename_pcols]
 
-private theorem exists_det_evalE_truth [LawfulDialect D] (M : Model D) {Γ : Ctx D} {pks : Schema D}
-    (ρ : Valuation D Γ) (ePart : Expr D (.row pks :: Γ) D.boolTy)
-    (hdet : ∀ kv : Row D pks, (evalE M (.row kv ρ) ePart).Subsingleton) :
-    ∃ f : Row D pks → Except Unit (Option Bool),
-      ∀ kv, (evalE M (.row kv ρ) ePart).map truthOf = {f kv} := by
-  have hne : ∀ kv, ((evalE M (.row kv ρ) ePart).map truthOf).Nonempty := fun kv => by
-    obtain ⟨r, hr⟩ := evalE_nonempty M (.row kv ρ) ePart
-    exact ⟨r.map truthOf, r, hr, rfl⟩
-  choose f hf using hne
-  refine ⟨f, fun kv => ?_⟩
-  ext r
-  simp only [Set.mem_singleton_iff]
-  constructor
-  · rintro ⟨a, ha, rfl⟩
-    obtain ⟨b, hb, hfb⟩ := hf kv
-    rw [hdet kv ha hb, hfb]
-  · rintro rfl
-    exact hf kv
-
 private theorem det_truth_respectsKeys [LawfulDialect D] {C : List (Constraint D)}
     {M : Model D} (hM : M ⊨ C) {Γ : Ctx D} {pks : Schema D} (ρ : Valuation D Γ)
     (ePart : Expr D (.row pks :: Γ) D.boolTy)
@@ -1504,6 +1398,171 @@ private theorem det_truth_respectsKeys [LawfulDialect D] {C : List (Constraint D
     rw [hf kv₂, Set.mem_singleton_iff] at hmem₂
     exact hfr₁.trans hmem₂
 
+private theorem exists_zipWith_append_iff {s ws : Schema D} {xs : List (Row D s)}
+    {wrows : List (Row D ws)} (hlen : wrows.length = xs.length) (P : Row D s → Prop) :
+    (∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)), P (Row.split row).1) ↔
+      ∃ r ∈ (xs : Bag D s), P r := by
+  constructor
+  · rintro ⟨row, hrow, hP⟩
+    refine ⟨(Row.split row).1, ?_, hP⟩
+    rw [← zipWith_append_map_fst xs wrows hlen.symm, ← Multiset.map_coe]
+    exact Multiset.mem_map.mpr ⟨row, hrow, rfl⟩
+  · rintro ⟨r, hr, hP⟩
+    rw [← zipWith_append_map_fst xs wrows hlen.symm, ← Multiset.map_coe] at hr
+    obtain ⟨row, hrow, rfl⟩ := Multiset.mem_map.mp hr
+    exact ⟨row, hrow, hP⟩
+
+private theorem filter_push_window_bag_err [LawfulDialect D] (env : D.Env) {s ws pks : Schema D}
+    (calls : WinCalls D s ws) (pcols : Cols s pks)
+    (f : Row D pks → Except Unit (Option Bool)) (b : Bag D s)
+    (herr : ∃ r ∈ b, f (r.select pcols) = .error ()) :
+    ((overLists b fun xs =>
+      (evalWinCalls env (enumRows xs) calls).map fun wrows =>
+        (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
+      evalBagFilter b' fun row => {f ((Row.split row).1.select pcols)}) = Outcomes.err := by
+  ext o
+  simp only [Outcomes.err, Set.mem_singleton_iff]
+  constructor
+  · rintro (⟨rfl, _⟩ | ⟨b', ⟨xs, hxs, hb'⟩, ho⟩)
+    · rfl
+    · obtain ⟨wrows, hwrows, rfl⟩ := Outcomes.ok_mem_map.mp hb'
+      have hlen := length_of_ok_mem_evalWinCalls hwrows
+      rw [enumRows_length] at hlen
+      have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .error ())).mpr
+        (hxs.symm ▸ herr)
+      dsimp only at ho
+      rw [evalBagFilter_singleton] at ho
+      simp only [herr', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff] at ho
+      exact ho
+  · rintro rfl
+    obtain ⟨res, hres⟩ := evalWinCalls_nonempty env (enumRows b.toList) calls
+    cases res with
+    | error u =>
+      cases u
+      exact Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, ⟨.error (), hres, rfl⟩⟩
+    | ok wrows =>
+      refine Or.inr ⟨(List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
+        ⟨b.toList, Multiset.coe_toList b, Outcomes.ok_mem_map.mpr ⟨wrows, hres, rfl⟩⟩, ?_⟩
+      have hlen := length_of_ok_mem_evalWinCalls hres
+      rw [enumRows_length] at hlen
+      have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .error ())).mpr
+        ((Multiset.coe_toList b).symm ▸ herr)
+      dsimp only
+      rw [evalBagFilter_singleton]
+      simp only [herr', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff]
+
+private theorem filter_push_window_bag_lhs_noerr (env : D.Env) {s ws pks : Schema D}
+    (calls : WinCalls D s ws) (pcols : Cols s pks)
+    (f : Row D pks → Except Unit (Option Bool)) (b : Bag D s)
+    (herr : ¬ ∃ r ∈ b, f (r.select pcols) = .error ()) :
+    ((overLists b fun xs =>
+      (evalWinCalls env (enumRows xs) calls).map fun wrows =>
+        (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
+      evalBagFilter b' fun row => {f ((Row.split row).1.select pcols)}) =
+    overLists b fun xs =>
+      (evalWinCalls env (enumRows xs) calls).map fun wrows =>
+        let keep : Row D s → Bool := fun r => isOkTrue (f (r.select pcols))
+        (List.zipWith Row.append (xs.filter keep) (filterWith keep xs wrows) : Bag D (s ++ ws)) := by
+  let keep : Row D s → Bool := fun r => isOkTrue (f (r.select pcols))
+  rw [bind_overLists]
+  ext o
+  simp only [overLists, Set.mem_ofPred_eq]
+  have hxs_eq : ∀ xs : List (Row D s), (xs : Bag D s) = b →
+      ((evalWinCalls env (enumRows xs) calls).map fun wrows =>
+        (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind
+          (fun b' => evalBagFilter b' fun row => {f ((Row.split row).1.select pcols)}) =
+      (evalWinCalls env (enumRows xs) calls).map fun wrows =>
+        (List.zipWith Row.append (xs.filter keep) (filterWith keep xs wrows) : Bag D (s ++ ws)) := by
+    intro xs hxs
+    rw [Outcomes.bind_map]
+    ext r
+    constructor
+    · rintro (⟨rfl, h1⟩ | ⟨wrows, hwrows, hr⟩)
+      · exact ⟨.error (), h1, rfl⟩
+      · have hlen := length_of_ok_mem_evalWinCalls hwrows
+        rw [enumRows_length] at hlen
+        have hno : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
+            f ((Row.split row).1.select pcols) = .error () := by
+          rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .error ()), hxs]
+          exact herr
+        dsimp only at hr
+        rw [evalBagFilter_singleton] at hr
+        simp only [hno, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff] at hr
+        subst hr
+        refine Outcomes.ok_mem_map.mpr ⟨wrows, hwrows, ?_⟩
+        change (Multiset.filter (fun row => keep (Row.split row).1 = true)
+          (List.zipWith Row.append xs wrows : Bag D (s ++ ws))) = _
+        rw [Multiset.filter_coe]
+        exact congrArg Multiset.ofList (zipWith_append_filter keep xs wrows)
+    · rintro ⟨res, hres, rfl⟩
+      cases res with
+      | error u => cases u; exact Or.inl ⟨rfl, hres⟩
+      | ok wrows =>
+        have hlen := length_of_ok_mem_evalWinCalls hres
+        rw [enumRows_length] at hlen
+        have hno : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
+            f ((Row.split row).1.select pcols) = .error () := by
+          rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .error ()), hxs]
+          exact herr
+        refine Or.inr ⟨wrows, hres, ?_⟩
+        dsimp only
+        rw [evalBagFilter_singleton]
+        simp only [hno, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff, Except.map,
+          Except.ok.injEq]
+        change _ = (Multiset.filter (fun row => keep (Row.split row).1 = true)
+          (List.zipWith Row.append xs wrows : Bag D (s ++ ws)))
+        rw [Multiset.filter_coe]
+        simp only [Bool.decide_eq_true]
+        exact (congrArg Multiset.ofList (zipWith_append_filter keep xs wrows)).symm
+  exact ⟨fun ⟨xs, hxs, ho⟩ => ⟨xs, hxs, hxs_eq xs hxs ▸ ho⟩,
+    fun ⟨xs, hxs, ho⟩ => ⟨xs, hxs, (hxs_eq xs hxs).symm ▸ ho⟩⟩
+
+private theorem filter_push_window_bag_subset [LawfulDialect D] (env : D.Env)
+    {s ws pks : Schema D} (calls : WinCalls D s ws) (pcols : Cols s pks)
+    (hp : ∀ {t : D.Ty} (i : Col pks t), calls.allPartitionsContain (pcols.get i) = true)
+    (keep : Row D s → Bool)
+    (hconst : ∀ r₁ r₂ : Row D s,
+      Row.key (r₁.select pcols) = Row.key (r₂.select pcols) → keep r₁ = keep r₂)
+    (b : Bag D s)
+    (hnoerr : .error () ∉ (overLists b fun xs =>
+      (evalWinCalls env (enumRows xs) calls).map fun wrows =>
+        (List.zipWith Row.append (xs.filter keep) (filterWith keep xs wrows) : Bag D (s ++ ws)))) :
+    (overLists (b.filter fun r => keep r = true) fun xsKeep =>
+      (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
+        (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws))) ⊆
+    (overLists b fun xs =>
+      (evalWinCalls env (enumRows xs) calls).map fun wrows =>
+        (List.zipWith Row.append (xs.filter keep) (filterWith keep xs wrows) : Bag D (s ++ ws))) := by
+  let bDrop : Bag D s := b.filter fun r => keep r ≠ true
+  intro o ho
+  obtain ⟨xsKeep, hxsKeep, ho'⟩ := ho
+  let xs := xsKeep ++ bDrop.toList
+  have hxs : (xs : Bag D s) = b := by
+    simp only [xs, ← Multiset.coe_add, hxsKeep, Multiset.coe_toList, bDrop,
+      Multiset.filter_add_not]
+  have hxs_filt : xs.filter keep = xsKeep := by
+    simp only [xs, List.filter_append]
+    have hK : xsKeep.filter keep = xsKeep := List.filter_eq_self.mpr fun r hr => by
+      have : r ∈ b.filter (fun r => keep r = true) := hxsKeep ▸ Multiset.mem_coe.mpr hr
+      exact (Multiset.mem_filter.mp this).2
+    have hD : bDrop.toList.filter keep = [] := List.filter_eq_nil_iff.mpr fun r hr hkr => by
+      have : r ∈ bDrop := Multiset.mem_toList.mp hr
+      exact (Multiset.mem_filter.mp this).2 hkr
+    rw [hK, hD, List.append_nil]
+  obtain ⟨_, hbwd, herr_bwd⟩ := evalWinCalls_filter_rel env keep xs calls pcols hp hconst
+  rw [hxs_filt] at hbwd herr_bwd
+  have hnoerr_xs : .error () ∉ evalWinCalls env (enumRows xs) calls := fun h =>
+    hnoerr ⟨xs, hxs, ⟨.error (), h, rfl⟩⟩
+  obtain ⟨r, hr, rfl⟩ := ho'
+  cases r with
+  | error u =>
+    cases u
+    exact absurd (herr_bwd hr) hnoerr_xs
+  | ok wrowsKeep =>
+    obtain ⟨wrows, hwrows, hfilt_w⟩ := hbwd hnoerr_xs wrowsKeep hr
+    refine ⟨xs, hxs, Outcomes.ok_mem_map.mpr ⟨wrows, hwrows, ?_⟩⟩
+    rw [hxs_filt, hfilt_w]
+
 /-- Shared proof for `filter_push_window` and `filter_push_window_equiv` on a
 fixed input bag `b`. -/
 private theorem filter_push_window_bag [LawfulDialect D] (env : D.Env) {s ws pks : Schema D}
@@ -1523,188 +1582,29 @@ private theorem filter_push_window_bag [LawfulDialect D] (env : D.Env) {s ws pks
           (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
             (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws))) := by
   by_cases herr : ∃ r ∈ b, f (r.select pcols) = .error ()
-  · -- Case 1: some row of `b` fails the predicate; both sides equal `Outcomes.err`.
-    have hrhs : ((evalBagFilter b fun r => {f (r.select pcols)}).bind fun bKeep =>
-        overLists bKeep fun xsKeep =>
-          (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
-            (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws))) = Outcomes.err := by
-      rw [evalBagFilter_singleton]
-      simp only [herr, ↓reduceIte, Outcomes.bind_err]
-    have hlhs : ((overLists b fun xs =>
-        (evalWinCalls env (enumRows xs) calls).map fun wrows =>
-          (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
-        evalBagFilter b' fun row => {f ((Row.split row).1.select pcols)}) = Outcomes.err := by
-      ext o
-      simp only [Outcomes.err, Set.mem_singleton_iff]
-      constructor
-      · rintro (⟨rfl, _⟩ | ⟨b', ⟨xs, hxs, hb'⟩, ho⟩)
-        · rfl
-        · obtain ⟨wrows, hwrows, rfl⟩ := Outcomes.ok_mem_map.mp hb'
-          have hlen := length_of_ok_mem_evalWinCalls hwrows
-          rw [enumRows_length] at hlen
-          dsimp only at ho
-          rw [evalBagFilter_singleton] at ho
-          have herr' : ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
-              f ((Row.split row).1.select pcols) = .error () := by
-            obtain ⟨r, hrb, hfr⟩ := herr
-            rw [← hxs, ← zipWith_append_map_fst xs wrows hlen.symm, ← Multiset.map_coe] at hrb
-            obtain ⟨row, hrow, rfl⟩ := Multiset.mem_map.mp hrb
-            exact ⟨row, hrow, hfr⟩
-          simp only [herr', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff] at ho
-          exact ho
-      · rintro rfl
-        obtain ⟨res, hres⟩ := evalWinCalls_nonempty env (enumRows b.toList) calls
-        cases res with
-        | error u =>
-          cases u
-          exact Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, ⟨.error (), hres, rfl⟩⟩
-        | ok wrows =>
-          refine Or.inr ⟨(List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
-            ⟨b.toList, Multiset.coe_toList b, Outcomes.ok_mem_map.mpr ⟨wrows, hres, rfl⟩⟩, ?_⟩
-          have hlen := length_of_ok_mem_evalWinCalls hres
-          rw [enumRows_length] at hlen
-          dsimp only
-          rw [evalBagFilter_singleton]
-          have herr' : ∃ row ∈ (List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
-              f ((Row.split row).1.select pcols) = .error () := by
-            obtain ⟨r, hrb, hfr⟩ := herr
-            rw [← Multiset.coe_toList b, ← zipWith_append_map_fst b.toList wrows hlen.symm,
-              ← Multiset.map_coe] at hrb
-            obtain ⟨row, hrow, rfl⟩ := Multiset.mem_map.mp hrb
-            exact ⟨row, hrow, hfr⟩
-          simp only [herr', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff]
-    rw [hlhs, hrhs]
+  · rw [filter_push_window_bag_err env calls pcols f b herr, evalBagFilter_singleton]
+    simp only [herr, ↓reduceIte, Outcomes.bind_err]
     exact Outcomes.Rel.refl g _
-  · -- Case 2: no row of `b` fails the predicate.
-    let keep : Row D s → Bool := fun r => isOkTrue (f (r.select pcols))
+  · let keep : Row D s → Bool := fun r => isOkTrue (f (r.select pcols))
     have hconst : ∀ r₁ r₂ : Row D s,
         Row.key (r₁.select pcols) = Row.key (r₂.select pcols) → keep r₁ = keep r₂ :=
       fun r₁ r₂ hk => congrArg isOkTrue (hf_key _ _ hk)
-    let bKeep : Bag D s := b.filter fun r => keep r = true
-    let bDrop : Bag D s := b.filter fun r => keep r ≠ true
-    have hrhs_eq : ((evalBagFilter b fun r => {f (r.select pcols)}).bind fun bK =>
-        overLists bK fun xsKeep =>
-          (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
-            (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws))) =
-        overLists bKeep fun xsKeep =>
-          (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
-            (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws)) := by
-      rw [evalBagFilter_singleton]
-      simp only [herr, ↓reduceIte, Outcomes.bind_pure]
-      rfl
-    have hlhs_eq : ((overLists b fun xs =>
-        (evalWinCalls env (enumRows xs) calls).map fun wrows =>
-          (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
-        evalBagFilter b' fun row => {f ((Row.split row).1.select pcols)}) =
-        overLists b fun xs =>
-          (evalWinCalls env (enumRows xs) calls).map fun wrows =>
-            (List.zipWith Row.append (xs.filter keep) (filterWith keep xs wrows) : Bag D (s ++ ws)) := by
-      ext o
-      constructor
-      · rintro (⟨rfl, xs, hxs, h1⟩ | ⟨b', ⟨xs, hxs, hb'⟩, ho⟩)
-        · obtain ⟨r, hr, heq⟩ := h1
-          cases r with
-          | ok _ => cases heq
-          | error u => cases u; exact ⟨xs, hxs, ⟨.error (), hr, rfl⟩⟩
-        · obtain ⟨wrows, hwrows, rfl⟩ := Outcomes.ok_mem_map.mp hb'
-          have hlen := length_of_ok_mem_evalWinCalls hwrows
-          rw [enumRows_length] at hlen
-          dsimp only at ho
-          rw [evalBagFilter_singleton] at ho
-          have hno : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
-              f ((Row.split row).1.select pcols) = .error () := by
-            rintro ⟨row, hrow, hfr⟩
-            apply herr
-            refine ⟨(Row.split row).1, ?_, hfr⟩
-            rw [← hxs, ← zipWith_append_map_fst xs wrows hlen.symm, ← Multiset.map_coe]
-            exact Multiset.mem_map.mpr ⟨row, hrow, rfl⟩
-          simp only [hno, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff] at ho
-          subst ho
-          refine ⟨xs, hxs, Outcomes.ok_mem_map.mpr ⟨wrows, hwrows, ?_⟩⟩
-          change (Multiset.filter (fun row => keep (Row.split row).1 = true)
-            (List.zipWith Row.append xs wrows : Bag D (s ++ ws))) = _
-          rw [Multiset.filter_coe]
-          exact congrArg Multiset.ofList (zipWith_append_filter keep xs wrows)
-      · rintro ⟨xs, hxs, ho⟩
-        obtain ⟨r, hr, rfl⟩ := ho
-        cases r with
-        | error u =>
-          cases u
-          exact Or.inl ⟨rfl, xs, hxs, ⟨.error (), hr, rfl⟩⟩
-        | ok wrows =>
-          have hlen := length_of_ok_mem_evalWinCalls hr
-          rw [enumRows_length] at hlen
-          refine Or.inr ⟨(List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
-            ⟨xs, hxs, Outcomes.ok_mem_map.mpr ⟨wrows, hr, rfl⟩⟩, ?_⟩
-          dsimp only
-          rw [evalBagFilter_singleton]
-          have hno : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
-              f ((Row.split row).1.select pcols) = .error () := by
-            rintro ⟨row, hrow, hfr⟩
-            apply herr
-            refine ⟨(Row.split row).1, ?_, hfr⟩
-            rw [← hxs, ← zipWith_append_map_fst xs wrows hlen.symm, ← Multiset.map_coe]
-            exact Multiset.mem_map.mpr ⟨row, hrow, rfl⟩
-          simp only [hno, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff, Except.map,
-            Except.ok.injEq]
-          change _ = (Multiset.filter (fun row => keep (Row.split row).1 = true)
-            (List.zipWith Row.append xs wrows : Bag D (s ++ ws)))
-          rw [Multiset.filter_coe]
-          simp only [Bool.decide_eq_true]
-          exact (congrArg Multiset.ofList (zipWith_append_filter keep xs wrows)).symm
-    rw [hrhs_eq, hlhs_eq]
-    have hsub : .error () ∉ (overLists b fun xs =>
-        (evalWinCalls env (enumRows xs) calls).map fun wrows =>
-          (List.zipWith Row.append (xs.filter keep) (filterWith keep xs wrows) : Bag D (s ++ ws))) →
-        (overLists bKeep fun xsKeep =>
-          (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
-            (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws))) ⊆
-        (overLists b fun xs =>
-          (evalWinCalls env (enumRows xs) calls).map fun wrows =>
-            (List.zipWith Row.append (xs.filter keep) (filterWith keep xs wrows) : Bag D (s ++ ws))) := by
-      intro hnoerr o ho
-      obtain ⟨xsKeep, hxsKeep, ho'⟩ := ho
-      let xs := xsKeep ++ bDrop.toList
-      have hxs : (xs : Bag D s) = b := by
-        simp only [xs, ← Multiset.coe_add, hxsKeep, Multiset.coe_toList, bKeep, bDrop,
-          Multiset.filter_add_not]
-      have hxs_filt : xs.filter keep = xsKeep := by
-        simp only [xs, List.filter_append]
-        have hK : xsKeep.filter keep = xsKeep := List.filter_eq_self.mpr fun r hr => by
-          have : r ∈ bKeep := hxsKeep ▸ Multiset.mem_coe.mpr hr
-          exact (Multiset.mem_filter.mp this).2
-        have hD : bDrop.toList.filter keep = [] := List.filter_eq_nil_iff.mpr fun r hr hkr => by
-          have : r ∈ bDrop := Multiset.mem_toList.mp hr
-          exact (Multiset.mem_filter.mp this).2 hkr
-        rw [hK, hD, List.append_nil]
-      obtain ⟨_, hbwd, herr_bwd⟩ := evalWinCalls_filter_rel env keep xs calls pcols hp hconst
-      rw [hxs_filt] at hbwd herr_bwd
-      have hnoerr_xs : .error () ∉ evalWinCalls env (enumRows xs) calls := fun h =>
-        hnoerr ⟨xs, hxs, ⟨.error (), h, rfl⟩⟩
-      obtain ⟨r, hr, rfl⟩ := ho'
-      cases r with
-      | error u =>
-        cases u
-        exact absurd (herr_bwd hr) hnoerr_xs
-      | ok wrowsKeep =>
-        obtain ⟨wrows, hwrows, hfilt_w⟩ := hbwd hnoerr_xs wrowsKeep hr
-        refine ⟨xs, hxs, Outcomes.ok_mem_map.mpr ⟨wrows, hwrows, ?_⟩⟩
-        rw [hxs_filt, hfilt_w]
+    rw [filter_push_window_bag_lhs_noerr env calls pcols f b herr, evalBagFilter_singleton]
+    simp only [herr, ↓reduceIte, Outcomes.bind_pure]
     rcases hg with rfl | ⟨rfl, hcalls⟩
-    · exact hsub
+    · exact fun hnoerr => filter_push_window_bag_subset env calls pcols hp keep hconst b hnoerr
     · apply Set.Subset.antisymm
-      · exact hsub (error_not_mem_overLists fun xs =>
-          Outcomes.error_not_mem_map (hcalls env (enumRows xs)))
+      · exact filter_push_window_bag_subset env calls pcols hp keep hconst b
+          (error_not_mem_overLists fun xs =>
+            Outcomes.error_not_mem_map (hcalls env (enumRows xs)))
       · intro o ho
-        obtain ⟨xs, hxs, ho'⟩ := ho
-        obtain ⟨r, hr, rfl⟩ := ho'
+        obtain ⟨xs, hxs, r, hr, rfl⟩ := ho
         cases r with
         | error u =>
           cases u
           exact absurd hr (hcalls env (enumRows xs))
         | ok wrows =>
-          have hxsKeep : (xs.filter keep : Bag D s) = bKeep := by
-            dsimp only [bKeep]
+          have hxsKeep : (xs.filter keep : Bag D s) = b.filter fun r => keep r = true := by
             rw [← hxs, Multiset.filter_coe]
             simp only [Bool.decide_eq_true]
           obtain ⟨hfwd, _, _⟩ := evalWinCalls_filter_rel env keep xs calls pcols hp hconst
@@ -1724,7 +1624,7 @@ private theorem filter_push_window_rel [LawfulDialect D] {C : List (Constraint D
         ((ePart.rename (Ren.mapHead pcols.get)).rename (Ren.mapHead Col.inl)))
       (.window (.filter p (ePart.rename (Ren.mapHead pcols.get))) calls) := by
   intro M hM ρ
-  obtain ⟨f, hf⟩ := exists_det_evalE_truth M ρ ePart fun kv => hdet M hM (.row kv ρ)
+  obtain ⟨f, hf⟩ := exists_det_truthOf M ρ ePart fun kv => hdet M hM (.row kv ρ)
   have hf_key := det_truth_respectsKeys hM ρ ePart hrk hbool f hf
   simp only [eval, Outcomes.bind_assoc]
   refine Outcomes.Rel.bind (Outcomes.Rel.refl g _) fun b => ?_

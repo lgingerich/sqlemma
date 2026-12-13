@@ -46,7 +46,7 @@ variable {D : Dialect}
 
 /-- One step down from a plan node to one of its child plans. -/
 inductive Step where
-  /-- The single input of `filter`, `project`, `distinct`, `limit`, or `aggregate`. -/
+  /-- The single input of `filter`, `project`, `distinct`, `limit`, `aggregate`, or `window`. -/
   | input
   /-- The left input of `join`, `setOp`, or `depJoin`. -/
   | left

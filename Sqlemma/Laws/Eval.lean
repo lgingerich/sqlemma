@@ -43,6 +43,18 @@ theorem evalEs_ofCols (M : Model D) {Γ : Ctx D} {s : Schema D} (r : Row D s) (�
     · rintro ⟨_, rfl, _, rfl, rfl⟩; rfl
     · rintro rfl; exact ⟨.ok (r.get c), rfl, .ok (r.select cs), rfl, rfl⟩
 
+/-- Evaluating `cols.toExprsNil` on a row `r` deterministically returns
+`Row.append (r.select cols) .nil`. -/
+theorem evalEs_toExprsNil (M : Model D) {Γ : Ctx D} {s : Schema D} (r : Row D s)
+    (ρ : Valuation D Γ) :
+    {ks : Schema D} → (cols : Cols s ks) →
+    evalEs M (.row r ρ) (cols.toExprsNil (Γ := Γ)) = Outcomes.pure (Row.append (r.select cols) .nil)
+  | [], .nil => rfl
+  | _ :: _, .cons c cs => by
+    simp only [Cols.toExprsNil, evalEs, evalE, Valuation.lookup, Row.select, Row.append,
+      evalEs_toExprsNil M r ρ cs, Outcomes.both_pure_left, Outcomes.bind_pure]
+    rfl
+
 /-- A column-selecting `project` simply maps `Row.select cs` over the input
 plan's outcomes. -/
 theorem eval_project_ofCols (M : Model D) {Γ : Ctx D} {s ts : Schema D}

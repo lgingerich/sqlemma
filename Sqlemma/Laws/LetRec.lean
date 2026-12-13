@@ -28,19 +28,6 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-- Binding over `overLists` binds each list presentation's outcome set. -/
-private theorem bind_overLists {α β γ : Type} (b : Multiset α) (f : List α → Outcomes β)
-    (g : β → Outcomes γ) :
-    (overLists b f).bind g = overLists b fun xs => (f xs).bind g := by
-  ext r
-  constructor
-  · rintro (⟨rfl, xs, hxs, herr⟩ | ⟨y, ⟨xs, hxs, hy⟩, hr⟩)
-    · exact ⟨xs, hxs, Or.inl ⟨rfl, herr⟩⟩
-    · exact ⟨xs, hxs, Or.inr ⟨y, hy, hr⟩⟩
-  · rintro ⟨xs, hxs, ⟨rfl, herr⟩ | ⟨y, hy, hr⟩⟩
-    · exact Or.inl ⟨rfl, xs, hxs, herr⟩
-    · exact Or.inr ⟨y, ⟨xs, hxs, hy⟩, hr⟩
-
 /-- `exceptOutcomes false 0 b = Outcomes.pure 0`. -/
 private theorem exceptOutcomes_distinct_zero_left {s : Schema D} (b : Bag D s) :
     exceptOutcomes false 0 b = Outcomes.pure 0 := by

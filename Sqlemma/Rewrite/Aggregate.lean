@@ -34,13 +34,6 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
-/-- Convert a column selection `cols : Cols s ks` into an expression list of
-type `Exprs D (.row s :: Γ) (ks ++ [])` without any type cast (`SPEC.md` §4.3). -/
-def Cols.toExprsNil {Γ : Ctx D} {s : Schema D} :
-    {ks : Schema D} → Cols s ks → Exprs D (.row s :: Γ) (ks ++ [])
-  | [], .nil => .nil
-  | _ :: _, .cons c cs => .cons (.var (.here c)) cs.toExprsNil
-
 /-- Whether any aggregate call in `aggs` has `distinct = true` or a non-empty `order`. -/
 def AggCalls.hasDistinctOrOrder {s : Schema D} : {as : Schema D} → AggCalls D s as → Bool
   | _, .nil => false

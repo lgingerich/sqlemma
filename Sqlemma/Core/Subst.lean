@@ -27,6 +27,13 @@ def Exprs.ofCols {Γ : Ctx D} {s : Schema D} :
   | [], .nil => .nil
   | _ :: _, .cons c cs => .cons (.var (.here c)) (ofCols cs)
 
+/-- Convert a column selection `cols : Cols s ks` into an expression list of
+type `Exprs D (.row s :: Γ) (ks ++ [])` without any type cast (`SPEC.md` §4.3). -/
+def Cols.toExprsNil {Γ : Ctx D} {s : Schema D} :
+    {ks : Schema D} → Cols s ks → Exprs D (.row s :: Γ) (ks ++ [])
+  | [], .nil => .nil
+  | _ :: _, .cons c cs => .cons (.var (.here c)) cs.toExprsNil
+
 /-- Read a list of expressions as a column selection of the current row frame:
 `some cs` exactly when every expression is a column of the head frame, and then
 `Exprs.ofCols cs` is the list (`Exprs.ofCols_of_asCols`). -/

@@ -5,6 +5,7 @@ public import Sqlemma.Analyses.KeysSound
 public import Sqlemma.Analyses.UniqueSound
 public import Sqlemma.Core.ExecSound
 public import Sqlemma.Laws.Distinct
+public import Sqlemma.Laws.Eval
 public import Sqlemma.Laws.Subst
 public import Sqlemma.Rewrite.Aggregate
 
@@ -491,16 +492,6 @@ theorem aggUniqueSimplify_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
 
 /-! ## `agg_keys_no_calls` -/
 
-private theorem evalEs_toExprsNil (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ)
-    {s : Schema D} (r : Row D s) :
-    {ks : Schema D} → (cols : Cols s ks) →
-    evalEs M (.row r ρ) cols.toExprsNil = Outcomes.pure (Row.append (r.select cols) .nil)
-  | _, .nil => rfl
-  | _, .cons c cs => by
-    simp only [Cols.toExprsNil, evalEs, evalE, Valuation.lookup,
-      evalEs_toExprsNil M ρ r cs, Outcomes.both_pure_left, Outcomes.bind_pure]
-    rfl
-
 /-- Eliminating a grouped aggregate with no aggregate calls when the grouping keys
 are already a unique key of `p` is `Equiv`. -/
 theorem agg_keys_no_calls {C : List (Constraint D)} {Γ : Ctx D}
@@ -521,7 +512,7 @@ theorem agg_keys_no_calls {C : List (Constraint D)} {Γ : Ctx D}
     rw [evalBagMap_pure, Multiset.map_map]
     have hcongr : (fun row => evalEs M (.row row ρ) cols.toExprsNil) =
         (fun row => Outcomes.pure (Row.append (row.select cols) .nil)) := by
-      funext row; exact evalEs_toExprsNil M ρ row cols
+      funext row; exact evalEs_toExprsNil M row ρ cols
     rw [hcongr, evalBagMap_pure]
     rfl
   constructor

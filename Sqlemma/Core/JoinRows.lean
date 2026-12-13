@@ -326,6 +326,19 @@ theorem map_overLists {α β γ : Type} (b : Multiset α) (f : List α → Outco
   · rintro ⟨xs, hxs, o, ho, rfl⟩
     exact ⟨o, ⟨xs, hxs, ho⟩, rfl⟩
 
+/-- Binding over `overLists` binds each list presentation's outcome set. -/
+theorem bind_overLists {α β γ : Type} (b : Multiset α) (f : List α → Outcomes β)
+    (g : β → Outcomes γ) :
+    (overLists b f).bind g = overLists b fun xs => (f xs).bind g := by
+  ext r
+  constructor
+  · rintro (⟨rfl, xs, hxs, herr⟩ | ⟨y, ⟨xs, hxs, hy⟩, hr⟩)
+    · exact ⟨xs, hxs, Or.inl ⟨rfl, herr⟩⟩
+    · exact ⟨xs, hxs, Or.inr ⟨y, hy, hr⟩⟩
+  · rintro ⟨xs, hxs, ⟨rfl, herr⟩ | ⟨y, hy, hr⟩⟩
+    · exact Or.inl ⟨rfl, xs, hxs, herr⟩
+    · exact Or.inr ⟨y, ⟨xs, hxs, hy⟩, hr⟩
+
 /-- A quantifier combines the list of its predicate's truth values over the
 subquery's rows. -/
 theorem evalQuant_eq_map {α : Type} (k : Quant) (b : Multiset α) (p : α → Outcomes (Option Bool)) :

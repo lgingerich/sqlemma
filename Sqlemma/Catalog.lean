@@ -1,5 +1,6 @@
 module
 
+public import Sqlemma.Core.Eq
 public import Sqlemma.Rewrite.Aggregate
 public import Sqlemma.Rewrite.Boolean
 public import Sqlemma.Rewrite.Decorrelate
@@ -134,135 +135,206 @@ def applyAt : Path → Rule D → {Γ : Ctx D} → {s : Schema D} → Plan D Γ 
 
 /-! ## Rule catalog -/
 
-/-- One entry in the verified rule catalog (`SPEC.md` §8.3): a rule's name and
-its schema-preserving rewrite function, which returns its certified `Guarantee`. -/
+/-- Coarse category of a catalog rule for grouped exploration (`expandAt`). -/
+inductive RuleGroup where
+  | alwaysWin
+  | joinReorder
+  | filterPlacement
+  | decorrelate
+  | outerToInner
+  | setOp
+  | aggregate
+  | limit
+  deriving DecidableEq, Repr
+
+/-- One entry in the verified rule catalog (`SPEC.md` §8.3): a rule's name,
+its `RuleGroup`, and its schema-preserving rewrite function, which returns its
+certified `Guarantee`. -/
 structure CatalogEntry (D : Dialect) where
   name : String
+  group : RuleGroup
   rule : Rule D
 
 /-- Construct a catalog entry for an expression rule lifted to plans by
 `Plan.rewriteExpr`. -/
-def CatalogEntry.expr (name : String) (r : ExprRule D) : CatalogEntry D :=
-  { name, rule := Plan.rewriteExpr r }
+def CatalogEntry.expr (name : String) (group : RuleGroup) (r : ExprRule D) : CatalogEntry D :=
+  { name, group, rule := Plan.rewriteExpr r }
 
 /-- The catalog of all verified rewrite rules in `Rewrite/`, parameterized by the
 active integrity constraints `C` (`SPEC.md` §8.3). Every entry is proved sound
 under `C` in `catalog_sound`. -/
 def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   [ -- Filter
-    ⟨"filterSplit", filterSplit⟩
-  , ⟨"filterMerge", filterMerge⟩
-  , ⟨"filterComm", filterComm⟩
-  , ⟨"filterTrue", filterTrue⟩
-  , ⟨"filterFalse", filterFalse⟩
-  , ⟨"filterPushUnion", filterPushUnion⟩
-  , ⟨"filterIntoJoin", filterIntoJoin⟩
-  , ⟨"filterPushJoinLeft", filterPushJoinLeft⟩
-  , ⟨"filterPushJoinRight", filterPushJoinRight⟩
-  , ⟨"filterPushDistinct", filterPushDistinct⟩
-  , ⟨"filterPushProject", filterPushProject⟩
+    ⟨"filterSplit", .filterPlacement, filterSplit⟩
+  , ⟨"filterMerge", .filterPlacement, filterMerge⟩
+  , ⟨"filterComm", .filterPlacement, filterComm⟩
+  , ⟨"filterTrue", .alwaysWin, filterTrue⟩
+  , ⟨"filterFalse", .alwaysWin, filterFalse⟩
+  , ⟨"filterPushUnion", .filterPlacement, filterPushUnion⟩
+  , ⟨"filterIntoJoin", .filterPlacement, filterIntoJoin⟩
+  , ⟨"filterPushJoinLeft", .filterPlacement, filterPushJoinLeft⟩
+  , ⟨"filterPushJoinRight", .filterPlacement, filterPushJoinRight⟩
+  , ⟨"filterPushDistinct", .filterPlacement, filterPushDistinct⟩
+  , ⟨"filterPushProject", .filterPlacement, filterPushProject⟩
     -- Join & outer join & join elimination
-  , ⟨"joinComm", joinComm⟩
-  , ⟨"joinAssocRight", joinAssocRight⟩
-  , ⟨"joinAssocLeft", joinAssocLeft⟩
-  , ⟨"joinFalse", joinFalse⟩
-  , ⟨"joinCondSplit", joinCondSplit⟩
-  , ⟨"leftJoinToInner", leftJoinToInner⟩
-  , ⟨"fullJoinToLeft", fullJoinToLeft⟩
-  , ⟨"leftJoinElimUnique", leftJoinElimUnique C⟩
-  , ⟨"innerJoinElimFK", innerJoinElimFK C⟩
+  , ⟨"joinComm", .joinReorder, joinComm⟩
+  , ⟨"joinAssocRight", .joinReorder, joinAssocRight⟩
+  , ⟨"joinAssocLeft", .joinReorder, joinAssocLeft⟩
+  , ⟨"joinFalse", .alwaysWin, joinFalse⟩
+  , ⟨"joinCondSplit", .filterPlacement, joinCondSplit⟩
+  , ⟨"leftJoinToInner", .outerToInner, leftJoinToInner⟩
+  , ⟨"fullJoinToLeft", .outerToInner, fullJoinToLeft⟩
+  , ⟨"leftJoinElimUnique", .alwaysWin, leftJoinElimUnique C⟩
+  , ⟨"innerJoinElimFK", .alwaysWin, innerJoinElimFK C⟩
     -- Union & set operations
-  , ⟨"unionComm", unionComm⟩
-  , ⟨"unionAssoc", unionAssoc⟩
-  , ⟨"unionEmpty", unionEmpty⟩
-  , ⟨"unionDistinctComm", unionDistinctComm⟩
-  , ⟨"unionDistinctAssoc", unionDistinctAssoc⟩
-  , ⟨"unionDistinctEmpty", unionDistinctEmpty⟩
-  , ⟨"unionDistinctSelf", unionDistinctSelf⟩
-  , ⟨"intersectComm", intersectComm⟩
-  , ⟨"intersectAssoc", intersectAssoc⟩
-  , ⟨"intersectEmpty", intersectEmpty⟩
-  , ⟨"intersectDistinctSelf", intersectDistinctSelf⟩
-  , ⟨"exceptEmptyRight", exceptEmptyRight⟩
-  , ⟨"exceptEmptyLeft", exceptEmptyLeft⟩
-  , ⟨"exceptSelf", exceptSelf⟩
+  , ⟨"unionComm", .setOp, unionComm⟩
+  , ⟨"unionAssoc", .setOp, unionAssoc⟩
+  , ⟨"unionEmpty", .setOp, unionEmpty⟩
+  , ⟨"unionDistinctComm", .setOp, unionDistinctComm⟩
+  , ⟨"unionDistinctAssoc", .setOp, unionDistinctAssoc⟩
+  , ⟨"unionDistinctEmpty", .setOp, unionDistinctEmpty⟩
+  , ⟨"unionDistinctSelf", .setOp, unionDistinctSelf⟩
+  , ⟨"intersectComm", .setOp, intersectComm⟩
+  , ⟨"intersectAssoc", .setOp, intersectAssoc⟩
+  , ⟨"intersectEmpty", .setOp, intersectEmpty⟩
+  , ⟨"intersectDistinctSelf", .setOp, intersectDistinctSelf⟩
+  , ⟨"exceptEmptyRight", .setOp, exceptEmptyRight⟩
+  , ⟨"exceptEmptyLeft", .setOp, exceptEmptyLeft⟩
+  , ⟨"exceptSelf", .setOp, exceptSelf⟩
     -- Distinct
-  , ⟨"distinctIdem", distinctIdem⟩
-  , ⟨"distinctValues", distinctValues⟩
-  , ⟨"distinctUnique", distinctUnique C⟩
+  , ⟨"distinctIdem", .alwaysWin, distinctIdem⟩
+  , ⟨"distinctValues", .alwaysWin, distinctValues⟩
+  , ⟨"distinctUnique", .alwaysWin, distinctUnique C⟩
     -- Aggregate
-  , ⟨"filterPushAggregate", filterPushAggregate⟩
-  , ⟨"aggKeysNoCalls", aggKeysNoCalls C⟩
-  , ⟨"aggUniqueSimplify", aggUniqueSimplify C⟩
-  , ⟨"aggDupInsensitiveDrop", aggDupInsensitiveDrop⟩
+  , ⟨"filterPushAggregate", .filterPlacement, filterPushAggregate⟩
+  , ⟨"aggKeysNoCalls", .aggregate, aggKeysNoCalls C⟩
+  , ⟨"aggUniqueSimplify", .aggregate, aggUniqueSimplify C⟩
+  , ⟨"aggDupInsensitiveDrop", .aggregate, aggDupInsensitiveDrop⟩
     -- Limit
-  , ⟨"limitZero", limitZero⟩
-  , ⟨"limitNoneZero", limitNoneZero⟩
-  , ⟨"limitProject", limitProject⟩
-  , ⟨"limitPushUnionAll", limitPushUnionAll⟩
+  , ⟨"limitZero", .limit, limitZero⟩
+  , ⟨"limitNoneZero", .limit, limitNoneZero⟩
+  , ⟨"limitProject", .limit, limitProject⟩
+  , ⟨"limitPushUnionAll", .limit, limitPushUnionAll⟩
     -- Project
-  , ⟨"projectId", projectId⟩
-  , ⟨"projectFuse", projectFuse⟩
-  , ⟨"projectPrune", projectPrune⟩
-  , ⟨"projectPushUnion", projectPushUnion⟩
+  , ⟨"projectId", .alwaysWin, projectId⟩
+  , ⟨"projectFuse", .alwaysWin, projectFuse⟩
+  , ⟨"projectPrune", .alwaysWin, projectPrune⟩
+  , ⟨"projectPushUnion", .alwaysWin, projectPushUnion⟩
     -- Subqueries, dependent joins & decorrelation
-  , ⟨"filterQuantToDepJoin", filterQuantToDepJoin⟩
-  , ⟨"subqueryToDepJoin", subqueryToDepJoin⟩
-  , ⟨"depJoinToJoin", depJoinToJoin⟩
-  , ⟨"singleToLeft", singleToLeft C⟩
-  , ⟨"antiNAToAnti", antiNAToAnti⟩
-  , ⟨"quantFilterToJoin", quantFilterToJoin⟩
-  , ⟨"depJoinFilter", depJoinFilter⟩
-  , ⟨"depJoinProject", depJoinProject⟩
-  , ⟨"depJoinDomain", depJoinDomain C⟩
-  , ⟨"depJoinAggregate", depJoinAggregate C⟩
-  , ⟨"depJoinSetOp", depJoinSetOp C⟩
-  , ⟨"depJoinDistinct", depJoinDistinct C⟩
-  , ⟨"depJoinProjectExprs", depJoinProjectExprs⟩
-  , ⟨"depJoinJoin", depJoinJoin⟩
-  , ⟨"depJoinValues", depJoinValues⟩
-  , ⟨"decorrelate", decorrelate C 20⟩
+  , ⟨"filterQuantToDepJoin", .decorrelate, filterQuantToDepJoin⟩
+  , ⟨"subqueryToDepJoin", .decorrelate, subqueryToDepJoin⟩
+  , ⟨"depJoinToJoin", .decorrelate, depJoinToJoin⟩
+  , ⟨"singleToLeft", .decorrelate, singleToLeft C⟩
+  , ⟨"antiNAToAnti", .decorrelate, antiNAToAnti⟩
+  , ⟨"quantFilterToJoin", .decorrelate, quantFilterToJoin⟩
+  , ⟨"depJoinFilter", .decorrelate, depJoinFilter⟩
+  , ⟨"depJoinProject", .decorrelate, depJoinProject⟩
+  , ⟨"depJoinDomain", .decorrelate, depJoinDomain C⟩
+  , ⟨"depJoinAggregate", .decorrelate, depJoinAggregate C⟩
+  , ⟨"depJoinSetOp", .decorrelate, depJoinSetOp C⟩
+  , ⟨"depJoinDistinct", .decorrelate, depJoinDistinct C⟩
+  , ⟨"depJoinProjectExprs", .decorrelate, depJoinProjectExprs⟩
+  , ⟨"depJoinJoin", .decorrelate, depJoinJoin⟩
+  , ⟨"depJoinValues", .decorrelate, depJoinValues⟩
+  , ⟨"decorrelate", .decorrelate, decorrelate C 20⟩
     -- Boolean, CASE, COALESCE, IS NULL (lifted to plans)
-  , .expr "andComm" andComm
-  , .expr "orComm" orComm
-  , .expr "andAssoc" andAssoc
-  , .expr "orAssoc" orAssoc
-  , .expr "notAnd" notAnd
-  , .expr "notOr" notOr
-  , .expr "notNot" notNot
-  , .expr "andTrue" andTrue
-  , .expr "orFalse" orFalse
-  , .expr "andFalse" andFalse
-  , .expr "orTrue" orTrue
-  , .expr "andSelf" andSelf
-  , .expr "orSelf" orSelf
-  , .expr "iteLit" iteLit
-  , .expr "iteSelf" iteSelf
-  , .expr "coalesceNull" coalesceNull
-  , .expr "coalesceAssoc" coalesceAssoc
-  , .expr "coalesceNotNull" coalesceNotNull
-  , .expr "coalesceSelf" coalesceSelf
-  , .expr "isNullNotNull" isNullNotNull
+  , .expr "andComm" .alwaysWin andComm
+  , .expr "orComm" .alwaysWin orComm
+  , .expr "andAssoc" .alwaysWin andAssoc
+  , .expr "orAssoc" .alwaysWin orAssoc
+  , .expr "notAnd" .alwaysWin notAnd
+  , .expr "notOr" .alwaysWin notOr
+  , .expr "notNot" .alwaysWin notNot
+  , .expr "andTrue" .alwaysWin andTrue
+  , .expr "orFalse" .alwaysWin orFalse
+  , .expr "andFalse" .alwaysWin andFalse
+  , .expr "orTrue" .alwaysWin orTrue
+  , .expr "andSelf" .alwaysWin andSelf
+  , .expr "orSelf" .alwaysWin orSelf
+  , .expr "iteLit" .alwaysWin iteLit
+  , .expr "iteSelf" .alwaysWin iteSelf
+  , .expr "coalesceNull" .alwaysWin coalesceNull
+  , .expr "coalesceAssoc" .alwaysWin coalesceAssoc
+  , .expr "coalesceNotNull" .alwaysWin coalesceNotNull
+  , .expr "coalesceSelf" .alwaysWin coalesceSelf
+  , .expr "isNullNotNull" .alwaysWin isNullNotNull
     -- CTEs (`letRel`), window functions (`window`), and recursive CTEs (`letRec`)
-  , ⟨"letRelId", letRelId⟩
-  , ⟨"letRelUnused", letRelUnused⟩
-  , ⟨"letRelInline", letRelInline⟩
-  , ⟨"letRelAssoc", letRelAssoc⟩
-  , ⟨"filterPushLetRel", filterPushLetRel⟩
-  , ⟨"projectPushLetRel", projectPushLetRel⟩
-  , ⟨"windowNil", windowNil⟩
-  , ⟨"windowEmpty", windowEmpty⟩
-  , ⟨"projectDropWindow", projectDropWindow⟩
-  , ⟨"filterPushWindow", filterPushWindow⟩
-  , ⟨"letRecUnused", letRecUnused⟩
-  , ⟨"letRecEmptyBase", letRecEmptyBase⟩
-  , ⟨"letRecEmptyStep", letRecEmptyStep⟩
-  , ⟨"filterPushLetRec", filterPushLetRec⟩
-  , ⟨"projectPushLetRec", projectPushLetRec⟩
+  , ⟨"letRelId", .alwaysWin, letRelId⟩
+  , ⟨"letRelUnused", .alwaysWin, letRelUnused⟩
+  , ⟨"letRelInline", .alwaysWin, letRelInline⟩
+  , ⟨"letRelAssoc", .alwaysWin, letRelAssoc⟩
+  , ⟨"filterPushLetRel", .filterPlacement, filterPushLetRel⟩
+  , ⟨"projectPushLetRel", .alwaysWin, projectPushLetRel⟩
+  , ⟨"windowNil", .alwaysWin, windowNil⟩
+  , ⟨"windowEmpty", .alwaysWin, windowEmpty⟩
+  , ⟨"projectDropWindow", .alwaysWin, projectDropWindow⟩
+  , ⟨"filterPushWindow", .filterPlacement, filterPushWindow⟩
+  , ⟨"letRecUnused", .alwaysWin, letRecUnused⟩
+  , ⟨"letRecEmptyBase", .alwaysWin, letRecEmptyBase⟩
+  , ⟨"letRecEmptyStep", .alwaysWin, letRecEmptyStep⟩
+  , ⟨"filterPushLetRec", .filterPlacement, filterPushLetRec⟩
+  , ⟨"projectPushLetRec", .alwaysWin, projectPushLetRec⟩
   ]
 
 /-- Look up a catalog entry by name. -/
 def catalogLookup (C : List (Constraint D)) (name : String) : Option (CatalogEntry D) :=
   (catalog C).find? fun e => e.name == name
+
+/-! ## Trace verification and 1-step expansion -/
+
+/-- Outcome of replaying a rewrite trace from `before` to `after`. -/
+inductive VerifyTraceResult where
+  /-- Every step succeeded and the final plan matched `after`, certifying `g`. -/
+  | certified (g : Guarantee)
+  /-- Replay failed at 0-based `step` (or at the final equality check, where
+  `step = steps.length`) with an explanatory `reason`. -/
+  | failed (step : Nat) (reason : String)
+  deriving DecidableEq, Repr
+
+/-- Helper for `verifyTrace` tracking the 0-based step index, accumulated
+weakest guarantee, and current plan. -/
+def verifyTraceAux (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (after : Plan D Γ s) :
+    Nat → Guarantee → Plan D Γ s → List (Path × String) → VerifyTraceResult
+  | idx, accG, cur, [] =>
+    if cur == after then .certified accG
+    else .failed idx "final plan does not match target"
+  | idx, accG, cur, (path, ruleName) :: rest =>
+    match catalogLookup C ruleName with
+    | none => .failed idx s!"unknown rule `{ruleName}`"
+    | some entry =>
+      match applyAt path entry.rule cur with
+      | .applied next g => verifyTraceAux C after (idx + 1) (accG.weaker g) next rest
+      | .noMatch => .failed idx s!"rule `{ruleName}` did not match at path"
+      | .badPath => .failed idx s!"invalid path for rule `{ruleName}`"
+
+/-- Replay a sequence of `(path, ruleName)` rewrite steps starting from `before`
+and check that the final plan equals `after`, returning the weakest certified
+`Guarantee` across all steps (or `.failed step reason`). Sound by
+`verifyTrace_sound`. -/
+def verifyTrace (C : List (Constraint D)) (steps : List (Path × String))
+    {Γ : Ctx D} {s : Schema D} (before after : Plan D Γ s) : VerifyTraceResult :=
+  verifyTraceAux C after 0 .equiv before steps
+
+/-- One 1-step rewrite move produced by `expandAt`. -/
+structure Move (D : Dialect) (Γ : Ctx D) (s : Schema D) where
+  rule : String
+  group : RuleGroup
+  path : Path
+  plan : Plan D Γ s
+  guarantee : Guarantee
+
+/-- Return all matching 1-step rewrites at `path` in `p` for catalog entries
+whose `group ∈ groups` (or all catalog entries when `groups.isEmpty`).
+Sound by `expandAt_sound`. -/
+def expandAt (C : List (Constraint D)) (groups : List RuleGroup) (path : Path)
+    {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) : List (Move D Γ s) :=
+  (catalog C).filterMap fun entry =>
+    if groups.isEmpty || groups.contains entry.group then
+      match applyAt path entry.rule p with
+      | .applied q g =>
+        some { rule := entry.name, group := entry.group, path, plan := q, guarantee := g }
+      | .noMatch | .badPath => none
+    else none
 
 end Sqlemma

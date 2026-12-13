@@ -802,10 +802,15 @@ sqlemma/
 │   │                           --   collapse, and filter/project pushdown (M6.3);
 │   │                           --   Window.lean: `window` nil/empty elimination, projection drop,
 │   │                           --   and common-`PARTITION BY` filter pushdown (M6.2)
-│   ├── Catalog.lean            -- Path, applyAt, rule catalog (M4.2)       compute
-│   ├── CatalogSound.lean       -- applyAt_sound, catalog_sound (M4.2)      proof
+│   ├── Catalog.lean            -- Path, applyAt, RuleGroup, catalog, verifyTrace, expandAt compute
+│   ├── CatalogSound.lean       -- applyAt_sound, catalog_sound, verifyTrace_sound, expandAt_sound proof
 │   ├── Normalize.lean          -- multi-phase normalize, checkEquiv (M4.3) compute
 │   └── NormalizeSound.lean     -- normalize_sound, checkEquiv_sound (M4.3) proof
+├── Api/                        -- Public optimization & verification API (no Mathlib, M7.2)
+│   ├── Codec.lean              -- bidirectional strict lossless JSON codec for `Postgres` typed IR
+│   ├── Protocol.lean           -- versioned (`apiVersion = 1`) JSON-lines requests & responses
+│   ├── Handler.lean            -- pure total `handle` / `handleLine` for all 7 endpoints
+│   └── Main.lean               -- `sqlemma-api`: the public JSON-lines stdio server
 ├── Runner/                     -- Lean side of the conformance harness (not trusted, no Mathlib)
 │   ├── RawPlan.lean            -- positional untyped plan and its JSON decoding
 │   ├── Elaborate.lean          -- RawPlan → typed IR, for any dialect's `FrontEnd`
@@ -877,6 +882,8 @@ sqlemma/
     ├── DecorrelateDriver.lean  -- #guard tests of `decorrelate`, targets 1 and 2
     ├── Normalize.lean          -- #guard tests of IR `DecidableEq`, `applyAt`, `catalog`, `normalize`, `checkEquiv` (M4)
     ├── M6Rewrite.lean          -- #guard tests and counterexamples for M6 rewrite rules (`letRel`, `window`, `letRec`)
+    ├── Opaque.lean             -- #guard tests for opaque operators (`opaqueOp`, `opaquePlan`, M7.1)
+    ├── Api.lean                -- #guard tests for `verifyTrace`, `expandAt`, typed IR JSON codec, and `sqlemma-api` (M7.2)
     ├── AxiomCheck.lean         -- the axiom check, over both umbrellas
     └── Main.lean               -- `sqlemma-test`: layering and escape-hatch scan
 ```
@@ -999,7 +1006,7 @@ Opaque/uninterpreted operators so real engine plans pass through `sqlemma` with 
 **Steps.**
 
 1. **M7.1 — Opaque operators and uninterpreted functions (`Expr.opaqueOp`, `Plan.opaquePlan`, `Plans`).** Add `OpaqueOp`, `OpaquePlan`, `Expr.opaqueOp`, `Plan.opaquePlan`, and mutual `Plans` (`Core/Plan.lean`); extend `Subst`, `Eq`, `Exec` (`ExecErr.opaqueOp`), `Semantics` (`Model.interpOp`, `Model.interpPlan` with default values and flag obligations, `evalPlans`), `ExecHoist`, `ExecSound`, static and uniqueness analyses and their soundness proofs, `Laws/Subst`, `Laws/Congruence` (`opaqueExpr_congr`, `opaquePlan_congr`, `evalPlans_congr`), `Rewrite/Rule` / `Laws/Rule`, `Rewrite/LetRel`, `Rewrite/Subquery` / `Laws/Subquery`, `Catalog` (`Step.child`, `applyAtPlans`) / `CatalogSound`, `Normalize` (`stepPhasePlans`) / `NormalizeSound`, `Runner/`, and `Tests/Opaque.lean`.
-2. **M7.2 — Wire serialization & round-trip (`RawPlan` ↔ typed IR) for opaque operators and public optimize/check-equiv endpoints.** Expose `normalize`, `applyAt`, and `checkEquiv` over the JSON-lines protocol with typed plan/constraint/trace serialization and round-tripping of opaque nodes.
+2. **M7.2 — Rule groups, verified `verifyTrace` & `expandAt`, bidirectional typed IR JSON codec, and `sqlemma-api` executable.** Add `RuleGroup` (tagging all 100 catalog entries), `VerifyTraceResult` / `verifyTrace`, and `Move` / `expandAt` (`Sqlemma/Catalog.lean`) with soundness proofs `verifyTrace_sound` and `expandAt_sound` (`Sqlemma/CatalogSound.lean`); add Mathlib-free `Api/` (`Codec.lean`, `Protocol.lean`, `Handler.lean`, `Main.lean`) and `sqlemma-api` executable exposing `hello`, `catalog`, `normalize`, `checkEquiv`, `applyAt`, `verifyTrace`, and `expand` over strict, lossless typed-IR JSON lines (including round-tripping `opaqueOp`/`opaquePlan` and all `Postgres` types/ops/constraints); add `#guard` tests (`Tests/Api.lean`) and include `Api/` in `sqlemma-test`'s escape-hatch and layering scan. *Done.*
 3. **M7.3 — Public API client, CLI, documentation, and exit.** Provide a clean public API surface, end-to-end integration tests, and full verification.
 
 ---

@@ -16,6 +16,7 @@ import Tests.DecorrelateDriver
 import Tests.Normalize
 import Tests.M6Rewrite
 import Tests.Opaque
+import Tests.Api
 
 /-!
 # `lake test`
@@ -233,9 +234,10 @@ def runtimeUmbrella : System.FilePath := "SqlemmaRuntime.lean"
 /-- The umbrella of the proof layer: it imports every proof module. -/
 def proofsUmbrella : System.FilePath := "SqlemmaProofs.lean"
 
-/-- The directories scanned. `Runner/` is untrusted test tooling, but it is held to the
-same rules as the compute modules: no escape hatches and no Mathlib. -/
-def scannedDirs : List System.FilePath := ["Sqlemma", "Runner"]
+/-- The directories scanned. `Runner/` and `Api/` are outside `Sqlemma/`, but
+they are held to the same rules as the compute modules: no escape hatches and
+no Mathlib. -/
+def scannedDirs : List System.FilePath := ["Sqlemma", "Runner", "Api"]
 
 /-- The layer of a scanned file. -/
 inductive Layer where
@@ -245,6 +247,8 @@ inductive Layer where
   | proof
   /-- A module of the harness's Lean side (`Runner/`), held to the compute rules. -/
   | runner
+  /-- A module of the public API (`Api/`), held to the compute rules. -/
+  | api
   deriving BEq
 
 /-- Words forbidden in every scanned source file, compute and proof. The first line
@@ -292,6 +296,7 @@ def importProblem (layer : Layer) (computeMods proofMods : List String) (m : Str
   else if proofMods.contains m || m == "SqlemmaProofs" then some s!"imports proof module `{m}`"
   else if ["Init", "Std", "Lean"].contains (moduleRoot m) || computeMods.contains m then none
   else if layer == .runner && (moduleRoot m == "Runner" || m == "SqlemmaRuntime") then none
+  else if layer == .api && (moduleRoot m == "Api" || m == "SqlemmaRuntime") then none
   else some s!"imports `{m}`, which is neither core (`Init`, `Std`, `Lean`) nor a compute module"
 
 /-- The modules an umbrella imports, and the problems with it: a module outside
@@ -355,6 +360,7 @@ def main : IO UInt32 := do
       return 1
     for file in found do
       if dir == "Runner" then files := files.push (file, .runner)
+      else if dir == "Api" then files := files.push (file, .api)
       else
         let inCompute := computeMods.any (modulePath · == file)
         let inProofs := proofMods.any (modulePath · == file)
@@ -369,7 +375,7 @@ def main : IO UInt32 := do
   if problems.isEmpty then
     let count (l : Layer) := (files.filter (·.2 == l)).size
     IO.println s!"scan: {files.size} files clean ({count .compute} compute, {count .proof} proof, \
-      {count .runner} runner); layers, imports and escape hatches checked"
+      {count .runner} runner, {count .api} api); layers, imports and escape hatches checked"
     return 0
   else
     for p in problems do IO.eprintln p

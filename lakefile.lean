@@ -50,6 +50,18 @@ lean_lib Runner where
 lean_exe «sqlemma-run» where
   root := `Runner.Main
 
+/-- Public optimization and verification API (`SPEC.md` §11, §12 M7.2):
+bidirectional typed IR JSON codec, versioned wire protocol, and pure request
+handler. Imports no Mathlib. -/
+@[default_target]
+lean_lib Api where
+  roots := #[`Api.Codec, `Api.Protocol, `Api.Handler]
+
+/-- `sqlemma-api`: the public JSON-lines optimization and verification server. -/
+@[default_target]
+lean_exe «sqlemma-api» where
+  root := `Api.Main
+
 /-- `#guard` tests of `exec` and the runner, the axiom check and the registry
 soundness proof; they run while this library builds. -/
 lean_lib Tests where

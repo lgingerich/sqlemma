@@ -261,4 +261,64 @@ theorem catalogLookup_sound [LawfulDialect D] {C : List (Constraint D)} {name : 
     Rel g C p q :=
   catalog_sound e (List.mem_of_find?_eq_some hl) h
 
+private theorem verifyTraceAux_sound [LawfulDialect D] {C : List (Constraint D)}
+    {Γ : Ctx D} {s : Schema D} {after : Plan D Γ s} :
+    ∀ (steps : List (Path × String)) (idx : Nat) (accG : Guarantee)
+      (orig cur : Plan D Γ s) (g : Guarantee),
+      Rel accG C orig cur →
+      verifyTraceAux C after idx accG cur steps = .certified g →
+      Rel g C orig after
+  | [], idx, accG, orig, cur, g, hacc, h => by
+    simp only [verifyTraceAux] at h
+    split at h
+    · rename_i heq
+      cases h
+      have hcur : cur = after := of_decide_eq_true heq
+      exact hcur ▸ hacc
+    · cases h
+  | (path, ruleName) :: rest, idx, accG, orig, cur, g, hacc, h => by
+    simp only [verifyTraceAux] at h
+    cases hlk : catalogLookup C ruleName with
+    | none => rw [hlk] at h; cases h
+    | some entry =>
+      rw [hlk] at h
+      dsimp only at h
+      cases happ : applyAt path entry.rule cur with
+      | applied next gStep =>
+        rw [happ] at h
+        have hstep : Rel gStep C cur next :=
+          applyAt_sound (fun hr => catalogLookup_sound hlk hr) path happ
+        exact verifyTraceAux_sound rest (idx + 1) (accG.weaker gStep) orig next g
+          (Rel.weaker hacc hstep) h
+      | noMatch => rw [happ] at h; cases h
+      | badPath => rw [happ] at h; cases h
+
+/-- If `verifyTrace C steps before after` returns `.certified g`, then `before`
+is related to `after` at guarantee `g` under constraints `C`. -/
+theorem verifyTrace_sound [LawfulDialect D] {C : List (Constraint D)}
+    {steps : List (Path × String)} {Γ : Ctx D} {s : Schema D}
+    {before after : Plan D Γ s} {g : Guarantee}
+    (h : verifyTrace C steps before after = .certified g) :
+    Rel g C before after :=
+  verifyTraceAux_sound steps 0 .equiv before before g (Rel.refl .equiv C before) h
+
+/-- Every 1-step rewrite move returned by `expandAt C groups path p` satisfies
+its certified guarantee under constraints `C`. -/
+theorem expandAt_sound [LawfulDialect D] {C : List (Constraint D)}
+    {groups : List RuleGroup} {path : Path} {Γ : Ctx D} {s : Schema D}
+    {p : Plan D Γ s} {m : Move D Γ s}
+    (hm : m ∈ expandAt C groups path p) :
+    Rel m.guarantee C p m.plan := by
+  simp only [expandAt, List.mem_filterMap] at hm
+  obtain ⟨entry, hentry, hres⟩ := hm
+  split at hres
+  · cases happ : applyAt path entry.rule p with
+    | applied q g =>
+      rw [happ] at hres
+      cases hres
+      exact applyAt_sound (fun hr => catalog_sound entry hentry hr) path happ
+    | noMatch => rw [happ] at hres; cases hres
+    | badPath => rw [happ] at hres; cases hres
+  · cases hres
+
 end Sqlemma

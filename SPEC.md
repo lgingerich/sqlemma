@@ -754,7 +754,8 @@ sqlemma/
 │   │                           --   filter, projection, its domain form, a scalar aggregate, the set
 │   │                           --   operations, `distinct`, and (`inner`) a computing projection, a
 │   │                           --   join and a one-row `values`;
-│   │                           --   Decorrelate.lean: the atomic `decorrelate`, targets 1 to 3
+│   │                           --   Decorrelate.lean: the atomic `decorrelate`, targets 1 to 3;
+│   │                           --   LetRel.lean: `letRel` rules and `countRel` (M6.1)
 │   ├── Laws/                   -- Congruence + one file per Rewrite file (Rule.lean: the lift);     proof
 │   │                           --   Eval.lean: lemmas shared by the laws;
 │   │                           --   Subst.lean: semantic renaming and substitution;
@@ -780,7 +781,9 @@ sqlemma/
 │   │                           --   condition as a filter, and through a computing projection, a join
 │   │                           --   with one uncorrelated input and a one-row `values`;
 │   │                           --   Decorrelate.lean: `decorrelate_sound`, targets 1
-│   │                           --   (`EXISTS … EXCEPT`), 2 (`COUNT(*)`) and 3 (`NOT IN`) end to end
+│   │                           --   (`EXISTS … EXCEPT`), 2 (`COUNT(*)`) and 3 (`NOT IN`) end to end;
+│   │                           --   LetRel.lean: `letRel` identity, dead-binding removal, inlining,
+│   │                           --   associativity, and filter/project pushdown (M6.1)
 │   ├── Catalog.lean            -- Path, applyAt, rule catalog (M4.2)       compute
 │   ├── CatalogSound.lean       -- applyAt_sound, catalog_sound (M4.2)      proof
 │   ├── Normalize.lean          -- multi-phase normalize, checkEquiv (M4.3) compute
@@ -855,6 +858,7 @@ sqlemma/
     ├── DepJoinPush.lean        -- #guard tests of the M3.4 pushdown rules, their counterexamples
     ├── DecorrelateDriver.lean  -- #guard tests of `decorrelate`, targets 1 and 2
     ├── Normalize.lean          -- #guard tests of IR `DecidableEq`, `applyAt`, `catalog`, `normalize`, `checkEquiv` (M4)
+    ├── M6Rewrite.lean          -- #guard tests and counterexamples for M6 rewrite rules (`letRel`, `window`, `letRec`)
     ├── AxiomCheck.lean         -- the axiom check, over both umbrellas
     └── Main.lean               -- `sqlemma-test`: layering and escape-hatch scan
 ```
@@ -958,6 +962,17 @@ Data-driven expansion of PostgreSQL **read-query** coverage, prioritized by the 
 - **Data types and scalar operators (TPC-H / TPC-DS blockers first):** `CHAR(n)` (blank-padded text, **M5.1 — done**), `NUMERIC`/`DECIMAL` (exact decimal arithmetic, scale, non-injective `gkey`, **M5.2 — done**), `DATE`/`TIMESTAMP`/`INTERVAL` and `EXTRACT` (**M5.3 — done**), `LIKE` / `NOT LIKE` and `SUBSTRING` (**M5.4 — done**), `text → date` casts / date-string literal comparisons, `ROUND`, and `UPPER`/`LOWER` (**M5.6 — done**), statistical aggregates (`stddev_samp`/`stddev`, `stddev_pop`, `var_samp`/`variance`, `var_pop`, **M5.7 — done**), `ABS` (**M5.9 — done**), `SMALLINT` (`int2`, **M5.11 — done**), `FLOAT4` (`float4` / 32-bit IEEE-754 `Float32`, keeping `REAL` as `float8` for `sqllogictest` compatibility, **M5.12 — done**), `TIME` (`time without time zone`, **M5.13 — done**), and `TIMESTAMPTZ` (`timestamp with time zone`, **M5.14 — done**).
 - **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), window functions (`Plan.window`: `OVER`, `PARTITION BY`, `ORDER BY`, `ROWS`/`RANGE` framing, `row_number`/`rank`/`dense_rank`/window aggregates, **M5.9 — done** — reaching **22/22 TPC-H** and **103/103 TPC-DS** representable, 0 fail), `LATERAL` derived tables (`INNER`/`LEFT`/`CROSS`/comma `JOIN LATERAL`, wired directly to proved `Plan.depJoin`, **M5.10 — done**), statement parameters (`$1`, `$2`, … bound in the outermost row frame `[.row params]` of `Query D params out`, with `evalQ`/`execQ`/`Query.Rel` quantified over `args : Row D params`, wire protocol v20 `RawQuery.params` + `Request.query.args`, and typed `PREPARE` support in the front end, **M5.15 — done**), and recursive CTEs (`WITH RECURSIVE`: `Plan.letRec` with inductive working-table fixpoint semantics, fuel-bounded `exec` with `ExecErr.outOfFuel` → `tooLarge`, `letRec_congr`, `applyAt`/normalizer descent into `base`/`step`/`body`, wire protocol v21, and PostgreSQL §7.8.2 front-end validation, **M5.16 — done**).
 - **Exit.** `lake build --wfail`, `lake test` (8,710 declarations within standard axioms, 86 files clean, 77 modules replayed by `leanchecker`), `cargo fmt --check` / `cargo clippy` / `cargo test` (211 tests), `check --full` (622 files: 5,300,896 pass, 371,993 unsupported, 2,020 resource limit, 271 excluded, 0 fail), `falsify --stratified` (37 files: 186,265 queries falsified, 31,857,349 comparisons checked — 139,406 for `normalize` — 3,364 skipped, 0 violations, 0 fail), `sqltest` (66 full and 16 partial of 134 features, 431/743 cases accepted, 0 fail), and `tpc` (TPC-H 22/22, TPC-DS 103/103 representable, 0 fail). **M5 is closed.**
+
+### M6 — Rewrite laws for M5 constructs (`letRel`, `window`, `letRec`)
+
+Verified rewrite laws, rules, catalog/normalizer integration, and falsification coverage for the M5 query operators (`Plan.letRel`, `Plan.window`, `Plan.letRec`).
+
+**Steps.**
+
+1. **M6.1 — `Plan.letRel` rewrite laws and relation substitution.** Add `RelSub` and `substRel` (`Core/Subst.lean`), `RelSubAgrees` and `eval_substRel` (`Laws/Subst.lean`), `Plan.countRel` and the six `letRel` rules (`letRelId`, `letRelUnused`, `letRelInline`, `letRelAssoc`, `filterPushLetRel`, `projectPushLetRel` in `Rewrite/LetRel.lean`), their semantic laws, `_sound` theorems and non-vacuity examples (`Laws/LetRel.lean`), and `#guard` fire/near-miss and counterexample regression tests (`Tests/M6Rewrite.lean`).
+2. **M6.2 — `Plan.window` rewrite laws.** Window-call pruning, filter pushdown on `PARTITION BY` keys, and empty-input / vacuous window laws (`Rewrite/Window.lean`, `Laws/Window.lean`).
+3. **M6.3 — `Plan.letRec` rewrite laws.** Dead recursive-binding removal, base-case / body simplifications, and empty-step / vacuous recursion laws (`Rewrite/LetRec.lean`, `Laws/LetRec.lean`).
+4. **M6.4 — Catalog, normalizer, falsification and exit.** Wire the M6 rules into `Catalog.lean`, `Normalize.lean`, `Runner/Falsify/Registry.lean`, and `Tests/RegistrySound.lean`; run `check --full` and `falsify --stratified` to close M6.
 
 ---
 

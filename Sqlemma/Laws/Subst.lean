@@ -400,4 +400,187 @@ theorem evalRows_subst (M : Model D) {Γ Γ' : Ctx D} {σ : Sub Γ Γ'}
 
 end
 
+/-! ## Semantic relation substitution -/
+
+/-- A valuation extended by a relation agrees with itself along weakening. -/
+theorem RenAgrees.weaken_rel {Γ : Ctx D} (v : Valuation D Γ) {s : Schema D}
+    (rows : List (Row D s)) :
+    RenAgrees (Ren.weaken Γ (.rel s)) v (.rel rows v) :=
+  ⟨fun _ => rfl, fun _ => rfl⟩
+
+/-- Valuation `v'` agrees with valuation `v` along relation substitution `σ` in
+model `M`: `v'` gives `σ.var x` the same value `v` gives `x`, and evaluating
+`σ.rel x` under `v'` has the single outcome `(v.lookupRel x : Bag D _)`,
+matching `eval` of `relRef x` under `v`. -/
+structure RelSubAgrees (M : Model D) {Γ Γ' : Ctx D} (σ : RelSub D Γ Γ')
+    (v : Valuation D Γ) (v' : Valuation D Γ') : Prop where
+  var : ∀ {t : D.Ty} (x : Var Γ t), v'.lookup (σ.var x) = v.lookup x
+  rel : ∀ {s : Schema D} (x : RelVar Γ s),
+    eval M v' (σ.rel x) = Outcomes.pure (v.lookupRel x : Bag D _)
+
+namespace RelSubAgrees
+
+/-- Extending both valuations with the same row preserves agreement under `RelSub.lift`. -/
+theorem lift_row {M : Model D} {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'} {v : Valuation D Γ}
+    {v' : Valuation D Γ'} (h : RelSubAgrees M σ v v') {s : Schema D} (r : Row D s) :
+    RelSubAgrees M (σ.lift (.row s)) (.row r v) (.row r v') where
+  var x := by
+    cases x with
+    | here _ => rfl
+    | there x => exact h.var x
+  rel x := by
+    cases x with
+    | there x =>
+      change eval M (.row r v') ((σ.rel x).rename (Ren.weaken Γ' (.row s))) = _
+      rw [eval_rename M (RenAgrees.weaken v' r), h.rel x]
+      rfl
+
+/-- Extending both valuations with the same rows for a relation variable preserves
+agreement under `RelSub.lift`. -/
+theorem lift_rel {M : Model D} {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'} {v : Valuation D Γ}
+    {v' : Valuation D Γ'} (h : RelSubAgrees M σ v v') {s : Schema D} (rows : List (Row D s)) :
+    RelSubAgrees M (σ.lift (.rel s)) (.rel rows v) (.rel rows v') where
+  var x := by
+    cases x with
+    | there x => exact h.var x
+  rel x := by
+    cases x with
+    | here => rfl
+    | there x =>
+      change eval M (.rel rows v') ((σ.rel x).rename (Ren.weaken Γ' (.rel s))) = _
+      rw [eval_rename M (RenAgrees.weaken_rel v' rows), h.rel x]
+      rfl
+
+/-- Substituting a plan `b` whose sole outcome under `v` is `(rows : Bag D a)`
+for `RelVar.here` agrees with binding `rows` in the innermost relation frame. -/
+theorem single {M : Model D} {Γ : Ctx D} {a : Schema D} {b : Plan D Γ a}
+    {v : Valuation D Γ} {rows : List (Row D a)}
+    (hb : eval M v b = Outcomes.pure (rows : Bag D a)) :
+    RelSubAgrees M (RelSub.single b) (.rel rows v) v where
+  var x := by
+    cases x with
+    | there _ => rfl
+  rel x := by
+    cases x with
+    | here => exact hb
+    | there _ => rfl
+
+end RelSubAgrees
+
+mutual
+
+/-- Evaluating a relation-substituted expression under an agreeing valuation gives
+the same outcomes. -/
+theorem evalE_substRel (M : Model D) {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'}
+    {v : Valuation D Γ} {v' : Valuation D Γ'} (h : RelSubAgrees M σ v v') :
+    {t : D.Ty} → (e : Expr D Γ t) → evalE M v' (e.substRel σ) = evalE M v e
+  | _, .var x => by simp only [Expr.substRel, evalE, h.var x]
+  | _, .lit _ => rfl
+  | _, .call _ es => by simp only [Expr.substRel, evalE, evalEs_substRel M h es]
+  | _, .and a b => by simp only [Expr.substRel, evalE, evalE_substRel M h a, evalE_substRel M h b]
+  | _, .or a b => by simp only [Expr.substRel, evalE, evalE_substRel M h a, evalE_substRel M h b]
+  | _, .not a => by simp only [Expr.substRel, evalE, evalE_substRel M h a]
+  | _, .ite c a b => by
+    simp only [Expr.substRel, evalE, evalE_substRel M h c, evalE_substRel M h a,
+      evalE_substRel M h b]
+  | _, .coalesce a b => by
+    simp only [Expr.substRel, evalE, evalE_substRel M h a, evalE_substRel M h b]
+  | _, .isNull a => by simp only [Expr.substRel, evalE, evalE_substRel M h a]
+  | _, .eq a b => by simp only [Expr.substRel, evalE, evalE_substRel M h a, evalE_substRel M h b]
+  | _, .notDistinct a b => by
+    simp only [Expr.substRel, evalE, evalE_substRel M h a, evalE_substRel M h b]
+  | _, .scalar _ q => by simp only [Expr.substRel, evalE, eval_substRel M h q]
+  | _, .quant _ q e => by
+    simp only [Expr.substRel, evalE, eval_substRel M h q]
+    congr 1; funext b; congr 2; funext r
+    exact congrArg (Outcomes.map truthOf) (evalE_substRel M (h.lift_row r) e)
+
+/-- Evaluating a relation-substituted expression list under an agreeing valuation
+gives the same outcomes. -/
+theorem evalEs_substRel (M : Model D) {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'}
+    {v : Valuation D Γ} {v' : Valuation D Γ'} (h : RelSubAgrees M σ v v') :
+    {ts : Schema D} → (es : Exprs D Γ ts) → evalEs M v' (es.substRel σ) = evalEs M v es
+  | _, .nil => rfl
+  | _, .cons e es => by
+    simp only [Exprs.substRel, evalEs, evalE_substRel M h e, evalEs_substRel M h es]
+
+/-- Evaluating a relation-substituted plan under an agreeing valuation gives the
+same outcomes. -/
+theorem eval_substRel (M : Model D) {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'}
+    {v : Valuation D Γ} {v' : Valuation D Γ'} (h : RelSubAgrees M σ v v') :
+    {s : Schema D} → (p : Plan D Γ s) → eval M v' (p.substRel σ) = eval M v p
+  | _, .scan _ => rfl
+  | _, .values rs => evalRows_substRel M h rs
+  | _, .filter p e => by
+    simp only [Plan.substRel, eval, eval_substRel M h p]
+    congr 1; funext b; congr 1; funext r
+    exact congrArg (Outcomes.map truthOf) (evalE_substRel M (h.lift_row r) e)
+  | _, .project p es => by
+    simp only [Plan.substRel, eval, eval_substRel M h p]
+    congr 1; funext b; congr 1; funext r
+    exact evalEs_substRel M (h.lift_row r) es
+  | _, .distinct p => by simp only [Plan.substRel, eval, eval_substRel M h p]
+  | _, .join .inner l r c => by
+    simp only [Plan.substRel, eval, eval_substRel M h l, eval_substRel M h r]
+    congr 1; funext bl br; congr 1; funext xy
+    exact congrArg (Outcomes.map truthOf) (evalE_substRel M (h.lift_row xy) c)
+  | _, .join .left l r c => by
+    simp only [Plan.substRel, eval, eval_substRel M h l, eval_substRel M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_substRel M (h.lift_row (Row.append x y)) c)
+  | _, .join .full l r c => by
+    simp only [Plan.substRel, eval, eval_substRel M h l, eval_substRel M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_substRel M (h.lift_row (Row.append x y)) c)
+  | _, .join .semi l r c | _, .join .anti l r c | _, .join .antiNA l r c
+  | _, .join .mark l r c | _, .join .mark2 l r c | _, .join .single l r c => by
+    simp only [Plan.substRel, eval, eval_substRel M h l, eval_substRel M h r]
+    congr 1; funext bl br; congr 1; funext x y
+    exact congrArg (Outcomes.map truthOf) (evalE_substRel M (h.lift_row (Row.append x y)) c)
+  | _, .depJoin _ l r c => by
+    simp only [Plan.substRel, eval, eval_substRel M h l]
+    congr 1; funext bl; congr 1
+    · funext x
+      exact eval_substRel M (h.lift_row x) r
+    · funext x y
+      exact congrArg (Outcomes.map truthOf) (evalE_substRel M (h.lift_row (Row.append x y)) c)
+  | _, .letRel b body => by
+    simp only [Plan.substRel, eval, eval_substRel M h b]
+    congr 1; funext bb; congr 1; funext xs
+    exact eval_substRel M (h.lift_rel xs) body
+  | _, .letRec all base step body => by
+    simp only [Plan.substRel, eval, eval_substRel M h base]
+    have hstep : (fun w => overLists w fun xs => eval M (.rel xs v') (step.substRel (σ.lift _))) =
+        (fun w => overLists w fun xs => eval M (.rel xs v) step) := by
+      funext w; congr 1; funext xs; exact eval_substRel M (h.lift_rel xs) step
+    rw [hstep]
+    congr 1; funext res; congr 1; funext xs
+    exact eval_substRel M (h.lift_rel xs) body
+  | _, .relRef x => h.rel x
+  | _, .setOp .union _ l r => by
+    simp only [Plan.substRel, eval, eval_substRel M h l, eval_substRel M h r]
+  | _, .setOp .intersect _ l r => by
+    simp only [Plan.substRel, eval, eval_substRel M h l, eval_substRel M h r]
+  | _, .setOp .except _ l r => by
+    simp only [Plan.substRel, eval, eval_substRel M h l, eval_substRel M h r]
+  | _, .limit p _ _ _ => by
+    simp only [Plan.substRel, eval, eval_substRel M h p]
+  | _, .aggregate p grp _ => by
+    cases grp with
+    | scalar => simp only [Plan.substRel, eval, eval_substRel M h p]
+    | keys _ => simp only [Plan.substRel, eval, eval_substRel M h p]
+  | _, .window p _ => by
+    simp only [Plan.substRel, eval, eval_substRel M h p]
+
+/-- Evaluating relation-substituted `VALUES` rows under an agreeing valuation
+gives the same outcomes. -/
+theorem evalRows_substRel (M : Model D) {Γ Γ' : Ctx D} {σ : RelSub D Γ Γ'}
+    {v : Valuation D Γ} {v' : Valuation D Γ'} (h : RelSubAgrees M σ v v') :
+    {s : Schema D} → (rs : Rows D Γ s) → evalRows M v' (rs.substRel σ) = evalRows M v rs
+  | _, .nil => rfl
+  | _, .cons es rs => by
+    simp only [Rows.substRel, evalRows, evalEs_substRel M h es, evalRows_substRel M h rs]
+
+end
+
 end Sqlemma

@@ -30,6 +30,7 @@ public import Sqlemma.Rewrite.Subquery
 public import Sqlemma.Rewrite.DepJoin
 public import Sqlemma.Rewrite.DepJoinPush
 public import Sqlemma.Rewrite.Decorrelate
+public import Sqlemma.Rewrite.LetRel
 public import Sqlemma.Catalog
 public import Sqlemma.Normalize
 

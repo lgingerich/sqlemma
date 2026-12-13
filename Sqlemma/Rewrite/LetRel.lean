@@ -1,0 +1,144 @@
+module
+
+public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.Subst
+public import Sqlemma.Rewrite.Rule
+
+/-!
+# Rewrite rules for `Plan.letRel`
+
+Computable rewrite rules for non-recursive relation bindings (`Plan.letRel`,
+`SPEC.md` §12 M6.1). Soundness proofs live in `Laws/LetRel.lean`.
+
+* `letRelId`: `letRel b (relRef .here) → b` (`.equiv`).
+* `letRelUnused`: `letRel b body → body'` when `body.strengthen = some body'`
+  (`.equiv` if `b.errorFree`, else `.refinesRemoveErr`).
+* `letRelInline`: `letRel b body → body.substRel (RelSub.single b)` when
+  `b.deterministic` and `body.countRel .here ≤ 1` (`.equiv` if `b.errorFree`,
+  else `.refinesRemoveErr`). The single-use guard avoids duplicating a CTE plan
+  when it is referenced more than once; the underlying semantic law holds for any
+  use count.
+* `letRelAssoc`: `letRel (letRel b₁ b₂) body → letRel b₁ (letRel b₂ body')`
+  (`.equiv`).
+* `filterPushLetRel`: `filter (letRel b body) e → letRel b (filter body e')`
+  (`.equiv`).
+* `projectPushLetRel`: `project (letRel b body) es → letRel b (project body es')`
+  (`.equiv`).
+-/
+
+@[expose] public section
+
+namespace Sqlemma
+
+variable {D : Dialect}
+
+/-- Whether two relation variables in the same context refer to the same frame.
+Stated across schemas, as `Col.sameAs` is, so it needs no schema equality. -/
+def RelVar.sameAs {Γ : Ctx D} : {a b : Schema D} → RelVar Γ a → RelVar Γ b → Bool
+  | _, _, .here, .here => true
+  | _, _, .there x, .there y => x.sameAs y
+  | _, _, _, _ => false
+
+mutual
+
+/-- Count syntactic occurrences of relation variable `x` in an expression. -/
+def Expr.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) : {t : D.Ty} → Expr D Γ t → Nat
+  | _, .var _ => 0
+  | _, .lit _ => 0
+  | _, .call _ es => es.countRel x
+  | _, .and e₁ e₂ => e₁.countRel x + e₂.countRel x
+  | _, .or e₁ e₂ => e₁.countRel x + e₂.countRel x
+  | _, .not e => e.countRel x
+  | _, .ite c e₁ e₂ => c.countRel x + e₁.countRel x + e₂.countRel x
+  | _, .coalesce e₁ e₂ => e₁.countRel x + e₂.countRel x
+  | _, .isNull e => e.countRel x
+  | _, .eq e₁ e₂ => e₁.countRel x + e₂.countRel x
+  | _, .notDistinct e₁ e₂ => e₁.countRel x + e₂.countRel x
+  | _, .scalar _ q => q.countRel x
+  | _, .quant _ q e => q.countRel x + e.countRel (.there x)
+
+/-- Count syntactic occurrences of relation variable `x` in an expression list. -/
+def Exprs.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
+    {ts : Schema D} → Exprs D Γ ts → Nat
+  | _, .nil => 0
+  | _, .cons e es => e.countRel x + es.countRel x
+
+/-- Count syntactic occurrences of relation variable `x` in a plan. -/
+def Plan.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
+    {s : Schema D} → Plan D Γ s → Nat
+  | _, .scan _ => 0
+  | _, .values rs => rs.countRel x
+  | _, .filter p e => p.countRel x + e.countRel (.there x)
+  | _, .project p es => p.countRel x + es.countRel (.there x)
+  | _, .distinct p => p.countRel x
+  | _, .join _ l r c => l.countRel x + r.countRel x + c.countRel (.there x)
+  | _, .setOp _ _ l r => l.countRel x + r.countRel x
+  | _, .limit p _ _ _ => p.countRel x
+  | _, .aggregate p _ _ => p.countRel x
+  | _, .window p _ => p.countRel x
+  | _, .depJoin _ l r c => l.countRel x + r.countRel (.there x) + c.countRel (.there x)
+  | _, .letRel b body => b.countRel x + body.countRel (.there x)
+  | _, .letRec _ base step body =>
+    base.countRel x + step.countRel (.there x) + body.countRel (.there x)
+  | _, .relRef v => if v.sameAs x then 1 else 0
+
+/-- Count syntactic occurrences of relation variable `x` in `VALUES` rows. -/
+def Rows.countRel {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
+    {s : Schema D} → Rows D Γ s → Nat
+  | _, .nil => 0
+  | _, .cons es rs => es.countRel x + rs.countRel x
+
+end
+
+/-- Eliminate a trivial binding `letRel b (relRef .here) → b`. Certifies
+`.equiv` (`letRelId_sound`). -/
+def letRelId : Rule D
+  | _, _, .letRel b (.relRef .here) => some (b, .equiv)
+  | _, _, _ => none
+
+/-- Eliminate a dead binding `letRel b body → body'` when `body` does not mention
+the bound relation (`body.strengthen = some body'`). Certifies `.equiv` when `b`
+is statically error-free, and `.refinesRemoveErr` otherwise
+(`letRelUnused_sound`). -/
+def letRelUnused : Rule D
+  | _, _, .letRel b body =>
+    match body.strengthen with
+    | some body' => some (body', if b.errorFree then .equiv else .refinesRemoveErr)
+    | none => none
+  | _, _, _ => none
+
+/-- Inline a deterministic single-use binding `letRel b body → body[b/0]`.
+Guarded by `body.countRel .here ≤ 1` to avoid plan duplication. Certifies
+`.equiv` when `b` is statically error-free, and `.refinesRemoveErr` otherwise
+(`letRelInline_sound`). -/
+def letRelInline : Rule D
+  | _, _, .letRel b body =>
+    if b.deterministic && body.countRel .here ≤ 1 then
+      some (body.substRel (RelSub.single b), if b.errorFree then .equiv else .refinesRemoveErr)
+    else none
+  | _, _, _ => none
+
+/-- Flatten a nested binding `letRel (letRel b₁ b₂) body` into
+`letRel b₁ (letRel b₂ body')`. Certifies `.equiv` (`letRelAssoc_sound`). -/
+def letRelAssoc : Rule D
+  | Γ, _, .letRel (.letRel (a := a₁) b₁ b₂) body =>
+    some (.letRel b₁ (.letRel b₂ (body.rename ((Ren.weaken Γ (.rel a₁)).lift _))), .equiv)
+  | _, _, _ => none
+
+/-- Push a filter inside a `letRel` body:
+`filter (letRel b body) e → letRel b (filter body e')`. Certifies `.equiv`
+(`filterPushLetRel_sound`). -/
+def filterPushLetRel : Rule D
+  | Γ, _, .filter (.letRel (a := a) b body) e =>
+    some (.letRel b (.filter body (e.rename ((Ren.weaken Γ (.rel a)).lift _))), .equiv)
+  | _, _, _ => none
+
+/-- Push a projection inside a `letRel` body:
+`project (letRel b body) es → letRel b (project body es')`. Certifies `.equiv`
+(`projectPushLetRel_sound`). -/
+def projectPushLetRel : Rule D
+  | Γ, _, .project (.letRel (a := a) b body) es =>
+    some (.letRel b (.project body (es.rename ((Ren.weaken Γ (.rel a)).lift _))), .equiv)
+  | _, _, _ => none
+
+end Sqlemma

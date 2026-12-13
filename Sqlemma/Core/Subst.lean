@@ -951,4 +951,97 @@ theorem Plan.rename_weaken_of_strengthen {Γ : Ctx D} {b : Binding D} {s : Schem
     q.rename (Ren.weaken Γ b) = p :=
   Plan.rename_renameOpt (PRen.drop_rightInv Γ b) p h
 
+/-! ## Relation substitution -/
+
+/-- A relation substitution from `Γ` to `Γ'`: each row variable is renamed to a
+row variable of the same type, and each relation variable is replaced by a plan
+in `Γ'` of the same schema. Used for inlining `letRel` bindings (`SPEC.md` §12 M6.1). -/
+@[ext]
+structure RelSub (D : Dialect) (Γ Γ' : Ctx D) where
+  var : {t : D.Ty} → Var Γ t → Var Γ' t
+  rel : {s : Schema D} → RelVar Γ s → Plan D Γ' s
+
+namespace RelSub
+
+/-- The variable part of `RelSub.lift`. -/
+def liftVar {Γ Γ' : Ctx D} (σ : RelSub D Γ Γ') :
+    {b : Binding D} → {t : D.Ty} → Var (b :: Γ) t → Var (b :: Γ') t
+  | _, _, .here c => .here c
+  | _, _, .there v => .there (σ.var v)
+
+/-- The relation-variable part of `RelSub.lift`. -/
+def liftRel {Γ Γ' : Ctx D} (σ : RelSub D Γ Γ') :
+    {b : Binding D} → {s : Schema D} → RelVar (b :: Γ) s → Plan D (b :: Γ') s
+  | _, _, .here => .relRef .here
+  | b, _, .there x => (σ.rel x).rename (Ren.weaken Γ' b)
+
+/-- Extend a relation substitution under a binder: the new innermost binding maps
+to itself, and every substituted relation plan is weakened past the binder. -/
+def lift {Γ Γ' : Ctx D} (σ : RelSub D Γ Γ') (b : Binding D) :
+    RelSub D (b :: Γ) (b :: Γ') where
+  var v := σ.liftVar v
+  rel x := σ.liftRel x
+
+/-- Substitute a single plan `b` for the innermost relation variable `RelVar.here`,
+leaving all outer row and relation variables unchanged. -/
+def single {Γ : Ctx D} {a : Schema D} (b : Plan D Γ a) : RelSub D (.rel a :: Γ) Γ where
+  var
+    | .there v => v
+  rel
+    | .here => b
+    | .there x => .relRef x
+
+end RelSub
+
+mutual
+
+/-- Substitute plans for the relation variables of an expression. -/
+def Expr.substRel {Γ Γ' : Ctx D} (σ : RelSub D Γ Γ') : {t : D.Ty} → Expr D Γ t → Expr D Γ' t
+  | _, .var v => .var (σ.var v)
+  | _, .lit c => .lit c
+  | _, .call f es => .call f (es.substRel σ)
+  | _, .and a b => .and (a.substRel σ) (b.substRel σ)
+  | _, .or a b => .or (a.substRel σ) (b.substRel σ)
+  | _, .not a => .not (a.substRel σ)
+  | _, .ite c a b => .ite (c.substRel σ) (a.substRel σ) (b.substRel σ)
+  | _, .coalesce a b => .coalesce (a.substRel σ) (b.substRel σ)
+  | _, .isNull a => .isNull (a.substRel σ)
+  | _, .eq a b => .eq (a.substRel σ) (b.substRel σ)
+  | _, .notDistinct a b => .notDistinct (a.substRel σ) (b.substRel σ)
+  | _, .scalar m q => .scalar m (q.substRel σ)
+  | _, .quant k q e => .quant k (q.substRel σ) (e.substRel (σ.lift _))
+
+/-- Substitute plans for the relation variables of an expression list. -/
+def Exprs.substRel {Γ Γ' : Ctx D} (σ : RelSub D Γ Γ') :
+    {ts : Schema D} → Exprs D Γ ts → Exprs D Γ' ts
+  | _, .nil => .nil
+  | _, .cons e es => .cons (e.substRel σ) (es.substRel σ)
+
+/-- Substitute plans for the relation variables of a plan; binders are crossed
+with `RelSub.lift`. -/
+def Plan.substRel {Γ Γ' : Ctx D} (σ : RelSub D Γ Γ') : {s : Schema D} → Plan D Γ s → Plan D Γ' s
+  | _, .scan t => .scan t
+  | _, .values rs => .values (rs.substRel σ)
+  | _, .filter p e => .filter (p.substRel σ) (e.substRel (σ.lift _))
+  | _, .project p es => .project (p.substRel σ) (es.substRel (σ.lift _))
+  | _, .distinct p => .distinct (p.substRel σ)
+  | _, .join k l r c => .join k (l.substRel σ) (r.substRel σ) (c.substRel (σ.lift _))
+  | _, .setOp o all l r => .setOp o all (l.substRel σ) (r.substRel σ)
+  | _, .limit p ks f off => .limit (p.substRel σ) ks f off
+  | _, .aggregate p g aggs => .aggregate (p.substRel σ) g aggs
+  | _, .window p calls => .window (p.substRel σ) calls
+  | _, .depJoin k l r c =>
+    .depJoin k (l.substRel σ) (r.substRel (σ.lift _)) (c.substRel (σ.lift _))
+  | _, .letRel b body => .letRel (b.substRel σ) (body.substRel (σ.lift _))
+  | _, .letRec all base step body =>
+    .letRec all (base.substRel σ) (step.substRel (σ.lift _)) (body.substRel (σ.lift _))
+  | _, .relRef v => σ.rel v
+
+/-- Substitute plans for the relation variables of the rows of a `values` plan. -/
+def Rows.substRel {Γ Γ' : Ctx D} (σ : RelSub D Γ Γ') : {s : Schema D} → Rows D Γ s → Rows D Γ' s
+  | _, .nil => .nil
+  | _, .cons es rs => .cons (es.substRel σ) (rs.substRel σ)
+
+end
+
 end Sqlemma

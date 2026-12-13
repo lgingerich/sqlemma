@@ -14,6 +14,7 @@ import Tests.Decorrelate
 import Tests.DepJoinPush
 import Tests.DecorrelateDriver
 import Tests.Normalize
+import Tests.M6Rewrite
 
 /-!
 # `lake test`

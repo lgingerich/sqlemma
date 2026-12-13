@@ -42,6 +42,7 @@ public import Sqlemma.Laws.DepJoinPush
 public import Sqlemma.Laws.DepJoinAggregate
 public import Sqlemma.Laws.DepJoinSetOp
 public import Sqlemma.Laws.DepJoinInner
+public import Sqlemma.Laws.LetRel
 public import Sqlemma.CatalogSound
 public import Sqlemma.NormalizeSound
 

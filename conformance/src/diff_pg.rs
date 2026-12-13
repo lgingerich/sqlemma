@@ -29,7 +29,7 @@ use crate::frontend::{
 };
 use crate::protocol::Value;
 use crate::raw::TypeName;
-use crate::runner::{Engine as _, EngineError, Runner};
+use crate::runner::{Engine, EngineError, Runner};
 
 /// Sentinel emitted by `psql` for SQL `NULL` values.
 pub(crate) const PSQL_NULL_SENTINEL: &str = "__SQLEMMA_PG_NULL__";
@@ -384,70 +384,66 @@ pub fn eval_sqlemma(
     Ok(sq)
 }
 
-/// Load `case.setup` into `runner`, evaluate `case.query`, and when `rewrite` is `true` also
-/// evaluate `case.query` with `normalize: true` on the same loaded setup.
-fn eval_sqlemma_with_norm(
-    runner: &mut Runner,
-    case: &DiffCase,
-    rewrite: bool,
-) -> std::result::Result<(SqlemmaOutcome, Option<NormEval>), DiffPgError> {
-    runner.reset()?;
+/// Result of resetting `engine`, applying `case.setup`, and translating `case.query`.
+pub(crate) enum PreparedCase {
+    Ready {
+        query: crate::raw::RawQuery,
+        args: Vec<serde_json::Value>,
+    },
+    Unsupported(String),
+    Error(String),
+    EngineErr(EngineError),
+}
+
+/// Reset `engine`, replay `case.setup` into a fresh [`Catalog`], and translate `case.query`
+/// (with `case.params` when present). Shared by `diff-pg` and `falsify --fuzz`.
+pub(crate) fn prepare_case<E: Engine>(engine: &mut E, case: &DiffCase) -> PreparedCase {
+    if let Err(err) = engine.reset() {
+        return PreparedCase::EngineErr(err);
+    }
     let mut cat = Catalog::default();
     for stmt_sql in &case.setup {
         let stmt = match parse_statement(stmt_sql) {
             Ok(s) => s,
-            Err(Reject::Unsupported(r)) => return Ok((SqlemmaOutcome::Unsupported(r), None)),
-            Err(Reject::Fail(msg)) => return Ok((SqlemmaOutcome::Error(msg), None)),
+            Err(Reject::Unsupported(r)) => return PreparedCase::Unsupported(r),
+            Err(Reject::Fail(msg)) => return PreparedCase::Error(msg),
         };
         let planned = plan_statement(&cat, &stmt);
         match planned.action {
             Action::Apply { change, edit } => {
-                if let Some(ch) = change {
-                    match runner.apply(&ch) {
-                        Ok(()) => {}
-                        Err(EngineError::RuntimeError) => {
-                            return Ok((
-                                SqlemmaOutcome::Error(format!(
-                                    "runtime error in setup: {stmt_sql}"
-                                )),
-                                None,
-                            ));
+                if let Some(ch) = change
+                    && let Err(err) = engine.apply(&ch)
+                {
+                    return match err {
+                        EngineError::RuntimeError => {
+                            PreparedCase::Error(format!("runtime error in setup: {stmt_sql}"))
                         }
-                        Err(EngineError::Unsupported(r)) => {
-                            return Ok((SqlemmaOutcome::Unsupported(r), None));
-                        }
-                        Err(EngineError::Fail(msg)) => {
-                            return Ok((SqlemmaOutcome::Error(msg), None));
-                        }
-                        Err(EngineError::TooLarge) => {
-                            return Ok((
-                                SqlemmaOutcome::Unsupported("resource limit".into()),
-                                None,
-                            ));
-                        }
-                        Err(other) => return Err(DiffPgError::Runner(other)),
-                    }
+                        EngineError::Unsupported(r) => PreparedCase::Unsupported(r),
+                        EngineError::Fail(msg) => PreparedCase::Error(msg),
+                        EngineError::TooLarge => PreparedCase::Unsupported("resource limit".into()),
+                        other @ (EngineError::Timeout
+                        | EngineError::Crashed(_)
+                        | EngineError::Malformed(_)
+                        | EngineError::Spawn(_)) => PreparedCase::EngineErr(other),
+                    };
                 }
                 cat.apply(edit);
             }
             Action::Skip {
                 reject: Reject::Unsupported(r),
                 ..
-            } => return Ok((SqlemmaOutcome::Unsupported(r), None)),
+            } => return PreparedCase::Unsupported(r),
             Action::Skip {
                 reject: Reject::Fail(msg),
                 ..
-            } => return Ok((SqlemmaOutcome::Error(msg), None)),
+            } => return PreparedCase::Error(msg),
             Action::Query(_) => {
-                return Ok((
-                    SqlemmaOutcome::Error(format!("unexpected query in setup: {stmt_sql}")),
-                    None,
-                ));
+                return PreparedCase::Error(format!("unexpected query in setup: {stmt_sql}"));
             }
         }
     }
     let param_types: Vec<TypeName> = case.params.iter().map(|(ty, _, _)| *ty).collect();
-    let json_args: Vec<serde_json::Value> = case.params.iter().map(|(_, v, _)| v.clone()).collect();
+    let args: Vec<serde_json::Value> = case.params.iter().map(|(_, v, _)| v.clone()).collect();
     let query = match parse_statement(&case.query).and_then(|s| {
         if param_types.is_empty() {
             query_of(&cat, &s)
@@ -456,8 +452,24 @@ fn eval_sqlemma_with_norm(
         }
     }) {
         Ok(q) => q,
-        Err(Reject::Unsupported(r)) => return Ok((SqlemmaOutcome::Unsupported(r), None)),
-        Err(Reject::Fail(msg)) => return Ok((SqlemmaOutcome::Error(msg), None)),
+        Err(Reject::Unsupported(r)) => return PreparedCase::Unsupported(r),
+        Err(Reject::Fail(msg)) => return PreparedCase::Error(msg),
+    };
+    PreparedCase::Ready { query, args }
+}
+
+/// Load `case.setup` into `runner`, evaluate `case.query`, and when `rewrite` is `true` also
+/// evaluate `case.query` with `normalize: true` on the same loaded setup.
+fn eval_sqlemma_with_norm(
+    runner: &mut Runner,
+    case: &DiffCase,
+    rewrite: bool,
+) -> std::result::Result<(SqlemmaOutcome, Option<NormEval>), DiffPgError> {
+    let (query, json_args) = match prepare_case(runner, case) {
+        PreparedCase::Ready { query, args } => (query, args),
+        PreparedCase::Unsupported(r) => return Ok((SqlemmaOutcome::Unsupported(r), None)),
+        PreparedCase::Error(msg) => return Ok((SqlemmaOutcome::Error(msg), None)),
+        PreparedCase::EngineErr(err) => return Err(DiffPgError::Runner(err)),
     };
     let sq = match runner.query_with_args(&query, &json_args, false) {
         Ok(res) => SqlemmaOutcome::Rows {

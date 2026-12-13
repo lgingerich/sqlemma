@@ -3,3 +3,6 @@
 
 # Rust build output of the conformance harness
 conformance/target/
+
+# macOS Finder metadata
+.DS_Store

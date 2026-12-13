@@ -1182,4 +1182,18 @@ private def pcol (d i : Nat) : Json := json% {"col": {"depth": $(d), "index": $(
       (relRef 0)) 1)]).compress
   = r#"{"rows":{"errorFree":false,"rewritten":true,"rows":[[1],[2],[3]],"types":["int4"]}}"#
 
+/-! ### Explicit `::text` cast vs untyped `unknown` string literals -/
+
+-- Explicit `::text` is not an untyped `unknown` literal: `bpchar = 'a '::text` compares as `text` (`"a" = "a "` → `false`),
+-- whereas bare `'a '` coerces to `bpchar` (`"a " = "a "` → `true`).
+#guard answer (query (select
+    [bin "eq" (bpchar "a ") (cast (txt "a ") "text"),
+     bin "eq" (bpchar "a ") (txt "a ")]) 2)
+  = r#"{"rows":{"errorFree":true,"rows":[[false,true]],"types":["bool","bool"]}}"#
+-- Explicit `'2020-01-01'::text` does not coerce to `date`, while bare `'2020-01-01'` does.
+#guard answer (query (select [bin "eq" (date "2020-01-01") (cast (txt "2020-01-01") "text")]) 1)
+  = unsupported "implicit cast text to date"
+#guard answer (query (select [bin "eq" (date "2020-01-01") (txt "2020-01-01")]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[true]],"types":["bool"]}}"#
+
 end Sqlemma.Tests.Runner

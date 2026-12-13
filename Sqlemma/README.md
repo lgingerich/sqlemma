@@ -6,11 +6,12 @@ This directory holds the SQL query representation, dialect definitions, static a
 
 ## Subfolders
 
-- [`Core/`](Core/README.md) — dialect-independent building blocks: the `Dialect` interface, typed contexts/column references, the SQL plan IR (`Expr`, `Plan`, `Query`), `Guarantee`, renaming/substitution, the executable evaluator (`exec`), `LawfulDialect`, the trusted SQL semantics (`eval`), the algebra of outcome sets and bag combinators (`Outcomes`, `OutcomesRel`, `Bag`, `BagFilter`), truth values in a lawful dialect (`Truth`), and evaluator agreement/totality (`ExecSound`).
-- [`Dialects/`](Dialects/README.md) — concrete SQL engine models implementing `Dialect` and their `LawfulDialect` proofs (currently PostgreSQL).
-- [`Analyses/`](Analyses/README.md) — computable static analyses over `Expr`/`Plan` (`Static`), the semantic properties they establish (`Property`), and their soundness proofs (`ErrorFreeSound`, `NullSound`, `KeysSound`).
-- [`Rewrite/`](Rewrite/README.md) — computable, dialect-polymorphic rewrite rule definitions (`Rule`, `Filter`, `Join`, `Boolean`, `Project`, `Union`, `Distinct`).
-- [`Laws/`](Laws/README.md) — machine-checked semantic lemmas and soundness proofs for the rewrite rules (`Congruence`, `Eval`, `Subst`, `Rule`, `Boolean`, `Filter`, `FilterPush`, `FilterPartition`, `Join`, `JoinAssoc`, `Project`, `Union`, `Distinct`).
+- [`Core/`](Core/README.md) — dialect-independent building blocks: the `Dialect` interface, typed contexts/column references, the SQL plan IR (`Expr`, `Plan`, `Query`), `DecidableEq` (`Eq`), `Constraint`, `Guarantee`, renaming/substitution, the executable evaluator (`exec`), `LawfulDialect`, the trusted SQL semantics (`eval`), the algebra of outcome sets and bag/join combinators (`Outcomes`, `OutcomesRel`, `Bag`, `BagFilter`, `OuterJoin`, `JoinRows`), truth values in a lawful dialect (`Truth`), subquery hoisting (`ExecHoist`), and evaluator agreement/totality (`ExecSound`).
+- [`Dialects/`](Dialects/README.md) — concrete SQL engine models implementing `Dialect` and their `LawfulDialect` proofs (currently PostgreSQL, with `Postgres/{Like,Numeric,Temporal}.lean`).
+- [`Analyses/`](Analyses/README.md) — computable static analyses over `Expr`/`Plan` (`Static`, `Unique`), the semantic properties they establish (`Property`), and their soundness proofs (`ErrorFreeSound`, `NullSound`, `KeysSound`, `UniqueSound`).
+- [`Rewrite/`](Rewrite/README.md) — computable, dialect-polymorphic rewrite rule definitions (`Rule`, `Boolean`, `Filter`, `Join`, `OuterJoin`, `JoinElim`, `Project`, `Union`, `SetOp`, `Distinct`, `Aggregate`, `Limit`, `Subquery`, `DepJoin`, `DepJoinPush`, `Decorrelate`).
+- [`Laws/`](Laws/README.md) — machine-checked semantic lemmas and soundness proofs for the rewrite rules (`Congruence`, `Eval`, `Subst`, `Rule`, and one proof file per rewrite family).
+- `Catalog.lean` / `CatalogSound.lean` and `Normalize.lean` / `NormalizeSound.lean` — path-addressed rule application (`applyAt`), the 85-rule verified catalog, multi-phase guarantee-filtered normalizer (`normalize`), and syntactic equivalence checker (`checkEquiv`).
 
 ## Layering rule
 

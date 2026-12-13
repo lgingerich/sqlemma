@@ -734,6 +734,10 @@ sqlemma/
 │   │   ├── ExecHoist.lean      -- exec_rename; hoisting keeps exec        proof
 │   │   └── ExecSound.lean      -- agreement, totality                      proof
 │   ├── Dialects/
+│   │   ├── Postgres/
+│   │   │   ├── Like.lean       -- LIKE / ESCAPE NFA matcher                compute
+│   │   │   ├── Numeric.lean    -- exact arbitrary-precision NUMERIC        compute
+│   │   │   └── Temporal.lean   -- date, time, timestamp, timestamptz, interval compute
 │   │   ├── Postgres.lean       -- the first instance (PostgreSQL)          compute
 │   │   └── PostgresLawful.lean -- lawfulness; examples needing a flag      proof
 │   ├── Analyses/
@@ -809,6 +813,9 @@ sqlemma/
 │   ├── src/falsify.rs          -- `falsify` (§9.4): the query mode, its tallies, report and verdict
 │   ├── src/sqltest.rs          -- `sqltest` (§9.1): SQL:2016 standard-feature coverage report
 │   ├── src/tpc.rs              -- `tpc` (§9.1): TPC-H and TPC-DS front-end coverage report
+│   ├── src/diff_pg.rs          -- `diff-pg`: opt-in live PostgreSQL differential & rewrite harness
+│   ├── src/diff_pg_gen.rs      -- deterministic SQL fuzz generators for `diff-pg` and `falsify --fuzz`
+│   ├── src/diff_pg_regress.rs  -- PostgreSQL regression test replay for `diff-pg`
 │   ├── src/schedule.rs         -- spreads files and query jobs over workers; stops, resumes
 │   ├── src/checkpoint.rs       -- the results file of `falsify --results` (§9.4)
 │   ├── src/progress.rs         -- the progress report and its estimate (§9.4)
@@ -949,7 +956,8 @@ Everything in the Subqueries row of §2, and §8.2.
 Data-driven expansion of PostgreSQL **read-query** coverage, prioritized by the `unsupported` histograms from `conformance tpc`, `conformance sqltest`, and `conformance check`. DML (`UPDATE`, `DELETE`, etc.) remains deferred (§10).
 
 - **Data types and scalar operators (TPC-H / TPC-DS blockers first):** `CHAR(n)` (blank-padded text, **M5.1 — done**), `NUMERIC`/`DECIMAL` (exact decimal arithmetic, scale, non-injective `gkey`, **M5.2 — done**), `DATE`/`TIMESTAMP`/`INTERVAL` and `EXTRACT` (**M5.3 — done**), `LIKE` / `NOT LIKE` and `SUBSTRING` (**M5.4 — done**), `text → date` casts / date-string literal comparisons, `ROUND`, and `UPPER`/`LOWER` (**M5.6 — done**), statistical aggregates (`stddev_samp`/`stddev`, `stddev_pop`, `var_samp`/`variance`, `var_pop`, **M5.7 — done**), `ABS` (**M5.9 — done**), `SMALLINT` (`int2`, **M5.11 — done**), `FLOAT4` (`float4` / 32-bit IEEE-754 `Float32`, keeping `REAL` as `float8` for `sqllogictest` compatibility, **M5.12 — done**), `TIME` (`time without time zone`, **M5.13 — done**), and `TIMESTAMPTZ` (`timestamp with time zone`, **M5.14 — done**).
-- **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), window functions (`Plan.window`: `OVER`, `PARTITION BY`, `ORDER BY`, `ROWS`/`RANGE` framing, `row_number`/`rank`/`dense_rank`/window aggregates, **M5.9 — done** — reaching **22/22 TPC-H** and **103/103 TPC-DS** representable, 0 fail), `LATERAL` derived tables (`INNER`/`LEFT`/`CROSS`/comma `JOIN LATERAL`, wired directly to proved `Plan.depJoin`, **M5.10 — done**), statement parameters (`$1`, `$2`, … bound in the outermost row frame `[.row params]` of `Query D params out`, with `evalQ`/`execQ`/`Query.Rel` quantified over `args : Row D params`, wire protocol v20 `RawQuery.params` + `Request.query.args`, and typed `PREPARE` support in the front end, **M5.15 — done**), and recursive CTEs (`WITH RECURSIVE`: `Plan.letRec` with inductive working-table fixpoint semantics, fuel-bounded `exec` with `ExecErr.outOfFuel` → `tooLarge`, `letRec_congr`, `applyAt`/normalizer descent into `base`/`step`/`body`, wire protocol v21, and PostgreSQL §7.8.2 front-end validation, **M5.16 — done**). **M5 is complete.**
+- **Read-query constructs:** non-recursive `WITH` (CTEs, **M5.5 — done**), grouping sets (`GROUPING SETS`/`ROLLUP`/`CUBE` and `GROUPING(...)`, front-end desugaring via `letRel` + `UNION ALL`, **M5.8 — done**), window functions (`Plan.window`: `OVER`, `PARTITION BY`, `ORDER BY`, `ROWS`/`RANGE` framing, `row_number`/`rank`/`dense_rank`/window aggregates, **M5.9 — done** — reaching **22/22 TPC-H** and **103/103 TPC-DS** representable, 0 fail), `LATERAL` derived tables (`INNER`/`LEFT`/`CROSS`/comma `JOIN LATERAL`, wired directly to proved `Plan.depJoin`, **M5.10 — done**), statement parameters (`$1`, `$2`, … bound in the outermost row frame `[.row params]` of `Query D params out`, with `evalQ`/`execQ`/`Query.Rel` quantified over `args : Row D params`, wire protocol v20 `RawQuery.params` + `Request.query.args`, and typed `PREPARE` support in the front end, **M5.15 — done**), and recursive CTEs (`WITH RECURSIVE`: `Plan.letRec` with inductive working-table fixpoint semantics, fuel-bounded `exec` with `ExecErr.outOfFuel` → `tooLarge`, `letRec_congr`, `applyAt`/normalizer descent into `base`/`step`/`body`, wire protocol v21, and PostgreSQL §7.8.2 front-end validation, **M5.16 — done**).
+- **Exit.** `lake build --wfail`, `lake test` (8,710 declarations within standard axioms, 86 files clean, 77 modules replayed by `leanchecker`), `cargo fmt --check` / `cargo clippy` / `cargo test` (211 tests), `check --full` (622 files: 5,300,896 pass, 371,993 unsupported, 2,020 resource limit, 271 excluded, 0 fail), `falsify --stratified` (37 files: 186,265 queries falsified, 31,857,349 comparisons checked — 139,406 for `normalize` — 3,364 skipped, 0 violations, 0 fail), `sqltest` (66 full and 16 partial of 134 features, 431/743 cases accepted, 0 fail), and `tpc` (TPC-H 22/22, TPC-DS 103/103 representable, 0 fail). **M5 is closed.**
 
 ---
 

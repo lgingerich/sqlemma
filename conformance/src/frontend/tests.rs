@@ -2785,3 +2785,103 @@ fn with_recursive_cte_translation_and_validation() {
         Err(Reject::Unsupported(_))
     ));
 }
+
+#[test]
+fn statement_param_in_aggregate_is_not_an_outer_aggregate() {
+    let cat = catalog();
+    // `SUM($1)` and `COUNT(*) FILTER (WHERE $1 > 0)` read the parameter frame, not an outer query.
+    let q1 = query_of_params(
+        &cat,
+        &parse_statement("SELECT SUM($1) FROM t1").unwrap(),
+        &[TypeName::Int4],
+    );
+    assert!(q1.is_ok(), "expected Ok, got {q1:?}");
+
+    let q2 = query_of_params(
+        &cat,
+        &parse_statement("SELECT COUNT(*) FILTER (WHERE $1 > 0) FROM t1").unwrap(),
+        &[TypeName::Int4],
+    );
+    assert!(q2.is_ok(), "expected Ok, got {q2:?}");
+
+    // Aggregate in `WHERE` referencing `$1` must fail (not return `unsupported("outer aggregate")`).
+    let q3 = query_of_params(
+        &cat,
+        &parse_statement("SELECT 1 FROM t1 WHERE SUM($1) > 0").unwrap(),
+        &[TypeName::Int4],
+    );
+    assert!(
+        matches!(q3, Err(Reject::Fail(_))),
+        "expected Fail, got {q3:?}"
+    );
+}
+
+#[test]
+fn insert_enforces_numeric_mod_on_select_and_wrapped_values() {
+    let mut cat = Catalog::default();
+    let create = parse_statement("CREATE TABLE n (x NUMERIC(5, 2), c CHAR(3))").unwrap();
+    if let Action::Apply { edit, .. } = plan_statement(&cat, &create).action {
+        cat.apply(edit);
+    }
+
+    // `INSERT ... SELECT` wraps the `NUMERIC(5, 2)` column in `cast_numeric:5:2`.
+    let ins_sel = parse_statement("INSERT INTO n (x) SELECT 1.2345").unwrap();
+    let Action::Apply {
+        change: Some(Change::Insert { query, .. }),
+        ..
+    } = plan_statement(&cat, &ins_sel).action
+    else {
+        panic!("expected Insert change");
+    };
+    assert!(
+        matches!(
+            &query.plan,
+            RawPlan::Project { exprs, .. }
+                if matches!(&exprs[0], RawExpr::Call { func, .. } if func == "cast_numeric:5:2")
+        ),
+        "expected cast_numeric:5:2 in INSERT ... SELECT, got {:?}",
+        query.plan
+    );
+
+    // `INSERT ... VALUES (...) LIMIT 1` enforces both `NUMERIC(5, 2)` and `CHAR(3)` padding.
+    let ins_lim = parse_statement("INSERT INTO n VALUES (1.2345, 'a') LIMIT 1").unwrap();
+    let Action::Apply {
+        change: Some(Change::Insert { query, .. }),
+        ..
+    } = plan_statement(&cat, &ins_lim).action
+    else {
+        panic!("expected Insert change");
+    };
+    let RawPlan::Values { rows, .. } = &query.plan else {
+        panic!("expected Values plan, got {:?}", query.plan);
+    };
+    assert!(
+        matches!(&rows[0][0], RawExpr::Call { func, .. } if func == "cast_numeric:5:2"),
+        "expected cast_numeric:5:2, got {:?}",
+        rows[0][0]
+    );
+    assert_eq!(rows[0][1], RawExpr::Lit(Literal::Bpchar("a  ".into())));
+
+    // `INSERT ... WITH ... VALUES (...)` also descends through `LetRel` to enforce both.
+    let ins_with =
+        parse_statement("INSERT INTO n (x, c) WITH w AS (SELECT 1) VALUES (1.2345, 'b')").unwrap();
+    let Action::Apply {
+        change: Some(Change::Insert { query, .. }),
+        ..
+    } = plan_statement(&cat, &ins_with).action
+    else {
+        panic!("expected Insert change");
+    };
+    let RawPlan::LetRel { body, .. } = &query.plan else {
+        panic!("expected LetRel plan, got {:?}", query.plan);
+    };
+    let RawPlan::Values { rows, .. } = body.as_ref() else {
+        panic!("expected Values inside LetRel, got {body:?}");
+    };
+    assert!(
+        matches!(&rows[0][0], RawExpr::Call { func, .. } if func == "cast_numeric:5:2"),
+        "expected cast_numeric:5:2, got {:?}",
+        rows[0][0]
+    );
+    assert_eq!(rows[0][1], RawExpr::Lit(Literal::Bpchar("b  ".into())));
+}

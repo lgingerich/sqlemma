@@ -239,8 +239,32 @@ impl RawExpr {
         (here, outer)
     }
 
+    /// Whether `self` contains any `RawPlan::RelRef { depth: target }` (inside a subquery).
+    pub(crate) fn refs_rel(&self, target: usize) -> bool {
+        match self {
+            RawExpr::Col { .. } | RawExpr::Lit(_) | RawExpr::Null(()) => false,
+            RawExpr::Op { args, .. } | RawExpr::Call { args, .. } => {
+                args.iter().any(|a| a.refs_rel(target))
+            }
+            RawExpr::Cast { expr: a, .. } | RawExpr::Not(a) | RawExpr::IsNull(a) => {
+                a.refs_rel(target)
+            }
+            RawExpr::And(a, b)
+            | RawExpr::Or(a, b)
+            | RawExpr::Coalesce(a, b)
+            | RawExpr::Eq(a, b)
+            | RawExpr::NotDistinct(a, b) => a.refs_rel(target) || b.refs_rel(target),
+            RawExpr::Ite(a, b, c) => a.refs_rel(target) || b.refs_rel(target) || c.refs_rel(target),
+            RawExpr::InList { expr: a, list } => {
+                a.refs_rel(target) || list.iter().any(|x| x.refs_rel(target))
+            }
+            RawExpr::Scalar { plan, .. } => plan.refs_rel(target),
+            RawExpr::Quant { plan, pred, .. } => plan.refs_rel(target) || pred.refs_rel(target),
+        }
+    }
+
     /// Calls `f(depth, index, frames)` on every column reference without mutating or cloning.
-    fn walk(&self, frames: usize, f: &mut impl FnMut(usize, usize, usize)) {
+    pub(crate) fn walk(&self, frames: usize, f: &mut impl FnMut(usize, usize, usize)) {
         match self {
             RawExpr::Col { depth, index } => f(*depth, *index, frames),
             RawExpr::Lit(_) | RawExpr::Null(()) => {}
@@ -477,6 +501,34 @@ impl RawPlan {
                 step.walk_mut(frames, f);
                 body.walk_mut(frames, f);
             }
+        }
+    }
+
+    /// Whether `self` contains any `RawPlan::RelRef { depth: target }`.
+    pub(crate) fn refs_rel(&self, target: usize) -> bool {
+        match self {
+            RawPlan::Scan(_) => false,
+            RawPlan::RelRef { depth } => *depth == target,
+            RawPlan::Values { rows, .. } => rows.iter().flatten().any(|e| e.refs_rel(target)),
+            RawPlan::Filter { input, pred } => input.refs_rel(target) || pred.refs_rel(target),
+            RawPlan::Project { input, exprs } => {
+                input.refs_rel(target) || exprs.iter().any(|e| e.refs_rel(target))
+            }
+            RawPlan::Distinct(input)
+            | RawPlan::Limit { input, .. }
+            | RawPlan::Aggregate { input, .. }
+            | RawPlan::Window { input, .. } => input.refs_rel(target),
+            RawPlan::Join {
+                left, right, on, ..
+            }
+            | RawPlan::DepJoin {
+                left, right, on, ..
+            } => left.refs_rel(target) || right.refs_rel(target) || on.refs_rel(target),
+            RawPlan::SetOp { left, right, .. } => left.refs_rel(target) || right.refs_rel(target),
+            RawPlan::LetRel { bound, body } => bound.refs_rel(target) || body.refs_rel(target + 1),
+            RawPlan::LetRec {
+                base, step, body, ..
+            } => base.refs_rel(target) || step.refs_rel(target + 1) || body.refs_rel(target + 1),
         }
     }
 }

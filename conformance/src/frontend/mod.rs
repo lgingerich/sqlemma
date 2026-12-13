@@ -8,6 +8,7 @@
 
 mod agg;
 mod catalog;
+mod cte;
 mod expr;
 mod query;
 mod scope;

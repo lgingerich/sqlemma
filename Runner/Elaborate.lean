@@ -119,31 +119,42 @@ def commonType (a b : D.Ty) : Option D.Ty :=
   else if (fe.promote b a).isSome then some a
   else none
 
-/-- Whether `e` is a non-null literal that `fe.coerceLit` can resolve to type `u`. -/
-def canCoerceLit {Γ : Ctx D} (u : D.Ty) : (Σ t, Expr D Γ t) → Bool
-  | ⟨t, .lit (some v)⟩ => (fe.coerceLit t u v).isSome
-  | _ => false
+/-- An elaborated expression together with whether it came from an untyped
+string literal (`RawExpr.lit "text"`), eligible for PostgreSQL `unknown` literal
+resolution via `fe.coerceLit`. An explicit cast (`::text`) clears the flag. -/
+structure TypedExpr (D : Dialect) (Γ : Ctx D) where
+  ty : D.Ty
+  expr : Expr D Γ ty
+  isUnknownLit : Bool := false
+
+/-- Whether `e` is an untyped non-null string literal that `fe.coerceLit` can resolve to type `u`. -/
+def canCoerceLit {Γ : Ctx D} (u : D.Ty) (e : TypedExpr D Γ) : Bool :=
+  if !e.isUnknownLit then false
+  else match e.expr with
+    | .lit (some v) => (fe.coerceLit e.ty u v).isSome
+    | _ => false
 
 /-- Use an expression of some type at type `u`, inserting an implicit widening
-cast from `fe.promote` when needed, or resolving a literal via `fe.coerceLit`. -/
-def coerce {Γ : Ctx D} (u : D.Ty) : (Σ t, Expr D Γ t) → ElabM (Expr D Γ u)
-  | ⟨t, e⟩ =>
-    if h : t = u then pure (h ▸ e)
-    else match fe.promote t u with
-      | some op => pure (.call op (.cons e .nil))
-      | none => match e with
-        | .lit (some v) => match fe.coerceLit t u v with
+cast from `fe.promote` when needed, or resolving an untyped literal via `fe.coerceLit`. -/
+def coerce {Γ : Ctx D} (u : D.Ty) (e : TypedExpr D Γ) : ElabM (Expr D Γ u) :=
+  if h : e.ty = u then pure (h ▸ e.expr)
+  else match fe.promote e.ty u with
+    | some op => pure (.call op (.cons e.expr .nil))
+    | none =>
+      if e.isUnknownLit then
+        match e.expr with
+        | .lit (some v) => match fe.coerceLit e.ty u v with
           | some res => return .lit (some (← res))
-          | none => throw (castError fe t u)
-        | _ => throw (castError fe t u)
+          | none => throw (castError fe e.ty u)
+        | _ => throw (castError fe e.ty u)
+      else throw (castError fe e.ty u)
 
 /-- Explicitly cast an expression of some type to type `u` (`CAST(e AS u)`). -/
-def castExpr {Γ : Ctx D} (u : D.Ty) : (Σ t, Expr D Γ t) → ElabM (Expr D Γ u)
-  | ⟨t, e⟩ =>
-    if h : t = u then pure (h ▸ e)
-    else match fe.explicitCast t u with
-      | some op => pure (.call op (.cons e .nil))
-      | none => throw (.unsupported s!"cast {fe.tyName t} to {fe.tyName u}")
+def castExpr {Γ : Ctx D} (u : D.Ty) (e : TypedExpr D Γ) : ElabM (Expr D Γ u) :=
+  if h : e.ty = u then pure (h ▸ e.expr)
+  else match fe.explicitCast e.ty u with
+    | some op => pure (.call op (.cons e.expr .nil))
+    | none => throw (.unsupported s!"cast {fe.tyName e.ty} to {fe.tyName u}")
 
 /-- The column of a schema at a position, with its type. -/
 def colAt : (s : Schema D) → Nat → Option (Σ t, Col s t)
@@ -168,15 +179,15 @@ def relVarAt : (Γ : Ctx D) → Nat → Option (Σ s, RelVar Γ s)
   | .row _ :: Γ, d => (relVarAt Γ d).map fun ⟨s, v⟩ => ⟨s, .there v⟩
 
 /-- The type of an elaborated operand, if it has one. -/
-def typeOf? {Γ : Ctx D} : Option (Σ t, Expr D Γ t) → Option D.Ty :=
-  Option.map (·.1)
+def typeOf? {Γ : Ctx D} : Option (TypedExpr D Γ) → Option D.Ty :=
+  Option.map (·.ty)
 
 /-- Two operands that must share a type (the branches of `ite` and `coalesce`, the
 sides of a comparison). Typed operands are widened to `override` (when provided) or
 `commonType` / `coerceLit`; an untyped-`NULL` operand takes the other's type; if both
 are untyped `NULL`s, `expected` types them (else `untypedNull` is raised). `elabA` and
 `elabB` are passed as functions so that the caller's recursion stays structural. -/
-def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D Γ t))
+def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (TypedExpr D Γ))
     (expected : Option D.Ty)
     (override : D.Ty → D.Ty → Option D.Ty := fun _ _ => none) :
     ElabM (Σ t, Expr D Γ t × Expr D Γ t) := do
@@ -184,25 +195,25 @@ def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (Σ t, Expr D �
   | some a =>
     match ← typed? (elabB none) with
     | some b =>
-      if h : a.1 = b.1 then
-        return ⟨a.1, a.2, h ▸ b.2⟩
-      else if let some c := override a.1 b.1 then
+      if h : a.ty = b.ty then
+        return ⟨a.ty, a.expr, h ▸ b.expr⟩
+      else if let some c := override a.ty b.ty then
         return ⟨c, ← coerce fe c a, ← coerce fe c b⟩
-      else if canCoerceLit fe a.1 b then
-        return ⟨a.1, a.2, ← coerce fe a.1 b⟩
-      else if canCoerceLit fe b.1 a then
-        return ⟨b.1, ← coerce fe b.1 a, b.2⟩
-      else match commonType fe a.1 b.1 with
+      else if canCoerceLit fe a.ty b then
+        return ⟨a.ty, a.expr, ← coerce fe a.ty b⟩
+      else if canCoerceLit fe b.ty a then
+        return ⟨b.ty, ← coerce fe b.ty a, b.expr⟩
+      else match commonType fe a.ty b.ty with
       | some c => return ⟨c, ← coerce fe c a, ← coerce fe c b⟩
-      | none => throw (castError fe b.1 a.1)
+      | none => throw (castError fe b.ty a.ty)
     | none =>
-      let b ← coerce fe a.1 (← elabB (some a.1))
-      pure ⟨a.1, a.2, b⟩
+      let b ← coerce fe a.ty (← elabB (some a.ty))
+      pure ⟨a.ty, a.expr, b⟩
   | none =>
     match ← typed? (elabB none) with
     | some b =>
-      let a ← coerce fe b.1 (← elabA (some b.1))
-      pure ⟨b.1, a, b.2⟩
+      let a ← coerce fe b.ty (← elabA (some b.ty))
+      pure ⟨b.ty, a, b.expr⟩
     | none =>
       match expected with
       | some t =>
@@ -226,13 +237,13 @@ def Comparison.build {Γ : Ctx D} {t : D.Ty} : Comparison → Expr D Γ t → Ex
 /-- A comparison of two operands at their comparison common type (`fe.cmpCommon`
 when defined, else `commonType` / `coerceLit`); if both are untyped `NULL`s, at
 `D.boolTy`, since neither comparison inspects the type of a `NULL`. -/
-def cmpPair {Γ : Ctx D} (c : Comparison) (a b : Option D.Ty → ElabM (Σ t, Expr D Γ t)) :
+def cmpPair {Γ : Ctx D} (c : Comparison) (a b : Option D.Ty → ElabM (TypedExpr D Γ)) :
     ElabM (Expr D Γ D.boolTy) := do
   let ⟨_, va, vb⟩ ← sharedPair fe a b (some D.boolTy) fe.cmpCommon
   pure (c.build va vb)
 
 /-- An operand at type `u`: widened if it has a type, else elaborated at `u`. -/
-def atType {Γ : Ctx D} (u : D.Ty) (e : Option D.Ty → ElabM (Σ t, Expr D Γ t)) :
+def atType {Γ : Ctx D} (u : D.Ty) (e : Option D.Ty → ElabM (TypedExpr D Γ)) :
     ElabM (Expr D Γ u) := do
   match ← typed? (e none) with
   | some v => coerce fe u v
@@ -240,7 +251,7 @@ def atType {Γ : Ctx D} (u : D.Ty) (e : Option D.Ty → ElabM (Σ t, Expr D Γ t
 
 /-- The common type of some operands under `commonType`, or `none` if two of them
 have none; `D.boolTy` if every operand is an untyped `NULL`. -/
-def commonTypeOf {Γ : Ctx D} (es : List (Option D.Ty → ElabM (Σ t, Expr D Γ t))) :
+def commonTypeOf {Γ : Ctx D} (es : List (Option D.Ty → ElabM (TypedExpr D Γ))) :
     ElabM (Option D.Ty) := do
   let ts ← es.filterMapM fun e => return typeOf? (← typed? (e none))
   match ts with
@@ -260,12 +271,12 @@ compared with `x` one by one, each pair at its own common type (`make_op`, here
 The comparisons are combined left to right, the common-type group first, which by
 the commutativity of Kleene `or` (§6.3) does not change the result. An empty list
 is a `fail`: SQL's grammar requires at least one item. -/
-def inList {Γ : Ctx D} (x : Option D.Ty → ElabM (Σ t, Expr D Γ t))
-    (items : List (Bool × (Option D.Ty → ElabM (Σ t, Expr D Γ t)))) :
+def inList {Γ : Ctx D} (x : Option D.Ty → ElabM (TypedExpr D Γ))
+    (items : List (Bool × (Option D.Ty → ElabM (TypedExpr D Γ)))) :
     ElabM (Expr D Γ D.boolTy) := do
   let consts := items.filterMap fun (reads, e) => if reads then none else some e
   let vars := items.filterMap fun (reads, e) => if reads then some e else none
-  let pairwise (es : List (Option D.Ty → ElabM (Σ t, Expr D Γ t))) :=
+  let pairwise (es : List (Option D.Ty → ElabM (TypedExpr D Γ))) :=
     es.mapM fun e => cmpPair fe .eq x e
   let grouped : Option D.Ty ← if consts.length > 1 then commonTypeOf fe (x :: consts) else pure none
   let comps ← match grouped with
@@ -279,12 +290,12 @@ def inList {Γ : Ctx D} (x : Option D.Ty → ElabM (Σ t, Expr D Γ t))
   | c :: cs => pure (cs.foldl .or c)
 
 /-- Expressions of known types as an `Exprs` with their list of types. -/
-def toExprs {Γ : Ctx D} : List (Σ t, Expr D Γ t) → (Σ ts, Exprs D Γ ts)
+def toExprs {Γ : Ctx D} : List (TypedExpr D Γ) → (Σ ts, Exprs D Γ ts)
   | [] => ⟨[], .nil⟩
-  | ⟨_, e⟩ :: es => let ⟨_, es⟩ := toExprs es; ⟨_, .cons e es⟩
+  | e :: es => let ⟨_, es⟩ := toExprs es; ⟨_, .cons e.expr es⟩
 
 /-- Combine the inferred types of column `i` across `rows` via `commonType`. -/
-def commonColType {Γ : Ctx D} (rows : List (List (Option (Σ t, Expr D Γ t)))) (i : Nat) :
+def commonColType {Γ : Ctx D} (rows : List (List (Option (TypedExpr D Γ)))) (i : Nat) :
     ElabM (Option D.Ty) :=
   rows.foldlM (init := none) fun acc r =>
     match acc, typeOf? r[i]?.join with
@@ -299,7 +310,7 @@ def commonColType {Γ : Ctx D} (rows : List (List (Option (Σ t, Expr D Γ t))))
 typed cells, falling back to `expected[i]` when every cell in the column is an
 untyped `NULL`. -/
 def valuesSchema {Γ : Ctx D} (expected : List (Option D.Ty))
-    (rows : List (List (Option (Σ t, Expr D Γ t)))) (arity : Nat) : ElabM (Schema D) :=
+    (rows : List (List (Option (TypedExpr D Γ)))) (arity : Nat) : ElabM (Schema D) :=
   (List.range arity).mapM fun i => do
     match (← commonColType fe rows i).or expected[i]?.join with
     | some t => pure t
@@ -343,7 +354,7 @@ def widenCols {Γ : Ctx D} {s : Schema D} :
     (fromS toS : Schema D) → (∀ {t}, Col fromS t → Col s t) → ElabM (Exprs D (.row s :: Γ) toS)
   | [], [], _ => pure .nil
   | t :: fs, u :: ts, lift => do
-    let e ← coerce fe u ⟨t, .var (.here (lift .here))⟩
+    let e ← coerce fe u { ty := t, expr := .var (.here (lift .here)) }
     let rest ← widenCols fs ts (fun c => lift (.there c))
     pure (.cons e rest)
   | _, _, _ => throw (.fail "schema length mismatch")
@@ -462,14 +473,14 @@ schemas (for its subqueries). `expected` is the type the context requires, if it
 is known; it types a bare `NULL` and is passed to the branches of `ite` and
 `coalesce` when both are untyped `NULL`s, and to the column of a scalar subquery,
 but the result is not checked against it. -/
-def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t)
+def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
   | .col d i, _ => match varAt Γ d i with
-    | some ⟨t, v⟩ => pure ⟨t, .var v⟩
+    | some ⟨t, v⟩ => pure { ty := t, expr := .var v }
     | none => throw (.fail s!"column {d}.{i} is out of range")
   | .lit ty v, _ => do
     let t ← fe.ty ty
-    return ⟨t, .lit (some (← fe.lit t v))⟩
-  | .null, some t => pure ⟨t, .lit none⟩
+    return { ty := t, expr := .lit (some (← fe.lit t v)), isUnknownLit := ty == "text" }
+  | .null, some t => pure { ty := t, expr := .lit none }
   | .null, none => throw .untypedNull
   | .op name args, _ => do
     let es ← elabArgs Γ args
@@ -478,56 +489,56 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (Σ t, Expr D Γ t
       | "lt", [some a, some b] | "le", [some a, some b]
       | "gt", [some a, some b] | "ge", [some a, some b]
       | "ne", [some a, some b] =>
-        if a.1 ≠ b.1 && canCoerceLit fe a.1 b then [some a.1, some a.1]
-        else if a.1 ≠ b.1 && canCoerceLit fe b.1 a then [some b.1, some b.1]
+        if a.ty ≠ b.ty && canCoerceLit fe a.ty b then [some a.ty, some a.ty]
+        else if a.ty ≠ b.ty && canCoerceLit fe b.ty a then [some b.ty, some b.ty]
         else es.map typeOf?
       | _, _ => es.map typeOf?
     let ⟨ts, ret, op⟩ ← fe.resolveOp name argTys
-    return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
+    return { ty := ret, expr := .call op (← fitArgs Γ args ts es) }
   | .call fn args, _ => do
     let es ← elabArgs Γ args
     let ⟨ts, ret, op⟩ ← fe.resolveFn fn (es.map typeOf?)
-    return ⟨ret, .call op (← fitArgs Γ args ts es)⟩
+    return { ty := ret, expr := .call op (← fitArgs Γ args ts es) }
   | .cast inner tyName, _ => do
     let target ← fe.ty tyName
     match ← typed? (elabExpr Γ inner none) with
-    | some e => return ⟨target, ← castExpr fe target e⟩
-    | none => return ⟨target, ← castExpr fe target (← elabExpr Γ inner (some target))⟩
+    | some e => return { ty := target, expr := ← castExpr fe target e }
+    | none => return { ty := target, expr := ← castExpr fe target (← elabExpr Γ inner (some target)) }
   | .conn c a b, _ => do
     let a ← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))
     let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
-    pure ⟨D.boolTy, c.build a b⟩
+    pure { ty := D.boolTy, expr := c.build a b }
   | .cmp c a b, _ => do
-    pure ⟨D.boolTy, ← cmpPair fe c (elabExpr Γ a ·) (elabExpr Γ b ·)⟩
+    pure { ty := D.boolTy, expr := ← cmpPair fe c (elabExpr Γ a ·) (elabExpr Γ b ·) }
   | .inList x items, _ => do
-    pure ⟨D.boolTy, ← inList fe (elabExpr Γ x ·) (inItems Γ items)⟩
+    pure { ty := D.boolTy, expr := ← inList fe (elabExpr Γ x ·) (inItems Γ items) }
   | .not a, _ => do
-    pure ⟨D.boolTy, .not (← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy)))⟩
+    pure { ty := D.boolTy, expr := .not (← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))) }
   | .ite c a b, expected => do
     let c ← coerce fe D.boolTy (← elabExpr Γ c (some D.boolTy))
     let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
-    pure ⟨t, .ite c a b⟩
+    pure { ty := t, expr := .ite c a b }
   | .coalesce a b, expected => do
     let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
-    pure ⟨t, .coalesce a b⟩
+    pure { ty := t, expr := .coalesce a b }
   | .isNull a, _ => do
-    let ⟨_, a⟩ ← match ← typed? (elabExpr Γ a none) with
+    let a ← match ← typed? (elabExpr Γ a none) with
       | some v => pure v
       | none => elabExpr Γ a (some D.boolTy)
-    pure ⟨D.boolTy, .isNull a⟩
+    pure { ty := D.boolTy, expr := .isNull a.expr }
   | .scalar mode q, expected => do
     let ⟨s, p⟩ ← elabPlan Γ [expected] q
     match s, p with
-    | [t], p => pure ⟨t, .scalar mode p⟩
+    | [t], p => pure { ty := t, expr := .scalar mode p }
     | s, _ => throw (.fail s!"a scalar subquery returns {s.length} columns")
   | .quant k q pred, _ => do
     let ⟨s, p⟩ ← elabPlan Γ [] q
     let e ← coerce fe D.boolTy (← elabExpr (.row s :: Γ) pred (some D.boolTy))
-    pure ⟨D.boolTy, .quant k p e⟩
+    pure { ty := D.boolTy, expr := .quant k p e }
 
 /-- Elaborate the arguments of an operator or a function. An untyped-`NULL`
 argument stays `none` until overload resolution gives it a type. -/
-def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (Σ t, Expr D Γ t)))
+def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (TypedExpr D Γ)))
   | [] => pure []
   | e :: es => do
     let x ← typed? (elabExpr Γ e none)
@@ -535,14 +546,14 @@ def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (Σ t, Expr D �
 
 /-- The items of `IN (list)` for `inList`: each item's elaborator, and whether it
 reads the current row. -/
-def inItems (Γ : Ctx D) : List RawExpr → List (Bool × (Option D.Ty → ElabM (Σ t, Expr D Γ t)))
+def inItems (Γ : Ctx D) : List RawExpr → List (Bool × (Option D.Ty → ElabM (TypedExpr D Γ)))
   | [] => []
   | e :: es => (e.readsFrame 0, (elabExpr Γ e ·)) :: inItems Γ es
 
 /-- Fit the arguments of an operator or a function to its resolved parameter
 types, elaborating any untyped-`NULL` argument at its resolved type. -/
 def fitArgs (Γ : Ctx D) : List RawExpr → (ts : List D.Ty) →
-    List (Option (Σ t, Expr D Γ t)) → ElabM (Exprs D Γ ts)
+    List (Option (TypedExpr D Γ)) → ElabM (Exprs D Γ ts)
   | [], [], [] => pure .nil
   | raw :: raws, t :: ts, none :: es => do
     let e ← coerce fe t (← elabExpr Γ raw (some t))
@@ -553,7 +564,7 @@ def fitArgs (Γ : Ctx D) : List RawExpr → (ts : List D.Ty) →
 
 /-- Elaborate the arguments of each row of a `values` plan of arity `arity`. -/
 def elabRowArgs (Γ : Ctx D) (arity : Nat) :
-    List (List RawExpr) → ElabM (List (List (Option (Σ t, Expr D Γ t))))
+    List (List RawExpr) → ElabM (List (List (Option (TypedExpr D Γ))))
   | [] => pure []
   | r :: rs => do
     unless r.length = arity do
@@ -563,7 +574,7 @@ def elabRowArgs (Γ : Ctx D) (arity : Nat) :
 
 /-- The rows of a `values` plan, each fitted to the schema `s`. -/
 def toRows (Γ : Ctx D) (s : Schema D) : List (List RawExpr) →
-    List (List (Option (Σ t, Expr D Γ t))) → ElabM (Rows D Γ s)
+    List (List (Option (TypedExpr D Γ))) → ElabM (Rows D Γ s)
   | [], [] => pure .nil
   | raw :: raws, r :: rs => return .cons (← fitArgs Γ raw s r) (← toRows Γ s raws rs)
   | _, _ => throw (.fail "row count mismatch in VALUES")
@@ -571,7 +582,7 @@ def toRows (Γ : Ctx D) (s : Schema D) : List (List RawExpr) →
 /-- Elaborate projection expressions, the one at position `i` first, with the
 expected types of `elabPlan`. -/
 def elabProjection (Γ : Ctx D) (expected : List (Option D.Ty)) (i : Nat) :
-    List RawExpr → ElabM (List (Σ t, Expr D Γ t))
+    List RawExpr → ElabM (List (TypedExpr D Γ))
   | [] => pure []
   | e :: es => do
     let x ← elabExpr Γ e expected[i]?.join

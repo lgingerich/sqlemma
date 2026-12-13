@@ -17,6 +17,10 @@ use crate::raw::{AggOp, Literal, RawAggCall, RawExpr, RawPlan, SetOpKind, SortKe
 /// rule 6). Such an aggregate is outside the stage. An argument that does not translate is
 /// left to the caller to report.
 pub(crate) fn outer_aggregate(cat: &Catalog, scope: &Scope, f: &Function) -> bool {
+    let param_depth = scope.param_depth();
+    if param_depth <= 1 {
+        return false;
+    }
     let FunctionArguments::List(list) = &f.args else {
         return false;
     };
@@ -35,9 +39,13 @@ pub(crate) fn outer_aggregate(cat: &Catalog, scope: &Scope, f: &Function) -> boo
         let Ok(raw) = expr(cat, scope, e) else {
             return false;
         };
-        let (h, o) = raw.reads(0);
-        here |= h;
-        outer |= o;
+        raw.walk(0, &mut |depth, _, frames| {
+            if depth == frames {
+                here = true;
+            } else if depth > frames && depth < frames + param_depth {
+                outer = true;
+            }
+        });
     }
     outer && !here
 }

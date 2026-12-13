@@ -694,66 +694,165 @@ fn listed_columns(
     Ok(listed)
 }
 
+/// Wrap an expression in `cast_numeric:p:s(CAST(expr AS numeric))` for a `NUMERIC(p, s)` column.
+fn wrap_numeric_mod(expr: RawExpr, p: u64, s: u64) -> RawExpr {
+    RawExpr::Call {
+        func: format!("cast_numeric:{p}:{s}"),
+        args: vec![RawExpr::Cast {
+            expr: Box::new(expr),
+            ty: TypeName::Numeric,
+        }],
+    }
+}
+
+/// Descend through `LetRel` / `LetRec` / `Limit` wrappers to reach an underlying `RawPlan::Values`.
+fn unwrap_values_mut(plan: &mut RawPlan) -> Option<&mut Vec<Vec<RawExpr>>> {
+    match plan {
+        RawPlan::Values { rows, .. } => Some(rows),
+        RawPlan::Limit { input, .. } => unwrap_values_mut(input),
+        RawPlan::LetRel { body, .. } | RawPlan::LetRec { body, .. } => unwrap_values_mut(body),
+        RawPlan::Scan(_)
+        | RawPlan::Filter { .. }
+        | RawPlan::Project { .. }
+        | RawPlan::Distinct(_)
+        | RawPlan::Join { .. }
+        | RawPlan::DepJoin { .. }
+        | RawPlan::SetOp { .. }
+        | RawPlan::Aggregate { .. }
+        | RawPlan::Window { .. }
+        | RawPlan::RelRef { .. } => None,
+    }
+}
+
+/// Unwrap parenthesized `SetExpr::Query` around `SetExpr::Values`.
+fn unwrap_ast_values(mut body: &SetExpr) -> Option<&sqlparser::ast::Values> {
+    loop {
+        match body {
+            SetExpr::Values(v) => return Some(v),
+            SetExpr::Query(q) => body = q.body.as_ref(),
+            SetExpr::Select(_)
+            | SetExpr::SetOperation { .. }
+            | SetExpr::Insert(_)
+            | SetExpr::Update(_)
+            | SetExpr::Delete(_)
+            | SetExpr::Merge(_)
+            | SetExpr::Table(_) => return None,
+        }
+    }
+}
+
 /// Checks string literals in `INSERT ... VALUES` against `VARCHAR(n)` and `CHAR(n)` column
-/// limits, column `i` of each row going to `table_columns[positions[i]]`.
+/// limits, and enforces `NUMERIC(p, s)` precision/scale typmods on every `INSERT` source
+/// (`VALUES`, `SELECT`, `LIMIT`, `WITH`), column `i` going to `table_columns[positions[i]]`.
 ///
 /// * `VARCHAR(n)`: refuses a string literal longer than `n` characters (`types.rs`).
 /// * `CHAR(n)`: strips trailing ASCII spaces; refuses if the remaining length exceeds `n`, else
 ///   right-pads with ASCII spaces to `n` characters and rewrites the literal as `Literal::Bpchar`.
+/// * `NUMERIC(p, s)`: wraps target column `i` in `cast_numeric:p:s(CAST(... AS numeric))`.
 ///
-/// Only literals of a `VALUES` source are checked/padded; a computed value is not (`types.rs`).
+/// Only literals of a `VALUES` source are checked/padded for `CHAR(n)`/`VARCHAR(n)`; a computed
+/// value is not (`types.rs`).
 fn check_lengths(
     source: &Query,
     query: &mut RawQuery,
     table_columns: &[Column],
     positions: &[usize],
 ) -> Result<()> {
-    let SetExpr::Values(values) = source.body.as_ref() else {
-        return Ok(());
-    };
-    let RawPlan::Values { rows: raw_rows, .. } = &mut query.plan else {
-        return Ok(());
-    };
-    for (row, raw_row) in values.rows.iter().zip(raw_rows.iter_mut()) {
-        for ((e, raw_e), position) in row.content.iter().zip(raw_row.iter_mut()).zip(positions) {
-            if let Some((p, s)) = table_columns.get(*position).and_then(|c| c.numeric_mod) {
-                let inner = std::mem::replace(raw_e, RawExpr::Null(()));
-                *raw_e = RawExpr::Call {
-                    func: format!("cast_numeric:{p}:{s}"),
-                    args: vec![RawExpr::Cast {
-                        expr: Box::new(inner),
-                        ty: TypeName::Numeric,
-                    }],
+    let mut numeric_handled_in_values = false;
+    if let (Some(values), Some(raw_rows)) = (
+        unwrap_ast_values(source.body.as_ref()),
+        unwrap_values_mut(&mut query.plan),
+    ) {
+        numeric_handled_in_values = true;
+        for (row, raw_row) in values.rows.iter().zip(raw_rows.iter_mut()) {
+            for ((e, raw_e), position) in row.content.iter().zip(raw_row.iter_mut()).zip(positions)
+            {
+                if let Some((p, s)) = table_columns.get(*position).and_then(|c| c.numeric_mod) {
+                    let inner = std::mem::replace(raw_e, RawExpr::Null(()));
+                    *raw_e = wrap_numeric_mod(inner, p, s);
+                }
+                let limit = table_columns.get(*position).and_then(|c| c.char_limit);
+                let Some(text) = string_literal(e) else {
+                    continue;
                 };
+                match limit {
+                    Some(CharLimit::Varchar(n)) => {
+                        if usize::try_from(n).is_ok_and(|n| text.chars().count() > n) {
+                            return unsupported("string longer than its varchar(n) column");
+                        }
+                    }
+                    Some(CharLimit::Bpchar(n)) => {
+                        let Ok(n) = usize::try_from(n) else {
+                            return unsupported("char length too large");
+                        };
+                        let trimmed = text.trim_end_matches(' ');
+                        let len = trimmed.chars().count();
+                        if len > n {
+                            return unsupported("string longer than its char(n) column");
+                        }
+                        let mut padded = String::with_capacity(trimmed.len() + (n - len));
+                        padded.push_str(trimmed);
+                        for _ in 0..(n - len) {
+                            padded.push(' ');
+                        }
+                        *raw_e = RawExpr::Lit(Literal::Bpchar(padded));
+                    }
+                    None => {}
+                }
             }
-            let limit = table_columns.get(*position).and_then(|c| c.char_limit);
-            let Some(text) = string_literal(e) else {
-                continue;
+        }
+    }
+    let has_numeric_mod = positions.iter().any(|pos| {
+        table_columns
+            .get(*pos)
+            .and_then(|c| c.numeric_mod)
+            .is_some()
+    });
+    if has_numeric_mod && !numeric_handled_in_values {
+        let has_tail = !query.order.is_empty() || query.fetch.is_some() || query.offset != 0;
+        if !has_tail && let RawPlan::Project { exprs, .. } = &mut query.plan {
+            for (i, pos) in positions.iter().enumerate() {
+                if let Some((p, s)) = table_columns.get(*pos).and_then(|c| c.numeric_mod)
+                    && let Some(e) = exprs.get_mut(i)
+                {
+                    let inner = std::mem::replace(e, RawExpr::Null(()));
+                    *e = wrap_numeric_mod(inner, p, s);
+                }
+            }
+        } else {
+            let base = std::mem::replace(
+                &mut query.plan,
+                RawPlan::Values {
+                    arity: 0,
+                    rows: Vec::new(),
+                },
+            );
+            let input = if has_tail {
+                RawPlan::Limit {
+                    input: Box::new(base),
+                    order: std::mem::take(&mut query.order),
+                    fetch: query.fetch.take(),
+                    offset: std::mem::take(&mut query.offset),
+                }
+            } else {
+                base
             };
-            match limit {
-                Some(CharLimit::Varchar(n)) => {
-                    if usize::try_from(n).is_ok_and(|n| text.chars().count() > n) {
-                        return unsupported("string longer than its varchar(n) column");
+            let exprs = positions
+                .iter()
+                .enumerate()
+                .map(|(i, pos)| {
+                    let col = RawExpr::col(i);
+                    if let Some((p, s)) = table_columns.get(*pos).and_then(|c| c.numeric_mod) {
+                        wrap_numeric_mod(col, p, s)
+                    } else {
+                        col
                     }
-                }
-                Some(CharLimit::Bpchar(n)) => {
-                    let Ok(n) = usize::try_from(n) else {
-                        return unsupported("char length too large");
-                    };
-                    let trimmed = text.trim_end_matches(' ');
-                    let len = trimmed.chars().count();
-                    if len > n {
-                        return unsupported("string longer than its char(n) column");
-                    }
-                    let mut padded = String::with_capacity(trimmed.len() + (n - len));
-                    padded.push_str(trimmed);
-                    for _ in 0..(n - len) {
-                        padded.push(' ');
-                    }
-                    *raw_e = RawExpr::Lit(Literal::Bpchar(padded));
-                }
-                None => {}
-            }
+                })
+                .collect();
+            query.plan = RawPlan::Project {
+                input: Box::new(input),
+                exprs,
+            };
         }
     }
     Ok(())

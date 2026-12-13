@@ -15,9 +15,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::cursor::CursorError;
-use crate::diff_pg::DiffCase;
+use crate::diff_pg::{DiffCase, PreparedCase, prepare_case};
 use crate::file::QueryJob;
-use crate::frontend::{Action, Catalog, Reject, parse_statement, plan_statement, query_of};
 use crate::mode::QueryMode;
 use crate::protocol::{FalsifyReport, Outcome, ProbeTally, Value, Violation};
 use crate::report::Summary;
@@ -384,43 +383,11 @@ fn run_one_fuzz_case<E: Engine>(
     max_rows: u64,
     probes: Option<&[String]>,
 ) -> FuzzCaseOutcome {
-    if let Err(err) = engine.reset() {
-        return classify_setup_error(&err);
-    }
-    let mut cat = Catalog::default();
-    for stmt_sql in &case.setup {
-        let stmt = match parse_statement(stmt_sql) {
-            Ok(s) => s,
-            Err(Reject::Unsupported(_)) => return FuzzCaseOutcome::Skipped,
-            Err(Reject::Fail(msg)) => return FuzzCaseOutcome::Failed(msg),
-        };
-        let planned = plan_statement(&cat, &stmt);
-        match planned.action {
-            Action::Apply { change, edit } => {
-                if let Some(ch) = change
-                    && let Err(err) = engine.apply(&ch)
-                {
-                    return classify_setup_error(&err);
-                }
-                cat.apply(edit);
-            }
-            Action::Skip {
-                reject: Reject::Unsupported(_),
-                ..
-            } => return FuzzCaseOutcome::Skipped,
-            Action::Skip {
-                reject: Reject::Fail(msg),
-                ..
-            } => return FuzzCaseOutcome::Failed(msg),
-            Action::Query(_) => {
-                return FuzzCaseOutcome::Failed(format!("unexpected query in setup: {stmt_sql}"));
-            }
-        }
-    }
-    let query = match parse_statement(&case.query).and_then(|s| query_of(&cat, &s)) {
-        Ok(q) => q,
-        Err(Reject::Unsupported(_)) => return FuzzCaseOutcome::Skipped,
-        Err(Reject::Fail(msg)) => return FuzzCaseOutcome::Failed(msg),
+    let query = match prepare_case(engine, case) {
+        PreparedCase::Ready { query, .. } => query,
+        PreparedCase::Unsupported(_) => return FuzzCaseOutcome::Skipped,
+        PreparedCase::Error(msg) => return FuzzCaseOutcome::Failed(msg),
+        PreparedCase::EngineErr(err) => return classify_setup_error(&err),
     };
     match engine.falsify(&query, max_rows, probes) {
         Ok(report) => FuzzCaseOutcome::Falsified(report),

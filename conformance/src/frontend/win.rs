@@ -115,9 +115,8 @@ impl WinBuilder {
 #[cfg(debug_assertions)]
 fn has_win_placeholder(e: &RawExpr) -> bool {
     let mut found = false;
-    let mut copy = e.clone();
-    copy.remap_depth0(&mut |idx| {
-        if *idx >= WIN_COL_BASE {
+    e.walk(0, &mut |depth, index, frames| {
+        if depth == frames && index >= WIN_COL_BASE {
             found = true;
         }
     });

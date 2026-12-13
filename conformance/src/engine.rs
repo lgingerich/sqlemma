@@ -125,6 +125,10 @@ impl EngineOutcome {
 pub struct DialectCapabilities {
     /// Engine supports unsigned integer column types (`UInt8`..`UInt64`).
     pub unsigned_ints: bool,
+    /// Engine supports 8-bit `TINYINT` / `Int8` column types and casts.
+    pub supports_tinyint: bool,
+    /// Engine's standard fixture registers the `double_i64` opaque scalar UDF.
+    pub supports_opaque_udf: bool,
     /// Floating-point division by zero produces IEEE-754 `Inf`/`NaN` instead of an error.
     pub float_div_by_zero_non_trapping: bool,
     /// Integer addition/subtraction/multiplication/negation wraps instead of trapping on overflow.
@@ -141,6 +145,8 @@ pub struct DialectCapabilities {
     pub supports_standard_fixture: bool,
     /// Engine implements [`SqlEngine::load_tpch_fixture`].
     pub supports_tpch_fixture: bool,
+    /// `sqllogictest` engine tag used to filter `onlyif`/`skipif` directives (e.g. `"postgresql"`).
+    pub slt_engine_tag: &'static str,
 }
 
 /// Guarantee level requested when rewriting or falsifying rules via `sqlemma`.

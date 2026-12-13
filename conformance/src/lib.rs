@@ -7,6 +7,8 @@ pub mod check;
 pub mod checkpoint;
 pub mod compare;
 pub mod cursor;
+pub mod diff;
+pub mod diff_gen;
 pub mod diff_pg;
 pub mod diff_pg_regress;
 pub mod engine;

@@ -8,6 +8,10 @@ publish = false
 default = []
 datafusion = ["dep:datafusion", "dep:sqlemma-client", "dep:sqlemma-datafusion", "dep:tokio"]
 
+[[test]]
+name = "datafusion_conformance"
+required-features = ["datafusion"]
+
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }

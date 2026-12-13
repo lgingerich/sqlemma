@@ -60,6 +60,8 @@ impl SqlEngine for PostgresEngine {
     fn capabilities(&self) -> DialectCapabilities {
         DialectCapabilities {
             unsigned_ints: false,
+            supports_tinyint: false,
+            supports_opaque_udf: false,
             float_div_by_zero_non_trapping: false,
             int_overflow_wrapping: false,
             supports_unoptimized: false,
@@ -68,6 +70,7 @@ impl SqlEngine for PostgresEngine {
             supports_rule_falsify: false,
             supports_standard_fixture: false,
             supports_tpch_fixture: false,
+            slt_engine_tag: "postgresql",
         }
     }
 

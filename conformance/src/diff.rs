@@ -1,0 +1,1478 @@
+//! Engine-agnostic differential testing, optimizer bisection, per-rule falsification,
+//! translation validation, `sqllogictest` replay, TPC-H validation, and cross-engine
+//! comparison runners, generic over [`SqlEngine`].
+//!
+//! Zero engine-specific dependencies live here so `PostgresEngine`, `DataFusionEngine`, and
+//! future engines share a single implementation.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fmt::Write as _;
+use std::path::Path;
+
+use crate::diff_gen::{UnifiedDiffCase, tpch_smoke_queries};
+use crate::engine::{
+    BisectResult, EngineOutcome, GuaranteeLevel, RewriteCheckOutcome, SqlEngine, SqlEngineError,
+    SqlemmaEvalOutcome, ValidateOutcome,
+};
+use crate::suite::{Condition, RecordKind, read_file};
+
+/// One recorded failure from a 3-way oracle, per-rule falsification, SLT, or TPC-H run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreeWayFailure {
+    /// Case identifier.
+    pub case_name: String,
+    /// SQL query.
+    pub sql: String,
+    /// Which check failed (e.g. `exec`, `equiv`, `refinesRemoveErr`, `errorFree`).
+    pub check: String,
+    /// Diagnostic detail.
+    pub detail: String,
+}
+
+/// Summary counters and failures from [`run_three_way_suite`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThreeWayReport {
+    /// Total cases submitted.
+    pub total: usize,
+    /// Cases that successfully planned in the engine.
+    pub planned: usize,
+    /// Cases skipped because SQL planning or schema mapping failed.
+    pub plan_skipped: usize,
+    /// Names and reasons for skipped plans.
+    pub plan_skipped_cases: Vec<String>,
+    /// Cases compared between live engine execution and Lean `sqlemma` `exec`.
+    pub exec_checked: usize,
+    /// Cases skipped by `exec` because they contained an opaque operator/plan.
+    pub exec_opaque_skipped: usize,
+    /// Cases where Lean `exec` raised a strict runtime error that the engine short-circuited.
+    pub exec_strict_error_diffs: usize,
+    /// Cases checked through `rewrite_and_query` at [`GuaranteeLevel::Equiv`].
+    pub equiv_checked: usize,
+    /// Cases rewritten by `rewrite_and_query` at [`GuaranteeLevel::Equiv`].
+    pub equiv_rewritten: usize,
+    /// Cases checked through `rewrite_and_query` at [`GuaranteeLevel::RefinesRemoveErr`].
+    pub refines_checked: usize,
+    /// Cases rewritten by `rewrite_and_query` at [`GuaranteeLevel::RefinesRemoveErr`].
+    pub refines_rewritten: usize,
+    /// Cases where `error_free == true` was verified against live execution.
+    pub error_free_checked: usize,
+    /// All failures encountered (must be empty for a passing run).
+    pub failures: Vec<ThreeWayFailure>,
+}
+
+/// Classification of a discrepancy between unoptimized baseline and default engine execution.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OptDiffKind {
+    /// Both succeeded, but produced different row multisets (or ordered sequences).
+    WrongResult,
+    /// Baseline succeeded, default raised a runtime error.
+    SpuriousError,
+    /// Baseline raised a runtime error, default succeeded (informational).
+    ErrorRemoved,
+    /// Default panicked while baseline succeeded or errored cleanly.
+    Panic,
+}
+
+impl OptDiffKind {
+    /// Short human-readable label.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WrongResult => "WrongResult",
+            Self::SpuriousError => "SpuriousError",
+            Self::ErrorRemoved => "ErrorRemoved",
+            Self::Panic => "Panic",
+        }
+    }
+}
+
+/// One discrepancy detected by [`run_opt_diff_suite`], [`run_slt_suite`], or [`run_tpch_suite`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OptDiffFinding {
+    /// Test case identifier.
+    pub case_name: String,
+    /// SQL query.
+    pub sql: String,
+    /// Discrepancy kind.
+    pub kind: OptDiffKind,
+    /// Summary of baseline execution outcome.
+    pub baseline_outcome: String,
+    /// Summary of default execution outcome.
+    pub default_outcome: String,
+    /// Automatic rule bisection result (populated when the engine supports bisection).
+    pub bisection: Option<BisectResult>,
+}
+
+/// Summary counters and findings from [`run_opt_diff_suite`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OptDiffReport {
+    /// Total cases submitted.
+    pub total: usize,
+    /// Cases where baseline and default were compared.
+    pub checked: usize,
+    /// Cases skipped because both baseline and default errored.
+    pub plan_skipped: usize,
+    /// Cases where baseline and default agreed.
+    pub matches: usize,
+    /// Informational cases where baseline errored and default succeeded.
+    pub error_removed: usize,
+    /// Soundness/crash bug findings (`WrongResult`, `SpuriousError`, `Panic`).
+    pub findings: Vec<OptDiffFinding>,
+    /// Informational `ErrorRemoved` records (tracked separately from bugs).
+    pub error_removed_cases: Vec<OptDiffFinding>,
+}
+
+/// Per-rule falsification counters.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RuleFalsifyStats {
+    /// Total 1-step moves executed and checked for this `(rule, guarantee)`.
+    pub checked: usize,
+    /// Total soundness violations detected (must be 0).
+    pub violations: usize,
+}
+
+/// Summary report from [`run_rule_falsify_suite`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RuleFalsifyReport {
+    /// Total input cases submitted.
+    pub total_cases: usize,
+    /// Cases that planned and lowered cleanly.
+    pub planned: usize,
+    /// Total sub-plan paths expanded across all cases.
+    pub paths_expanded: usize,
+    /// Total 1-step moves checked on the live engine.
+    pub moves_checked: usize,
+    /// Per `(rule_name, guarantee)` breakdown.
+    pub per_rule: BTreeMap<(String, String), RuleFalsifyStats>,
+    /// Soundness violations (must be empty).
+    pub failures: Vec<ThreeWayFailure>,
+}
+
+/// Summary counters from [`run_validate_suite`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ValidatorReport {
+    /// Total cases submitted.
+    pub total: usize,
+    /// Cases that successfully planned and optimized in the engine.
+    pub planned: usize,
+    /// Cases skipped because SQL planning or optimization failed.
+    pub plan_skipped: usize,
+    /// Cases lowered and checked by `validate_builtin`.
+    pub validated: usize,
+    /// Cases skipped due to unsupported types or expressions.
+    pub unsupported_skipped: usize,
+    /// Cases certified `ValidateOutcome::Equal`.
+    pub equal: usize,
+    /// Cases returning `ValidateOutcome::Unknown`.
+    pub unknown: usize,
+    /// Unexpected errors (must be empty).
+    pub errors: Vec<String>,
+}
+
+/// Summary report from [`run_slt_suite`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SltReport {
+    /// Number of `.test` files processed.
+    pub files: usize,
+    /// Total queries executed through `opt-diff` and/or `rewrite_and_query`.
+    pub queries_checked: usize,
+    /// Queries skipped (poisoned table, planning error, or per-file cap).
+    pub queries_skipped: usize,
+    /// Queries where `rewrite_and_query(Equiv)` rewrote the plan.
+    pub sqlemma_rewritten: usize,
+    /// Soundness failures from `rewrite_and_query(Equiv)`.
+    pub sqlemma_failures: Vec<ThreeWayFailure>,
+    /// Discrepancy findings from `opt-diff` (baseline vs default).
+    pub opt_diff_findings: Vec<OptDiffFinding>,
+    /// Informational `ErrorRemoved` count from `opt-diff`.
+    pub opt_diff_error_removed: usize,
+}
+
+/// Outcome of one TPC-H query in [`run_tpch_suite`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TpchQueryResult {
+    /// Query name (`Q1`..`Q22`).
+    pub name: String,
+    /// Number of output rows produced by baseline execution.
+    pub rows: usize,
+    /// Number of rewrite steps applied by `rewrite_and_query(Equiv)`.
+    pub trace_len: usize,
+    /// Whether `opt-diff` (baseline vs default) matched cleanly.
+    pub opt_diff_ok: bool,
+}
+
+/// Summary report from [`run_tpch_suite`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TpchReport {
+    /// Per-query results.
+    pub queries: Vec<TpchQueryResult>,
+    /// Soundness failures from `rewrite_and_query(Equiv)`.
+    pub sqlemma_failures: Vec<ThreeWayFailure>,
+    /// Discrepancy findings from `opt-diff` (baseline vs default).
+    pub opt_diff_findings: Vec<OptDiffFinding>,
+    /// Full `opt-diff` report across the TPC-H queries.
+    pub opt_diff: OptDiffReport,
+}
+
+/// One discrepancy detected between two live engines in [`run_cross_engine_diff`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CrossEngineFinding {
+    /// Test case identifier.
+    pub case_name: String,
+    /// SQL query.
+    pub sql: String,
+    /// Name of engine A.
+    pub engine_a: String,
+    /// Outcome summary from engine A.
+    pub outcome_a: String,
+    /// Name of engine B.
+    pub engine_b: String,
+    /// Outcome summary from engine B.
+    pub outcome_b: String,
+    /// Diagnostic detail.
+    pub detail: String,
+}
+
+/// Summary report from [`run_cross_engine_diff`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CrossEngineReport {
+    /// Name of engine A.
+    pub engine_a: String,
+    /// Name of engine B.
+    pub engine_b: String,
+    /// Total cases submitted.
+    pub total: usize,
+    /// Cases where both engines agreed (matching bags/ordered rows or both errored).
+    pub matches: usize,
+    /// Cases where both engines returned a SQL error.
+    pub both_errored: usize,
+    /// Cases skipped because at least one engine reported `Unsupported`.
+    pub skipped: usize,
+    /// Discrepancies between the two engines.
+    pub findings: Vec<CrossEngineFinding>,
+}
+
+fn apply_case_setup<E: SqlEngine>(
+    engine: &mut E,
+    case: &UnifiedDiffCase,
+) -> Result<(), SqlEngineError> {
+    if !case.setup.is_empty() {
+        engine.reset()?;
+        for stmt in &case.setup {
+            engine.apply_ddl(stmt)?;
+        }
+    }
+    Ok(())
+}
+
+fn outcomes_match_rows(a: &EngineOutcome, b: &EngineOutcome, ordered: bool) -> bool {
+    if ordered {
+        a.rows_equal_ordered(b)
+    } else {
+        a.bags_equal(b)
+    }
+}
+
+fn classify_opt_diff(
+    baseline: &EngineOutcome,
+    candidate: &EngineOutcome,
+    ordered: bool,
+) -> Option<OptDiffKind> {
+    match (baseline, candidate) {
+        (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => {
+            if outcomes_match_rows(baseline, candidate, ordered) {
+                None
+            } else {
+                Some(OptDiffKind::WrongResult)
+            }
+        }
+        (EngineOutcome::Rows { .. }, EngineOutcome::Error(_)) => Some(OptDiffKind::SpuriousError),
+        (EngineOutcome::Error(_), EngineOutcome::Rows { .. }) => Some(OptDiffKind::ErrorRemoved),
+        (EngineOutcome::Rows { .. } | EngineOutcome::Error(_), EngineOutcome::Panic(_)) => {
+            Some(OptDiffKind::Panic)
+        }
+        (EngineOutcome::Error(_), EngineOutcome::Error(_) | EngineOutcome::Unsupported(_))
+        | (EngineOutcome::Rows { .. }, EngineOutcome::Unsupported(_))
+        | (EngineOutcome::Panic(_) | EngineOutcome::Unsupported(_), _) => None,
+    }
+}
+
+fn compare_rewrite_outcome(
+    baseline: &EngineOutcome,
+    rewritten: &EngineOutcome,
+    guarantee: GuaranteeLevel,
+    ordered: bool,
+    label: &str,
+    rebuilt_plan_debug: Option<&str>,
+) -> Option<String> {
+    match (baseline, rewritten) {
+        (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => {
+            if outcomes_match_rows(baseline, rewritten, ordered) {
+                None
+            } else {
+                Some(format!(
+                    "bag mismatch after {label} rewrite:\n  base: {:?}\n  opt:  {:?}",
+                    baseline.canonical_bag(),
+                    rewritten.canonical_bag()
+                ))
+            }
+        }
+        (EngineOutcome::Rows { rows, .. }, EngineOutcome::Error(err)) => {
+            let plan_note = rebuilt_plan_debug.map_or_default(|p| format!("\n  rebuilt:\n{p}"));
+            Some(format!(
+                "base succeeded ({} rows), but {label}-rewritten plan errored: {err}{plan_note}",
+                rows.len()
+            ))
+        }
+        (EngineOutcome::Rows { .. } | EngineOutcome::Error(_), EngineOutcome::Panic(msg)) => {
+            Some(format!("{label}-rewritten plan panicked: {msg}"))
+        }
+        (EngineOutcome::Error(err), EngineOutcome::Rows { rows, .. })
+            if guarantee == GuaranteeLevel::Equiv =>
+        {
+            Some(format!(
+                "base errored ({err}), but Equiv-rewritten plan succeeded ({} rows)",
+                rows.len()
+            ))
+        }
+        (EngineOutcome::Error(_), EngineOutcome::Error(_) | EngineOutcome::Rows { .. })
+        | (EngineOutcome::Rows { .. } | EngineOutcome::Error(_), EngineOutcome::Unsupported(_))
+        | (EngineOutcome::Panic(_) | EngineOutcome::Unsupported(_), _) => None,
+    }
+}
+
+fn check_rewrite_level<E: SqlEngine>(
+    engine: &mut E,
+    case: &UnifiedDiffCase,
+    baseline: &EngineOutcome,
+    guarantee: GuaranteeLevel,
+    fuel: u64,
+    report: &mut ThreeWayReport,
+) {
+    let level_name = guarantee.as_str();
+    let res = match engine.rewrite_and_query(&case.sql, guarantee, fuel) {
+        Ok(r) => r,
+        Err(SqlEngineError::UnsupportedOperation(_)) => return,
+        Err(err) => {
+            report.failures.push(ThreeWayFailure {
+                case_name: case.name.clone(),
+                sql: case.sql.clone(),
+                check: format!("{level_name}(optimize)"),
+                detail: format!("rewrite_and_query failed: {err}"),
+            });
+            return;
+        }
+    };
+
+    let RewriteCheckOutcome::Checked {
+        outcome,
+        rewritten,
+        trace_len: _,
+        error_free,
+        has_opaque,
+        rebuilt_plan_debug,
+    } = res
+    else {
+        return;
+    };
+
+    match guarantee {
+        GuaranteeLevel::Equiv => {
+            report.equiv_checked += 1;
+            report.equiv_rewritten += usize::from(rewritten);
+        }
+        GuaranteeLevel::RefinesRemoveErr => {
+            report.refines_checked += 1;
+            report.refines_rewritten += usize::from(rewritten);
+        }
+    }
+
+    if error_free && !has_opaque {
+        report.error_free_checked += 1;
+        if let EngineOutcome::Error(err) | EngineOutcome::Panic(err) = &outcome {
+            report.failures.push(ThreeWayFailure {
+                case_name: case.name.clone(),
+                sql: case.sql.clone(),
+                check: format!("errorFree({level_name})"),
+                detail: format!(
+                    "normalize({level_name}) reported error_free=true, but {} failed: {err}",
+                    engine.name()
+                ),
+            });
+        }
+    }
+
+    if let Some(detail) = compare_rewrite_outcome(
+        baseline,
+        &outcome,
+        guarantee,
+        case.ordered,
+        level_name,
+        rebuilt_plan_debug.as_deref(),
+    ) {
+        report.failures.push(ThreeWayFailure {
+            case_name: case.name.clone(),
+            sql: case.sql.clone(),
+            check: level_name.to_owned(),
+            detail,
+        });
+    }
+}
+
+/// Run the 3-way differential oracle over `cases` on `engine`:
+///
+/// 1. **Semantics:** Live engine baseline execution vs Lean `sqlemma` `exec` (allowing expected
+///    `SPEC.md §6.3` strict-vs-short-circuiting error diffs via
+///    [`SqlEngine::is_expected_strict_error_diff`]).
+/// 2. **Rewrite soundness:** Live engine baseline execution vs [`SqlEngine::rewrite_and_query`]
+///    at both [`GuaranteeLevel::Equiv`] and [`GuaranteeLevel::RefinesRemoveErr`].
+/// 3. **`errorFree` soundness:** Whenever `exec` or `normalize` reports `error_free == true` on
+///    an opaque-free plan, live execution must not raise a runtime error.
+#[allow(clippy::too_many_lines)]
+pub fn run_three_way_suite<E: SqlEngine>(
+    engine: &mut E,
+    cases: &[UnifiedDiffCase],
+    fuel: u64,
+) -> Result<ThreeWayReport, SqlEngineError> {
+    let caps = engine.capabilities();
+    let mut report = ThreeWayReport {
+        total: cases.len(),
+        ..ThreeWayReport::default()
+    };
+
+    for case in cases {
+        apply_case_setup(engine, case)?;
+
+        // Check 1: Lean sqlemma `exec` (also tells us whether SQL planning/schema succeeded).
+        let exec_eval = match engine.eval_sqlemma_exec(&case.sql) {
+            Ok(outcome) => Some(outcome),
+            Err(SqlEngineError::UnsupportedOperation(_)) => None,
+            Err(err) => return Err(err),
+        };
+
+        if let Some(SqlemmaEvalOutcome::Unsupported(ref msg)) = exec_eval
+            && (msg.starts_with("plan: ") || msg.starts_with("schema: "))
+        {
+            report.plan_skipped += 1;
+            report
+                .plan_skipped_cases
+                .push(format!("{} ({msg})", case.name));
+            continue;
+        }
+        report.planned += 1;
+
+        let baseline = if caps.supports_unoptimized {
+            engine.query_unoptimized(&case.sql)?
+        } else {
+            engine.query(&case.sql)?
+        };
+
+        if let Some(eval_res) = exec_eval {
+            match eval_res {
+                SqlemmaEvalOutcome::OpaqueSkipped => {
+                    report.exec_opaque_skipped += 1;
+                }
+                SqlemmaEvalOutcome::Ok {
+                    outcome: lean_out,
+                    error_free,
+                    has_opaque,
+                } => {
+                    report.exec_checked += 1;
+                    if error_free && !has_opaque {
+                        report.error_free_checked += 1;
+                        if let EngineOutcome::Error(err) | EngineOutcome::Panic(err) = &baseline {
+                            report.failures.push(ThreeWayFailure {
+                                case_name: case.name.clone(),
+                                sql: case.sql.clone(),
+                                check: "errorFree(exec)".to_owned(),
+                                detail: format!(
+                                    "Lean reported error_free=true, but {} errored: {err}",
+                                    engine.name()
+                                ),
+                            });
+                        }
+                    }
+                    match &baseline {
+                        EngineOutcome::Rows { .. } => {
+                            if !outcomes_match_rows(&baseline, &lean_out, case.ordered) {
+                                report.failures.push(ThreeWayFailure {
+                                    case_name: case.name.clone(),
+                                    sql: case.sql.clone(),
+                                    check: "exec".to_owned(),
+                                    detail: format!(
+                                        "bag mismatch:\n  {}: {:?}\n  lean: {:?}",
+                                        engine.name(),
+                                        baseline.canonical_bag(),
+                                        lean_out.canonical_bag()
+                                    ),
+                                });
+                            }
+                        }
+                        EngineOutcome::Error(err) | EngineOutcome::Panic(err) => {
+                            report.failures.push(ThreeWayFailure {
+                                case_name: case.name.clone(),
+                                sql: case.sql.clone(),
+                                check: "exec".to_owned(),
+                                detail: format!(
+                                    "Lean exec returned {} rows, but {} errored: {err}",
+                                    lean_out.row_count().unwrap_or(0),
+                                    engine.name()
+                                ),
+                            });
+                        }
+                        EngineOutcome::Unsupported(_) => {}
+                    }
+                }
+                SqlemmaEvalOutcome::RuntimeError {
+                    error_free,
+                    has_opaque,
+                } => {
+                    report.exec_checked += 1;
+                    if error_free && !has_opaque {
+                        report.failures.push(ThreeWayFailure {
+                            case_name: case.name.clone(),
+                            sql: case.sql.clone(),
+                            check: "errorFree(exec)".to_owned(),
+                            detail: "Lean exec returned RuntimeError with error_free=true"
+                                .to_owned(),
+                        });
+                    }
+                    if let EngineOutcome::Rows { rows, .. } = &baseline {
+                        if engine.is_expected_strict_error_diff(&case.sql)? {
+                            report.exec_strict_error_diffs += 1;
+                        } else {
+                            report.failures.push(ThreeWayFailure {
+                                case_name: case.name.clone(),
+                                sql: case.sql.clone(),
+                                check: "exec".to_owned(),
+                                detail: format!(
+                                    "Lean exec returned RuntimeError, but {} succeeded with {} rows",
+                                    engine.name(),
+                                    rows.len()
+                                ),
+                            });
+                        }
+                    }
+                }
+                SqlemmaEvalOutcome::OutOfFuel => {
+                    report.failures.push(ThreeWayFailure {
+                        case_name: case.name.clone(),
+                        sql: case.sql.clone(),
+                        check: "exec".to_owned(),
+                        detail: "Lean exec returned OutOfFuel".to_owned(),
+                    });
+                }
+                SqlemmaEvalOutcome::Unsupported(_) => {}
+            }
+        }
+
+        // Check 2a: Verified rewrite at GuaranteeLevel::Equiv
+        check_rewrite_level(
+            engine,
+            case,
+            &baseline,
+            GuaranteeLevel::Equiv,
+            fuel,
+            &mut report,
+        );
+        // Check 2b: Verified rewrite at GuaranteeLevel::RefinesRemoveErr
+        check_rewrite_level(
+            engine,
+            case,
+            &baseline,
+            GuaranteeLevel::RefinesRemoveErr,
+            fuel,
+            &mut report,
+        );
+    }
+
+    Ok(report)
+}
+
+/// Format a [`ThreeWayReport`] as a concise human-readable summary.
+pub fn format_three_way_report(label: &str, report: &ThreeWayReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[{label}] total={} planned={} plan_skipped={} exec_checked={} exec_opaque_skipped={} exec_strict_err_diffs={} equiv_checked={} equiv_rewritten={} refines_checked={} refines_rewritten={} error_free_checked={} failures={}",
+        report.total,
+        report.planned,
+        report.plan_skipped,
+        report.exec_checked,
+        report.exec_opaque_skipped,
+        report.exec_strict_error_diffs,
+        report.equiv_checked,
+        report.equiv_rewritten,
+        report.refines_checked,
+        report.refines_rewritten,
+        report.error_free_checked,
+        report.failures.len()
+    );
+    for s in &report.plan_skipped_cases {
+        let _ = writeln!(out, "  SKIP {s}");
+    }
+    for f in &report.failures {
+        let _ = writeln!(
+            out,
+            "  FAIL [{}] {} | sql: {} | {}",
+            f.check, f.case_name, f.sql, f.detail
+        );
+    }
+    out
+}
+
+/// Run `opt-diff` (unoptimized baseline vs default engine execution) over `cases`,
+/// classifying `WrongResult`, `SpuriousError`, `ErrorRemoved`, and `Panic`, and automatically
+/// running [`SqlEngine::bisect_rules`] on bug findings when supported.
+pub fn run_opt_diff_suite<E: SqlEngine>(
+    engine: &mut E,
+    cases: &[UnifiedDiffCase],
+) -> Result<OptDiffReport, SqlEngineError> {
+    let caps = engine.capabilities();
+    if !caps.supports_unoptimized {
+        return Err(SqlEngineError::UnsupportedOperation(format!(
+            "{} does not support unoptimized baseline execution for opt-diff",
+            engine.name()
+        )));
+    }
+
+    let mut report = OptDiffReport {
+        total: cases.len(),
+        ..OptDiffReport::default()
+    };
+
+    for case in cases {
+        apply_case_setup(engine, case)?;
+        let base_res = engine.query_unoptimized(&case.sql)?;
+        let def_res = engine.query(&case.sql)?;
+
+        if matches!(
+            (&base_res, &def_res),
+            (EngineOutcome::Error(_), EngineOutcome::Error(_))
+        ) {
+            report.plan_skipped += 1;
+            continue;
+        }
+
+        report.checked += 1;
+        match classify_opt_diff(&base_res, &def_res, case.ordered) {
+            None => {
+                report.matches += 1;
+            }
+            Some(OptDiffKind::ErrorRemoved) => {
+                report.error_removed += 1;
+                report.error_removed_cases.push(OptDiffFinding {
+                    case_name: case.name.clone(),
+                    sql: case.sql.clone(),
+                    kind: OptDiffKind::ErrorRemoved,
+                    baseline_outcome: base_res.short_summary(),
+                    default_outcome: def_res.short_summary(),
+                    bisection: None,
+                });
+            }
+            Some(kind) => {
+                let bisection = if caps.supports_bisect {
+                    Some(engine.bisect_rules(&case.sql, &base_res)?)
+                } else {
+                    None
+                };
+                report.findings.push(OptDiffFinding {
+                    case_name: case.name.clone(),
+                    sql: case.sql.clone(),
+                    kind,
+                    baseline_outcome: base_res.short_summary(),
+                    default_outcome: def_res.short_summary(),
+                    bisection,
+                });
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Format an [`OptDiffReport`] as a concise human-readable summary.
+pub fn format_opt_diff_report(label: &str, report: &OptDiffReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[{label}] total={} checked={} skipped={} matches={} error_removed={} findings={}",
+        report.total,
+        report.checked,
+        report.plan_skipped,
+        report.matches,
+        report.error_removed,
+        report.findings.len()
+    );
+    for f in &report.findings {
+        let bisect = f
+            .bisection
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), |b| b.detail.clone());
+        let _ = writeln!(
+            out,
+            "  FINDING [{}] {} | base={} | def={} | {} | sql: {}",
+            f.kind.as_str(),
+            f.case_name,
+            f.baseline_outcome,
+            f.default_outcome,
+            bisect,
+            f.sql
+        );
+    }
+    out
+}
+
+/// Run per-rule 1-step falsification (`expand`) over `cases` against live execution on `engine`.
+pub fn run_rule_falsify_suite<E: SqlEngine>(
+    engine: &mut E,
+    cases: &[UnifiedDiffCase],
+) -> Result<RuleFalsifyReport, SqlEngineError> {
+    let mut report = RuleFalsifyReport {
+        total_cases: cases.len(),
+        ..RuleFalsifyReport::default()
+    };
+
+    for case in cases {
+        apply_case_setup(engine, case)?;
+        let res = engine.falsify_rules(&case.sql)?;
+        if !res.planned {
+            continue;
+        }
+        report.planned += 1;
+        report.paths_expanded += res.paths_expanded;
+
+        for mv in res.moves {
+            let guar_label = mv.guarantee.as_str();
+            let key = (mv.rule.clone(), guar_label.to_owned());
+            let entry = report.per_rule.entry(key).or_default();
+            entry.checked += 1;
+            report.moves_checked += 1;
+
+            if let Some(err) = mv.reconstruct_error {
+                entry.violations += 1;
+                report.failures.push(ThreeWayFailure {
+                    case_name: case.name.clone(),
+                    sql: case.sql.clone(),
+                    check: format!("falsify({}, reconstruct)", mv.rule),
+                    detail: format!("reconstruct_plan failed: {err}"),
+                });
+                continue;
+            }
+
+            let violation = compare_rewrite_outcome(
+                &res.original,
+                &mv.outcome,
+                mv.guarantee,
+                case.ordered,
+                &format!("{} ({guar_label})", mv.rule),
+                None,
+            );
+
+            if let Some(detail) = violation {
+                entry.violations += 1;
+                report.failures.push(ThreeWayFailure {
+                    case_name: case.name.clone(),
+                    sql: case.sql.clone(),
+                    check: format!("falsify({}, {guar_label})", mv.rule),
+                    detail,
+                });
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Format a [`RuleFalsifyReport`] as a concise human-readable summary.
+pub fn format_rule_falsify_report(label: &str, report: &RuleFalsifyReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[{label}] cases={} planned={} paths_expanded={} moves_checked={} distinct_rules={} failures={}",
+        report.total_cases,
+        report.planned,
+        report.paths_expanded,
+        report.moves_checked,
+        report.per_rule.len(),
+        report.failures.len()
+    );
+    for ((rule, guar), stats) in &report.per_rule {
+        if stats.violations > 0 {
+            let _ = writeln!(
+                out,
+                "  RULE {rule} ({guar}): checked={} violations={}",
+                stats.checked, stats.violations
+            );
+        }
+    }
+    for f in &report.failures {
+        let _ = writeln!(
+            out,
+            "  FAIL [{}] {} | sql: {} | {}",
+            f.check, f.case_name, f.sql, f.detail
+        );
+    }
+    out
+}
+
+/// Validate `(unoptimized, engine_optimized)` equivalence over `cases` using
+/// [`SqlEngine::validate_builtin`].
+pub fn run_validate_suite<E: SqlEngine>(
+    engine: &mut E,
+    cases: &[UnifiedDiffCase],
+    fuel: u64,
+) -> Result<ValidatorReport, SqlEngineError> {
+    let mut report = ValidatorReport {
+        total: cases.len(),
+        ..ValidatorReport::default()
+    };
+
+    for case in cases {
+        apply_case_setup(engine, case)?;
+        match engine.validate_builtin(&case.sql, fuel) {
+            Ok(ValidateOutcome::Equal { .. }) => {
+                report.planned += 1;
+                report.validated += 1;
+                report.equal += 1;
+            }
+            Ok(ValidateOutcome::Unknown { .. }) => {
+                report.planned += 1;
+                report.validated += 1;
+                report.unknown += 1;
+            }
+            Ok(ValidateOutcome::Unsupported(msg)) => {
+                if msg.starts_with("plan: ") || msg.starts_with("optimize: ") {
+                    report.plan_skipped += 1;
+                } else {
+                    report.planned += 1;
+                    report.unsupported_skipped += 1;
+                }
+            }
+            Err(SqlEngineError::UnsupportedOperation(_)) => {
+                return Err(SqlEngineError::UnsupportedOperation(format!(
+                    "{} does not support built-in optimizer translation validation",
+                    engine.name()
+                )));
+            }
+            Err(err) => {
+                report.errors.push(format!("{}: {err}", case.name));
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Format a [`ValidatorReport`] as a concise human-readable summary.
+pub fn format_validator_report(label: &str, report: &ValidatorReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[{label}] total={} planned={} plan_skipped={} validated={} unsupported_skipped={} equal={} unknown={} errors={}",
+        report.total,
+        report.planned,
+        report.plan_skipped,
+        report.validated,
+        report.unsupported_skipped,
+        report.equal,
+        report.unknown,
+        report.errors.len()
+    );
+    for e in &report.errors {
+        let _ = writeln!(out, "  ERROR {e}");
+    }
+    out
+}
+
+fn slt_applies_to_engine(conditions: &[Condition], engine_tag: &str) -> bool {
+    conditions.iter().all(|c| {
+        let matches = c.engine.eq_ignore_ascii_case(engine_tag);
+        if c.only { matches } else { !matches }
+    })
+}
+
+fn extract_target_ident(tokens: &[&str], pos: usize) -> Option<String> {
+    let tok = tokens.get(pos)?;
+    let cleaned = tok
+        .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .to_ascii_lowercase();
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+fn query_mentions_any(sql: &str, poisoned: &HashSet<String>) -> bool {
+    if poisoned.is_empty() {
+        return false;
+    }
+    let lower = sql.to_ascii_lowercase();
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|word| poisoned.contains(word))
+}
+
+/// Replay `sqllogictest` (`.test`) files under `suite_root` on `engine`, reusing
+/// [`crate::suite::read_file`] (no duplicate parser).
+///
+/// Filters records by `engine.capabilities().slt_engine_tag`, applies DDL/DML via
+/// [`SqlEngine::apply_ddl`], skips/poisons unsupported DDL (`UPDATE`, `DELETE`, `CREATE VIEW`,
+/// failed `CREATE TABLE`/`INSERT`), and runs `opt-diff` (when supported) plus
+/// `rewrite_and_query(Equiv)` on each query.
+#[allow(clippy::too_many_lines)]
+pub fn run_slt_suite<E: SqlEngine>(
+    engine: &mut E,
+    suite_root: &Path,
+    files: &[String],
+    max_per_file: Option<usize>,
+    fuel: u64,
+) -> Result<SltReport, SqlEngineError> {
+    let caps = engine.capabilities();
+    let tag = if caps.slt_engine_tag.is_empty() {
+        "postgresql"
+    } else {
+        caps.slt_engine_tag
+    };
+    let mut report = SltReport::default();
+
+    for rel_path in files {
+        let full_path = suite_root.join(rel_path);
+        let Ok(records) = read_file(&full_path) else {
+            continue;
+        };
+        report.files += 1;
+        engine.reset()?;
+
+        let mut poisoned: HashSet<String> = HashSet::new();
+        let mut file_checked = 0_usize;
+
+        for rec in records {
+            if !slt_applies_to_engine(&rec.conditions, tag) {
+                continue;
+            }
+            match rec.kind {
+                RecordKind::Halt => break,
+                RecordKind::HashThreshold(_)
+                | RecordKind::Statement {
+                    sql: _,
+                    expect_ok: false,
+                } => {}
+                RecordKind::Statement {
+                    sql,
+                    expect_ok: true,
+                } => {
+                    let tokens: Vec<&str> = sql.split_whitespace().collect();
+                    let kw0 = tokens.first().map_or_default(|s| s.to_ascii_uppercase());
+                    let kw1 = tokens.get(1).map_or_default(|s| s.to_ascii_uppercase());
+
+                    match (kw0.as_str(), kw1.as_str()) {
+                        ("CREATE" | "DROP", "TABLE") | ("INSERT", _) => {
+                            if engine.apply_ddl(&sql).is_err()
+                                && let Some(tbl) = extract_target_ident(&tokens, 2)
+                            {
+                                poisoned.insert(tbl);
+                            }
+                        }
+                        ("CREATE", "INDEX" | "UNIQUE") | ("DROP", "INDEX") => {
+                            // Indexes do not modify table contents; safe to skip.
+                        }
+                        ("UPDATE", _) => {
+                            if let Some(tbl) = extract_target_ident(&tokens, 1) {
+                                poisoned.insert(tbl);
+                            }
+                        }
+                        ("DELETE", _) => {
+                            let pos = if kw1 == "FROM" { 2 } else { 1 };
+                            if let Some(tbl) = extract_target_ident(&tokens, pos) {
+                                poisoned.insert(tbl);
+                            }
+                        }
+                        _ => {
+                            if let Some(tbl) = extract_target_ident(&tokens, 2) {
+                                poisoned.insert(tbl);
+                            }
+                        }
+                    }
+                }
+                RecordKind::Query(q) => {
+                    if let Some(cap) = max_per_file
+                        && file_checked >= cap
+                    {
+                        report.queries_skipped += 1;
+                        continue;
+                    }
+                    if query_mentions_any(&q.sql, &poisoned) {
+                        report.queries_skipped += 1;
+                        continue;
+                    }
+
+                    let base_res = if caps.supports_unoptimized {
+                        engine.query_unoptimized(&q.sql)?
+                    } else {
+                        engine.query(&q.sql)?
+                    };
+                    let def_res = if caps.supports_unoptimized {
+                        engine.query(&q.sql)?
+                    } else {
+                        base_res.clone()
+                    };
+
+                    if matches!(
+                        (&base_res, &def_res),
+                        (EngineOutcome::Error(_), EngineOutcome::Error(_))
+                    ) {
+                        report.queries_skipped += 1;
+                        continue;
+                    }
+
+                    let case_name = format!("{rel_path}:{}", rec.line);
+                    file_checked += 1;
+                    report.queries_checked += 1;
+
+                    // Check 1: opt-diff (when engine supports unoptimized baseline)
+                    if caps.supports_unoptimized {
+                        match classify_opt_diff(&base_res, &def_res, false) {
+                            None => {}
+                            Some(OptDiffKind::ErrorRemoved) => {
+                                report.opt_diff_error_removed += 1;
+                            }
+                            Some(kind) => {
+                                let bisection = if caps.supports_bisect {
+                                    Some(engine.bisect_rules(&q.sql, &base_res)?)
+                                } else {
+                                    None
+                                };
+                                report.opt_diff_findings.push(OptDiffFinding {
+                                    case_name: case_name.clone(),
+                                    sql: q.sql.clone(),
+                                    kind,
+                                    baseline_outcome: base_res.short_summary(),
+                                    default_outcome: def_res.short_summary(),
+                                    bisection,
+                                });
+                            }
+                        }
+                    }
+
+                    // Check 2: verified rewrite at GuaranteeLevel::Equiv
+                    match engine.rewrite_and_query(&q.sql, GuaranteeLevel::Equiv, fuel) {
+                        Ok(RewriteCheckOutcome::Checked {
+                            outcome,
+                            rewritten,
+                            rebuilt_plan_debug,
+                            ..
+                        }) => {
+                            if rewritten {
+                                report.sqlemma_rewritten += 1;
+                            }
+                            if let Some(detail) = compare_rewrite_outcome(
+                                &base_res,
+                                &outcome,
+                                GuaranteeLevel::Equiv,
+                                false,
+                                "slt(sqlemma)",
+                                rebuilt_plan_debug.as_deref(),
+                            ) {
+                                report.sqlemma_failures.push(ThreeWayFailure {
+                                    case_name,
+                                    sql: q.sql,
+                                    check: "slt(sqlemma)".to_owned(),
+                                    detail,
+                                });
+                            }
+                        }
+                        Ok(RewriteCheckOutcome::Unsupported(_))
+                        | Err(SqlEngineError::UnsupportedOperation(_)) => {}
+                        Err(err) => {
+                            report.sqlemma_failures.push(ThreeWayFailure {
+                                case_name,
+                                sql: q.sql,
+                                check: "slt(sqlemma)".to_owned(),
+                                detail: format!("rewrite_and_query failed: {err}"),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Format an [`SltReport`] as a concise human-readable summary.
+pub fn format_slt_report(report: &SltReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[slt] files={} checked={} skipped={} sqlemma_rewritten={} sqlemma_failures={} opt_diff_findings={} opt_diff_error_removed={}",
+        report.files,
+        report.queries_checked,
+        report.queries_skipped,
+        report.sqlemma_rewritten,
+        report.sqlemma_failures.len(),
+        report.opt_diff_findings.len(),
+        report.opt_diff_error_removed
+    );
+    for f in &report.sqlemma_failures {
+        let _ = writeln!(
+            out,
+            "  FAIL [{}] {} | sql: {} | {}",
+            f.check, f.case_name, f.sql, f.detail
+        );
+    }
+    for f in &report.opt_diff_findings {
+        let bisect = f
+            .bisection
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), |b| b.detail.clone());
+        let _ = writeln!(
+            out,
+            "  OPT-DIFF [{}] {} | base={} | def={} | {} | sql: {}",
+            f.kind.as_str(),
+            f.case_name,
+            f.baseline_outcome,
+            f.default_outcome,
+            bisect,
+            f.sql
+        );
+    }
+    out
+}
+
+/// Load official TPC-H queries (`1.sql`..`22.sql`) from `tpc_root/resources/sql/tpch/`.
+pub fn load_official_tpch_queries(tpc_root: &Path) -> Result<Vec<UnifiedDiffCase>, SqlEngineError> {
+    let dir = tpc_root.join("resources/sql/tpch");
+    let mut queries = Vec::with_capacity(22);
+    for idx in 1..=22_u32 {
+        let path = dir.join(format!("{idx}.sql"));
+        let sql = std::fs::read_to_string(&path)?;
+        queries.push(UnifiedDiffCase::new(format!("Q{idx}"), sql));
+    }
+    Ok(queries)
+}
+
+/// Run the TPC-H suite (either the 8 smoke queries when `smoke_only == true` or all 22 official
+/// queries from `tpc_root/resources/sql/tpch/{1..22}.sql`) on `engine`, executing both
+/// `rewrite_and_query(Equiv)` and `opt-diff` (when supported).
+pub fn run_tpch_suite<E: SqlEngine>(
+    engine: &mut E,
+    tpc_root: &Path,
+    smoke_only: bool,
+    fuel: u64,
+) -> Result<TpchReport, SqlEngineError> {
+    engine.load_tpch_fixture()?;
+    let caps = engine.capabilities();
+    let queries = if smoke_only {
+        tpch_smoke_queries()
+    } else {
+        load_official_tpch_queries(tpc_root)?
+    };
+
+    let opt_diff = if caps.supports_unoptimized {
+        run_opt_diff_suite(engine, &queries)?
+    } else {
+        OptDiffReport {
+            total: queries.len(),
+            ..OptDiffReport::default()
+        }
+    };
+    let finding_names: HashSet<String> = opt_diff
+        .findings
+        .iter()
+        .map(|f| f.case_name.clone())
+        .collect();
+
+    let mut report = TpchReport {
+        opt_diff_findings: opt_diff.findings.clone(),
+        opt_diff,
+        ..TpchReport::default()
+    };
+
+    for case in &queries {
+        let base_res = if caps.supports_unoptimized {
+            engine.query_unoptimized(&case.sql)?
+        } else {
+            engine.query(&case.sql)?
+        };
+        let rows = base_res.row_count().unwrap_or(0);
+
+        let trace_len = match engine.rewrite_and_query(&case.sql, GuaranteeLevel::Equiv, fuel) {
+            Ok(RewriteCheckOutcome::Checked {
+                outcome,
+                trace_len,
+                rebuilt_plan_debug,
+                ..
+            }) => {
+                if let Some(detail) = compare_rewrite_outcome(
+                    &base_res,
+                    &outcome,
+                    GuaranteeLevel::Equiv,
+                    case.ordered,
+                    "tpch(sqlemma)",
+                    rebuilt_plan_debug.as_deref(),
+                ) {
+                    report.sqlemma_failures.push(ThreeWayFailure {
+                        case_name: case.name.clone(),
+                        sql: case.sql.clone(),
+                        check: "tpch(sqlemma)".to_owned(),
+                        detail,
+                    });
+                }
+                trace_len
+            }
+            Ok(RewriteCheckOutcome::Unsupported(_))
+            | Err(SqlEngineError::UnsupportedOperation(_)) => 0,
+            Err(err) => {
+                report.sqlemma_failures.push(ThreeWayFailure {
+                    case_name: case.name.clone(),
+                    sql: case.sql.clone(),
+                    check: "tpch(sqlemma)".to_owned(),
+                    detail: format!("rewrite_and_query failed: {err}"),
+                });
+                0
+            }
+        };
+
+        report.queries.push(TpchQueryResult {
+            name: case.name.clone(),
+            rows,
+            trace_len,
+            opt_diff_ok: !finding_names.contains(&case.name),
+        });
+    }
+
+    Ok(report)
+}
+
+/// Format a [`TpchReport`] as a concise human-readable summary.
+pub fn format_tpch_report(label: &str, report: &TpchReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[{label}] queries={} sqlemma_failures={} opt_diff_findings={}",
+        report.queries.len(),
+        report.sqlemma_failures.len(),
+        report.opt_diff_findings.len()
+    );
+    for q in &report.queries {
+        let _ = writeln!(
+            out,
+            "  {} rows={} trace_len={} opt_diff_ok={}",
+            q.name, q.rows, q.trace_len, q.opt_diff_ok
+        );
+    }
+    for f in &report.sqlemma_failures {
+        let _ = writeln!(out, "  FAIL [{}] {} | {}", f.check, f.case_name, f.detail);
+    }
+    for f in &report.opt_diff_findings {
+        let bisect = f
+            .bisection
+            .as_ref()
+            .map_or_else(|| "none".to_owned(), |b| b.detail.clone());
+        let _ = writeln!(
+            out,
+            "  OPT-DIFF [{}] {} | base={} | def={} | {}",
+            f.kind.as_str(),
+            f.case_name,
+            f.baseline_outcome,
+            f.default_outcome,
+            bisect
+        );
+    }
+    out
+}
+
+/// Run identical [`UnifiedDiffCase`]s on two live [`SqlEngine`]s and compare canonical row
+/// multisets (or ordered row sequences when `case.ordered == true`).
+pub fn run_cross_engine_diff<A: SqlEngine, B: SqlEngine>(
+    a: &mut A,
+    b: &mut B,
+    cases: &[UnifiedDiffCase],
+) -> Result<CrossEngineReport, SqlEngineError> {
+    let mut report = CrossEngineReport {
+        engine_a: a.name().to_owned(),
+        engine_b: b.name().to_owned(),
+        total: cases.len(),
+        ..CrossEngineReport::default()
+    };
+
+    for case in cases {
+        apply_case_setup(a, case)?;
+        apply_case_setup(b, case)?;
+        let out_a = a.query(&case.sql)?;
+        let out_b = b.query(&case.sql)?;
+
+        match (&out_a, &out_b) {
+            (EngineOutcome::Unsupported(_), _) | (_, EngineOutcome::Unsupported(_)) => {
+                report.skipped += 1;
+            }
+            (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => {
+                if outcomes_match_rows(&out_a, &out_b, case.ordered) {
+                    report.matches += 1;
+                } else {
+                    report.findings.push(CrossEngineFinding {
+                        case_name: case.name.clone(),
+                        sql: case.sql.clone(),
+                        engine_a: a.name().to_owned(),
+                        outcome_a: out_a.short_summary(),
+                        engine_b: b.name().to_owned(),
+                        outcome_b: out_b.short_summary(),
+                        detail: format!(
+                            "row mismatch:\n  {}: {:?}\n  {}: {:?}",
+                            a.name(),
+                            out_a.canonical_bag(),
+                            b.name(),
+                            out_b.canonical_bag()
+                        ),
+                    });
+                }
+            }
+            (EngineOutcome::Error(_), EngineOutcome::Error(_)) => {
+                report.matches += 1;
+                report.both_errored += 1;
+            }
+            _ => {
+                report.findings.push(CrossEngineFinding {
+                    case_name: case.name.clone(),
+                    sql: case.sql.clone(),
+                    engine_a: a.name().to_owned(),
+                    outcome_a: out_a.short_summary(),
+                    engine_b: b.name().to_owned(),
+                    outcome_b: out_b.short_summary(),
+                    detail: format!(
+                        "outcome kind mismatch: {}={} vs {}={}",
+                        a.name(),
+                        out_a.short_summary(),
+                        b.name(),
+                        out_b.short_summary()
+                    ),
+                });
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Format a [`CrossEngineReport`] as a concise human-readable summary.
+pub fn format_cross_engine_report(label: &str, report: &CrossEngineReport) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "[{label}] ({} vs {}) total={} matches={} both_errored={} skipped={} findings={}",
+        report.engine_a,
+        report.engine_b,
+        report.total,
+        report.matches,
+        report.both_errored,
+        report.skipped,
+        report.findings.len()
+    );
+    for f in &report.findings {
+        let _ = writeln!(
+            out,
+            "  DIFF {} | {}={} | {}={} | sql: {} | {}",
+            f.case_name, f.engine_a, f.outcome_a, f.engine_b, f.outcome_b, f.sql, f.detail
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::{BisectStage, DialectCapabilities};
+
+    struct MockEngine {
+        engine_name: &'static str,
+        rows: Vec<Vec<Option<String>>>,
+        base_rows: Vec<Vec<Option<String>>>,
+    }
+
+    impl SqlEngine for MockEngine {
+        fn name(&self) -> &'static str {
+            self.engine_name
+        }
+
+        fn dialect(&self) -> &'static str {
+            self.engine_name
+        }
+
+        fn capabilities(&self) -> DialectCapabilities {
+            DialectCapabilities {
+                supports_unoptimized: true,
+                supports_bisect: true,
+                slt_engine_tag: "postgresql",
+                ..DialectCapabilities::default()
+            }
+        }
+
+        fn reset(&mut self) -> Result<(), SqlEngineError> {
+            Ok(())
+        }
+
+        fn apply_ddl(&mut self, _sql: &str) -> Result<(), SqlEngineError> {
+            Ok(())
+        }
+
+        fn query(&mut self, _sql: &str) -> Result<EngineOutcome, SqlEngineError> {
+            Ok(EngineOutcome::Rows {
+                rows: self.rows.clone(),
+                types: vec!["int32".to_owned()],
+            })
+        }
+
+        fn query_unoptimized(&mut self, _sql: &str) -> Result<EngineOutcome, SqlEngineError> {
+            Ok(EngineOutcome::Rows {
+                rows: self.base_rows.clone(),
+                types: vec!["int32".to_owned()],
+            })
+        }
+
+        fn bisect_rules(
+            &mut self,
+            _sql: &str,
+            _baseline_outcome: &EngineOutcome,
+        ) -> Result<BisectResult, SqlEngineError> {
+            Ok(BisectResult {
+                stage: BisectStage::Logical,
+                culprit_rules: vec!["mock_rule".to_owned()],
+                detail: "stage=Logical culprit_rules=[mock_rule]".to_owned(),
+            })
+        }
+    }
+
+    #[test]
+    fn opt_diff_and_cross_engine_detect_mismatch() {
+        let mut eng_a = MockEngine {
+            engine_name: "eng_a",
+            rows: vec![vec![Some("1".to_owned())]],
+            base_rows: vec![vec![Some("2".to_owned())]],
+        };
+        let mut eng_b = MockEngine {
+            engine_name: "eng_b",
+            rows: vec![vec![Some("2".to_owned())]],
+            base_rows: vec![vec![Some("2".to_owned())]],
+        };
+        let cases = vec![UnifiedDiffCase::new("c1", "SELECT 1")];
+
+        let opt_report = run_opt_diff_suite(&mut eng_a, &cases);
+        assert!(opt_report.is_ok());
+        if let Ok(r) = opt_report {
+            assert_eq!(r.findings.len(), 1);
+            assert_eq!(
+                r.findings.first().map(|f| f.kind),
+                Some(OptDiffKind::WrongResult)
+            );
+        }
+
+        let cross = run_cross_engine_diff(&mut eng_a, &mut eng_b, &cases);
+        assert!(cross.is_ok());
+        if let Ok(r) = cross {
+            assert_eq!(r.findings.len(), 1);
+            assert_eq!(r.matches, 0);
+        }
+    }
+}

@@ -547,6 +547,8 @@ impl SqlEngine for DataFusionEngine {
         let has_api = self.client.is_some();
         DialectCapabilities {
             unsigned_ints: true,
+            supports_tinyint: true,
+            supports_opaque_udf: true,
             float_div_by_zero_non_trapping: true,
             int_overflow_wrapping: true,
             supports_unoptimized: true,
@@ -555,6 +557,7 @@ impl SqlEngine for DataFusionEngine {
             supports_rule_falsify: has_api,
             supports_standard_fixture: true,
             supports_tpch_fixture: true,
+            slt_engine_tag: "postgresql",
         }
     }
 

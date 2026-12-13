@@ -142,7 +142,7 @@ fn array_cell_to_canonical(array: &dyn Array, row: usize) -> Result<Option<Strin
         DataType::Boolean => array
             .as_any()
             .downcast_ref::<BooleanArray>()
-            .map(|a| format!("boolean:{}", a.value(row)))
+            .map(|a| format!("bool:{}", a.value(row)))
             .ok_or_else(|| format!("downcast failed for {dt}"))?,
         DataType::Int8 => array
             .as_any()
@@ -222,22 +222,22 @@ fn array_cell_to_canonical(array: &dyn Array, row: usize) -> Result<Option<Strin
         DataType::Timestamp(TimeUnit::Second, _) => array
             .as_any()
             .downcast_ref::<TimestampSecondArray>()
-            .map(|a| format!("timestamp_s:{}", a.value(row)))
+            .map(|a| format!("timestamp:{}", a.value(row)))
             .ok_or_else(|| format!("downcast failed for {dt}"))?,
         DataType::Timestamp(TimeUnit::Millisecond, _) => array
             .as_any()
             .downcast_ref::<TimestampMillisecondArray>()
-            .map(|a| format!("timestamp_ms:{}", a.value(row)))
+            .map(|a| format!("timestamp:{}", a.value(row)))
             .ok_or_else(|| format!("downcast failed for {dt}"))?,
         DataType::Timestamp(TimeUnit::Microsecond, _) => array
             .as_any()
             .downcast_ref::<TimestampMicrosecondArray>()
-            .map(|a| format!("timestamp_us:{}", a.value(row)))
+            .map(|a| format!("timestamp:{}", a.value(row)))
             .ok_or_else(|| format!("downcast failed for {dt}"))?,
         DataType::Timestamp(TimeUnit::Nanosecond, _) => array
             .as_any()
             .downcast_ref::<TimestampNanosecondArray>()
-            .map(|a| format!("timestamp_ns:{}", a.value(row)))
+            .map(|a| format!("timestamp:{}", a.value(row)))
             .ok_or_else(|| format!("downcast failed for {dt}"))?,
         _ => array_value_to_string(array, row)
             .map(|s| format!("{dt}:{s}"))
@@ -305,9 +305,8 @@ fn wire_cell_to_canonical(cell: &Value, ty: &str) -> Option<String> {
                 format!("dec:{cell}")
             }
         }
-        "boolean" | "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32"
-        | "uint64" | "date32" | "timestamp_s" | "timestamp_ms" | "timestamp_us"
-        | "timestamp_ns" => format!("{ty}:{cell}"),
+        "bool" | "int8" | "int16" | "int32" | "int64" | "uint8" | "uint16" | "uint32"
+        | "uint64" | "date32" | "timestamp" => format!("{ty}:{cell}"),
         _ => cell.to_string(),
     };
     Some(rendered)

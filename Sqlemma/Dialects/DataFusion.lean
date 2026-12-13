@@ -14,12 +14,14 @@ genuinely different SQL engines.
 Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
 
 * **Floating-point equality, ordering, and grouping (`float32`, `float64`):**
-  Arrow 55 (`arrow-ord`, `arrow-array::ArrowNativeTypeOp`) and Apache DataFusion 47
-  compare and group `Float32`/`Float64` using IEEE-754 `totalOrder`
-  (`f32::total_cmp` / `f64::total_cmp`, with `is_eq` defined as `x.to_bits() == y.to_bits()`
-  and `GROUP BY`/`DISTINCT` hashing `to_bits()`):
-  `-NaN < -Infinity < -finite < -0.0 < +0.0 < +finite < +Infinity < +NaN`,
-  so `NaN = NaN` is `TRUE`, `-0.0 = +0.0` is `FALSE`, and `-0.0 < +0.0` is `TRUE`.
+  Apache DataFusion 56 (`datafusion-common::float_semantics`, `datafusion-physical-expr-common::datum`)
+  over Arrow 60 (`arrow-ord`, `arrow-array::ArrowNativeTypeOp`) uses IEEE-754 `totalOrder`
+  with one normalization: **`-0.0` is normalized to `+0.0`** before equality, scalar comparisons
+  (`<`, `<=`, `>`, `>=`, `=`, `<>`, `IS [NOT] DISTINCT FROM`), hashing, `GROUP BY`, `DISTINCT`,
+  and equijoins (`-NaN < -Infinity < -finite < -0.0 = +0.0 < +finite < +Infinity < +NaN`,
+  so `NaN = NaN` is `TRUE`, `-0.0 = +0.0` is `TRUE`, and `-0.0 < +0.0` is `FALSE`).
+  `ORDER BY` / `MIN` / `MAX` (`cmp`) still follow unnormalized `totalOrder` (`compare_floats`),
+  sorting `-0.0` before `+0.0`.
   `eqIsKeyEq` and `keyIsId` are kept conservatively `false` on `float32`/`float64`
   (strictly weaker than `true`, so rewrites remain sound even under engines or
   configurations that use IEEE-754 `==` on floats).
@@ -34,7 +36,7 @@ Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
   `DataFusion` where they can only certify `.refinesRemoveErr` in `Postgres`.
 * **Signed and unsigned fixed-width integers (`int8`..`int64`, `uint8`..`uint64`):**
   Arrow integer types include 8/16/32/64-bit signed and unsigned integers.
-  In Apache DataFusion 47's default configuration (`datafusion-physical-expr`
+  In Apache DataFusion 56's default configuration (`datafusion-physical-expr`
   `BinaryExpr` with `fail_on_overflow = false` and `NegativeExpr`), integer
   `+`, `-`, `*`, and unary `-` use two's-complement wrapping arithmetic
   (`add_wrapping`, `sub_wrapping`, `mul_wrapping`, `neg_wrapping`), whereas
@@ -198,20 +200,34 @@ instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .timestamp => inferInstanceAs (DecidableEq Int64)
 
 /-- Exact IEEE-754 `totalOrder` key for binary32 (`float32`), matching Rust `f32::total_cmp`
-and Arrow 55 `arrow-ord` / `ArrowNativeTypeOp::compare`:
+and DataFusion 56 `float_semantics::compare_floats` (`ORDER BY` / `MIN` / `MAX`):
 `-NaN < -Infinity < -finite < -0.0 < +0.0 < +finite < +Infinity < +NaN`. -/
 def float32OrderKey (x : Float32) : Int :=
   let bits := x.toBits
   if (bits >>> 31) == 0 then Int.ofNat bits.toNat
   else -(Int.ofNat (bits &&& 0x7fffffff).toNat) - 1
 
+/-- Normalized `totalOrder` key for binary32 (`float32`), matching DataFusion 56
+`float_semantics::normalize_float` (`-0.0` normalized to `+0.0`, all other bit patterns
+ordered by `totalOrder`). Used for `=`, `<>`, `<`, `<=`, `>`, `>=`, `IS [NOT] DISTINCT FROM`,
+`GROUP BY`, `DISTINCT`, and equijoins. -/
+def float32NormKey (x : Float32) : Int :=
+  if x.toBits == 0x80000000 then 0 else float32OrderKey x
+
 /-- Exact IEEE-754 `totalOrder` key for binary64 (`float64`), matching Rust `f64::total_cmp`
-and Arrow 55 `arrow-ord` / `ArrowNativeTypeOp::compare`:
+and DataFusion 56 `float_semantics::compare_floats` (`ORDER BY` / `MIN` / `MAX`):
 `-NaN < -Infinity < -finite < -0.0 < +0.0 < +finite < +Infinity < +NaN`. -/
 def float64OrderKey (x : Float) : Int :=
   let bits := x.toBits
   if (bits >>> 63) == 0 then Int.ofNat bits.toNat
   else -(Int.ofNat (bits &&& 0x7fffffffffffffff).toNat) - 1
+
+/-- Normalized `totalOrder` key for binary64 (`float64`), matching DataFusion 56
+`float_semantics::normalize_float` (`-0.0` normalized to `+0.0`, all other bit patterns
+ordered by `totalOrder`). Used for `=`, `<>`, `<`, `<=`, `>`, `>=`, `IS [NOT] DISTINCT FROM`,
+`GROUP BY`, `DISTINCT`, and equijoins. -/
+def float64NormKey (x : Float) : Int :=
+  if x.toBits == 0x8000000000000000 then 0 else float64OrderKey x
 
 /-- Grouping-key type: `Int` order keys for `float32`/`float64`, normalized `Decimal128`
 for `decimal128`, and value identity for all other types. -/
@@ -260,8 +276,8 @@ def gkey : (t : Ty) → Val t → GKey t
   | .uint16, v => v
   | .uint32, v => v
   | .uint64, v => v
-  | .float32, v => float32OrderKey v
-  | .float64, v => float64OrderKey v
+  | .float32, v => float32NormKey v
+  | .float64, v => float64NormKey v
   | .utf8, v => v
   | .decimal128, v => Decimal128.normalize v
   | .date32, v => v
@@ -276,7 +292,7 @@ def cmpText : List Char → List Char → Ordering
 
 /-- Total preorder on non-null `DataFusion` values (`ORDER BY` / `MIN` / `MAX`):
 booleans `FALSE < TRUE`, integers numerically, floats by `float32OrderKey`/`float64OrderKey`
-(Arrow 55 / DataFusion 47 `f32::total_cmp` / `f64::total_cmp`:
+(DataFusion 56 `float_semantics::compare_floats` / `total_cmp`:
 `-NaN < -Inf < -finite < -0.0 < +0.0 < +finite < +Inf < +NaN`), UTF-8 strings by code point,
 and `decimal128` by exact rational value. -/
 def cmp : (t : Ty) → Val t → Val t → Ordering
@@ -297,14 +313,14 @@ def cmp : (t : Ty) → Val t → Val t → Ordering
   | .timestamp, x, y => compare x.toInt y.toInt
 
 /-- SQL `=` on non-null `DataFusion` values:
-Matches Arrow 55 `arrow-ord` `eq` kernel (`f32::total_cmp`/`f64::total_cmp` on floats,
-grouping-key equality on all other types). -/
+Matches DataFusion 56 `datum.rs` / `float_semantics::normalize_float` (`-0.0 = +0.0` and
+`NaN = NaN` on floats, grouping-key equality on all other types). -/
 def evalEq : (t : Ty) → Val t → Val t → Except Unit (Option Bool)
   | t, x, y => .ok (some (decide (gkey t x = gkey t y)))
 
 /-- Whether SQL `=` coincides with grouping-key equality at `t`.
-Kept conservatively `false` for `float32` and `float64` (even though Arrow 55 / DataFusion 47
-`evalEq` uses `total_cmp` / `gkey` equality, keeping `eqIsKeyEq = false` ensures rewrites
+Kept conservatively `false` for `float32` and `float64` (even though DataFusion 56
+`evalEq` uses normalized `total_cmp` / `gkey` equality, keeping `eqIsKeyEq = false` ensures rewrites
 remain sound under engines or configurations using IEEE-754 `==`), `true` for all other types. -/
 def eqIsKeyEq : Ty → Bool
   | .float32 | .float64 => false
@@ -313,8 +329,7 @@ def eqIsKeyEq : Ty → Bool
   | .utf8 | .decimal128 | .date32 | .timestamp => true
 
 /-- Whether `gkey t` is injective on `Val t`.
-Kept conservatively `false` for `float32`/`float64` (matching `eqIsKeyEq`, even though
-`float32OrderKey`/`float64OrderKey` is injective on bit patterns under Arrow 55 `total_cmp`),
+`false` for `float32`/`float64` (`-0.0` and `+0.0` share key `0` in DataFusion 56),
 `false` for `decimal128` (`1.0` and `1.00` share key `1`), and `true` for all other types. -/
 def keyIsId : Ty → Bool
   | .float32 | .float64 | .decimal128 => false
@@ -375,15 +390,15 @@ def FloatTy.toTy : FloatTy → Ty
 
 /-- Compact parameterized scalar operators of `DataFusion`. -/
 inductive Op : List Ty → Ty → Type where
-  /-- `<` at any type via `cmp` (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
+  /-- `<` at any type via `cmpScalar` (DataFusion 56 normalized `total_cmp` on floats). -/
   | lt (t : Ty) : Op [t, t] .bool
-  /-- `<=` at any type via `cmp` (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
+  /-- `<=` at any type via `cmpScalar` (DataFusion 56 normalized `total_cmp` on floats). -/
   | le (t : Ty) : Op [t, t] .bool
-  /-- `>` at any type via `cmp` (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
+  /-- `>` at any type via `cmpScalar` (DataFusion 56 normalized `total_cmp` on floats). -/
   | gt (t : Ty) : Op [t, t] .bool
-  /-- `>=` at any type via `cmp` (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
+  /-- `>=` at any type via `cmpScalar` (DataFusion 56 normalized `total_cmp` on floats). -/
   | ge (t : Ty) : Op [t, t] .bool
-  /-- `<>` at any type via `gkey` inequality (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
+  /-- `<>` at any type via `gkey` inequality (DataFusion 56 normalized `total_cmp` on floats). -/
   | ne (t : Ty) : Op [t, t] .bool
   /-- Two's-complement wrapping `+` on signed or unsigned integers (`opErrorFree` kept conservatively `false`). -/
   | addInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
@@ -827,23 +842,30 @@ def strict2 {a b r : Ty} (f : Val a → Val b → Except Unit (Option (Val r))) 
   | .cons (some _) (.cons none .nil) => .ok none
   | .cons (some x) (.cons (some y) .nil) => f x y
 
-/-- `<` at any type via `cmp` (`f32::total_cmp`/`f64::total_cmp` on floats, matching Arrow 55). -/
+/-- Scalar comparison order matching DataFusion 56 `datum.rs`: normalizes `-0.0` to `+0.0`
+on floats before comparing via `total_cmp`, and matches `cmp` on all other types. -/
+def cmpScalar : (t : Ty) → Val t → Val t → Ordering
+  | .float32, x, y => compare (float32NormKey x) (float32NormKey y)
+  | .float64, x, y => compare (float64NormKey x) (float64NormKey y)
+  | t, x, y => cmp t x y
+
+/-- `<` at any type via `cmpScalar` (DataFusion 56 normalized `total_cmp` on floats). -/
 def evalLt : (t : Ty) → Val t → Val t → Bool
-  | t, x, y => cmp t x y == .lt
+  | t, x, y => cmpScalar t x y == .lt
 
-/-- `<=` at any type via `cmp` (`f32::total_cmp`/`f64::total_cmp` on floats, matching Arrow 55). -/
+/-- `<=` at any type via `cmpScalar` (DataFusion 56 normalized `total_cmp` on floats). -/
 def evalLe : (t : Ty) → Val t → Val t → Bool
-  | t, x, y => cmp t x y != .gt
+  | t, x, y => cmpScalar t x y != .gt
 
-/-- `>` at any type via `cmp` (`f32::total_cmp`/`f64::total_cmp` on floats, matching Arrow 55). -/
+/-- `>` at any type via `cmpScalar` (DataFusion 56 normalized `total_cmp` on floats). -/
 def evalGt : (t : Ty) → Val t → Val t → Bool
-  | t, x, y => cmp t x y == .gt
+  | t, x, y => cmpScalar t x y == .gt
 
-/-- `>=` at any type via `cmp` (`f32::total_cmp`/`f64::total_cmp` on floats, matching Arrow 55). -/
+/-- `>=` at any type via `cmpScalar` (DataFusion 56 normalized `total_cmp` on floats). -/
 def evalGe : (t : Ty) → Val t → Val t → Bool
-  | t, x, y => cmp t x y != .lt
+  | t, x, y => cmpScalar t x y != .lt
 
-/-- `<>` at any type via `gkey` inequality (`total_cmp` on floats, matching Arrow 55). -/
+/-- `<>` at any type via `gkey` inequality (DataFusion 56 normalized `total_cmp` on floats). -/
 def evalNe : (t : Ty) → Val t → Val t → Bool
   | t, x, y => decide (gkey t x ≠ gkey t y)
 
@@ -1117,13 +1139,14 @@ def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
 
 end DataFusion
 
-/-- The `DataFusion` dialect (Apache DataFusion 47 / Arrow 55 SQL semantics).
-Floating-point arithmetic is IEEE-754 non-trapping (`opErrorFree = true`), and
-floating-point comparisons, `=`, and `GROUP BY`/`DISTINCT` follow Arrow 55 `total_cmp`
-(`-NaN < -Inf < -finite < -0.0 < +0.0 < +finite < +Inf < +NaN`). Integer `+`/`-`/`*`/unary `-`
-wrap in two's complement while `/`/`%` trap on div-by-zero and `MIN / -1` / `MIN % -1`.
-`eqIsKeyEq` and `keyIsId` on floats and `opErrorFree` on integer ops are kept conservatively
-`false`. -/
+/-- The `DataFusion` dialect (Apache DataFusion 56 / Arrow 60 SQL semantics).
+Floating-point arithmetic is IEEE-754 non-trapping (`opErrorFree = true`).
+Floating-point `=`, `<>`, `<`, `<=`, `>`, `>=`, `IS [NOT] DISTINCT FROM`, and `GROUP BY`/`DISTINCT`
+follow DataFusion 56 `float_semantics::normalize_float` + `total_cmp` (`-0.0 = +0.0`, `NaN = NaN`),
+while `ORDER BY`/`MIN`/`MAX` (`cmp`) follow unnormalized `total_cmp` (`-0.0 < +0.0`).
+Integer `+`/`-`/`*`/unary `-` wrap in two's complement while `/`/`%` trap on div-by-zero and
+`MIN / -1` / `MIN % -1`. `eqIsKeyEq` and `keyIsId` on floats and `opErrorFree` on integer ops
+are kept conservatively `false`. -/
 def DataFusion : Dialect where
   Ty := DataFusion.Ty
   tyDecEq := inferInstance

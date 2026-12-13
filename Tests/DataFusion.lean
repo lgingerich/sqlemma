@@ -7,9 +7,10 @@ import Sqlemma.Normalize
 
 Pins `DataFusion` semantics and rewrite behavior:
 * IEEE-754 non-trapping float division (`1.0 / 0.0 = +Inf`, `0.0 / 0.0 = NaN`);
-* Arrow 55 / DataFusion 47 `total_cmp` float equality and `DISTINCT` grouping
-  (`-NaN < -Inf < -finite < -0.0 < +0.0 < +finite < +Inf < +NaN`, `NaN = NaN` is `true`,
-  `-0.0 = +0.0` is `false`, `eqIsKeyEq`/`keyIsId` kept conservatively `false`);
+* DataFusion 56 / Arrow 60 float equality and `DISTINCT` grouping
+  (`-NaN < -Inf < -finite < -0.0 = +0.0 < +finite < +Inf < +NaN`, `NaN = NaN` is `true`,
+  `-0.0 = +0.0` is `true`, `-0.0 < +0.0` is `false`, while `cmp` (`ORDER BY`) sorts `-0.0 < +0.0`;
+  `eqIsKeyEq`/`keyIsId` kept conservatively `false`);
 * Wrapping integer `+`/`-`/`*`/unary `-` (`uint8`, `int8`) and checked `/`/`%` trapping on
   div-by-zero and `MIN / -1` / `MIN % -1` (`int32`, `int8`);
 * `Decimal128` scale normalization (`1.0` and `1.00` share grouping key, `DISTINCT` deduplicates);
@@ -58,16 +59,17 @@ private def isErr {α : Type} (e : Except Unit α) : Bool :=
 #guard DataFusion.opErrorFree (.divFloat .f64) = true
 #guard DataFusion.opErrorFree (.divFloat .f32) = true
 
-/-! ## Arrow 55 `total_cmp` float equality & `DISTINCT` grouping -/
+/-! ## DataFusion 56 normalized `total_cmp` float equality & `DISTINCT` grouping -/
 
 #guard DataFusion.eqIsKeyEq .float64 = false
 #guard DataFusion.eqIsKeyEq .float32 = false
 #guard isOkSome (DataFusion.evalEq .float64 nanF nanF) true
-#guard isOkSome (DataFusion.evalEq .float64 negZero (0.0 : Float)) false
+#guard isOkSome (DataFusion.evalEq .float64 negZero (0.0 : Float)) true
 #guard isOkSome (DataFusion.evalOp env (.ne .float64)
     (.cons (some nanF) (.cons (some nanF) .nil))) false
 #guard isOkSome (DataFusion.evalOp env (.lt .float64)
-    (.cons (some negZero) (.cons (some (0.0 : Float)) .nil))) true
+    (.cons (some negZero) (.cons (some (0.0 : Float)) .nil))) false
+#guard DataFusion.cmp .float64 negZero (0.0 : Float) = .lt
 #guard isOkSome (DataFusion.evalOp env (.gt .float64)
     (.cons (some nanF) (.cons (some (1.0 : Float)) .nil))) true
 
@@ -81,9 +83,9 @@ private def fDb : DB DF := ⟨fun t =>
       .cons (some nanF) .nil ]
   | _ => []⟩
 
--- `DISTINCT` distinguishes `-0.0` from `+0.0` and deduplicates identical `NaN`s (4 rows → 3).
+-- `DISTINCT` collapses `-0.0` with `+0.0` and deduplicates identical `NaN`s (4 rows → 2).
 #guard match exec env fDb .nil (.distinct (.scan fTable)) defaultRecFuel with
-  | .ok rows => rows.length == 3
+  | .ok rows => rows.length == 2
   | .error _ => false
 
 /-! ## Wrapping `+`/`-`/`*`/unary `-` and checked `/`/`%` (`uint8`, `int32`, `int8`) -/

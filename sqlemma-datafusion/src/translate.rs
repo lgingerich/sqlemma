@@ -4,7 +4,7 @@ use std::sync::Arc;
 use datafusion::arrow::datatypes::{DataType, Field, TimeUnit};
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{
-    Column, Constraint as DfConstraint, DFSchema, ScalarValue, TableReference,
+    Column, Constraint as DfConstraint, DFSchema, NullEquality, ScalarValue, TableReference,
 };
 use datafusion::logical_expr::logical_plan::builder::build_join_schema;
 use datafusion::logical_expr::{
@@ -345,12 +345,16 @@ fn lower_join(
         JoinType::Full => "full",
         JoinType::LeftSemi => "semi",
         JoinType::LeftAnti => "anti",
-        JoinType::Right | JoinType::RightSemi | JoinType::RightAnti | JoinType::LeftMark => {
+        JoinType::Right
+        | JoinType::RightSemi
+        | JoinType::RightAnti
+        | JoinType::LeftMark
+        | JoinType::RightMark => {
             return lower_opaque_plan(ctx, full_plan, constraints);
         }
     };
 
-    if !matches!(join.join_constraint, JoinConstraint::On) {
+    if !matches!(join.join_constraint, JoinConstraint::On) || join.null_aware {
         return lower_opaque_plan(ctx, full_plan, constraints);
     }
 
@@ -379,10 +383,9 @@ fn lower_join(
         }
         let l_json = lower_expr(ctx, left_schema, l_expr, 0)?;
         let r_json = lower_expr(ctx, right_schema, r_expr, left_ncols)?;
-        let cmp = if join.null_equals_null {
-            not_distinct_json(&l_json, &r_json)
-        } else {
-            sq_expr::eq(l_json, r_json)
+        let cmp = match join.null_equality {
+            NullEquality::NullEqualsNull => not_distinct_json(&l_json, &r_json),
+            NullEquality::NullEqualsNothing => sq_expr::eq(l_json, r_json),
         };
         conjuncts.push(cmp);
     }
@@ -427,16 +430,16 @@ enum LimitBound {
 fn extract_limit_bound(expr: Option<&Expr>) -> LimitBound {
     match expr {
         None => LimitBound::Unbounded,
-        Some(Expr::Literal(ScalarValue::Int64(Some(n)))) => {
+        Some(Expr::Literal(ScalarValue::Int64(Some(n)), _)) => {
             usize::try_from(*n).map_or(LimitBound::Dynamic, LimitBound::Literal)
         }
-        Some(Expr::Literal(ScalarValue::Int32(Some(n)))) => {
+        Some(Expr::Literal(ScalarValue::Int32(Some(n)), _)) => {
             usize::try_from(*n).map_or(LimitBound::Dynamic, LimitBound::Literal)
         }
-        Some(Expr::Literal(ScalarValue::UInt64(Some(n)))) => {
+        Some(Expr::Literal(ScalarValue::UInt64(Some(n)), _)) => {
             usize::try_from(*n).map_or(LimitBound::Dynamic, LimitBound::Literal)
         }
-        Some(Expr::Literal(ScalarValue::UInt32(Some(n)))) => {
+        Some(Expr::Literal(ScalarValue::UInt32(Some(n)), _)) => {
             usize::try_from(*n).map_or(LimitBound::Dynamic, LimitBound::Literal)
         }
         Some(_) => LimitBound::Dynamic,
@@ -595,7 +598,7 @@ fn lower_expr(
             let idx = schema.index_of_column(col)?;
             Ok(sq_expr::var(0, col_offset + idx))
         }
-        Expr::Literal(scalar) => match lower_scalar(scalar)? {
+        Expr::Literal(scalar, _) => match lower_scalar(scalar)? {
             Some(val) => Ok(val),
             None => lower_opaque_expr(ctx, schema, expr, col_offset),
         },
@@ -624,11 +627,12 @@ fn lower_expr(
         }
         Expr::Cast(cast) => {
             let src_dt = cast.expr.get_type(schema)?;
-            if !is_cast_lowerable(&src_dt, &cast.data_type) {
+            let dst_dt = cast.field.data_type();
+            if !is_cast_lowerable(&src_dt, dst_dt) {
                 return lower_opaque_expr(ctx, schema, expr, col_offset);
             }
             let src_ty = arrow_to_wire_ty(&src_dt)?;
-            let dst_ty = arrow_to_wire_ty(&cast.data_type)?;
+            let dst_ty = arrow_to_wire_ty(dst_dt)?;
             let arg = lower_expr(ctx, schema, &cast.expr, col_offset)?;
             Ok(sq_expr::call(
                 json!({ "name": "cast", "src": src_ty, "dst": dst_ty }),
@@ -1330,7 +1334,7 @@ fn reconstruct_join(
 
     for conj in conjuncts {
         match conj {
-            Expr::Literal(ScalarValue::Boolean(Some(true))) => {
+            Expr::Literal(ScalarValue::Boolean(Some(true)), _) => {
                 // `TRUE` is a vacuous join condition conjunct.
             }
             Expr::BinaryExpr(BinaryExpr {
@@ -1360,7 +1364,7 @@ fn reconstruct_join(
         }
     }
 
-    let null_equals_null = null_eq_mode.unwrap_or(false);
+    let null_equality = null_equality_from_flag(null_eq_mode.unwrap_or(false));
     let filter = filter_parts.into_iter().reduce(Expr::and);
     let schema = Arc::new(build_join_schema(
         left.schema().as_ref(),
@@ -1376,8 +1380,18 @@ fn reconstruct_join(
         join_type,
         join_constraint: JoinConstraint::On,
         schema,
-        null_equals_null,
+        null_equality,
+        null_aware: false,
+        null_aware_value_keys: 0,
     }))
+}
+
+fn null_equality_from_flag(null_equals_null: bool) -> NullEquality {
+    if null_equals_null {
+        NullEquality::NullEqualsNull
+    } else {
+        NullEquality::NullEqualsNothing
+    }
 }
 
 fn reconstruct_set_op(
@@ -1476,9 +1490,10 @@ fn reconstruct_limit(
             let offset_i64 = i64::try_from(offset).map_err(|_| {
                 AdapterError::Reconstruction(format!("limit offset {offset} overflows i64"))
             })?;
-            Some(Box::new(Expr::Literal(ScalarValue::Int64(Some(
-                offset_i64,
-            )))))
+            Some(Box::new(Expr::Literal(
+                ScalarValue::Int64(Some(offset_i64)),
+                None,
+            )))
         } else {
             None
         };
@@ -1488,7 +1503,10 @@ fn reconstruct_limit(
                 let f_i64 = i64::try_from(f).map_err(|_| {
                     AdapterError::Reconstruction(format!("limit fetch {f} overflows i64"))
                 })?;
-                Some(Box::new(Expr::Literal(ScalarValue::Int64(Some(f_i64)))))
+                Some(Box::new(Expr::Literal(
+                    ScalarValue::Int64(Some(f_i64)),
+                    None,
+                )))
             }
         };
         plan = LogicalPlan::Limit(Limit {
@@ -1615,7 +1633,7 @@ fn is_error_free_cast(src: &DataType, dst: &DataType) -> bool {
 #[allow(clippy::wildcard_enum_match_arm)]
 fn expr_is_statically_error_free(expr: &Expr, schema: &DFSchema) -> bool {
     match expr {
-        Expr::Column(_) | Expr::Literal(_) => true,
+        Expr::Column(_) | Expr::Literal(_, _) => true,
         Expr::Alias(a) => expr_is_statically_error_free(&a.expr, schema),
         Expr::Not(e)
         | Expr::IsNull(e)
@@ -1659,7 +1677,7 @@ fn expr_is_statically_error_free(expr: &Expr, schema: &DFSchema) -> bool {
                 && cast
                     .expr
                     .get_type(schema)
-                    .is_ok_and(|src_dt| is_error_free_cast(&src_dt, &cast.data_type))
+                    .is_ok_and(|src_dt| is_error_free_cast(&src_dt, cast.field.data_type()))
         }
         _ => false,
     }
@@ -1911,7 +1929,7 @@ fn reconstruct_literal(body: &Value) -> Result<Expr, AdapterError> {
             )));
         }
     };
-    Ok(Expr::Literal(scalar))
+    Ok(Expr::Literal(scalar, None))
 }
 
 fn reconstruct_decimal128_scalar(val: &Value) -> Result<ScalarValue, AdapterError> {

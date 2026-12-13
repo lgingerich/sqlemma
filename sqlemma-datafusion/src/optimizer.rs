@@ -128,10 +128,6 @@ impl OptimizerRule for SqlemmaOptimizerRule {
         "sqlemma_verified_optimizer"
     }
 
-    fn supports_rewrite(&self) -> bool {
-        true
-    }
-
     fn rewrite(
         &self,
         plan: LogicalPlan,

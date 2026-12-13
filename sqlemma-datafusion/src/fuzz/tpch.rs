@@ -753,8 +753,8 @@ pub async fn run_tpch_full_suite(
 ) -> Result<TpchFullReport, AdapterError> {
     let queries = load_official_tpch_queries()?;
 
-    // Include `EliminateCrossJoin` in the TPC-H baseline to avoid DataFusion 47's
-    // `Precision::multiply` overflow panic (DF-BUG-003) on 6-way comma joins like Q5.
+    // Include `EliminateCrossJoin` in the TPC-H baseline so 6-way comma joins like Q5 run as
+    // hash joins (also originally avoided DF-BUG-003 in DataFusion 47, now fixed in <=56.0.0).
     let mut tpch_base_rules = baseline_logical_rules();
     tpch_base_rules.push(Arc::new(EliminateCrossJoin::new()));
 

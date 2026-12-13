@@ -549,7 +549,10 @@ async fn regression_decimal10_2_filter_false_and_literal_eq() {
     let filter_eq = LogicalPlanBuilder::from(scan_dec)
         .filter(
             col("t_dec.d")
-                .eq(Expr::Literal(ScalarValue::Decimal128(Some(100), 10, 2)))
+                .eq(Expr::Literal(
+                    ScalarValue::Decimal128(Some(100), 10, 2),
+                    None,
+                ))
                 .and(lit(true)),
         )
         .expect("filter dec eq")

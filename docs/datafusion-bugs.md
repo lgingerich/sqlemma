@@ -1,18 +1,19 @@
-# Verified Apache DataFusion 47.0.0 Bugs Found by `sqlemma-datafusion`
+# Verified Apache DataFusion Bugs Found by `sqlemma-datafusion`
 
-This document tracks verified bugs in **Apache DataFusion 47.0.0** discovered by `sqlemma-datafusion`'s differential testing, fuzzing, and optimizer bisection suites (`df_fuzz` / `tests/datafusion_diff_fuzz.rs`).
+This document tracks verified bugs in **Apache DataFusion** (originally discovered on **47.0.0** and re-verified on **56.0.0**) found by `sqlemma-datafusion`'s differential testing, fuzzing, and optimizer bisection suites (`df_fuzz` / `tests/datafusion_diff_fuzz.rs`).
 
 ## Summary
 
-| ID | Severity | Offending Rule / Component | Category | Status |
-|---|---|---|---|---|
-| [DF-BUG-001](#df-bug-001) | High (Crash / Panic) | `TopKHeap::new` (`datafusion-physical-plan`) / `LimitPushdown` | Panic / Assertion Failure | Verified in DataFusion 47.0.0 |
-| [DF-BUG-002](#df-bug-002) | High (Soundness) | Physical `ProjectionPushdown` (`FilterExec::try_swapping_with_projection`) | Spurious Runtime Error | Verified in DataFusion 47.0.0 (Default Config) |
-| [DF-BUG-003](#df-bug-003) | Medium (Crash / Overflow) | `Precision::<usize>::multiply` (`datafusion-common`) via `CrossJoinExec` | Panic (Debug) / Silent Wrap (Release) | Verified in DataFusion 47.0.0 |
-| [DF-BUG-004](#df-bug-004) | High (Soundness) | Logical `push_down_filter` (`LogicalPlan::Filter` merge) | Spurious Runtime Error | Verified in DataFusion 47.0.0 (Default Config) |
-| [DF-BUG-005](#df-bug-005) | Critical (Wrong Result) | Logical `push_down_filter` (`LogicalPlan::Sort` ignoring `fetch`) + `push_down_limit` | Silent Wrong Result | Verified in DataFusion 47.0.0 (Default Config) |
-| [DF-BUG-006](#df-bug-006) | Critical (Wrong Result) | Physical `TopKAggregation` (`LimitAggregation`, ignoring `nulls_first`) + `push_down_limit` | Silent Wrong Result | Verified in DataFusion 47.0.0 (Default Config) |
-| [DF-BUG-007](#df-bug-007) | Critical (Wrong Result) | Logical `eliminate_group_by_constant` (dropping all grouping keys) | Silent Wrong Result | Verified in DataFusion 47.0.0 (Default Config) |
+| ID | Severity | Offending Rule / Component | Category | 47.0.0 Status | 56.0.0 Status |
+|---|---|---|---|---|---|
+| [DF-BUG-001](#df-bug-001) | High (Crash / Panic) | `TopKHeap::new` (`datafusion-physical-plan`) / `LimitPushdown` | Panic / Assertion Failure | Verified in 47.0.0 | **Still reproduces in 56.0.0** |
+| [DF-BUG-002](#df-bug-002) | High (Soundness) | Physical `ProjectionPushdown` (`FilterExec::try_swapping_with_projection`) | Spurious Runtime Error | Verified in 47.0.0 (Default Config) | **Still reproduces in 56.0.0 (Default Config)** |
+| [DF-BUG-003](#df-bug-003) | Medium (Crash / Overflow) | `Precision::<usize>::multiply` (`datafusion-common`) via `CrossJoinExec` | Panic (Debug) / Silent Wrap (Release) | Verified in 47.0.0 | **Fixed in ≤56.0.0** |
+| [DF-BUG-004](#df-bug-004) | High (Soundness) | Logical `push_down_filter` + Physical `FilterPushdown` (`FilterExec::handle_child_pushdown_result`) | Spurious Runtime Error | Verified in 47.0.0 (Default Config) | **Still reproduces in 56.0.0 (Default Config)** (now via BOTH `push_down_filter` and new physical `FilterPushdown`) |
+| [DF-BUG-005](#df-bug-005) | Critical (Wrong Result) | Logical `push_down_filter` (`LogicalPlan::Sort` ignoring `fetch`) + `push_down_limit` | Silent Wrong Result | Verified in 47.0.0 (Default Config) | **Fixed in ≤56.0.0** |
+| [DF-BUG-006](#df-bug-006) | Critical (Wrong Result) | Physical `TopKAggregation` (`LimitAggregation`, ignoring `nulls_first`) + `push_down_limit` | Silent Wrong Result | Verified in 47.0.0 (Default Config) | **Fixed in ≤56.0.0** |
+| [DF-BUG-007](#df-bug-007) | Critical (Wrong Result) | Logical `eliminate_group_by_constant` (dropping all grouping keys) | Silent Wrong Result | Verified in 47.0.0 (Default Config) | **Fixed in ≤56.0.0** |
+| [DF-BUG-008](#df-bug-008) | Critical (Wrong Result) | `Hashable<T>` / `GenericDistinctBuffer<T>` (`datafusion-functions-aggregate-common`) vs `GROUP BY` / `single_distinct_aggregation_to_group_by` | Silent Wrong Result | N/A (47.0.0 kept `-0.0 ≠ +0.0` everywhere) | **NEW in 56.0.0 (Default Config)** |
 
 ---
 
@@ -22,8 +23,8 @@ This document tracks verified bugs in **Apache DataFusion 47.0.0** discovered by
 
 - **Severity:** High (Process crash / thread panic)
 - **Category:** Panic / Crash
-- **Offending Component:** `datafusion-physical-plan-47.0.0/src/topk/mod.rs:406` (`TopKHeap::new`) triggered via physical `LimitPushdown` or direct `LogicalPlan::Sort { fetch: Some(0) }`
-- **Status:** Verified in DataFusion 47.0.0
+- **Offending Component:** `datafusion-physical-plan-56.0.0/src/topk/mod.rs:945` (`TopKHeap::new`, previously `47.0.0/src/topk/mod.rs:406`), called from `SortExec::execute` (`datafusion-physical-plan-56.0.0/src/sorts/sort.rs:1801`) via physical `LimitPushdown` or direct `LogicalPlan::Sort { fetch: Some(0) }`
+- **Status:** Verified in DataFusion 47.0.0; **Still reproduces in DataFusion 56.0.0** (`TopKHeap::new` still asserts `k > 0` without guarding `fetch == Some(0)` in `SortExec::execute`)
 
 ### Root Cause
 
@@ -79,8 +80,8 @@ let ctx = SessionContext::new_with_state(state);
 
 - **Severity:** High (Optimizer Soundness Bug)
 - **Category:** Spurious Runtime Error (violates both `Equiv` and `RefinesRemoveErr`)
-- **Offending Component:** Physical `ProjectionPushdown` calling `FilterExec::try_swapping_with_projection` at `datafusion-physical-plan-47.0.0/src/filter.rs:413-435`
-- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+- **Offending Component:** Physical `ProjectionPushdown` calling `FilterExec::try_swapping_with_projection` at `datafusion-physical-plan-56.0.0/src/filter.rs:771-793` (previously `47.0.0/src/filter.rs:413-435`)
+- **Status:** Verified in DataFusion 47.0.0; **Still reproduces in DataFusion 56.0.0** (reproduces under **default** `SessionContext::new()`)
 
 ### Root Cause
 
@@ -154,7 +155,7 @@ let ctx = SessionContext::new();
 - **Severity:** Medium (Crash in debug builds / corrupted statistics in release builds)
 - **Category:** Panic / Integer Overflow
 - **Offending Component:** `datafusion-common-47.0.0/src/stats.rs:147-155` (`Precision::<usize>::multiply`) triggered via `CrossJoinExec` statistics propagation
-- **Status:** Verified in DataFusion 47.0.0 (discovered on official TPC-H Q5)
+- **Status:** Verified in DataFusion 47.0.0 (discovered on official TPC-H Q5); **Fixed in ≤56.0.0** (`datafusion-common-56.0.0/src/stats.rs:167-180` now uses `checked_mul` + `saturating_mul`)
 
 ### Root Cause
 
@@ -208,8 +209,8 @@ let ctx = SessionContext::new_with_state(state);
 
 - **Severity:** High (Optimizer Soundness Bug)
 - **Category:** Spurious Runtime Error (violates both `Equiv` and `RefinesRemoveErr`)
-- **Offending Component:** Logical `push_down_filter` (`datafusion-optimizer-47.0.0/src/push_down_filter.rs:782-804`)
-- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+- **Offending Component:** Logical `push_down_filter` (`datafusion-optimizer-56.0.0/src/push_down_filter.rs:933-948`, previously `47.0.0/src/push_down_filter.rs:782-804`) **and** DataFusion 56's new physical `FilterPushdown` (`FilterExec::handle_child_pushdown_result` at `datafusion-physical-plan-56.0.0/src/filter.rs:869-872`)
+- **Status:** Verified in DataFusion 47.0.0; **Still reproduces in DataFusion 56.0.0 (Default Config)** — logical `push_down_filter` fixed the predicate chaining order (`child` before `parent`), **but** merging a fallible outer `Filter` into an inner `Filter` still evaluates `10 / i32` on filtered-out rows in the batch (vectorized `AND` does not short-circuit per row); **furthermore**, DataFusion 56's new physical `FilterPushdown` rule (`filter.rs:869-872`) chains `unsupported_parent_filters.into_iter().chain(unsupported_self_filters)`, independently re-introducing both the merge and the parent-before-child reversal. Both rules independently trigger `DivideByZero` (`stage=Interaction culprit_rules=[FilterPushdown, push_down_filter]`).
 
 ### Root Cause
 
@@ -273,7 +274,7 @@ let ctx = SessionContext::new();
 - **Severity:** Critical (Silent Wrong Result)
 - **Category:** Silent Wrong Result
 - **Offending Component:** Logical `push_down_filter` (`datafusion-optimizer-47.0.0/src/push_down_filter.rs:817-822`) interacting with `push_down_limit` (`datafusion-optimizer-47.0.0/src/optimizer.rs:239-241`)
-- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+- **Status:** Verified in DataFusion 47.0.0; **Fixed in ≤56.0.0** (`datafusion-optimizer-56.0.0/src/push_down_filter.rs:924` now guards `if filter.input.fetch()?.is_some() || filter.input.skip()?.is_some()`)
 
 ### Root Cause
 
@@ -342,7 +343,7 @@ let ctx = SessionContext::new();
 - **Severity:** Critical (Silent Wrong Result)
 - **Category:** Silent Wrong Result
 - **Offending Component:** Physical `TopKAggregation` (`"LimitAggregation"`, `datafusion-physical-optimizer-47.0.0/src/topk_aggregation.rs:89-100`) triggered via `push_down_limit`
-- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+- **Status:** Verified in DataFusion 47.0.0; **Fixed in ≤56.0.0** (`datafusion-physical-optimizer-56.0.0/src/topk_aggregation.rs:52-65` now forwards full `sort_options`, including `nulls_first`, to `AggregateExec::try_optimize_topk`)
 
 ### Root Cause
 
@@ -403,7 +404,7 @@ let ctx = SessionContext::new();
 - **Severity:** Critical (Silent Wrong Result)
 - **Category:** Silent Wrong Result
 - **Offending Component:** Logical `eliminate_group_by_constant` (`datafusion-optimizer-47.0.0/src/eliminate_group_by_constant.rs:49-79`)
-- **Status:** Verified in DataFusion 47.0.0 (reproduces under **default** `SessionContext::new()`)
+- **Status:** Verified in DataFusion 47.0.0; **Fixed in ≤56.0.0** (`datafusion-optimizer-56.0.0/src/eliminate_group_by_constant.rs:60` now bails out when `redundant_count == aggregate.group_expr.len()`)
 
 ### Root Cause
 
@@ -458,3 +459,74 @@ let ctx = SessionContext::new();
 
 - **Impact:** Any query with constant `GROUP BY` keys (common in generated SQL, BI tools, and constant-propagated queries after `WHERE col = 'const' ... GROUP BY col`) silently fabricates a phantom row on empty inputs.
 - **Workaround:** Disable `eliminate_group_by_constant`, or patch it to keep at least one constant grouping expression (or skip optimization) whenever `nonconst_group_expr.is_empty()`.
+
+---
+
+## DF-BUG-008
+
+**`Hashable<T>` / `GenericDistinctBuffer<T>` fails to normalize `-0.0` to `+0.0`, causing `COUNT(DISTINCT float)` (and `SUM`/`VAR_POP`/`STDDEV`/`PERCENTILE_CONT` `DISTINCT`) to silently disagree with `GROUP BY` and `single_distinct_aggregation_to_group_by` under default `SessionContext::new()`**
+
+- **Severity:** Critical (Silent Wrong Result)
+- **Category:** Silent Wrong Result
+- **Offending Component:** `Hashable<T>` / `GenericDistinctBuffer<T>` (`datafusion-functions-aggregate-common-56.0.0/src/utils.rs:62-76, 172-231`), used by `FloatDistinctCountAccumulator` (`count_distinct/native.rs:123`), `DistinctSumAccumulator` (`sum_distinct/numeric.rs:25`), `DistinctVarianceAccumulator` (`variance.rs:688`), and `PercentileContAccumulator` (`percentile_cont.rs:532, 906`), disagreeing with `GROUP BY` / `single_distinct_aggregation_to_group_by`
+- **Status:** **NEW in DataFusion 56.0.0** (reproduces under **default** `SessionContext::new()`; introduced when DataFusion 56 added `-0.0` → `+0.0` normalization in `datafusion-common::float_semantics`)
+
+### Root Cause
+
+DataFusion 56 introduced `datafusion_common::float_semantics` so that `+0.0` and `-0.0` are equal, hash the same, and fall into the same group in `GROUP BY` / `DISTINCT` / `=` / joins. However, `Hashable<T>` in `datafusion-functions-aggregate-common-56.0.0/src/utils.rs:62-76` still hashes raw `to_byte_slice()` and compares with Arrow's raw `ArrowNativeTypeOp::is_eq` (`self.to_bits() == rhs.to_bits()`) without normalizing `-0.0` to `+0.0`:
+
+```rust
+// datafusion-functions-aggregate-common-56.0.0/src/utils.rs:61-76
+#[derive(Copy, Clone, Debug)]
+pub struct Hashable<T>(pub T);
+
+impl<T: ToByteSlice> std::hash::Hash for Hashable<T> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.to_byte_slice().hash(state)
+    }
+}
+
+impl<T: ArrowNativeTypeOp> PartialEq for Hashable<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.is_eq(other.0)
+    }
+}
+
+impl<T: ArrowNativeTypeOp> Eq for Hashable<T> {}
+```
+
+Because `single_distinct_aggregation_to_group_by` rewrites a single `COUNT(DISTINCT f64)` into a `GROUP BY f64` (which **does** normalize `-0.0` to `+0.0`), while multi-distinct queries (where `single_distinct_aggregation_to_group_by` does not fire) execute `FloatDistinctCountAccumulator` (which uses `GenericDistinctBuffer` / `Hashable`, **not** normalizing `-0.0`), DataFusion 56.0.0 silently returns **different answers for the exact same `COUNT(DISTINCT f64)` expression** under default `SessionContext::new()`.
+
+### Minimal Reproducer
+
+**Table Setup:**
+```sql
+-- Table t_floats(id INT, f32 FLOAT, f64 DOUBLE) containing both +0.0 and -0.0
+-- (e.g. rows with f64 values: +0.0, -0.0, 1.0, -1.0, 1.0, +Inf, -Inf, NaN, NaN, NULL)
+```
+
+**SQL 1 (`opt-diff` reproducer, bisected to `single_distinct_aggregation_to_group_by`):**
+```sql
+SELECT COUNT(DISTINCT f64) AS c1 FROM t_floats;
+```
+
+**SQL 2 (Self-contradiction under default `SessionContext::new()` — no custom flags required!):**
+```sql
+-- Query A (single_distinct_aggregation_to_group_by fires → GROUP BY normalizes -0.0):
+SELECT COUNT(DISTINCT f64) AS c1 FROM t_floats;
+-- Returns: 6
+
+-- Query B (two DISTINCT columns prevent single_distinct_aggregation_to_group_by → FloatDistinctCountAccumulator):
+SELECT COUNT(DISTINCT f64) AS c1, COUNT(DISTINCT f32) AS c2 FROM t_floats;
+-- Returns: (7, 7)  <-- c1 silently changes from 6 to 7!
+```
+
+### Observed vs Expected
+
+- **Observed:** Query A returns `c1 = 6` (`+0.0` and `-0.0` collapsed), while Query B returns `c1 = 7, c2 = 7` (`+0.0` and `-0.0` counted as distinct) — and unoptimized baseline execution of Query A returns `7` while default optimized execution returns `6`.
+- **Expected:** Both Query A and Query B (and unoptimized vs optimized execution) must agree on `c1 = 6`, matching DataFusion 56's documented `float_semantics` (`+0.0` and `-0.0` are equal and fall into the same group).
+
+### Impact / Workaround
+
+- **Impact:** Any query computing `COUNT(DISTINCT float)`, `SUM(DISTINCT float)`, `VAR_POP/VAR_SAMP/STDDEV(DISTINCT float)`, or `PERCENTILE_CONT` over float data containing `-0.0` silently returns wrong results whenever `single_distinct_aggregation_to_group_by` does not rewrite it (for example, whenever two distinct aggregates appear in the same `SELECT`, or `FILTER` / `ORDER BY` clauses prevent the rewrite).
+- **Workaround:** Normalize `-0.0` to `+0.0` in `GenericDistinctBuffer::update_batch` / `Hashable<T>` (via `datafusion_common::float_semantics::normalize_float`) so all float distinct accumulators obey `float_semantics`.

@@ -259,24 +259,34 @@ fn downcast_array<'a, T: 'static>(
     })
 }
 
-/// Canonicalize a cell for bag comparison: unifies distinct `NaN` bit patterns on `float32`/`float64`
-/// while preserving all other bit patterns (including `-0.0` vs `+0.0`).
+/// Canonicalize a cell for bag comparison: unifies distinct `NaN` bit patterns and `-0.0`/`+0.0`
+/// on `float32`/`float64` (matching `DataFusion` 56 `float_semantics::normalize_float` and Lean
+/// `Row.key` / `gkey` equivalence).
 fn canonicalize_cell(cell: &Value, ty: &str) -> Value {
     match ty {
         "float32" => {
             if let Some(bits_u64) = cell.as_u64()
                 && let Ok(bits) = u32::try_from(bits_u64)
-                && f32::from_bits(bits).is_nan()
             {
-                return json!(f32::NAN.to_bits());
+                let v = f32::from_bits(bits);
+                if v.is_nan() {
+                    return json!(f32::NAN.to_bits());
+                }
+                if v == 0.0 {
+                    return json!(0.0_f32.to_bits());
+                }
             }
             cell.clone()
         }
         "float64" => {
-            if let Some(bits) = cell.as_u64()
-                && f64::from_bits(bits).is_nan()
-            {
-                return json!(f64::NAN.to_bits());
+            if let Some(bits) = cell.as_u64() {
+                let v = f64::from_bits(bits);
+                if v.is_nan() {
+                    return json!(f64::NAN.to_bits());
+                }
+                if v == 0.0 {
+                    return json!(0.0_f64.to_bits());
+                }
             }
             cell.clone()
         }
@@ -645,13 +655,14 @@ pub fn build_fuzz_fixture() -> Result<FuzzFixture, AdapterError> {
         .with_optimizer_rules(vec![])
         .build();
     let raw_ctx = SessionContext::new_with_state(raw_state);
-    // Filter out three DataFusion 47 physical optimizer rules in `exec_ctx`:
+    // Filter out three DataFusion 56 physical optimizer rules in `exec_ctx`:
     // 1. `LimitPushdown` (DF-BUG-001): without logical `EliminateLimit`, pushes `LIMIT 0` into
     //    `SortExec`, which panics in `TopKHeap::new` (`assertion failed: k > 0`).
     // 2. `ProjectionPushdown` (DF-BUG-002): unsoundly swaps fallible projections (e.g. `i32 / i32`)
     //    below `FilterExec`, introducing divide-by-zero errors on rows that the filter would discard.
-    // 3. `LimitAggregation` / `TopKAggregation` (DF-BUG-006): ignores `NULLS FIRST` on `MAX`/`MIN`
-    //    Top-K grouped aggregates, silently dropping all-NULL groups.
+    // 3. `FilterPushdown` (DF-BUG-009): `FilterExec::handle_child_pushdown_result` chains parent
+    //    filters before self filters, introducing spurious divide-by-zero errors on guarded queries.
+    // (`LimitAggregation` / DF-BUG-006 was fixed in DataFusion 56.0.0 and is re-enabled.)
     let exec_phys: Vec<_> = SessionStateBuilder::new()
         .with_default_features()
         .build()
@@ -660,7 +671,7 @@ pub fn build_fuzz_fixture() -> Result<FuzzFixture, AdapterError> {
         .filter(|r| {
             !matches!(
                 r.name(),
-                "LimitPushdown" | "ProjectionPushdown" | "LimitAggregation"
+                "LimitPushdown" | "ProjectionPushdown" | "FilterPushdown"
             )
         })
         .cloned()

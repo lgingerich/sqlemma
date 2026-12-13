@@ -143,7 +143,7 @@ pub struct OptDiffReport {
     pub error_removed_cases: Vec<OptDiffFinding>,
 }
 
-/// Minimal planning-required logical rules for Baseline `DataFusion` 47.0.0:
+/// Minimal planning-required logical rules for Baseline `DataFusion` 56.0.0:
 /// `ReplaceDistinctWithAggregate`, `DecorrelatePredicateSubquery`, and `ScalarSubqueryToJoin`.
 pub fn baseline_logical_rules() -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
     vec![
@@ -153,9 +153,11 @@ pub fn baseline_logical_rules() -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
     ]
 }
 
-/// Safe physical rules for Baseline `DataFusion` 47.0.0:
+/// Safe physical rules for Baseline `DataFusion` 56.0.0:
 /// default physical rules minus `LimitPushdown` (DF-BUG-001), `ProjectionPushdown` (DF-BUG-002),
-/// and `LimitAggregation` / `TopKAggregation` (DF-BUG-006).
+/// and `FilterPushdown` (DF-BUG-009: `FilterExec::handle_child_pushdown_result` chains parent
+/// filters before self filters, re-introducing DF-BUG-004 at the physical layer).
+/// `LimitAggregation` (DF-BUG-006) was fixed in `DataFusion` 56.0.0 and is re-enabled here.
 pub fn safe_physical_rules() -> Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> {
     SessionStateBuilder::new()
         .with_default_features()
@@ -165,7 +167,7 @@ pub fn safe_physical_rules() -> Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>
         .filter(|r| {
             !matches!(
                 r.name(),
-                "LimitPushdown" | "ProjectionPushdown" | "LimitAggregation"
+                "LimitPushdown" | "ProjectionPushdown" | "FilterPushdown"
             )
         })
         .cloned()

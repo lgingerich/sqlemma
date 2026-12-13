@@ -11,6 +11,7 @@ public import Sqlemma.Core.OuterJoin
 public import Sqlemma.Core.JoinRows
 public import Sqlemma.Core.ExecHoist
 public import Sqlemma.Core.ExecSound
+public import Sqlemma.Dialects.CommonLawful
 public import Sqlemma.Dialects.PostgresLawful
 public import Sqlemma.Dialects.DataFusionLawful
 public import Sqlemma.Analyses.Property

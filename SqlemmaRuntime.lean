@@ -8,6 +8,7 @@ public import Sqlemma.Core.Constraint
 public import Sqlemma.Core.Guarantee
 public import Sqlemma.Core.Subst
 public import Sqlemma.Core.Exec
+public import Sqlemma.Dialects.Common
 public import Sqlemma.Dialects.Postgres.Numeric
 public import Sqlemma.Dialects.Postgres.Temporal
 public import Sqlemma.Dialects.Postgres.Like

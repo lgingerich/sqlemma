@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Core.Dialect
+public import Sqlemma.Dialects.Common
 public import Sqlemma.Dialects.Postgres.Numeric
 public import Sqlemma.Dialects.Postgres.Temporal
 public import Sqlemma.Dialects.Postgres.Like
@@ -182,6 +183,8 @@ namespace Sqlemma
 
 namespace Postgres
 
+open Dialects
+
 /-- Session environment for `Postgres` (`SPEC.md` §5, PostgreSQL manual §8.5.3). -/
 structure Env where
   /-- Session time zone offset east of UTC in seconds (default `0` = UTC). PG manual §8.5.3. -/
@@ -231,32 +234,6 @@ def Val : Ty → Type
   | .timestamp => Int
   | .timestamptz => Int
   | .interval => Interval
-
-/-- Decidable identity on IEEE-754 `Float` via `Float.toBits` (exact bit-pattern
-equality, distinguishing `-0.0` from `+0.0`). -/
-def floatDecEq (x y : Float) : Decidable (x = y) :=
-  if h : x.toBits = y.toBits then
-    isTrue (by
-      cases x with | ofModel mx =>
-      cases y with | ofModel my =>
-      cases mx; cases my
-      simp only [Float.toBits] at h
-      subst h; rfl)
-  else
-    isFalse (fun heq => h (congrArg Float.toBits heq))
-
-/-- Decidable identity on IEEE-754 `Float32` via `Float32.toBits` (exact bit-pattern
-equality, distinguishing `-0.0` from `+0.0`). -/
-def float32DecEq (x y : Float32) : Decidable (x = y) :=
-  if h : x.toBits = y.toBits then
-    isTrue (by
-      cases x with | ofModel mx =>
-      cases y with | ofModel my =>
-      cases mx; cases my
-      simp only [Float32.toBits] at h
-      subst h; rfl)
-  else
-    isFalse (fun heq => h (congrArg Float32.toBits heq))
 
 instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .int => inferInstanceAs (DecidableEq Int64)
@@ -374,13 +351,6 @@ def gkey : (t : Ty) → Val t → GKey t
   | .timestamp, v => v
   | .timestamptz, v => v
   | .interval, v => intervalKey v
-
-/-- Lexicographic comparison of strings by Unicode scalar value (`C` collation). -/
-def cmpText : List Char → List Char → Ordering
-  | [], [] => .eq
-  | [], _ :: _ => .lt
-  | _ :: _, [] => .gt
-  | c :: cs, d :: ds => (compare c.val d.val).then (cmpText cs ds)
 
 /-- Ordering of non-null values: integers numerically, text by code point (`C`
 collation), `FALSE` before `TRUE`, `float4`/`real` by `float4OrderKey`/`realOrderKey`
@@ -864,42 +834,13 @@ def evalRoundR1 (x : Float) : Float :=
       | some n => Float.ofInt n
       | none => x
 
-/-- Map ASCII lowercase `'a'..'z'` to `'A'..'Z'` (`C` collation). -/
-def asciiUpperChar (c : Char) : Char :=
-  if 'a' ≤ c && c ≤ 'z' then Char.ofNat (c.toNat - 32) else c
-
-/-- Map ASCII uppercase `'A'..'Z'` to `'a'..'z'` (`C` collation). -/
-def asciiLowerChar (c : Char) : Char :=
-  if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c
-
-/-- Convert ASCII lowercase letters to uppercase (PostgreSQL `upper(text)`, `C` collation). -/
-def evalUpper (s : String) : String :=
-  String.ofList (s.toList.map asciiUpperChar)
-
-/-- Convert ASCII uppercase letters to lowercase (PostgreSQL `lower(text)`, `C` collation). -/
-def evalLower (s : String) : String :=
-  String.ofList (s.toList.map asciiLowerChar)
-
 /-- The row type of `evalOp`'s arguments. -/
 abbrev Args (ts : List Ty) := HList (fun t => Option (Val t)) ts
 
-/-- Apply a strict unary function: `NULL` if the argument is `NULL`. -/
-def strict1 {a r : Ty} (f : Val a → Except Unit (Option (Val r))) :
-    Args [a] → Except Unit (Option (Val r))
-  | .cons (some x) .nil => f x
-  | .cons none .nil => .ok none
-
-/-- Apply a strict binary function: `NULL` if either argument is `NULL`. -/
-def strict2 {a b r : Ty} (f : Val a → Val b → Except Unit (Option (Val r))) :
-    Args [a, b] → Except Unit (Option (Val r))
-  | .cons (some x) (.cons (some y) .nil) => f x y
-  | _ => .ok none
-
-/-- Apply a strict ternary function: `NULL` if any argument is `NULL`. -/
-def strict3 {a b c r : Ty} (f : Val a → Val b → Val c → Except Unit (Option (Val r))) :
-    Args [a, b, c] → Except Unit (Option (Val r))
-  | .cons (some x) (.cons (some y) (.cons (some z) .nil)) => f x y z
-  | _ => .ok none
+abbrev strict1 {a r : Ty} := @Dialects.strict1 Ty Val a r
+abbrev strict2 {a b r : Ty} := @Dialects.strict2 Ty Val a b r
+abbrev strict3 {a b c r : Ty} := @Dialects.strict3 Ty Val a b c r
+abbrev sumCountInt {t : Ty} := @Dialects.sumCountInt Ty Val t
 
 /-- A strict binary 64-bit integer function. -/
 def int2 (f : Int64 → Int64 → Except Unit (Option Int64)) :
@@ -1087,9 +1028,9 @@ def evalOp {args : List Ty} {ret : Ty} (env : Env) : Op args ret → Args args �
   | .roundR1, xs =>
     strict1 (a := .real) (r := .real) (fun x => .ok (some (evalRoundR1 x))) xs
   | .upper, xs =>
-    strict1 (a := .text) (r := .text) (fun s => .ok (some (evalUpper s))) xs
+    strict1 (a := .text) (r := .text) (fun s => .ok (some (asciiUpper s))) xs
   | .lower, xs =>
-    strict1 (a := .text) (r := .text) (fun s => .ok (some (evalLower s))) xs
+    strict1 (a := .text) (r := .text) (fun s => .ok (some (asciiLower s))) xs
   | .pos2, .cons x .nil => .ok x
   | .neg2, xs => strict1 (a := .int2) (r := .int2) (fun x => checked2 (-x.toInt)) xs
   | .abs2, xs => strict1 (a := .int2) (r := .int2) (fun x => checked2 (Int.ofNat x.toInt.natAbs)) xs
@@ -1342,20 +1283,6 @@ inductive AggOp : List Ty → Ty → Type where
   | statR (k : StatKind) : AggOp [.real] .real
   deriving DecidableEq
 
-/-- Count non-`NULL` values in a single-column argument list. -/
-def countNonNull {t : Ty} : List (Args [t]) → Nat
-  | [] => 0
-  | .cons none .nil :: xs => countNonNull xs
-  | .cons (some _) .nil :: xs => countNonNull xs + 1
-
-/-- Exact integer sum and non-`NULL` count of integer-valued arguments. -/
-def sumCountInt {t : Ty} (toInt : Val t → Int) : List (Args [t]) → Int × Nat
-  | [] => (0, 0)
-  | .cons none .nil :: xs => sumCountInt toInt xs
-  | .cons (some x) .nil :: xs =>
-    let (s, n) := sumCountInt toInt xs
-    (toInt x + s, n + 1)
-
 /-- Left-to-right checked floating-point sum and non-`NULL` count. -/
 def sumCountChecked {t : Ty} (add : Val t → Val t → Except Unit (Option (Val t)))
     (xs : List (Args [t])) : Except Unit (Option (Val t × Nat)) :=
@@ -1384,15 +1311,6 @@ def sumCountN : List (Args [.numeric]) → Numeric × Nat
   | .cons (some x) .nil :: xs =>
     let (s, n) := sumCountN xs
     (addNumeric x s, n + 1)
-
-/-- Fold non-`NULL` values of a single-column argument list with `pick`. -/
-def foldNonNull {t : Ty} (pick : Val t → Val t → Val t) : List (Args [t]) → Option (Val t)
-  | [] => none
-  | .cons none .nil :: xs => foldNonNull pick xs
-  | .cons (some x) .nil :: xs =>
-    match foldNonNull pick xs with
-    | none => some x
-    | some y => some (pick x y)
 
 /-- Exact integer `(sum, sumSq, count)` of non-`NULL` integer-valued arguments. -/
 def statCountInt {t : Ty} (toInt : Val t → Int) : List (Args [t]) → Int × Int × Nat

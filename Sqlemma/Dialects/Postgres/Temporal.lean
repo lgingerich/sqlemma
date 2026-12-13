@@ -138,10 +138,6 @@ def timeMaxUsec : Int := usecPerDay
 def isValidTime (t : Int) : Bool :=
   decide (timeMinUsec ≤ t ∧ t ≤ timeMaxUsec)
 
-/-- Return `.ok (some t)` if `t` is a valid PostgreSQL `TIME`, else `.error ()`. -/
-def checkedTime (t : Int) : Except Unit (Option Int) :=
-  if isValidTime t then .ok (some t) else .error ()
-
 /-- Return `.ok (some days)` if `days` is a valid PostgreSQL `DATE`, else `.error ()`. -/
 def checkedDate (days : Int) : Except Unit (Option Int) :=
   if isValidDate days then .ok (some days) else .error ()

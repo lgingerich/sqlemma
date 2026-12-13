@@ -696,14 +696,6 @@ theorem evalBagFilter_const {α : Type} (b : Multiset α) (v : Option Bool) :
       rcases v with _ | _ | _ <;> first | rfl | exact absurd rfl hv
     simp only [hok, hv, ↓reduceIte, Bool.false_eq_true, Multiset.filter_false]
 
-/-- Binding after a filter whose deterministic reading never fails passes the
-filtered bag on. -/
-theorem evalBagFilter_bind_ne_error {α β : Type} (b : Multiset α)
-    {f : α → Except Unit (Option Bool)} (hf : ∀ x, f x ≠ .error ()) (k : Multiset α → Outcomes β) :
-    (evalBagFilter b fun x => {f x}).bind k = k (b.filter fun x => isOkTrue (f x) = true) := by
-  have hno : ¬ ∃ x ∈ b, f x = .error () := fun ⟨x, _, h⟩ => hf x h
-  simp only [evalBagFilter_singleton, hno, ↓reduceIte, Outcomes.bind_pure]
-
 /-! ## A filter as a map -/
 
 private theorem evalListFilter_eq_join {α : Type} (F : α → Outcomes (Option Bool)) :

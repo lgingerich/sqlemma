@@ -361,17 +361,6 @@ theorem exceptDistinct_isExceptRep {s : Schema D} (ls rs : List (Row D s)) :
 
 /-! ## Agreement between `exec` and `eval` -/
 
-private theorem except_bind_mem_outcomes_bind {α β : Type} {x : Except Unit α} {ox : Outcomes α}
-    {f : α → Except Unit β} {F : α → Outcomes β}
-    (hx : x ∈ ox) (hf : ∀ a, f a ∈ F a) :
-    (x >>= f) ∈ Outcomes.bind ox F := by
-  cases x with
-  | error u =>
-    cases u
-    exact Or.inl ⟨rfl, hx⟩
-  | ok a =>
-    exact Or.inr ⟨a, hx, hf a⟩
-
 private theorem except_both_mem_outcomes_both {α β γ : Type}
     {rx : Except Unit α} {ox : Outcomes α} {ry : Except Unit β} {oy : Outcomes β}
     {g : α → β → Except Unit γ} {G : α → β → Outcomes γ}
@@ -388,11 +377,6 @@ private theorem except_both_mem_outcomes_both {α β γ : Type}
       exact ⟨.ok a, hx, .error (), hy, rfl⟩
     | ok b =>
       exact ⟨.ok a, hx, .ok b, hy, hg a b⟩
-
-/-- Reading the result of a bind is reading the result of its continuation. -/
-private theorem except_map_bind {α β γ : Type} (x : Except Unit α) (k : α → Except Unit β)
-    (f : β → γ) : (x >>= k).map f = x >>= fun a => (k a).map f := by
-  cases x <;> rfl
 
 /-- Agreement between an `exec` outcome (which may exhaust fuel or hit an
 uninterpreted opaque operator) and an `eval` outcome set: `.ok a` is in `ox`

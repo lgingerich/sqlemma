@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Core.Dialect
+public import Sqlemma.Dialects.Common
 
 /-!
 # The `DataFusion` dialect
@@ -66,6 +67,8 @@ Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
 namespace Sqlemma
 
 namespace DataFusion
+
+open Dialects
 
 /-- Session environment for `DataFusion` (`SPEC.md` §5). -/
 structure Env where
@@ -155,32 +158,6 @@ def Val : Ty → Type
   | .decimal128 => Decimal128
   | .date32 => Int32
   | .timestamp => Int64
-
-/-- Decidable identity on IEEE-754 `Float` via `Float.toBits` (exact bit-pattern
-equality, distinguishing `-0.0` from `+0.0`). -/
-def floatDecEq (x y : Float) : Decidable (x = y) :=
-  if h : x.toBits = y.toBits then
-    isTrue (by
-      cases x with | ofModel mx =>
-      cases y with | ofModel my =>
-      cases mx; cases my
-      simp only [Float.toBits] at h
-      subst h; rfl)
-  else
-    isFalse (fun heq => h (congrArg Float.toBits heq))
-
-/-- Decidable identity on IEEE-754 `Float32` via `Float32.toBits` (exact bit-pattern
-equality, distinguishing `-0.0` from `+0.0`). -/
-def float32DecEq (x y : Float32) : Decidable (x = y) :=
-  if h : x.toBits = y.toBits then
-    isTrue (by
-      cases x with | ofModel mx =>
-      cases y with | ofModel my =>
-      cases mx; cases my
-      simp only [Float32.toBits] at h
-      subst h; rfl)
-  else
-    isFalse (fun heq => h (congrArg Float32.toBits heq))
 
 instance valDecEq : (t : Ty) → DecidableEq (Val t)
   | .bool => inferInstanceAs (DecidableEq Bool)
@@ -282,13 +259,6 @@ def gkey : (t : Ty) → Val t → GKey t
   | .decimal128, v => Decimal128.normalize v
   | .date32, v => v
   | .timestamp, v => v
-
-/-- Lexicographic comparison of strings by Unicode scalar value. -/
-def cmpText : List Char → List Char → Ordering
-  | [], [] => .eq
-  | [], _ :: _ => .lt
-  | _ :: _, [] => .gt
-  | c :: cs, d :: ds => (compare c.val d.val).then (cmpText cs ds)
 
 /-- Total preorder on non-null `DataFusion` values (`ORDER BY` / `MIN` / `MAX`):
 booleans `FALSE < TRUE`, integers numerically, floats by `float32OrderKey`/`float64OrderKey`
@@ -653,16 +623,6 @@ def floatToIntTrunc (x : Float) : Option Int :=
         else sig >>> (52 - exp)
       some (if sign then -(Int.ofNat mag) else Int.ofNat mag)
 
-/-- ASCII uppercase conversion (`'a'..'z' → 'A'..'Z'`). -/
-def asciiUpper (s : String) : String :=
-  String.ofList (s.toList.map fun c =>
-    if 'a' ≤ c && c ≤ 'z' then Char.ofNat (c.toNat - 32) else c)
-
-/-- ASCII lowercase conversion (`'A'..'Z' → 'a'..'z'`). -/
-def asciiLower (s : String) : String :=
-  String.ofList (s.toList.map fun c =>
-    if 'A' ≤ c && c ≤ 'Z' then Char.ofNat (c.toNat + 32) else c)
-
 /-- Whether `cast src dst` is total (widening or identity, never fails). -/
 def isTotalCast (src dst : Ty) : Bool :=
   if src == dst then true
@@ -829,18 +789,8 @@ def evalCast : (src dst : Ty) → Val src → Except Unit (Option (Val dst))
 /-- An argument list for a `DataFusion` operator. -/
 abbrev Args (args : List Ty) := HList (fun t => Option (Val t)) args
 
-/-- Lift a strict unary function on non-null values to an argument list. -/
-def strict1 {a r : Ty} (f : Val a → Except Unit (Option (Val r))) :
-    Args [a] → Except Unit (Option (Val r))
-  | .cons none .nil => .ok none
-  | .cons (some x) .nil => f x
-
-/-- Lift a strict binary function on non-null values to an argument list. -/
-def strict2 {a b r : Ty} (f : Val a → Val b → Except Unit (Option (Val r))) :
-    Args [a, b] → Except Unit (Option (Val r))
-  | .cons none (.cons _ .nil) => .ok none
-  | .cons (some _) (.cons none .nil) => .ok none
-  | .cons (some x) (.cons (some y) .nil) => f x y
+abbrev strict1 {a r : Ty} := @Dialects.strict1 Ty Val a r
+abbrev strict2 {a b r : Ty} := @Dialects.strict2 Ty Val a b r
 
 /-- Scalar comparison order matching DataFusion 56 `datum.rs`: normalizes `-0.0` to `+0.0`
 on floats before comparing via `total_cmp`, and matches `cmp` on all other types. -/
@@ -1020,20 +970,6 @@ def aggOpDecEq {args : List Ty} {ret : Ty} (a b : AggOp args ret) : Decidable (a
 
 instance {args : List Ty} {ret : Ty} : DecidableEq (AggOp args ret) := aggOpDecEq
 
-/-- Count non-`NULL` values in a single-column argument list. -/
-def countNonNull {t : Ty} : List (Args [t]) → Nat
-  | [] => 0
-  | .cons none .nil :: xs => countNonNull xs
-  | .cons (some _) .nil :: xs => countNonNull xs + 1
-
-/-- Exact integer sum and non-`NULL` count of integer-valued arguments. -/
-def sumCountInt (w : IntTy) : List (Args [w.toTy]) → Int × Nat
-  | [] => (0, 0)
-  | .cons none .nil :: xs => sumCountInt w xs
-  | .cons (some x) .nil :: xs =>
-    let (s, n) := sumCountInt w xs
-    (intValToInt w x + s, n + 1)
-
 /-- Checked conversion of an integer sum to `Val (sumIntRet w)`. -/
 def checkedSumInt (w : IntTy) (s : Int) : Except Unit (Option (Val (sumIntRet w))) :=
   match w with
@@ -1074,22 +1010,13 @@ def widenFloat32Args (xs : List (Args [.float32])) : List (Args [.float64]) :=
     | .cons none .nil => .cons none .nil
     | .cons (some x) .nil => .cons (some x.toFloat) .nil
 
-/-- Fold non-`NULL` values of a single-column argument list with `pick`. -/
-def foldNonNull {t : Ty} (pick : Val t → Val t → Val t) : List (Args [t]) → Option (Val t)
-  | [] => none
-  | .cons none .nil :: xs => foldNonNull pick xs
-  | .cons (some x) .nil :: xs =>
-    match foldNonNull pick xs with
-    | none => some x
-    | some y => some (pick x y)
-
 /-- Evaluate a `DataFusion` aggregate function. -/
 def evalAgg {args : List Ty} {ret : Ty} (_ : Env) :
     AggOp args ret → List (Args args) → Except Unit (Option (Val ret))
   | .countStar, xs => .ok (some (Int64.ofInt (Int.ofNat xs.length)))
   | .count _, xs => .ok (some (Int64.ofInt (Int.ofNat (countNonNull xs))))
   | .sumInt w, xs =>
-    let (s, n) := sumCountInt w xs
+    let (s, n) := sumCountInt (intValToInt w) xs
     if n == 0 then .ok none else checkedSumInt w s
   | .sumFloat .f32, xs =>
     match sumCountFloat32 xs with
@@ -1103,7 +1030,7 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Env) :
     let (s, n) := sumCountDec xs
     if n == 0 then .ok none else Decimal128.checked s
   | .avgInt w, xs =>
-    let (s, n) := sumCountInt w xs
+    let (s, n) := sumCountInt (intValToInt w) xs
     if n == 0 then .ok none else .ok (some (intToFloat s / Float.ofNat n))
   | .avgFloat .f32, xs =>
     match sumCountFloat64 (widenFloat32Args xs) with

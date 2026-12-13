@@ -746,6 +746,8 @@ sqlemma/
 │   │   ├── ExecHoist.lean      -- exec_rename; hoisting keeps exec        proof
 │   │   └── ExecSound.lean      -- agreement, totality                      proof
 │   ├── Dialects/
+│   │   ├── Common.lean         -- shared dialect compute helpers           compute
+│   │   ├── CommonLawful.lean   -- shared dialect lawfulness proofs         proof
 │   │   ├── Postgres/
 │   │   │   ├── Like.lean       -- LIKE / ESCAPE NFA matcher                compute
 │   │   │   ├── Numeric.lean    -- exact arbitrary-precision NUMERIC        compute

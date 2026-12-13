@@ -119,34 +119,113 @@ impl EngineOutcome {
     }
 }
 
-/// Feature and semantic capability flags advertised by a [`SqlEngine`].
-#[allow(clippy::struct_excessive_bools)]
+/// How floating-point division by zero behaves in a SQL dialect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FloatDivByZero {
+    /// Raises a runtime error (e.g. PostgreSQL).
+    #[default]
+    Trap,
+    /// Produces IEEE-754 `Inf` / `NaN` without raising an error (e.g. `DataFusion`).
+    IeeeNonTrapping,
+}
+
+/// Pure SQL dialect capability flags advertised by a [`SqlEngine`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DialectCapabilities {
     /// Engine supports unsigned integer column types (`UInt8`..`UInt64`).
-    pub unsigned_ints: bool,
+    pub supports_unsigned_ints: bool,
     /// Engine supports 8-bit `TINYINT` / `Int8` column types and casts.
     pub supports_tinyint: bool,
     /// Engine's standard fixture registers the `double_i64` opaque scalar UDF.
     pub supports_opaque_udf: bool,
-    /// Floating-point division by zero produces IEEE-754 `Inf`/`NaN` instead of an error.
-    pub float_div_by_zero_non_trapping: bool,
-    /// Integer addition/subtraction/multiplication/negation wraps instead of trapping on overflow.
-    pub int_overflow_wrapping: bool,
-    /// Engine implements [`SqlEngine::query_unoptimized`].
-    pub supports_unoptimized: bool,
-    /// Engine implements [`SqlEngine::bisect_rules`].
-    pub supports_bisect: bool,
-    /// Engine implements [`SqlEngine::validate_builtin`].
-    pub supports_validate_builtin: bool,
-    /// Engine implements [`SqlEngine::falsify_rules`].
-    pub supports_rule_falsify: bool,
-    /// Engine implements [`SqlEngine::load_standard_fixture`].
-    pub supports_standard_fixture: bool,
-    /// Engine implements [`SqlEngine::load_tpch_fixture`].
-    pub supports_tpch_fixture: bool,
+    /// Floating-point division-by-zero semantics.
+    pub float_div_by_zero: FloatDivByZero,
     /// `sqllogictest` engine tag used to filter `onlyif`/`skipif` directives (e.g. `"postgresql"`).
     pub slt_engine_tag: &'static str,
+}
+
+impl DialectCapabilities {
+    /// Returns `true` when floating-point division by zero yields IEEE-754 `Inf`/`NaN` instead
+    /// of raising a runtime error.
+    pub const fn float_div_by_zero_non_trapping(self) -> bool {
+        matches!(self.float_div_by_zero, FloatDivByZero::IeeeNonTrapping)
+    }
+}
+
+/// Optional harness hooks supported by a [`SqlEngine`] implementation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EngineFeatures(u16);
+
+impl EngineFeatures {
+    /// No optional hooks supported.
+    pub const NONE: Self = Self(0);
+    /// Engine implements [`SqlEngine::load_standard_fixture`].
+    pub const STANDARD_FIXTURE: Self = Self(1 << 0);
+    /// Engine implements [`SqlEngine::load_tpch_fixture`].
+    pub const TPCH_FIXTURE: Self = Self(1 << 1);
+    /// Engine implements [`SqlEngine::query_unoptimized`].
+    pub const UNOPTIMIZED: Self = Self(1 << 2);
+    /// Engine implements [`SqlEngine::bisect_rules`].
+    pub const BISECT: Self = Self(1 << 3);
+    /// Engine implements [`SqlEngine::eval_sqlemma_exec`].
+    pub const SQLEMMA_EXEC: Self = Self(1 << 4);
+    /// Engine implements [`SqlEngine::rewrite_and_query`].
+    pub const REWRITE: Self = Self(1 << 5);
+    /// Engine implements [`SqlEngine::validate_builtin`].
+    pub const VALIDATE_BUILTIN: Self = Self(1 << 6);
+    /// Engine implements [`SqlEngine::falsify_rules`].
+    pub const RULE_FALSIFY: Self = Self(1 << 7);
+
+    /// Combine two feature sets.
+    #[must_use]
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Returns `true` when all flags in `other` are present in `self`.
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Engine implements [`SqlEngine::load_standard_fixture`].
+    pub const fn supports_standard_fixture(self) -> bool {
+        self.contains(Self::STANDARD_FIXTURE)
+    }
+
+    /// Engine implements [`SqlEngine::load_tpch_fixture`].
+    pub const fn supports_tpch_fixture(self) -> bool {
+        self.contains(Self::TPCH_FIXTURE)
+    }
+
+    /// Engine implements [`SqlEngine::query_unoptimized`].
+    pub const fn supports_unoptimized(self) -> bool {
+        self.contains(Self::UNOPTIMIZED)
+    }
+
+    /// Engine implements [`SqlEngine::bisect_rules`].
+    pub const fn supports_bisect(self) -> bool {
+        self.contains(Self::BISECT)
+    }
+
+    /// Engine implements [`SqlEngine::eval_sqlemma_exec`].
+    pub const fn supports_sqlemma_exec(self) -> bool {
+        self.contains(Self::SQLEMMA_EXEC)
+    }
+
+    /// Engine implements [`SqlEngine::rewrite_and_query`].
+    pub const fn supports_rewrite(self) -> bool {
+        self.contains(Self::REWRITE)
+    }
+
+    /// Engine implements [`SqlEngine::validate_builtin`].
+    pub const fn supports_validate_builtin(self) -> bool {
+        self.contains(Self::VALIDATE_BUILTIN)
+    }
+
+    /// Engine implements [`SqlEngine::falsify_rules`].
+    pub const fn supports_rule_falsify(self) -> bool {
+        self.contains(Self::RULE_FALSIFY)
+    }
 }
 
 /// Guarantee level requested when rewriting or falsifying rules via `sqlemma`.
@@ -154,6 +233,8 @@ pub struct DialectCapabilities {
 pub enum GuaranteeLevel {
     /// Strict bag equivalence, preserving runtime errors.
     Equiv,
+    /// Refinement preserving runtime errors while allowing non-deterministic tie-breaking.
+    Refines,
     /// Refinement that may remove runtime errors while preserving all non-erroring results.
     RefinesRemoveErr,
 }
@@ -163,6 +244,7 @@ impl GuaranteeLevel {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Equiv => "equiv",
+            Self::Refines => "refines",
             Self::RefinesRemoveErr => "refinesRemoveErr",
         }
     }
@@ -231,6 +313,8 @@ pub enum SqlemmaEvalOutcome {
     OpaqueSkipped,
     /// Lean `exec` ran out of fuel.
     OutOfFuel,
+    /// SQL planning or output schema mapping failed before lowering.
+    PlanError(String),
     /// Query could not be lowered to `sqlemma`'s IR.
     Unsupported(String),
 }
@@ -265,7 +349,9 @@ pub enum ValidateOutcome {
         trace_before_len: usize,
         trace_after_len: usize,
     },
-    /// Query could not be planned, optimized, or lowered.
+    /// SQL planning or built-in optimization failed before lowering.
+    PlanError(String),
+    /// Query could not be lowered to `sqlemma`'s IR.
     Unsupported(String),
 }
 
@@ -304,8 +390,13 @@ pub trait SqlEngine {
     /// `"datafusion"`).
     fn dialect(&self) -> &'static str;
 
-    /// Feature and semantic capabilities supported by this engine.
+    /// SQL dialect capabilities supported by this engine.
     fn capabilities(&self) -> DialectCapabilities;
+
+    /// Optional harness hooks supported by this engine.
+    fn features(&self) -> EngineFeatures {
+        EngineFeatures::NONE
+    }
 
     /// Reset all tables, views, and buffered session state to a clean empty database.
     fn reset(&mut self) -> Result<(), SqlEngineError>;
@@ -347,6 +438,7 @@ pub trait SqlEngine {
         &mut self,
         _sql: &str,
         _baseline_outcome: &EngineOutcome,
+        _ordered: bool,
     ) -> Result<BisectResult, SqlEngineError> {
         Err(SqlEngineError::UnsupportedOperation(format!(
             "{} does not support optimizer rule bisection",

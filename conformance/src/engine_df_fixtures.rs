@@ -132,113 +132,81 @@ fn format_f64_canonical(v: f64) -> String {
 /// Format an Arrow cell into a canonical `Option<String>` matching [`wire_cell_to_canonical`]
 /// for all `sqlemma` wire-supported types, with canonical `NaN` / `-0.0` normalization and a
 /// display fallback for extended Arrow types.
-#[allow(clippy::wildcard_enum_match_arm, clippy::too_many_lines)]
+#[allow(clippy::wildcard_enum_match_arm)]
 fn array_cell_to_canonical(array: &dyn Array, row: usize) -> Result<Option<String>, String> {
     if array.is_null(row) {
         return Ok(None);
     }
     let dt = array.data_type();
     let rendered = match dt {
-        DataType::Boolean => array
-            .as_any()
-            .downcast_ref::<BooleanArray>()
+        DataType::Boolean => downcast_array::<BooleanArray>(array, dt)
             .map(|a| format!("bool:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Int8 => array
-            .as_any()
-            .downcast_ref::<Int8Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::Int8 => downcast_array::<Int8Array>(array, dt)
             .map(|a| format!("int8:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Int16 => array
-            .as_any()
-            .downcast_ref::<Int16Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::Int16 => downcast_array::<Int16Array>(array, dt)
             .map(|a| format!("int16:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Int32 => array
-            .as_any()
-            .downcast_ref::<Int32Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::Int32 => downcast_array::<Int32Array>(array, dt)
             .map(|a| format!("int32:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Int64 => array
-            .as_any()
-            .downcast_ref::<Int64Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::Int64 => downcast_array::<Int64Array>(array, dt)
             .map(|a| format!("int64:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::UInt8 => array
-            .as_any()
-            .downcast_ref::<UInt8Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::UInt8 => downcast_array::<UInt8Array>(array, dt)
             .map(|a| format!("uint8:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::UInt16 => array
-            .as_any()
-            .downcast_ref::<UInt16Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::UInt16 => downcast_array::<UInt16Array>(array, dt)
             .map(|a| format!("uint16:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::UInt32 => array
-            .as_any()
-            .downcast_ref::<UInt32Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::UInt32 => downcast_array::<UInt32Array>(array, dt)
             .map(|a| format!("uint32:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::UInt64 => array
-            .as_any()
-            .downcast_ref::<UInt64Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::UInt64 => downcast_array::<UInt64Array>(array, dt)
             .map(|a| format!("uint64:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Float32 => array
-            .as_any()
-            .downcast_ref::<Float32Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::Float32 => downcast_array::<Float32Array>(array, dt)
             .map(|a| format_f32_canonical(a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Float64 => array
-            .as_any()
-            .downcast_ref::<Float64Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::Float64 => downcast_array::<Float64Array>(array, dt)
             .map(|a| format_f64_canonical(a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Utf8 => array
-            .as_any()
-            .downcast_ref::<StringArray>()
+            .map_err(|e| e.to_string())?,
+        DataType::Utf8 => downcast_array::<StringArray>(array, dt)
             .map(|a| format!("utf8:{:?}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::LargeUtf8 => array
-            .as_any()
-            .downcast_ref::<LargeStringArray>()
+            .map_err(|e| e.to_string())?,
+        DataType::LargeUtf8 => downcast_array::<LargeStringArray>(array, dt)
             .map(|a| format!("utf8:{:?}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Utf8View => array
-            .as_any()
-            .downcast_ref::<StringViewArray>()
+            .map_err(|e| e.to_string())?,
+        DataType::Utf8View => downcast_array::<StringViewArray>(array, dt)
             .map(|a| format!("utf8:{:?}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Decimal128(_, scale) => array
-            .as_any()
-            .downcast_ref::<Decimal128Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::Decimal128(_, scale) => downcast_array::<Decimal128Array>(array, dt)
             .map(|a| format!("dec({},s={scale})", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Date32 => array
-            .as_any()
-            .downcast_ref::<Date32Array>()
+            .map_err(|e| e.to_string())?,
+        DataType::Date32 => downcast_array::<Date32Array>(array, dt)
             .map(|a| format!("date32:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Timestamp(TimeUnit::Second, _) => array
-            .as_any()
-            .downcast_ref::<TimestampSecondArray>()
-            .map(|a| format!("timestamp:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Timestamp(TimeUnit::Millisecond, _) => array
-            .as_any()
-            .downcast_ref::<TimestampMillisecondArray>()
-            .map(|a| format!("timestamp:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Timestamp(TimeUnit::Microsecond, _) => array
-            .as_any()
-            .downcast_ref::<TimestampMicrosecondArray>()
-            .map(|a| format!("timestamp:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
-        DataType::Timestamp(TimeUnit::Nanosecond, _) => array
-            .as_any()
-            .downcast_ref::<TimestampNanosecondArray>()
-            .map(|a| format!("timestamp:{}", a.value(row)))
-            .ok_or_else(|| format!("downcast failed for {dt}"))?,
+            .map_err(|e| e.to_string())?,
+        DataType::Timestamp(TimeUnit::Second, _) => {
+            downcast_array::<TimestampSecondArray>(array, dt)
+                .map(|a| format!("timestamp:{}", a.value(row)))
+                .map_err(|e| e.to_string())?
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, _) => {
+            downcast_array::<TimestampMillisecondArray>(array, dt)
+                .map(|a| format!("timestamp:{}", a.value(row)))
+                .map_err(|e| e.to_string())?
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, _) => {
+            downcast_array::<TimestampMicrosecondArray>(array, dt)
+                .map(|a| format!("timestamp:{}", a.value(row)))
+                .map_err(|e| e.to_string())?
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, _) => {
+            downcast_array::<TimestampNanosecondArray>(array, dt)
+                .map(|a| format!("timestamp:{}", a.value(row)))
+                .map_err(|e| e.to_string())?
+        }
         _ => array_value_to_string(array, row)
             .map(|s| format!("{dt}:{s}"))
             .map_err(|e| e.to_string())?,

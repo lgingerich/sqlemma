@@ -859,7 +859,7 @@ sqlemma/
 │   ├── src/engine.rs           -- `SqlEngine` trait, `DialectCapabilities`, and normalized value/outcome model
 │   ├── src/engine_pg.rs        -- `PostgresEngine`: live PostgreSQL (`psql`) + `sqlemma-run` backend for `diff`
 │   ├── src/engine_df.rs        -- `DataFusionEngine`: live DataFusion + `sqlemma-api` backend (`--features datafusion`)
-│   ├── src/engine_df_fixtures.rs -- synthetic fixtures, TPC-H tables, and `sqllogictest` runner for `DataFusionEngine`
+│   ├── src/engine_df_fixtures.rs -- Arrow/TPC-H fixtures and canonical cell/row encoders for `DataFusionEngine`
 │   ├── src/diff.rs             -- unified multi-engine 3-way diff, opt-diff bisection, falsify, validate, TPC-H, SLT, and cross-engine runners
 │   ├── src/diff_gen.rs         -- unified capability-aware boundary, fuzz, chaos, error-free, and optimizer-probe generators
 │   ├── src/diff_pg.rs          -- `diff-pg`: opt-in live PostgreSQL differential & rewrite harness

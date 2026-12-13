@@ -68,7 +68,7 @@ impl SqlemmaOptimizerRule {
     ///
     /// Returns `Ok(None)` when the plan contains an unsupported Arrow type or correlated
     /// expression, or `Ok(Some((plan, norm, changed)))` otherwise.
-    pub(crate) fn optimize_with_client(
+    pub fn optimize_with_client(
         client: &mut Client,
         plan: &LogicalPlan,
         level: Guarantee,

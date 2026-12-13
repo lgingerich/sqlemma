@@ -69,7 +69,7 @@ pub enum OptDiffKind {
     SpuriousError,
     /// Baseline raised a runtime error, default succeeded (informational).
     ErrorRemoved,
-    /// Default panicked while baseline succeeded or errored cleanly.
+    /// Baseline or default panicked during planning or execution.
     Panic,
 }
 
@@ -205,11 +205,9 @@ pub struct TpchQueryResult {
 pub struct TpchReport {
     /// Per-query results.
     pub queries: Vec<TpchQueryResult>,
-    /// Soundness failures from `rewrite_and_query(Equiv)`.
+    /// Soundness failures from `rewrite_and_query(Equiv)` or baseline failures.
     pub sqlemma_failures: Vec<ThreeWayFailure>,
-    /// Discrepancy findings from `opt-diff` (baseline vs default).
-    pub opt_diff_findings: Vec<OptDiffFinding>,
-    /// Full `opt-diff` report across the TPC-H queries.
+    /// Full `opt-diff` report across the TPC-H queries (including `opt_diff.findings`).
     pub opt_diff: OptDiffReport,
 }
 
@@ -278,6 +276,10 @@ fn classify_opt_diff(
     ordered: bool,
 ) -> Option<OptDiffKind> {
     match (baseline, candidate) {
+        (EngineOutcome::Panic(_), _)
+        | (EngineOutcome::Rows { .. } | EngineOutcome::Error(_), EngineOutcome::Panic(_)) => {
+            Some(OptDiffKind::Panic)
+        }
         (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => {
             if outcomes_match_rows(baseline, candidate, ordered) {
                 None
@@ -287,13 +289,24 @@ fn classify_opt_diff(
         }
         (EngineOutcome::Rows { .. }, EngineOutcome::Error(_)) => Some(OptDiffKind::SpuriousError),
         (EngineOutcome::Error(_), EngineOutcome::Rows { .. }) => Some(OptDiffKind::ErrorRemoved),
-        (EngineOutcome::Rows { .. } | EngineOutcome::Error(_), EngineOutcome::Panic(_)) => {
-            Some(OptDiffKind::Panic)
-        }
         (EngineOutcome::Error(_), EngineOutcome::Error(_) | EngineOutcome::Unsupported(_))
         | (EngineOutcome::Rows { .. }, EngineOutcome::Unsupported(_))
-        | (EngineOutcome::Panic(_) | EngineOutcome::Unsupported(_), _) => None,
+        | (EngineOutcome::Unsupported(_), _) => None,
     }
+}
+
+/// Returns `true` when `candidate` exhibits a soundness or crash bug relative to `baseline`:
+/// wrong result (bag or ordered), spurious error on a succeeding baseline, or panic.
+#[cfg_attr(not(feature = "datafusion"), allow(dead_code))]
+pub(crate) fn is_opt_diff_bug(
+    baseline: &EngineOutcome,
+    candidate: &EngineOutcome,
+    ordered: bool,
+) -> bool {
+    matches!(
+        classify_opt_diff(baseline, candidate, ordered),
+        Some(OptDiffKind::WrongResult | OptDiffKind::SpuriousError | OptDiffKind::Panic)
+    )
 }
 
 fn compare_rewrite_outcome(
@@ -305,6 +318,7 @@ fn compare_rewrite_outcome(
     rebuilt_plan_debug: Option<&str>,
 ) -> Option<String> {
     match (baseline, rewritten) {
+        (EngineOutcome::Panic(p), _) => Some(format!("baseline panicked: {p}")),
         (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => {
             if outcomes_match_rows(baseline, rewritten, ordered) {
                 None
@@ -327,16 +341,17 @@ fn compare_rewrite_outcome(
             Some(format!("{label}-rewritten plan panicked: {msg}"))
         }
         (EngineOutcome::Error(err), EngineOutcome::Rows { rows, .. })
-            if guarantee == GuaranteeLevel::Equiv =>
+            if matches!(guarantee, GuaranteeLevel::Equiv | GuaranteeLevel::Refines) =>
         {
             Some(format!(
-                "base errored ({err}), but Equiv-rewritten plan succeeded ({} rows)",
+                "base errored ({err}), but {}-rewritten plan succeeded ({} rows)",
+                guarantee.as_str(),
                 rows.len()
             ))
         }
         (EngineOutcome::Error(_), EngineOutcome::Error(_) | EngineOutcome::Rows { .. })
         | (EngineOutcome::Rows { .. } | EngineOutcome::Error(_), EngineOutcome::Unsupported(_))
-        | (EngineOutcome::Panic(_) | EngineOutcome::Unsupported(_), _) => None,
+        | (EngineOutcome::Unsupported(_), _) => None,
     }
 }
 
@@ -380,7 +395,7 @@ fn check_rewrite_level<E: SqlEngine>(
             report.equiv_checked += 1;
             report.equiv_rewritten += usize::from(rewritten);
         }
-        GuaranteeLevel::RefinesRemoveErr => {
+        GuaranteeLevel::Refines | GuaranteeLevel::RefinesRemoveErr => {
             report.refines_checked += 1;
             report.refines_rewritten += usize::from(rewritten);
         }
@@ -433,7 +448,13 @@ pub fn run_three_way_suite<E: SqlEngine>(
     cases: &[UnifiedDiffCase],
     fuel: u64,
 ) -> Result<ThreeWayReport, SqlEngineError> {
-    let caps = engine.capabilities();
+    let features = engine.features();
+    if !features.supports_sqlemma_exec() && !features.supports_rewrite() {
+        return Err(SqlEngineError::UnsupportedOperation(format!(
+            "{} supports neither sqlemma exec nor rewrite-and-query for 3-way differential testing",
+            engine.name()
+        )));
+    }
     let mut report = ThreeWayReport {
         total: cases.len(),
         ..ThreeWayReport::default()
@@ -449,9 +470,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
             Err(err) => return Err(err),
         };
 
-        if let Some(SqlemmaEvalOutcome::Unsupported(ref msg)) = exec_eval
-            && (msg.starts_with("plan: ") || msg.starts_with("schema: "))
-        {
+        if let Some(SqlemmaEvalOutcome::PlanError(ref msg)) = exec_eval {
             report.plan_skipped += 1;
             report
                 .plan_skipped_cases
@@ -460,7 +479,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
         }
         report.planned += 1;
 
-        let baseline = if caps.supports_unoptimized {
+        let baseline = if features.supports_unoptimized() {
             engine.query_unoptimized(&case.sql)?
         } else {
             engine.query(&case.sql)?
@@ -536,21 +555,35 @@ pub fn run_three_way_suite<E: SqlEngine>(
                                 .to_owned(),
                         });
                     }
-                    if let EngineOutcome::Rows { rows, .. } = &baseline {
-                        if engine.is_expected_strict_error_diff(&case.sql)? {
-                            report.exec_strict_error_diffs += 1;
-                        } else {
+                    match &baseline {
+                        EngineOutcome::Rows { rows, .. } => {
+                            if engine.is_expected_strict_error_diff(&case.sql)? {
+                                report.exec_strict_error_diffs += 1;
+                            } else {
+                                report.failures.push(ThreeWayFailure {
+                                    case_name: case.name.clone(),
+                                    sql: case.sql.clone(),
+                                    check: "exec".to_owned(),
+                                    detail: format!(
+                                        "Lean exec returned RuntimeError, but {} succeeded with {} rows",
+                                        engine.name(),
+                                        rows.len()
+                                    ),
+                                });
+                            }
+                        }
+                        EngineOutcome::Panic(msg) => {
                             report.failures.push(ThreeWayFailure {
                                 case_name: case.name.clone(),
                                 sql: case.sql.clone(),
                                 check: "exec".to_owned(),
                                 detail: format!(
-                                    "Lean exec returned RuntimeError, but {} succeeded with {} rows",
-                                    engine.name(),
-                                    rows.len()
+                                    "Lean exec returned RuntimeError, but {} panicked: {msg}",
+                                    engine.name()
                                 ),
                             });
                         }
+                        EngineOutcome::Error(_) | EngineOutcome::Unsupported(_) => {}
                     }
                 }
                 SqlemmaEvalOutcome::OutOfFuel => {
@@ -561,7 +594,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
                         detail: "Lean exec returned OutOfFuel".to_owned(),
                     });
                 }
-                SqlemmaEvalOutcome::Unsupported(_) => {}
+                SqlemmaEvalOutcome::PlanError(_) | SqlemmaEvalOutcome::Unsupported(_) => {}
             }
         }
 
@@ -627,8 +660,8 @@ pub fn run_opt_diff_suite<E: SqlEngine>(
     engine: &mut E,
     cases: &[UnifiedDiffCase],
 ) -> Result<OptDiffReport, SqlEngineError> {
-    let caps = engine.capabilities();
-    if !caps.supports_unoptimized {
+    let features = engine.features();
+    if !features.supports_unoptimized() {
         return Err(SqlEngineError::UnsupportedOperation(format!(
             "{} does not support unoptimized baseline execution for opt-diff",
             engine.name()
@@ -670,11 +703,12 @@ pub fn run_opt_diff_suite<E: SqlEngine>(
                 });
             }
             Some(kind) => {
-                let bisection = if caps.supports_bisect {
-                    Some(engine.bisect_rules(&case.sql, &base_res)?)
-                } else {
-                    None
-                };
+                let bisection =
+                    if features.supports_bisect() && !matches!(base_res, EngineOutcome::Panic(_)) {
+                        Some(engine.bisect_rules(&case.sql, &base_res, case.ordered)?)
+                    } else {
+                        None
+                    };
                 report.findings.push(OptDiffFinding {
                     case_name: case.name.clone(),
                     sql: case.sql.clone(),
@@ -840,13 +874,12 @@ pub fn run_validate_suite<E: SqlEngine>(
                 report.validated += 1;
                 report.unknown += 1;
             }
-            Ok(ValidateOutcome::Unsupported(msg)) => {
-                if msg.starts_with("plan: ") || msg.starts_with("optimize: ") {
-                    report.plan_skipped += 1;
-                } else {
-                    report.planned += 1;
-                    report.unsupported_skipped += 1;
-                }
+            Ok(ValidateOutcome::PlanError(_)) => {
+                report.plan_skipped += 1;
+            }
+            Ok(ValidateOutcome::Unsupported(_)) => {
+                report.planned += 1;
+                report.unsupported_skipped += 1;
             }
             Err(SqlEngineError::UnsupportedOperation(_)) => {
                 return Err(SqlEngineError::UnsupportedOperation(format!(
@@ -893,13 +926,101 @@ fn slt_applies_to_engine(conditions: &[Condition], engine_tag: &str) -> bool {
 
 fn extract_target_ident(tokens: &[&str], pos: usize) -> Option<String> {
     let tok = tokens.get(pos)?;
-    let cleaned = tok
+    let before_paren = tok.split('(').next().unwrap_or(tok);
+    let cleaned = before_paren
         .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .to_ascii_lowercase();
     if cleaned.is_empty() {
         None
     } else {
         Some(cleaned)
+    }
+}
+
+fn skip_if_exists(tokens: &[&str], mut pos: usize) -> usize {
+    if tokens
+        .get(pos)
+        .is_some_and(|t| t.eq_ignore_ascii_case("IF"))
+    {
+        pos += 1;
+        if tokens
+            .get(pos)
+            .is_some_and(|t| t.eq_ignore_ascii_case("NOT"))
+        {
+            pos += 1;
+        }
+        if tokens
+            .get(pos)
+            .is_some_and(|t| t.eq_ignore_ascii_case("EXISTS"))
+        {
+            pos += 1;
+        }
+    }
+    pos
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SltStmtAction {
+    /// Apply DDL/DML to the engine; on failure, poison the target table (if identified).
+    ApplyDdl(Option<String>),
+    /// Safe no-op (e.g., `CREATE INDEX` / `DROP INDEX`).
+    Skip,
+    /// Unmodeled mutating/DDL statement; poison the target table (if identified).
+    Poison(Option<String>),
+}
+
+fn classify_slt_statement(sql: &str) -> SltStmtAction {
+    let tokens: Vec<&str> = sql.split_whitespace().collect();
+    let kw0 = tokens.first().map_or_default(|s| s.to_ascii_uppercase());
+    let kw1 = tokens.get(1).map_or_default(|s| s.to_ascii_uppercase());
+
+    match kw0.as_str() {
+        "CREATE" => {
+            let mut pos = 1;
+            if tokens.get(pos).is_some_and(|t| {
+                t.eq_ignore_ascii_case("TEMP") || t.eq_ignore_ascii_case("TEMPORARY")
+            }) {
+                pos += 1;
+            }
+            let obj = tokens.get(pos).map_or_default(|s| s.to_ascii_uppercase());
+            match obj.as_str() {
+                "TABLE" => {
+                    let target_pos = skip_if_exists(&tokens, pos + 1);
+                    SltStmtAction::ApplyDdl(extract_target_ident(&tokens, target_pos))
+                }
+                "INDEX" | "UNIQUE" => SltStmtAction::Skip,
+                _ => {
+                    let target_pos = skip_if_exists(&tokens, pos + 1);
+                    SltStmtAction::Poison(extract_target_ident(&tokens, target_pos))
+                }
+            }
+        }
+        "DROP" => match kw1.as_str() {
+            "TABLE" => {
+                let target_pos = skip_if_exists(&tokens, 2);
+                SltStmtAction::ApplyDdl(extract_target_ident(&tokens, target_pos))
+            }
+            "INDEX" => SltStmtAction::Skip,
+            _ => {
+                let target_pos = skip_if_exists(&tokens, 2);
+                SltStmtAction::Poison(extract_target_ident(&tokens, target_pos))
+            }
+        },
+        "INSERT" => {
+            let target_pos = tokens
+                .iter()
+                .enumerate()
+                .skip(1)
+                .find(|(_, t)| t.eq_ignore_ascii_case("INTO"))
+                .map_or(2, |(idx, _)| idx + 1);
+            SltStmtAction::ApplyDdl(extract_target_ident(&tokens, target_pos))
+        }
+        "UPDATE" => SltStmtAction::Poison(extract_target_ident(&tokens, 1)),
+        "DELETE" => {
+            let pos = if kw1 == "FROM" { 2 } else { 1 };
+            SltStmtAction::Poison(extract_target_ident(&tokens, pos))
+        }
+        _ => SltStmtAction::Poison(extract_target_ident(&tokens, 2)),
     }
 }
 
@@ -928,6 +1049,13 @@ pub fn run_slt_suite<E: SqlEngine>(
     max_per_file: Option<usize>,
     fuel: u64,
 ) -> Result<SltReport, SqlEngineError> {
+    let features = engine.features();
+    if !features.supports_unoptimized() && !features.supports_rewrite() {
+        return Err(SqlEngineError::UnsupportedOperation(format!(
+            "{} supports neither unoptimized baseline execution nor rewrite-and-query for sqllogictest replay",
+            engine.name()
+        )));
+    }
     let caps = engine.capabilities();
     let tag = if caps.slt_engine_tag.is_empty() {
         "postgresql"
@@ -938,9 +1066,9 @@ pub fn run_slt_suite<E: SqlEngine>(
 
     for rel_path in files {
         let full_path = suite_root.join(rel_path);
-        let Ok(records) = read_file(&full_path) else {
-            continue;
-        };
+        let records = read_file(&full_path).map_err(|e| {
+            SqlEngineError::Engine(format!("failed to read {}: {e}", full_path.display()))
+        })?;
         report.files += 1;
         engine.reset()?;
 
@@ -961,40 +1089,21 @@ pub fn run_slt_suite<E: SqlEngine>(
                 RecordKind::Statement {
                     sql,
                     expect_ok: true,
-                } => {
-                    let tokens: Vec<&str> = sql.split_whitespace().collect();
-                    let kw0 = tokens.first().map_or_default(|s| s.to_ascii_uppercase());
-                    let kw1 = tokens.get(1).map_or_default(|s| s.to_ascii_uppercase());
-
-                    match (kw0.as_str(), kw1.as_str()) {
-                        ("CREATE" | "DROP", "TABLE") | ("INSERT", _) => {
-                            if engine.apply_ddl(&sql).is_err()
-                                && let Some(tbl) = extract_target_ident(&tokens, 2)
-                            {
-                                poisoned.insert(tbl);
-                            }
-                        }
-                        ("CREATE", "INDEX" | "UNIQUE") | ("DROP", "INDEX") => {
-                            // Indexes do not modify table contents; safe to skip.
-                        }
-                        ("UPDATE", _) => {
-                            if let Some(tbl) = extract_target_ident(&tokens, 1) {
-                                poisoned.insert(tbl);
-                            }
-                        }
-                        ("DELETE", _) => {
-                            let pos = if kw1 == "FROM" { 2 } else { 1 };
-                            if let Some(tbl) = extract_target_ident(&tokens, pos) {
-                                poisoned.insert(tbl);
-                            }
-                        }
-                        _ => {
-                            if let Some(tbl) = extract_target_ident(&tokens, 2) {
-                                poisoned.insert(tbl);
-                            }
+                } => match classify_slt_statement(&sql) {
+                    SltStmtAction::ApplyDdl(target) => {
+                        if engine.apply_ddl(&sql).is_err()
+                            && let Some(tbl) = target
+                        {
+                            poisoned.insert(tbl);
                         }
                     }
-                }
+                    SltStmtAction::Skip => {}
+                    SltStmtAction::Poison(target) => {
+                        if let Some(tbl) = target {
+                            poisoned.insert(tbl);
+                        }
+                    }
+                },
                 RecordKind::Query(q) => {
                     if let Some(cap) = max_per_file
                         && file_checked >= cap
@@ -1007,12 +1116,12 @@ pub fn run_slt_suite<E: SqlEngine>(
                         continue;
                     }
 
-                    let base_res = if caps.supports_unoptimized {
+                    let base_res = if features.supports_unoptimized() {
                         engine.query_unoptimized(&q.sql)?
                     } else {
                         engine.query(&q.sql)?
                     };
-                    let def_res = if caps.supports_unoptimized {
+                    let def_res = if features.supports_unoptimized() {
                         engine.query(&q.sql)?
                     } else {
                         base_res.clone()
@@ -1031,15 +1140,17 @@ pub fn run_slt_suite<E: SqlEngine>(
                     report.queries_checked += 1;
 
                     // Check 1: opt-diff (when engine supports unoptimized baseline)
-                    if caps.supports_unoptimized {
+                    if features.supports_unoptimized() {
                         match classify_opt_diff(&base_res, &def_res, false) {
                             None => {}
                             Some(OptDiffKind::ErrorRemoved) => {
                                 report.opt_diff_error_removed += 1;
                             }
                             Some(kind) => {
-                                let bisection = if caps.supports_bisect {
-                                    Some(engine.bisect_rules(&q.sql, &base_res)?)
+                                let bisection = if features.supports_bisect()
+                                    && !matches!(base_res, EngineOutcome::Panic(_))
+                                {
+                                    Some(engine.bisect_rules(&q.sql, &base_res, false)?)
                                 } else {
                                     None
                                 };
@@ -1154,8 +1265,9 @@ pub fn load_official_tpch_queries(tpc_root: &Path) -> Result<Vec<UnifiedDiffCase
 }
 
 /// Run the TPC-H suite (either the 8 smoke queries when `smoke_only == true` or all 22 official
-/// queries from `tpc_root/resources/sql/tpch/{1..22}.sql`) on `engine`, executing both
-/// `rewrite_and_query(Equiv)` and `opt-diff` (when supported).
+/// queries from `tpc_root/resources/sql/tpch/{1..22}.sql`) on `engine`, executing each query's
+/// baseline once and checking both `opt-diff` (when supported) and `rewrite_and_query(Equiv)`.
+#[allow(clippy::too_many_lines)]
 pub fn run_tpch_suite<E: SqlEngine>(
     engine: &mut E,
     tpc_root: &Path,
@@ -1163,41 +1275,85 @@ pub fn run_tpch_suite<E: SqlEngine>(
     fuel: u64,
 ) -> Result<TpchReport, SqlEngineError> {
     engine.load_tpch_fixture()?;
-    let caps = engine.capabilities();
+    let features = engine.features();
     let queries = if smoke_only {
         tpch_smoke_queries()
     } else {
         load_official_tpch_queries(tpc_root)?
     };
 
-    let opt_diff = if caps.supports_unoptimized {
-        run_opt_diff_suite(engine, &queries)?
-    } else {
-        OptDiffReport {
+    let mut report = TpchReport {
+        opt_diff: OptDiffReport {
             total: queries.len(),
             ..OptDiffReport::default()
-        }
-    };
-    let finding_names: HashSet<String> = opt_diff
-        .findings
-        .iter()
-        .map(|f| f.case_name.clone())
-        .collect();
-
-    let mut report = TpchReport {
-        opt_diff_findings: opt_diff.findings.clone(),
-        opt_diff,
+        },
         ..TpchReport::default()
     };
 
     for case in &queries {
-        let base_res = if caps.supports_unoptimized {
+        let base_res = if features.supports_unoptimized() {
             engine.query_unoptimized(&case.sql)?
         } else {
             engine.query(&case.sql)?
         };
-        let rows = base_res.row_count().unwrap_or(0);
 
+        if matches!(base_res, EngineOutcome::Error(_) | EngineOutcome::Panic(_)) {
+            report.sqlemma_failures.push(ThreeWayFailure {
+                case_name: case.name.clone(),
+                sql: case.sql.clone(),
+                check: "tpch(baseline)".to_owned(),
+                detail: format!("baseline failed: {}", base_res.short_summary()),
+            });
+        }
+
+        let mut opt_diff_ok = true;
+        if features.supports_unoptimized() {
+            let def_res = engine.query(&case.sql)?;
+            if matches!(
+                (&base_res, &def_res),
+                (EngineOutcome::Error(_), EngineOutcome::Error(_))
+            ) {
+                report.opt_diff.plan_skipped += 1;
+            } else {
+                report.opt_diff.checked += 1;
+                match classify_opt_diff(&base_res, &def_res, case.ordered) {
+                    None => {
+                        report.opt_diff.matches += 1;
+                    }
+                    Some(OptDiffKind::ErrorRemoved) => {
+                        report.opt_diff.error_removed += 1;
+                        report.opt_diff.error_removed_cases.push(OptDiffFinding {
+                            case_name: case.name.clone(),
+                            sql: case.sql.clone(),
+                            kind: OptDiffKind::ErrorRemoved,
+                            baseline_outcome: base_res.short_summary(),
+                            default_outcome: def_res.short_summary(),
+                            bisection: None,
+                        });
+                    }
+                    Some(kind) => {
+                        opt_diff_ok = false;
+                        let bisection = if features.supports_bisect()
+                            && !matches!(base_res, EngineOutcome::Panic(_))
+                        {
+                            Some(engine.bisect_rules(&case.sql, &base_res, case.ordered)?)
+                        } else {
+                            None
+                        };
+                        report.opt_diff.findings.push(OptDiffFinding {
+                            case_name: case.name.clone(),
+                            sql: case.sql.clone(),
+                            kind,
+                            baseline_outcome: base_res.short_summary(),
+                            default_outcome: def_res.short_summary(),
+                            bisection,
+                        });
+                    }
+                }
+            }
+        }
+
+        let rows = base_res.row_count().unwrap_or(0);
         let trace_len = match engine.rewrite_and_query(&case.sql, GuaranteeLevel::Equiv, fuel) {
             Ok(RewriteCheckOutcome::Checked {
                 outcome,
@@ -1239,7 +1395,7 @@ pub fn run_tpch_suite<E: SqlEngine>(
             name: case.name.clone(),
             rows,
             trace_len,
-            opt_diff_ok: !finding_names.contains(&case.name),
+            opt_diff_ok,
         });
     }
 
@@ -1254,7 +1410,7 @@ pub fn format_tpch_report(label: &str, report: &TpchReport) -> String {
         "[{label}] queries={} sqlemma_failures={} opt_diff_findings={}",
         report.queries.len(),
         report.sqlemma_failures.len(),
-        report.opt_diff_findings.len()
+        report.opt_diff.findings.len()
     );
     for q in &report.queries {
         let _ = writeln!(
@@ -1266,7 +1422,7 @@ pub fn format_tpch_report(label: &str, report: &TpchReport) -> String {
     for f in &report.sqlemma_failures {
         let _ = writeln!(out, "  FAIL [{}] {} | {}", f.check, f.case_name, f.detail);
     }
-    for f in &report.opt_diff_findings {
+    for f in &report.opt_diff.findings {
         let bisect = f
             .bisection
             .as_ref()
@@ -1383,12 +1539,13 @@ pub fn format_cross_engine_report(label: &str, report: &CrossEngineReport) -> St
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{BisectStage, DialectCapabilities};
+    use crate::engine::{BisectStage, DialectCapabilities, EngineFeatures};
 
     struct MockEngine {
         engine_name: &'static str,
         rows: Vec<Vec<Option<String>>>,
         base_rows: Vec<Vec<Option<String>>>,
+        features: EngineFeatures,
     }
 
     impl SqlEngine for MockEngine {
@@ -1402,11 +1559,13 @@ mod tests {
 
         fn capabilities(&self) -> DialectCapabilities {
             DialectCapabilities {
-                supports_unoptimized: true,
-                supports_bisect: true,
                 slt_engine_tag: "postgresql",
                 ..DialectCapabilities::default()
             }
+        }
+
+        fn features(&self) -> EngineFeatures {
+            self.features
         }
 
         fn reset(&mut self) -> Result<(), SqlEngineError> {
@@ -1435,6 +1594,7 @@ mod tests {
             &mut self,
             _sql: &str,
             _baseline_outcome: &EngineOutcome,
+            _ordered: bool,
         ) -> Result<BisectResult, SqlEngineError> {
             Ok(BisectResult {
                 stage: BisectStage::Logical,
@@ -1450,11 +1610,13 @@ mod tests {
             engine_name: "eng_a",
             rows: vec![vec![Some("1".to_owned())]],
             base_rows: vec![vec![Some("2".to_owned())]],
+            features: EngineFeatures::UNOPTIMIZED.with(EngineFeatures::BISECT),
         };
         let mut eng_b = MockEngine {
             engine_name: "eng_b",
             rows: vec![vec![Some("2".to_owned())]],
             base_rows: vec![vec![Some("2".to_owned())]],
+            features: EngineFeatures::UNOPTIMIZED.with(EngineFeatures::BISECT),
         };
         let cases = vec![UnifiedDiffCase::new("c1", "SELECT 1")];
 
@@ -1474,5 +1636,108 @@ mod tests {
             assert_eq!(r.findings.len(), 1);
             assert_eq!(r.matches, 0);
         }
+    }
+
+    #[test]
+    fn baseline_panic_is_flagged_in_opt_diff_and_rewrite() {
+        let panic = EngineOutcome::Panic("boom".to_owned());
+        let ok = EngineOutcome::Rows {
+            rows: vec![vec![Some("1".to_owned())]],
+            types: vec!["int32".to_owned()],
+        };
+        let err = EngineOutcome::Error("div0".to_owned());
+
+        assert_eq!(
+            classify_opt_diff(&panic, &ok, false),
+            Some(OptDiffKind::Panic)
+        );
+        assert_eq!(
+            classify_opt_diff(&panic, &err, false),
+            Some(OptDiffKind::Panic)
+        );
+        assert_eq!(
+            classify_opt_diff(&panic, &panic, false),
+            Some(OptDiffKind::Panic)
+        );
+
+        let msg = compare_rewrite_outcome(&panic, &ok, GuaranteeLevel::Equiv, false, "equiv", None);
+        assert!(msg.is_some());
+        assert!(
+            msg.as_deref()
+                .is_some_and(|m| m.contains("baseline panicked: boom"))
+        );
+    }
+
+    #[test]
+    fn guarantee_refines_flags_error_removal() {
+        let err = EngineOutcome::Error("division by zero".to_owned());
+        let ok = EngineOutcome::Rows {
+            rows: vec![vec![Some("1".to_owned())]],
+            types: vec!["int32".to_owned()],
+        };
+
+        assert!(
+            compare_rewrite_outcome(&err, &ok, GuaranteeLevel::Equiv, false, "equiv", None)
+                .is_some()
+        );
+        assert!(
+            compare_rewrite_outcome(&err, &ok, GuaranteeLevel::Refines, false, "refines", None)
+                .is_some()
+        );
+        assert!(
+            compare_rewrite_outcome(
+                &err,
+                &ok,
+                GuaranteeLevel::RefinesRemoveErr,
+                false,
+                "refinesRemoveErr",
+                None
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn slt_classifier_extracts_target_idents_across_ddl_forms() {
+        assert_eq!(
+            classify_slt_statement("CREATE TABLE t1(a INT)"),
+            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+        );
+        assert_eq!(
+            classify_slt_statement("CREATE TABLE IF NOT EXISTS t1 (a INT)"),
+            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+        );
+        assert_eq!(
+            classify_slt_statement("CREATE TEMP TABLE t1 (a INT)"),
+            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+        );
+        assert_eq!(
+            classify_slt_statement("DROP TABLE IF EXISTS t1"),
+            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+        );
+        assert_eq!(
+            classify_slt_statement("INSERT INTO t1(a,b) VALUES (1,2)"),
+            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn unsupported_engines_fail_fast_instead_of_vacuous_pass() {
+        let mut bare = MockEngine {
+            engine_name: "bare",
+            rows: vec![],
+            base_rows: vec![],
+            features: EngineFeatures::NONE,
+        };
+        let cases = vec![UnifiedDiffCase::new("c1", "SELECT 1")];
+
+        assert!(matches!(
+            run_three_way_suite(&mut bare, &cases, 60),
+            Err(SqlEngineError::UnsupportedOperation(_))
+        ));
+        assert!(matches!(
+            run_slt_suite(&mut bare, Path::new("."), &[], None, 60),
+            Err(SqlEngineError::UnsupportedOperation(_))
+        ));
     }
 }

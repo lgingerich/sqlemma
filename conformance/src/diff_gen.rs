@@ -438,7 +438,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<UnifiedDiffCase> {
     specs
         .iter()
         .filter(|s| {
-            (!s.needs_unsigned || caps.unsigned_ints)
+            (!s.needs_unsigned || caps.supports_unsigned_ints)
                 && (!s.needs_tinyint || caps.supports_tinyint)
                 && (!s.needs_opaque_udf || caps.supports_opaque_udf)
         })
@@ -792,7 +792,7 @@ fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
         9 => match rng.gen_range(3) {
             0 => {
                 let pred = gen_pred_for_table(rng, "t_ints", 1);
-                if caps.unsigned_ints && caps.supports_tinyint {
+                if caps.supports_unsigned_ints && caps.supports_tinyint {
                     format!(
                         "SELECT CAST(CAST(i8 AS SMALLINT) AS BIGINT) AS c1, CAST(CAST(u8 AS INT UNSIGNED) AS DOUBLE) AS c2 FROM t_ints WHERE {pred}"
                     )
@@ -1097,14 +1097,14 @@ fn gen_error_free_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
         // 0: IEEE-754 float arithmetic (including / 0.0 when non-trapping)
         0 => {
             let e1 =
-                gen_error_free_float_expr(rng, "f64", 2, caps.float_div_by_zero_non_trapping);
+                gen_error_free_float_expr(rng, "f64", 2, caps.float_div_by_zero_non_trapping());
             let cmp = gen_chaos_cmp(rng);
             format!("SELECT id, {e1} AS c1 FROM t_floats WHERE (f64 {cmp} 0.0) OR f64 IS NULL")
         }
         // 1: Float32 arithmetic & comparisons
         1 => {
             let cmp = gen_chaos_cmp(rng);
-            if caps.float_div_by_zero_non_trapping {
+            if caps.float_div_by_zero_non_trapping() {
                 format!(
                     "SELECT id, (f32 / CAST(0.0 AS FLOAT)) AS c1, (f32 + CAST(1.0 AS FLOAT)) AS c2 FROM t_floats WHERE f32 {cmp} CAST(0.0 AS FLOAT)"
                 )
@@ -1117,7 +1117,7 @@ fn gen_error_free_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
         // 2: CASE / COALESCE / NULLIF over floats and ints (all error-free)
         2 => match rng.gen_range(2) {
             0 => {
-                if caps.float_div_by_zero_non_trapping {
+                if caps.float_div_by_zero_non_trapping() {
                     "SELECT id, CASE WHEN f64 > 0.0 THEN f64 / 0.0 ELSE COALESCE(f64, -1.0) END AS c1 FROM t_floats".to_owned()
                 } else {
                     "SELECT id, CASE WHEN f64 > 0.0 THEN f64 + 1.0 ELSE COALESCE(f64, -1.0) END AS c1 FROM t_floats".to_owned()
@@ -1136,7 +1136,7 @@ fn gen_error_free_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
                 }
             }
             1 => {
-                if caps.unsigned_ints && caps.supports_tinyint {
+                if caps.supports_unsigned_ints && caps.supports_tinyint {
                     "SELECT CAST(u8 AS SMALLINT UNSIGNED) AS c1, CAST(u16 AS INT UNSIGNED) AS c2, CAST(u32 AS BIGINT UNSIGNED) AS c3 FROM t_ints".to_owned()
                 } else {
                     "SELECT CAST(i16 AS BIGINT) AS c1, CAST(i32 AS DOUBLE) AS c2 FROM t_ints"
@@ -1878,20 +1878,14 @@ pub fn tpch_smoke_queries() -> Vec<UnifiedDiffCase> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::FloatDivByZero;
 
     fn full_caps() -> DialectCapabilities {
         DialectCapabilities {
-            unsigned_ints: true,
+            supports_unsigned_ints: true,
             supports_tinyint: true,
             supports_opaque_udf: true,
-            float_div_by_zero_non_trapping: true,
-            int_overflow_wrapping: true,
-            supports_unoptimized: true,
-            supports_bisect: true,
-            supports_validate_builtin: true,
-            supports_rule_falsify: true,
-            supports_standard_fixture: true,
-            supports_tpch_fixture: true,
+            float_div_by_zero: FloatDivByZero::IeeeNonTrapping,
             slt_engine_tag: "postgresql",
         }
     }

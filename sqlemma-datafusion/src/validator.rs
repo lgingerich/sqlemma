@@ -40,11 +40,12 @@ impl TranslationValidator {
     }
 
     /// Check whether `before` and `after` are certified bag-equivalent under `DataFusion`
-    /// semantics.
-    pub fn check_equiv(
-        &mut self,
+    /// semantics using a caller-owned [`Client`].
+    pub fn check_equiv_with_client(
+        client: &mut Client,
         before: &LogicalPlan,
         after: &LogicalPlan,
+        fuel: u64,
     ) -> Result<ValidationReport, AdapterError> {
         let mut ctx = TranslationContext::new();
         let (before_json, mut constraints) = lower_plan(&mut ctx, before)?;
@@ -55,13 +56,21 @@ impl TranslationValidator {
             }
         }
 
-        let res = self
-            .client
-            .check_equiv(&constraints, &before_json, &after_json, self.fuel)?;
+        let res = client.check_equiv(&constraints, &before_json, &after_json, fuel)?;
         Ok(ValidationReport {
             result: res.result,
             trace_before: res.trace_a,
             trace_after: res.trace_b,
         })
+    }
+
+    /// Check whether `before` and `after` are certified bag-equivalent under `DataFusion`
+    /// semantics.
+    pub fn check_equiv(
+        &mut self,
+        before: &LogicalPlan,
+        after: &LogicalPlan,
+    ) -> Result<ValidationReport, AdapterError> {
+        Self::check_equiv_with_client(&mut self.client, before, after, self.fuel)
     }
 }

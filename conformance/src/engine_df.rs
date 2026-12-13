@@ -22,13 +22,15 @@ use sqlemma_client::{
     Client, EquivResult, ExecOutcome, Guarantee, Path as PlanPath, PlanJson, Step, TableData,
 };
 use sqlemma_datafusion::{
-    AdapterError, TranslationContext, arrow_to_wire_ty, lower_plan, reconstruct_plan,
+    AdapterError, SqlemmaOptimizerRule, TranslationContext, TranslationValidator, arrow_to_wire_ty,
+    lower_plan, reconstruct_plan,
 };
 
+use crate::diff::is_opt_diff_bug;
 use crate::engine::{
-    BisectResult, BisectStage, DialectCapabilities, EngineOutcome, GuaranteeLevel,
-    RewriteCheckOutcome, RuleFalsifyCaseResult, RuleFalsifyMoveOutcome, SqlEngine, SqlEngineError,
-    SqlemmaEvalOutcome, ValidateOutcome,
+    BisectResult, BisectStage, DialectCapabilities, EngineFeatures, EngineOutcome, FloatDivByZero,
+    GuaranteeLevel, RewriteCheckOutcome, RuleFalsifyCaseResult, RuleFalsifyMoveOutcome, SqlEngine,
+    SqlEngineError, SqlemmaEvalOutcome, ValidateOutcome,
 };
 use crate::engine_df_fixtures::{
     FixtureBundle, record_batches_to_engine_outcome, record_batches_to_wire_rows,
@@ -210,19 +212,14 @@ async fn execute_plan_catch_panic(ctx: &SessionContext, plan: LogicalPlan) -> En
     }
 }
 
-/// Returns `true` when `candidate` exhibits a soundness or crash bug relative to `baseline`:
-/// wrong result bag, spurious error on a succeeding baseline, or panic.
-fn is_optimizer_bug(baseline: &EngineOutcome, candidate: &EngineOutcome) -> bool {
-    match (baseline, candidate) {
-        (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => !baseline.bags_equal(candidate),
-        (EngineOutcome::Rows { .. }, EngineOutcome::Error(_) | EngineOutcome::Panic(_))
-        | (EngineOutcome::Error(_), EngineOutcome::Panic(_)) => true,
-        (
-            EngineOutcome::Error(_),
-            EngineOutcome::Rows { .. } | EngineOutcome::Error(_) | EngineOutcome::Unsupported(_),
-        )
-        | (EngineOutcome::Rows { .. }, EngineOutcome::Unsupported(_))
-        | (EngineOutcome::Panic(_) | EngineOutcome::Unsupported(_), _) => false,
+fn map_adapter_err(err: AdapterError) -> SqlEngineError {
+    match err {
+        AdapterError::Client(e) => SqlEngineError::Api(e.to_string()),
+        other @ (AdapterError::UnsupportedType(_)
+        | AdapterError::UnsupportedExpr(_)
+        | AdapterError::SchemaMismatch(_)
+        | AdapterError::Reconstruction(_)
+        | AdapterError::DataFusion(_)) => SqlEngineError::Engine(other.to_string()),
     }
 }
 
@@ -393,6 +390,7 @@ pub fn walk_plan_paths(plan: &PlanJson) -> Vec<PlanPath> {
 fn to_client_guarantee(g: GuaranteeLevel) -> Guarantee {
     match g {
         GuaranteeLevel::Equiv => Guarantee::Equiv,
+        GuaranteeLevel::Refines => Guarantee::Refines,
         GuaranteeLevel::RefinesRemoveErr => Guarantee::RefinesRemoveErr,
     }
 }
@@ -400,7 +398,8 @@ fn to_client_guarantee(g: GuaranteeLevel) -> Guarantee {
 fn from_client_guarantee(g: Guarantee) -> GuaranteeLevel {
     match g {
         Guarantee::Equiv => GuaranteeLevel::Equiv,
-        Guarantee::Refines | Guarantee::RefinesRemoveErr => GuaranteeLevel::RefinesRemoveErr,
+        Guarantee::Refines => GuaranteeLevel::Refines,
+        Guarantee::RefinesRemoveErr => GuaranteeLevel::RefinesRemoveErr,
     }
 }
 
@@ -544,20 +543,27 @@ impl SqlEngine for DataFusionEngine {
     }
 
     fn capabilities(&self) -> DialectCapabilities {
-        let has_api = self.client.is_some();
         DialectCapabilities {
-            unsigned_ints: true,
+            supports_unsigned_ints: true,
             supports_tinyint: true,
             supports_opaque_udf: true,
-            float_div_by_zero_non_trapping: true,
-            int_overflow_wrapping: true,
-            supports_unoptimized: true,
-            supports_bisect: true,
-            supports_validate_builtin: has_api,
-            supports_rule_falsify: has_api,
-            supports_standard_fixture: true,
-            supports_tpch_fixture: true,
+            float_div_by_zero: FloatDivByZero::IeeeNonTrapping,
             slt_engine_tag: "postgresql",
+        }
+    }
+
+    fn features(&self) -> EngineFeatures {
+        let base = EngineFeatures::STANDARD_FIXTURE
+            .with(EngineFeatures::TPCH_FIXTURE)
+            .with(EngineFeatures::UNOPTIMIZED)
+            .with(EngineFeatures::BISECT);
+        if self.client.is_some() {
+            base.with(EngineFeatures::SQLEMMA_EXEC)
+                .with(EngineFeatures::REWRITE)
+                .with(EngineFeatures::VALIDATE_BUILTIN)
+                .with(EngineFeatures::RULE_FALSIFY)
+        } else {
+            base
         }
     }
 
@@ -575,12 +581,14 @@ impl SqlEngine for DataFusionEngine {
         if trimmed.is_empty() {
             return Ok(());
         }
-        let raw = self.raw_ctx.clone();
         let base = self.baseline_ctx.clone();
         let def = self.ctx.clone();
         let stmt = trimmed.to_owned();
-        self.rt.block_on(async move {
-            for target in [&raw, &base, &def] {
+        // Execute DDL/DML on `baseline_ctx` and `ctx` (not `raw_ctx`, which has 0 logical
+        // optimizer rules and cannot execute e.g. `INSERT INTO ... SELECT DISTINCT ...`), then
+        // mirror the resulting registered `TableProvider`s and UDFs into a fresh `raw_ctx`.
+        let synced_raw = self.rt.block_on(async move {
+            for target in [&base, &def] {
                 let df = target
                     .sql(&stmt)
                     .await
@@ -590,8 +598,9 @@ impl SqlEngine for DataFusionEngine {
                     .await
                     .map_err(|e| SqlEngineError::Engine(e.to_string()))?;
             }
-            Ok::<(), SqlEngineError>(())
+            clone_context_with_rules(&base, vec![], safe_physical_rules()).await
         })?;
+        self.raw_ctx = synced_raw;
         self.wire_tables_dirty = true;
         Ok(())
     }
@@ -621,6 +630,7 @@ impl SqlEngine for DataFusionEngine {
         &mut self,
         sql: &str,
         baseline_outcome: &EngineOutcome,
+        ordered: bool,
     ) -> Result<BisectResult, SqlEngineError> {
         let template_ctx = self.ctx.clone();
         let sql_owned = sql.to_owned();
@@ -636,12 +646,12 @@ impl SqlEngine for DataFusionEngine {
             let log_only_ctx =
                 clone_context_with_rules(&template_ctx, def_log.clone(), base_phys.clone()).await?;
             let log_only_res = execute_sql_catch_panic(&log_only_ctx, &sql_owned).await;
-            let log_only_bug = is_optimizer_bug(&base_out, &log_only_res);
+            let log_only_bug = is_opt_diff_bug(&base_out, &log_only_res, ordered);
 
             let phys_only_ctx =
                 clone_context_with_rules(&template_ctx, base_log.clone(), def_phys.clone()).await?;
             let phys_only_res = execute_sql_catch_panic(&phys_only_ctx, &sql_owned).await;
-            let phys_only_bug = is_optimizer_bug(&base_out, &phys_only_res);
+            let phys_only_bug = is_opt_diff_bug(&base_out, &phys_only_res, ordered);
 
             let stage = match (log_only_bug, phys_only_bug) {
                 (true, false) => BisectStage::Logical,
@@ -669,7 +679,7 @@ impl SqlEngine for DataFusionEngine {
                         clone_context_with_rules(&template_ctx, candidate_log, base_phys.clone())
                             .await?;
                     let res = execute_sql_catch_panic(&ctx, &sql_owned).await;
-                    if is_optimizer_bug(&base_out, &res) {
+                    if is_opt_diff_bug(&base_out, &res, ordered) {
                         culprits.push(target_name.to_owned());
                     }
                 }
@@ -690,7 +700,7 @@ impl SqlEngine for DataFusionEngine {
                         clone_context_with_rules(&template_ctx, base_log.clone(), candidate_phys)
                             .await?;
                     let res = execute_sql_catch_panic(&ctx, &sql_owned).await;
-                    if is_optimizer_bug(&base_out, &res) {
+                    if is_opt_diff_bug(&base_out, &res, ordered) {
                         culprits.push(target_name.to_owned());
                     }
                 }
@@ -716,7 +726,7 @@ impl SqlEngine for DataFusionEngine {
                         clone_context_with_rules(&template_ctx, reduced_log, phys_for_log.clone())
                             .await?;
                     let res = execute_sql_catch_panic(&ctx, &sql_owned).await;
-                    if !is_optimizer_bug(&base_out, &res) {
+                    if !is_opt_diff_bug(&base_out, &res, ordered) {
                         culprits.push(omit_name.to_owned());
                     }
                 }
@@ -740,7 +750,7 @@ impl SqlEngine for DataFusionEngine {
                         clone_context_with_rules(&template_ctx, log_for_phys.clone(), reduced_phys)
                             .await?;
                     let res = execute_sql_catch_panic(&ctx, &sql_owned).await;
-                    if !is_optimizer_bug(&base_out, &res) {
+                    if !is_opt_diff_bug(&base_out, &res, ordered) {
                         culprits.push(omit_name.to_owned());
                     }
                 }
@@ -777,7 +787,7 @@ impl SqlEngine for DataFusionEngine {
             .block_on(self.raw_ctx.state().create_logical_plan(sql))
         {
             Ok(plan) => plan,
-            Err(err) => return Ok(SqlemmaEvalOutcome::Unsupported(format!("plan: {err}"))),
+            Err(err) => return Ok(SqlemmaEvalOutcome::PlanError(err.to_string())),
         };
         let wire_schema: Vec<String> = match unoptimized
             .schema()
@@ -787,13 +797,16 @@ impl SqlEngine for DataFusionEngine {
             .collect()
         {
             Ok(schema) => schema,
-            Err(err) => return Ok(SqlemmaEvalOutcome::Unsupported(format!("schema: {err}"))),
+            Err(err) => return Ok(SqlemmaEvalOutcome::PlanError(err.to_string())),
         };
 
         let mut tctx = TranslationContext::new();
         let (plan_json, _constraints) = match lower_plan(&mut tctx, &unoptimized) {
             Ok(pair) => pair,
-            Err(err) => return Ok(SqlemmaEvalOutcome::Unsupported(err.to_string())),
+            Err(AdapterError::UnsupportedType(msg) | AdapterError::UnsupportedExpr(msg)) => {
+                return Ok(SqlemmaEvalOutcome::Unsupported(msg));
+            }
+            Err(err) => return Err(map_adapter_err(err)),
         };
         let has_opaque = value_has_opaque(plan_json.as_value());
 
@@ -832,37 +845,26 @@ impl SqlEngine for DataFusionEngine {
             Err(err) => return Ok(RewriteCheckOutcome::Unsupported(format!("plan: {err}"))),
         };
 
-        let mut tctx = TranslationContext::new();
-        let (plan_json, constraints) = match lower_plan(&mut tctx, &unoptimized) {
-            Ok(pair) => pair,
-            Err(AdapterError::UnsupportedType(msg) | AdapterError::UnsupportedExpr(msg)) => {
-                return Ok(RewriteCheckOutcome::Unsupported(msg));
-            }
-            Err(err) => return Err(SqlEngineError::Engine(err.to_string())),
-        };
-
-        let client = self.require_client()?;
-        let norm = client
-            .normalize(
-                &constraints,
-                &plan_json,
+        let opt_res = {
+            let client = self.require_client()?;
+            SqlemmaOptimizerRule::optimize_with_client(
+                client,
+                &unoptimized,
                 to_client_guarantee(guarantee),
                 fuel,
             )
-            .map_err(|e| SqlEngineError::Api(e.to_string()))?;
-
-        let has_opaque = value_has_opaque(norm.plan.as_value());
-        let rewritten = !norm.trace.is_empty() && norm.plan != plan_json;
-        let trace_len = norm.trace.len();
-        let error_free = norm.analyses.error_free;
-
-        let target_plan = if rewritten {
-            reconstruct_plan(&tctx, &norm.plan, unoptimized.schema().as_ref())
-                .map_err(|e| SqlEngineError::Engine(format!("reconstruct_plan failed: {e}")))?
-        } else {
-            unoptimized
+            .map_err(map_adapter_err)?
         };
 
+        let Some((target_plan, norm, rewritten)) = opt_res else {
+            return Ok(RewriteCheckOutcome::Unsupported(
+                "unsupported Arrow type or expression".to_owned(),
+            ));
+        };
+
+        let has_opaque = value_has_opaque(norm.plan.as_value());
+        let trace_len = norm.trace.len();
+        let error_free = norm.analyses.error_free;
         let rebuilt_plan_debug = if rewritten {
             Some(target_plan.display_indent().to_string())
         } else {
@@ -892,42 +894,30 @@ impl SqlEngine for DataFusionEngine {
             .block_on(self.raw_ctx.state().create_logical_plan(sql))
         {
             Ok(plan) => plan,
-            Err(err) => return Ok(ValidateOutcome::Unsupported(format!("plan: {err}"))),
+            Err(err) => return Ok(ValidateOutcome::PlanError(err.to_string())),
         };
         let df_optimized = match self.ctx.state().optimize(&unoptimized) {
             Ok(plan) => plan,
-            Err(err) => return Ok(ValidateOutcome::Unsupported(format!("optimize: {err}"))),
+            Err(err) => return Ok(ValidateOutcome::PlanError(err.to_string())),
         };
-
-        let mut tctx = TranslationContext::new();
-        let (before_json, mut constraints) = match lower_plan(&mut tctx, &unoptimized) {
-            Ok(pair) => pair,
-            Err(AdapterError::UnsupportedType(msg) | AdapterError::UnsupportedExpr(msg)) => {
-                return Ok(ValidateOutcome::Unsupported(msg));
-            }
-            Err(err) => return Err(SqlEngineError::Engine(err.to_string())),
-        };
-        let (after_json, after_constraints) = match lower_plan(&mut tctx, &df_optimized) {
-            Ok(pair) => pair,
-            Err(AdapterError::UnsupportedType(msg) | AdapterError::UnsupportedExpr(msg)) => {
-                return Ok(ValidateOutcome::Unsupported(msg));
-            }
-            Err(err) => return Err(SqlEngineError::Engine(err.to_string())),
-        };
-        for c in after_constraints {
-            if !constraints.contains(&c) {
-                constraints.push(c);
-            }
-        }
 
         let client = self.require_client()?;
-        let res = client
-            .check_equiv(&constraints, &before_json, &after_json, fuel)
-            .map_err(|e| SqlEngineError::Api(e.to_string()))?;
+        let report = match TranslationValidator::check_equiv_with_client(
+            client,
+            &unoptimized,
+            &df_optimized,
+            fuel,
+        ) {
+            Ok(r) => r,
+            Err(AdapterError::UnsupportedType(msg) | AdapterError::UnsupportedExpr(msg)) => {
+                return Ok(ValidateOutcome::Unsupported(msg));
+            }
+            Err(err) => return Err(map_adapter_err(err)),
+        };
 
-        let trace_before_len = res.trace_a.len();
-        let trace_after_len = res.trace_b.len();
-        Ok(match res.result {
+        let trace_before_len = report.trace_before.len();
+        let trace_after_len = report.trace_after.len();
+        Ok(match report.result {
             EquivResult::Equal => ValidateOutcome::Equal {
                 trace_before_len,
                 trace_after_len,
@@ -958,14 +948,15 @@ impl SqlEngine for DataFusionEngine {
         let mut tctx = TranslationContext::new();
         let (plan_json, constraints) = match lower_plan(&mut tctx, &unoptimized) {
             Ok(pair) => pair,
-            Err(err) => {
+            Err(AdapterError::UnsupportedType(msg) | AdapterError::UnsupportedExpr(msg)) => {
                 return Ok(RuleFalsifyCaseResult {
                     planned: false,
-                    original: EngineOutcome::Unsupported(err.to_string()),
+                    original: EngineOutcome::Unsupported(msg),
                     paths_expanded: 0,
                     moves: Vec::new(),
                 });
             }
+            Err(err) => return Err(map_adapter_err(err)),
         };
 
         let original = self.rt.block_on(execute_plan_catch_panic(
@@ -1049,15 +1040,20 @@ mod tests {
         assert_eq!(engine.dialect(), "datafusion");
 
         let caps = engine.capabilities();
-        assert!(caps.unsigned_ints);
-        assert!(caps.float_div_by_zero_non_trapping);
-        assert!(caps.int_overflow_wrapping);
-        assert!(caps.supports_unoptimized);
-        assert!(caps.supports_bisect);
-        assert!(caps.supports_standard_fixture);
-        assert!(caps.supports_tpch_fixture);
-        assert!(!caps.supports_validate_builtin);
-        assert!(!caps.supports_rule_falsify);
+        assert!(caps.supports_unsigned_ints);
+        assert!(caps.supports_tinyint);
+        assert!(caps.supports_opaque_udf);
+        assert!(caps.float_div_by_zero_non_trapping());
+
+        let features = engine.features();
+        assert!(features.supports_unoptimized());
+        assert!(features.supports_bisect());
+        assert!(features.supports_standard_fixture());
+        assert!(features.supports_tpch_fixture());
+        assert!(!features.supports_sqlemma_exec());
+        assert!(!features.supports_rewrite());
+        assert!(!features.supports_validate_builtin());
+        assert!(!features.supports_rule_falsify());
 
         assert!(engine.load_standard_fixture().is_ok());
 

@@ -28,7 +28,7 @@ use conformance::diff_gen::{
 };
 use conformance::diff_pg::{self, DiffCase, DiffSuite, PsqlOracle};
 use conformance::diff_pg_regress::{self, RegressFindingKind};
-use conformance::engine::{DialectCapabilities, SqlEngine};
+use conformance::engine::{DialectCapabilities, FloatDivByZero, SqlEngine};
 #[cfg(feature = "datafusion")]
 use conformance::engine_df::DataFusionEngine;
 use conformance::engine_pg::PostgresEngine;
@@ -645,18 +645,16 @@ fn datafusion_feature_error() -> anyhow::Error {
 
 fn intersect_caps(a: DialectCapabilities, b: DialectCapabilities) -> DialectCapabilities {
     DialectCapabilities {
-        unsigned_ints: a.unsigned_ints && b.unsigned_ints,
+        supports_unsigned_ints: a.supports_unsigned_ints && b.supports_unsigned_ints,
         supports_tinyint: a.supports_tinyint && b.supports_tinyint,
         supports_opaque_udf: a.supports_opaque_udf && b.supports_opaque_udf,
-        float_div_by_zero_non_trapping: a.float_div_by_zero_non_trapping
-            && b.float_div_by_zero_non_trapping,
-        int_overflow_wrapping: a.int_overflow_wrapping && b.int_overflow_wrapping,
-        supports_unoptimized: a.supports_unoptimized && b.supports_unoptimized,
-        supports_bisect: a.supports_bisect && b.supports_bisect,
-        supports_validate_builtin: a.supports_validate_builtin && b.supports_validate_builtin,
-        supports_rule_falsify: a.supports_rule_falsify && b.supports_rule_falsify,
-        supports_standard_fixture: a.supports_standard_fixture && b.supports_standard_fixture,
-        supports_tpch_fixture: a.supports_tpch_fixture && b.supports_tpch_fixture,
+        float_div_by_zero: if a.float_div_by_zero_non_trapping()
+            && b.float_div_by_zero_non_trapping()
+        {
+            FloatDivByZero::IeeeNonTrapping
+        } else {
+            FloatDivByZero::Trap
+        },
         slt_engine_tag: a.slt_engine_tag,
     }
 }
@@ -685,11 +683,31 @@ fn execute_cross_engine<A: SqlEngine, B: SqlEngine>(
     b: &mut B,
     args: &DiffArgs,
 ) -> Result<bool> {
+    if a.name() != b.name() {
+        bail!(
+            "cross-engine diff between `{}` and `{}` is not supported yet: \
+             their cell-encoding formats differ (canonical cross-engine cell normalization is required)",
+            a.name(),
+            b.name()
+        );
+    }
+    let feat_a = a.features();
+    let feat_b = b.features();
+    if feat_a.supports_standard_fixture() != feat_b.supports_standard_fixture() {
+        bail!(
+            "cross-engine diff requires matching standard fixture support: \
+             `{}` (standard_fixture={}) vs `{}` (standard_fixture={})",
+            a.name(),
+            feat_a.supports_standard_fixture(),
+            b.name(),
+            feat_b.supports_standard_fixture()
+        );
+    }
     let caps = intersect_caps(a.capabilities(), b.capabilities());
-    if a.capabilities().supports_standard_fixture {
+    if feat_a.supports_standard_fixture() {
         a.load_standard_fixture()?;
     }
-    if b.capabilities().supports_standard_fixture {
+    if feat_b.supports_standard_fixture() {
         b.load_standard_fixture()?;
     }
     let cases = collect_cross_engine_cases(args, caps);
@@ -705,9 +723,10 @@ fn execute_single_suite<E: SqlEngine>(
     args: &DiffArgs,
 ) -> Result<bool> {
     let caps = engine.capabilities();
+    let features = engine.features();
     match suite {
         UnifiedSuite::Boundary => {
-            if caps.supports_standard_fixture {
+            if features.supports_standard_fixture() {
                 engine.load_standard_fixture()?;
             }
             let cases = boundary_cases(caps);
@@ -716,7 +735,7 @@ fn execute_single_suite<E: SqlEngine>(
             Ok(report.failures.is_empty())
         }
         UnifiedSuite::Fuzz => {
-            if caps.supports_standard_fixture {
+            if features.supports_standard_fixture() {
                 engine.load_standard_fixture()?;
             }
             let cases = generate_fuzz_cases(caps, args.seed, args.count);
@@ -726,7 +745,7 @@ fn execute_single_suite<E: SqlEngine>(
             Ok(report.failures.is_empty())
         }
         UnifiedSuite::Chaos => {
-            if caps.supports_standard_fixture {
+            if features.supports_standard_fixture() {
                 engine.load_standard_fixture()?;
             }
             let cases = generate_chaos_cases(caps, args.seed, args.count);
@@ -736,7 +755,7 @@ fn execute_single_suite<E: SqlEngine>(
             Ok(report.failures.is_empty())
         }
         UnifiedSuite::ErrorFree => {
-            if caps.supports_standard_fixture {
+            if features.supports_standard_fixture() {
                 engine.load_standard_fixture()?;
             }
             let cases = generate_error_free_cases(caps, args.seed, args.count);
@@ -746,7 +765,7 @@ fn execute_single_suite<E: SqlEngine>(
             Ok(report.failures.is_empty())
         }
         UnifiedSuite::OptDiff => {
-            if caps.supports_standard_fixture {
+            if features.supports_standard_fixture() {
                 engine.load_standard_fixture()?;
             }
             let mut cases = boundary_cases(caps);
@@ -757,7 +776,7 @@ fn execute_single_suite<E: SqlEngine>(
             Ok(report.findings.is_empty())
         }
         UnifiedSuite::Probes => {
-            if caps.supports_standard_fixture {
+            if features.supports_standard_fixture() {
                 engine.load_standard_fixture()?;
             }
             let cases = targeted_optimizer_bug_probes(caps);
@@ -766,7 +785,7 @@ fn execute_single_suite<E: SqlEngine>(
             Ok(report.findings.is_empty())
         }
         UnifiedSuite::Falsify => {
-            if caps.supports_standard_fixture {
+            if features.supports_standard_fixture() {
                 engine.load_standard_fixture()?;
             }
             let mut cases = boundary_cases(caps);
@@ -776,7 +795,7 @@ fn execute_single_suite<E: SqlEngine>(
             Ok(report.failures.is_empty())
         }
         UnifiedSuite::Validate => {
-            if caps.supports_standard_fixture {
+            if features.supports_standard_fixture() {
                 engine.load_standard_fixture()?;
             }
             let mut cases = boundary_cases(caps);
@@ -789,7 +808,7 @@ fn execute_single_suite<E: SqlEngine>(
             let tpc_root = Path::new(CRATE_DIR).join(TPC_ROOT);
             let report = diff::run_tpch_suite(engine, &tpc_root, false, args.fuel)?;
             print!("{}", format_tpch_report("tpch-22", &report));
-            Ok(report.sqlemma_failures.is_empty() && report.opt_diff_findings.is_empty())
+            Ok(report.sqlemma_failures.is_empty() && report.opt_diff.findings.is_empty())
         }
         UnifiedSuite::Slt => {
             let crate_dir = Path::new(CRATE_DIR);
@@ -807,28 +826,32 @@ fn execute_single_suite<E: SqlEngine>(
         }
         UnifiedSuite::All => {
             let mut ok = true;
-            for sub in [
-                UnifiedSuite::Boundary,
-                UnifiedSuite::Fuzz,
-                UnifiedSuite::Chaos,
-                UnifiedSuite::ErrorFree,
-            ] {
-                ok &= execute_single_suite(engine, sub, args)?;
+            if features.supports_sqlemma_exec() || features.supports_rewrite() {
+                for sub in [
+                    UnifiedSuite::Boundary,
+                    UnifiedSuite::Fuzz,
+                    UnifiedSuite::Chaos,
+                    UnifiedSuite::ErrorFree,
+                ] {
+                    ok &= execute_single_suite(engine, sub, args)?;
+                }
             }
-            if caps.supports_unoptimized {
+            if features.supports_unoptimized() {
                 ok &= execute_single_suite(engine, UnifiedSuite::OptDiff, args)?;
                 ok &= execute_single_suite(engine, UnifiedSuite::Probes, args)?;
             }
-            if caps.supports_rule_falsify {
+            if features.supports_rule_falsify() {
                 ok &= execute_single_suite(engine, UnifiedSuite::Falsify, args)?;
             }
-            if caps.supports_validate_builtin {
+            if features.supports_validate_builtin() {
                 ok &= execute_single_suite(engine, UnifiedSuite::Validate, args)?;
             }
-            if caps.supports_tpch_fixture {
+            if features.supports_tpch_fixture() {
                 ok &= execute_single_suite(engine, UnifiedSuite::Tpch, args)?;
             }
-            ok &= execute_single_suite(engine, UnifiedSuite::Slt, args)?;
+            if features.supports_unoptimized() || features.supports_rewrite() {
+                ok &= execute_single_suite(engine, UnifiedSuite::Slt, args)?;
+            }
             Ok(ok)
         }
     }

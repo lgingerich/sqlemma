@@ -368,7 +368,7 @@ fn tpch_full_22_queries_sqlemma_and_opt_diff() -> TestResult {
         "TPC-H 22 SqlemmaOptimizerRule failures:\n{summary}"
     );
     assert!(
-        report.opt_diff_findings.is_empty(),
+        report.opt_diff.findings.is_empty(),
         "TPC-H 22 opt-diff findings:\n{summary}"
     );
     Ok(())

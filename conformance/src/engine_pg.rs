@@ -7,31 +7,35 @@
 use std::path::PathBuf;
 
 use crate::diff_pg::{DiffCase, DiffPgError, PgOracle, PgOutcome, PsqlOracle};
-use crate::engine::{DialectCapabilities, EngineOutcome, SqlEngine, SqlEngineError};
+use crate::engine::{
+    DialectCapabilities, EngineFeatures, EngineOutcome, FloatDivByZero, SqlEngine, SqlEngineError,
+};
 
-/// Live PostgreSQL engine adapter wrapping [`PsqlOracle`].
-pub struct PostgresEngine {
-    oracle: PsqlOracle,
+/// Live PostgreSQL engine adapter wrapping a [`PgOracle`] (defaulting to [`PsqlOracle`]).
+pub struct PostgresEngine<O = PsqlOracle> {
+    oracle: O,
     setup_stmts: Vec<String>,
 }
 
-impl PostgresEngine {
+impl PostgresEngine<PsqlOracle> {
     /// Create a [`PostgresEngine`] invoking the `psql` binary at `psql` against `url`.
     pub fn new(psql: PathBuf, url: String) -> Self {
         Self::from_oracle(PsqlOracle::new(psql, url))
     }
 
-    /// Wrap an existing [`PsqlOracle`].
-    pub fn from_oracle(oracle: PsqlOracle) -> Self {
+    /// Warn on `stderr` if the target PostgreSQL database does not use C/POSIX collation.
+    pub fn warn_if_non_c_locale(&self) {
+        self.oracle.warn_if_non_c_locale();
+    }
+}
+
+impl<O> PostgresEngine<O> {
+    /// Wrap an existing [`PgOracle`].
+    pub fn from_oracle(oracle: O) -> Self {
         Self {
             oracle,
             setup_stmts: Vec::new(),
         }
-    }
-
-    /// Warn on `stderr` if the target PostgreSQL database does not use C/POSIX collation.
-    pub fn warn_if_non_c_locale(&self) {
-        self.oracle.warn_if_non_c_locale();
     }
 
     /// Return the currently buffered DDL/DML setup statements.
@@ -48,7 +52,7 @@ fn map_diff_pg_error(err: DiffPgError) -> SqlEngineError {
     }
 }
 
-impl SqlEngine for PostgresEngine {
+impl<O: PgOracle> SqlEngine for PostgresEngine<O> {
     fn name(&self) -> &'static str {
         "postgres"
     }
@@ -59,19 +63,16 @@ impl SqlEngine for PostgresEngine {
 
     fn capabilities(&self) -> DialectCapabilities {
         DialectCapabilities {
-            unsigned_ints: false,
+            supports_unsigned_ints: false,
             supports_tinyint: false,
             supports_opaque_udf: false,
-            float_div_by_zero_non_trapping: false,
-            int_overflow_wrapping: false,
-            supports_unoptimized: false,
-            supports_bisect: false,
-            supports_validate_builtin: false,
-            supports_rule_falsify: false,
-            supports_standard_fixture: false,
-            supports_tpch_fixture: false,
+            float_div_by_zero: FloatDivByZero::Trap,
             slt_engine_tag: "postgresql",
         }
+    }
+
+    fn features(&self) -> EngineFeatures {
+        EngineFeatures::NONE
     }
 
     fn reset(&mut self) -> Result<(), SqlEngineError> {
@@ -81,10 +82,26 @@ impl SqlEngine for PostgresEngine {
 
     fn apply_ddl(&mut self, sql: &str) -> Result<(), SqlEngineError> {
         let trimmed = sql.trim();
-        if !trimmed.is_empty() {
-            self.setup_stmts.push(trimmed.to_owned());
+        if trimmed.is_empty() {
+            return Ok(());
         }
-        Ok(())
+        // Dry-run the DDL/DML inside a rolled-back transaction before buffering it so
+        // callers (such as SLT replay) learn immediately when setup fails.
+        let case = DiffCase {
+            name: String::from("engine_pg_ddl_check"),
+            setup: self.setup_stmts.clone(),
+            query: trimmed.to_owned(),
+            ordered: false,
+            expect_error_free: false,
+            params: Vec::new(),
+        };
+        match self.oracle.run_case(&case).map_err(map_diff_pg_error)? {
+            PgOutcome::Rows(_) => {
+                self.setup_stmts.push(trimmed.to_owned());
+                Ok(())
+            }
+            PgOutcome::Error(msg) => Err(SqlEngineError::Engine(msg)),
+        }
     }
 
     fn query(&mut self, sql: &str) -> Result<EngineOutcome, SqlEngineError> {
@@ -110,6 +127,23 @@ impl SqlEngine for PostgresEngine {
 mod tests {
     use super::*;
 
+    struct MockPgOracle {
+        fail_if_contains: &'static str,
+    }
+
+    impl PgOracle for MockPgOracle {
+        fn run_case(&mut self, case: &DiffCase) -> Result<PgOutcome, DiffPgError> {
+            if !self.fail_if_contains.is_empty() && case.query.contains(self.fail_if_contains) {
+                Ok(PgOutcome::Error(format!(
+                    "syntax error near {}",
+                    case.query
+                )))
+            } else {
+                Ok(PgOutcome::Rows(Vec::new()))
+            }
+        }
+    }
+
     #[test]
     fn postgres_engine_metadata_and_capabilities() {
         let engine = PostgresEngine::new(PathBuf::from("psql"), "postgres://localhost/test".into());
@@ -117,25 +151,36 @@ mod tests {
         assert_eq!(engine.dialect(), "postgres");
 
         let caps = engine.capabilities();
-        assert!(!caps.unsigned_ints);
-        assert!(!caps.float_div_by_zero_non_trapping);
-        assert!(!caps.int_overflow_wrapping);
-        assert!(!caps.supports_unoptimized);
-        assert!(!caps.supports_bisect);
-        assert!(!caps.supports_validate_builtin);
-        assert!(!caps.supports_rule_falsify);
-        assert!(!caps.supports_standard_fixture);
-        assert!(!caps.supports_tpch_fixture);
+        assert!(!caps.supports_unsigned_ints);
+        assert!(!caps.supports_tinyint);
+        assert!(!caps.supports_opaque_udf);
+        assert!(!caps.float_div_by_zero_non_trapping());
+        assert_eq!(caps.slt_engine_tag, "postgresql");
+
+        let features = engine.features();
+        assert!(!features.supports_unoptimized());
+        assert!(!features.supports_bisect());
+        assert!(!features.supports_sqlemma_exec());
+        assert!(!features.supports_rewrite());
+        assert!(!features.supports_validate_builtin());
+        assert!(!features.supports_rule_falsify());
+        assert!(!features.supports_standard_fixture());
+        assert!(!features.supports_tpch_fixture());
     }
 
     #[test]
-    fn postgres_engine_buffers_ddl_and_resets() {
-        let mut engine =
-            PostgresEngine::new(PathBuf::from("psql"), "postgres://localhost/test".into());
+    fn postgres_engine_validates_buffers_ddl_and_resets() {
+        let mut engine = PostgresEngine::from_oracle(MockPgOracle {
+            fail_if_contains: "BAD_SYNTAX",
+        });
         assert_eq!(engine.setup_stmts(), &[] as &[String]);
 
         assert!(engine.apply_ddl("  CREATE TABLE t(x INT)  ").is_ok());
         assert!(engine.apply_ddl("   ").is_ok());
+        assert!(matches!(
+            engine.apply_ddl("CREATE TABLE BAD_SYNTAX(x INT)"),
+            Err(SqlEngineError::Engine(_))
+        ));
         assert!(engine.apply_ddl("INSERT INTO t VALUES (1)").is_ok());
         assert_eq!(
             engine.setup_stmts(),

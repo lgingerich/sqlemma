@@ -95,10 +95,10 @@ def decodeFloatTy (j : Json) : DecodeM FloatTy := do
 /-- Encode a non-null `DataFusion.Val t` losslessly to JSON. -/
 def encodeVal : (t : Ty) → Val t → Json
   | .bool, (v : Bool) => .bool v
-  | .int8, (v : Int8) => .num (Lean.JsonNumber.fromInt v.toInt)
-  | .int16, (v : Int16) => .num (Lean.JsonNumber.fromInt v.toInt)
-  | .int32, (v : Int32) => .num (Lean.JsonNumber.fromInt v.toInt)
-  | .int64, (v : Int64) => .num (Lean.JsonNumber.fromInt v.toInt)
+  | .int8, (v : Int8) => encodeInt v.toInt
+  | .int16, (v : Int16) => encodeInt v.toInt
+  | .int32, (v : Int32) => encodeInt v.toInt
+  | .int64, (v : Int64) => encodeInt v.toInt
   | .uint8, (v : UInt8) => encodeNat v.toNat
   | .uint16, (v : UInt16) => encodeNat v.toNat
   | .uint32, (v : UInt32) => encodeNat v.toNat
@@ -107,66 +107,29 @@ def encodeVal : (t : Ty) → Val t → Json
   | .float64, (v : Float) => encodeNat v.toBits.toNat
   | .utf8, (v : String) => .str v
   | .decimal128, (v : Decimal128) =>
-    Json.mkObj [("coeff", .num (Lean.JsonNumber.fromInt v.coeff)),
-                ("scale", encodeNat v.scale)]
-  | .date32, (v : Int32) => .num (Lean.JsonNumber.fromInt v.toInt)
-  | .timestamp, (v : Int64) => .num (Lean.JsonNumber.fromInt v.toInt)
+    Json.mkObj [("coeff", encodeInt v.coeff), ("scale", encodeNat v.scale)]
+  | .date32, (v : Int32) => encodeInt v.toInt
+  | .timestamp, (v : Int64) => encodeInt v.toInt
 
 /-- Decode a non-null `DataFusion.Val t` from JSON. -/
 def decodeVal : (t : Ty) → Json → DecodeM (Val t)
   | .bool, j => j.getBool?
-  | .int8, j => do
-    let n ← j.getInt?
-    if Int8.minValue.toInt ≤ n && n ≤ Int8.maxValue.toInt then pure (Int8.ofInt n)
-    else throw s!"int8 value {n} out of range"
-  | .int16, j => do
-    let n ← j.getInt?
-    if Int16.minValue.toInt ≤ n && n ≤ Int16.maxValue.toInt then pure (Int16.ofInt n)
-    else throw s!"int16 value {n} out of range"
-  | .int32, j => do
-    let n ← j.getInt?
-    if Int32.minValue.toInt ≤ n && n ≤ Int32.maxValue.toInt then pure (Int32.ofInt n)
-    else throw s!"int32 value {n} out of range"
-  | .int64, j => do
-    let n ← j.getInt?
-    if Int64.minValue.toInt ≤ n && n ≤ Int64.maxValue.toInt then pure (Int64.ofInt n)
-    else throw s!"int64 value {n} out of range"
-  | .uint8, j => do
-    let n ← j.getNat?
-    if n < UInt8.size then pure (UInt8.ofNat n)
-    else throw s!"uint8 value {n} out of range"
-  | .uint16, j => do
-    let n ← j.getNat?
-    if n < UInt16.size then pure (UInt16.ofNat n)
-    else throw s!"uint16 value {n} out of range"
-  | .uint32, j => do
-    let n ← j.getNat?
-    if n < UInt32.size then pure (UInt32.ofNat n)
-    else throw s!"uint32 value {n} out of range"
-  | .uint64, j => do
-    let n ← j.getNat?
-    if n < UInt64.size then pure (UInt64.ofNat n)
-    else throw s!"uint64 value {n} out of range"
-  | .float32, j => do
-    let n ← j.getNat?
-    if n < UInt32.size then pure (Float32.ofBits (UInt32.ofNat n))
-    else throw s!"float32 bit pattern {n} out of 32-bit range"
-  | .float64, j => do
-    let n ← j.getNat?
-    if n < UInt64.size then pure (Float.ofBits (UInt64.ofNat n))
-    else throw s!"float64 bit pattern {n} out of 64-bit range"
+  | .int8, j => decodeBoundedInt "int8" Int8.minValue.toInt Int8.maxValue.toInt Int8.ofInt j
+  | .int16, j => decodeBoundedInt "int16" Int16.minValue.toInt Int16.maxValue.toInt Int16.ofInt j
+  | .int32, j => decodeBoundedInt "int32" Int32.minValue.toInt Int32.maxValue.toInt Int32.ofInt j
+  | .int64, j => decodeBoundedInt "int64" Int64.minValue.toInt Int64.maxValue.toInt Int64.ofInt j
+  | .uint8, j => decodeBoundedNat "uint8" UInt8.size UInt8.ofNat j
+  | .uint16, j => decodeBoundedNat "uint16" UInt16.size UInt16.ofNat j
+  | .uint32, j => decodeBoundedNat "uint32" UInt32.size UInt32.ofNat j
+  | .uint64, j => decodeBoundedNat "uint64" UInt64.size UInt64.ofNat j
+  | .float32, j => decodeFloat32Bits "float32" j
+  | .float64, j => decodeFloat64Bits "float64" j
   | .utf8, j => j.getStr?
   | .decimal128, j => do
     onlyFields "a decimal128 value" j ["coeff", "scale"]
     pure { coeff := ← reqInt j "coeff", scale := ← reqNat j "scale" }
-  | .date32, j => do
-    let n ← j.getInt?
-    if Int32.minValue.toInt ≤ n && n ≤ Int32.maxValue.toInt then pure (Int32.ofInt n)
-    else throw s!"date32 value {n} out of range"
-  | .timestamp, j => do
-    let n ← j.getInt?
-    if Int64.minValue.toInt ≤ n && n ≤ Int64.maxValue.toInt then pure (Int64.ofInt n)
-    else throw s!"timestamp value {n} out of range"
+  | .date32, j => decodeBoundedInt "date32" Int32.minValue.toInt Int32.maxValue.toInt Int32.ofInt j
+  | .timestamp, j => decodeBoundedInt "timestamp" Int64.minValue.toInt Int64.maxValue.toInt Int64.ofInt j
 
 /-- Encode a `DataFusion.Op` to a canonical JSON object. -/
 def encodeOp {ts : List Ty} {t : Ty} : Op ts t → Json

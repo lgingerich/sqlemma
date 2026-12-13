@@ -54,54 +54,38 @@ def decodeTy (j : Json) : DecodeM Ty := do
 
 /-- Encode a non-null `Postgres.Val t` losslessly to JSON. -/
 def encodeVal : (t : Ty) → Val t → Json
-  | .int, (v : Int64) => .num (Lean.JsonNumber.fromInt v.toInt)
-  | .int2, (v : Int16) => .num (Lean.JsonNumber.fromInt v.toInt)
-  | .int4, (v : Int32) => .num (Lean.JsonNumber.fromInt v.toInt)
+  | .int, (v : Int64) => encodeInt v.toInt
+  | .int2, (v : Int16) => encodeInt v.toInt
+  | .int4, (v : Int32) => encodeInt v.toInt
   | .text, (v : String) => .str v
   | .bpchar, (v : String) => .str v
   | .bool, (v : Bool) => .bool v
   | .float4, (v : Float32) => encodeNat v.toBits.toNat
   | .real, (v : Float) => encodeNat v.toBits.toNat
   | .numeric, .finite coeff scale =>
-    Json.mkObj [("coeff", .num (Lean.JsonNumber.fromInt coeff)),
-                ("scale", encodeNat scale)]
+    Json.mkObj [("coeff", encodeInt coeff), ("scale", encodeNat scale)]
   | .numeric, .posInf => .str "Infinity"
   | .numeric, .negInf => .str "-Infinity"
   | .numeric, .nan => .str "NaN"
-  | .date, (v : Int) => .num (Lean.JsonNumber.fromInt v)
-  | .time, (v : Int) => .num (Lean.JsonNumber.fromInt v)
-  | .timestamp, (v : Int) => .num (Lean.JsonNumber.fromInt v)
-  | .timestamptz, (v : Int) => .num (Lean.JsonNumber.fromInt v)
+  | .date, (v : Int) => encodeInt v
+  | .time, (v : Int) => encodeInt v
+  | .timestamp, (v : Int) => encodeInt v
+  | .timestamptz, (v : Int) => encodeInt v
   | .interval, (v : Interval) =>
-    Json.mkObj [("months", .num (Lean.JsonNumber.fromInt v.months)),
-                ("days", .num (Lean.JsonNumber.fromInt v.days)),
-                ("usec", .num (Lean.JsonNumber.fromInt v.usec))]
+    Json.mkObj [("months", encodeInt v.months),
+                ("days", encodeInt v.days),
+                ("usec", encodeInt v.usec)]
 
 /-- Decode a non-null `Postgres.Val t` from JSON. -/
 def decodeVal : (t : Ty) → Json → DecodeM (Val t)
-  | .int, j => do
-    let n ← j.getInt?
-    if Int64.minValue.toInt ≤ n && n ≤ Int64.maxValue.toInt then pure (Int64.ofInt n)
-    else throw s!"int64 value {n} out of range"
-  | .int2, j => do
-    let n ← j.getInt?
-    if Int16.minValue.toInt ≤ n && n ≤ Int16.maxValue.toInt then pure (Int16.ofInt n)
-    else throw s!"int2 value {n} out of range"
-  | .int4, j => do
-    let n ← j.getInt?
-    if Int32.minValue.toInt ≤ n && n ≤ Int32.maxValue.toInt then pure (Int32.ofInt n)
-    else throw s!"int4 value {n} out of range"
+  | .int, j => decodeBoundedInt "int64" Int64.minValue.toInt Int64.maxValue.toInt Int64.ofInt j
+  | .int2, j => decodeBoundedInt "int2" Int16.minValue.toInt Int16.maxValue.toInt Int16.ofInt j
+  | .int4, j => decodeBoundedInt "int4" Int32.minValue.toInt Int32.maxValue.toInt Int32.ofInt j
   | .text, j => j.getStr?
   | .bpchar, j => j.getStr?
   | .bool, j => j.getBool?
-  | .float4, j => do
-    let n ← j.getNat?
-    if n < UInt32.size then pure (Float32.ofBits (UInt32.ofNat n))
-    else throw s!"float4 bit pattern {n} out of 32-bit range"
-  | .real, j => do
-    let n ← j.getNat?
-    if n < UInt64.size then pure (Float.ofBits (UInt64.ofNat n))
-    else throw s!"real bit pattern {n} out of 64-bit range"
+  | .float4, j => decodeFloat32Bits "float4" j
+  | .real, j => decodeFloat64Bits "real" j
   | .numeric, j =>
     match j with
     | .str "Infinity" => pure .posInf

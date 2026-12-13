@@ -66,6 +66,36 @@ def reqNats (j : Json) : DecodeM (List Nat) := do (← reqElems j).mapM (·.getN
 def encodeNat (n : Nat) : Json :=
   .num (Lean.JsonNumber.fromInt (Int.ofNat n))
 
+/-- Encode an `Int` as a JSON number. -/
+def encodeInt (n : Int) : Json :=
+  .num (Lean.JsonNumber.fromInt n)
+
+/-- Decode a signed integer within `[lo, hi]` and convert with `ofInt`. -/
+def decodeBoundedInt {α : Type} (label : String) (lo hi : Int) (ofInt : Int → α)
+    (j : Json) : DecodeM α := do
+  let n ← j.getInt?
+  if lo ≤ n && n ≤ hi then pure (ofInt n)
+  else throw s!"{label} value {n} out of range"
+
+/-- Decode an unsigned integer `< bound` and convert with `ofNat`. -/
+def decodeBoundedNat {α : Type} (label : String) (bound : Nat) (ofNat : Nat → α)
+    (j : Json) : DecodeM α := do
+  let n ← j.getNat?
+  if n < bound then pure (ofNat n)
+  else throw s!"{label} value {n} out of range"
+
+/-- Decode a 32-bit IEEE-754 float from its raw `UInt32` bit pattern. -/
+def decodeFloat32Bits (label : String) (j : Json) : DecodeM Float32 := do
+  let n ← j.getNat?
+  if n < UInt32.size then pure (Float32.ofBits (UInt32.ofNat n))
+  else throw s!"{label} bit pattern {n} out of 32-bit range"
+
+/-- Decode a 64-bit IEEE-754 float from its raw `UInt64` bit pattern. -/
+def decodeFloat64Bits (label : String) (j : Json) : DecodeM Float := do
+  let n ← j.getNat?
+  if n < UInt64.size then pure (Float.ofBits (UInt64.ofNat n))
+  else throw s!"{label} bit pattern {n} out of 64-bit range"
+
 /-- Optional natural-number field (`null` → `none`, nat → `some n`). -/
 def reqOptNat (j : Json) (k : String) : DecodeM (Option Nat) := do
   match ← reqField j k with

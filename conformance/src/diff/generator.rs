@@ -1,85 +1,12 @@
 //! Capability-parameterized SQL query generators for unified multi-engine differential testing,
 //! optimizer bug hunting, per-rule falsification, and `Plan.errorFree` soundness checks.
 //!
-//! This module has zero engine-specific dependencies so every [`crate::engine::SqlEngine`]
-//! (`PostgresEngine`, `DataFusionEngine`, etc.) can share the same boundary matrix, grammar
-//! fuzzers, adversarial chaos suite, targeted optimizer probes, and TPC-H smoke queries.
+//! This module has zero engine-specific dependencies so every [`super::engine::SqlEngine`]
+//! (`DataFusionEngine`, etc.) can share the same boundary matrix, grammar fuzzers, adversarial
+//! chaos suite, targeted optimizer probes, and TPC-H smoke queries.
 
-use crate::engine::DialectCapabilities;
-
-/// One engine-agnostic SQL differential or fuzz test case.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct UnifiedDiffCase {
-    /// Human-readable case identifier.
-    pub name: String,
-    /// Optional DDL/DML setup statements executed after [`crate::engine::SqlEngine::reset`].
-    /// When empty, the runner executes `sql` against the engine's already-loaded fixture.
-    pub setup: Vec<String>,
-    /// SQL query to plan and execute.
-    pub sql: String,
-    /// Whether row order is significant (`ORDER BY` comparison vs multiset bag comparison).
-    pub ordered: bool,
-}
-
-impl UnifiedDiffCase {
-    /// Construct a fixture-backed unordered differential test case.
-    pub fn new(name: impl Into<String>, sql: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            setup: Vec::new(),
-            sql: sql.into(),
-            ordered: false,
-        }
-    }
-}
-
-/// Deterministic xorshift64 pseudo-random number generator (zero external dependencies).
-#[derive(Clone, Debug)]
-struct Rng {
-    state: u64,
-}
-
-impl Rng {
-    fn new(seed: u64) -> Self {
-        let state = if seed == 0 {
-            0x9e37_79b9_7f4a_7c15
-        } else {
-            seed
-        };
-        Self { state }
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        let mut x = self.state;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.state = x;
-        x
-    }
-
-    fn gen_range(&mut self, bound: usize) -> usize {
-        if bound <= 1 {
-            return 0;
-        }
-        let Ok(bound_u64) = u64::try_from(bound) else {
-            return 0;
-        };
-        usize::try_from(self.next_u64() % bound_u64).unwrap_or(0)
-    }
-
-    fn gen_bool(&mut self, num: usize, den: usize) -> bool {
-        self.gen_range(den) < num
-    }
-
-    fn choose<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
-        if items.is_empty() {
-            None
-        } else {
-            items.get(self.gen_range(items.len()))
-        }
-    }
-}
+use super::engine::DialectCapabilities;
+use super::{DiffCase, Rng};
 
 /// Hand-crafted boundary matrix covering all 15 Arrow/SQL types, arithmetic edge cases, 3VL,
 /// empty tables, duplicates, joins, set operations, limits, and opaque barriers.
@@ -88,7 +15,7 @@ impl Rng {
 /// gated on `caps` so the same suite runs cleanly across both `DataFusionEngine` (all 80 cases)
 /// and `PostgresEngine`.
 #[allow(clippy::too_many_lines)]
-pub fn boundary_cases(caps: DialectCapabilities) -> Vec<UnifiedDiffCase> {
+pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
     #[derive(Clone, Copy)]
     struct BoundarySpec {
         name: &'static str,
@@ -442,12 +369,12 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<UnifiedDiffCase> {
                 && (!s.needs_tinyint || caps.supports_tinyint)
                 && (!s.needs_opaque_udf || caps.supports_opaque_udf)
         })
-        .map(|s| UnifiedDiffCase::new(s.name, s.sql))
+        .map(|s| DiffCase::new(s.name, s.sql))
         .collect()
 }
 
 fn gen_int_expr(rng: &mut Rng, col: &str, depth: usize) -> String {
-    if depth == 0 || rng.gen_bool(1, 2) {
+    if depth == 0 || rng.gen_ratio(1, 2) {
         return match rng.gen_range(5) {
             0..=2 => col.to_owned(),
             3 => {
@@ -469,7 +396,7 @@ fn gen_int_expr(rng: &mut Rng, col: &str, depth: usize) -> String {
 }
 
 fn gen_float_expr(rng: &mut Rng, col: &str, depth: usize) -> String {
-    if depth == 0 || rng.gen_bool(1, 2) {
+    if depth == 0 || rng.gen_ratio(1, 2) {
         return match rng.gen_range(5) {
             0..=2 => col.to_owned(),
             3 => match rng.gen_range(4) {
@@ -492,7 +419,7 @@ fn gen_float_expr(rng: &mut Rng, col: &str, depth: usize) -> String {
 }
 
 fn gen_f32_expr(rng: &mut Rng, col: &str, depth: usize) -> String {
-    if depth == 0 || rng.gen_bool(1, 2) {
+    if depth == 0 || rng.gen_ratio(1, 2) {
         return match rng.gen_range(5) {
             0..=2 => col.to_owned(),
             3 => match rng.gen_range(4) {
@@ -529,7 +456,7 @@ fn gen_cmp_op(rng: &mut Rng) -> &'static str {
 }
 
 fn gen_pred_for_table(rng: &mut Rng, table: &str, depth: usize) -> String {
-    if depth > 0 && rng.gen_bool(1, 2) {
+    if depth > 0 && rng.gen_ratio(1, 2) {
         return match rng.gen_range(3) {
             0 => {
                 let a = gen_pred_for_table(rng, table, depth - 1);
@@ -699,7 +626,7 @@ fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
         }
         // 5: LEFT SEMI (EXISTS) / LEFT ANTI (NOT EXISTS) + WHERE
         5 => {
-            let kw = if rng.gen_bool(1, 2) {
+            let kw = if rng.gen_ratio(1, 2) {
                 "EXISTS"
             } else {
                 "NOT EXISTS"
@@ -734,8 +661,8 @@ fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
         7 => {
             let lim = rng.gen_range(5);
             let off = rng.gen_range(3);
-            let dir = if rng.gen_bool(1, 2) { "ASC" } else { "DESC" };
-            let nulls = if rng.gen_bool(1, 2) {
+            let dir = if rng.gen_ratio(1, 2) { "ASC" } else { "DESC" };
+            let nulls = if rng.gen_ratio(1, 2) {
                 "NULLS FIRST"
             } else {
                 "NULLS LAST"
@@ -749,7 +676,7 @@ fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
                 }
                 1 => {
                     let pred = gen_pred_for_table(rng, "t_floats", 1);
-                    let col = if rng.gen_bool(1, 2) { "f64" } else { "f32" };
+                    let col = if rng.gen_ratio(1, 2) { "f64" } else { "f32" };
                     format!(
                         "SELECT id, {col} FROM t_floats WHERE {pred} ORDER BY {col} {dir} {nulls}, id ASC LIMIT {lim} OFFSET {off}"
                     )
@@ -817,7 +744,7 @@ fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
         },
         // 10: IS DISTINCT FROM / IS NOT DISTINCT FROM on floats & NULLs
         10 => {
-            let op = if rng.gen_bool(1, 2) {
+            let op = if rng.gen_ratio(1, 2) {
                 "IS DISTINCT FROM"
             } else {
                 "IS NOT DISTINCT FROM"
@@ -855,16 +782,12 @@ fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
 }
 
 /// Generate `count` deterministic SQL queries from `seed`, parameterized by `caps`.
-pub fn generate_fuzz_cases(
-    caps: DialectCapabilities,
-    seed: u64,
-    count: usize,
-) -> Vec<UnifiedDiffCase> {
+pub fn generate_fuzz_cases(caps: DialectCapabilities, seed: u64, count: usize) -> Vec<DiffCase> {
     let mut rng = Rng::new(seed);
     let mut cases = Vec::with_capacity(count);
     for idx in 0..count {
         let sql = gen_single_fuzz_query(&mut rng, caps);
-        cases.push(UnifiedDiffCase::new(format!("fuzz_s{seed}_{idx}"), sql));
+        cases.push(DiffCase::new(format!("fuzz_s{seed}_{idx}"), sql));
     }
     cases
 }
@@ -892,7 +815,7 @@ fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
             1 => "SELECT k, s FROM t_mixed WHERE k IN (SELECT k FROM t_right WHERE v > 10)"
                 .to_owned(),
             2 => {
-                let op = if rng.gen_bool(1, 2) { "NOT IN" } else { "IN" };
+                let op = if rng.gen_ratio(1, 2) { "NOT IN" } else { "IN" };
                 format!("SELECT k, s FROM t_mixed WHERE k {op} (1, 2, CAST(NULL AS INT))")
             }
             _ => "SELECT k, s FROM t_mixed WHERE k NOT IN (SELECT k FROM t_empty)".to_owned(),
@@ -1019,8 +942,8 @@ fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
                 _ => 3,
             };
             let off = rng.gen_range(3);
-            let dir = if rng.gen_bool(1, 2) { "ASC" } else { "DESC" };
-            let nulls = if rng.gen_bool(1, 2) {
+            let dir = if rng.gen_ratio(1, 2) { "ASC" } else { "DESC" };
+            let nulls = if rng.gen_ratio(1, 2) {
                 "NULLS FIRST"
             } else {
                 "NULLS LAST"
@@ -1047,15 +970,11 @@ fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
 /// Generate `count` adversarial SQL queries targeting known SQL optimizer minefields
 /// (`NOT IN`/`NULL`, correlated `COUNT`, outer joins, fallible projections under filters,
 /// IEEE-754 floats, `Decimal128`, set ops, `DISTINCT ON`, `WINDOW`, `WITH`, `LIMIT 0`).
-pub fn generate_chaos_cases(
-    caps: DialectCapabilities,
-    seed: u64,
-    count: usize,
-) -> Vec<UnifiedDiffCase> {
+pub fn generate_chaos_cases(caps: DialectCapabilities, seed: u64, count: usize) -> Vec<DiffCase> {
     let mut rng = Rng::new(seed);
     let mut cases = Vec::with_capacity(count);
     for idx in 0..count {
-        cases.push(UnifiedDiffCase::new(
+        cases.push(DiffCase::new(
             format!("chaos_s{seed}_{idx}"),
             gen_chaos_query(&mut rng, caps),
         ));
@@ -1069,7 +988,7 @@ fn gen_error_free_float_expr(
     depth: usize,
     div_non_trapping: bool,
 ) -> String {
-    if depth == 0 || rng.gen_bool(1, 2) {
+    if depth == 0 || rng.gen_ratio(1, 2) {
         return match rng.gen_range(5) {
             0..=2 => col.to_owned(),
             3 => match rng.gen_range(4) {
@@ -1200,11 +1119,11 @@ pub fn generate_error_free_cases(
     caps: DialectCapabilities,
     seed: u64,
     count: usize,
-) -> Vec<UnifiedDiffCase> {
+) -> Vec<DiffCase> {
     let mut rng = Rng::new(seed);
     let mut cases = Vec::with_capacity(count);
     for idx in 0..count {
-        cases.push(UnifiedDiffCase::new(
+        cases.push(DiffCase::new(
             format!("error_free_s{seed}_{idx}"),
             gen_error_free_query(&mut rng, caps),
         ));
@@ -1218,7 +1137,7 @@ pub fn generate_error_free_cases(
 /// `PushDownFilter`, `SingleDistinctToGroupBy`, `PushDownLimit`, `EliminateLimit`,
 /// `ProjectionPushdown`).
 #[allow(clippy::too_many_lines)]
-pub fn targeted_optimizer_bug_probes(caps: DialectCapabilities) -> Vec<UnifiedDiffCase> {
+pub fn targeted_optimizer_bug_probes(caps: DialectCapabilities) -> Vec<DiffCase> {
     let specs: &[(&str, &str, bool)] = &[
         // --- CommonSubexprEliminate (CSE) ---
         (
@@ -1755,13 +1674,13 @@ pub fn targeted_optimizer_bug_probes(caps: DialectCapabilities) -> Vec<UnifiedDi
     specs
         .iter()
         .filter(|(_, _, needs_tinyint)| !*needs_tinyint || caps.supports_tinyint)
-        .map(|(name, sql, _)| UnifiedDiffCase::new(*name, *sql))
+        .map(|(name, sql, _)| DiffCase::new(*name, *sql))
         .collect()
 }
 
 /// The 8 synthetic TPC-H smoke queries (`Q1`, `Q3`, `Q5`, `Q6`, `Q10`, `Q12`, `Q14`, `Q19`).
 #[allow(clippy::too_many_lines)]
-pub fn tpch_smoke_queries() -> Vec<UnifiedDiffCase> {
+pub fn tpch_smoke_queries() -> Vec<DiffCase> {
     let specs: &[(&str, &str)] = &[
         (
             "Q1",
@@ -1871,14 +1790,14 @@ pub fn tpch_smoke_queries() -> Vec<UnifiedDiffCase> {
 
     specs
         .iter()
-        .map(|(name, sql)| UnifiedDiffCase::new(*name, *sql))
+        .map(|(name, sql)| DiffCase::new(*name, *sql))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::engine::FloatDivByZero;
     use super::*;
-    use crate::engine::FloatDivByZero;
 
     fn full_caps() -> DialectCapabilities {
         DialectCapabilities {
@@ -1907,7 +1826,7 @@ mod tests {
         assert!(
             pg_boundary
                 .iter()
-                .all(|c| !c.sql.contains("UNSIGNED") && !c.sql.contains("double_i64"))
+                .all(|c| !c.query.contains("UNSIGNED") && !c.query.contains("double_i64"))
         );
 
         let df_probes = targeted_optimizer_bug_probes(full_caps());
@@ -1915,7 +1834,7 @@ mod tests {
 
         let pg_probes = targeted_optimizer_bug_probes(pg_caps());
         assert_eq!(pg_probes.len(), 103);
-        assert!(pg_probes.iter().all(|c| !c.sql.contains("TINYINT")));
+        assert!(pg_probes.iter().all(|c| !c.query.contains("TINYINT")));
 
         assert_eq!(tpch_smoke_queries().len(), 8);
     }
@@ -1927,18 +1846,18 @@ mod tests {
         assert_eq!(a, b);
         assert!(
             a.iter()
-                .all(|c| !c.sql.contains("UNSIGNED") && !c.sql.contains("double_i64"))
+                .all(|c| !c.query.contains("UNSIGNED") && !c.query.contains("double_i64"))
         );
 
         let chaos = generate_chaos_cases(pg_caps(), 7, 50);
         assert_eq!(chaos.len(), 50);
-        assert!(chaos.iter().all(|c| !c.sql.contains("TINYINT")));
+        assert!(chaos.iter().all(|c| !c.query.contains("TINYINT")));
 
         let ef = generate_error_free_cases(pg_caps(), 13, 50);
         assert_eq!(ef.len(), 50);
         assert!(
             ef.iter()
-                .all(|c| !c.sql.contains("UNSIGNED") && !c.sql.contains("/ 0.0"))
+                .all(|c| !c.query.contains("UNSIGNED") && !c.query.contains("/ 0.0"))
         );
     }
 }

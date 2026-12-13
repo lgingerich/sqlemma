@@ -14,7 +14,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
 use sqlparser::ast::Statement;
 
-use crate::diff_pg::{
+use super::postgres::{
     DiffPgError, PSQL_FIELD_SEP, PSQL_NULL_SENTINEL, PSQL_RECORD_SEP, PgOutcome, PsqlOracle,
     RewriteStats, result_sets_match, rows_bag_equal,
 };
@@ -31,7 +31,7 @@ const PSQL_ERR_SENTINEL: &str = "__SQLEMMA_PG_ERR_9b4e2a__";
 const PSQL_END_SENTINEL: &str = "__SQLEMMA_PG_END_9b4e2a__";
 
 /// Default curated set of PostgreSQL 18.6 regression SQL files exercising core `SELECT` queries.
-pub const DEFAULT_REGRESS_FILES: &[&str] = &[
+const DEFAULT_REGRESS_FILES: &[&str] = &[
     "select.sql",
     "select_distinct.sql",
     "select_having.sql",
@@ -70,7 +70,7 @@ pub const DEFAULT_REGRESS_FILES: &[&str] = &[
 ///
 /// Numeric literals are used for `float8_tbl`, `int2_tbl`, `int4_tbl`, and `int8_tbl` so `sqlemma`
 /// accepts them identically to PostgreSQL, and `'abcd'` is used for the 4th row of `varchar_tbl`.
-pub const BASE_FIXTURE_STMTS: &[&str] = &[
+const BASE_FIXTURE_STMTS: &[&str] = &[
     "CREATE TABLE CHAR_TBL(f1 char(4))",
     "INSERT INTO CHAR_TBL (f1) VALUES ('a'), ('ab'), ('abcd'), ('abcd    ')",
     "CREATE TABLE FLOAT8_TBL(f1 float8)",
@@ -89,7 +89,7 @@ pub const BASE_FIXTURE_STMTS: &[&str] = &[
 
 /// One top-level item extracted from a PostgreSQL regression `.sql` script.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum PgScriptItem {
+enum PgScriptItem {
     /// A line-level `psql` meta-command (e.g. `\set`, `\d`, `\if`, `\echo`).
     Meta(String),
     /// A `COPY ... FROM stdin` statement followed by its raw tab-separated data lines up to `\.`.
@@ -180,7 +180,7 @@ enum LexMode {
     clippy::too_many_lines,
     reason = "single-pass lexer state machine for PostgreSQL script syntax"
 )]
-pub fn split_pg_script(input: &str) -> Vec<PgScriptItem> {
+fn split_pg_script(input: &str) -> Vec<PgScriptItem> {
     let bytes = input.as_bytes();
     let len = bytes.len();
     let mut i: usize = 0;
@@ -614,7 +614,7 @@ fn sql_words(sql: &str) -> Vec<String> {
 
 /// Returns `true` if `sql` is a `COPY ... FROM stdin` statement.
 #[must_use]
-pub fn is_copy_from_stdin(sql: &str) -> bool {
+fn is_copy_from_stdin(sql: &str) -> bool {
     let words = sql_words(sql);
     if !words
         .first()
@@ -649,7 +649,7 @@ fn is_query_sql(sql: &str) -> bool {
     clippy::too_many_lines,
     reason = "declarative table of benign PostgreSQL control/utility keywords"
 )]
-pub fn is_benign_pg_sql(sql: &str) -> bool {
+fn is_benign_pg_sql(sql: &str) -> bool {
     let words = sql_words(sql);
     let Some(w0) = words.first().map(|s| s.to_ascii_lowercase()) else {
         return true;
@@ -874,7 +874,7 @@ fn extract_target_table(sql: &str) -> Option<String> {
 /// Strip `temporary = true` from `CREATE TEMP TABLE` so `sqlemma`'s front end accepts it while
 /// `psql` still receives the original `CREATE TEMP TABLE` SQL.
 #[must_use]
-pub fn normalize_for_sqlemma(stmt: &Statement) -> Statement {
+fn normalize_for_sqlemma(stmt: &Statement) -> Statement {
     let mut cloned = stmt.clone();
     if let Statement::CreateTable(ct) = &mut cloned
         && ct.temporary
@@ -1058,7 +1058,7 @@ fn is_bare_numeric_literal(s: &str) -> bool {
 
 /// Persistent `psql` session for a single regression file, running inside one rolled-back
 /// transaction with per-statement `SAVEPOINT` isolation.
-pub struct PersistentPsqlSession {
+struct PersistentPsqlSession {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: BufReader<ChildStdout>,
@@ -1066,7 +1066,7 @@ pub struct PersistentPsqlSession {
 
 impl PersistentPsqlSession {
     /// Start a new persistent `psql` session and initialize its transaction and output styles.
-    pub fn start(psql: &Path, url: &str) -> Result<Self, DiffPgError> {
+    fn start(psql: &Path, url: &str) -> Result<Self, DiffPgError> {
         let mut child = Command::new(psql)
             .arg("-X")
             .arg("--no-psqlrc")
@@ -1132,7 +1132,7 @@ impl PersistentPsqlSession {
 
     /// Execute a DDL/DML statement inside a `SAVEPOINT`. On error, rolls back to the savepoint
     /// and returns `Ok(Err(message))`; on success, releases the savepoint and returns `Ok(Ok(()))`.
-    pub fn exec_dml(&mut self, sql: &str) -> Result<Result<(), String>, DiffPgError> {
+    fn exec_dml(&mut self, sql: &str) -> Result<Result<(), String>, DiffPgError> {
         let body = sql.trim_end().trim_end_matches(';');
         let Some(stdin) = self.stdin.as_mut() else {
             return Err(DiffPgError::Io(std::io::Error::other("psql stdin closed")));
@@ -1149,7 +1149,7 @@ impl PersistentPsqlSession {
     }
 
     /// Execute a read-only query inside a `SAVEPOINT` (always rolled back after execution).
-    pub fn exec_query(&mut self, sql: &str) -> Result<PgOutcome, DiffPgError> {
+    fn exec_query(&mut self, sql: &str) -> Result<PgOutcome, DiffPgError> {
         let body = sql.trim_end().trim_end_matches(';');
         let Some(stdin) = self.stdin.as_mut() else {
             return Err(DiffPgError::Io(std::io::Error::other("psql stdin closed")));
@@ -1215,7 +1215,7 @@ impl PersistentPsqlSession {
 /// Parse `psql -A -t` stdout into rows, preserving 0-column result sets (`SELECT`,
 /// `SELECT UNION SELECT`, etc.) where `psql -A -t` emits zero bytes despite `:ROW_COUNT > 0`.
 #[must_use]
-pub fn parse_psql_rows(output_buf: &str, row_count: Option<usize>) -> Vec<Vec<Option<String>>> {
+fn parse_psql_rows(output_buf: &str, row_count: Option<usize>) -> Vec<Vec<Option<String>>> {
     if output_buf.is_empty() {
         return vec![Vec::new(); row_count.unwrap_or(0)];
     }
@@ -1226,7 +1226,7 @@ pub fn parse_psql_rows(output_buf: &str, row_count: Option<usize>) -> Vec<Vec<Op
 /// `result_sets_match`. Returns `None` on match, `Some(OrderMismatch)` when an `ORDER BY` query
 /// is bag-equal but ordered differently, and `Some(RowMismatch)` otherwise.
 #[must_use]
-pub fn classify_row_comparison(
+fn classify_row_comparison(
     sq_rows: &[Vec<crate::protocol::Value>],
     types: &[crate::raw::TypeName],
     pg_rows: &[Vec<Option<String>>],
@@ -1370,7 +1370,7 @@ fn exec_planned_dml(
 }
 
 /// Poison `changes` in `Catalog` without ever globally poisoning on benign PG control statements.
-pub fn poison_scoped(cat: &mut Catalog, changes: &Changes, sql: &str, cause: &str) {
+fn poison_scoped(cat: &mut Catalog, changes: &Changes, sql: &str, cause: &str) {
     match changes {
         Changes::Nothing => {}
         Changes::Tables(names) => cat.poison(&Changes::Tables(names.clone()), cause),

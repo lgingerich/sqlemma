@@ -4,17 +4,17 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 
-use conformance::diff::{
+use conformance::diff::DiffCase;
+use conformance::diff::datafusion::DataFusionEngine;
+use conformance::diff::engine::{BisectStage, SqlEngine};
+use conformance::diff::generator::{
+    boundary_cases, generate_chaos_cases, generate_error_free_cases, generate_fuzz_cases,
+};
+use conformance::diff::runner::{
     OptDiffKind, format_opt_diff_report, format_rule_falsify_report, format_slt_report,
     format_three_way_report, format_tpch_report, format_validator_report, run_opt_diff_suite,
     run_rule_falsify_suite, run_slt_suite, run_three_way_suite, run_tpch_suite, run_validate_suite,
 };
-use conformance::diff_gen::{
-    UnifiedDiffCase, boundary_cases, generate_chaos_cases, generate_error_free_cases,
-    generate_fuzz_cases,
-};
-use conformance::engine::{BisectStage, SqlEngine};
-use conformance::engine_df::DataFusionEngine;
 use conformance::slt::config::list_file;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -142,7 +142,7 @@ fn error_free_suite_three_way_oracle() -> TestResult {
 #[test]
 fn opt_diff_detects_and_bisects_df_bug_002() -> TestResult {
     let mut engine = df_with_fixture()?;
-    let cases = vec![UnifiedDiffCase::new(
+    let cases = vec![DiffCase::new(
         "df_bug_002_projection_pushdown",
         "SELECT s, ((a + b) / s) AS c1 FROM (SELECT i8, SUM(CAST(i8 AS INT)) AS a, SUM(CAST(i16 AS INT)) AS b, SUM(i32) AS s FROM t_ints GROUP BY i8) g WHERE s <> 0",
     )];
@@ -177,7 +177,7 @@ fn opt_diff_detects_and_bisects_df_bug_002() -> TestResult {
 #[test]
 fn opt_diff_detects_and_bisects_df_bug_004() -> TestResult {
     let mut engine = df_with_fixture()?;
-    let cases = vec![UnifiedDiffCase::new(
+    let cases = vec![DiffCase::new(
         "df_bug_004_push_down_filter_order_swap",
         "SELECT i32 FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) sub WHERE 10 / i32 > 0",
     )];
@@ -210,7 +210,7 @@ fn opt_diff_detects_and_bisects_df_bug_004() -> TestResult {
 #[test]
 fn opt_diff_confirms_df_bug_005_fixed_in_56() -> TestResult {
     let mut engine = df_with_fixture()?;
-    let cases = vec![UnifiedDiffCase::new(
+    let cases = vec![DiffCase::new(
         "df_bug_005_push_down_filter_past_sort_fetch",
         "SELECT k, v FROM (SELECT k, v FROM t_right ORDER BY v DESC NULLS FIRST LIMIT 3) sub WHERE k = 2",
     )];
@@ -228,7 +228,7 @@ fn opt_diff_confirms_df_bug_005_fixed_in_56() -> TestResult {
 #[test]
 fn opt_diff_confirms_df_bug_006_fixed_in_56() -> TestResult {
     let mut engine = df_with_fixture()?;
-    let cases = vec![UnifiedDiffCase::new(
+    let cases = vec![DiffCase::new(
         "df_bug_006_topk_aggregation_nulls_first",
         "SELECT k, MAX(v) AS mv FROM t_right GROUP BY k ORDER BY mv DESC NULLS FIRST LIMIT 2",
     )];
@@ -246,7 +246,7 @@ fn opt_diff_confirms_df_bug_006_fixed_in_56() -> TestResult {
 #[test]
 fn opt_diff_confirms_df_bug_007_fixed_in_56() -> TestResult {
     let mut engine = df_with_fixture()?;
-    let cases = vec![UnifiedDiffCase::new(
+    let cases = vec![DiffCase::new(
         "df_bug_007_eliminate_group_by_constant_empty",
         "SELECT 'x' AS g, COUNT(*) AS cnt FROM t_empty GROUP BY 'x'",
     )];
@@ -264,7 +264,7 @@ fn opt_diff_confirms_df_bug_007_fixed_in_56() -> TestResult {
 #[test]
 fn opt_diff_detects_and_bisects_df_bug_008() -> TestResult {
     let mut engine = df_with_fixture()?;
-    let cases = vec![UnifiedDiffCase::new(
+    let cases = vec![DiffCase::new(
         "df_bug_008_count_distinct_float_neg_zero",
         "SELECT COUNT(DISTINCT f64) AS c1 FROM t_floats",
     )];
@@ -404,11 +404,11 @@ fn slt_smoke_suite_on_datafusion() -> TestResult {
 fn regression_order_limit_zero_does_not_panic_topk() -> TestResult {
     let mut engine = df_api_with_fixture()?;
     let cases = vec![
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "order_limit_zero_equiv",
             "SELECT k, v FROM t_right WHERE k IS NOT NULL AND TRUE ORDER BY k ASC NULLS LAST LIMIT 0",
         ),
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "order_limit_zero_offset",
             "SELECT k, v FROM t_right WHERE k IS NOT NULL AND TRUE ORDER BY k DESC NULLS FIRST LIMIT 0 OFFSET 1",
         ),
@@ -424,11 +424,11 @@ fn regression_order_limit_zero_does_not_panic_topk() -> TestResult {
 fn regression_utf8_to_date32_cast_stays_opaque() -> TestResult {
     let mut engine = df_api_with_fixture()?;
     let cases = vec![
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "date32_ne_literal",
             "SELECT k, b, s FROM t_mixed WHERE (dt <> DATE '1970-01-01')",
         ),
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "date32_lt_literal",
             "SELECT k FROM t_mixed WHERE (dt < DATE '1970-01-01') AND TRUE",
         ),
@@ -448,15 +448,15 @@ fn regression_utf8_to_date32_cast_stays_opaque() -> TestResult {
 fn regression_duplicate_group_by_preserves_column_count() -> TestResult {
     let mut engine = df_api_with_fixture()?;
     let cases = vec![
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "dup_group_by_single",
             "SELECT cor0.i32 FROM t_ints AS cor0 GROUP BY cor0.i32, cor0.i32",
         ),
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "dup_group_by_distinct",
             "SELECT DISTINCT cor0.i32 FROM t_ints AS cor0 GROUP BY cor0.i32, cor0.i32",
         ),
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "dup_group_by_aliased",
             "SELECT cor0.i32 AS c0 FROM t_ints cor0 GROUP BY cor0.i32, cor0.i32",
         ),
@@ -472,15 +472,15 @@ fn regression_duplicate_group_by_preserves_column_count() -> TestResult {
 fn regression_unsatisfiable_stacked_filter_does_not_cast_to_null() -> TestResult {
     let mut engine = df_api_with_fixture()?;
     let cases = vec![
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "unsat_between_int64_cast",
             "SELECT id FROM t_floats WHERE (id BETWEEN 88 AND 72) AND id > 5 AND f32 < 48.40",
         ),
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "unsat_bounds_float64_cast",
             "SELECT id FROM t_floats WHERE id < 66 AND ((id = 7)) AND ((id >= 72 AND id <= 34) AND ((f32 < 90.94))) AND f32 > 4.60",
         ),
-        UnifiedDiffCase::new(
+        DiffCase::new(
             "erroring_outer_filter_not_merged",
             "SELECT i32 FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) sub WHERE 10 / i32 > 0",
         ),

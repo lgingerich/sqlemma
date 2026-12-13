@@ -16,20 +16,23 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use clap::{Args, Parser, Subcommand};
 use conformance::coverage::{sqltest, tpc};
-use conformance::diff::{
-    self, format_cross_engine_report, format_opt_diff_report, format_rule_falsify_report,
-    format_slt_report, format_three_way_report, format_tpch_report, format_validator_report,
-};
-use conformance::diff_gen::{
-    UnifiedDiffCase, boundary_cases, generate_chaos_cases, generate_error_free_cases,
-    generate_fuzz_cases, targeted_optimizer_bug_probes,
-};
-use conformance::diff_pg::{self, DiffCase, DiffSuite, PsqlOracle};
-use conformance::diff_pg_regress::{self, RegressFindingKind};
-use conformance::engine::{DialectCapabilities, FloatDivByZero, SqlEngine};
+use conformance::diff::DiffCase;
 #[cfg(feature = "datafusion")]
-use conformance::engine_df::DataFusionEngine;
-use conformance::engine_pg::PostgresEngine;
+use conformance::diff::datafusion::DataFusionEngine;
+#[cfg(feature = "datafusion")]
+use conformance::diff::engine::SqlEngine;
+#[cfg(feature = "datafusion")]
+use conformance::diff::generator::{
+    boundary_cases, generate_chaos_cases, generate_error_free_cases, generate_fuzz_cases,
+    targeted_optimizer_bug_probes,
+};
+use conformance::diff::pg_regress::{self, RegressFindingKind};
+use conformance::diff::postgres::{self, DiffSuite, PsqlOracle};
+#[cfg(feature = "datafusion")]
+use conformance::diff::runner::{
+    self as diff_runner, format_opt_diff_report, format_rule_falsify_report, format_slt_report,
+    format_three_way_report, format_tpch_report, format_validator_report,
+};
 use conformance::frontend::{Action, Catalog, Reject, parse_statement, plan_statement, query_of};
 use conformance::protocol::PROTOCOL_VERSION;
 use conformance::runner::{Runner, default_program};
@@ -196,7 +199,7 @@ enum Command {
         #[arg(long, default_value_t = 100)]
         count: usize,
         /// Path to the `psql` executable.
-        #[arg(long, default_value_os_t = diff_pg::default_psql())]
+        #[arg(long, default_value_os_t = postgres::default_psql())]
         psql: PathBuf,
         /// Path to PostgreSQL's `src/test/regress` directory (for `--suite regress`).
         #[arg(
@@ -245,6 +248,10 @@ enum UnifiedSuite {
 
 /// CLI arguments for `conformance diff`.
 #[derive(Args)]
+#[cfg_attr(
+    not(feature = "datafusion"),
+    allow(dead_code, reason = "fields used by --features datafusion")
+)]
 struct DiffArgs {
     /// Primary SQL engine under test (`postgres` or `datafusion`).
     #[arg(long, value_enum)]
@@ -264,15 +271,6 @@ struct DiffArgs {
     /// Path to `sqlemma-api` binary (defaults to `../.lake/build/bin/sqlemma-api`).
     #[arg(long)]
     api_bin: Option<PathBuf>,
-    /// PostgreSQL connection URL (falls back to `DATABASE_URL`).
-    #[arg(long)]
-    pg_url: Option<String>,
-    /// Path to the `psql` executable (for `--engine postgres` or `--cross-engine postgres`).
-    #[arg(long, default_value_os_t = diff_pg::default_psql())]
-    psql: PathBuf,
-    /// Optional second engine for cross-engine differential comparison.
-    #[arg(long, value_enum)]
-    cross_engine: Option<EngineChoice>,
     /// Normalization fuel passed to `sqlemma-api`.
     #[arg(long, default_value_t = 60)]
     fuel: u64,
@@ -434,7 +432,7 @@ fn parse_diff_suite(s: &str) -> Result<DiffSuite, String> {
     }
 }
 
-fn print_regress_report(suite: DiffSuite, report: &diff_pg_regress::RegressReport, rewrite: bool) {
+fn print_regress_report(suite: DiffSuite, report: &pg_regress::RegressReport, rewrite: bool) {
     println!("suite                {suite:?}");
     println!("files                {}", report.files);
     if report.skipped_non_utf8 > 0 {
@@ -532,15 +530,14 @@ fn run_diff_pg(
     let mut oracle = PsqlOracle::new(psql.to_path_buf(), url.clone());
     oracle.warn_if_non_c_locale();
     if suite == DiffSuite::Regress {
-        let files =
-            diff_pg_regress::resolve_regress_files(regress_dir, regress_files, all_regress)?;
-        let report = diff_pg_regress::run_regress_files(&mut engine, psql, &url, &files, rewrite)?;
+        let files = pg_regress::resolve_regress_files(regress_dir, regress_files, all_regress)?;
+        let report = pg_regress::run_regress_files(&mut engine, psql, &url, &files, rewrite)?;
         print_regress_report(suite, &report, rewrite);
         print_wall_time(started);
         return Ok(exit_code(report.findings.is_empty()));
     }
-    let cases = diff_pg::collect_cases(suite, seed, count);
-    let report = diff_pg::run_cases(&mut engine, &mut oracle, &cases, rewrite)?;
+    let cases = postgres::collect_cases(suite, seed, count);
+    let report = postgres::run_cases(&mut engine, &mut oracle, &cases, rewrite)?;
     println!("suite                {suite:?}");
     println!("cases                {}", cases.len());
     println!("passed               {}", report.passed);
@@ -551,7 +548,7 @@ fn run_diff_pg(
         println!("rewrite tooLarge     {}", report.rewrite.too_large);
         println!(
             "rewrite_divergence   {}",
-            report.count_kind(diff_pg::MismatchKind::RewriteDivergence)
+            report.count_kind(postgres::MismatchKind::RewriteDivergence)
         );
     }
     if !report.unexpected_not_error_free.is_empty() {
@@ -603,19 +600,6 @@ fn suite_needs_sqlemma_api(suite: UnifiedSuite) -> bool {
     )
 }
 
-fn build_postgres_engine(args: &DiffArgs) -> Result<PostgresEngine> {
-    let pg_url = args
-        .pg_url
-        .clone()
-        .or_else(|| std::env::var("DATABASE_URL").ok());
-    let Some(url) = pg_url.filter(|u| !u.trim().is_empty()) else {
-        bail!("--engine postgres requires --pg-url <URL> or DATABASE_URL");
-    };
-    let engine = PostgresEngine::new(args.psql.clone(), url);
-    engine.warn_if_non_c_locale();
-    Ok(engine)
-}
-
 #[cfg(feature = "datafusion")]
 fn build_datafusion_engine(args: &DiffArgs, needs_api: bool) -> Result<DataFusionEngine> {
     if needs_api {
@@ -640,79 +624,7 @@ fn datafusion_feature_error() -> anyhow::Error {
     )
 }
 
-fn intersect_caps(a: DialectCapabilities, b: DialectCapabilities) -> DialectCapabilities {
-    DialectCapabilities {
-        supports_unsigned_ints: a.supports_unsigned_ints && b.supports_unsigned_ints,
-        supports_tinyint: a.supports_tinyint && b.supports_tinyint,
-        supports_opaque_udf: a.supports_opaque_udf && b.supports_opaque_udf,
-        float_div_by_zero: if a.float_div_by_zero_non_trapping()
-            && b.float_div_by_zero_non_trapping()
-        {
-            FloatDivByZero::IeeeNonTrapping
-        } else {
-            FloatDivByZero::Trap
-        },
-        slt_engine_tag: a.slt_engine_tag,
-    }
-}
-
-fn collect_cross_engine_cases(args: &DiffArgs, caps: DialectCapabilities) -> Vec<UnifiedDiffCase> {
-    match args.suite {
-        UnifiedSuite::Boundary => boundary_cases(caps),
-        UnifiedSuite::Fuzz => generate_fuzz_cases(caps, args.seed, args.count),
-        UnifiedSuite::Chaos => generate_chaos_cases(caps, args.seed, args.count),
-        UnifiedSuite::ErrorFree => generate_error_free_cases(caps, args.seed, args.count),
-        UnifiedSuite::Probes | UnifiedSuite::OptDiff => targeted_optimizer_bug_probes(caps),
-        UnifiedSuite::Falsify
-        | UnifiedSuite::Validate
-        | UnifiedSuite::Tpch
-        | UnifiedSuite::Slt
-        | UnifiedSuite::All => {
-            let mut cases = boundary_cases(caps);
-            cases.extend(generate_fuzz_cases(caps, args.seed, args.count));
-            cases
-        }
-    }
-}
-
-fn execute_cross_engine<A: SqlEngine, B: SqlEngine>(
-    a: &mut A,
-    b: &mut B,
-    args: &DiffArgs,
-) -> Result<bool> {
-    if a.name() != b.name() {
-        bail!(
-            "cross-engine diff between `{}` and `{}` is not supported yet: \
-             their cell-encoding formats differ (canonical cross-engine cell normalization is required)",
-            a.name(),
-            b.name()
-        );
-    }
-    let feat_a = a.features();
-    let feat_b = b.features();
-    if feat_a.supports_standard_fixture() != feat_b.supports_standard_fixture() {
-        bail!(
-            "cross-engine diff requires matching standard fixture support: \
-             `{}` (standard_fixture={}) vs `{}` (standard_fixture={})",
-            a.name(),
-            feat_a.supports_standard_fixture(),
-            b.name(),
-            feat_b.supports_standard_fixture()
-        );
-    }
-    let caps = intersect_caps(a.capabilities(), b.capabilities());
-    if feat_a.supports_standard_fixture() {
-        a.load_standard_fixture()?;
-    }
-    if feat_b.supports_standard_fixture() {
-        b.load_standard_fixture()?;
-    }
-    let cases = collect_cross_engine_cases(args, caps);
-    let report = diff::run_cross_engine_diff(a, b, &cases)?;
-    print!("{}", format_cross_engine_report("cross-engine", &report));
-    Ok(report.findings.is_empty())
-}
-
+#[cfg(feature = "datafusion")]
 #[allow(clippy::too_many_lines)]
 fn execute_single_suite<E: SqlEngine>(
     engine: &mut E,
@@ -727,7 +639,7 @@ fn execute_single_suite<E: SqlEngine>(
                 engine.load_standard_fixture()?;
             }
             let cases = boundary_cases(caps);
-            let report = diff::run_three_way_suite(engine, &cases, args.fuel)?;
+            let report = diff_runner::run_three_way_suite(engine, &cases, args.fuel)?;
             print!("{}", format_three_way_report("boundary", &report));
             Ok(report.failures.is_empty())
         }
@@ -736,7 +648,7 @@ fn execute_single_suite<E: SqlEngine>(
                 engine.load_standard_fixture()?;
             }
             let cases = generate_fuzz_cases(caps, args.seed, args.count);
-            let report = diff::run_three_way_suite(engine, &cases, args.fuel)?;
+            let report = diff_runner::run_three_way_suite(engine, &cases, args.fuel)?;
             let label = format!("fuzz(seed={},n={})", args.seed, args.count);
             print!("{}", format_three_way_report(&label, &report));
             Ok(report.failures.is_empty())
@@ -746,7 +658,7 @@ fn execute_single_suite<E: SqlEngine>(
                 engine.load_standard_fixture()?;
             }
             let cases = generate_chaos_cases(caps, args.seed, args.count);
-            let report = diff::run_three_way_suite(engine, &cases, args.fuel)?;
+            let report = diff_runner::run_three_way_suite(engine, &cases, args.fuel)?;
             let label = format!("chaos(seed={},n={})", args.seed, args.count);
             print!("{}", format_three_way_report(&label, &report));
             Ok(report.failures.is_empty())
@@ -756,7 +668,7 @@ fn execute_single_suite<E: SqlEngine>(
                 engine.load_standard_fixture()?;
             }
             let cases = generate_error_free_cases(caps, args.seed, args.count);
-            let report = diff::run_three_way_suite(engine, &cases, args.fuel)?;
+            let report = diff_runner::run_three_way_suite(engine, &cases, args.fuel)?;
             let label = format!("error-free(seed={},n={})", args.seed, args.count);
             print!("{}", format_three_way_report(&label, &report));
             Ok(report.failures.is_empty())
@@ -768,7 +680,7 @@ fn execute_single_suite<E: SqlEngine>(
             let mut cases = boundary_cases(caps);
             cases.extend(generate_fuzz_cases(caps, args.seed, args.count));
             cases.extend(generate_chaos_cases(caps, args.seed, args.count / 2));
-            let report = diff::run_opt_diff_suite(engine, &cases)?;
+            let report = diff_runner::run_opt_diff_suite(engine, &cases)?;
             print!("{}", format_opt_diff_report("opt-diff", &report));
             Ok(report.findings.is_empty())
         }
@@ -777,7 +689,7 @@ fn execute_single_suite<E: SqlEngine>(
                 engine.load_standard_fixture()?;
             }
             let cases = targeted_optimizer_bug_probes(caps);
-            let report = diff::run_opt_diff_suite(engine, &cases)?;
+            let report = diff_runner::run_opt_diff_suite(engine, &cases)?;
             print!("{}", format_opt_diff_report("probes", &report));
             Ok(report.findings.is_empty())
         }
@@ -787,7 +699,7 @@ fn execute_single_suite<E: SqlEngine>(
             }
             let mut cases = boundary_cases(caps);
             cases.extend(generate_fuzz_cases(caps, args.seed, args.count));
-            let report = diff::run_rule_falsify_suite(engine, &cases)?;
+            let report = diff_runner::run_rule_falsify_suite(engine, &cases)?;
             print!("{}", format_rule_falsify_report("falsify", &report));
             Ok(report.failures.is_empty())
         }
@@ -797,13 +709,13 @@ fn execute_single_suite<E: SqlEngine>(
             }
             let mut cases = boundary_cases(caps);
             cases.extend(generate_fuzz_cases(caps, args.seed, args.count));
-            let report = diff::run_validate_suite(engine, &cases, args.fuel)?;
+            let report = diff_runner::run_validate_suite(engine, &cases, args.fuel)?;
             print!("{}", format_validator_report("validate", &report));
             Ok(report.errors.is_empty())
         }
         UnifiedSuite::Tpch => {
             let tpc_root = Path::new(CRATE_DIR).join(TPC_ROOT);
-            let report = diff::run_tpch_suite(engine, &tpc_root, false, args.fuel)?;
+            let report = diff_runner::run_tpch_suite(engine, &tpc_root, false, args.fuel)?;
             print!("{}", format_tpch_report("tpch-22", &report));
             Ok(report.sqlemma_failures.is_empty() && report.opt_diff.findings.is_empty())
         }
@@ -811,7 +723,7 @@ fn execute_single_suite<E: SqlEngine>(
             let crate_dir = Path::new(CRATE_DIR);
             let files = list_file(&crate_dir.join("smoke.txt"))?;
             let suite_root = suite_root();
-            let report = diff::run_slt_suite(
+            let report = diff_runner::run_slt_suite(
                 engine,
                 &suite_root,
                 &files,
@@ -857,55 +769,25 @@ fn execute_single_suite<E: SqlEngine>(
 /// `diff`: unified multi-engine differential, fuzzing, bisection, falsification, validation,
 /// TPC-H, and `sqllogictest` runner.
 fn run_unified_diff(args: &DiffArgs) -> Result<ExitCode> {
-    let started = Instant::now();
-    let passed = if let Some(cross) = args.cross_engine {
-        match (args.engine, cross) {
-            (EngineChoice::Postgres, EngineChoice::Postgres) => {
-                let mut a = build_postgres_engine(args)?;
-                let mut b = build_postgres_engine(args)?;
-                execute_cross_engine(&mut a, &mut b, args)?
-            }
-            #[cfg(feature = "datafusion")]
-            (EngineChoice::Datafusion, EngineChoice::Datafusion) => {
-                let mut a = build_datafusion_engine(args, false)?;
-                let mut b = build_datafusion_engine(args, false)?;
-                execute_cross_engine(&mut a, &mut b, args)?
-            }
-            #[cfg(feature = "datafusion")]
-            (EngineChoice::Postgres, EngineChoice::Datafusion) => {
-                let mut a = build_postgres_engine(args)?;
-                let mut b = build_datafusion_engine(args, false)?;
-                execute_cross_engine(&mut a, &mut b, args)?
-            }
-            #[cfg(feature = "datafusion")]
-            (EngineChoice::Datafusion, EngineChoice::Postgres) => {
-                let mut a = build_datafusion_engine(args, false)?;
-                let mut b = build_postgres_engine(args)?;
-                execute_cross_engine(&mut a, &mut b, args)?
-            }
-            #[cfg(not(feature = "datafusion"))]
-            (EngineChoice::Datafusion, _) | (_, EngineChoice::Datafusion) => {
-                return Err(datafusion_feature_error());
-            }
+    match args.engine {
+        EngineChoice::Postgres => {
+            bail!(
+                "live PostgreSQL differential testing uses `conformance diff-pg` \
+                 (e.g. `cargo run --release -- diff-pg --pg-url \"$DATABASE_URL\" --suite all --rewrite`)"
+            );
         }
-    } else {
-        match args.engine {
-            EngineChoice::Postgres => {
-                let mut engine = build_postgres_engine(args)?;
-                execute_single_suite(&mut engine, args.suite, args)?
-            }
-            #[cfg(feature = "datafusion")]
-            EngineChoice::Datafusion => {
-                let needs_api = suite_needs_sqlemma_api(args.suite);
-                let mut engine = build_datafusion_engine(args, needs_api)?;
-                execute_single_suite(&mut engine, args.suite, args)?
-            }
-            #[cfg(not(feature = "datafusion"))]
-            EngineChoice::Datafusion => return Err(datafusion_feature_error()),
+        #[cfg(feature = "datafusion")]
+        EngineChoice::Datafusion => {
+            let started = Instant::now();
+            let needs_api = suite_needs_sqlemma_api(args.suite);
+            let mut engine = build_datafusion_engine(args, needs_api)?;
+            let passed = execute_single_suite(&mut engine, args.suite, args)?;
+            print_wall_time(started);
+            Ok(exit_code(passed))
         }
-    };
-    print_wall_time(started);
-    Ok(exit_code(passed))
+        #[cfg(not(feature = "datafusion"))]
+        EngineChoice::Datafusion => Err(datafusion_feature_error()),
+    }
 }
 
 /// `sqltest`: loads the pinned SQL:2016 standard suite and prints a per-feature coverage report.
@@ -1030,16 +912,16 @@ fn run_falsify_fuzz(
     let scope = filter
         .as_ref()
         .map(|selected| falsify::scope_line(selected, registry.len()));
-    let mut cases: Vec<DiffCase> = diff_pg::boundary_cases()
+    let mut cases: Vec<DiffCase> = postgres::boundary_cases()
         .into_iter()
         .filter(is_falsifiable_boundary_case)
         .collect();
     cases.extend(
-        diff_pg::error_free_cases()
+        postgres::error_free_cases()
             .into_iter()
             .filter(is_falsifiable_boundary_case),
     );
-    cases.extend(diff_pg::falsify_chaos_cases(seed, count));
+    cases.extend(postgres::falsify_chaos_cases(seed, count));
     eprint!("{}", scope.as_deref().unwrap_or_default());
     let report = falsify::run_fuzz_cases(
         &cases,

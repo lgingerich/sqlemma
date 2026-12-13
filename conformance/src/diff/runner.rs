@@ -1,19 +1,20 @@
 //! Engine-agnostic differential testing, optimizer bisection, per-rule falsification,
-//! translation validation, `sqllogictest` replay, TPC-H validation, and cross-engine
-//! comparison runners, generic over [`SqlEngine`].
+//! translation validation, `sqllogictest` replay, and TPC-H validation runners, generic over
+//! [`SqlEngine`].
 //!
-//! Zero engine-specific dependencies live here so `PostgresEngine`, `DataFusionEngine`, and
-//! future engines share a single implementation.
+//! Zero engine-specific dependencies live here so `DataFusionEngine` and future engines share a
+//! single implementation.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-use crate::diff_gen::{UnifiedDiffCase, tpch_smoke_queries};
-use crate::engine::{
+use super::DiffCase;
+use super::engine::{
     BisectResult, EngineOutcome, GuaranteeLevel, RewriteCheckOutcome, SqlEngine, SqlEngineError,
     SqlemmaEvalOutcome, ValidateOutcome,
 };
+use super::generator::tpch_smoke_queries;
 use crate::slt::suite::{Condition, RecordKind, read_file};
 
 /// One recorded failure from a 3-way oracle, per-rule falsification, SLT, or TPC-H run.
@@ -211,48 +212,7 @@ pub struct TpchReport {
     pub opt_diff: OptDiffReport,
 }
 
-/// One discrepancy detected between two live engines in [`run_cross_engine_diff`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CrossEngineFinding {
-    /// Test case identifier.
-    pub case_name: String,
-    /// SQL query.
-    pub sql: String,
-    /// Name of engine A.
-    pub engine_a: String,
-    /// Outcome summary from engine A.
-    pub outcome_a: String,
-    /// Name of engine B.
-    pub engine_b: String,
-    /// Outcome summary from engine B.
-    pub outcome_b: String,
-    /// Diagnostic detail.
-    pub detail: String,
-}
-
-/// Summary report from [`run_cross_engine_diff`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CrossEngineReport {
-    /// Name of engine A.
-    pub engine_a: String,
-    /// Name of engine B.
-    pub engine_b: String,
-    /// Total cases submitted.
-    pub total: usize,
-    /// Cases where both engines agreed (matching bags/ordered rows or both errored).
-    pub matches: usize,
-    /// Cases where both engines returned a SQL error.
-    pub both_errored: usize,
-    /// Cases skipped because at least one engine reported `Unsupported`.
-    pub skipped: usize,
-    /// Discrepancies between the two engines.
-    pub findings: Vec<CrossEngineFinding>,
-}
-
-fn apply_case_setup<E: SqlEngine>(
-    engine: &mut E,
-    case: &UnifiedDiffCase,
-) -> Result<(), SqlEngineError> {
+fn apply_case_setup<E: SqlEngine>(engine: &mut E, case: &DiffCase) -> Result<(), SqlEngineError> {
     if !case.setup.is_empty() {
         engine.reset()?;
         for stmt in &case.setup {
@@ -357,20 +317,20 @@ fn compare_rewrite_outcome(
 
 fn check_rewrite_level<E: SqlEngine>(
     engine: &mut E,
-    case: &UnifiedDiffCase,
+    case: &DiffCase,
     baseline: &EngineOutcome,
     guarantee: GuaranteeLevel,
     fuel: u64,
     report: &mut ThreeWayReport,
 ) {
     let level_name = guarantee.as_str();
-    let res = match engine.rewrite_and_query(&case.sql, guarantee, fuel) {
+    let res = match engine.rewrite_and_query(&case.query, guarantee, fuel) {
         Ok(r) => r,
         Err(SqlEngineError::UnsupportedOperation(_)) => return,
         Err(err) => {
             report.failures.push(ThreeWayFailure {
                 case_name: case.name.clone(),
-                sql: case.sql.clone(),
+                sql: case.query.clone(),
                 check: format!("{level_name}(optimize)"),
                 detail: format!("rewrite_and_query failed: {err}"),
             });
@@ -406,7 +366,7 @@ fn check_rewrite_level<E: SqlEngine>(
         if let EngineOutcome::Error(err) | EngineOutcome::Panic(err) = &outcome {
             report.failures.push(ThreeWayFailure {
                 case_name: case.name.clone(),
-                sql: case.sql.clone(),
+                sql: case.query.clone(),
                 check: format!("errorFree({level_name})"),
                 detail: format!(
                     "normalize({level_name}) reported error_free=true, but {} failed: {err}",
@@ -426,7 +386,7 @@ fn check_rewrite_level<E: SqlEngine>(
     ) {
         report.failures.push(ThreeWayFailure {
             case_name: case.name.clone(),
-            sql: case.sql.clone(),
+            sql: case.query.clone(),
             check: level_name.to_owned(),
             detail,
         });
@@ -445,7 +405,7 @@ fn check_rewrite_level<E: SqlEngine>(
 #[allow(clippy::too_many_lines)]
 pub fn run_three_way_suite<E: SqlEngine>(
     engine: &mut E,
-    cases: &[UnifiedDiffCase],
+    cases: &[DiffCase],
     fuel: u64,
 ) -> Result<ThreeWayReport, SqlEngineError> {
     let features = engine.features();
@@ -464,7 +424,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
         apply_case_setup(engine, case)?;
 
         // Check 1: Lean sqlemma `exec` (also tells us whether SQL planning/schema succeeded).
-        let exec_eval = match engine.eval_sqlemma_exec(&case.sql) {
+        let exec_eval = match engine.eval_sqlemma_exec(&case.query) {
             Ok(outcome) => Some(outcome),
             Err(SqlEngineError::UnsupportedOperation(_)) => None,
             Err(err) => return Err(err),
@@ -480,9 +440,9 @@ pub fn run_three_way_suite<E: SqlEngine>(
         report.planned += 1;
 
         let baseline = if features.supports_unoptimized() {
-            engine.query_unoptimized(&case.sql)?
+            engine.query_unoptimized(&case.query)?
         } else {
-            engine.query(&case.sql)?
+            engine.query(&case.query)?
         };
 
         if let Some(eval_res) = exec_eval {
@@ -501,7 +461,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
                         if let EngineOutcome::Error(err) | EngineOutcome::Panic(err) = &baseline {
                             report.failures.push(ThreeWayFailure {
                                 case_name: case.name.clone(),
-                                sql: case.sql.clone(),
+                                sql: case.query.clone(),
                                 check: "errorFree(exec)".to_owned(),
                                 detail: format!(
                                     "Lean reported error_free=true, but {} errored: {err}",
@@ -515,7 +475,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
                             if !outcomes_match_rows(&baseline, &lean_out, case.ordered) {
                                 report.failures.push(ThreeWayFailure {
                                     case_name: case.name.clone(),
-                                    sql: case.sql.clone(),
+                                    sql: case.query.clone(),
                                     check: "exec".to_owned(),
                                     detail: format!(
                                         "bag mismatch:\n  {}: {:?}\n  lean: {:?}",
@@ -529,7 +489,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
                         EngineOutcome::Error(err) | EngineOutcome::Panic(err) => {
                             report.failures.push(ThreeWayFailure {
                                 case_name: case.name.clone(),
-                                sql: case.sql.clone(),
+                                sql: case.query.clone(),
                                 check: "exec".to_owned(),
                                 detail: format!(
                                     "Lean exec returned {} rows, but {} errored: {err}",
@@ -549,7 +509,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
                     if error_free && !has_opaque {
                         report.failures.push(ThreeWayFailure {
                             case_name: case.name.clone(),
-                            sql: case.sql.clone(),
+                            sql: case.query.clone(),
                             check: "errorFree(exec)".to_owned(),
                             detail: "Lean exec returned RuntimeError with error_free=true"
                                 .to_owned(),
@@ -557,12 +517,12 @@ pub fn run_three_way_suite<E: SqlEngine>(
                     }
                     match &baseline {
                         EngineOutcome::Rows { rows, .. } => {
-                            if engine.is_expected_strict_error_diff(&case.sql)? {
+                            if engine.is_expected_strict_error_diff(&case.query)? {
                                 report.exec_strict_error_diffs += 1;
                             } else {
                                 report.failures.push(ThreeWayFailure {
                                     case_name: case.name.clone(),
-                                    sql: case.sql.clone(),
+                                    sql: case.query.clone(),
                                     check: "exec".to_owned(),
                                     detail: format!(
                                         "Lean exec returned RuntimeError, but {} succeeded with {} rows",
@@ -575,7 +535,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
                         EngineOutcome::Panic(msg) => {
                             report.failures.push(ThreeWayFailure {
                                 case_name: case.name.clone(),
-                                sql: case.sql.clone(),
+                                sql: case.query.clone(),
                                 check: "exec".to_owned(),
                                 detail: format!(
                                     "Lean exec returned RuntimeError, but {} panicked: {msg}",
@@ -589,7 +549,7 @@ pub fn run_three_way_suite<E: SqlEngine>(
                 SqlemmaEvalOutcome::OutOfFuel => {
                     report.failures.push(ThreeWayFailure {
                         case_name: case.name.clone(),
-                        sql: case.sql.clone(),
+                        sql: case.query.clone(),
                         check: "exec".to_owned(),
                         detail: "Lean exec returned OutOfFuel".to_owned(),
                     });
@@ -658,7 +618,7 @@ pub fn format_three_way_report(label: &str, report: &ThreeWayReport) -> String {
 /// running [`SqlEngine::bisect_rules`] on bug findings when supported.
 pub fn run_opt_diff_suite<E: SqlEngine>(
     engine: &mut E,
-    cases: &[UnifiedDiffCase],
+    cases: &[DiffCase],
 ) -> Result<OptDiffReport, SqlEngineError> {
     let features = engine.features();
     if !features.supports_unoptimized() {
@@ -675,8 +635,8 @@ pub fn run_opt_diff_suite<E: SqlEngine>(
 
     for case in cases {
         apply_case_setup(engine, case)?;
-        let base_res = engine.query_unoptimized(&case.sql)?;
-        let def_res = engine.query(&case.sql)?;
+        let base_res = engine.query_unoptimized(&case.query)?;
+        let def_res = engine.query(&case.query)?;
 
         if matches!(
             (&base_res, &def_res),
@@ -695,7 +655,7 @@ pub fn run_opt_diff_suite<E: SqlEngine>(
                 report.error_removed += 1;
                 report.error_removed_cases.push(OptDiffFinding {
                     case_name: case.name.clone(),
-                    sql: case.sql.clone(),
+                    sql: case.query.clone(),
                     kind: OptDiffKind::ErrorRemoved,
                     baseline_outcome: base_res.short_summary(),
                     default_outcome: def_res.short_summary(),
@@ -705,13 +665,13 @@ pub fn run_opt_diff_suite<E: SqlEngine>(
             Some(kind) => {
                 let bisection =
                     if features.supports_bisect() && !matches!(base_res, EngineOutcome::Panic(_)) {
-                        Some(engine.bisect_rules(&case.sql, &base_res, case.ordered)?)
+                        Some(engine.bisect_rules(&case.query, &base_res, case.ordered)?)
                     } else {
                         None
                     };
                 report.findings.push(OptDiffFinding {
                     case_name: case.name.clone(),
-                    sql: case.sql.clone(),
+                    sql: case.query.clone(),
                     kind,
                     baseline_outcome: base_res.short_summary(),
                     default_outcome: def_res.short_summary(),
@@ -759,7 +719,7 @@ pub fn format_opt_diff_report(label: &str, report: &OptDiffReport) -> String {
 /// Run per-rule 1-step falsification (`expand`) over `cases` against live execution on `engine`.
 pub fn run_rule_falsify_suite<E: SqlEngine>(
     engine: &mut E,
-    cases: &[UnifiedDiffCase],
+    cases: &[DiffCase],
 ) -> Result<RuleFalsifyReport, SqlEngineError> {
     let mut report = RuleFalsifyReport {
         total_cases: cases.len(),
@@ -768,7 +728,7 @@ pub fn run_rule_falsify_suite<E: SqlEngine>(
 
     for case in cases {
         apply_case_setup(engine, case)?;
-        let res = engine.falsify_rules(&case.sql)?;
+        let res = engine.falsify_rules(&case.query)?;
         if !res.planned {
             continue;
         }
@@ -786,7 +746,7 @@ pub fn run_rule_falsify_suite<E: SqlEngine>(
                 entry.violations += 1;
                 report.failures.push(ThreeWayFailure {
                     case_name: case.name.clone(),
-                    sql: case.sql.clone(),
+                    sql: case.query.clone(),
                     check: format!("falsify({}, reconstruct)", mv.rule),
                     detail: format!("reconstruct_plan failed: {err}"),
                 });
@@ -806,7 +766,7 @@ pub fn run_rule_falsify_suite<E: SqlEngine>(
                 entry.violations += 1;
                 report.failures.push(ThreeWayFailure {
                     case_name: case.name.clone(),
-                    sql: case.sql.clone(),
+                    sql: case.query.clone(),
                     check: format!("falsify({}, {guar_label})", mv.rule),
                     detail,
                 });
@@ -853,7 +813,7 @@ pub fn format_rule_falsify_report(label: &str, report: &RuleFalsifyReport) -> St
 /// [`SqlEngine::validate_builtin`].
 pub fn run_validate_suite<E: SqlEngine>(
     engine: &mut E,
-    cases: &[UnifiedDiffCase],
+    cases: &[DiffCase],
     fuel: u64,
 ) -> Result<ValidatorReport, SqlEngineError> {
     let mut report = ValidatorReport {
@@ -863,7 +823,7 @@ pub fn run_validate_suite<E: SqlEngine>(
 
     for case in cases {
         apply_case_setup(engine, case)?;
-        match engine.validate_builtin(&case.sql, fuel) {
+        match engine.validate_builtin(&case.query, fuel) {
             Ok(ValidateOutcome::Equal { .. }) => {
                 report.planned += 1;
                 report.validated += 1;
@@ -1253,13 +1213,13 @@ pub fn format_slt_report(report: &SltReport) -> String {
 }
 
 /// Load official TPC-H queries (`1.sql`..`22.sql`) from `tpc_root/resources/sql/tpch/`.
-pub fn load_official_tpch_queries(tpc_root: &Path) -> Result<Vec<UnifiedDiffCase>, SqlEngineError> {
+fn load_official_tpch_queries(tpc_root: &Path) -> Result<Vec<DiffCase>, SqlEngineError> {
     let dir = tpc_root.join("resources/sql/tpch");
     let mut queries = Vec::with_capacity(22);
     for idx in 1..=22_u32 {
         let path = dir.join(format!("{idx}.sql"));
         let sql = std::fs::read_to_string(&path)?;
-        queries.push(UnifiedDiffCase::new(format!("Q{idx}"), sql));
+        queries.push(DiffCase::new(format!("Q{idx}"), sql));
     }
     Ok(queries)
 }
@@ -1292,15 +1252,15 @@ pub fn run_tpch_suite<E: SqlEngine>(
 
     for case in &queries {
         let base_res = if features.supports_unoptimized() {
-            engine.query_unoptimized(&case.sql)?
+            engine.query_unoptimized(&case.query)?
         } else {
-            engine.query(&case.sql)?
+            engine.query(&case.query)?
         };
 
         if matches!(base_res, EngineOutcome::Error(_) | EngineOutcome::Panic(_)) {
             report.sqlemma_failures.push(ThreeWayFailure {
                 case_name: case.name.clone(),
-                sql: case.sql.clone(),
+                sql: case.query.clone(),
                 check: "tpch(baseline)".to_owned(),
                 detail: format!("baseline failed: {}", base_res.short_summary()),
             });
@@ -1308,7 +1268,7 @@ pub fn run_tpch_suite<E: SqlEngine>(
 
         let mut opt_diff_ok = true;
         if features.supports_unoptimized() {
-            let def_res = engine.query(&case.sql)?;
+            let def_res = engine.query(&case.query)?;
             if matches!(
                 (&base_res, &def_res),
                 (EngineOutcome::Error(_), EngineOutcome::Error(_))
@@ -1324,7 +1284,7 @@ pub fn run_tpch_suite<E: SqlEngine>(
                         report.opt_diff.error_removed += 1;
                         report.opt_diff.error_removed_cases.push(OptDiffFinding {
                             case_name: case.name.clone(),
-                            sql: case.sql.clone(),
+                            sql: case.query.clone(),
                             kind: OptDiffKind::ErrorRemoved,
                             baseline_outcome: base_res.short_summary(),
                             default_outcome: def_res.short_summary(),
@@ -1336,13 +1296,13 @@ pub fn run_tpch_suite<E: SqlEngine>(
                         let bisection = if features.supports_bisect()
                             && !matches!(base_res, EngineOutcome::Panic(_))
                         {
-                            Some(engine.bisect_rules(&case.sql, &base_res, case.ordered)?)
+                            Some(engine.bisect_rules(&case.query, &base_res, case.ordered)?)
                         } else {
                             None
                         };
                         report.opt_diff.findings.push(OptDiffFinding {
                             case_name: case.name.clone(),
-                            sql: case.sql.clone(),
+                            sql: case.query.clone(),
                             kind,
                             baseline_outcome: base_res.short_summary(),
                             default_outcome: def_res.short_summary(),
@@ -1354,7 +1314,7 @@ pub fn run_tpch_suite<E: SqlEngine>(
         }
 
         let rows = base_res.row_count().unwrap_or(0);
-        let trace_len = match engine.rewrite_and_query(&case.sql, GuaranteeLevel::Equiv, fuel) {
+        let trace_len = match engine.rewrite_and_query(&case.query, GuaranteeLevel::Equiv, fuel) {
             Ok(RewriteCheckOutcome::Checked {
                 outcome,
                 trace_len,
@@ -1371,7 +1331,7 @@ pub fn run_tpch_suite<E: SqlEngine>(
                 ) {
                     report.sqlemma_failures.push(ThreeWayFailure {
                         case_name: case.name.clone(),
-                        sql: case.sql.clone(),
+                        sql: case.query.clone(),
                         check: "tpch(sqlemma)".to_owned(),
                         detail,
                     });
@@ -1383,7 +1343,7 @@ pub fn run_tpch_suite<E: SqlEngine>(
             Err(err) => {
                 report.sqlemma_failures.push(ThreeWayFailure {
                     case_name: case.name.clone(),
-                    sql: case.sql.clone(),
+                    sql: case.query.clone(),
                     check: "tpch(sqlemma)".to_owned(),
                     detail: format!("rewrite_and_query failed: {err}"),
                 });
@@ -1440,106 +1400,10 @@ pub fn format_tpch_report(label: &str, report: &TpchReport) -> String {
     out
 }
 
-/// Run identical [`UnifiedDiffCase`]s on two live [`SqlEngine`]s and compare canonical row
-/// multisets (or ordered row sequences when `case.ordered == true`).
-pub fn run_cross_engine_diff<A: SqlEngine, B: SqlEngine>(
-    a: &mut A,
-    b: &mut B,
-    cases: &[UnifiedDiffCase],
-) -> Result<CrossEngineReport, SqlEngineError> {
-    let mut report = CrossEngineReport {
-        engine_a: a.name().to_owned(),
-        engine_b: b.name().to_owned(),
-        total: cases.len(),
-        ..CrossEngineReport::default()
-    };
-
-    for case in cases {
-        apply_case_setup(a, case)?;
-        apply_case_setup(b, case)?;
-        let out_a = a.query(&case.sql)?;
-        let out_b = b.query(&case.sql)?;
-
-        match (&out_a, &out_b) {
-            (EngineOutcome::Unsupported(_), _) | (_, EngineOutcome::Unsupported(_)) => {
-                report.skipped += 1;
-            }
-            (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => {
-                if outcomes_match_rows(&out_a, &out_b, case.ordered) {
-                    report.matches += 1;
-                } else {
-                    report.findings.push(CrossEngineFinding {
-                        case_name: case.name.clone(),
-                        sql: case.sql.clone(),
-                        engine_a: a.name().to_owned(),
-                        outcome_a: out_a.short_summary(),
-                        engine_b: b.name().to_owned(),
-                        outcome_b: out_b.short_summary(),
-                        detail: format!(
-                            "row mismatch:\n  {}: {:?}\n  {}: {:?}",
-                            a.name(),
-                            out_a.canonical_bag(),
-                            b.name(),
-                            out_b.canonical_bag()
-                        ),
-                    });
-                }
-            }
-            (EngineOutcome::Error(_), EngineOutcome::Error(_)) => {
-                report.matches += 1;
-                report.both_errored += 1;
-            }
-            _ => {
-                report.findings.push(CrossEngineFinding {
-                    case_name: case.name.clone(),
-                    sql: case.sql.clone(),
-                    engine_a: a.name().to_owned(),
-                    outcome_a: out_a.short_summary(),
-                    engine_b: b.name().to_owned(),
-                    outcome_b: out_b.short_summary(),
-                    detail: format!(
-                        "outcome kind mismatch: {}={} vs {}={}",
-                        a.name(),
-                        out_a.short_summary(),
-                        b.name(),
-                        out_b.short_summary()
-                    ),
-                });
-            }
-        }
-    }
-
-    Ok(report)
-}
-
-/// Format a [`CrossEngineReport`] as a concise human-readable summary.
-pub fn format_cross_engine_report(label: &str, report: &CrossEngineReport) -> String {
-    let mut out = String::new();
-    let _ = writeln!(
-        out,
-        "[{label}] ({} vs {}) total={} matches={} both_errored={} skipped={} findings={}",
-        report.engine_a,
-        report.engine_b,
-        report.total,
-        report.matches,
-        report.both_errored,
-        report.skipped,
-        report.findings.len()
-    );
-    for f in &report.findings {
-        let _ = writeln!(
-            out,
-            "  DIFF {} | {}={} | {}={} | sql: {} | {}",
-            f.case_name, f.engine_a, f.outcome_a, f.engine_b, f.outcome_b, f.sql, f.detail
-        );
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use super::super::engine::{BisectStage, DialectCapabilities, EngineFeatures};
     use super::*;
-    use crate::engine::{BisectStage, DialectCapabilities, EngineFeatures};
 
     struct MockEngine {
         engine_name: &'static str,
@@ -1605,20 +1469,14 @@ mod tests {
     }
 
     #[test]
-    fn opt_diff_and_cross_engine_detect_mismatch() {
+    fn opt_diff_detects_mismatch() {
         let mut eng_a = MockEngine {
             engine_name: "eng_a",
             rows: vec![vec![Some("1".to_owned())]],
             base_rows: vec![vec![Some("2".to_owned())]],
             features: EngineFeatures::UNOPTIMIZED.with(EngineFeatures::BISECT),
         };
-        let mut eng_b = MockEngine {
-            engine_name: "eng_b",
-            rows: vec![vec![Some("2".to_owned())]],
-            base_rows: vec![vec![Some("2".to_owned())]],
-            features: EngineFeatures::UNOPTIMIZED.with(EngineFeatures::BISECT),
-        };
-        let cases = vec![UnifiedDiffCase::new("c1", "SELECT 1")];
+        let cases = vec![DiffCase::new("c1", "SELECT 1")];
 
         let opt_report = run_opt_diff_suite(&mut eng_a, &cases);
         assert!(opt_report.is_ok());
@@ -1628,13 +1486,6 @@ mod tests {
                 r.findings.first().map(|f| f.kind),
                 Some(OptDiffKind::WrongResult)
             );
-        }
-
-        let cross = run_cross_engine_diff(&mut eng_a, &mut eng_b, &cases);
-        assert!(cross.is_ok());
-        if let Ok(r) = cross {
-            assert_eq!(r.findings.len(), 1);
-            assert_eq!(r.matches, 0);
         }
     }
 
@@ -1729,7 +1580,7 @@ mod tests {
             base_rows: vec![],
             features: EngineFeatures::NONE,
         };
-        let cases = vec![UnifiedDiffCase::new("c1", "SELECT 1")];
+        let cases = vec![DiffCase::new("c1", "SELECT 1")];
 
         assert!(matches!(
             run_three_way_suite(&mut bare, &cases, 60),

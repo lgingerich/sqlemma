@@ -841,39 +841,16 @@ sqlemma/
 │   ├── Handler.lean            -- table state and the step from a request to a response
 │   └── Main.lean               -- `sqlemma-run`: the JSON-lines loop
 ├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison, unified multi-engine diff
+│   ├── src/lib.rs              -- crate root (8 modules: `coverage`, `diff`, `frontend`, `protocol`, `raw`, `runner`, `slt`, `util`)
 │   ├── src/main.rs             -- `check`, `falsify`, `sqltest`, `tpc`, `diff-pg`, and `diff`: CLI, runner start, baseline file
-│   ├── src/selection.rs        -- which files a run reads: named, the smoke set, the corpus
-│   ├── src/suite.rs            -- the crate's own reader of SQLite `sqllogictest` files,
-│   │                           --   following the corpus's `src/sqllogictest.c`
 │   ├── src/frontend/           -- SQL text → requests: names, `*`, desugaring, statements, poisoning
+│   ├── src/coverage/           -- `sqltest` (SQL:2016) and `tpc` (TPC-H / TPC-DS) front-end coverage reports (§9.1)
+│   ├── src/slt/                -- SQLite `sqllogictest` reader, cursor, file pass, `check`, `falsify`, scheduler, checkpoints, baseline/exclusions
+│   ├── src/diff/               -- `DiffCase`, shared `Rng`, `engine` (`SqlEngine`), `runner` (3-way/opt-diff/falsify/validate/TPC-H/SLT),
+│   │                           --   `generator` (capability-aware generators), `postgres` + `pg_gen` + `pg_regress` (`diff-pg`), and `datafusion/` (`--features datafusion`)
 │   ├── src/raw.rs              -- the plans of the wire protocol (`Runner/RawPlan.lean`)
 │   ├── src/protocol.rs         -- requests, responses, the version (`Runner/Protocol.lean`)
 │   ├── src/runner.rs           -- the `Engine` interface; `sqlemma-run` client with a timeout
-│   ├── src/cursor.rs           -- an engine at a point of a file's log: the one replay mechanism
-│   ├── src/file.rs             -- a file's statement pass, and the query jobs it leaves
-│   ├── src/mode.rs             -- `QueryMode`: a run's request per query job, and its tally
-│   ├── src/check.rs            -- `check` (§9.3): the query mode, its report and verdict
-│   ├── src/falsify.rs          -- `falsify` (§9.4): the query mode, its tallies, report and verdict
-│   ├── src/sqltest.rs          -- `sqltest` (§9.1): SQL:2016 standard-feature coverage report
-│   ├── src/tpc.rs              -- `tpc` (§9.1): TPC-H and TPC-DS front-end coverage report
-│   ├── src/engine.rs           -- `SqlEngine` trait, `DialectCapabilities`, and normalized value/outcome model
-│   ├── src/engine_pg.rs        -- `PostgresEngine`: live PostgreSQL (`psql`) + `sqlemma-run` backend for `diff`
-│   ├── src/engine_df.rs        -- `DataFusionEngine`: live DataFusion + `sqlemma-api` backend (`--features datafusion`)
-│   ├── src/engine_df_fixtures.rs -- Arrow/TPC-H fixtures and canonical cell/row encoders for `DataFusionEngine`
-│   ├── src/diff.rs             -- unified multi-engine 3-way diff, opt-diff bisection, falsify, validate, TPC-H, SLT, and cross-engine runners
-│   ├── src/diff_gen.rs         -- unified capability-aware boundary, fuzz, chaos, error-free, and optimizer-probe generators
-│   ├── src/diff_pg.rs          -- `diff-pg`: opt-in live PostgreSQL differential & rewrite harness
-│   ├── src/diff_pg_gen.rs      -- deterministic SQL fuzz generators for `diff-pg` and `falsify --fuzz`
-│   ├── src/diff_pg_regress.rs  -- PostgreSQL regression test replay for `diff-pg`
-│   ├── src/schedule.rs         -- spreads files and query jobs over workers; stops, resumes
-│   ├── src/checkpoint.rs       -- the results file of `falsify --results` (§9.4)
-│   ├── src/progress.rs         -- the progress report and its estimate (§9.4)
-│   ├── src/status.rs           -- record statuses and fail kinds
-│   ├── src/result.rs           -- each file's statuses, fails and exclusions
-│   ├── src/compare.rs          -- result rendering, sort modes, hashing, as `sqllogictest.c`
-│   ├── src/report.rs           -- the summary every mode's report shares
-│   ├── src/baseline.rs         -- `baseline.toml` and the per-file floor/ceiling ratchet
-│   ├── src/exclusions.rs       -- `exclusions.toml`
 │   ├── src/util.rs             -- variant and wire names, TOML file reading
 │   ├── tests/contract.rs       -- every wire shape against the built `sqlemma-run`
 │   ├── tests/runner.rs         -- the client against a stub runner: timeout, crash, protocol

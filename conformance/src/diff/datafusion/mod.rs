@@ -26,20 +26,22 @@ use sqlemma_datafusion::{
     lower_plan, reconstruct_plan,
 };
 
-use crate::diff::is_opt_diff_bug;
-use crate::engine::{
+mod fixtures;
+
+use crate::diff::engine::{
     BisectResult, BisectStage, DialectCapabilities, EngineFeatures, EngineOutcome, FloatDivByZero,
     GuaranteeLevel, RewriteCheckOutcome, RuleFalsifyCaseResult, RuleFalsifyMoveOutcome, SqlEngine,
     SqlEngineError, SqlemmaEvalOutcome, ValidateOutcome,
 };
-use crate::engine_df_fixtures::{
+use crate::diff::runner::is_opt_diff_bug;
+use fixtures::{
     FixtureBundle, record_batches_to_engine_outcome, record_batches_to_wire_rows,
     standard_fixture_tables, tpch_fixture_tables, wire_rows_to_engine_outcome,
 };
 
 /// Minimal planning-required logical rules for Baseline `DataFusion` 56:
 /// `ReplaceDistinctWithAggregate`, `DecorrelatePredicateSubquery`, and `ScalarSubqueryToJoin`.
-pub fn baseline_logical_rules() -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
+fn baseline_logical_rules() -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
     vec![
         Arc::new(ReplaceDistinctWithAggregate::new()),
         Arc::new(DecorrelatePredicateSubquery::new()),
@@ -50,7 +52,7 @@ pub fn baseline_logical_rules() -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
 /// Safe physical rules for Baseline `DataFusion` 56:
 /// default physical rules minus `LimitPushdown` (DF-BUG-001), `ProjectionPushdown` (DF-BUG-002),
 /// and `FilterPushdown` (DF-BUG-009).
-pub fn safe_physical_rules() -> Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> {
+fn safe_physical_rules() -> Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> {
     SessionStateBuilder::new()
         .with_default_features()
         .build()
@@ -380,7 +382,7 @@ fn walk_value_paths(v: &Value, prefix: &mut PlanPath, out: &mut Vec<PlanPath>) {
 }
 
 /// Collect every valid sub-plan [`PlanPath`] in `plan` (root-first pre-order).
-pub fn walk_plan_paths(plan: &PlanJson) -> Vec<PlanPath> {
+fn walk_plan_paths(plan: &PlanJson) -> Vec<PlanPath> {
     let mut out = Vec::new();
     let mut prefix = Vec::new();
     walk_value_paths(plan.as_value(), &mut prefix, &mut out);
@@ -443,7 +445,7 @@ impl DataFusionEngine {
     }
 
     /// Create a [`DataFusionEngine`] wrapping an existing `sqlemma-client` [`Client`].
-    pub fn from_client(client: Client) -> Result<Self, SqlEngineError> {
+    fn from_client(client: Client) -> Result<Self, SqlEngineError> {
         let mut engine = Self::new()?;
         engine.client = Some(client);
         Ok(engine)

@@ -4,15 +4,6 @@
 
 pub mod coverage;
 pub mod diff;
-pub mod diff_gen;
-pub mod diff_pg;
-pub mod diff_pg_regress;
-pub mod engine;
-#[cfg(feature = "datafusion")]
-pub mod engine_df;
-#[cfg(feature = "datafusion")]
-mod engine_df_fixtures;
-pub mod engine_pg;
 pub mod frontend;
 pub mod protocol;
 pub mod raw;

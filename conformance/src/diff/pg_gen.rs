@@ -6,47 +6,8 @@
 //! with true `k`-level correlated scope threading (`outer_scopes`) and unique table aliases
 //! (`q0`, `q1`, ...) over 13-type tables with adversarial boundary values.
 
-use super::DiffCase;
-
-/// Deterministic xorshift64 PRNG (zero external crates).
-pub(super) struct Rng(u64);
-
-impl Rng {
-    pub(super) fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x9e37_79b9_7f4a_7c15
-        } else {
-            seed
-        })
-    }
-
-    pub(super) fn next_u64(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-
-    pub(super) fn gen_range(&mut self, n: usize) -> usize {
-        if n == 0 {
-            return 0;
-        }
-        #[expect(clippy::cast_possible_truncation, reason = "modulo small slice length")]
-        let idx = (self.next_u64() as usize) % n;
-        idx
-    }
-
-    pub(super) fn pick<'a>(&mut self, items: &'a [&'a str]) -> &'a str {
-        let idx = self.gen_range(items.len());
-        items.get(idx).copied().unwrap_or("")
-    }
-
-    pub(super) fn gen_bool(&mut self) -> bool {
-        (self.next_u64() & 1) == 1
-    }
-}
+use super::{DiffCase, Rng};
+use crate::raw::TypeName;
 
 /// Generation mode: full grammar (`All`) or strictly `Plan.errorFree == true` (`ErrorFree`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2885,4 +2846,1116 @@ fn generate_cases(seed: u64, count: usize, mode: GenMode) -> Vec<DiffCase> {
         });
     }
     out
+}
+
+pub(super) fn case(name: &str, setup: &[&str], query: &str, ordered: bool) -> DiffCase {
+    DiffCase {
+        name: name.to_owned(),
+        setup: setup.iter().map(|s| (*s).to_owned()).collect(),
+        query: query.to_owned(),
+        ordered,
+        expect_error_free: false,
+        params: Vec::new(),
+    }
+}
+
+fn param_case(
+    name: &str,
+    setup: &[&str],
+    query: &str,
+    ordered: bool,
+    params: Vec<(TypeName, serde_json::Value, &str)>,
+) -> DiffCase {
+    DiffCase {
+        name: name.to_owned(),
+        setup: setup.iter().map(|s| (*s).to_owned()).collect(),
+        query: query.to_owned(),
+        ordered,
+        expect_error_free: false,
+        params: params
+            .into_iter()
+            .map(|(ty, j, sql)| (ty, j, sql.to_owned()))
+            .collect(),
+    }
+}
+
+pub(super) fn ef_case(name: &str, setup: &[&str], query: &str) -> DiffCase {
+    DiffCase {
+        name: name.to_owned(),
+        setup: setup.iter().map(|s| (*s).to_owned()).collect(),
+        query: query.to_owned(),
+        ordered: false,
+        expect_error_free: true,
+        params: Vec::new(),
+    }
+}
+
+fn ef_param_case(
+    name: &str,
+    setup: &[&str],
+    query: &str,
+    params: Vec<(TypeName, serde_json::Value, &str)>,
+) -> DiffCase {
+    DiffCase {
+        name: name.to_owned(),
+        setup: setup.iter().map(|s| (*s).to_owned()).collect(),
+        query: query.to_owned(),
+        ordered: false,
+        expect_error_free: true,
+        params: params
+            .into_iter()
+            .map(|(ty, j, sql)| (ty, j, sql.to_owned()))
+            .collect(),
+    }
+}
+
+/// **Layer 1:** Adversarial boundary cases covering every `Postgres` type, cast, operator,
+/// statistical aggregate, `GROUPING SETS`, and window frame. All inputs are fed through tables
+/// to avoid PostgreSQL plan-time constant-folding differences (`SPEC.md` §6.3).
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative catalog of boundary test cases"
+)]
+pub fn boundary_cases() -> Vec<DiffCase> {
+    vec![
+        // NUMERIC(p, s) rounding, overflow, and float8 conversions
+        case(
+            "numeric_cast_round_half_away",
+            &[
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (1.2345), (1.235), (-1.235), (NULL)",
+            ],
+            "SELECT x, CAST(x AS NUMERIC(5, 2)) AS rounded FROM t ORDER BY x",
+            true,
+        ),
+        case(
+            "numeric_cast_order_by_ambiguous",
+            &["CREATE TABLE t(x NUMERIC)", "INSERT INTO t VALUES (1.2345)"],
+            "SELECT x, CAST(x AS NUMERIC(5, 2)) FROM t ORDER BY x",
+            false,
+        ),
+        case(
+            "numeric_cast_overflow",
+            &["CREATE TABLE t(x NUMERIC)", "INSERT INTO t VALUES (12345)"],
+            "SELECT CAST(x AS NUMERIC(3, 0)) FROM t",
+            false,
+        ),
+        case(
+            "numeric_insert_round",
+            &[
+                "CREATE TABLE t(x NUMERIC(5, 2))",
+                "INSERT INTO t VALUES (1.2345), (-2.555)",
+            ],
+            "SELECT x FROM t ORDER BY x",
+            true,
+        ),
+        case(
+            "numeric_to_real_overflow",
+            &["CREATE TABLE t(x NUMERIC)", "INSERT INTO t VALUES (1e400)"],
+            "SELECT CAST(x AS DOUBLE PRECISION) FROM t",
+            false,
+        ),
+        case(
+            "numeric_to_real_underflow",
+            &["CREATE TABLE t(x NUMERIC)", "INSERT INTO t VALUES (1e-400)"],
+            "SELECT CAST(x AS DOUBLE PRECISION) FROM t",
+            false,
+        ),
+        case(
+            "numeric_round_2arg",
+            &[
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (123.456), (-123.456), (NULL)",
+            ],
+            "SELECT round(x, 2), round(x, -1), round(x) FROM t ORDER BY x",
+            true,
+        ),
+        case(
+            "numeric_special_values_order_and_ops",
+            &[
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (NUMERIC 'NaN'), (NUMERIC 'Infinity'), (NUMERIC '-Infinity'), (1.5), (0), (NULL)",
+            ],
+            "SELECT x, -x, abs(x), round(x), round(x, 2), CAST(x AS DOUBLE PRECISION), x = NUMERIC 'NaN' FROM t ORDER BY x",
+            true,
+        ),
+        case(
+            "numeric_special_values_arith",
+            &[],
+            "SELECT NUMERIC 'Infinity' + NUMERIC '-Infinity', NUMERIC 'Infinity' * 0, \
+             NUMERIC 'NaN' / 0, NUMERIC 'NaN' % 0, 1.23 % NUMERIC 'Infinity', \
+             1.23 / NUMERIC 'Infinity', NUMERIC 'Infinity' / -2, \
+             CAST(NUMERIC 'NaN' AS NUMERIC(5, 2))",
+            false,
+        ),
+        case(
+            "numeric_inf_div_zero_errors",
+            &[],
+            "SELECT NUMERIC 'Infinity' / 0",
+            false,
+        ),
+        case(
+            "numeric_inf_cast_typmod_errors",
+            &[],
+            "SELECT CAST(NUMERIC 'Infinity' AS NUMERIC(5, 2))",
+            false,
+        ),
+        case(
+            "numeric_nan_cast_int4_errors",
+            &[],
+            "SELECT CAST(NUMERIC 'NaN' AS INT)",
+            false,
+        ),
+        case(
+            "numeric_special_values_aggregates",
+            &[
+                "CREATE TABLE t(g INT, x NUMERIC)",
+                "INSERT INTO t VALUES (1, NUMERIC 'Infinity'), (2, NUMERIC 'Infinity'), (2, NUMERIC '-Infinity'), (3, NUMERIC 'NaN'), (3, 1.5)",
+            ],
+            "SELECT g, sum(x), avg(x), var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x) FROM t GROUP BY g ORDER BY g",
+            true,
+        ),
+        // Integer overflow & abs boundaries
+        case(
+            "int4_abs_min_overflow",
+            &[
+                "CREATE TABLE t(x INT)",
+                "INSERT INTO t VALUES (-2147483648)",
+            ],
+            "SELECT abs(x) FROM t",
+            false,
+        ),
+        case(
+            "int4_div_zero",
+            &["CREATE TABLE t(x INT)", "INSERT INTO t VALUES (1)"],
+            "SELECT x / 0 FROM t",
+            false,
+        ),
+        // CHAR(n) / bpchar trailing-space semantics
+        case(
+            "bpchar_trailing_spaces",
+            &[
+                "CREATE TABLE t(a CHAR(4), b CHAR(6))",
+                "INSERT INTO t VALUES ('ab', 'ab  '), ('ab ', 'ab'), (NULL, 'ab')",
+            ],
+            "SELECT a = b, a || b FROM t ORDER BY a",
+            true,
+        ),
+        // Temporal types & EXTRACT
+        case(
+            "extract_hour_from_date_errors",
+            &[
+                "CREATE TABLE t(d DATE)",
+                "INSERT INTO t VALUES (DATE '2024-01-01')",
+            ],
+            "SELECT EXTRACT(HOUR FROM d) FROM t",
+            false,
+        ),
+        case(
+            "extract_minute_from_date_errors",
+            &[
+                "CREATE TABLE t(d DATE)",
+                "INSERT INTO t VALUES (DATE '2024-01-01')",
+            ],
+            "SELECT EXTRACT(MINUTE FROM d) FROM t",
+            false,
+        ),
+        case(
+            "extract_second_from_date_errors",
+            &[
+                "CREATE TABLE t(d DATE)",
+                "INSERT INTO t VALUES (DATE '2024-01-01')",
+            ],
+            "SELECT EXTRACT(SECOND FROM d) FROM t",
+            false,
+        ),
+        case(
+            "date_leap_and_month_clamp",
+            &[
+                "CREATE TABLE t(d DATE)",
+                "INSERT INTO t VALUES (DATE '2024-01-31'), (DATE '2023-01-31')",
+            ],
+            "SELECT d + INTERVAL '1 month', EXTRACT(DOY FROM d), EXTRACT(DOW FROM d) FROM t ORDER BY d",
+            true,
+        ),
+        case(
+            "text_to_date_invalid",
+            &[
+                "CREATE TABLE t(s TEXT)",
+                "INSERT INTO t VALUES ('2023-02-29')",
+            ],
+            "SELECT CAST(s AS DATE) FROM t",
+            false,
+        ),
+        // LIKE & SUBSTRING
+        case(
+            "like_escape_and_substring",
+            &[
+                "CREATE TABLE t(s TEXT)",
+                "INSERT INTO t VALUES ('100%'), ('1000'), ('abc'), (''), (NULL)",
+            ],
+            "SELECT s, s LIKE '100!%' ESCAPE '!', substring(s FROM 2 FOR 2) FROM t ORDER BY s",
+            true,
+        ),
+        case(
+            "substring_negative_len_errors",
+            &["CREATE TABLE t(s TEXT)", "INSERT INTO t VALUES ('abc')"],
+            "SELECT substring(s FROM 1 FOR -1) FROM t",
+            false,
+        ),
+        // Statistical aggregates (Welford extreme floats, empty, 1-row, NULLs)
+        case(
+            "stat_float8_tiny_1row",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (1e-200)",
+            ],
+            "SELECT stddev_samp(x), var_pop(x) FROM t",
+            false,
+        ),
+        case(
+            "stat_float8_huge_constant",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (1e160), (1e160)",
+            ],
+            "SELECT var_pop(x), var_samp(x), stddev_samp(x) FROM t",
+            false,
+        ),
+        case(
+            "stat_empty_and_nulls",
+            &[
+                "CREATE TABLE t(x INT)",
+                "INSERT INTO t VALUES (NULL), (NULL)",
+            ],
+            "SELECT stddev_samp(x), stddev_pop(x), var_samp(x), var_pop(x) FROM t",
+            false,
+        ),
+        case(
+            "stat_numeric_values",
+            &[
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (1.0), (2.0), (3.0), (NULL)",
+            ],
+            "SELECT var_samp(x), var_pop(x), stddev_samp(x), stddev_pop(x) FROM t",
+            false,
+        ),
+        // GROUP BY ROLLUP / CUBE / GROUPING SETS + GROUPING()
+        case(
+            "grouping_sets_complementary_nulls",
+            &[
+                "CREATE TABLE t(a INT, b TEXT, v INT)",
+                "INSERT INTO t VALUES (1, 'x', 10), (1, 'y', 20), (NULL, 'x', 5)",
+            ],
+            "SELECT a, b, GROUPING(a, b), sum(v) FROM t GROUP BY GROUPING SETS ((a), (b), ()) ORDER BY a, b, GROUPING(a, b)",
+            true,
+        ),
+        case(
+            "rollup_empty_table",
+            &["CREATE TABLE t(a INT, v INT)"],
+            "SELECT a, GROUPING(a), count(*) FROM t GROUP BY ROLLUP(a)",
+            false,
+        ),
+        // Window functions + frames
+        case(
+            "window_ranking_and_frames",
+            &[
+                "CREATE TABLE t(g INT, v INT)",
+                "INSERT INTO t VALUES (1, 10), (1, 10), (1, 20), (2, 5), (NULL, 7), (NULL, NULL)",
+            ],
+            "SELECT g, v, row_number() OVER (PARTITION BY g ORDER BY v), \
+             rank() OVER (PARTITION BY g ORDER BY v), \
+             dense_rank() OVER (PARTITION BY g ORDER BY v), \
+             sum(v) OVER (PARTITION BY g ORDER BY v ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) \
+             FROM t ORDER BY g, v",
+            true,
+        ),
+        // Extreme edge values & negative/error paths
+        case(
+            "float8_half_integer_and_subnormal_casts",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (0.5), (-0.5), (1.5), (-1.5), (2.5), (-2.5), (5e-324)",
+            ],
+            "SELECT x, CAST(x AS INT), CAST(x AS BIGINT), CAST(x AS NUMERIC) FROM t ORDER BY x",
+            true,
+        ),
+        case(
+            "substring_int32_extremes",
+            &[
+                "CREATE TABLE t(s TEXT)",
+                "INSERT INTO t VALUES ('abcdef'), ('')",
+            ],
+            "SELECT substring(s FROM -2147483648), substring(s FROM 2147483647), \
+             substring(s FROM -2147483648 FOR 3), substring(s FROM 2 FOR 2147483647) FROM t ORDER BY s",
+            true,
+        ),
+        case(
+            "substring_negative_length_errors",
+            &[],
+            "SELECT substring('abc' FROM 1 FOR -1)",
+            false,
+        ),
+        case(
+            "like_trailing_escape_unreached_is_false",
+            &[],
+            "SELECT 'a' LIKE 'a\\', 'x' LIKE 'a\\', '' LIKE '\\'",
+            false,
+        ),
+        case(
+            "like_trailing_escape_reached_errors",
+            &[],
+            "SELECT 'ab' LIKE 'a\\'",
+            false,
+        ),
+        case(
+            "like_multi_char_escape_errors",
+            &[],
+            "SELECT 'a' LIKE 'a' ESCAPE 'ab'",
+            false,
+        ),
+        case(
+            "invalid_date_cast_errors",
+            &[],
+            "SELECT CAST('2024-02-30' AS DATE)",
+            false,
+        ),
+        case(
+            "scalar_subquery_many_rows_errors",
+            &["CREATE TABLE t(x INT)", "INSERT INTO t VALUES (1), (2)"],
+            "SELECT (SELECT x FROM t)",
+            false,
+        ),
+        case(
+            "pre_1900_dates_and_non_ascii_c_collation",
+            &[
+                "CREATE TABLE t(d DATE, s TEXT)",
+                "INSERT INTO t VALUES (DATE '1850-03-01', 'café'), (DATE '1900-02-28', 'αβγ'), (DATE '1900-03-01', '🎉')",
+            ],
+            "SELECT d, d + 1, EXTRACT(DOW FROM d), EXTRACT(DOY FROM d), s, upper(s), lower(s) FROM t ORDER BY s",
+            true,
+        ),
+        case(
+            "bpchar_like_preserves_trailing_spaces",
+            &[
+                "CREATE TABLE t(c CHAR(4))",
+                "INSERT INTO t VALUES ('ab'), ('ab  '), ('a%  ')",
+            ],
+            "SELECT c, c LIKE 'ab', c LIKE 'ab  ', c LIKE 'a!%' ESCAPE '!' FROM t ORDER BY c",
+            true,
+        ),
+        case(
+            "bpchar_unknown_literal_comparison",
+            &[
+                "CREATE TABLE t(c CHAR(4))",
+                "INSERT INTO t VALUES ('a '), ('ab'), ('ab  ')",
+            ],
+            "SELECT c, c = 'ab  ', 'ab  ' > c FROM t ORDER BY c",
+            true,
+        ),
+        case(
+            "stat_zero_variance_scale_zero",
+            &[
+                "CREATE TABLE t(x INT, y NUMERIC)",
+                "INSERT INTO t VALUES (2, 1.50), (2, 1.50)",
+            ],
+            "SELECT var_samp(x), stddev_samp(x), var_pop(x), stddev_pop(x), var_samp(y), stddev_samp(y) FROM t",
+            false,
+        ),
+        // Correlated & nested multi-stage plan boundaries
+        case(
+            "two_level_correlated_subquery",
+            &[
+                "CREATE TABLE t1(a INT, b BIGINT, s TEXT)",
+                "CREATE TABLE t2(a INT, s TEXT)",
+                "INSERT INTO t1 VALUES (1, 10, 'x'), (2, 20, 'y'), (NULL, 5, 'x')",
+                "INSERT INTO t2 VALUES (1, 'x'), (2, 'z'), (NULL, 'x')",
+            ],
+            "SELECT t1.a, t1.s FROM t1 WHERE EXISTS \
+             (SELECT 1 FROM t2 WHERE t2.a = t1.a AND EXISTS \
+              (SELECT 1 FROM t1 AS t3 WHERE t3.s = t2.s AND t3.b >= t1.b)) ORDER BY t1.a",
+            true,
+        ),
+        case(
+            "correlated_subquery_in_having_and_case",
+            &[
+                "CREATE TABLE t1(a INT, s TEXT)",
+                "CREATE TABLE t2(a INT, s TEXT)",
+                "INSERT INTO t1 VALUES (1, 'x'), (2, 'x'), (3, 'y'), (4, NULL)",
+                "INSERT INTO t2 VALUES (10, 'x'), (20, 'z')",
+            ],
+            "SELECT t1.s, \
+             CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.s = t1.s) \
+                  THEN (SELECT max(t2.a) FROM t2 WHERE t2.s = t1.s) \
+                  ELSE max(t1.a) END \
+             FROM t1 GROUP BY t1.s \
+             HAVING count(*) >= (SELECT count(*) FROM t2 WHERE t2.s = t1.s) \
+             ORDER BY t1.s",
+            true,
+        ),
+        case(
+            "cte_rollup_into_window",
+            &[
+                "CREATE TABLE t(s TEXT, n NUMERIC)",
+                "INSERT INTO t VALUES ('a', 1.50), ('a', 2.50), ('b', 3.00), (NULL, 4.00)",
+            ],
+            "WITH grp AS (SELECT s, GROUPING(s) AS g, sum(n) AS sn, count(*) AS cnt FROM t GROUP BY ROLLUP(s)) \
+             SELECT s, g, sn, cnt, \
+             sum(sn) OVER (PARTITION BY g ORDER BY s ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
+             rank() OVER (ORDER BY cnt DESC, s ASC NULLS LAST) \
+             FROM grp ORDER BY g, s",
+            true,
+        ),
+        case(
+            "window_over_group_by_aggregate",
+            &[
+                "CREATE TABLE t(s TEXT, n NUMERIC)",
+                "INSERT INTO t VALUES ('a', 1.50), ('a', 2.50), ('b', 3.00), ('c', NULL)",
+            ],
+            "SELECT s, sum(n), \
+             sum(sum(n)) OVER (ORDER BY s ASC NULLS LAST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), \
+             dense_rank() OVER (ORDER BY count(*) DESC) \
+             FROM t GROUP BY s ORDER BY s",
+            true,
+        ),
+        case(
+            "order_by_unprojected_expression",
+            &[
+                "CREATE TABLE t(a INT, s TEXT)",
+                "INSERT INTO t VALUES (2, 'b'), (1, 'A'), (3, 'a'), (NULL, 'c')",
+            ],
+            "SELECT sub.s FROM (SELECT DISTINCT a, s FROM t) AS sub \
+             ORDER BY a DESC NULLS LAST, upper(sub.s) ASC, sub.s ASC LIMIT 3 OFFSET 1",
+            true,
+        ),
+        case(
+            "numeric_exact_arith_and_round",
+            &[
+                "CREATE TABLE t(x NUMERIC, y NUMERIC)",
+                "INSERT INTO t VALUES (1e50, -1e50), (0.0000001, 999999999999.9999), (NULL, 1)",
+            ],
+            "SELECT +x, -x, abs(x), x + y, x - y, x * y, round(x) FROM t",
+            false,
+        ),
+        case(
+            "numeric_agg_sum_avg",
+            &[
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (1e50), (-1e50), (NULL)",
+            ],
+            "SELECT sum(x), avg(x), var_pop(x), stddev_samp(x) FROM t",
+            false,
+        ),
+        case(
+            "bc_dates_timestamps_and_extract_year",
+            &[
+                "CREATE TABLE t(d DATE, ts TIMESTAMP)",
+                "INSERT INTO t VALUES (DATE '0001-01-01', TIMESTAMP '0001-12-22 12:30:00.5 BC')",
+            ],
+            "SELECT d + (-10), EXTRACT(YEAR FROM (d + (-10))), ts, EXTRACT(YEAR FROM ts) FROM t",
+            false,
+        ),
+        case(
+            "lateral_inner_and_comma_with_nulls_and_empty",
+            &[
+                "CREATE TABLE a(k INT, v TEXT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1, 'x'), (2, 'y'), (NULL, 'z'), (1, 'x2')",
+                "INSERT INTO b VALUES (1, 10), (1, 20), (3, 30), (NULL, 40)",
+            ],
+            "SELECT a.k, a.v, l.w FROM a, LATERAL (SELECT b.w FROM b WHERE b.k = a.k) AS l \
+             ORDER BY a.k, a.v, l.w",
+            true,
+        ),
+        case(
+            "lateral_left_join_with_on_and_empty_matches",
+            &[
+                "CREATE TABLE a(k INT, v TEXT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1, 'x'), (2, 'y'), (NULL, 'z')",
+                "INSERT INTO b VALUES (1, 10), (1, 5), (3, 30)",
+            ],
+            "SELECT a.k, a.v, l.w FROM a LEFT JOIN LATERAL (SELECT b.w FROM b WHERE b.k = a.k) AS l \
+             ON l.w > 7 ORDER BY a.k NULLS LAST, l.w NULLS LAST",
+            true,
+        ),
+        case(
+            "lateral_cross_join_with_limit_and_order",
+            &[
+                "CREATE TABLE a(k INT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1), (2), (NULL)",
+                "INSERT INTO b VALUES (1, 30), (1, 10), (1, 20), (2, 5)",
+            ],
+            "SELECT a.k, l.w FROM a CROSS JOIN LATERAL \
+             (SELECT b.w FROM b WHERE b.k = a.k ORDER BY b.w ASC LIMIT 2) AS l \
+             ORDER BY a.k, l.w",
+            true,
+        ),
+        case(
+            "lateral_nested_and_aggregate",
+            &[
+                "CREATE TABLE a(k INT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1), (2), (NULL)",
+                "INSERT INTO b VALUES (1, 10), (1, 20), (3, 30)",
+            ],
+            "SELECT a.k, l.cnt, l.tot FROM a LEFT JOIN LATERAL \
+             (SELECT count(*) AS cnt, sum(b.w) AS tot FROM b WHERE b.k = a.k) AS l ON true \
+             ORDER BY a.k NULLS LAST",
+            true,
+        ),
+        case(
+            "int2_arithmetic_and_promotion",
+            &[
+                "CREATE TABLE t(x SMALLINT, y SMALLINT)",
+                "INSERT INTO t VALUES (0, 1), (1234, -1234), (32767, 0), (-32768, 1), (NULL, 5)",
+            ],
+            "SELECT x, +x, x + 1, x * 2, x = 32768, CAST(x AS INT), CAST(x AS BIGINT), \
+             CAST(x AS NUMERIC), CAST(x AS DOUBLE PRECISION) FROM t ORDER BY x NULLS LAST",
+            true,
+        ),
+        case(
+            "int2_add_overflow",
+            &[
+                "CREATE TABLE t(x SMALLINT, y SMALLINT)",
+                "INSERT INTO t VALUES (32767, 1)",
+            ],
+            "SELECT x + y FROM t",
+            false,
+        ),
+        case(
+            "int2_neg_min_overflow",
+            &[
+                "CREATE TABLE t(x SMALLINT)",
+                "INSERT INTO t VALUES (-32768)",
+            ],
+            "SELECT -x FROM t",
+            false,
+        ),
+        case(
+            "int2_abs_min_overflow",
+            &[
+                "CREATE TABLE t(x SMALLINT)",
+                "INSERT INTO t VALUES (-32768)",
+            ],
+            "SELECT abs(x) FROM t",
+            false,
+        ),
+        case(
+            "int2_div_min_by_neg1_overflow",
+            &[
+                "CREATE TABLE t(x SMALLINT, y SMALLINT)",
+                "INSERT INTO t VALUES (-32768, -1)",
+            ],
+            "SELECT x / y FROM t",
+            false,
+        ),
+        case(
+            "int2_mod_min_by_neg1_is_zero",
+            &[
+                "CREATE TABLE t(x SMALLINT, y SMALLINT)",
+                "INSERT INTO t VALUES (-32768, -1), (7, 3), (-7, 3), (NULL, 2)",
+            ],
+            "SELECT x, y, x % y FROM t ORDER BY x NULLS LAST",
+            true,
+        ),
+        case(
+            "int2_narrowing_casts_and_rounding",
+            &[
+                "CREATE TABLE t(n NUMERIC, r DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (2.5, 2.5), (3.5, 3.5), (-2.5, -2.5), (32767.4, 32767.0), (-32768.4, -32768.0), (NULL, NULL)",
+            ],
+            "SELECT CAST(n AS SMALLINT), CAST(r AS SMALLINT) FROM t ORDER BY n NULLS LAST",
+            true,
+        ),
+        case(
+            "int2_aggregates_and_date_arith",
+            &[
+                "CREATE TABLE t(x SMALLINT, d DATE)",
+                "INSERT INTO t VALUES (10, DATE '2024-01-01'), (20, DATE '2024-01-10'), (-30, DATE '2024-02-01'), (NULL, NULL)",
+            ],
+            "SELECT sum(x), avg(x), stddev_samp(x), var_pop(x), min(x), max(x), count(x) FROM t",
+            false,
+        ),
+        case(
+            "int2_date_round_substring",
+            &[
+                "CREATE TABLE t(x SMALLINT, d DATE, n NUMERIC, s TEXT)",
+                "INSERT INTO t VALUES (2, DATE '2024-01-01', 12.3456, 'abcdef')",
+            ],
+            "SELECT d + x, d - x, round(n, x), substring(s FROM x FOR x) FROM t",
+            false,
+        ),
+        case(
+            "float4_arithmetic_casts_and_specials",
+            &[
+                "CREATE TABLE t(x FLOAT4, y FLOAT4)",
+                "INSERT INTO t VALUES (0.0, 1.5), (-0.0, 2.5), (1.5, -2.5), (1e-45, 2.0), (3e38, 1.0), (NULL, 1.0)",
+            ],
+            "SELECT x, +x, -x, abs(x), round(x), x + y, x - y, x * y, x / y, \
+             CAST(x AS DOUBLE PRECISION), CAST(x AS NUMERIC), \
+             CAST(4567890123456789 AS FLOAT4) FROM t ORDER BY x NULLS LAST",
+            true,
+        ),
+        case(
+            "float4_add_overflow",
+            &[
+                "CREATE TABLE t(x FLOAT4, y FLOAT4)",
+                "INSERT INTO t VALUES (3e38, 3e38)",
+            ],
+            "SELECT x + y FROM t",
+            false,
+        ),
+        case(
+            "float4_mul_underflow",
+            &[
+                "CREATE TABLE t(x FLOAT4, y FLOAT4)",
+                "INSERT INTO t VALUES (1e-30, 1e-30)",
+            ],
+            "SELECT x * y FROM t",
+            false,
+        ),
+        case(
+            "float4_real_cast_overflow_and_underflow",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (1e40)",
+            ],
+            "SELECT CAST(x AS FLOAT4) FROM t",
+            false,
+        ),
+        case(
+            "float4_real_cast_underflow",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (1e-46)",
+            ],
+            "SELECT CAST(x AS FLOAT4) FROM t",
+            false,
+        ),
+        case(
+            "float4_mixed_numeric_promotion_and_comparison",
+            &[
+                "CREATE TABLE t(f FLOAT4, i INT, b BIGINT)",
+                "INSERT INTO t VALUES (16777217, 16777217, 4567890123456789)",
+            ],
+            "SELECT f = i, f < i, f + i, CAST(b AS FLOAT4) = b, COALESCE(f, i) FROM t",
+            false,
+        ),
+        case(
+            "float4_aggregates",
+            &[
+                "CREATE TABLE t(x FLOAT4)",
+                "INSERT INTO t VALUES (1.5), (2.5), (3.5), (NULL)",
+            ],
+            "SELECT sum(x), avg(x), var_pop(x), var_samp(x), stddev_pop(x), stddev_samp(x), min(x), max(x), count(x) FROM t",
+            false,
+        ),
+        // TIME (time without time zone)
+        case(
+            "time_ordering_24h_and_arith",
+            &[
+                "CREATE TABLE t(x TIME, d DATE)",
+                "INSERT INTO t VALUES (TIME '00:00:00', DATE '2024-01-01'), (TIME '12:34:56.789', DATE '2024-01-01'), (TIME '23:00:00', DATE '2024-01-01'), (TIME '24:00:00', DATE '2024-01-01'), (NULL, DATE '2024-01-01')",
+            ],
+            "SELECT x, x > TIME '00:00:00', x + INTERVAL '2 hours', x - INTERVAL '1 second', \
+             x + INTERVAL '0 seconds', INTERVAL '1 hour' + x, x - TIME '14:00:00', \
+             d + x, x + d, CAST(x AS INTERVAL), \
+             EXTRACT(HOUR FROM x), EXTRACT(MINUTE FROM x), EXTRACT(SECOND FROM x) \
+             FROM t ORDER BY x NULLS LAST",
+            true,
+        ),
+        case(
+            "time_timestamp_and_interval_casts",
+            &[
+                "CREATE TABLE t(ts TIMESTAMP, iv INTERVAL)",
+                "INSERT INTO t VALUES (TIMESTAMP '2024-01-01 12:34:56.789', INTERVAL '25 hours'), (TIMESTAMP '1999-12-31 23:59:59.5', INTERVAL '-1 hour'), (TIMESTAMP '0001-01-01 00:00:00 BC', INTERVAL '24 hours'), (NULL, NULL)",
+            ],
+            "SELECT CAST(ts AS TIME), CAST(iv AS TIME) FROM t ORDER BY ts NULLS LAST",
+            true,
+        ),
+        case(
+            "time_date_add_overflow",
+            &[
+                "CREATE TABLE t(d DATE, x TIME)",
+                "INSERT INTO t VALUES (DATE '294276-12-31', TIME '24:00:00')",
+            ],
+            "SELECT d + x FROM t",
+            false,
+        ),
+        case(
+            "time_extract_year_errors",
+            &[
+                "CREATE TABLE t(x TIME)",
+                "INSERT INTO t VALUES (TIME '12:34:56')",
+            ],
+            "SELECT EXTRACT(YEAR FROM x) FROM t",
+            false,
+        ),
+        case(
+            "time_extract_day_errors",
+            &[
+                "CREATE TABLE t(x TIME)",
+                "INSERT INTO t VALUES (TIME '12:34:56')",
+            ],
+            "SELECT EXTRACT(DAY FROM x) FROM t",
+            false,
+        ),
+        case(
+            "time_unknown_literal_and_aggregates",
+            &[
+                "CREATE TABLE t(x TIME)",
+                "INSERT INTO t VALUES (TIME '00:00:00'), (TIME '12:30:00.5'), (TIME '24:00:00'), (NULL)",
+            ],
+            "SELECT min(x), max(x), count(x), count(*) FROM t WHERE x >= '00:00:00'",
+            false,
+        ),
+        // TIMESTAMPTZ (timestamp with time zone)
+        case(
+            "timestamptz_offsets_z_24h_and_bc",
+            &[
+                "CREATE TABLE t(id INT, tz TIMESTAMPTZ)",
+                "INSERT INTO t VALUES \
+                 (1, TIMESTAMPTZ '2024-01-01 00:00:00+02'), \
+                 (2, TIMESTAMPTZ '2024-01-01 00:00:00-05:30'), \
+                 (3, TIMESTAMPTZ '2024-01-01T00:00:00Z'), \
+                 (4, TIMESTAMPTZ '1999-12-31 24:00:00+00'), \
+                 (5, TIMESTAMPTZ '4714-11-24 00:00:00+00 BC'), \
+                 (6, TIMESTAMPTZ '0001-12-22 12:30:00.500+00 BC'), \
+                 (7, TIMESTAMPTZ 'epoch'), \
+                 (8, NULL)",
+            ],
+            "SELECT id, tz FROM t ORDER BY id",
+            true,
+        ),
+        case(
+            "timestamptz_casts_and_mixed_comparisons",
+            &[
+                "CREATE TABLE t(d DATE, ts TIMESTAMP, tz TIMESTAMPTZ)",
+                "INSERT INTO t VALUES \
+                 (DATE '2024-01-01', TIMESTAMP '2024-01-01 12:34:56.789', TIMESTAMPTZ '2024-01-01 12:34:56.789+00'), \
+                 (DATE '1999-12-31', TIMESTAMP '1999-12-31 23:59:59.5', TIMESTAMPTZ '1999-12-31 23:59:59.5+00'), \
+                 (NULL, NULL, NULL)",
+            ],
+            "SELECT CAST(d AS TIMESTAMPTZ), CAST(ts AS TIMESTAMPTZ), CAST(tz AS TIMESTAMP), \
+             CAST(tz AS DATE), CAST(tz AS TIME), d = tz, ts = tz, tz = '2024-01-01 14:34:56.789+02' \
+             FROM t ORDER BY d NULLS LAST",
+            true,
+        ),
+        case(
+            "timestamptz_arith_and_extract",
+            &[
+                "CREATE TABLE t(tz TIMESTAMPTZ, iv INTERVAL)",
+                "INSERT INTO t VALUES \
+                 (TIMESTAMPTZ '2024-01-31 12:34:56.789+00', INTERVAL '1 month'), \
+                 (TIMESTAMPTZ '2000-01-01 00:00:00+00', INTERVAL '-1 day'), \
+                 (TIMESTAMPTZ '0001-12-22 12:30:00+00 BC', INTERVAL '10 days'), \
+                 (NULL, INTERVAL '1 day')",
+            ],
+            "SELECT tz + iv, iv + tz, tz - iv, tz - TIMESTAMPTZ '2024-01-01 06:00:00+00', \
+             EXTRACT(YEAR FROM tz), EXTRACT(MONTH FROM tz), EXTRACT(DAY FROM tz), \
+             EXTRACT(QUARTER FROM tz), EXTRACT(DOW FROM tz), EXTRACT(DOY FROM tz), \
+             EXTRACT(HOUR FROM tz), EXTRACT(MINUTE FROM tz), EXTRACT(SECOND FROM tz) \
+             FROM t ORDER BY tz NULLS LAST",
+            true,
+        ),
+        case(
+            "timestamptz_sub_overflow",
+            &[
+                "CREATE TABLE t(a TIMESTAMPTZ, b TIMESTAMPTZ)",
+                "INSERT INTO t VALUES (TIMESTAMPTZ '294276-12-31 23:59:59.999999+00', TIMESTAMPTZ '4714-11-24 00:00:00+00 BC')",
+            ],
+            "SELECT a - b FROM t",
+            false,
+        ),
+        case(
+            "timestamptz_date_cast_overflow",
+            &[
+                "CREATE TABLE t(d DATE)",
+                "INSERT INTO t VALUES (DATE '300000-01-01')",
+            ],
+            "SELECT CAST(d AS TIMESTAMPTZ) FROM t",
+            false,
+        ),
+        // Statement parameters (`$1`, `$2`, ...) — M5.15
+        param_case(
+            "params_select_filter_and_null",
+            &[
+                "CREATE TABLE t(a INT, b TEXT)",
+                "INSERT INTO t VALUES (1, 'x'), (2, 'y'), (NULL, 'z')",
+            ],
+            "SELECT a, b, $1, $2 FROM t WHERE (a = $1 OR b = $2) AND TRUE ORDER BY a NULLS LAST",
+            true,
+            vec![
+                (TypeName::Int4, serde_json::json!(1), "1"),
+                (TypeName::Text, serde_json::json!("z"), "'z'"),
+            ],
+        ),
+        param_case(
+            "params_null_arg",
+            &[
+                "CREATE TABLE t(a INT, b TEXT)",
+                "INSERT INTO t VALUES (1, 'x'), (NULL, 'y')",
+            ],
+            "SELECT a, b FROM t WHERE a IS NOT DISTINCT FROM $1 ORDER BY b",
+            true,
+            vec![(TypeName::Int4, serde_json::Value::Null, "NULL")],
+        ),
+        param_case(
+            "params_correlated_subquery",
+            &[
+                "CREATE TABLE t1(a INT)",
+                "CREATE TABLE t2(a INT, v INT)",
+                "INSERT INTO t1 VALUES (1), (2), (3)",
+                "INSERT INTO t2 VALUES (1, 10), (2, 20), (3, 5)",
+            ],
+            "SELECT t1.a FROM t1 WHERE EXISTS \
+             (SELECT 1 FROM t2 WHERE t2.a = t1.a AND t2.v >= $1) ORDER BY t1.a",
+            true,
+            vec![(TypeName::Int4, serde_json::json!(10), "10")],
+        ),
+        param_case(
+            "params_lateral_and_with",
+            &[
+                "CREATE TABLE t(a INT)",
+                "INSERT INTO t VALUES (1), (2), (3)",
+            ],
+            "WITH c AS (SELECT a FROM t WHERE a >= $1) \
+             SELECT c.a, l.s FROM c, LATERAL (SELECT c.a + $2 AS s) AS l ORDER BY c.a",
+            true,
+            vec![
+                (TypeName::Int4, serde_json::json!(2), "2"),
+                (TypeName::Int4, serde_json::json!(100), "100"),
+            ],
+        ),
+        param_case(
+            "params_values_root_and_scalar",
+            &[],
+            "VALUES ($1, $2, (SELECT $1 + 1))",
+            false,
+            vec![
+                (TypeName::Int4, serde_json::json!(7), "7"),
+                (TypeName::Text, serde_json::json!("ok"), "'ok'"),
+            ],
+        ),
+        // Recursive CTEs (`WITH RECURSIVE`) — M5.16
+        case(
+            "with_recursive_union_all_1_to_5",
+            &[],
+            "WITH RECURSIVE cnt(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM cnt WHERE n < 5) \
+             SELECT n FROM cnt ORDER BY n",
+            true,
+        ),
+        case(
+            "with_recursive_graph_cycle_union_distinct",
+            &[
+                "CREATE TABLE edge(src INT, dst INT)",
+                "INSERT INTO edge VALUES (1, 2), (2, 3), (3, 1), (3, 4), (4, 2)",
+            ],
+            "WITH RECURSIVE reach(node) AS ( \
+                SELECT 1 \
+                UNION \
+                SELECT e.dst FROM reach r JOIN edge e ON r.node = e.src \
+             ) SELECT node FROM reach ORDER BY node",
+            true,
+        ),
+        case(
+            "with_recursive_non_recursive_cte",
+            &[
+                "CREATE TABLE t(a INT)",
+                "INSERT INTO t VALUES (10), (20), (30)",
+            ],
+            "WITH RECURSIVE c AS (SELECT a FROM t WHERE a >= 20) SELECT a FROM c ORDER BY a",
+            true,
+        ),
+        case(
+            "with_recursive_where_join_order_limit",
+            &[
+                "CREATE TABLE label(id INT, name TEXT)",
+                "INSERT INTO label VALUES (1, 'one'), (2, 'two'), (3, 'three'), (4, 'four'), (5, 'five')",
+            ],
+            "WITH RECURSIVE cnt(n) AS ( \
+                SELECT 1 \
+                UNION ALL \
+                SELECT n + 1 FROM cnt WHERE n < 5 AND TRUE \
+             ) SELECT cnt.n, label.name \
+               FROM cnt JOIN label ON cnt.n = label.id \
+               WHERE cnt.n >= 2 AND TRUE \
+               ORDER BY cnt.n DESC LIMIT 3",
+            true,
+        ),
+    ]
+}
+
+/// **Layer 2:** Dedicated `opErrorFree` / `aggErrorFree` soundness falsifier.
+/// Every case exercises an op or aggregate that `Sqlemma/Dialects/Postgres.lean` claims never
+/// fails (`opErrorFree = true` / `aggErrorFree = true`) over adversarial table rows. Any runtime
+/// error from real PostgreSQL is reported as
+/// [`super::postgres::MismatchKind::ErrorFreeSoundnessViolation`].
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "declarative list of error-free differential test cases"
+)]
+pub fn error_free_cases() -> Vec<DiffCase> {
+    vec![
+        ef_case(
+            "ef_unary_plus_int4_min",
+            &[
+                "CREATE TABLE t(x INT)",
+                "INSERT INTO t VALUES (-2147483648), (2147483647), (0), (NULL)",
+            ],
+            "SELECT +x FROM t",
+        ),
+        ef_case(
+            "ef_int4_widening_casts",
+            &[
+                "CREATE TABLE t(x INT)",
+                "INSERT INTO t VALUES (-2147483648), (2147483647), (0), (NULL)",
+            ],
+            "SELECT CAST(x AS BIGINT), CAST(x AS DOUBLE PRECISION), CAST(x AS NUMERIC) FROM t",
+        ),
+        ef_case(
+            "ef_int8_widening_casts",
+            &[
+                "CREATE TABLE t(x BIGINT)",
+                "INSERT INTO t VALUES (-9223372036854775808), (9223372036854775807), (0), (NULL)",
+            ],
+            "SELECT CAST(x AS DOUBLE PRECISION), CAST(x AS NUMERIC) FROM t",
+        ),
+        ef_case(
+            "ef_real_neg_abs_round",
+            &[
+                "CREATE TABLE t(x DOUBLE PRECISION)",
+                "INSERT INTO t VALUES (-0.0), (0.0), (1e-308), (1e308), (-1e308), (NULL)",
+            ],
+            "SELECT -x, abs(x), round(x), CAST(x AS NUMERIC) FROM t",
+        ),
+        ef_case(
+            "ef_numeric_unary_ops",
+            &[
+                "CREATE TABLE t(x NUMERIC)",
+                "INSERT INTO t VALUES (1e50), (-1e50), (0.0000001), (NUMERIC 'NaN'), (NUMERIC 'Infinity'), (NULL)",
+            ],
+            "SELECT +x, -x, abs(x) FROM t",
+        ),
+        ef_case(
+            "ef_timestamp_to_date",
+            &[
+                "CREATE TABLE t(ts TIMESTAMP)",
+                "INSERT INTO t VALUES (TIMESTAMP '294276-12-31 23:59:59.999999'), (TIMESTAMP '4713-01-01 00:00:00 BC'), (NULL)",
+            ],
+            "SELECT CAST(ts AS DATE) FROM t",
+        ),
+        ef_case(
+            "ef_extract_date_valid_parts",
+            &[
+                "CREATE TABLE t(d DATE)",
+                "INSERT INTO t VALUES (DATE '2000-01-01'), (DATE '2024-02-29'), (DATE '1970-01-01'), (DATE '4713-01-01 BC'), (DATE '5874897-12-31'), (NULL)",
+            ],
+            "SELECT EXTRACT(YEAR FROM d), EXTRACT(MONTH FROM d), EXTRACT(DAY FROM d), \
+             EXTRACT(QUARTER FROM d), EXTRACT(DOW FROM d), EXTRACT(DOY FROM d) FROM t",
+        ),
+        ef_case(
+            "ef_extract_timestamp_all_parts",
+            &[
+                "CREATE TABLE t(ts TIMESTAMP)",
+                "INSERT INTO t VALUES (TIMESTAMP '2024-02-29 23:59:59.123456'), (TIMESTAMP '2000-01-01 00:00:00'), (TIMESTAMP '4713-01-01 00:00:00 BC'), (NULL)",
+            ],
+            "SELECT EXTRACT(YEAR FROM ts), EXTRACT(MONTH FROM ts), EXTRACT(DAY FROM ts), \
+             EXTRACT(QUARTER FROM ts), EXTRACT(DOW FROM ts), EXTRACT(DOY FROM ts), \
+             EXTRACT(HOUR FROM ts), EXTRACT(MINUTE FROM ts), EXTRACT(SECOND FROM ts) FROM t",
+        ),
+        ef_case(
+            "ef_text_upper_lower_substring2_concat",
+            &[
+                "CREATE TABLE t(s TEXT, n INT)",
+                "INSERT INTO t VALUES ('AbC', -5), ('', 0), ('xyz', 100), (NULL, 1)",
+            ],
+            "SELECT upper(s), lower(s), substring(s FROM n), s || s FROM t",
+        ),
+        ef_case(
+            "ef_agg_error_free",
+            &[
+                "CREATE TABLE t(a INT, b BIGINT, x NUMERIC, s TEXT)",
+                "INSERT INTO t VALUES (2147483647, 9223372036854775807, 1e50, 'a'), (-2147483648, -9223372036854775808, -1e50, 'b'), (NULL, NULL, NULL, NULL)",
+            ],
+            "SELECT count(*), count(x), sum(b), avg(a), avg(b), stddev_samp(a), var_pop(b), min(x), max(x), min(s), max(s) FROM t",
+        ),
+        ef_case(
+            "ef_lateral_inner_and_left",
+            &[
+                "CREATE TABLE a(k INT, s TEXT)",
+                "CREATE TABLE b(k INT, w INT)",
+                "INSERT INTO a VALUES (1, 'a'), (2, 'b'), (NULL, NULL)",
+                "INSERT INTO b VALUES (1, 10), (1, 20), (3, 30)",
+            ],
+            "SELECT a.k, upper(a.s), l.w FROM a LEFT JOIN LATERAL \
+             (SELECT b.w FROM b WHERE b.k = a.k) AS l ON l.w > 15",
+        ),
+        ef_case(
+            "ef_int2_widening_unary_plus_and_aggs",
+            &[
+                "CREATE TABLE t(x SMALLINT)",
+                "INSERT INTO t VALUES (-32768), (32767), (0), (NULL)",
+            ],
+            "SELECT +x, CAST(x AS INT), CAST(x AS BIGINT), CAST(x AS NUMERIC), CAST(x AS DOUBLE PRECISION) FROM t",
+        ),
+        ef_case(
+            "ef_int2_agg_error_free",
+            &[
+                "CREATE TABLE t(x SMALLINT)",
+                "INSERT INTO t VALUES (-32768), (32767), (0), (NULL)",
+            ],
+            "SELECT count(x), avg(x), stddev_samp(x), stddev_pop(x), var_samp(x), var_pop(x), min(x), max(x) FROM t",
+        ),
+        ef_case(
+            "ef_float4_unary_widening_and_int_casts",
+            &[
+                "CREATE TABLE t(x FLOAT4, i2 SMALLINT, i4 INT, i8 BIGINT)",
+                "INSERT INTO t VALUES (-0.0, -32768, -2147483648, -9223372036854775808), (3.4e38, 32767, 2147483647, 9223372036854775807), (1e-45, 0, 0, 0), (NULL, NULL, NULL, NULL)",
+            ],
+            "SELECT +x, -x, abs(x), round(x), CAST(x AS DOUBLE PRECISION), CAST(x AS NUMERIC), \
+             CAST(i2 AS FLOAT4), CAST(i4 AS FLOAT4), CAST(i8 AS FLOAT4) FROM t",
+        ),
+        ef_case(
+            "ef_time_casts_arith_and_extract",
+            &[
+                "CREATE TABLE t(x TIME, ts TIMESTAMP, iv INTERVAL)",
+                "INSERT INTO t VALUES (TIME '00:00:00', TIMESTAMP '294276-12-31 23:59:59.999999', INTERVAL '2562047788 hours'), (TIME '24:00:00', TIMESTAMP '4713-01-01 00:00:00 BC', INTERVAL '-2562047788 hours'), (TIME '12:34:56.789', TIMESTAMP '1999-12-31 23:59:59.5', INTERVAL '0 seconds'), (NULL, NULL, NULL)",
+            ],
+            "SELECT CAST(ts AS TIME), CAST(x AS INTERVAL), CAST(iv AS TIME), \
+             x - TIME '24:00:00', x + iv, iv + x, x - iv, \
+             EXTRACT(HOUR FROM x), EXTRACT(MINUTE FROM x), EXTRACT(SECOND FROM x) FROM t",
+        ),
+        ef_case(
+            "ef_timestamptz_to_time_and_extract",
+            &[
+                "CREATE TABLE t(tz TIMESTAMPTZ)",
+                "INSERT INTO t VALUES \
+                 (TIMESTAMPTZ '294276-12-31 23:59:59.999999+00'), \
+                 (TIMESTAMPTZ '4714-11-24 00:00:00+00 BC'), \
+                 (TIMESTAMPTZ '1999-12-31 23:59:59.5+00'), \
+                 (NULL)",
+            ],
+            "SELECT CAST(tz AS TIME), \
+             EXTRACT(YEAR FROM tz), EXTRACT(MONTH FROM tz), EXTRACT(DAY FROM tz), \
+             EXTRACT(QUARTER FROM tz), EXTRACT(DOW FROM tz), EXTRACT(DOY FROM tz), \
+             EXTRACT(HOUR FROM tz), EXTRACT(MINUTE FROM tz), EXTRACT(SECOND FROM tz) FROM t",
+        ),
+        ef_param_case(
+            "ef_params_coalesce_and_eq",
+            &[
+                "CREATE TABLE t(a INT, b TEXT)",
+                "INSERT INTO t VALUES (-2147483648, 'a'), (2147483647, NULL), (NULL, 'b')",
+            ],
+            "SELECT COALESCE(a, $1), a = $1, b IS NOT DISTINCT FROM $2 FROM t",
+            vec![
+                (TypeName::Int4, serde_json::json!(0), "0"),
+                (TypeName::Text, serde_json::Value::Null, "NULL"),
+            ],
+        ),
+    ]
 }

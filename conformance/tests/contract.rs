@@ -1309,22 +1309,25 @@ fn window_rollup_end_to_end() {
 #[test]
 fn diff_pg_boundary_and_error_free_suites_run_cleanly_on_sqlemma() {
     let mut runner = runner_with(None);
-    for c in conformance::diff_pg::boundary_cases() {
-        let out = conformance::diff_pg::eval_sqlemma(&mut runner, &c)
+    for c in conformance::diff::postgres::boundary_cases() {
+        let out = conformance::diff::postgres::eval_sqlemma(&mut runner, &c)
             .unwrap_or_else(|e| panic!("{}: runner error: {e}", c.name));
         assert!(
-            !matches!(out, conformance::diff_pg::SqlemmaOutcome::Unsupported(_)),
+            !matches!(
+                out,
+                conformance::diff::postgres::SqlemmaOutcome::Unsupported(_)
+            ),
             "{}: boundary case unexpectedly unsupported: {out:?}",
             c.name
         );
     }
-    for c in conformance::diff_pg::error_free_cases() {
-        let out = conformance::diff_pg::eval_sqlemma(&mut runner, &c)
+    for c in conformance::diff::postgres::error_free_cases() {
+        let out = conformance::diff::postgres::eval_sqlemma(&mut runner, &c)
             .unwrap_or_else(|e| panic!("{}: runner error: {e}", c.name));
         assert!(
             matches!(
                 out,
-                conformance::diff_pg::SqlemmaOutcome::Rows {
+                conformance::diff::postgres::SqlemmaOutcome::Rows {
                     error_free: true,
                     ..
                 }

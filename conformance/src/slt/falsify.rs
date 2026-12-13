@@ -18,7 +18,7 @@ use super::cursor::CursorError;
 use super::file::QueryJob;
 use super::report::{FailKind, FileResult, FileRun, Status, Summary};
 use super::schedule::QueryMode;
-use crate::diff_pg::{DiffCase, PreparedCase, prepare_case};
+use crate::diff::postgres::{DiffCase, PreparedCase, prepare_case};
 use crate::protocol::{FalsifyReport, Outcome, ProbeTally, Value, Violation};
 use crate::runner::{Engine, EngineError};
 

@@ -1,5 +1,5 @@
 //! Typed Arrow `MemTable` fixtures, UDFs, and canonical cell/row encoders for
-//! [`crate::engine_df::DataFusionEngine`].
+//! [`super::DataFusionEngine`].
 
 use std::sync::Arc;
 
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use sqlemma_client::TableData;
 use sqlemma_datafusion::arrow_to_wire_ty;
 
-use crate::engine::{EngineOutcome, SqlEngineError};
+use crate::diff::engine::{EngineOutcome, SqlEngineError};
 
 /// Convert Arrow [`RecordBatch`]es into `sqlemma-api` wire JSON rows matching
 /// `Api/DataFusionCodec.lean`.

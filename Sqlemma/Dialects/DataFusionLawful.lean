@@ -18,8 +18,10 @@ differences from `Postgres`:
 * IEEE-754 non-trapping float division (`divFloat`) has `opErrorFree = true`, so
   `filter_split_equiv` certifies `Equiv` on a `float64` division predicate in
   `DataFusion` (where `Postgres` can only certify `RefinesRemoveErr`).
-* `eqIsKeyEq .float64 = false` (`NaN = NaN` is `false` under IEEE-754 `==`,
-  whereas `gkey` groups all `NaN`s together).
+* Arrow 55 / DataFusion 47 `total_cmp` float semantics (`-NaN < -Inf < -finite < -0.0 < +0.0 < +finite < +Inf < +NaN`),
+  with `eqIsKeyEq` and `keyIsId` kept conservatively `false` on `float32`/`float64`
+  (and `opErrorFree` kept conservatively `false` on wrapping integer `+`/`-`/`*`/unary `-`,
+  while checked `/`/`%` trap on div-by-zero and `MIN / -1` / `MIN % -1`).
 -/
 
 @[expose] public section

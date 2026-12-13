@@ -14,6 +14,7 @@
 //!   `(before, after)` `DataFusion` logical plans via `checkEquiv`.
 
 mod error;
+#[cfg(any(test, feature = "fuzz"))]
 pub mod fuzz;
 mod optimizer;
 mod translate;

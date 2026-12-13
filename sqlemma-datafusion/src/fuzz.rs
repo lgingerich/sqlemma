@@ -742,6 +742,7 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "SELECT i32 + CAST(1 AS INT) FROM t_ints",
         ),
         ("int_min_div_neg1_err", "SELECT i32 / -1 FROM t_ints"),
+        ("int_min_mod_neg1_err", "SELECT i32 % -1 FROM t_ints"),
         ("int_min_neg_wrapping", "SELECT -i32 FROM t_ints"),
         (
             "uint_sub_underflow_wrapping",
@@ -1463,7 +1464,42 @@ async fn execute_df_plan(
     record_batches_to_wire_rows(&batches).map_err(|e| e.to_string())
 }
 
-/// Returns `true` if `plan` contains a short-circuiting construct (`and`, `or`, `limit`, `join`)
+/// Returns `true` if `v` contains a call to a genuinely fallible `DataFusion` scalar operator
+/// (`divInt`, `modInt`, `absInt`, `cast`, or checked `decimal128` arithmetic).
+fn value_has_fallible_op(v: &Value) -> bool {
+    match v {
+        Value::Object(map) => {
+            if let Some(Value::Object(call)) = map.get("call")
+                && let Some(name) = call
+                    .get("op")
+                    .and_then(|op| op.get("name"))
+                    .and_then(Value::as_str)
+                && matches!(
+                    name,
+                    "divInt"
+                        | "modInt"
+                        | "absInt"
+                        | "cast"
+                        | "divDec"
+                        | "modDec"
+                        | "addDec"
+                        | "subDec"
+                        | "mulDec"
+                        | "negDec"
+                        | "absDec"
+                )
+            {
+                return true;
+            }
+            map.values().any(value_has_fallible_op)
+        }
+        Value::Array(items) => items.iter().any(value_has_fallible_op),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
+/// Returns `true` if `plan` contains a genuinely fallible operator *inside* a short-circuiting
+/// construct (`and`, `or`, `ite`, `coalesce`, `join`, or an unsorted `limit` with empty `order`)
 /// where `SPEC.md §6.3` evaluates strictly while `DataFusion`'s physical engine may short-circuit
 /// a runtime error.
 fn plan_may_short_circuit_error(v: &Value) -> bool {
@@ -1471,15 +1507,140 @@ fn plan_may_short_circuit_error(v: &Value) -> bool {
         Value::Object(map) => {
             if map.contains_key("and")
                 || map.contains_key("or")
-                || map.contains_key("limit")
+                || map.contains_key("ite")
+                || map.contains_key("coalesce")
                 || map.contains_key("join")
             {
-                return true;
+                return value_has_fallible_op(v);
+            }
+            if let Some(Value::Object(lim)) = map.get("limit") {
+                let is_unsorted = lim
+                    .get("order")
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty);
+                if is_unsorted && value_has_fallible_op(v) {
+                    return true;
+                }
             }
             map.values().any(plan_may_short_circuit_error)
         }
         Value::Array(items) => items.iter().any(plan_may_short_circuit_error),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => false,
+    }
+}
+
+struct RewriteCheckContext<'a> {
+    case: &'a DiffCase,
+    unoptimized: &'a datafusion::logical_expr::LogicalPlan,
+    wire_schema: &'a [String],
+    df_raw: &'a Result<Vec<Vec<Value>>, String>,
+}
+
+async fn check_rewrite_level(
+    client: &mut Client,
+    exec_ctx: &SessionContext,
+    ctx: &RewriteCheckContext<'_>,
+    guarantee: Guarantee,
+    fuel: u64,
+    report: &mut ThreeWayReport,
+) {
+    let (level_name, level_label) = match guarantee {
+        Guarantee::Equiv => ("equiv", "Equiv"),
+        Guarantee::RefinesRemoveErr => ("refinesRemoveErr", "RefinesRemoveErr"),
+        Guarantee::Refines => ("refines", "Refines"),
+    };
+
+    let mut push_failure = |check: String, detail: String| {
+        report.failures.push(ThreeWayFailure {
+            case_name: ctx.case.name.clone(),
+            sql: ctx.case.sql.clone(),
+            check,
+            detail,
+        });
+    };
+
+    let opt = match SqlemmaOptimizerRule::optimize_with_client(
+        client,
+        ctx.unoptimized,
+        guarantee,
+        fuel,
+    ) {
+        Ok(opt) => opt,
+        Err(err) => {
+            push_failure(
+                format!("{level_name}(optimize)"),
+                format!("optimize_with_client failed: {err}"),
+            );
+            return;
+        }
+    };
+
+    let Some((rebuilt, norm, changed)) = opt else {
+        return;
+    };
+
+    match guarantee {
+        Guarantee::Equiv => {
+            report.equiv_checked += 1;
+            report.equiv_rewritten += usize::from(changed);
+        }
+        Guarantee::RefinesRemoveErr | Guarantee::Refines => {
+            report.refines_checked += 1;
+            report.refines_rewritten += usize::from(changed);
+        }
+    }
+
+    let rebuilt_display = rebuilt.display_indent().to_string();
+    let df_opt = if changed {
+        execute_df_plan(exec_ctx, rebuilt).await
+    } else {
+        ctx.df_raw.clone()
+    };
+
+    if norm.analyses.error_free && !plan_has_opaque(&norm.plan) {
+        report.error_free_checked += 1;
+        if let Err(err) = &df_opt {
+            push_failure(
+                format!("errorFree({level_name})"),
+                format!(
+                    "normalize({level_label}) reported error_free=true, but DataFusion errored: {err}"
+                ),
+            );
+        }
+    }
+
+    match (ctx.df_raw, &df_opt) {
+        (Ok(raw_rows), Ok(opt_rows)) => {
+            let raw_bag = canonical_sorted_bag(raw_rows, ctx.wire_schema);
+            let opt_bag = canonical_sorted_bag(opt_rows, ctx.wire_schema);
+            if raw_bag != opt_bag {
+                push_failure(
+                    level_name.to_owned(),
+                    format!(
+                        "bag mismatch after {level_label} rewrite:\n  raw: {raw_bag:?}\n  opt: {opt_bag:?}"
+                    ),
+                );
+            }
+        }
+        (Ok(raw_rows), Err(err)) => {
+            push_failure(
+                level_name.to_owned(),
+                format!(
+                    "raw succeeded ({} rows), but {level_label}-rewritten plan errored: {err}\n  rebuilt:\n{rebuilt_display}",
+                    raw_rows.len()
+                ),
+            );
+        }
+        (Err(err), Ok(opt_rows)) if guarantee == Guarantee::Equiv => {
+            push_failure(
+                level_name.to_owned(),
+                format!(
+                    "raw errored ({err}), but Equiv-rewritten plan succeeded ({} rows)",
+                    opt_rows.len()
+                ),
+            );
+        }
+        (Err(_), Err(_) | Ok(_)) => {}
     }
 }
 
@@ -1514,7 +1675,6 @@ pub async fn run_three_way_suite(
                 continue;
             }
         };
-        report.planned += 1;
 
         let wire_schema: Vec<String> = match unoptimized
             .schema()
@@ -1532,6 +1692,7 @@ pub async fn run_three_way_suite(
                 continue;
             }
         };
+        report.planned += 1;
 
         let df_raw = execute_df_plan(&fixture.exec_ctx, unoptimized.clone()).await;
 
@@ -1629,165 +1790,32 @@ pub async fn run_three_way_suite(
             }
         }
 
+        let rewrite_ctx = RewriteCheckContext {
+            case,
+            unoptimized: &unoptimized,
+            wire_schema: &wire_schema,
+            df_raw: &df_raw,
+        };
         // Check 2a: SqlemmaOptimizerRule at Guarantee::Equiv
-        let equiv_opt = match SqlemmaOptimizerRule::optimize_with_client(
+        check_rewrite_level(
             &mut client,
-            &unoptimized,
+            &fixture.exec_ctx,
+            &rewrite_ctx,
             Guarantee::Equiv,
             fuel,
-        ) {
-            Ok(opt) => opt,
-            Err(err) => {
-                report.failures.push(ThreeWayFailure {
-                    case_name: case.name.clone(),
-                    sql: case.sql.clone(),
-                    check: "equiv(optimize)".to_owned(),
-                    detail: format!("optimize_with_client failed: {err}"),
-                });
-                None
-            }
-        };
-        if let Some((rebuilt, norm, changed)) = equiv_opt {
-            report.equiv_checked += 1;
-            if changed {
-                report.equiv_rewritten += 1;
-            }
-            let rebuilt_display = rebuilt.display_indent().to_string();
-            let df_opt = if changed {
-                execute_df_plan(&fixture.exec_ctx, rebuilt).await
-            } else {
-                df_raw.clone()
-            };
-
-            if norm.analyses.error_free && !plan_has_opaque(&norm.plan) {
-                report.error_free_checked += 1;
-                if let Err(err) = &df_opt {
-                    report.failures.push(ThreeWayFailure {
-                        case_name: case.name.clone(),
-                        sql: case.sql.clone(),
-                        check: "errorFree(equiv)".to_owned(),
-                        detail: format!(
-                            "normalize(Equiv) reported error_free=true, but DataFusion errored: {err}"
-                        ),
-                    });
-                }
-            }
-
-            match (&df_raw, &df_opt) {
-                (Ok(raw_rows), Ok(opt_rows)) => {
-                    let raw_bag = canonical_sorted_bag(raw_rows, &wire_schema);
-                    let opt_bag = canonical_sorted_bag(opt_rows, &wire_schema);
-                    if raw_bag != opt_bag {
-                        report.failures.push(ThreeWayFailure {
-                            case_name: case.name.clone(),
-                            sql: case.sql.clone(),
-                            check: "equiv".to_owned(),
-                            detail: format!(
-                                "bag mismatch after Equiv rewrite:\n  raw: {raw_bag:?}\n  opt: {opt_bag:?}"
-                            ),
-                        });
-                    }
-                }
-                (Err(_), Err(_)) => {}
-                (Ok(raw_rows), Err(err)) => {
-                    report.failures.push(ThreeWayFailure {
-                        case_name: case.name.clone(),
-                        sql: case.sql.clone(),
-                        check: "equiv".to_owned(),
-                        detail: format!(
-                            "raw succeeded ({} rows), but Equiv-rewritten plan errored: {err}\n  rebuilt:\n{rebuilt_display}",
-                            raw_rows.len()
-                        ),
-                    });
-                }
-                (Err(err), Ok(opt_rows)) => {
-                    report.failures.push(ThreeWayFailure {
-                        case_name: case.name.clone(),
-                        sql: case.sql.clone(),
-                        check: "equiv".to_owned(),
-                        detail: format!(
-                            "raw errored ({err}), but Equiv-rewritten plan succeeded ({} rows)",
-                            opt_rows.len()
-                        ),
-                    });
-                }
-            }
-        }
-
+            &mut report,
+        )
+        .await;
         // Check 2b: SqlemmaOptimizerRule at Guarantee::RefinesRemoveErr
-        let refines_opt = match SqlemmaOptimizerRule::optimize_with_client(
+        check_rewrite_level(
             &mut client,
-            &unoptimized,
+            &fixture.exec_ctx,
+            &rewrite_ctx,
             Guarantee::RefinesRemoveErr,
             fuel,
-        ) {
-            Ok(opt) => opt,
-            Err(err) => {
-                report.failures.push(ThreeWayFailure {
-                    case_name: case.name.clone(),
-                    sql: case.sql.clone(),
-                    check: "refinesRemoveErr(optimize)".to_owned(),
-                    detail: format!("optimize_with_client failed: {err}"),
-                });
-                None
-            }
-        };
-        if let Some((rebuilt, norm, changed)) = refines_opt {
-            report.refines_checked += 1;
-            if changed {
-                report.refines_rewritten += 1;
-            }
-            let rebuilt_display = rebuilt.display_indent().to_string();
-            let df_opt = if changed {
-                execute_df_plan(&fixture.exec_ctx, rebuilt).await
-            } else {
-                df_raw.clone()
-            };
-
-            if norm.analyses.error_free && !plan_has_opaque(&norm.plan) {
-                report.error_free_checked += 1;
-                if let Err(err) = &df_opt {
-                    report.failures.push(ThreeWayFailure {
-                        case_name: case.name.clone(),
-                        sql: case.sql.clone(),
-                        check: "errorFree(refinesRemoveErr)".to_owned(),
-                        detail: format!(
-                            "normalize(RefinesRemoveErr) reported error_free=true, but DataFusion errored: {err}"
-                        ),
-                    });
-                }
-            }
-
-            if let Ok(raw_rows) = &df_raw {
-                match &df_opt {
-                    Ok(opt_rows) => {
-                        let raw_bag = canonical_sorted_bag(raw_rows, &wire_schema);
-                        let opt_bag = canonical_sorted_bag(opt_rows, &wire_schema);
-                        if raw_bag != opt_bag {
-                            report.failures.push(ThreeWayFailure {
-                                case_name: case.name.clone(),
-                                sql: case.sql.clone(),
-                                check: "refinesRemoveErr".to_owned(),
-                                detail: format!(
-                                    "bag mismatch after RefinesRemoveErr rewrite:\n  raw: {raw_bag:?}\n  opt: {opt_bag:?}"
-                                ),
-                            });
-                        }
-                    }
-                    Err(err) => {
-                        report.failures.push(ThreeWayFailure {
-                            case_name: case.name.clone(),
-                            sql: case.sql.clone(),
-                            check: "refinesRemoveErr".to_owned(),
-                            detail: format!(
-                                "raw succeeded ({} rows), but RefinesRemoveErr-rewritten plan errored: {err}\n  rebuilt:\n{rebuilt_display}",
-                                raw_rows.len()
-                            ),
-                        });
-                    }
-                }
-            }
-        }
+            &mut report,
+        )
+        .await;
     }
 
     Ok(report)

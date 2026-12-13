@@ -276,8 +276,9 @@ def cmpText : List Char → List Char → Ordering
 
 /-- Total preorder on non-null `DataFusion` values (`ORDER BY` / `MIN` / `MAX`):
 booleans `FALSE < TRUE`, integers numerically, floats by `float32OrderKey`/`float64OrderKey`
-(`-Inf < finite < +Inf < NaN`, `-0.0 = +0.0`), UTF-8 strings by code point, and
-`decimal128` by exact rational value. -/
+(Arrow 55 / DataFusion 47 `f32::total_cmp` / `f64::total_cmp`:
+`-NaN < -Inf < -finite < -0.0 < +0.0 < +finite < +Inf < +NaN`), UTF-8 strings by code point,
+and `decimal128` by exact rational value. -/
 def cmp : (t : Ty) → Val t → Val t → Ordering
   | .bool, x, y => compare (α := Bool) x y
   | .int8, x, y => compare x.toInt y.toInt
@@ -302,8 +303,9 @@ def evalEq : (t : Ty) → Val t → Val t → Except Unit (Option Bool)
   | t, x, y => .ok (some (decide (gkey t x = gkey t y)))
 
 /-- Whether SQL `=` coincides with grouping-key equality at `t`.
-`false` for `float32` and `float64` (since `NaN = NaN` is `false` under IEEE-754 `==`,
-whereas `gkey` maps all `NaN`s to the same key), `true` for all other types. -/
+Kept conservatively `false` for `float32` and `float64` (even though Arrow 55 / DataFusion 47
+`evalEq` uses `total_cmp` / `gkey` equality, keeping `eqIsKeyEq = false` ensures rewrites
+remain sound under engines or configurations using IEEE-754 `==`), `true` for all other types. -/
 def eqIsKeyEq : Ty → Bool
   | .float32 | .float64 => false
   | .bool | .int8 | .int16 | .int32 | .int64
@@ -311,8 +313,9 @@ def eqIsKeyEq : Ty → Bool
   | .utf8 | .decimal128 | .date32 | .timestamp => true
 
 /-- Whether `gkey t` is injective on `Val t`.
-`false` for `float32`/`float64` (`-0.0` and `+0.0` share key `0`) and `decimal128`
-(`1.0` and `1.00` share key `1`), `true` for all other types. -/
+Kept conservatively `false` for `float32`/`float64` (matching `eqIsKeyEq`, even though
+`float32OrderKey`/`float64OrderKey` is injective on bit patterns under Arrow 55 `total_cmp`),
+`false` for `decimal128` (`1.0` and `1.00` share key `1`), and `true` for all other types. -/
 def keyIsId : Ty → Bool
   | .float32 | .float64 | .decimal128 => false
   | .bool | .int8 | .int16 | .int32 | .int64
@@ -372,27 +375,27 @@ def FloatTy.toTy : FloatTy → Ty
 
 /-- Compact parameterized scalar operators of `DataFusion`. -/
 inductive Op : List Ty → Ty → Type where
-  /-- `<` at any type (IEEE-754 on floats, `cmp` elsewhere). -/
+  /-- `<` at any type via `cmp` (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
   | lt (t : Ty) : Op [t, t] .bool
-  /-- `<=` at any type (IEEE-754 on floats, `cmp` elsewhere). -/
+  /-- `<=` at any type via `cmp` (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
   | le (t : Ty) : Op [t, t] .bool
-  /-- `>` at any type (IEEE-754 on floats, `cmp` elsewhere). -/
+  /-- `>` at any type via `cmp` (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
   | gt (t : Ty) : Op [t, t] .bool
-  /-- `>=` at any type (IEEE-754 on floats, `cmp` elsewhere). -/
+  /-- `>=` at any type via `cmp` (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
   | ge (t : Ty) : Op [t, t] .bool
-  /-- `<>` at any type (IEEE-754 `!(x == y)` on floats, `gkey` inequality elsewhere). -/
+  /-- `<>` at any type via `gkey` inequality (Arrow 55 / DataFusion 47 `total_cmp` on floats). -/
   | ne (t : Ty) : Op [t, t] .bool
-  /-- Checked `+` on signed or unsigned integers. -/
+  /-- Two's-complement wrapping `+` on signed or unsigned integers (`opErrorFree` kept conservatively `false`). -/
   | addInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
-  /-- Checked `-` on signed or unsigned integers. -/
+  /-- Two's-complement wrapping `-` on signed or unsigned integers (`opErrorFree` kept conservatively `false`). -/
   | subInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
-  /-- Checked `*` on signed or unsigned integers. -/
+  /-- Two's-complement wrapping `*` on signed or unsigned integers (`opErrorFree` kept conservatively `false`). -/
   | mulInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
-  /-- Checked `/` on signed or unsigned integers (truncating toward zero). -/
+  /-- Checked `/` on signed or unsigned integers (truncating toward zero; traps on div-by-zero and `MIN / -1`). -/
   | divInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
-  /-- Checked `%` on signed or unsigned integers (sign of dividend). -/
+  /-- Checked `%` on signed or unsigned integers (sign of dividend; traps on mod-by-zero and `MIN % -1`). -/
   | modInt (w : IntTy) : Op [w.toTy, w.toTy] w.toTy
-  /-- Checked unary `-` on signed integers (`MIN` overflows). -/
+  /-- Two's-complement wrapping unary `-` on signed integers (`opErrorFree` kept conservatively `false`). -/
   | negInt (w : SignedIntTy) : Op [w.toTy] w.toTy
   /-- Checked `ABS` on signed integers (`MIN` overflows). -/
   | absInt (w : SignedIntTy) : Op [w.toTy] w.toTy
@@ -860,7 +863,10 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Env) :
       if yi == 0 then .error () else checkedInt w ((intValToInt w x).tdiv yi)) xs
   | .modInt w, xs => strict2 (fun x y =>
       let yi := intValToInt w y
-      if yi == 0 then .error () else checkedInt w ((intValToInt w x).tmod yi)) xs
+      if yi == 0 then .error ()
+      else match checkedInt w ((intValToInt w x).tdiv yi) with
+        | .error () => .error ()
+        | .ok _ => checkedInt w ((intValToInt w x).tmod yi)) xs
   | .negInt w, xs => strict1 (fun x => .ok (some (wrappingSignedInt w (-(signedIntValToInt w x))))) xs
   | .absInt w, xs => strict1 (fun x => checkedSignedInt w (Int.ofNat (signedIntValToInt w x).natAbs)) xs
   | .negFloat .f32, xs => strict1 (a := .float32) (r := .float32) (fun (x : Float32) => .ok (some (-x))) xs
@@ -906,8 +912,9 @@ def opStrict {args : List Ty} {ret : Ty} (_ : Op args ret) : Bool := true
 /-- Whether a `DataFusion` scalar operator never fails:
 * `true` for comparisons, IEEE-754 float arithmetic (non-trapping), string operators,
   and widening/identity casts (`isTotalCast src dst`);
-* `false` for checked integer arithmetic, checked `decimal128` arithmetic, and
-  narrowing/fallible casts. -/
+* `false` for integer arithmetic (kept conservatively `false` even for wrapping
+  `+`/`-`/`*`/unary `-` so rewrites stay sound if `fail_on_overflow = true` is enabled),
+  checked `decimal128` arithmetic, and narrowing/fallible casts. -/
 def opErrorFree {args : List Ty} {ret : Ty} : Op args ret → Bool
   | .lt _ | .le _ | .gt _ | .ge _ | .ne _ => true
   | .addInt _ | .subInt _ | .mulInt _ | .divInt _ | .modInt _
@@ -1110,10 +1117,13 @@ def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
 
 end DataFusion
 
-/-- The `DataFusion` dialect (Apache DataFusion / Arrow SQL semantics).
+/-- The `DataFusion` dialect (Apache DataFusion 47 / Arrow 55 SQL semantics).
 Floating-point arithmetic is IEEE-754 non-trapping (`opErrorFree = true`), and
-floating-point `=` is IEEE-754 `==` (`NaN = NaN` is `false`, so `eqIsKeyEq = false`
-on `float32`/`float64`), while `GROUP BY`/`DISTINCT` group by total order key. -/
+floating-point comparisons, `=`, and `GROUP BY`/`DISTINCT` follow Arrow 55 `total_cmp`
+(`-NaN < -Inf < -finite < -0.0 < +0.0 < +finite < +Inf < +NaN`). Integer `+`/`-`/`*`/unary `-`
+wrap in two's complement while `/`/`%` trap on div-by-zero and `MIN / -1` / `MIN % -1`.
+`eqIsKeyEq` and `keyIsId` on floats and `opErrorFree` on integer ops are kept conservatively
+`false`. -/
 def DataFusion : Dialect where
   Ty := DataFusion.Ty
   tyDecEq := inferInstance

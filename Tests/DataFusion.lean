@@ -7,9 +7,11 @@ import Sqlemma.Normalize
 
 Pins `DataFusion` semantics and rewrite behavior:
 * IEEE-754 non-trapping float division (`1.0 / 0.0 = +Inf`, `0.0 / 0.0 = NaN`);
-* IEEE-754 float equality (`NaN = NaN` is `false`, `-0.0 = +0.0` is `true`, `eqIsKeyEq = false`);
-* `DISTINCT` grouping of `-0.0`/`+0.0` and `NaN`/`NaN` via total order key;
-* Checked unsigned (`uint8`) overflow/underflow and signed (`int32`) division by zero;
+* Arrow 55 / DataFusion 47 `total_cmp` float equality and `DISTINCT` grouping
+  (`-NaN < -Inf < -finite < -0.0 < +0.0 < +finite < +Inf < +NaN`, `NaN = NaN` is `true`,
+  `-0.0 = +0.0` is `false`, `eqIsKeyEq`/`keyIsId` kept conservatively `false`);
+* Wrapping integer `+`/`-`/`*`/unary `-` (`uint8`, `int8`) and checked `/`/`%` trapping on
+  div-by-zero and `MIN / -1` / `MIN % -1` (`int32`, `int8`);
 * `Decimal128` scale normalization (`1.0` and `1.00` share grouping key, `DISTINCT` deduplicates);
 * Widening vs. narrowing casts;
 * `filterSplit` certifying `.equiv` on `float64` division (vs. `.refinesRemoveErr` on `int32` division)
@@ -100,6 +102,12 @@ private def fDb : DB DF := ⟨fun t =>
 
 #guard isOkSome (DataFusion.evalOp env (.divInt .i32)
     (.cons (some (10 : Int32)) (.cons (some (3 : Int32)) .nil))) (3 : Int32)
+
+#guard isErr (DataFusion.evalOp env (.modInt .i32)
+    (.cons (some Int32.minValue) (.cons (some (-1 : Int32)) .nil)))
+
+#guard isErr (DataFusion.evalOp env (.modInt .i8)
+    (.cons (some Int8.minValue) (.cons (some (-1 : Int8)) .nil)))
 
 #guard isOkSome (DataFusion.evalOp env (.negInt .i8)
     (.cons (some Int8.minValue) .nil)) Int8.minValue

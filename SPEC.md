@@ -718,9 +718,9 @@ sqlemma/
 ├── AGENTS.md
 ├── SPEC.md
 ├── lakefile.lean               -- libraries `Sqlemma` (locates every module under `Sqlemma/`), `SqlemmaRuntime`
-│                               --   (compute) and `SqlemmaProofs` (proof), built from the umbrellas, `Runner`
-│                               --   and `Tests`; executables `sqlemma-run` and `sqlemma-test` (`lake test`,
-│                               --   which also runs parallel per-module `leanchecker` replay)
+│                               --   (compute) and `SqlemmaProofs` (proof), built from the umbrellas, `Runner`,
+│                               --   `Api` and `Tests`; executables `sqlemma-run`, `sqlemma-api` and `sqlemma-test`
+│                               --   (`lake test`, which also runs parallel per-module `leanchecker` replay)
 ├── SqlemmaRuntime.lean         -- umbrella: imports every compute module, and nothing else
 ├── SqlemmaProofs.lean          -- umbrella: imports every proof module, and nothing else
 ├── lean-toolchain
@@ -728,7 +728,7 @@ sqlemma/
 │   ├── Core/
 │   │   ├── Dialect.lean        -- Dialect, Row, HList, Kleene logic        compute
 │   │   ├── Ctx.lean            -- Binding, Col, Var, RelVar, Ren           compute
-│   │   ├── Plan.lean           -- mutual Expr/Exprs/Plan/Rows, Query       compute
+│   │   ├── Plan.lean           -- mutual Expr/Exprs/Plan/Plans/Rows, Query compute
 │   │   ├── Eq.lean             -- DecidableEq on the IR (M4.1)             compute
 │   │   ├── Constraint.lean     -- Constraint (`notNull`, `unique`, `primaryKey`, `foreignKey`) compute
 │   │   ├── Guarantee.lean      -- Guarantee (`equiv`, `refines`, `refinesRemoveErr`) compute

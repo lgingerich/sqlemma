@@ -63,6 +63,10 @@ def reqElems (j : Json) : DecodeM (List Json) := do pure (← j.getArr?).toList
 /-- JSON array of natural numbers. -/
 def reqNats (j : Json) : DecodeM (List Nat) := do (← reqElems j).mapM (·.getNat?)
 
+/-- Encode a `Nat` as a JSON number. -/
+def encodeNat (n : Nat) : Json :=
+  .num (Lean.JsonNumber.fromInt (Int.ofNat n))
+
 /-- Optional natural-number field (`null` → `none`, nat → `some n`). -/
 def reqOptNat (j : Json) (k : String) : DecodeM (Option Nat) := do
   match ← reqField j k with
@@ -124,6 +128,15 @@ def colToNat : {s : Schema Postgres} → {t : Ty} → Col s t → Nat
 def colsToNats {s : Schema Postgres} : {ts : Schema Postgres} → Cols s ts → List Nat
   | _, .nil => []
   | _, .cons c cs => colToNat c :: colsToNats cs
+
+/-- Encode a `Cols s ts` as a JSON array of 0-based column indices. -/
+def encodeCols {s ts : Schema Postgres} (cs : Cols s ts) : Json :=
+  .arr ((colsToNats cs).map encodeNat).toArray
+
+/-- Encode an optional `Col s t` as `null` or its 0-based column index. -/
+def encodeOptCol {s : Schema Postgres} {t : Ty} : Option (Col s t) → Json
+  | none => .null
+  | some c => encodeNat (colToNat c)
 
 /-- Decode a 0-based column index in schema `s`. -/
 def colOfNat : (s : Schema Postgres) → Nat → DecodeM (Σ t, Col s t)
@@ -197,11 +210,11 @@ def encodeVal : (t : Ty) → Val t → Json
   | .text, (v : String) => .str v
   | .bpchar, (v : String) => .str v
   | .bool, (v : Bool) => .bool v
-  | .float4, (v : Float32) => .num (Lean.JsonNumber.fromInt (Int.ofNat v.toBits.toNat))
-  | .real, (v : Float) => .num (Lean.JsonNumber.fromInt (Int.ofNat v.toBits.toNat))
+  | .float4, (v : Float32) => encodeNat v.toBits.toNat
+  | .real, (v : Float) => encodeNat v.toBits.toNat
   | .numeric, .finite coeff scale =>
     Json.mkObj [("coeff", .num (Lean.JsonNumber.fromInt coeff)),
-                ("scale", .num (Lean.JsonNumber.fromInt (Int.ofNat scale)))]
+                ("scale", encodeNat scale)]
   | .numeric, .posInf => .str "Infinity"
   | .numeric, .negInf => .str "-Infinity"
   | .numeric, .nan => .str "NaN"
@@ -357,7 +370,7 @@ def encodeStep : Step → Json
   | .bound => .str "bound"
   | .step => .str "step"
   | .body => .str "body"
-  | .child idx => Json.mkObj [("child", .num (Lean.JsonNumber.fromInt (Int.ofNat idx)))]
+  | .child idx => Json.mkObj [("child", encodeNat idx)]
 
 /-- Decode a `Step`. -/
 def decodeStep : Json → DecodeM Step
@@ -511,7 +524,7 @@ def encodeOp {ts : List Ty} {t : Ty} : Op ts t → Json
   | .realToInt => Json.mkObj [("name", .str "realToInt")]
   | .bpcharToText => Json.mkObj [("name", .str "bpcharToText")]
   | .textToBpchar => Json.mkObj [("name", .str "textToBpchar")]
-  | .padBpchar n => Json.mkObj [("name", .str "padBpchar"), ("n", .num (Lean.JsonNumber.fromInt (Int.ofNat n)))]
+  | .padBpchar n => Json.mkObj [("name", .str "padBpchar"), ("n", encodeNat n)]
   | .posN => Json.mkObj [("name", .str "posN")]
   | .negN => Json.mkObj [("name", .str "negN")]
   | .addN => Json.mkObj [("name", .str "addN")]
@@ -527,8 +540,8 @@ def encodeOp {ts : List Ty} {t : Ty} : Op ts t → Json
   | .realToNumeric => Json.mkObj [("name", .str "realToNumeric")]
   | .castNumeric p s =>
     Json.mkObj [("name", .str "castNumeric"),
-                ("p", .num (Lean.JsonNumber.fromInt (Int.ofNat p))),
-                ("s", .num (Lean.JsonNumber.fromInt (Int.ofNat s)))]
+                ("p", encodeNat p),
+                ("s", encodeNat s)]
   | .dateToTimestamp => Json.mkObj [("name", .str "dateToTimestamp")]
   | .timestampToDate => Json.mkObj [("name", .str "timestampToDate")]
   | .dateAddInterval => Json.mkObj [("name", .str "dateAddInterval")]
@@ -818,22 +831,22 @@ def encodeConstraint : Constraint Postgres → Json
   | .notNull t col =>
     Json.mkObj [("notNull", Json.mkObj [
       ("table", encodeTable t),
-      ("col", .num (Lean.JsonNumber.fromInt (Int.ofNat (colToNat col))))])]
+      ("col", encodeNat (colToNat col))])]
   | .unique t cols nnd =>
     Json.mkObj [("unique", Json.mkObj [
       ("table", encodeTable t),
-      ("cols", .arr ((colsToNats cols).map fun n => .num (Lean.JsonNumber.fromInt (Int.ofNat n))).toArray),
+      ("cols", encodeCols cols),
       ("nullsNotDistinct", .bool nnd)])]
   | .primaryKey t cols =>
     Json.mkObj [("primaryKey", Json.mkObj [
       ("table", encodeTable t),
-      ("cols", .arr ((colsToNats cols).map fun n => .num (Lean.JsonNumber.fromInt (Int.ofNat n))).toArray)])]
+      ("cols", encodeCols cols)])]
   | .foreignKey child parent childCols parentCols =>
     Json.mkObj [("foreignKey", Json.mkObj [
       ("child", encodeTable child),
       ("parent", encodeTable parent),
-      ("childCols", .arr ((colsToNats childCols).map fun n => .num (Lean.JsonNumber.fromInt (Int.ofNat n))).toArray),
-      ("parentCols", .arr ((colsToNats parentCols).map fun n => .num (Lean.JsonNumber.fromInt (Int.ofNat n))).toArray)])]
+      ("childCols", encodeCols childCols),
+      ("parentCols", encodeCols parentCols)])]
 
 /-- Decode a `Constraint Postgres`. -/
 def decodeConstraint (j : Json) : DecodeM (Constraint Postgres) := do
@@ -867,7 +880,7 @@ def decodeConstraint (j : Json) : DecodeM (Constraint Postgres) := do
 /-- Encode a `SortKey s`. -/
 def encodeSortKey {s : Schema Postgres} (k : SortKey s) : Json :=
   Json.mkObj [
-    ("col", .num (Lean.JsonNumber.fromInt (Int.ofNat (colToNat k.col)))),
+    ("col", encodeNat (colToNat k.col)),
     ("desc", .bool k.desc),
     ("nullsFirst", .bool k.nullsFirst)]
 
@@ -880,9 +893,7 @@ def decodeSortKey (s : Schema Postgres) (j : Json) : DecodeM (SortKey s) := do
 /-- Encode a `Group s ks`. -/
 def encodeGroup {s ks : Schema Postgres} : Group s ks → Json
   | .scalar => Json.mkObj [("scalar", .null)]
-  | .keys cols =>
-    Json.mkObj [("keys", .arr ((colsToNats cols).map fun n =>
-      .num (Lean.JsonNumber.fromInt (Int.ofNat n))).toArray)]
+  | .keys cols => Json.mkObj [("keys", encodeCols cols)]
 
 /-- Decode a `Group s ks`. -/
 def decodeGroup (s : Schema Postgres) (j : Json) : DecodeM (Σ ks, Group s ks) := do
@@ -901,12 +912,9 @@ def decodeGroup (s : Schema Postgres) (j : Json) : DecodeM (Σ ks, Group s ks) :
 def encodeAggCall {s : Schema Postgres} {r : Ty} (c : AggCall Postgres s r) : Json :=
   Json.mkObj [
     ("op", encodeAggOp c.op),
-    ("args", .arr ((colsToNats c.argCols).map fun n =>
-      .num (Lean.JsonNumber.fromInt (Int.ofNat n))).toArray),
+    ("args", encodeCols c.argCols),
     ("distinct", .bool c.distinct),
-    ("filter", match c.filter with
-      | none => .null
-      | some col => .num (Lean.JsonNumber.fromInt (Int.ofNat (colToNat col)))),
+    ("filter", encodeOptCol c.filter),
     ("order", .arr (c.order.map encodeSortKey).toArray)]
 
 /-- Decode an `AggCall Postgres s r`. -/
@@ -937,9 +945,9 @@ def decodeAggCalls (s : Schema Postgres) : List Json → DecodeM (Σ as, AggCall
 /-- Encode a `FrameBound`. -/
 def encodeFrameBound : FrameBound → Json
   | .unboundedPreceding => .str "unboundedPreceding"
-  | .preceding n => Json.mkObj [("preceding", .num (Lean.JsonNumber.fromInt (Int.ofNat n)))]
+  | .preceding n => Json.mkObj [("preceding", encodeNat n)]
   | .currentRow => .str "currentRow"
-  | .following n => Json.mkObj [("following", .num (Lean.JsonNumber.fromInt (Int.ofNat n)))]
+  | .following n => Json.mkObj [("following", encodeNat n)]
   | .unboundedFollowing => .str "unboundedFollowing"
 
 /-- Decode a `FrameBound`. -/
@@ -995,11 +1003,8 @@ def encodeWinFn {s : Schema Postgres} {ret : Ty} : WinFn Postgres s ret → Json
   | .agg op argCols flt =>
     Json.mkObj [("agg", Json.mkObj [
       ("op", encodeAggOp op),
-      ("args", .arr ((colsToNats argCols).map fun n =>
-        .num (Lean.JsonNumber.fromInt (Int.ofNat n))).toArray),
-      ("filter", match flt with
-        | none => .null
-        | some col => .num (Lean.JsonNumber.fromInt (Int.ofNat (colToNat col))))])]
+      ("args", encodeCols argCols),
+      ("filter", encodeOptCol flt)])]
 
 /-- Decode a `WinFn Postgres s ret`. -/
 def decodeWinFn (s : Schema Postgres) : Json → DecodeM (Σ ret, WinFn Postgres s ret)
@@ -1025,8 +1030,7 @@ def decodeWinFn (s : Schema Postgres) : Json → DecodeM (Σ ret, WinFn Postgres
 def encodeWinCall {s : Schema Postgres} {ret : Ty} (c : WinCall Postgres s ret) : Json :=
   Json.mkObj [
     ("fn", encodeWinFn c.fn),
-    ("partitionBy", .arr ((colsToNats c.partitionBy).map fun n =>
-      .num (Lean.JsonNumber.fromInt (Int.ofNat n))).toArray),
+    ("partitionBy", encodeCols c.partitionBy),
     ("orderBy", .arr (c.orderBy.map encodeSortKey).toArray),
     ("frame", encodeWinFrame c.frame)]
 
@@ -1108,8 +1112,8 @@ def encodeExpr {Γ : Ctx Postgres} {t : Ty} : Expr Postgres Γ t → Json
   | .var v =>
     let (d, i) := varToDepthCol v
     Json.mkObj [("var", Json.mkObj [
-      ("depth", .num (Lean.JsonNumber.fromInt (Int.ofNat d))),
-      ("col", .num (Lean.JsonNumber.fromInt (Int.ofNat i)))])]
+      ("depth", encodeNat d),
+      ("col", encodeNat i)])]
   | .lit v =>
     Json.mkObj [("lit", Json.mkObj [("ty", encodeTy t), ("value", encodeOptVal t v)])]
   | .call op es =>
@@ -1169,8 +1173,8 @@ def encodePlan {Γ : Ctx Postgres} {s : Schema Postgres} : Plan Postgres Γ s �
       ("order", .arr (ks.map encodeSortKey).toArray),
       ("fetch", match fetch with
         | none => .null
-        | some n => .num (Lean.JsonNumber.fromInt (Int.ofNat n))),
-      ("offset", .num (Lean.JsonNumber.fromInt (Int.ofNat offset)))])]
+        | some n => encodeNat n),
+      ("offset", encodeNat offset)])]
   | .aggregate p grp aggs =>
     Json.mkObj [("aggregate", Json.mkObj [
       ("input", encodePlan p),
@@ -1191,7 +1195,7 @@ def encodePlan {Γ : Ctx Postgres} {s : Schema Postgres} : Plan Postgres Γ s �
       ("all", .bool all), ("base", encodePlan base),
       ("step", encodePlan step), ("body", encodePlan body)])]
   | .relRef v =>
-    Json.mkObj [("relRef", .num (Lean.JsonNumber.fromInt (Int.ofNat (relVarToNat v))))]
+    Json.mkObj [("relRef", encodeNat (relVarToNat v))]
   | .opaquePlan op ps =>
     Json.mkObj [("opaquePlan", Json.mkObj [
       ("op", encodeOpaquePlan op),

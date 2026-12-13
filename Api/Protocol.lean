@@ -152,9 +152,9 @@ def encodeMove {s : Schema Postgres} (m : Move Postgres [] s) : Json :=
 def Response.toJson : Response → Json
   | .hello version dialect ruleCount =>
     Json.mkObj [("hello", Json.mkObj [
-      ("apiVersion", .num (Lean.JsonNumber.fromInt (Int.ofNat version))),
+      ("apiVersion", encodeNat version),
       ("dialect", .str dialect),
-      ("ruleCount", .num (Lean.JsonNumber.fromInt (Int.ofNat ruleCount)))])]
+      ("ruleCount", encodeNat ruleCount)])]
   | .catalog items =>
     Json.mkObj [("catalog", .arr (items.map fun i =>
       Json.mkObj [("name", .str i.name), ("group", encodeRuleGroup i.group)]).toArray)]
@@ -187,7 +187,7 @@ def Response.toJson : Response → Json
   | .verified (.failed step reason) =>
     Json.mkObj [("verified", Json.mkObj [
       ("verdict", .str "failed"),
-      ("step", .num (Lean.JsonNumber.fromInt (Int.ofNat step))),
+      ("step", encodeNat step),
       ("reason", .str reason)])]
   | .expanded moves =>
     Json.mkObj [("expanded", Json.mkObj [

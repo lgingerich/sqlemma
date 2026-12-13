@@ -94,18 +94,25 @@ impl WireResponse {
     }
 }
 
-/// Client for a running `sqlemma-api` JSON-lines subprocess.
-pub struct Client {
-    child: Child,
-    stdin: Option<BufWriter<ChildStdin>>,
-    stdout: BufReader<ChildStdout>,
-    hello: HelloInfo,
+macro_rules! expect_response {
+    ($resp:expr, $variant:ident, $expected:literal) => {{
+        let resp = $resp;
+        if let WireResponse::$variant(val) = resp {
+            Ok(val)
+        } else {
+            Err(resp.unexpected($expected))
+        }
+    }};
 }
 
-impl Client {
-    /// Spawn `sqlemma-api` at `bin`, perform the `hello` handshake, and verify [`API_VERSION`].
-    pub fn spawn(bin: impl AsRef<FsPath>) -> Result<Self, ClientError> {
-        let path = bin.as_ref();
+struct Process {
+    child: Child,
+    stdin: Option<BufWriter<ChildStdin>>,
+    stdout: Option<BufReader<ChildStdout>>,
+}
+
+impl Process {
+    fn spawn(path: &FsPath) -> Result<Self, ClientError> {
         let mut child = Command::new(path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -116,44 +123,116 @@ impl Client {
                 source,
             })?;
 
-        let stdin = child.stdin.take().ok_or_else(|| {
-            ClientError::Io(std::io::Error::other("child stdin pipe was not captured"))
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            ClientError::Io(std::io::Error::other("child stdout pipe was not captured"))
-        })?;
+        let Some(stdin) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ClientError::Io(std::io::Error::other(
+                "child stdin pipe was not captured",
+            )));
+        };
+        let Some(stdout) = child.stdout.take() else {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(ClientError::Io(std::io::Error::other(
+                "child stdout pipe was not captured",
+            )));
+        };
 
-        let mut client = Self {
+        Ok(Self {
             child,
             stdin: Some(BufWriter::new(stdin)),
-            stdout: BufReader::new(stdout),
-            hello: HelloInfo {
-                api_version: 0,
-                dialect: String::new(),
-                rule_count: 0,
-            },
-        };
+            stdout: Some(BufReader::new(stdout)),
+        })
+    }
 
-        let info = match client.roundtrip(&WireRequest::Hello)? {
-            WireResponse::Hello(info) => info,
-            WireResponse::Error(msg) => return Err(ClientError::ApiError(msg)),
-            other @ (WireResponse::Catalog(_)
-            | WireResponse::Normalized(_)
-            | WireResponse::Equiv(_)
-            | WireResponse::Applied(_)
-            | WireResponse::Verified(_)
-            | WireResponse::Expanded(_)) => return Err(other.unexpected("hello")),
-        };
+    fn kill_and_wait(&mut self) {
+        drop(self.stdin.take());
+        drop(self.stdout.take());
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 
-        if info.api_version != API_VERSION {
-            return Err(ClientError::ProtocolVersionMismatch {
-                expected: API_VERSION,
-                got: info.api_version,
-            });
+    fn roundtrip(&mut self, req: &WireRequest<'_>) -> Result<WireResponse, ClientError> {
+        // Serialize completely into a buffer before writing so a serialization error
+        // cannot leave partial bytes in the framed stdin stream.
+        let mut buf = serde_json::to_vec(req)?;
+        buf.push(b'\n');
+
+        let stdin = self.stdin.as_mut().ok_or_else(|| {
+            ClientError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "sqlemma-api stdin is closed",
+            ))
+        })?;
+        stdin.write_all(&buf)?;
+        stdin.flush()?;
+
+        let stdout = self.stdout.as_mut().ok_or_else(|| {
+            ClientError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "sqlemma-api stdout is closed",
+            ))
+        })?;
+        let mut line = String::new();
+        let n = stdout.read_line(&mut line)?;
+        if n == 0 {
+            return Err(ClientError::Io(std::io::Error::new(
+                std::io::ErrorKind::UnexpectedEof,
+                "sqlemma-api closed stdout unexpectedly",
+            )));
         }
 
-        client.hello = info;
-        Ok(client)
+        let resp: WireResponse = serde_json::from_str(&line)?;
+        if let WireResponse::Error(msg) = resp {
+            return Err(ClientError::ApiError(msg));
+        }
+        Ok(resp)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        // Closing stdin signals EOF to sqlemma-api's main loop so it exits cleanly;
+        // closing stdout prevents a child blocked on writing to a full pipe from hanging wait.
+        drop(self.stdin.take());
+        drop(self.stdout.take());
+        if self.child.wait().is_err() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// Client for a running `sqlemma-api` JSON-lines subprocess.
+pub struct Client {
+    process: Process,
+    hello: HelloInfo,
+}
+
+impl Client {
+    /// Spawn `sqlemma-api` at `bin`, perform the `hello` handshake, and verify [`API_VERSION`].
+    pub fn spawn(bin: impl AsRef<FsPath>) -> Result<Self, ClientError> {
+        let mut process = Process::spawn(bin.as_ref())?;
+
+        let handshake = (|| -> Result<HelloInfo, ClientError> {
+            let info = expect_response!(process.roundtrip(&WireRequest::Hello)?, Hello, "hello")?;
+            if info.api_version != API_VERSION {
+                return Err(ClientError::ProtocolVersionMismatch {
+                    expected: API_VERSION,
+                    got: info.api_version,
+                });
+            }
+            Ok(info)
+        })();
+
+        match handshake {
+            Ok(hello) => Ok(Self { process, hello }),
+            Err(err) => {
+                process.kill_and_wait();
+                Err(err)
+            }
+        }
     }
 
     /// Server metadata returned by the initial `hello` handshake.
@@ -163,16 +242,11 @@ impl Client {
 
     /// List all verified rewrite rules and their groups in the server catalog.
     pub fn catalog(&mut self) -> Result<Vec<CatalogRule>, ClientError> {
-        match self.roundtrip(&WireRequest::Catalog)? {
-            WireResponse::Catalog(items) => Ok(items),
-            WireResponse::Error(msg) => Err(ClientError::ApiError(msg)),
-            other @ (WireResponse::Hello(_)
-            | WireResponse::Normalized(_)
-            | WireResponse::Equiv(_)
-            | WireResponse::Applied(_)
-            | WireResponse::Verified(_)
-            | WireResponse::Expanded(_)) => Err(other.unexpected("catalog")),
-        }
+        expect_response!(
+            self.process.roundtrip(&WireRequest::Catalog)?,
+            Catalog,
+            "catalog"
+        )
     }
 
     /// Run the verified multi-phase normalizer up to `fuel` steps at guarantee `level`.
@@ -189,16 +263,7 @@ impl Client {
             level,
             fuel,
         };
-        match self.roundtrip(&req)? {
-            WireResponse::Normalized(res) => Ok(res),
-            WireResponse::Error(msg) => Err(ClientError::ApiError(msg)),
-            other @ (WireResponse::Hello(_)
-            | WireResponse::Catalog(_)
-            | WireResponse::Equiv(_)
-            | WireResponse::Applied(_)
-            | WireResponse::Verified(_)
-            | WireResponse::Expanded(_)) => Err(other.unexpected("normalized")),
-        }
+        expect_response!(self.process.roundtrip(&req)?, Normalized, "normalized")
     }
 
     /// Check syntactic equivalence of `plan_a` and `plan_b` after `.equiv` normalization.
@@ -215,16 +280,7 @@ impl Client {
             plan_b,
             fuel,
         };
-        match self.roundtrip(&req)? {
-            WireResponse::Equiv(res) => Ok(res),
-            WireResponse::Error(msg) => Err(ClientError::ApiError(msg)),
-            other @ (WireResponse::Hello(_)
-            | WireResponse::Catalog(_)
-            | WireResponse::Normalized(_)
-            | WireResponse::Applied(_)
-            | WireResponse::Verified(_)
-            | WireResponse::Expanded(_)) => Err(other.unexpected("equiv")),
-        }
+        expect_response!(self.process.roundtrip(&req)?, Equiv, "equiv")
     }
 
     /// Apply a single named catalog rule at `path`.
@@ -241,16 +297,7 @@ impl Client {
             path,
             rule,
         };
-        match self.roundtrip(&req)? {
-            WireResponse::Applied(outcome) => Ok(outcome),
-            WireResponse::Error(msg) => Err(ClientError::ApiError(msg)),
-            other @ (WireResponse::Hello(_)
-            | WireResponse::Catalog(_)
-            | WireResponse::Normalized(_)
-            | WireResponse::Equiv(_)
-            | WireResponse::Verified(_)
-            | WireResponse::Expanded(_)) => Err(other.unexpected("applied")),
-        }
+        expect_response!(self.process.roundtrip(&req)?, Applied, "applied")
     }
 
     /// Replay and certify a `(path, rule)` rewrite trace from `before` to `after`.
@@ -274,16 +321,7 @@ impl Client {
             after,
             trace: trace_refs,
         };
-        match self.roundtrip(&req)? {
-            WireResponse::Verified(verdict) => Ok(verdict),
-            WireResponse::Error(msg) => Err(ClientError::ApiError(msg)),
-            other @ (WireResponse::Hello(_)
-            | WireResponse::Catalog(_)
-            | WireResponse::Normalized(_)
-            | WireResponse::Equiv(_)
-            | WireResponse::Applied(_)
-            | WireResponse::Expanded(_)) => Err(other.unexpected("verified")),
-        }
+        expect_response!(self.process.roundtrip(&req)?, Verified, "verified")
     }
 
     /// Enumerate all 1-step catalog moves matching at `path` within `groups`.
@@ -300,49 +338,7 @@ impl Client {
             path,
             groups,
         };
-        match self.roundtrip(&req)? {
-            WireResponse::Expanded(payload) => Ok(payload.moves),
-            WireResponse::Error(msg) => Err(ClientError::ApiError(msg)),
-            other @ (WireResponse::Hello(_)
-            | WireResponse::Catalog(_)
-            | WireResponse::Normalized(_)
-            | WireResponse::Equiv(_)
-            | WireResponse::Applied(_)
-            | WireResponse::Verified(_)) => Err(other.unexpected("expanded")),
-        }
-    }
-
-    fn roundtrip(&mut self, req: &WireRequest<'_>) -> Result<WireResponse, ClientError> {
-        let stdin = self.stdin.as_mut().ok_or_else(|| {
-            ClientError::Io(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "sqlemma-api stdin is closed",
-            ))
-        })?;
-        serde_json::to_writer(&mut *stdin, req)?;
-        stdin.write_all(b"\n")?;
-        stdin.flush()?;
-
-        let mut line = String::new();
-        let n = self.stdout.read_line(&mut line)?;
-        if n == 0 {
-            return Err(ClientError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "sqlemma-api closed stdout unexpectedly",
-            )));
-        }
-
-        Ok(serde_json::from_str(&line)?)
-    }
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        // Closing stdin signals EOF to sqlemma-api's main loop so it exits cleanly.
-        drop(self.stdin.take());
-        if self.child.wait().is_err() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        expect_response!(self.process.roundtrip(&req)?, Expanded, "expanded")
+            .map(|payload| payload.moves)
     }
 }

@@ -373,3 +373,9 @@ fn constraints_enable_distinct_unique() {
         }
     );
 }
+
+#[test]
+fn spawn_nonexistent_binary_returns_spawn_error() {
+    let res = Client::spawn("/nonexistent/path/to/sqlemma-api");
+    assert!(matches!(res, Err(ClientError::Spawn { .. })));
+}

@@ -31,7 +31,7 @@ sub-plan node addressed by a `Path`.
 (every entry in `catalog C` satisfies the `Guarantee` it emits under `C`).
 
 **Ceiling of `Path`:** `Path` addresses child plan inputs (`input`, `left`,
-`right`, `bound`, `body`), matching `Rule.below`; it does not descend into
+`right`, `bound`, `step`, `body`, `child`), matching `Rule.below`; it does not descend into
 `scalar` or `quant` subqueries inside expressions. *Upgrade path:* add
 expression-position steps to `Step` and extend `applyAt` and `applyAt_sound`
 via `scalar_congr` and `quant_congr`.

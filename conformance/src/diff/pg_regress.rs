@@ -155,7 +155,7 @@ pub struct RegressReport {
 
 impl RegressReport {
     #[must_use]
-    pub fn count_kind(&self, kind: RegressFindingKind) -> usize {
+    fn count_kind(&self, kind: RegressFindingKind) -> usize {
         self.findings.iter().filter(|f| f.kind == kind).count()
     }
 }

@@ -21,9 +21,8 @@ use conformance::diff::runner::{SuiteConfig, SuiteKind, execute_suite};
 use conformance::runner::default_api_bin;
 use conformance::runner::{Runner, default_program, start_runner};
 use conformance::slt::driver::{
-    FalsifyOutcome, RunConfig, run_check, run_falsify, run_falsify_fuzz,
+    DEFAULT_FALSIFY_ROWS, FalsifyOutcome, RunConfig, run_check, run_falsify, run_falsify_fuzz,
 };
-use conformance::slt::falsify::DEFAULT_FALSIFY_ROWS;
 
 /// The crate's directory, where the baseline, exclusions and smoke list live.
 const CRATE_DIR: &str = env!("CARGO_MANIFEST_DIR");

@@ -223,8 +223,10 @@ pub trait Observer<F>: Sync {
 }
 
 /// An observer that never stops a run and keeps nothing.
+#[cfg(test)]
 pub struct Quiet;
 
+#[cfg(test)]
 impl<F> Observer<F> for Quiet {}
 
 /// What is left of a file once its statements ran: its log, and the queries to run against it.

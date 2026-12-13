@@ -305,11 +305,6 @@ impl<F: Serialize + DeserializeOwned + Clone + PartialEq> Results<F> {
         out.write_all(line.as_bytes()).map_err(io)?;
         out.sync_data().map_err(io)
     }
-
-    /// The results file's path.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
 }
 
 #[cfg(test)]

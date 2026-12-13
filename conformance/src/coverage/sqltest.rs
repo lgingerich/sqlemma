@@ -28,7 +28,7 @@ pub struct SqlTestCase {
 
 /// How one test case finished.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CaseOutcome {
+enum CaseOutcome {
     /// Every statement parsed, translated, and executed cleanly.
     Accepted,
     /// A statement used SQL:2016 syntax outside `sqlparser`'s PostgreSQL dialect.
@@ -41,15 +41,15 @@ pub enum CaseOutcome {
 
 /// Per-feature aggregated coverage counts.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct FeatureSummary {
-    pub accepted: usize,
-    pub parse_unsupported: usize,
-    pub unsupported: usize,
-    pub fail: usize,
+struct FeatureSummary {
+    accepted: usize,
+    parse_unsupported: usize,
+    unsupported: usize,
+    fail: usize,
 }
 
 impl FeatureSummary {
-    pub fn total(&self) -> usize {
+    fn total(&self) -> usize {
         self.accepted + self.parse_unsupported + self.unsupported + self.fail
     }
 }
@@ -57,10 +57,10 @@ impl FeatureSummary {
 /// Full report of a `conformance sqltest` run.
 #[derive(Clone, Debug, Default)]
 pub struct CoverageReport {
-    pub features: BTreeMap<String, FeatureSummary>,
-    pub descriptions: BTreeMap<String, String>,
-    pub unsupported_reasons: BTreeMap<String, usize>,
-    pub failures: Vec<(String, String, String)>,
+    features: BTreeMap<String, FeatureSummary>,
+    descriptions: BTreeMap<String, String>,
+    unsupported_reasons: BTreeMap<String, usize>,
+    failures: Vec<(String, String, String)>,
 }
 
 /// Unquotes a YAML scalar string (`'...'` with `''` escapes, or `"..."`), returning plain
@@ -81,7 +81,7 @@ fn unquote_yaml(raw: &str) -> String {
 }
 
 /// Parses `standards/2016/features.yml` into a map from feature ID to description.
-pub fn parse_features_yml(text: &str) -> BTreeMap<String, String> {
+fn parse_features_yml(text: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for line in text.lines() {
         let trimmed = line.trim();
@@ -99,7 +99,7 @@ pub fn parse_features_yml(text: &str) -> BTreeMap<String, String> {
 }
 
 /// Parses one `*.tests.yml` multi-document YAML file into its test cases.
-pub fn parse_tests_yml(text: &str) -> Result<Vec<SqlTestCase>> {
+fn parse_tests_yml(text: &str) -> Result<Vec<SqlTestCase>> {
     let mut cases = Vec::new();
     let mut feature: Option<String> = None;
     let mut id: Option<String> = None;

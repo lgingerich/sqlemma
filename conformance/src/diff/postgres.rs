@@ -366,7 +366,7 @@ pub struct DiffReport {
 
 impl DiffReport {
     #[must_use]
-    pub fn count_kind(&self, kind: MismatchKind) -> usize {
+    fn count_kind(&self, kind: MismatchKind) -> usize {
         self.mismatches.iter().filter(|m| m.kind == kind).count()
     }
 }
@@ -912,7 +912,7 @@ pub fn run_cases<O: PgOracle>(
 /// `LATERAL` joins, and extreme boundary values (`NaN`, `±Infinity`, `5e-324`, `3.4028235e38`,
 /// `1.1754944e-38`, `24:00:00`, half-integers, pre-1900 dates, non-ASCII UTF-8).
 #[must_use]
-pub fn fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
+fn fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
     super::pg_gen::generate_fuzz_cases(seed, count)
 }
 
@@ -920,7 +920,7 @@ pub fn fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
 /// where Lean's `Plan.errorFree` / `Expr.errorFree` / `opErrorFree` / `aggErrorFree` return `true`,
 /// populated with extreme PostgreSQL boundary values to hunt for `ErrorFreeSoundnessViolation`s.
 #[must_use]
-pub fn error_free_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
+fn error_free_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
     super::pg_gen::generate_error_free_fuzz_cases(seed, count)
 }
 
@@ -928,7 +928,7 @@ pub fn error_free_fuzz_cases(seed: u64, count: usize) -> Vec<DiffCase> {
 /// targeted low/zero-coverage LHS shapes (self-set-ops, right-nested inner joins, stacked filters,
 /// and idempotent/tautological/erroring expressions) for `conformance falsify --fuzz`.
 #[must_use]
-pub fn falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffCase> {
+pub(crate) fn falsify_chaos_cases(seed: u64, count: usize) -> Vec<DiffCase> {
     super::pg_gen::generate_falsify_chaos_cases(seed, count)
 }
 

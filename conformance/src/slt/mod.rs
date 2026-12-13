@@ -2,20 +2,20 @@
 //! baseline/exclusions config, statement replay, parallel scheduling, checkpointing, `check`,
 //! and `falsify`.
 
-pub mod check;
-pub mod checkpoint;
+mod check;
+mod checkpoint;
 pub mod config;
 mod cursor;
 pub mod driver;
-pub mod falsify;
+mod falsify;
 mod file;
-pub mod progress;
+mod progress;
 mod report;
-pub mod schedule;
+mod schedule;
 pub(crate) mod suite;
 #[cfg(test)]
 mod testing;
 
-pub use file::Work;
-pub use report::FileRun;
-pub use suite::read_file;
+pub(crate) use file::Work;
+pub(crate) use report::FileRun;
+pub(crate) use suite::read_file;

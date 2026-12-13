@@ -21,6 +21,7 @@ use crate::slt::config::{
     Baseline, BaselineError, Exclusions, ExclusionsError, SelectionError, corpus_files, list_file,
     load_exclusions, normalize,
 };
+pub use crate::slt::falsify::DEFAULT_FALSIFY_ROWS;
 use crate::slt::falsify::{self, Falsified, Falsify, ProbeFilterError, select_probes};
 use crate::slt::progress::{Earlier, Estimator, Planned, show_duration};
 use crate::slt::schedule::{

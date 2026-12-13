@@ -113,7 +113,7 @@ fn reject_message(reject: &Reject) -> String {
 
 /// How one query finished.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum QueryOutcome {
+enum QueryOutcome {
     /// Parsed, translated, and evaluated over the empty tables.
     Representable,
     /// `sqlparser`'s PostgreSQL dialect does not parse it.
@@ -127,13 +127,13 @@ pub enum QueryOutcome {
 /// One benchmark's coverage.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BenchmarkReport {
-    pub name: String,
+    name: String,
     /// Each table the setup script creates, and why it is not representable, if it is not.
-    pub tables: Vec<(String, Option<String>)>,
+    tables: Vec<(String, Option<String>)>,
     /// Setup statements not run, by statement kind: data loading and engine settings.
-    pub setup_skipped: BTreeMap<String, usize>,
+    setup_skipped: BTreeMap<String, usize>,
     /// Each query's outcome, in query order.
-    pub queries: Vec<(String, QueryOutcome)>,
+    queries: Vec<(String, QueryOutcome)>,
 }
 
 impl BenchmarkReport {
@@ -141,7 +141,7 @@ impl BenchmarkReport {
         self.queries.iter().filter(|(_, o)| pred(o)).count()
     }
 
-    pub fn representable(&self) -> usize {
+    fn representable(&self) -> usize {
         self.count(|o| matches!(o, QueryOutcome::Representable))
     }
 
@@ -150,7 +150,7 @@ impl BenchmarkReport {
     }
 
     /// The `unsupported` reasons, parse errors as one, with their query counts.
-    pub fn reasons(&self) -> BTreeMap<String, usize> {
+    fn reasons(&self) -> BTreeMap<String, usize> {
         let mut out = BTreeMap::new();
         for (_, outcome) in &self.queries {
             let reason = match outcome {

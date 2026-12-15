@@ -701,29 +701,654 @@ async fn regression_three_way_self_join_and_projection_collision() {
 }
 
 #[tokio::test]
-async fn regression_correlated_subquery_falls_back_gracefully() {
+async fn e2e_correlated_exists_decorrelates_to_semi_join() {
     let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
-    let sql = "SELECT t1.a FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a) AND TRUE";
+    let sql = "SELECT t1.a FROM t1 WHERE EXISTS (SELECT t2.a FROM t2 WHERE t2.a = t1.a) AND TRUE";
 
     let raw_plan = base_ctx
         .state()
         .create_logical_plan(sql)
         .await
         .expect("plan correlated subquery");
-    let report = rule
-        .optimize_with_report(&raw_plan)
-        .expect("optimize_with_report should not error on correlated subquery");
+
+    let mut ctx = sqlemma_datafusion::TranslationContext::new();
+    let (plan_json, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx, &raw_plan).expect("lower correlated EXISTS");
+    let s = plan_json.as_value().to_string();
     assert!(
-        report.is_none(),
-        "expected None (graceful no-op) for correlated subquery"
+        !s.contains("\"opaquePlan\"") && !s.contains("\"opaqueOp\"") && s.contains("\"quant\""),
+        "expected native quant lowering for correlated EXISTS, got: {s}"
     );
 
-    // OptimizerRule::rewrite also leaves the plan unchanged without erroring.
-    let opt_plan = opt_ctx
-        .sql(sql)
+    let (rebuilt, report) = rule
+        .optimize_with_report(&raw_plan)
+        .expect("optimize correlated subquery")
+        .expect("supported correlated EXISTS");
+    assert!(
+        report.trace.iter().any(|st| st.rule == "decorrelate"),
+        "expected decorrelate in trace, got: {:?}",
+        report.trace
+    );
+    assert_eq!(report.guarantee, Guarantee::Equiv);
+    let plan_str = format!("{}", rebuilt.display_indent());
+    assert!(
+        plan_str.contains("LeftSemi Join") && !plan_str.contains("Exists"),
+        "expected correlated EXISTS to decorrelate into LeftSemi Join, got:\n{plan_str}"
+    );
+
+    let default_ctx = SessionContext::new();
+    default_ctx
+        .register_table("t1", make_t_table())
+        .expect("register t1");
+    default_ctx
+        .register_table("t2", make_t2_table())
+        .expect("register t2");
+    assert_query_equiv(&default_ctx, &opt_ctx, sql).await;
+}
+
+#[tokio::test]
+async fn e2e_native_scalar_exprs_case_between_inlist_is_truth_and_udfs() {
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+
+    let queries = [
+        // IS [NOT] TRUE / FALSE / UNKNOWN
+        "SELECT a FROM t WHERE ((a > 2) IS TRUE) AND ((b = 10) IS NOT FALSE) AND ((a = 3) IS NOT UNKNOWN)",
+        "SELECT a FROM t WHERE ((a > 2) IS FALSE) OR ((b = 10) IS UNKNOWN) OR ((a = 1) IS NOT TRUE)",
+        // Searched & simple CASE (with dead branch TRUE simplification)
+        "SELECT a, CASE WHEN TRUE THEN b ELSE a END, CASE a WHEN 1 THEN 100 WHEN 2 THEN 200 ELSE 0 END FROM t WHERE (a > 0) AND TRUE",
+        // BETWEEN / NOT BETWEEN
+        "SELECT a, b FROM t WHERE (a BETWEEN 2 AND 5) AND TRUE",
+        "SELECT a, b FROM t WHERE (a NOT BETWEEN 2 AND 5) AND TRUE",
+        // IN list / NOT IN list
+        "SELECT a, b FROM t WHERE (a IN (1, 3, 5)) AND TRUE",
+        "SELECT a, b FROM t WHERE (a NOT IN (1, 3, 5)) AND TRUE",
+        // COALESCE, NVL, NULLIF, ABS, UPPER, LOWER
+        "SELECT COALESCE(NULL, a, 0), NVL(a, 99), NULLIF(a, 2), ABS(a - 3), ABS(x), UPPER('abC'), LOWER('XyZ') FROM t WHERE (a IS NOT NULL) AND TRUE",
+    ];
+
+    for sql in queries {
+        let raw_plan = base_ctx
+            .state()
+            .create_logical_plan(sql)
+            .await
+            .expect("create logical plan");
+
+        // Verify lowering produces ZERO opaqueOp nodes.
+        let mut ctx = sqlemma_datafusion::TranslationContext::new();
+        let (plan_json, _) =
+            sqlemma_datafusion::lower_plan(&mut ctx, &raw_plan).expect("lower plan");
+        let serialized = plan_json.as_value().to_string();
+        assert!(
+            !serialized.contains("\"opaqueOp\""),
+            "expected zero opaqueOp for query `{sql}`, got: {serialized}"
+        );
+
+        let (_, report) = rule
+            .optimize_with_report(&raw_plan)
+            .expect("optimize_with_report")
+            .expect("supported plan");
+        assert_eq!(report.guarantee, Guarantee::Equiv);
+
+        let (_opt_plan, _rows) = assert_query_equiv(&base_ctx, &opt_ctx, sql).await;
+    }
+
+    // NVL2: DataFusion's unoptimized physical planner requires NVL2 to be lowered to CASE,
+    // which sqlemma's native `ite` lowering does automatically. Compare against default ctx.
+    let sql_nvl2 = "SELECT NVL2(a, b, -1) FROM t WHERE (a IS NOT NULL OR b > 0) AND TRUE";
+    let raw_nvl2 = base_ctx
+        .state()
+        .create_logical_plan(sql_nvl2)
         .await
-        .expect("plan opt sql")
-        .into_optimized_plan()
-        .expect("optimizer should gracefully skip correlated subquery");
-    assert_eq!(opt_plan, raw_plan);
+        .expect("plan nvl2");
+    let mut ctx_nvl2 = sqlemma_datafusion::TranslationContext::new();
+    let (json_nvl2, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx_nvl2, &raw_nvl2).expect("lower nvl2");
+    assert!(
+        !json_nvl2.as_value().to_string().contains("\"opaqueOp\""),
+        "expected zero opaqueOp for NVL2"
+    );
+    let default_ctx = SessionContext::new();
+    default_ctx
+        .register_table("t", make_t_table())
+        .expect("register t");
+    assert_query_equiv(&default_ctx, &opt_ctx, sql_nvl2).await;
+}
+
+#[tokio::test]
+async fn e2e_native_values_and_expression_sort() {
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+
+    // Native VALUES + DISTINCT on 1-row VALUES simplified by sqlemma (`distinctValues`).
+    let sql_values_distinct = "SELECT DISTINCT * FROM (VALUES (1, 10))";
+    let raw_vd = base_ctx
+        .state()
+        .create_logical_plan(sql_values_distinct)
+        .await
+        .expect("plan values distinct");
+    let mut ctx = sqlemma_datafusion::TranslationContext::new();
+    let (json_vd, _) = sqlemma_datafusion::lower_plan(&mut ctx, &raw_vd).expect("lower values");
+    assert!(
+        !json_vd.as_value().to_string().contains("\"opaquePlan\""),
+        "expected Values to lower natively without opaquePlan"
+    );
+    let (_, rep_vd) = rule
+        .optimize_with_report(&raw_vd)
+        .expect("optimize values distinct")
+        .expect("supported");
+    assert!(
+        !rep_vd.trace.is_empty(),
+        "expected sqlemma to simplify DISTINCT over 1-row VALUES"
+    );
+    // Execute optimized plan (sqlemma eliminated DISTINCT, so even with no other rules it runs!)
+    // and compare against default SessionContext.
+    let default_ctx = SessionContext::new();
+    let expected_batches = default_ctx
+        .sql(sql_values_distinct)
+        .await
+        .expect("plan default")
+        .collect()
+        .await
+        .expect("exec default");
+    let opt_batches = opt_ctx
+        .sql(sql_values_distinct)
+        .await
+        .expect("plan opt")
+        .collect()
+        .await
+        .expect("exec opt");
+    assert_eq!(sorted_rows(&expected_batches), sorted_rows(&opt_batches));
+
+    // Multi-row VALUES with NULLs and filter
+    let sql_values_multi = "SELECT column1, column2 FROM (VALUES (1, 10), (2, NULL), (NULL, 30)) WHERE (column1 > 0) AND TRUE";
+    assert_query_equiv(&base_ctx, &opt_ctx, sql_values_multi).await;
+
+    // Expression Sort (`ORDER BY a + b DESC LIMIT 3`) lowers natively without opaquePlan.
+    let sql_expr_sort =
+        "SELECT a, b FROM t WHERE (a IS NOT NULL) AND TRUE ORDER BY a + b DESC LIMIT 3";
+    let raw_es = base_ctx
+        .state()
+        .create_logical_plan(sql_expr_sort)
+        .await
+        .expect("plan expr sort");
+    let mut ctx_es = sqlemma_datafusion::TranslationContext::new();
+    let (json_es, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx_es, &raw_es).expect("lower expr sort");
+    assert!(
+        !json_es.as_value().to_string().contains("\"opaquePlan\""),
+        "expected expression Sort to lower natively without opaquePlan, got: {}",
+        json_es.as_value()
+    );
+    let (_, rep_es) = rule
+        .optimize_with_report(&raw_es)
+        .expect("optimize expr sort")
+        .expect("supported");
+    assert!(
+        !rep_es.trace.is_empty(),
+        "expected sqlemma to rewrite expression sort query"
+    );
+    assert_query_equiv(&base_ctx, &opt_ctx, sql_expr_sort).await;
+}
+
+#[tokio::test]
+async fn e2e_right_join_and_using() {
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+
+    // 1. RIGHT JOIN + null-rejecting WHERE converts to INNER JOIN via leftJoinToInner!
+    let sql_right = "SELECT t1.a, t2.b FROM t1 RIGHT JOIN t2 ON t1.a = t2.a WHERE t1.b = 10";
+    let raw_right = base_ctx
+        .state()
+        .create_logical_plan(sql_right)
+        .await
+        .expect("plan right join");
+    let mut ctx_r = sqlemma_datafusion::TranslationContext::new();
+    let (json_r, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx_r, &raw_right).expect("lower right join");
+    assert!(
+        !json_r.as_value().to_string().contains("\"opaquePlan\""),
+        "expected RIGHT JOIN to lower natively"
+    );
+    let (_, rep_r) = rule
+        .optimize_with_report(&raw_right)
+        .expect("optimize right join")
+        .expect("supported");
+    assert!(
+        rep_r.trace.iter().any(|s| s.rule == "leftJoinToInner"),
+        "expected RIGHT JOIN + null-rejecting WHERE to trigger leftJoinToInner, got: {:?}",
+        rep_r.trace
+    );
+    assert_query_equiv(&base_ctx, &opt_ctx, sql_right).await;
+
+    // 2. JOIN ... USING (a)
+    let sql_using = "SELECT t1.a, t1.b, t2.b AS b2 FROM t1 LEFT JOIN t2 USING (a) WHERE t2.b = 10";
+    let raw_using = base_ctx
+        .state()
+        .create_logical_plan(sql_using)
+        .await
+        .expect("plan join using");
+    let mut ctx_u = sqlemma_datafusion::TranslationContext::new();
+    let (json_u, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx_u, &raw_using).expect("lower join using");
+    assert!(
+        !json_u.as_value().to_string().contains("\"opaquePlan\""),
+        "expected JOIN USING to lower natively"
+    );
+    assert_query_equiv(&base_ctx, &opt_ctx, sql_using).await;
+}
+
+#[tokio::test]
+async fn e2e_semi_anti_mark_and_null_aware_joins() {
+    use datafusion::common::NullEquality;
+    use datafusion::logical_expr::logical_plan::builder::build_join_schema;
+    use datafusion::logical_expr::{Join, JoinConstraint, JoinType};
+
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+    let t1_plan = base_ctx
+        .table("t1")
+        .await
+        .expect("t1")
+        .into_unoptimized_plan();
+    let t2_plan = base_ctx
+        .table("t2")
+        .await
+        .expect("t2")
+        .into_unoptimized_plan();
+
+    for (jt, null_aware, expected_kind) in [
+        (JoinType::RightSemi, false, "\"semi\""),
+        (JoinType::RightAnti, false, "\"anti\""),
+        (JoinType::LeftMark, false, "\"mark2\""),
+        (JoinType::RightMark, false, "\"mark2\""),
+        (JoinType::LeftAnti, true, "\"antiNA\""),
+        (JoinType::LeftMark, true, "\"mark\""),
+    ] {
+        let schema = Arc::new(
+            build_join_schema(t1_plan.schema().as_ref(), t2_plan.schema().as_ref(), &jt)
+                .expect("build join schema"),
+        );
+        let join_plan = LogicalPlan::Join(Join {
+            left: Arc::new(t1_plan.clone()),
+            right: Arc::new(t2_plan.clone()),
+            on: vec![(col("t1.a"), col("t2.a"))],
+            filter: None,
+            join_type: jt,
+            join_constraint: JoinConstraint::On,
+            schema,
+            null_equality: NullEquality::NullEqualsNothing,
+            null_aware,
+            null_aware_value_keys: usize::from(null_aware),
+        });
+        // Add a redundant `AND TRUE` filter on top so sqlemma rewrites and reconstructs the join.
+        let wrapped = LogicalPlanBuilder::from(join_plan)
+            .filter(lit(true).and(lit(true)))
+            .expect("filter")
+            .build()
+            .expect("build");
+
+        let mut ctx = sqlemma_datafusion::TranslationContext::new();
+        let (plan_json, _) =
+            sqlemma_datafusion::lower_plan(&mut ctx, &wrapped).expect("lower join");
+        let s = plan_json.as_value().to_string();
+        assert!(
+            !s.contains("\"opaquePlan\"") && s.contains(expected_kind),
+            "expected native {expected_kind} for {jt:?} (null_aware={null_aware}), got: {s}"
+        );
+
+        let (rebuilt, report) = rule
+            .optimize_with_report(&wrapped)
+            .expect("optimize join")
+            .expect("supported");
+        assert!(
+            !report.trace.is_empty(),
+            "expected sqlemma to rewrite filter above {jt:?}"
+        );
+
+        let raw_b = base_ctx
+            .execute_logical_plan(wrapped)
+            .await
+            .expect("exec raw join")
+            .collect()
+            .await
+            .expect("collect raw join");
+        let opt_b = opt_ctx
+            .execute_logical_plan(rebuilt)
+            .await
+            .expect("exec opt join")
+            .collect()
+            .await
+            .expect("collect opt join");
+        assert_eq!(
+            sorted_rows(&raw_b),
+            sorted_rows(&opt_b),
+            "result mismatch for {jt:?} (null_aware={null_aware})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn e2e_native_aggregate_and_having_filter_pushdown() {
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+
+    // 1. HAVING on a grouping key pushes below Aggregate via `filterPushAggregate` at Equiv
+    //    when all aggregates are error-free (`COUNT`, `AVG`, `MIN`, `MAX`).
+    let sql_having = "SELECT b, COUNT(*) AS cnt, AVG(a) AS av, MIN(a) AS mn, MAX(a) AS mx FROM t GROUP BY b HAVING b = 10";
+    let raw_having = base_ctx
+        .state()
+        .create_logical_plan(sql_having)
+        .await
+        .expect("plan having");
+    let mut ctx_h = sqlemma_datafusion::TranslationContext::new();
+    let (json_h, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx_h, &raw_having).expect("lower having");
+    let s_h = json_h.as_value().to_string();
+    assert!(
+        !s_h.contains("\"opaquePlan\"") && s_h.contains("\"aggregate\""),
+        "expected native aggregate lowering, got: {s_h}"
+    );
+    let (_, rep_h) = rule
+        .optimize_with_report(&raw_having)
+        .expect("optimize having")
+        .expect("supported");
+    assert!(
+        rep_h
+            .trace
+            .iter()
+            .any(|st| st.rule == "filterPushAggregate"),
+        "expected filterPushAggregate in trace, got: {:?}",
+        rep_h.trace
+    );
+    assert_eq!(rep_h.guarantee, Guarantee::Equiv);
+    assert_query_equiv(&base_ctx, &opt_ctx, sql_having).await;
+
+    // 2. Scalar aggregate (including SUM and float MIN/MAX), expression GROUP BY,
+    //    FILTER (WHERE ...), and COUNT(DISTINCT a).
+    let agg_queries = [
+        "SELECT b, COUNT(*), SUM(a), AVG(a), MIN(x), MAX(x) FROM t GROUP BY b HAVING b = 10",
+        "SELECT COUNT(*), COUNT(a), SUM(a), AVG(a), MIN(b), MAX(b) FROM t WHERE (a > 0) AND TRUE",
+        "SELECT a + 1 AS k, SUM(b), COUNT(a) FILTER (WHERE b > 10) FROM t WHERE (a IS NOT NULL) AND TRUE GROUP BY a + 1",
+        "SELECT b, COUNT(DISTINCT a) FROM t WHERE (b IS NOT NULL) AND TRUE GROUP BY b",
+    ];
+    let default_ctx = SessionContext::new();
+    default_ctx
+        .register_table("t", make_t_table())
+        .expect("register t");
+    for sql in agg_queries {
+        let raw_plan = base_ctx
+            .state()
+            .create_logical_plan(sql)
+            .await
+            .expect("plan agg");
+        let mut ctx = sqlemma_datafusion::TranslationContext::new();
+        let (plan_json, _) =
+            sqlemma_datafusion::lower_plan(&mut ctx, &raw_plan).expect("lower agg");
+        assert!(
+            !plan_json.as_value().to_string().contains("\"opaquePlan\""),
+            "expected native aggregate without opaquePlan for `{sql}`, got: {}",
+            plan_json.as_value()
+        );
+        let (_, rep) = rule
+            .optimize_with_report(&raw_plan)
+            .expect("optimize agg")
+            .expect("supported");
+        assert_eq!(rep.guarantee, Guarantee::Equiv);
+        assert_query_equiv(&default_ctx, &opt_ctx, sql).await;
+    }
+}
+
+#[tokio::test]
+async fn e2e_native_window_filter_push_and_drop() {
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+
+    // 1. Filter on common PARTITION BY column pushes below Window via `filterPushWindow`!
+    let sql_push = "SELECT a, b, rn FROM (SELECT a, b, ROW_NUMBER() OVER (PARTITION BY b ORDER BY a) AS rn FROM t) WHERE b = 10";
+    let raw_push = base_ctx
+        .state()
+        .create_logical_plan(sql_push)
+        .await
+        .expect("plan window push");
+    let mut ctx_p = sqlemma_datafusion::TranslationContext::new();
+    let (json_p, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx_p, &raw_push).expect("lower window push");
+    let s_p = json_p.as_value().to_string();
+    assert!(
+        !s_p.contains("\"opaquePlan\"") && s_p.contains("\"window\""),
+        "expected native window lowering, got: {s_p}"
+    );
+    let (_, rep_p) = rule
+        .optimize_with_report(&raw_push)
+        .expect("optimize window push")
+        .expect("supported");
+    assert!(
+        rep_p.trace.iter().any(|st| st.rule == "filterPushWindow"),
+        "expected filterPushWindow in trace, got: {:?}",
+        rep_p.trace
+    );
+    assert_eq!(rep_p.guarantee, Guarantee::Equiv);
+    assert_query_equiv(&base_ctx, &opt_ctx, sql_push).await;
+
+    // 2. Unused window column is dropped completely via `projectDropWindow`!
+    let sql_drop = "SELECT a, b FROM (SELECT a, b, ROW_NUMBER() OVER (PARTITION BY b ORDER BY a) AS rn FROM t)";
+    let raw_drop = base_ctx
+        .state()
+        .create_logical_plan(sql_drop)
+        .await
+        .expect("plan window drop");
+    let (rebuilt_drop, rep_d) = rule
+        .optimize_with_report(&raw_drop)
+        .expect("optimize window drop")
+        .expect("supported");
+    assert!(
+        rep_d.trace.iter().any(|st| st.rule == "projectDropWindow"),
+        "expected projectDropWindow in trace, got: {:?}",
+        rep_d.trace
+    );
+    assert!(
+        !format!("{}", rebuilt_drop.display_indent()).contains("WindowAggr"),
+        "expected WindowAggr to be eliminated, got:\n{}",
+        rebuilt_drop.display_indent()
+    );
+    assert_query_equiv(&base_ctx, &opt_ctx, sql_drop).await;
+
+    // 3. RANK, DENSE_RANK, COUNT(*), SUM with ROWS frame, and expression PARTITION BY / ORDER BY
+    let win_queries = [
+        "SELECT a, b, RANK() OVER (PARTITION BY b ORDER BY a), DENSE_RANK() OVER (PARTITION BY b ORDER BY a), COUNT(*) OVER (PARTITION BY b) FROM t WHERE (a IS NOT NULL) AND TRUE",
+        "SELECT a, b, SUM(a) OVER (PARTITION BY b ORDER BY a ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t WHERE (a IS NOT NULL) AND TRUE",
+        "SELECT a, b, ROW_NUMBER() OVER (PARTITION BY b + 1 ORDER BY a - 1 DESC) FROM t WHERE (a IS NOT NULL) AND TRUE",
+    ];
+    for sql in win_queries {
+        let raw_plan = base_ctx
+            .state()
+            .create_logical_plan(sql)
+            .await
+            .expect("plan win");
+        let mut ctx = sqlemma_datafusion::TranslationContext::new();
+        let (plan_json, _) =
+            sqlemma_datafusion::lower_plan(&mut ctx, &raw_plan).expect("lower win");
+        assert!(
+            !plan_json.as_value().to_string().contains("\"opaquePlan\""),
+            "expected native window without opaquePlan for `{sql}`, got: {}",
+            plan_json.as_value()
+        );
+        let (_, rep) = rule
+            .optimize_with_report(&raw_plan)
+            .expect("optimize win")
+            .expect("supported");
+        assert_eq!(rep.guarantee, Guarantee::Equiv);
+        assert_query_equiv(&base_ctx, &opt_ctx, sql).await;
+    }
+}
+
+#[tokio::test]
+async fn e2e_native_subqueries() {
+    let (base_ctx, _opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+    let default_ctx = SessionContext::new();
+    default_ctx
+        .register_table("t", make_t_table())
+        .expect("register t");
+    default_ctx
+        .register_table("t1", make_t_table())
+        .expect("register t1");
+    default_ctx
+        .register_table("t2", make_t2_table())
+        .expect("register t2");
+
+    // 1. Subqueries: NOT EXISTS, IN subquery, NOT IN subquery, scalar subquery
+    let subquery_sqls = [
+        "SELECT t1.a FROM t1 WHERE NOT EXISTS (SELECT t2.a FROM t2 WHERE t2.a = t1.a)",
+        "SELECT t1.a FROM t1 WHERE t1.a IN (SELECT t2.a FROM t2 WHERE t2.b = 10)",
+        "SELECT t1.a FROM t1 WHERE t1.a NOT IN (SELECT t2.a FROM t2 WHERE t2.a IS NOT NULL)",
+        "SELECT t1.a FROM t1 WHERE t1.a = (SELECT MIN(t2.a) FROM t2) AND TRUE",
+    ];
+    // For subqueries that sqlemma leaves as subqueries (e.g. scalar aggregate subquery),
+    // pair SqlemmaOptimizerRule with DataFusion's default optimizer rules so the physical
+    // planner can execute any remaining subquery nodes.
+    let mut combined_rules = vec![Arc::clone(&rule) as _];
+    combined_rules.extend(SessionContext::new().state().optimizer().rules.clone());
+    let combined_state = SessionStateBuilder::new()
+        .with_default_features()
+        .with_optimizer_rules(combined_rules)
+        .build();
+    let combined_ctx = SessionContext::new_with_state(combined_state);
+    combined_ctx
+        .register_table("t", make_t_table())
+        .expect("register t");
+    combined_ctx
+        .register_table("t1", make_t_table())
+        .expect("register t1");
+    combined_ctx
+        .register_table("t2", make_t2_table())
+        .expect("register t2");
+
+    for sql in subquery_sqls {
+        let raw_plan = base_ctx
+            .state()
+            .create_logical_plan(sql)
+            .await
+            .expect("plan subquery");
+        let mut ctx = sqlemma_datafusion::TranslationContext::new();
+        let (plan_json, _) =
+            sqlemma_datafusion::lower_plan(&mut ctx, &raw_plan).expect("lower subquery");
+        let s = plan_json.as_value().to_string();
+        assert!(
+            !s.contains("\"opaquePlan\"") && !s.contains("\"opaqueOp\""),
+            "expected native subquery lowering for `{sql}`, got: {s}"
+        );
+        if let Some((_rebuilt, rep)) = rule
+            .optimize_with_report(&raw_plan)
+            .expect("optimize subquery")
+        {
+            assert_eq!(rep.guarantee, Guarantee::Equiv);
+            assert_query_equiv(&default_ctx, &combined_ctx, sql).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn e2e_native_materialized_cte_and_recursive_query() {
+    use datafusion::logical_expr::{
+        MaterializedCte, MaterializedCteId, MaterializedCtePlan, MaterializedCteScan,
+    };
+
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+    let default_ctx = SessionContext::new();
+    default_ctx
+        .register_table("t", make_t_table())
+        .expect("register t");
+
+    // 1. Materialized CTE (`MaterializedCtePlan::Cte` + `Scan`) lowers to `letRel`/`relRef`
+    let cte_body = base_ctx
+        .state()
+        .create_logical_plan("SELECT a, b FROM t WHERE (a > 1) AND TRUE")
+        .await
+        .expect("plan cte body");
+    let cte_id = MaterializedCteId::next();
+    let scan1 = LogicalPlan::MaterializedCte(MaterializedCtePlan::Scan(MaterializedCteScan {
+        id: cte_id,
+        name: "c".to_owned(),
+        schema: Arc::clone(cte_body.schema()),
+    }));
+    let scan2 = LogicalPlan::MaterializedCte(MaterializedCtePlan::Scan(MaterializedCteScan {
+        id: cte_id,
+        name: "c".to_owned(),
+        schema: Arc::clone(cte_body.schema()),
+    }));
+    let continuation = LogicalPlanBuilder::from(scan1)
+        .alias("c1")
+        .expect("alias c1")
+        .join(
+            LogicalPlanBuilder::from(scan2)
+                .alias("c2")
+                .expect("alias c2")
+                .build()
+                .expect("build c2"),
+            datafusion::logical_expr::JoinType::Inner,
+            (vec!["c1.a"], vec!["c2.a"]),
+            None,
+        )
+        .expect("join cte scans")
+        .project(vec![col("c1.a"), col("c2.b")])
+        .expect("project cte join")
+        .build()
+        .expect("build continuation");
+    let raw_cte = LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(MaterializedCte {
+        id: cte_id,
+        name: "c".to_owned(),
+        cte: Arc::new(cte_body),
+        continuation: Arc::new(continuation),
+    }));
+
+    let mut ctx_cte = sqlemma_datafusion::TranslationContext::new();
+    let (json_cte, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx_cte, &raw_cte).expect("lower materialized cte");
+    let s_cte = json_cte.as_value().to_string();
+    assert!(
+        !s_cte.contains("\"opaquePlan\"") && s_cte.contains("\"letRel\""),
+        "expected native letRel lowering for MATERIALIZED CTE, got: {s_cte}"
+    );
+    let (rebuilt_cte, rep_cte) = rule
+        .optimize_with_report(&raw_cte)
+        .expect("optimize cte")
+        .expect("supported");
+    assert!(
+        !rep_cte.trace.is_empty(),
+        "expected sqlemma to optimize inside/around MaterializedCte"
+    );
+    assert_eq!(rep_cte.guarantee, Guarantee::Equiv);
+
+    let raw_b = base_ctx
+        .execute_logical_plan(raw_cte)
+        .await
+        .expect("exec raw cte")
+        .collect()
+        .await
+        .expect("collect raw cte");
+    let opt_b = opt_ctx
+        .execute_logical_plan(rebuilt_cte)
+        .await
+        .expect("exec opt cte")
+        .collect()
+        .await
+        .expect("collect opt cte");
+    assert_eq!(sorted_rows(&raw_b), sorted_rows(&opt_b));
+
+    // 2. Recursive CTE (`WITH RECURSIVE ...`) lowers to `letRec`/`relRef`
+    let sql_rec = "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE (n < 5) AND TRUE) SELECT n FROM r";
+    let raw_rec = base_ctx
+        .state()
+        .create_logical_plan(sql_rec)
+        .await
+        .expect("plan recursive cte");
+    let mut ctx_rec = sqlemma_datafusion::TranslationContext::new();
+    let (json_rec, _) =
+        sqlemma_datafusion::lower_plan(&mut ctx_rec, &raw_rec).expect("lower recursive cte");
+    let s_rec = json_rec.as_value().to_string();
+    assert!(
+        !s_rec.contains("\"opaquePlan\"") && s_rec.contains("\"letRec\""),
+        "expected native letRec lowering for WITH RECURSIVE, got: {s_rec}"
+    );
+    let (_, rep_rec) = rule
+        .optimize_with_report(&raw_rec)
+        .expect("optimize recursive cte")
+        .expect("supported");
+    assert_eq!(rep_rec.guarantee, Guarantee::Equiv);
+    assert_query_equiv(&default_ctx, &opt_ctx, sql_rec).await;
 }

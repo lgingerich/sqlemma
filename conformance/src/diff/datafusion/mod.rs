@@ -13,6 +13,7 @@ use datafusion::execution::SessionStateBuilder;
 use datafusion::logical_expr::LogicalPlan;
 use datafusion::optimizer::OptimizerRule;
 use datafusion::optimizer::decorrelate_predicate_subquery::DecorrelatePredicateSubquery;
+use datafusion::optimizer::extract_equijoin_predicate::ExtractEquijoinPredicate;
 use datafusion::optimizer::replace_distinct_aggregate::ReplaceDistinctWithAggregate;
 use datafusion::optimizer::scalar_subquery_to_join::ScalarSubqueryToJoin;
 use datafusion::physical_optimizer::PhysicalOptimizerRule;
@@ -46,12 +47,13 @@ fn baseline_logical_rules() -> Vec<Arc<dyn OptimizerRule + Send + Sync>> {
         Arc::new(ReplaceDistinctWithAggregate::new()),
         Arc::new(DecorrelatePredicateSubquery::new()),
         Arc::new(ScalarSubqueryToJoin::new()),
+        Arc::new(ExtractEquijoinPredicate::new()),
     ]
 }
 
 /// Safe physical rules for Baseline `DataFusion` 56:
 /// default physical rules minus `LimitPushdown` (DF-BUG-001), `ProjectionPushdown` (DF-BUG-002),
-/// and `FilterPushdown` (DF-BUG-009).
+/// and `FilterPushdown` (DF-BUG-003).
 fn safe_physical_rules() -> Vec<Arc<dyn PhysicalOptimizerRule + Send + Sync>> {
     SessionStateBuilder::new()
         .with_default_features()
@@ -219,6 +221,7 @@ fn map_adapter_err(err: AdapterError) -> SqlEngineError {
         AdapterError::Client(e) => SqlEngineError::Api(e.to_string()),
         other @ (AdapterError::UnsupportedType(_)
         | AdapterError::UnsupportedExpr(_)
+        | AdapterError::UnrepresentablePlan(_)
         | AdapterError::SchemaMismatch(_)
         | AdapterError::Reconstruction(_)
         | AdapterError::DataFusion(_)) => SqlEngineError::Engine(other.to_string()),
@@ -989,6 +992,12 @@ impl SqlEngine for DataFusionEngine {
                             outcome,
                             reconstruct_error: None,
                         });
+                    }
+                    Err(AdapterError::UnrepresentablePlan(_)) => {
+                        // Internal IR intermediate nodes (e.g. `depJoin`, `single`, or
+                        // multi-key/residual-filter null-aware `mark` joins) have no direct
+                        // DataFusion LogicalPlan representation; skip rather than flagging
+                        // them as soundness violations.
                     }
                     Err(err) => {
                         moves.push(RuleFalsifyMoveOutcome {

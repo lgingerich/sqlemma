@@ -11,6 +11,11 @@ pub enum AdapterError {
     #[error("unsupported expression construct: {0}")]
     UnsupportedExpr(String),
 
+    /// `sqlemma` emitted a valid IR node that `DataFusion`'s `LogicalPlan` cannot represent
+    /// directly (for example an un-decorrelated `depJoin` or `single` join).
+    #[error("unrepresentable sqlemma plan in DataFusion: {0}")]
+    UnrepresentablePlan(String),
+
     /// A schema mismatch occurred during lowering or reconstruction.
     #[error("schema mismatch: {0}")]
     SchemaMismatch(String),

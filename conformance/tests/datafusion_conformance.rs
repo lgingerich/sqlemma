@@ -174,29 +174,29 @@ fn opt_diff_detects_and_bisects_df_bug_002() -> TestResult {
 }
 
 #[test]
-fn opt_diff_detects_and_bisects_df_bug_004() -> TestResult {
+fn opt_diff_detects_and_bisects_df_bug_003() -> TestResult {
     let mut engine = df_with_fixture()?;
     let cases = vec![DiffCase::new(
-        "df_bug_004_push_down_filter_order_swap",
+        "df_bug_003_push_down_filter_order_swap",
         "SELECT i32 FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) sub WHERE 10 / i32 > 0",
     )];
     let report = run_opt_diff_suite(&mut engine, &cases)?;
-    let summary = format_opt_diff_report("df-bug-004", &report);
+    let summary = format_opt_diff_report("df-bug-003", &report);
     eprintln!("{summary}");
     assert_eq!(
         report.findings.len(),
         1,
-        "expected opt-diff to detect DF-BUG-004:\n{summary}"
+        "expected opt-diff to detect DF-BUG-003:\n{summary}"
     );
     let finding = report
         .findings
         .first()
-        .ok_or("missing DF-BUG-004 finding")?;
+        .ok_or("missing DF-BUG-003 finding")?;
     assert_eq!(finding.kind, OptDiffKind::SpuriousError, "{summary}");
     let bisect = finding
         .bisection
         .as_ref()
-        .ok_or("expected bisection result for DF-BUG-004")?;
+        .ok_or("expected bisection result for DF-BUG-003")?;
     assert_eq!(bisect.stage, BisectStage::Interaction, "{summary}");
     assert!(
         bisect.culprit_rules.iter().any(|r| r == "push_down_filter")
@@ -207,83 +207,83 @@ fn opt_diff_detects_and_bisects_df_bug_004() -> TestResult {
 }
 
 #[test]
-fn opt_diff_confirms_df_bug_005_fixed_in_56() -> TestResult {
+fn opt_diff_confirms_push_down_filter_past_sort_fetch_fixed_in_56() -> TestResult {
     let mut engine = df_with_fixture()?;
     let cases = vec![DiffCase::new(
-        "df_bug_005_push_down_filter_past_sort_fetch",
+        "push_down_filter_past_sort_fetch_fixed_in_56",
         "SELECT k, v FROM (SELECT k, v FROM t_right ORDER BY v DESC NULLS FIRST LIMIT 3) sub WHERE k = 2",
     )];
     let report = run_opt_diff_suite(&mut engine, &cases)?;
-    let summary = format_opt_diff_report("df-bug-005", &report);
+    let summary = format_opt_diff_report("push-down-filter-past-sort-fetch", &report);
     eprintln!("{summary}");
     assert_eq!(report.matches, 1, "expected match in DF 56:\n{summary}");
     assert!(
         report.findings.is_empty(),
-        "expected DF-BUG-005 to stay fixed in DataFusion 56:\n{summary}"
+        "expected push_down_filter past Sort(fetch) to stay fixed in DataFusion 56:\n{summary}"
     );
     Ok(())
 }
 
 #[test]
-fn opt_diff_confirms_df_bug_006_fixed_in_56() -> TestResult {
+fn opt_diff_confirms_topk_aggregation_nulls_first_fixed_in_56() -> TestResult {
     let mut engine = df_with_fixture()?;
     let cases = vec![DiffCase::new(
-        "df_bug_006_topk_aggregation_nulls_first",
+        "topk_aggregation_nulls_first_fixed_in_56",
         "SELECT k, MAX(v) AS mv FROM t_right GROUP BY k ORDER BY mv DESC NULLS FIRST LIMIT 2",
     )];
     let report = run_opt_diff_suite(&mut engine, &cases)?;
-    let summary = format_opt_diff_report("df-bug-006", &report);
+    let summary = format_opt_diff_report("topk-aggregation-nulls-first", &report);
     eprintln!("{summary}");
     assert_eq!(report.matches, 1, "expected match in DF 56:\n{summary}");
     assert!(
         report.findings.is_empty(),
-        "expected DF-BUG-006 to stay fixed in DataFusion 56:\n{summary}"
+        "expected TopK aggregation NULLS FIRST to stay fixed in DataFusion 56:\n{summary}"
     );
     Ok(())
 }
 
 #[test]
-fn opt_diff_confirms_df_bug_007_fixed_in_56() -> TestResult {
+fn opt_diff_confirms_eliminate_group_by_constant_empty_fixed_in_56() -> TestResult {
     let mut engine = df_with_fixture()?;
     let cases = vec![DiffCase::new(
-        "df_bug_007_eliminate_group_by_constant_empty",
+        "eliminate_group_by_constant_empty_fixed_in_56",
         "SELECT 'x' AS g, COUNT(*) AS cnt FROM t_empty GROUP BY 'x'",
     )];
     let report = run_opt_diff_suite(&mut engine, &cases)?;
-    let summary = format_opt_diff_report("df-bug-007", &report);
+    let summary = format_opt_diff_report("eliminate-group-by-constant-empty", &report);
     eprintln!("{summary}");
     assert_eq!(report.matches, 1, "expected match in DF 56:\n{summary}");
     assert!(
         report.findings.is_empty(),
-        "expected DF-BUG-007 to stay fixed in DataFusion 56:\n{summary}"
+        "expected eliminate_group_by_constant on empty input to stay fixed in DataFusion 56:\n{summary}"
     );
     Ok(())
 }
 
 #[test]
-fn opt_diff_detects_and_bisects_df_bug_008() -> TestResult {
+fn opt_diff_detects_and_bisects_df_bug_004() -> TestResult {
     let mut engine = df_with_fixture()?;
     let cases = vec![DiffCase::new(
-        "df_bug_008_count_distinct_float_neg_zero",
+        "df_bug_004_count_distinct_float_neg_zero",
         "SELECT COUNT(DISTINCT f64) AS c1 FROM t_floats",
     )];
     let report = run_opt_diff_suite(&mut engine, &cases)?;
-    let summary = format_opt_diff_report("df-bug-008", &report);
+    let summary = format_opt_diff_report("df-bug-004", &report);
     eprintln!("{summary}");
     assert_eq!(
         report.findings.len(),
         1,
-        "expected opt-diff to detect DF-BUG-008 in DataFusion 56.0.0:\n{summary}"
+        "expected opt-diff to detect DF-BUG-004 in DataFusion 56.0.0:\n{summary}"
     );
     let finding = report
         .findings
         .first()
-        .ok_or("missing DF-BUG-008 finding")?;
+        .ok_or("missing DF-BUG-004 finding")?;
     assert_eq!(finding.kind, OptDiffKind::WrongResult, "{summary}");
     let bisect = finding
         .bisection
         .as_ref()
-        .ok_or("expected bisection result for DF-BUG-008")?;
+        .ok_or("expected bisection result for DF-BUG-004")?;
     assert_eq!(bisect.stage, BisectStage::Logical, "{summary}");
     assert!(
         bisect
@@ -488,5 +488,124 @@ fn regression_unsatisfiable_stacked_filter_does_not_cast_to_null() -> TestResult
     let summary = format_three_way_report("reg_unsat_filter_cast", &report);
     assert_eq!(report.plan_skipped, 0, "{summary}");
     assert!(report.failures.is_empty(), "{summary}");
+    Ok(())
+}
+
+/// Helper to execute a single SQL query on a default `DataFusion` 56 `SessionContext` and return
+/// formatted rows (using `pretty_format_batches`).
+fn exec_default_df_sql(sql: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let formatted = rt.block_on(async {
+        let ctx = datafusion::prelude::SessionContext::new();
+        let batches = ctx.sql(sql).await?.collect().await?;
+        let s = datafusion::arrow::util::pretty::pretty_format_batches(&batches)?.to_string();
+        Ok::<String, datafusion::error::DataFusionError>(s)
+    })?;
+    Ok(formatted)
+}
+
+#[test]
+fn confirms_df_bug_005_nullif_neg_zero() -> TestResult {
+    // Under default SessionContext::new():
+    // - `-0.0 = 0.0` is `true`, and array-of-struct `NULLIF(struct(x), struct(0.0))` is `NULL`
+    //   (nested array path calls `compare_op_for_nested` which normalizes `-0.0`),
+    // - yet scalar `NULLIF(-0.0, 0.0)` (`ScalarValue::PartialEq`) and primitive array
+    //   `NULLIF(x, 0.0)` (`compare_with_eq` with `is_nested = false`) return `-0.0` instead of NULL!
+    let scalar_out = exec_default_df_sql(
+        "SELECT (-0.0 = 0.0) AS eq_res, NULLIF(-0.0, 0.0) IS NULL AS nullif_scalar_is_null",
+    )?;
+    assert!(
+        scalar_out.contains("| true   | false                 |"),
+        "expected DF-BUG-005 self-contradiction on scalar NULLIF(-0.0, 0.0), got:\n{scalar_out}"
+    );
+
+    let array_out = exec_default_df_sql(
+        "SELECT (x = 0.0) AS eq_res, NULLIF(x, 0.0) IS NULL AS nullif_arr_is_null, \
+         NULLIF(struct(x), struct(0.0)) IS NULL AS nullif_nested_arr_is_null \
+         FROM (VALUES (-0.0)) t(x)",
+    )?;
+    assert!(
+        array_out.contains("| true   | false              | true                      |"),
+        "expected DF-BUG-005 self-contradiction on array NULLIF(x, 0.0), got:\n{array_out}"
+    );
+    Ok(())
+}
+
+#[test]
+fn confirms_df_bug_006_simple_case_neg_zero() -> TestResult {
+    // 1. Single WHEN (`EvalMethod::WithExpression` -> unnormalized `compare_with_eq`):
+    let one_when = exec_default_df_sql(
+        "SELECT CASE x WHEN 0.0 THEN 'hit' ELSE 'miss' END AS simple_case, \
+                CASE WHEN x = 0.0 THEN 'hit' ELSE 'miss' END AS searched_case \
+         FROM (VALUES (-0.0)) t(x)",
+    )?;
+    assert!(
+        one_when.contains("| miss        | hit           |"),
+        "expected DF-BUG-006 WithExpression mismatch on -0.0, got:\n{one_when}"
+    );
+
+    // 2. Two+ literal WHENs (`EvalMethod::WithExprScalarLookupTable` -> raw `to_bits()` hash):
+    let lookup_when = exec_default_df_sql(
+        "SELECT CASE x WHEN 0.0 THEN 'zero' WHEN 1.0 THEN 'one' ELSE 'other' END AS simple_case, \
+                CASE WHEN x = 0.0 THEN 'zero' WHEN x = 1.0 THEN 'one' ELSE 'other' END AS searched_case \
+         FROM (VALUES (-0.0)) t(x)",
+    )?;
+    assert!(
+        lookup_when.contains("| other       | zero          |"),
+        "expected DF-BUG-006 WithExprScalarLookupTable mismatch on -0.0, got:\n{lookup_when}"
+    );
+    Ok(())
+}
+
+#[test]
+fn opt_diff_probes_new_operators_cse_window_and_joins() -> TestResult {
+    let mut engine = df_with_fixture()?;
+    let cases = vec![
+        DiffCase::new(
+            "cse_fallible_case_branch",
+            "SELECT i32, CASE WHEN i32 <> 0 THEN (10 / i32) + (10 / i32) ELSE 0 END AS c FROM t_ints",
+        ),
+        DiffCase::new(
+            "cse_fallible_coalesce",
+            "SELECT i32, COALESCE(CASE WHEN i32 <> 0 THEN 10 / i32 END, CASE WHEN i32 <> 0 THEN 10 / i32 END, 0) AS c FROM t_ints",
+        ),
+        DiffCase::new(
+            "window_fallible_partition_filter",
+            "SELECT i32, rn FROM (SELECT i32, ROW_NUMBER() OVER (PARTITION BY i32 ORDER BY i64) AS rn FROM t_ints WHERE i32 <> 0) w WHERE 10 / i32 > 0",
+        ),
+        DiffCase::new(
+            "left_join_fallible_where",
+            "SELECT l.i32, r.v FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) l LEFT JOIN t_right r ON l.i32 = r.k WHERE 10 / l.i32 > 0",
+        ),
+        DiffCase::new(
+            "right_join_fallible_where",
+            "SELECT l.k, r.i32 FROM t_right l RIGHT JOIN (SELECT i32 FROM t_ints WHERE i32 <> 0) r ON l.k = r.i32 WHERE 10 / r.i32 > 0",
+        ),
+        DiffCase::new(
+            "limit_0_fallible_proj",
+            "SELECT 10 / i32 AS d FROM t_ints LIMIT 0",
+        ),
+        DiffCase::new(
+            "window_sort_limit",
+            "SELECT k, v, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v DESC NULLS FIRST) AS rn FROM t_right ORDER BY k, rn LIMIT 3",
+        ),
+        DiffCase::new(
+            "recursive_cte_basic",
+            "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5) SELECT n FROM r",
+        ),
+    ];
+    let report = run_opt_diff_suite(&mut engine, &cases)?;
+    let summary = format_opt_diff_report("new-op-probes", &report);
+    eprintln!("{summary}");
+    assert!(
+        report
+            .findings
+            .iter()
+            .any(|f| f.case_name == "window_fallible_partition_filter"
+                && f.kind == OptDiffKind::SpuriousError),
+        "expected DF-BUG-003 push_down_filter through Window to reproduce:\n{summary}"
+    );
     Ok(())
 }

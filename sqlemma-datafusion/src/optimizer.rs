@@ -89,7 +89,11 @@ impl SqlemmaOptimizerRule {
             return Ok(Some((plan.clone(), norm, false)));
         }
 
-        let rebuilt = reconstruct_plan(&ctx, &norm.plan, plan.schema().as_ref())?;
+        let rebuilt = match reconstruct_plan(&ctx, &norm.plan, plan.schema().as_ref()) {
+            Ok(p) => p,
+            Err(AdapterError::UnrepresentablePlan(_)) => return Ok(None),
+            Err(err) => return Err(err),
+        };
         Ok(Some((rebuilt, norm, true)))
     }
 

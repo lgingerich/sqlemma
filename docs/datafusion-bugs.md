@@ -1,6 +1,6 @@
 # Verified Apache DataFusion 56.0.0 Bugs Found by `sqlemma`
 
-This document tracks open, verified bugs reproducing on **Apache DataFusion 56.0.0** found by `sqlemma`'s unified multi-engine differential testing, fuzzing, and optimizer bisection suites (`conformance diff --engine datafusion` / `conformance/tests/datafusion_conformance.rs`). Bug IDs are preserved to stay consistent with test names in `conformance/tests/datafusion_conformance.rs`.
+This document tracks open, verified bugs reproducing on **Apache DataFusion 56.0.0** found by `sqlemma`'s unified multi-engine differential testing, fuzzing, and optimizer bisection suites (`conformance diff --engine datafusion` / `conformance/tests/datafusion_conformance.rs`).
 
 ## Summary
 
@@ -8,8 +8,10 @@ This document tracks open, verified bugs reproducing on **Apache DataFusion 56.0
 |---|---|---|---|---|
 | [DF-BUG-001](#df-bug-001) | High (Crash / Panic) | `TopKHeap::new` (`datafusion-physical-plan`) / `LimitPushdown` | Panic / Assertion Failure | Reproduces in 56.0.0 |
 | [DF-BUG-002](#df-bug-002) | High (Soundness) | Physical `ProjectionPushdown` (`FilterExec::try_swapping_with_projection`) | Spurious Runtime Error | Reproduces in 56.0.0 (Default Config) |
-| [DF-BUG-004](#df-bug-004) | High (Soundness) | Logical `push_down_filter` + Physical `FilterPushdown` (`FilterExec::handle_child_pushdown_result`) | Spurious Runtime Error | Reproduces in 56.0.0 (Default Config) |
-| [DF-BUG-008](#df-bug-008) | Critical (Wrong Result) | `Hashable<T>` / `GenericDistinctBuffer<T>` (`datafusion-functions-aggregate-common`) vs `GROUP BY` / `single_distinct_aggregation_to_group_by` | Silent Wrong Result | Reproduces in 56.0.0 (Default Config) |
+| [DF-BUG-003](#df-bug-003) | High (Soundness) | Logical `push_down_filter` + Physical `FilterPushdown` (`FilterExec::handle_child_pushdown_result`) | Spurious Runtime Error | Reproduces in 56.0.0 (Default Config) |
+| [DF-BUG-004](#df-bug-004) | Critical (Wrong Result) | `Hashable<T>` / `GenericDistinctBuffer<T>` (`datafusion-functions-aggregate-common`) vs `GROUP BY` / `single_distinct_aggregation_to_group_by` | Silent Wrong Result | Reproduces in 56.0.0 (Default Config) |
+| [DF-BUG-005](#df-bug-005) | Critical (Wrong Result) | `nullif_func` (`datafusion-functions`) & `compare_with_eq` (`datafusion-physical-expr-common`) | Silent Wrong Result | Reproduces in 56.0.0 (Default Config) |
+| [DF-BUG-006](#df-bug-006) | Critical (Wrong Result) | `CaseExpr` (`EvalMethod::WithExpression` & `EvalMethod::WithExprScalarLookupTable` in `datafusion-physical-expr`) | Silent Wrong Result | Reproduces in 56.0.0 (Default Config) |
 
 ---
 
@@ -144,7 +146,7 @@ let ctx = SessionContext::new();
 
 ---
 
-## DF-BUG-004
+## DF-BUG-003
 
 **Logical `push_down_filter` and physical `FilterPushdown` merge nested `Filter` predicates across fallible expressions, introducing spurious runtime errors under default `SessionContext::new()`**
 
@@ -175,7 +177,7 @@ SELECT i32
 FROM (SELECT i32 FROM t_ints WHERE i32 <> 0) sub
 WHERE 10 / i32 > 0;
 ```
-*(Also reproduces through a projection: `SELECT i32, d FROM (SELECT i32, 10 / i32 AS d FROM t_ints WHERE i32 <> 0) sub WHERE d > 0;`.)*
+*(Also reproduces through a projection: `SELECT i32, d FROM (SELECT i32, 10 / i32 AS d FROM t_ints WHERE i32 <> 0) sub WHERE d > 0;`, through a `Window` partition key: `SELECT i32, rn FROM (SELECT i32, ROW_NUMBER() OVER (PARTITION BY i32 ORDER BY i64) AS rn FROM t_ints WHERE i32 <> 0) w WHERE 10 / i32 > 0;` — where logical `push_down_filter` alone triggers `DivideByZero` — and through `LEFT JOIN` / `RIGHT JOIN` preserved-side guards.)*
 
 **`SessionState` Config:**
 ```rust
@@ -195,7 +197,7 @@ let ctx = SessionContext::new();
 
 ---
 
-## DF-BUG-008
+## DF-BUG-004
 
 **`Hashable<T>` / `GenericDistinctBuffer<T>` fails to normalize `-0.0` to `+0.0`, causing `COUNT(DISTINCT float)` (and `SUM`/`VAR_POP`/`STDDEV`/`PERCENTILE_CONT` `DISTINCT`) to silently disagree with `GROUP BY` and `single_distinct_aggregation_to_group_by` under default `SessionContext::new()`**
 
@@ -263,3 +265,93 @@ SELECT COUNT(DISTINCT f64) AS c1, COUNT(DISTINCT f32) AS c2 FROM t_floats;
 
 - **Impact:** Any query computing `COUNT(DISTINCT float)`, `SUM(DISTINCT float)`, `VAR_POP/VAR_SAMP/STDDEV(DISTINCT float)`, or `PERCENTILE_CONT` over float data containing `-0.0` silently returns wrong results whenever `single_distinct_aggregation_to_group_by` does not rewrite it (for example, whenever two distinct aggregates appear in the same `SELECT`, or `FILTER` / `ORDER BY` clauses prevent the rewrite).
 - **Workaround:** Normalize `-0.0` to `+0.0` in `GenericDistinctBuffer::update_batch` / `Hashable<T>` (via `datafusion_common::float_semantics::normalize_float`) so all float distinct accumulators obey `float_semantics`.
+
+---
+
+## DF-BUG-005
+
+**`NULLIF` and `compare_with_eq` fail to normalize `-0.0` to `+0.0`, causing `NULLIF(-0.0, 0.0)` and `NULLIF(x, 0.0)` to silently return `-0.0` instead of `NULL` under default `SessionContext::new()`**
+
+- **Severity:** Critical (Silent Wrong Result)
+- **Category:** Silent Wrong Result
+- **Offending Component:** `nullif_func` (`datafusion-functions-56.0.0/src/core/nullif.rs:104-134`) and `compare_with_eq` (`datafusion-physical-expr-common-56.0.0/src/datum.rs:123-133`)
+- **Status:** **NEW in DataFusion 56.0.0** (reproduces under **default** `SessionContext::new()`; introduced when DataFusion 56 added `-0.0` → `+0.0` normalization in `datafusion-common::float_semantics`)
+
+### Root Cause
+
+Both the scalar-scalar fast path and the primitive array paths of `nullif` skip `float_semantics::normalize_float`:
+
+1. **Scalar-scalar path (`datafusion-functions-56.0.0/src/core/nullif.rs:127-134`):** Calls `lhs.eq(rhs)` (`ScalarValue::PartialEq`), which compares raw float bits (`f1.to_bits() == f2.to_bits()`) without normalizing `-0.0` to `+0.0`.
+2. **Array paths (`datafusion-functions-56.0.0/src/core/nullif.rs:104-126`):** Call `datafusion_physical_expr_common::datum::compare_with_eq(lhs, rhs, is_nested)`. For `!is_nested`, `compare_with_eq` (`datum.rs:123-133`) calls Arrow's raw `arrow::compute::kernels::cmp::eq` without `normalize_floats` — whereas `apply_cmp` (`=` / `<>` / `<` / `<=` / `>` / `>=`) and `compare_op_for_nested` (`is_nested = true`) **both** normalize `-0.0` to `+0.0`.
+
+As a result, `NULLIF` violates SQL's defining identity `NULLIF(a, b) ≡ CASE WHEN a = b THEN NULL ELSE a END` and even contradicts itself between primitive arrays and nested arrays (`NULLIF(struct(x), struct(0.0))` returns `NULL`, while `NULLIF(x, 0.0)` returns `-0.0`).
+
+### Minimal Reproducer
+
+**SQL (reproduces under default `SessionContext::new()` — no tables or custom flags required):**
+```sql
+-- Scalar path: returns (true, false) — `-0.0 = 0.0` is true, yet NULLIF(-0.0, 0.0) is NOT NULL!
+SELECT (-0.0 = 0.0) AS eq_res,
+       NULLIF(-0.0, 0.0) IS NULL AS nullif_scalar_is_null;
+
+-- Array path vs nested array path: returns (true, false, true)!
+SELECT (x = 0.0) AS eq_res,
+       NULLIF(x, 0.0) IS NULL AS nullif_arr_is_null,
+       NULLIF(struct(x), struct(0.0)) IS NULL AS nullif_nested_arr_is_null
+FROM (VALUES (-0.0)) t(x);
+```
+
+### Observed vs Expected
+
+- **Observed:** `(-0.0 = 0.0)` is `true` and `NULLIF(struct(x), struct(0.0))` is `NULL`, while `NULLIF(-0.0, 0.0)` and `NULLIF(x, 0.0)` return `-0.0` (`IS NULL` is `false`).
+- **Expected:** `NULLIF(-0.0, 0.0)` and `NULLIF(x, 0.0)` must return `NULL`, consistent with `(-0.0 = 0.0) = true` and `float_semantics`.
+
+### Impact / Workaround
+
+- **Impact:** Any query using `NULLIF(float_col, 0.0)` (for example, guarding floating-point division `x / NULLIF(y, 0.0)`) silently fails to turn `-0.0` into `NULL`, producing `-Infinity` / `NaN` instead of `NULL`.
+- **Workaround:** Use searched `CASE WHEN x = 0.0 THEN NULL ELSE x END`, or normalize floats in `compare_with_eq` (`datum.rs:123-133`) and `nullif_func`'s scalar path (`nullif.rs:127-134`).
+
+---
+
+## DF-BUG-006
+
+**Simple `CASE <expr> WHEN ...` fails to normalize `-0.0` to `+0.0` in both `WithExpression` and `WithExprScalarLookupTable`, silently disagreeing with searched `CASE WHEN <expr> = ...` under default `SessionContext::new()`**
+
+- **Severity:** Critical (Silent Wrong Result)
+- **Category:** Silent Wrong Result
+- **Offending Component:** `CaseExpr` in `datafusion-physical-expr-56.0.0`:
+  1. `EvalMethod::WithExpression` (`src/expressions/case.rs:842-849`) calling unnormalized `compare_with_eq`
+  2. `EvalMethod::WithExprScalarLookupTable` (`src/expressions/case/literal_lookup_table/primitive_lookup_table.rs:164-179`, `src/expressions/case/literal_lookup_table/mod.rs:118-129`) hashing raw `self.to_bits()` without `normalize_float`
+- **Status:** **NEW in DataFusion 56.0.0** (reproduces under **default** `SessionContext::new()`)
+
+### Root Cause
+
+Two independent evaluation paths in `CaseExpr` compare or hash floating-point `WHEN` values without applying `datafusion_common::float_semantics::normalize_float`:
+
+1. **Single-`WHEN` (`EvalMethod::WithExpression`, `case.rs:842-849`):** Calls `compare_with_eq` (the same unnormalized helper behind DF-BUG-005), so `-0.0` does not match `WHEN 0.0`.
+2. **Multi-`WHEN` literal lookup (`EvalMethod::WithExprScalarLookupTable`, `primitive_lookup_table.rs:164-179`):** `ToHashableKey::into_hashable_key` returns raw `self.to_bits()` for `f16`/`f32`/`f64`, and `literal_lookup_table/mod.rs:118-129` deduplicates `WHEN` literals in an `IndexMap<ScalarValue, ScalarValue>` using raw `ScalarValue::PartialEq`/`Hash`. Thus `-0.0` misses `WHEN 0.0` in the hash lookup table.
+
+### Minimal Reproducer
+
+**SQL (reproduces under default `SessionContext::new()` — no tables or custom flags required):**
+```sql
+-- 1. EvalMethod::WithExpression (1 WHEN clause): returns ('miss', 'hit')!
+SELECT CASE x WHEN 0.0 THEN 'hit' ELSE 'miss' END AS simple_case,
+       CASE WHEN x = 0.0 THEN 'hit' ELSE 'miss' END AS searched_case
+FROM (VALUES (-0.0)) t(x);
+
+-- 2. EvalMethod::WithExprScalarLookupTable (2+ literal WHEN clauses): returns ('other', 'zero')!
+SELECT CASE x WHEN 0.0 THEN 'zero' WHEN 1.0 THEN 'one' ELSE 'other' END AS simple_case,
+       CASE WHEN x = 0.0 THEN 'zero' WHEN x = 1.0 THEN 'one' ELSE 'other' END AS searched_case
+FROM (VALUES (-0.0)) t(x);
+```
+
+### Observed vs Expected
+
+- **Observed:** Simple `CASE` returns `'miss'` (1 `WHEN`) and `'other'` (2+ `WHEN`s), while the equivalent searched `CASE WHEN x = ...` returns `'hit'` and `'zero'`.
+- **Expected:** Simple `CASE x WHEN v THEN ...` must agree with searched `CASE WHEN x = v THEN ...` (`'hit'` and `'zero'`), matching ISO SQL and DataFusion 56's `float_semantics`.
+
+### Impact / Workaround
+
+- **Impact:** Any simple `CASE` over a `FLOAT` / `DOUBLE` column containing `-0.0` silently takes the wrong branch (or falls through to `ELSE`).
+- **Workaround:** Rewrite simple `CASE` on floats to searched `CASE WHEN x = ...`, or normalize floats in `compare_with_eq` and `ToHashableKey::into_hashable_key` / `literal_lookup_table`.

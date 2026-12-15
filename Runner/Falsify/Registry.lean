@@ -137,6 +137,8 @@ def rules : List (RuleEntry D) :=
   , .plan "projectFuse" [.equiv, .refinesRemoveErr] projectFuse [stackedProjects]
   , .plan "projectPrune" [.equiv, .refinesRemoveErr] projectPrune [stackedProjects]
   , .plan "projectPushUnion" [.equiv] projectPushUnion [projectedUnions]
+  , .plan "projectPullJoinLeft" [.equiv] projectPullJoinLeft
+  , .plan "projectPullJoinRight" [.equiv] projectPullJoinRight
   , .plan "filterQuantToDepJoin" [.equiv] filterQuantToDepJoin [quantFilters]
   , .plan "subqueryToDepJoin" [.equiv] subqueryToDepJoin [subqueryNodes]
   , .plan "depJoinToJoin" [.equiv, .refines] depJoinToJoin [dependentJoins]
@@ -159,6 +161,10 @@ def rules : List (RuleEntry D) :=
   , .expr "orComm" [.equiv] orComm
   , .expr "andAssoc" [.equiv] andAssoc
   , .expr "orAssoc" [.equiv] orAssoc
+  , .expr "andSwap" [.equiv] andSwap
+  , .expr "orSwap" [.equiv] orSwap
+  , .expr "eqComm" [.equiv] eqComm
+  , .expr "notDistinctComm" [.equiv] notDistinctComm
   , .expr "notAnd" [.equiv] notAnd
   , .expr "notOr" [.equiv] notOr [negatedDisjunctions]
   , .expr "notNot" [.equiv] notNot

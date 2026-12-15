@@ -190,6 +190,22 @@ def nonNullInts : List I := [int 1, .coalesce (null .int) (int 2), .coalesce boo
 -- Ceiling: `1 / 0` is never `NULL`, but `Expr.notNull` does not see it.
 #guard fires isNullNotNull (.isNull boom) = none
 
+/-! ## `andSwap` and `orSwap` -/
+
+#guard fires andSwap (.and T (.and F N)) = some (some [["false"]], .equiv)
+#guard fires andSwap (.and (.and T F) N) = none
+#guard fires andSwap (.and T F) = none
+#guard fires orSwap (.or F (.or T N)) = some (some [["true"]], .equiv)
+#guard fires orSwap (.or (.or F T) N) = none
+#guard fires orSwap (.or F T) = none
+
+#guard fires eqComm (.eq (int 1) (int 2)) = some (some [["false"]], .equiv)
+#guard fires eqComm (.eq (int 1) (null .int)) = some (some [["NULL"]], .equiv)
+#guard fires eqComm (.notDistinct (int 1) (int 2)) = none
+#guard fires notDistinctComm (.notDistinct (int 1) (null .int)) = some (some [["false"]], .equiv)
+#guard fires notDistinctComm (.notDistinct (null .int) (null .int)) = some (some [["true"]], .equiv)
+#guard fires notDistinctComm (.eq (int 1) (int 2)) = none
+
 /-! ## Non-laws
 
 Each candidate below is false; the counterexample is pinned so that the list of

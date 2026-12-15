@@ -119,7 +119,7 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact ruleEntry_probes_sound filterSplit_sound
   · exact ruleEntry_probes_sound filterMerge_sound
   · exact ruleEntry_probes_sound filterComm_sound
@@ -168,6 +168,8 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_probes_sound projectFuse_sound
   · exact ruleEntry_probes_sound projectPrune_sound
   · exact ruleEntry_probes_sound projectPushUnion_sound
+  · exact ruleEntry_probes_sound projectPullJoinLeft_sound
+  · exact ruleEntry_probes_sound projectPullJoinRight_sound
   · exact ruleEntry_probes_sound filterQuantToDepJoin_sound
   · exact ruleEntry_probes_sound subqueryToDepJoin_sound
   · exact ruleEntry_probes_sound depJoinToJoin_sound
@@ -190,6 +192,10 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_expr_sound orComm_sound
   · exact ruleEntry_expr_sound andAssoc_sound
   · exact ruleEntry_expr_sound orAssoc_sound
+  · exact ruleEntry_expr_sound andSwap_sound
+  · exact ruleEntry_expr_sound orSwap_sound
+  · exact ruleEntry_expr_sound eqComm_sound
+  · exact ruleEntry_expr_sound notDistinctComm_sound
   · exact ruleEntry_expr_sound notAnd_sound
   · exact ruleEntry_expr_sound notOr_sound
   · exact ruleEntry_expr_sound notNot_sound

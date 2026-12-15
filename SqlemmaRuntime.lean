@@ -37,6 +37,7 @@ public import Sqlemma.Rewrite.LetRec
 public import Sqlemma.Rewrite.Window
 public import Sqlemma.Catalog
 public import Sqlemma.Normalize
+public import Sqlemma.EquivSearch
 
 /-!
 # The compute layer

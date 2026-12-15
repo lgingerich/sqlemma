@@ -141,7 +141,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   -- Filter
   · exact filterSplit_sound
   · exact filterMerge_sound
@@ -198,6 +198,8 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact projectFuse_sound
   · exact projectPrune_sound
   · exact projectPushUnion_sound
+  · exact projectPullJoinLeft_sound
+  · exact projectPullJoinRight_sound
   -- Subqueries, dependent joins & decorrelation
   · exact filterQuantToDepJoin_sound
   · exact subqueryToDepJoin_sound
@@ -220,6 +222,10 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orComm_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => andAssoc_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orAssoc_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => andSwap_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orSwap_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => eqComm_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => notDistinctComm_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => notAnd_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => notOr_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => notNot_sound he) h

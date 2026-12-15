@@ -49,6 +49,7 @@ public import Sqlemma.Laws.LetRec
 public import Sqlemma.Laws.Window
 public import Sqlemma.CatalogSound
 public import Sqlemma.NormalizeSound
+public import Sqlemma.EquivSearchSound
 
 /-!
 # The proof layer

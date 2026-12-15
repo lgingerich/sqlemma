@@ -131,6 +131,67 @@ theorem or_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     (evalE_nonempty M ρ c) (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩) fun _ _ _ => ?_
   simp only [Outcomes.Rel, Outcomes.bind_pure, truthOf_ofTruth, kleeneOr_assoc]
 
+/-- `a AND (b AND c)` and `b AND (a AND c)` are equivalent. -/
+theorem and_swap [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    (a b c : Expr D Γ D.boolTy) :
+    Equiv C (.and a (.and b c)) (.and b (.and a c)) :=
+  fun M hM ρ =>
+    ((and_assoc (C := C) a b c M hM ρ).symm.trans
+      (and_congr (and_comm (C := C) a b) (Expr.Rel.refl .equiv C c) M hM ρ)).trans
+      (and_assoc (C := C) b a c M hM ρ)
+
+/-- `a OR (b OR c)` and `b OR (a OR c)` are equivalent. -/
+theorem or_swap [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    (a b c : Expr D Γ D.boolTy) :
+    Equiv C (.or a (.or b c)) (.or b (.or a c)) :=
+  fun M hM ρ =>
+    ((or_assoc (C := C) a b c M hM ρ).symm.trans
+      (or_congr (or_comm (C := C) a b) (Expr.Rel.refl .equiv C c) M hM ρ)).trans
+      (or_assoc (C := C) b a c M hM ρ)
+
+/-- `a = b` and `b = a` are equivalent whenever `=` coincides with grouping-key
+equality at type `t` (`D.eqIsKeyEq t = true`). -/
+theorem eq_comm [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    (ht : D.eqIsKeyEq t = true) (a b : Expr D Γ t) :
+    Equiv C (.eq a b) (.eq b a) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel, evalE]
+  rw [Outcomes.both_comm]
+  congr 1; funext x y
+  cases x with
+  | none => cases y <;> rfl
+  | some vx =>
+    cases y with
+    | none => rfl
+    | some vy =>
+      dsimp only
+      rw [LawfulDialect.eqIsKeyEq_spec t ht vy vx, LawfulDialect.eqIsKeyEq_spec t ht vx vy]
+      have h : (@decide (D.gkey t vy = D.gkey t vx) (D.keyDecEq t _ _)) =
+          (@decide (D.gkey t vx = D.gkey t vy) (D.keyDecEq t _ _)) :=
+        decide_eq_decide.mpr _root_.eq_comm
+      rw [h]
+
+/-- `a IS NOT DISTINCT FROM b` and `b IS NOT DISTINCT FROM a` are unconditionally
+equivalent. -/
+theorem notDistinct_comm {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    (a b : Expr D Γ t) :
+    Equiv C (.notDistinct a b) (.notDistinct b a) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel, evalE]
+  rw [Outcomes.both_comm]
+  congr 1; funext x y
+  cases x with
+  | none => cases y <;> rfl
+  | some vx =>
+    cases y with
+    | none => rfl
+    | some vy =>
+      simp only [Row.keyEqVal]
+      have h : (@decide (D.gkey t vy = D.gkey t vx) (D.keyDecEq t _ _)) =
+          (@decide (D.gkey t vx = D.gkey t vy) (D.keyDecEq t _ _)) :=
+        decide_eq_decide.mpr _root_.eq_comm
+      rw [h]
+
 /-- `a AND a` and `a` are equivalent. This holds for any outcome set of `a`,
 since the two evaluations of `a` may differ and Kleene `AND` returns one of
 them. -/
@@ -388,6 +449,40 @@ theorem orAssoc_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {
   · cases h; exact Expr.or_assoc _ _ _
   · cases h
 
+/-- Soundness of `andSwap`. -/
+theorem andSwap_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    {e e' : Expr D Γ t} {g : Guarantee} (h : andSwap e = some (e', g)) : Expr.Rel g C e e' := by
+  unfold andSwap at h
+  split at h
+  · cases h; exact Expr.and_swap _ _ _
+  · cases h
+
+/-- Soundness of `orSwap`. -/
+theorem orSwap_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    {e e' : Expr D Γ t} {g : Guarantee} (h : orSwap e = some (e', g)) : Expr.Rel g C e e' := by
+  unfold orSwap at h
+  split at h
+  · cases h; exact Expr.or_swap _ _ _
+  · cases h
+
+/-- Soundness of `eqComm`. -/
+theorem eqComm_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    {e e' : Expr D Γ t} {g : Guarantee} (h : eqComm e = some (e', g)) : Expr.Rel g C e e' := by
+  unfold eqComm at h
+  split at h
+  · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    exact Expr.eq_comm ht _ _
+  · cases h
+
+/-- Soundness of `notDistinctComm`. -/
+theorem notDistinctComm_sound {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    {e e' : Expr D Γ t} {g : Guarantee} (h : notDistinctComm e = some (e', g)) :
+    Expr.Rel g C e e' := by
+  unfold notDistinctComm at h
+  split at h
+  · cases h; exact Expr.notDistinct_comm _ _
+  · cases h
+
 /-- Soundness of `notAnd`. -/
 theorem notAnd_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     {e e' : Expr D Γ t} {g : Guarantee} (h : notAnd e = some (e', g)) : Expr.Rel g C e e' := by
@@ -603,6 +698,17 @@ example : Expr.Equiv (C₀ (D := D)) (.and (.and x (.not x)) (.isNull x))
 example : Expr.Equiv (C₀ (D := D)) (.or (.or x (.not x)) (.isNull x))
     (.or x (.or (.not x) (.isNull x))) :=
   Expr.or_assoc _ _ _
+example : Expr.Equiv (C₀ (D := D)) (.and x (.and (.not x) (.isNull x)))
+    (.and (.not x) (.and x (.isNull x))) :=
+  Expr.and_swap _ _ _
+example : Expr.Equiv (C₀ (D := D)) (.or x (.or (.not x) (.isNull x)))
+    (.or (.not x) (.or x (.isNull x))) :=
+  Expr.or_swap _ _ _
+example (ht : D.eqIsKeyEq D.boolTy = true) :
+    Expr.Equiv (C₀ (D := D)) (.eq x (lit true)) (.eq (lit true) x) :=
+  Expr.eq_comm ht _ _
+example : Expr.Equiv (C₀ (D := D)) (.notDistinct x (lit true)) (.notDistinct (lit true) x) :=
+  Expr.notDistinct_comm _ _
 example : Expr.Equiv (C₀ (D := D)) (.and x x) x := Expr.and_self _
 example : Expr.Equiv (C₀ (D := D)) (.or x x) x := Expr.or_self _
 example : Expr.Equiv (C₀ (D := D)) (.not (.and x (.isNull x)))

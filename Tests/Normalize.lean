@@ -1,3 +1,4 @@
+import Sqlemma.EquivSearch
 import Sqlemma.Normalize
 
 /-!
@@ -76,9 +77,9 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (100 verified rules after M6).
+-- All catalog names are unique (106 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 100
+#guard catNames.length = 106
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -231,5 +232,97 @@ private def deadRec : Plan P [] [.int] :=
 
 #guard (normalize [] .equiv 20 deadRec).1 = deadRec
 #guard (normalize [] .refinesRemoveErr 20 deadRec).1 = scanB
+
+/-! ## Bidirectional equivalence search (`checkEquivWithTrace`) -/
+
+private def tC : Table P := ⟨"c", [.int]⟩
+private def scanC : Plan P [] [.int] := .scan tC
+private def isThree : Expr P [.row [.int]] P.boolTy := .eq c0 (intLit 3)
+private def c1 {Γ : Ctx P} {t u : P.Ty} {s : Schema P} : Expr P (.row (t :: u :: s) :: Γ) u :=
+  .var (.here (.there .here))
+private def c2 {Γ : Ctx P} {t u v : P.Ty} {s : Schema P} : Expr P (.row (t :: u :: v :: s) :: Γ) v :=
+  .var (.here (.there (.there .here)))
+
+-- Join commutation: `A ⋈[a = b] B` ≡ `π[swap](B ⋈[b = a] A)` (unknown to single-pass `checkEquiv`,
+-- certified `.equal` by `checkEquivWithTrace`).
+private def joinAB : Plan P [] [.int, .int] :=
+  .join .inner scanA scanB (.eq c0 c1)
+private def joinBA : Plan P [] [.int, .int] :=
+  .project (.join .inner scanB scanA (.eq c0 c1))
+    (Exprs.ofCols (Cols.swap (D := P) [.int] [.int]))
+
+#guard checkEquiv [] 20 joinAB joinBA = .unknown
+#guard (checkEquivWithTrace [] 20 joinAB joinBA).result = .equal
+
+-- Projected join commutation: `π[a.0](A ⋈[a = b] B)` ≡ `π[a.0](B ⋈[b = a] A)`.
+private def projJoinAB : Plan P [] [.int] := .project joinAB (.cons c0 .nil)
+private def projJoinBA : Plan P [] [.int] := .project (.join .inner scanB scanA (.eq c1 c0)) (.cons c1 .nil)
+
+#guard (checkEquivWithTrace [] 20 projJoinAB projJoinBA).result = .equal
+
+-- 3-way join reassociation: `π[a, c]((A ⋈[a = b] B) ⋈[b = c] C)` ≡ `π[a, c](A ⋈[a = b] (B ⋈[b = c] C))`.
+private def join3Left : Plan P [] [.int, .int] :=
+  .project (.join .inner (.join .inner scanA scanB (.eq c0 c1)) scanC (.eq c1 c2))
+    (.cons c0 (.cons c2 .nil))
+private def join3Right : Plan P [] [.int, .int] :=
+  .project (.join .inner scanA (.join .inner scanB scanC (.eq c0 c1)) (.eq c0 c1))
+    (.cons c0 (.cons c2 .nil))
+
+#guard checkEquiv [] 20 join3Left join3Right = .unknown
+#guard (checkEquivWithTrace [] 20 join3Left join3Right).result = .equal
+
+-- Full 3-way join reordering: `π[a, c]((A ⋈[a = b] B) ⋈[a = c] C)` ≡ `π[a, c]((A ⋈[a = c] C) ⋈[a = b] B)`.
+-- Requires `joinComm` + `projectPullJoinLeft` + `joinAssocRight` + `projectFuse` + `joinComm`.
+private def join3AB_C : Plan P [] [.int, .int] :=
+  .project (.join .inner (.join .inner scanA scanB (.eq c0 c1)) scanC (.eq c0 c2))
+    (.cons c0 (.cons c2 .nil))
+private def join3AC_B : Plan P [] [.int, .int] :=
+  .project (.join .inner (.join .inner scanA scanC (.eq c0 c1)) scanB (.eq c0 c2))
+    (.cons c0 (.cons c1 .nil))
+
+#guard (checkEquivWithTrace [] 20 join3AB_C join3AC_B).result = .equal
+
+-- Stacked filter commutation and conjunctive predicate commutation.
+#guard (checkEquivWithTrace [] 20
+  (.filter (.filter scanA isOne) isTwo)
+  (.filter (.filter scanA isTwo) isOne)).result = .equal
+#guard (checkEquivWithTrace [] 20
+  (.filter scanA (.and isOne isTwo))
+  (.filter scanA (.and isTwo isOne))).result = .equal
+
+-- Join condition conjunction commutation: `A ⋈[a=b ∧ a=1] B` ≡ `A ⋈[a=1 ∧ a=b] B`.
+#guard (checkEquivWithTrace [] 20
+  (.join .inner scanA scanB (.and (.eq c0 c1) (.eq c0 (intLit 1))))
+  (.join .inner scanA scanB (.and (.eq c0 (intLit 1)) (.eq c0 c1)))).result = .equal
+
+-- 3-way disjunction odd permutation (`orSwap`) and full reversal (`orComm` + `orAssoc` + `orSwap`).
+#guard (checkEquivWithTrace [] 20
+  (.filter scanA (.or isOne (.or isTwo isThree)))
+  (.filter scanA (.or isTwo (.or isOne isThree)))).result = .equal
+#guard (checkEquivWithTrace [] 20
+  (.filter scanA (.or isOne (.or isTwo isThree)))
+  (.filter scanA (.or isThree (.or isTwo isOne)))).result = .equal
+
+-- Set-operation commutation and reassociation (`UNION ALL`, `UNION DISTINCT`, `INTERSECT`).
+#guard (checkEquivWithTrace [] 20
+  (.setOp .union true scanA scanB)
+  (.setOp .union true scanB scanA)).result = .equal
+#guard (checkEquivWithTrace [] 20
+  (.setOp .union true (.setOp .union true scanA scanB) scanC)
+  (.setOp .union true scanC (.setOp .union true scanB scanA))).result = .equal
+#guard (checkEquivWithTrace [] 20
+  (.setOp .union false scanA scanB)
+  (.setOp .union false scanB scanA)).result = .equal
+#guard (checkEquivWithTrace [] 20
+  (.setOp .intersect true scanA scanB)
+  (.setOp .intersect true scanB scanA)).result = .equal
+
+-- Non-equivalences remain `.unknown`: distinct scans, error-removing rewrites, and non-commutative LEFT JOIN.
+#guard (checkEquivWithTrace [] 20 scanA scanB).result = .unknown
+#guard (checkEquivWithTrace [] 20 errAndFalse (.values .nil)).result = .unknown
+#guard (checkEquivWithTrace [] 20
+  (.join .left scanA scanB (.eq c0 c1))
+  (.project (.join .left scanB scanA (.eq c0 c1))
+    (Exprs.ofCols (Cols.swap (D := P) [.int] [.int])))).result = .unknown
 
 end Sqlemma.Tests.Normalize

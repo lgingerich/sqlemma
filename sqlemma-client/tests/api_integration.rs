@@ -23,10 +23,10 @@ fn hello_and_catalog() {
     let info = client.hello();
     assert_eq!(info.api_version, API_VERSION);
     assert_eq!(info.dialect, "postgres");
-    assert_eq!(info.rule_count, 100);
+    assert_eq!(info.rule_count, 106);
 
     let rules = client.catalog().expect("catalog request failed");
-    assert_eq!(rules.len(), 100);
+    assert_eq!(rules.len(), 106);
 
     let groups: HashSet<RuleGroup> = rules.iter().map(|r| r.group).collect();
     for expected in [
@@ -390,10 +390,10 @@ fn datafusion_hello_and_catalog() {
     let info = client.hello();
     assert_eq!(info.api_version, API_VERSION);
     assert_eq!(info.dialect, "datafusion");
-    assert_eq!(info.rule_count, 100);
+    assert_eq!(info.rule_count, 106);
 
     let rules = client.catalog().expect("datafusion catalog failed");
-    assert_eq!(rules.len(), 100);
+    assert_eq!(rules.len(), 106);
 }
 
 #[test]
@@ -708,4 +708,52 @@ fn datafusion_exec_float_div_int_div_and_opaque() {
         .exec(&tables, &opaque_plan)
         .expect("datafusion exec opaqueOp failed");
     assert_eq!(opaque, ExecOutcome::OpaqueOp { error_free: true });
+}
+
+#[test]
+fn check_equiv_bidirectional_search_certifies_join_and_predicate_reordering() {
+    let mut client = spawn_client();
+    let a = Table::new("a", &["int"]);
+    let b = Table::new("b", &["int"]);
+
+    // 1. Projected join commutation with swapped equality operands:
+    //    π[a.0](A ⋈[a.0 = b.0] B) ≡ π[a.0](B ⋈[b.0 = a.0] A)
+    let join_ab = PlanJson::project(
+        PlanJson::join(
+            "inner",
+            PlanJson::scan(&a),
+            PlanJson::scan(&b),
+            expr::eq(expr::var(0, 0), expr::var(0, 1)),
+        ),
+        vec![expr::var(0, 0)],
+    );
+    let join_ba = PlanJson::project(
+        PlanJson::join(
+            "inner",
+            PlanJson::scan(&b),
+            PlanJson::scan(&a),
+            expr::eq(expr::var(0, 0), expr::var(0, 1)),
+        ),
+        vec![expr::var(0, 1)],
+    );
+    let eq_join = client
+        .check_equiv(&[], &join_ab, &join_ba, 20)
+        .expect("check_equiv join commutation failed");
+    assert_eq!(eq_join.result, EquivResult::Equal);
+    assert!(!eq_join.trace_a.is_empty() || !eq_join.trace_b.is_empty());
+
+    // 2. 3-way disjunction odd permutation:
+    //    σ[e1 ∨ (e2 ∨ e3)](A) ≡ σ[e2 ∨ (e1 ∨ e3)](A)
+    let e1 = expr::eq(expr::var(0, 0), expr::lit_int(Some(1)));
+    let e2 = expr::eq(expr::var(0, 0), expr::lit_int(Some(2)));
+    let e3 = expr::eq(expr::var(0, 0), expr::lit_int(Some(3)));
+    let or_123 = PlanJson::filter(
+        PlanJson::scan(&a),
+        expr::or(e1.clone(), expr::or(e2.clone(), e3.clone())),
+    );
+    let or_213 = PlanJson::filter(PlanJson::scan(&a), expr::or(e2, expr::or(e1, e3)));
+    let eq_or = client
+        .check_equiv(&[], &or_123, &or_213, 20)
+        .expect("check_equiv orSwap failed");
+    assert_eq!(eq_or.result, EquivResult::Equal);
 }

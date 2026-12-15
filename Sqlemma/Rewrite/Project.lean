@@ -80,4 +80,55 @@ def projectPushUnion : Rule D
     some (.setOp .union true (.project l es) (.project r es), .equiv)
   | _, _, _ => none
 
+/-! ## Pulling a column projection out of an inner join -/
+
+/-- Read a column of `a' ++ b`, where `a'` is selected from `a` by `cols`, as a
+column of `a ++ b`. -/
+def Col.selectLeft {a a' b : Schema D} (cols : Cols a a') {t : D.Ty} (c : Col (a' ++ b) t) :
+    Col (a ++ b) t :=
+  match Col.split c with
+  | .inl ca => Col.inl (cols.get ca)
+  | .inr cb => Col.inr cb
+
+/-- Read a column of `a ++ b'`, where `b'` is selected from `b` by `cols`, as a
+column of `a ++ b`. -/
+def Col.selectRightJoin {a b b' : Schema D} (cols : Cols b b') {t : D.Ty} (c : Col (a ++ b') t) :
+    Col (a ++ b) t :=
+  match Col.split c with
+  | .inl ca => Col.inl ca
+  | .inr cb => Col.inr (cols.get cb)
+
+/-- Pull a column-only projection out of the left input of an inner join:
+`π[cols](l) ⋈[c] r → π[cols ++ id](l ⋈[c'] r)`. Unconditionally certifies
+`.equiv` (`projectPullJoinLeft_sound`), enabling `joinComm` on a child join to
+compose with `joinAssocRight`/`joinAssocLeft` on the parent join. -/
+def projectPullJoinLeft : Rule D
+  | _, _, .join .inner l (b := b) r c =>
+    match l with
+    | .project l' es =>
+      match es.asCols with
+      | some cols =>
+        some (.project
+          (.join .inner l' r (c.rename (Ren.mapHead (Col.selectLeft cols))))
+          (Exprs.ofCols ((cols.map Col.inl).append ((Cols.id b).map Col.inr))), .equiv)
+      | none => none
+    | _ => none
+  | _, _, _ => none
+
+/-- Pull a column-only projection out of the right input of an inner join:
+`l ⋈[c] π[cols](r) → π[id ++ cols](l ⋈[c'] r)`. Unconditionally certifies
+`.equiv` (`projectPullJoinRight_sound`). -/
+def projectPullJoinRight : Rule D
+  | _, _, .join .inner (a := a) l r c =>
+    match r with
+    | .project r' es =>
+      match es.asCols with
+      | some cols =>
+        some (.project
+          (.join .inner l r' (c.rename (Ren.mapHead (Col.selectRightJoin cols))))
+          (Exprs.ofCols (((Cols.id a).map Col.inl).append (cols.map Col.inr))), .equiv)
+      | none => none
+    | _ => none
+  | _, _, _ => none
+
 end Sqlemma

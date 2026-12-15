@@ -344,6 +344,8 @@ def registered : List (String × Guarantee) :=
   , ("projectPrune", .equiv), ("projectPrune", .refinesRemoveErr)
   , ("projectPrune@lhs", .equiv), ("projectPrune@lhs", .refinesRemoveErr)
   , ("projectPushUnion", .equiv), ("projectPushUnion@lhs", .equiv)
+  , ("projectPullJoinLeft", .equiv)
+  , ("projectPullJoinRight", .equiv)
   , ("filterQuantToDepJoin", .equiv), ("filterQuantToDepJoin@lhs", .equiv)
   , ("subqueryToDepJoin", .equiv), ("subqueryToDepJoin@lhs", .equiv)
   , ("depJoinToJoin", .equiv), ("depJoinToJoin", .refines)
@@ -369,6 +371,10 @@ def registered : List (String × Guarantee) :=
   , ("orComm", .equiv)
   , ("andAssoc", .equiv)
   , ("orAssoc", .equiv)
+  , ("andSwap", .equiv)
+  , ("orSwap", .equiv)
+  , ("eqComm", .equiv)
+  , ("notDistinctComm", .equiv)
   , ("notAnd", .equiv)
   , ("notOr", .equiv), ("notOr@lhs", .equiv)
   , ("notNot", .equiv)
@@ -450,6 +456,8 @@ disjunctions (association, commutation), `NOT` over each connective and over
 and `IS NULL` of a literal. -/
 def booleanForms : Σ ts, Exprs P [.row I1] ts :=
   ⟨_, .cons (.and (.and isOne notNull0) isOne) <| .cons (.or (.or isOne notNull0) isOne) <|
+    .cons (.and isOne (.and notNull0 isOne)) <| .cons (.or isOne (.or notNull0 isOne)) <|
+    .cons (.notDistinct isOne notNull0) <|
     .cons (.not (.and isOne notNull0)) <| .cons (.not (.or isOne notNull0)) <|
     .cons (.not (.not isOne)) <| .cons (.and isOne (bool true)) <| .cons (.or isOne (bool false)) <|
     .cons (.and isOne (bool false)) <| .cons (.or isOne (bool true)) <|
@@ -623,7 +631,10 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .letRec true (.values .nil : Plan P [] I1) (.relRef .here) (.relRef .here)⟩
   , ⟨_, .letRec true scanA (.values .nil) (.relRef .here)⟩
   , ⟨_, .filter (.letRec true scanA (.values .nil) (.relRef .here)) isOne⟩
-  , ⟨_, .project (.letRec true scanA (.values .nil) (.relRef .here)) (.cons c0 .nil)⟩ ]
+  , ⟨_, .project (.letRec true scanA (.values .nil) (.relRef .here)) (.cons c0 .nil)⟩
+    -- Column projections on inner-join inputs: `projectPullJoinLeft`, `projectPullJoinRight`.
+  , ⟨_, .join .inner (.project scanA (.cons c0 .nil)) scanA (bool true)⟩
+  , ⟨_, .join .inner scanA (.project scanA (.cons c0 .nil)) (bool true)⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

@@ -589,7 +589,7 @@ abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Op
 - A catalog entry is a name and a `Rule` (which itself emits its certified `Guarantee`). `applyAt : Path → Rule D → Plan D Γ s → Applied q g | NoMatch | BadPath` applies a rule at one node; soundness follows from congruence. One theorem, `catalog_sound`, states that every entry satisfies the `Guarantee` it emits.
 - `normalize (level : Guarantee) (fuel : Nat)` applies catalog rules whose emitted guarantee is at or above `level`, in phases: simplify; decorrelate; split and push filters; merge and prune projections; simplify. It returns the plan and a trace of rules applied.
 - **Theorem (`normalize_sound`):** the output is related to the input by the chosen relation.
-- `checkEquiv p q` normalizes both and compares; it answers `Equal` or `Unknown`, never `Different`.
+- `checkEquiv p q` normalizes both and compares; `checkEquivWithTrace` (`Sqlemma/EquivSearch.lean`, `Sqlemma/EquivSearchSound.lean`) extends it with a bounded bidirectional (meet-in-the-middle) search over the `.equiv` reordering and algebraic rules (`filterComm`, `filterIntoJoin`, `joinComm`, `joinAssocRight`, `joinAssocLeft`, `projectPullJoinLeft`, `projectPullJoinRight`, `unionComm`, `unionDistinctComm`, `intersectComm`, `andComm`, `orComm`, `andSwap`, `orSwap`, `eqComm`, `notDistinctComm`, `limitNoneZero`, `limitPushUnionAll`), certifying the discovered meeting plan by replaying both traces through `verifyTrace` (`checkEquivWithTrace_sound`). Both answer `Equal` or `Unknown`, never `Different`.
 
 ---
 
@@ -809,7 +809,9 @@ sqlemma/
 │   ├── Catalog.lean            -- Path, applyAt, RuleGroup, catalog, verifyTrace, expandAt compute
 │   ├── CatalogSound.lean       -- applyAt_sound, catalog_sound, verifyTrace_sound, expandAt_sound proof
 │   ├── Normalize.lean          -- multi-phase normalize, checkEquiv (M4.3) compute
-│   └── NormalizeSound.lean     -- normalize_sound, checkEquiv_sound (M4.3) proof
+│   ├── NormalizeSound.lean     -- normalize_sound, checkEquiv_sound (M4.3) proof
+│   ├── EquivSearch.lean        -- verified bidirectional equivalence search  compute
+│   └── EquivSearchSound.lean   -- checkEquivWithTrace_sound (via verifyTrace) proof
 ├── Api/                        -- Public optimization & verification API (no Mathlib, M7.2, M8.2)
 │   ├── Codec.lean              -- dialect-polymorphic strict lossless JSON codec (`DialectCodec D`)
 │   ├── PostgresCodec.lean      -- `DialectCodec Postgres` (`postgres`)

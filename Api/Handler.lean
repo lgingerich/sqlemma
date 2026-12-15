@@ -1,6 +1,7 @@
 import Api.Protocol
 import Sqlemma.Analyses.Static
 import Sqlemma.Core.Exec
+import Sqlemma.EquivSearch
 
 /-!
 # Public API request handler
@@ -34,10 +35,8 @@ def handle {D : Dialect} (C : DialectCodec D) : Request D → Response D
     have : DecidableEq D.Ty := D.tyDecEq
     if h : sA = sB then
       let pB' : Plan D [] sA := h ▸ pB
-      let (normA, traceA) := normalize cs .equiv fuel pA
-      let (normB, traceB) := normalize cs .equiv fuel pB'
-      let res : EquivResult := if normA == normB then .equal else .unknown
-      .equiv res traceA traceB
+      let cert := checkEquivWithTrace cs fuel pA pB'
+      .equiv cert.result cert.traceA cert.traceB
     else
       .error s!"plan schemas do not match: {encodeSchema C sA} vs {encodeSchema C sB}"
   | .applyAt cs ⟨s, p⟩ path ruleName =>

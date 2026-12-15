@@ -316,6 +316,177 @@ theorem projectPushUnion_sound [LawfulDialect D] {C : List (Constraint D)} {Γ :
   · cases h; exact project_push_union _ _ _
   · cases h
 
+/-! ## Pulling a column projection out of an inner join -/
+
+private theorem row_select_map_inl {a b : Schema D} (rl : Row D a) (rr : Row D b) :
+    {ts : Schema D} → (cols : Cols a ts) →
+      (Row.append rl rr).select (cols.map Col.inl) = rl.select cols
+  | [], .nil => rfl
+  | _ :: _, .cons c cs => by
+    simp only [Cols.map, Row.select, Row.get_append_inl, row_select_map_inl rl rr cs]
+
+private theorem row_select_map_inr {a b : Schema D} (rl : Row D a) (rr : Row D b) :
+    {ts : Schema D} → (cols : Cols b ts) →
+      (Row.append rl rr).select (cols.map Col.inr) = rr.select cols
+  | [], .nil => rfl
+  | _ :: _, .cons c cs => by
+    simp only [Cols.map, Row.select, Row.get_append_inr, row_select_map_inr rl rr cs]
+
+private theorem row_select_append_left {a a' b : Schema D} (cols : Cols a a')
+    (rl : Row D a) (rr : Row D b) :
+    (Row.append rl rr).select ((cols.map Col.inl).append ((Cols.id b).map Col.inr)) =
+      Row.append (rl.select cols) rr := by
+  rw [Row.select_append, row_select_map_inl, row_select_map_inr, Row.select_id]
+
+private theorem row_select_append_right {a b b' : Schema D} (cols : Cols b b')
+    (rl : Row D a) (rr : Row D b) :
+    (Row.append rl rr).select (((Cols.id a).map Col.inl).append (cols.map Col.inr)) =
+      Row.append rl (rr.select cols) := by
+  rw [Row.select_append, row_select_map_inl, row_select_map_inr, Row.select_id]
+
+private theorem get_append_selectLeft {a a' b : Schema D} (cols : Cols a a')
+    (rl : Row D a) (rr : Row D b) {t : D.Ty} (c : Col (a' ++ b) t) :
+    (Row.append rl rr).get (Col.selectLeft cols c) = (Row.append (rl.select cols) rr).get c := by
+  simp only [Col.selectLeft]
+  cases hs : Col.split c with
+  | inl ca =>
+    rw [← Col.eq_inl_of_split c hs, Row.get_append_inl, Row.get_append_inl, Row.get_select]
+  | inr cb =>
+    rw [← Col.eq_inr_of_split c hs, Row.get_append_inr, Row.get_append_inr]
+
+private theorem get_append_selectRightJoin {a b b' : Schema D} (cols : Cols b b')
+    (rl : Row D a) (rr : Row D b) {t : D.Ty} (c : Col (a ++ b') t) :
+    (Row.append rl rr).get (Col.selectRightJoin cols c) = (Row.append rl (rr.select cols)).get c := by
+  simp only [Col.selectRightJoin]
+  cases hs : Col.split c with
+  | inl ca =>
+    rw [← Col.eq_inl_of_split c hs, Row.get_append_inl, Row.get_append_inl]
+  | inr cb =>
+    rw [← Col.eq_inr_of_split c hs, Row.get_append_inr, Row.get_append_inr, Row.get_select]
+
+/-- Pulling a column-only projection out of the left input of an inner join is
+unconditionally an equivalence (`Equiv`). -/
+theorem project_pull_join_left {C : List (Constraint D)} {Γ : Ctx D} {a a' b : Schema D}
+    (l : Plan D Γ a) (cols : Cols a a') (r : Plan D Γ b)
+    (c : Expr D (.row (a' ++ b) :: Γ) D.boolTy) :
+    Equiv C
+      (.join .inner (.project l (Exprs.ofCols cols)) r c)
+      (.project
+        (.join .inner l r (c.rename (Ren.mapHead (Col.selectLeft cols))))
+        (Exprs.ofCols ((cols.map Col.inl).append ((Cols.id b).map Col.inr)))) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel]
+  rw [eval_project_ofCols, eval_join_inner, eval_join_inner, eval_project_ofCols,
+    Outcomes.map_both, Outcomes.both_map_left]
+  congr 1; funext bl br
+  rw [evalBagFilter_map, Outcomes.map_map]
+  have hcomp : ((Multiset.map fun row : Row D (a ++ b) =>
+        row.select ((cols.map Col.inl).append ((Cols.id b).map Col.inr))) ∘
+      Multiset.map fun xy : Row D a × Row D b => Row.append xy.1 xy.2) =
+      Multiset.map fun xy : Row D a × Row D b => Row.append (xy.1.select cols) xy.2 := by
+    funext s
+    simp only [Function.comp_def, Multiset.map_map]
+    congr 1; funext xy
+    exact row_select_append_left cols xy.1 xy.2
+  rw [hcomp]
+  have hpred : (fun xy : Row D a × Row D b =>
+      (evalE M (.row (Row.append xy.1 xy.2) ρ) (c.rename (Ren.mapHead (Col.selectLeft cols)))).map
+        truthOf) =
+      (fun xy : Row D a × Row D b =>
+        (evalE M (.row (Row.append (xy.1.select cols) xy.2) ρ) c).map truthOf) := by
+    funext xy
+    rw [evalE_rename M (RenAgrees.mapHead (Col.selectLeft cols) ρ
+      (get_append_selectLeft cols xy.1 xy.2)) c]
+  rw [hpred,
+    ← evalBagFilter_map (bl.product br) (fun xy => Row.append (xy.1.select cols) xy.2)
+      (fun xy => (evalE M (.row xy ρ) c).map truthOf)]
+  congr 1
+  simp only [Multiset.product, Multiset.bind_map, Multiset.map_bind, Multiset.map_map,
+    Function.comp_def]
+
+/-- Pulling a column-only projection out of the right input of an inner join is
+unconditionally an equivalence (`Equiv`). -/
+theorem project_pull_join_right {C : List (Constraint D)} {Γ : Ctx D} {a b b' : Schema D}
+    (l : Plan D Γ a) (r : Plan D Γ b) (cols : Cols b b')
+    (c : Expr D (.row (a ++ b') :: Γ) D.boolTy) :
+    Equiv C
+      (.join .inner l (.project r (Exprs.ofCols cols)) c)
+      (.project
+        (.join .inner l r (c.rename (Ren.mapHead (Col.selectRightJoin cols))))
+        (Exprs.ofCols (((Cols.id a).map Col.inl).append (cols.map Col.inr)))) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel]
+  rw [eval_project_ofCols, eval_join_inner, eval_join_inner, eval_project_ofCols,
+    Outcomes.map_both, Outcomes.both_map_right]
+  congr 1; funext bl br
+  rw [evalBagFilter_map, Outcomes.map_map]
+  have hcomp : ((Multiset.map fun row : Row D (a ++ b) =>
+        row.select (((Cols.id a).map Col.inl).append (cols.map Col.inr))) ∘
+      Multiset.map fun xy : Row D a × Row D b => Row.append xy.1 xy.2) =
+      Multiset.map fun xy : Row D a × Row D b => Row.append xy.1 (xy.2.select cols) := by
+    funext s
+    simp only [Function.comp_def, Multiset.map_map]
+    congr 1; funext xy
+    exact row_select_append_right cols xy.1 xy.2
+  rw [hcomp]
+  have hpred : (fun xy : Row D a × Row D b =>
+      (evalE M (.row (Row.append xy.1 xy.2) ρ) (c.rename (Ren.mapHead (Col.selectRightJoin cols)))).map
+        truthOf) =
+      (fun xy : Row D a × Row D b =>
+        (evalE M (.row (Row.append xy.1 (xy.2.select cols)) ρ) c).map truthOf) := by
+    funext xy
+    rw [evalE_rename M (RenAgrees.mapHead (Col.selectRightJoin cols) ρ
+      (get_append_selectRightJoin cols xy.1 xy.2)) c]
+  rw [hpred,
+    ← evalBagFilter_map (bl.product br) (fun xy => Row.append xy.1 (xy.2.select cols))
+      (fun xy => (evalE M (.row xy ρ) c).map truthOf)]
+  congr 1
+  simp only [Multiset.product, Multiset.map_bind, Multiset.map_map, Function.comp_def]
+
+/-- Soundness of `projectPullJoinLeft`. -/
+theorem projectPullJoinLeft_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    {p q : Plan D Γ s} {g : Guarantee} (h : projectPullJoinLeft p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | join k l r c =>
+    cases k with
+    | inner =>
+      cases l with
+      | project l' es =>
+        simp only [projectPullJoinLeft] at h
+        cases hcols : es.asCols with
+        | none => simp only [hcols] at h; cases h
+        | some cols =>
+          simp only [hcols, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨rfl, rfl⟩
+          rw [← Exprs.ofCols_of_asCols es hcols]
+          exact project_pull_join_left l' cols r c
+      | _ => cases h
+    | _ => cases h
+  | _ => cases h
+
+/-- Soundness of `projectPullJoinRight`. -/
+theorem projectPullJoinRight_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    {p q : Plan D Γ s} {g : Guarantee} (h : projectPullJoinRight p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | join k l r c =>
+    cases k with
+    | inner =>
+      cases r with
+      | project r' es =>
+        simp only [projectPullJoinRight] at h
+        cases hcols : es.asCols with
+        | none => simp only [hcols] at h; cases h
+        | some cols =>
+          simp only [hcols, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨rfl, rfl⟩
+          rw [← Exprs.ofCols_of_asCols es hcols]
+          exact project_pull_join_right l r' cols c
+      | _ => cases h
+    | _ => cases h
+  | _ => cases h
+
 /-! ## Non-vacuity examples -/
 
 open Examples
@@ -370,5 +541,21 @@ example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) {s
     Equiv [] (.project (.setOp .union true (.scan t) (.filter (.scan t) e)) es)
       (.setOp .union true (.project (.scan t) es) (.project (.filter (.scan t) e) es)) :=
   project_push_union (.scan t) (.filter (.scan t) e) es
+
+/-- Concrete example: `project_pull_join_left` on a base table with identity column selection. -/
+example (t₁ t₂ : Table D) (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    Equiv [] (.join .inner (.project (.scan t₁) (Exprs.ofCols (Cols.id t₁.schema))) (.scan t₂) c)
+      (.project
+        (.join .inner (.scan t₁) (.scan t₂) (c.rename (Ren.mapHead (Col.selectLeft (Cols.id t₁.schema)))))
+        (Exprs.ofCols (((Cols.id t₁.schema).map Col.inl).append ((Cols.id t₂.schema).map Col.inr)))) :=
+  project_pull_join_left (.scan t₁) (Cols.id t₁.schema) (.scan t₂) c
+
+/-- Concrete example: `project_pull_join_right` on a base table with identity column selection. -/
+example (t₁ t₂ : Table D) (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    Equiv [] (.join .inner (.scan t₁) (.project (.scan t₂) (Exprs.ofCols (Cols.id t₂.schema))) c)
+      (.project
+        (.join .inner (.scan t₁) (.scan t₂) (c.rename (Ren.mapHead (Col.selectRightJoin (Cols.id t₂.schema)))))
+        (Exprs.ofCols (((Cols.id t₁.schema).map Col.inl).append ((Cols.id t₂.schema).map Col.inr)))) :=
+  project_pull_join_right (.scan t₁) (.scan t₂) (Cols.id t₂.schema) c
 
 end Sqlemma

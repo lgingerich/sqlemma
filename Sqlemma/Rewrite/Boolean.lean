@@ -45,6 +45,33 @@ def orAssoc : ExprRule D
   | _, _, .or (.or a b) c => some (.or a (.or b c), .equiv)
   | _, _, _ => none
 
+/-- `a AND (b AND c) → b AND (a AND c)`. Together with `andComm` and `andAssoc`,
+generates all permutations of a right-associated conjunction chain. Certifies
+`.equiv` (`andSwap_sound`). -/
+def andSwap : ExprRule D
+  | _, _, .and a (.and b c) => some (.and b (.and a c), .equiv)
+  | _, _, _ => none
+
+/-- `a OR (b OR c) → b OR (a OR c)`. Together with `orComm` and `orAssoc`,
+generates all permutations of a right-associated disjunction chain. Certifies
+`.equiv` (`orSwap_sound`). -/
+def orSwap : ExprRule D
+  | _, _, .or a (.or b c) => some (.or b (.or a c), .equiv)
+  | _, _, _ => none
+
+/-- `a = b → b = a` when `=` coincides with grouping-key equality at the operand
+type (`D.eqIsKeyEq t = true`). Certifies `.equiv` (`eqComm_sound`). -/
+def eqComm : ExprRule D
+  | _, _, .eq (t := t) a b =>
+    if D.eqIsKeyEq t then some (.eq b a, .equiv) else none
+  | _, _, _ => none
+
+/-- `a IS NOT DISTINCT FROM b → b IS NOT DISTINCT FROM a`. Unconditionally
+certifies `.equiv` (`notDistinctComm_sound`). -/
+def notDistinctComm : ExprRule D
+  | _, _, .notDistinct a b => some (.notDistinct b a, .equiv)
+  | _, _, _ => none
+
 /-! ## Negation -/
 
 /-- De Morgan, pushing `NOT` inward: `NOT (a AND b) → NOT a OR NOT b`.

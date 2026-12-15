@@ -241,4 +241,26 @@ def unioned (l r : Plan P [] I1) (es : Exprs P [.row I1] I2) : Plan P [] I2 × P
 #guard fires projectPushUnion (.setOp .union true (.project nums safeEs) (.project nums safeEs)) = none
 #guard fires projectPushUnion (.project (.filter nums isOne) safeEs) = none
 
+/-! ## Pulling a column projection out of an inner join -/
+
+#guard fires projectPullJoinLeft
+    (.join .inner (.project nums (Exprs.ofCols (Cols.id I1))) numsZ (.eq c0 c1)) =
+  some (runBag (.join .inner (.project nums (Exprs.ofCols (Cols.id I1))) numsZ (.eq c0 c1)), .equiv)
+#guard fires projectPullJoinLeft
+    (.join .inner (.project nums safeEs) numsZ (bool true)) = none
+#guard fires projectPullJoinLeft
+    (.join .left (.project nums (Exprs.ofCols (Cols.id I1))) numsZ (bool true)) = none
+#guard fires projectPullJoinLeft
+    (.join .inner nums numsZ (.eq c0 c1)) = none
+
+#guard fires projectPullJoinRight
+    (.join .inner nums (.project numsZ (Exprs.ofCols (Cols.id I1))) (.eq c0 c1)) =
+  some (runBag (.join .inner nums (.project numsZ (Exprs.ofCols (Cols.id I1))) (.eq c0 c1)), .equiv)
+#guard fires projectPullJoinRight
+    (.join .inner nums (.project numsZ safeEs) (bool true)) = none
+#guard fires projectPullJoinRight
+    (.join .left nums (.project numsZ (Exprs.ofCols (Cols.id I1))) (bool true)) = none
+#guard fires projectPullJoinRight
+    (.join .inner nums numsZ (.eq c0 c1)) = none
+
 end Sqlemma.Tests.Project

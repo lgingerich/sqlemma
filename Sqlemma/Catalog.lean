@@ -220,6 +220,8 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"projectFuse", .alwaysWin, projectFuse⟩
   , ⟨"projectPrune", .alwaysWin, projectPrune⟩
   , ⟨"projectPushUnion", .alwaysWin, projectPushUnion⟩
+  , ⟨"projectPullJoinLeft", .joinReorder, projectPullJoinLeft⟩
+  , ⟨"projectPullJoinRight", .joinReorder, projectPullJoinRight⟩
     -- Subqueries, dependent joins & decorrelation
   , ⟨"filterQuantToDepJoin", .decorrelate, filterQuantToDepJoin⟩
   , ⟨"subqueryToDepJoin", .decorrelate, subqueryToDepJoin⟩
@@ -242,6 +244,10 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , .expr "orComm" .alwaysWin orComm
   , .expr "andAssoc" .alwaysWin andAssoc
   , .expr "orAssoc" .alwaysWin orAssoc
+  , .expr "andSwap" .alwaysWin andSwap
+  , .expr "orSwap" .alwaysWin orSwap
+  , .expr "eqComm" .alwaysWin eqComm
+  , .expr "notDistinctComm" .alwaysWin notDistinctComm
   , .expr "notAnd" .alwaysWin notAnd
   , .expr "notOr" .alwaysWin notOr
   , .expr "notNot" .alwaysWin notNot

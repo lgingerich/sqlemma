@@ -377,6 +377,60 @@ async fn e2e_unsupported_arrow_type_falls_back_gracefully() {
 }
 
 #[tokio::test]
+async fn translation_validator_certifies_join_and_predicate_reordering() {
+    let (base_ctx, _opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+    let mut validator =
+        TranslationValidator::spawn(api_bin(), 60).expect("spawn TranslationValidator");
+
+    // 1. Commuted INNER JOIN with swapped equality condition (requires bidirectional search + eqComm)
+    let join_ab = base_ctx
+        .state()
+        .create_logical_plan("SELECT t1.a, t2.b FROM t1 INNER JOIN t2 ON t1.a = t2.a")
+        .await
+        .expect("join_ab");
+    let join_ba = base_ctx
+        .state()
+        .create_logical_plan("SELECT t1.a, t2.b FROM t2 INNER JOIN t1 ON t2.a = t1.a")
+        .await
+        .expect("join_ba");
+    let rep_join_comm = validator
+        .check_equiv(&join_ab, &join_ba)
+        .expect("check_equiv commuted inner join");
+    assert_eq!(rep_join_comm.result, EquivResult::Equal);
+
+    // 2. Commuted WHERE conjunction and 3-way disjunction odd permutation
+    let pred_ab = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t WHERE a = 1 AND b = 10")
+        .await
+        .expect("pred_ab");
+    let pred_ba = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t WHERE b = 10 AND a = 1")
+        .await
+        .expect("pred_ba");
+    let rep_pred_comm = validator
+        .check_equiv(&pred_ab, &pred_ba)
+        .expect("check_equiv commuted where conjunction");
+    assert_eq!(rep_pred_comm.result, EquivResult::Equal);
+
+    let or_123 = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t WHERE a = 1 OR (b = 10 OR a = 2)")
+        .await
+        .expect("or_123");
+    let or_213 = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t WHERE b = 10 OR (a = 1 OR a = 2)")
+        .await
+        .expect("or_213");
+    let rep_or_swap = validator
+        .check_equiv(&or_123, &or_213)
+        .expect("check_equiv 3-way or permutation");
+    assert_eq!(rep_or_swap.result, EquivResult::Equal);
+}
+
+#[tokio::test]
 async fn translation_validator_certifies_real_rewrites_and_rejects_non_equiv() {
     let (base_ctx, _opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
     let mut validator =

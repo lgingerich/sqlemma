@@ -1522,6 +1522,27 @@ def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .sum2 | .sum4 | .sumF4 | .sumR | .sumN | .avgF4 | .avgR | .avgN
   | .statN _ | .statF4 _ | .statR _ => false
 
+/-- Whether a `Postgres` scalar operator is independent of `Env` (timezone) and
+safe to constant-fold on literal arguments when `evalOp` succeeds. -/
+def opEnvIndependent {args : List Ty} {ret : Ty} : Op args ret → Bool
+  | .textToDate | .dateAddInterval | .dateSubInterval | .dateAddInt4 | .dateSubInt4
+  | .dateSubDate | .dateToTimestamp | .timestampAddInterval | .timestampSubInterval
+  | .add | .sub | .mul | .neg | .add4 | .sub4 | .mul4 | .neg4
+  | .add2 | .sub2 | .mul2 | .neg2 | .addN | .subN | .mulN | .negN
+  | .int2ToInt4 | .int2ToInt | .int2ToNumeric | .int4ToInt | .int4ToNumeric
+  | .intToNumeric | .textToBpchar | .bpcharToText => true
+  | _ => false
+
+/-- Constant-fold an environment-independent `Postgres` operator on literal
+arguments when it succeeds. -/
+def constFoldOp {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Args args) :
+    Option (Option (Val ret)) :=
+  if opEnvIndependent f then
+    match evalOp { tzOffsetSec := 0 } f xs with
+    | .ok v => some v
+    | .error _ => none
+  else none
+
 end Postgres
 
 /-- The `Postgres` dialect. Grouping keys are value identity for `int`, `int4`,
@@ -1548,6 +1569,7 @@ def Postgres : Dialect where
   evalOp := Postgres.evalOp
   opStrict := Postgres.opStrict
   opErrorFree := Postgres.opErrorFree
+  constFoldOp := Postgres.constFoldOp
   AggOp := Postgres.AggOp
   aggOpDecEq := inferInstance
   evalAgg := Postgres.evalAgg

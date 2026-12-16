@@ -50,6 +50,9 @@ class LawfulDialect (D : Dialect) : Prop where
   opErrorFree_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.Op args ret),
     D.opErrorFree f = true → ∀ (env : D.Env) (xs : Row D args),
       D.evalOp env f xs ≠ .error ()
+  constFoldOp_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.Op args ret)
+    (xs : Row D args) (v : Option (D.Val ret)),
+    D.constFoldOp f xs = some v → ∀ (env : D.Env), D.evalOp env f xs = .ok v
   eqIsKeyEq_spec : ∀ (t : D.Ty),
     D.eqIsKeyEq t = true → ∀ (x y : D.Val t),
       D.evalEq t x y = .ok (some (decide (D.gkey t x = D.gkey t y)))

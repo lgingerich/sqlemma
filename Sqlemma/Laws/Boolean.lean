@@ -776,4 +776,41 @@ example (t : Table D) (b : Expr D [.row t.schema] D.boolTy) :
 
 end Examples
 
+private theorem evalEs_of_asLits (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {ts : Schema D} → {es : Exprs D Γ ts} → {xs : Row D ts} →
+      es.asLits = some xs → evalEs M ρ es = Outcomes.pure xs
+  | _, .nil, _, h => by cases h; rfl
+  | _, .cons (.lit v) es, xs, h => by
+    simp only [Exprs.asLits, Option.map_eq_some_iff] at h
+    obtain ⟨ys, hys, rfl⟩ := h
+    simp only [evalEs, evalE, evalEs_of_asLits M ρ hys, Outcomes.both_pure_left, Outcomes.bind_pure]
+  | _, .cons (.var _) _, _, h | _, .cons (.call _ _) _, _, h
+  | _, .cons (.and _ _) _, _, h | _, .cons (.or _ _) _, _, h
+  | _, .cons (.not _) _, _, h | _, .cons (.ite _ _ _) _, _, h
+  | _, .cons (.coalesce _ _) _, _, h | _, .cons (.isNull _) _, _, h
+  | _, .cons (.eq _ _) _, _, h | _, .cons (.notDistinct _ _) _, _, h
+  | _, .cons (.scalar _ _) _, _, h | _, .cons (.quant _ _ _) _, _, h
+  | _, .cons (.opaqueOp _ _) _, _, h =>
+    nomatch h
+
+/-- Soundness of `constFold`. -/
+theorem constFold_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} {e₁ e₂ : Expr D Γ t} {g : Guarantee}
+    (h : constFold e₁ = some (e₂, g)) :
+    Expr.Rel g C e₁ e₂ := by
+  cases e₁ with
+  | call f es =>
+    simp only [constFold] at h
+    cases hl : es.asLits with
+    | none => simp only [hl] at h; cases h
+    | some xs =>
+      simp only [hl, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      obtain ⟨v, hfold, rfl, rfl⟩ := h
+      intro M _ ρ
+      show evalE M ρ (.lit v) = evalE M ρ (.call f es)
+      simp only [evalE, evalEs_of_asLits M ρ hl, Outcomes.bind_pure,
+        LawfulDialect.constFoldOp_spec f xs v hfold M.env, Outcomes.ofExcept]
+      rfl
+  | _ => cases h
+
 end Sqlemma

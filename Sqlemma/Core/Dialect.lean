@@ -76,6 +76,9 @@ structure Dialect where
     Env → Op args ret → HList (fun t => Option (Val t)) args → Except Unit (Option (Val ret))
   opStrict : {args : List Ty} → {ret : Ty} → Op args ret → Bool
   opErrorFree : {args : List Ty} → {ret : Ty} → Op args ret → Bool
+  constFoldOp : {args : List Ty} → {ret : Ty} →
+    Op args ret → HList (fun t => Option (Val t)) args → Option (Option (Val ret)) :=
+    fun _ _ => none
   AggOp : List Ty → Ty → Type
   aggOpDecEq : ∀ {args : List Ty} {ret : Ty}, DecidableEq (AggOp args ret)
   evalAgg : {args : List Ty} → {ret : Ty} →

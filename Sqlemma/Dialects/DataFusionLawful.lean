@@ -286,6 +286,7 @@ instance : LawfulDialect DataFusion where
   cmp_le_trans := DataFusion.cmp_le_trans
   opStrict_spec := DataFusion.opStrict_spec
   opErrorFree_spec := DataFusion.opErrorFree_spec
+  constFoldOp_spec _ _ _ h := nomatch h
   eqIsKeyEq_spec := DataFusion.eqIsKeyEq_spec
   keyIsId_spec := DataFusion.keyIsId_spec
   evalAgg_nil _ f := by

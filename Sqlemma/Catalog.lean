@@ -269,6 +269,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , .expr "coalesceNotNull" .alwaysWin coalesceNotNull
   , .expr "coalesceSelf" .alwaysWin coalesceSelf
   , .expr "isNullNotNull" .alwaysWin isNullNotNull
+  , .expr "constFold" .alwaysWin constFold
     -- CTEs (`letRel`), window functions (`window`), and recursive CTEs (`letRec`)
   , ⟨"letRelId", .alwaysWin, letRelId⟩
   , ⟨"letRelUnused", .alwaysWin, letRelUnused⟩

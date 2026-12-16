@@ -244,6 +244,7 @@ structure Dialect where
   evalOp    : Env → Op args ret → Row args → Except Unit (Option (Val ret))
   opStrict    : Op args ret → Bool
   opErrorFree : Op args ret → Bool
+  constFoldOp : Op args ret → Row args → Option (Option (Val ret)) := fun _ _ => none
 
   AggOp     : List Ty → Ty → Type                                       -- M2, with the fields below
   evalAgg   : Env → AggOp args ret → List (Row args) → Except Unit (Option (Val ret))
@@ -261,6 +262,7 @@ structure Dialect where
 - `ofBool` and `toBool` are inverse.
 - `cmp t` is a total preorder for every `t`.
 - Each Boolean flag implies its property: `opStrict f` means a `NULL` argument gives `NULL`; `opErrorFree f` means `evalOp` never returns an error; `eqIsKeyEq t` means `evalEq t a b = ok (some (gkey a == gkey b))`; `keyIsId t` means `gkey t` is injective; and likewise for the aggregate flags.
+- `constFoldOp f xs = some v` implies `evalOp env f xs = ok v` for every `env`.
 - `evalAgg env f [] = ok (aggOnEmpty f)`.
 
 A flag may always be `false`; laws that need a property take it as a checked precondition.

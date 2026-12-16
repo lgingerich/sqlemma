@@ -204,4 +204,21 @@ def coalesceSelf : ExprRule D
   | _, _, .coalesce a b => if a = b then some (a, .equiv) else none
   | _, _, _ => none
 
+/-! ## Constant folding -/
+
+/-- Extract a row of literal values if every expression in `es` is a `.lit`. -/
+def Exprs.asLits {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Option (Row D ts)
+  | _, .nil => some .nil
+  | _, .cons (.lit v) es => (es.asLits).map (.cons v)
+  | _, .cons _ _ => none
+
+/-- Fold a call `f(v₁, ..., vₙ)` on literal arguments to `.lit v` when
+`D.constFoldOp f [v₁, ..., vₙ] = some v`. Certifies `.equiv` (`constFold_sound`). -/
+def constFold : ExprRule D
+  | _, _, .call f es =>
+    match es.asLits with
+    | some xs => (D.constFoldOp f xs).map fun v => (.lit v, .equiv)
+    | none => none
+  | _, _, _ => none
+
 end Sqlemma

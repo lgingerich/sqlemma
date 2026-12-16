@@ -236,7 +236,8 @@ def Plan.filterIsSingleSide {Γ : Ctx D} :
 lift column projections out of inner joins, split conjunctions, and push
 single-side filters below joins and projections. -/
 def canonFlatRuleNames : List String :=
-  [ "joinCondToFilter"
+  [ "constFold"
+  , "joinCondToFilter"
   , "projectPullJoinLeft"
   , "projectPullJoinRight"
   , "filterPushProject"
@@ -393,7 +394,7 @@ def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
         filterPush := resolvePhaseRules table filterPushRules
         project := resolvePhaseRules table projectRules }
     let flatEntries := resolvePhaseRules table canonFlatRuleNames
-    let canonFuel := min (fuel * 12) 240
+    let canonFuel := min (fuel * 24) 480
     let canonDepth := max fuel 32
     let (p₁, tP₁) := canonicalizeLoop table flatEntries canonDepth canonFuel p₀
     let (q₁, tQ₁) := canonicalizeLoop table flatEntries canonDepth canonFuel q₀

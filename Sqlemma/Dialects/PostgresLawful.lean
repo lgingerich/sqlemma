@@ -414,6 +414,16 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
     split <;> (intro h; cases h)
   | countStar | count _ | min | max | stat2 _ | stat4 _ | stat8 _ => intro h; cases h
 
+/-- `constFoldOp` only returns `some v` when `evalOp env f xs = .ok v` for every `env`. -/
+theorem constFoldOp_spec {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Args args)
+    (v : Option (Val ret)) (h : constFoldOp f xs = some v) (env : Env) :
+    evalOp env f xs = .ok v := by
+  cases f <;> simp only [constFoldOp, opEnvIndependent, ↓reduceIte, Bool.false_eq_true] at h
+  all_goals try cases h
+  all_goals split at h
+  all_goals cases h
+  all_goals assumption
+
 end Postgres
 
 /-- `Postgres` satisfies every `LawfulDialect` obligation. -/
@@ -424,6 +434,7 @@ instance : LawfulDialect Postgres where
   cmp_le_trans := Postgres.cmp_le_trans
   opStrict_spec := Postgres.opStrict_spec
   opErrorFree_spec := Postgres.opErrorFree_spec
+  constFoldOp_spec := Postgres.constFoldOp_spec
   eqIsKeyEq_spec _ _ _ _ := rfl
   keyIsId_spec := Postgres.keyIsId_spec
   evalAgg_nil _ f := by cases f <;> rfl

@@ -23,10 +23,10 @@ fn hello_and_catalog() {
     let info = client.hello();
     assert_eq!(info.api_version, API_VERSION);
     assert_eq!(info.dialect, "postgres");
-    assert_eq!(info.rule_count, 114);
+    assert_eq!(info.rule_count, 118);
 
     let rules = client.catalog().expect("catalog request failed");
-    assert_eq!(rules.len(), 114);
+    assert_eq!(rules.len(), 118);
 
     let groups: HashSet<RuleGroup> = rules.iter().map(|r| r.group).collect();
     for expected in [
@@ -390,10 +390,10 @@ fn datafusion_hello_and_catalog() {
     let info = client.hello();
     assert_eq!(info.api_version, API_VERSION);
     assert_eq!(info.dialect, "datafusion");
-    assert_eq!(info.rule_count, 114);
+    assert_eq!(info.rule_count, 118);
 
     let rules = client.catalog().expect("datafusion catalog failed");
-    assert_eq!(rules.len(), 114);
+    assert_eq!(rules.len(), 118);
 }
 
 #[test]

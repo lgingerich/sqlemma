@@ -255,4 +255,117 @@ def leftJoinNullToAnti (C : List (Constraint D)) : Rule D
     | _ => none
   | _, _, _ => none
 
+/-! ## Semi/anti-join simplification and aggregate-over-unique-inner-join -/
+
+/-- Drop `DISTINCT` from the right input of a `SEMI` or `ANTI` join when the join
+condition statically respects keys, is deterministic, and Boolean keys are
+injective: `l ⋉[c] δ(r) → l ⋉[c] r` and `l ▷[c] δ(r) → l ▷[c] r`. Certifies
+`.equiv` (`semiAntiDropDistinct_sound`). -/
+def semiAntiDropDistinct : Rule D
+  | _, _, .join k l (.distinct r) c =>
+    match k with
+    | .semi =>
+      if c.respectsKeys && c.deterministic && D.keyIsId D.boolTy then
+        some (.join .semi l r c, .equiv)
+      else none
+    | .anti =>
+      if c.respectsKeys && c.deterministic && D.keyIsId D.boolTy then
+        some (.join .anti l r c, .equiv)
+      else none
+    | _ => none
+  | _, _, _ => none
+
+/-- Pull a projection out of the right input of a `SEMI` or `ANTI` join by
+substituting the projected expressions into the join condition:
+`l ⋉[c] π[es](r) → l ⋉[c[es]](r)` and `l ▷[c] π[es](r) → l ▷[c[es]](r)` when
+`es` is statically error-free and deterministic. Certifies `.equiv`
+(`semiAntiPullProjectRight_sound`). -/
+def semiAntiPullProjectRight : Rule D
+  | _, _, .join .semi l (.project (s := b₀) r es) c =>
+    if es.errorFree && es.deterministic then
+      some (.join (b := b₀) .semi l r (c.subst (Sub.ofRightExprs es)), .equiv)
+    else none
+  | _, _, .join .anti l (.project (s := b₀) r es) c =>
+    if es.errorFree && es.deterministic then
+      some (.join (b := b₀) .anti l r (c.subst (Sub.ofRightExprs es)), .equiv)
+    else none
+  | _, _, _ => none
+
+/-- Pull a filter out of the right input of a `SEMI` or `ANTI` join into the
+join condition: `l ⋉[c] σ[p](r) → l ⋉[c ∧ p'](r)` and
+`l ▷[c] σ[p](r) → l ▷[c ∧ p'](r)` when `c` and `p` are statically error-free and
+`p` is deterministic. Certifies `.equiv` (`semiAntiPullFilterRight_sound`). -/
+def semiAntiPullFilterRight : Rule D
+  | _, _, .join k l (.filter r p) c =>
+    match k with
+    | .semi =>
+      if c.errorFree && p.errorFree && p.deterministic then
+        some (.join .semi l r (.and c (p.rename (Ren.mapHead Col.inr))), .equiv)
+      else none
+    | .anti =>
+      if c.errorFree && p.errorFree && p.deterministic then
+        some (.join .anti l r (.and c (p.rename (Ren.mapHead Col.inr))), .equiv)
+      else none
+    | _ => none
+  | _, _, _ => none
+
+/-- Map a column list through `Col.dropRight`, returning `none` if any column
+reads from the right schema `b`. -/
+def Cols.dropRightOpt {a b : Schema D} : {ks : Schema D} → Cols (a ++ b) ks → Option (Cols a ks)
+  | [], .nil => some .nil
+  | _ :: _, .cons c cs =>
+    (Col.dropRight c).bind fun c' => (Cols.dropRightOpt cs).map (.cons c')
+
+/-- Map a `SortKey` through `Col.dropRight`. -/
+def SortKey.dropRightOpt {a b : Schema D} (k : SortKey (a ++ b)) : Option (SortKey a) :=
+  (Col.dropRight k.col).map fun c' => { k with col := c' }
+
+/-- Map a list of `SortKey`s through `Col.dropRight`. -/
+def SortKey.dropRightListOpt {a b : Schema D} : List (SortKey (a ++ b)) → Option (List (SortKey a))
+  | [] => some []
+  | k :: ks => (SortKey.dropRightOpt k).bind fun k' => (SortKey.dropRightListOpt ks).map (k' :: ·)
+
+/-- Map a `Group` through `Col.dropRight`. -/
+def Group.dropRightOpt {a b : Schema D} :
+    {ks : Schema D} → Group (a ++ b) ks → Option (Group a ks)
+  | [], .scalar => some .scalar
+  | _, .keys cs => (Cols.dropRightOpt cs).map .keys
+
+/-- Map an `AggCall` through `Col.dropRight`. -/
+def AggCall.dropRightOpt {a b : Schema D} {r : D.Ty} (call : AggCall D (a ++ b) r) :
+    Option (AggCall D a r) :=
+  (Cols.dropRightOpt call.argCols).bind fun argCols' =>
+    let fltOpt : Option (Option (Col a D.boolTy)) :=
+      match call.filter with
+      | none => some none
+      | some f => (Col.dropRight f).map some
+    fltOpt.bind fun flt' =>
+      (SortKey.dropRightListOpt call.order).map fun ord' =>
+        { args := call.args, op := call.op, argCols := argCols',
+          distinct := call.distinct, filter := flt', order := ord' }
+
+/-- Map an `AggCalls` list through `Col.dropRight`. -/
+def AggCalls.dropRightOpt {a b : Schema D} :
+    {rs : Schema D} → AggCalls D (a ++ b) rs → Option (AggCalls D a rs)
+  | [], .nil => some .nil
+  | _ :: _, .cons call calls =>
+    (AggCall.dropRightOpt call).bind fun call' =>
+      (AggCalls.dropRightOpt calls).map (.cons call')
+
+/-- Convert an inner join directly beneath an `aggregate` into a semi-join when
+every grouping key and aggregate call reads only left columns and the join
+condition equates a unique key of the right input (under `C`, at `eqIsKeyEq`
+types) to left columns: `γ[grp; aggs](l ⋈[c] r) → γ[grp'; aggs'](l ⋉[c] r)`.
+Unconditionally certifies `.equiv` (`aggInnerJoinUniqueToSemi_sound`). -/
+def aggInnerJoinUniqueToSemi (C : List (Constraint D)) : Rule D
+  | _, _, .aggregate (.join .inner l r c) grp aggs =>
+    match Group.dropRightOpt grp, AggCalls.dropRightOpt aggs with
+    | some grp', some aggs' =>
+      let rCols := extractEquiRightCols c
+      if r.uniqueKeys C rCols.2 then
+        some (.aggregate (.join .semi l r c) grp' aggs', .equiv)
+      else none
+    | _, _ => none
+  | _, _, _ => none
+
 end Sqlemma

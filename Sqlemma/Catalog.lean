@@ -191,6 +191,10 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"leftJoinToInnerFK", .outerToInner, leftJoinToInnerFK C⟩
   , ⟨"innerJoinUniqueToSemi", .decorrelate, innerJoinUniqueToSemi C⟩
   , ⟨"leftJoinNullToAnti", .decorrelate, leftJoinNullToAnti C⟩
+  , ⟨"semiAntiDropDistinct", .decorrelate, semiAntiDropDistinct⟩
+  , ⟨"semiAntiPullProjectRight", .decorrelate, semiAntiPullProjectRight⟩
+  , ⟨"semiAntiPullFilterRight", .decorrelate, semiAntiPullFilterRight⟩
+  , ⟨"aggInnerJoinUniqueToSemi", .decorrelate, aggInnerJoinUniqueToSemi C⟩
     -- Union & set operations
   , ⟨"unionComm", .setOp, unionComm⟩
   , ⟨"unionAssoc", .setOp, unionAssoc⟩

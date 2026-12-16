@@ -698,6 +698,20 @@ def Sub.ofExprs {Γ : Ctx D} {s s' : Schema D} (es : Exprs D (.row s :: Γ) s') 
   rel
     | .there r => .there r
 
+/-- Substitute the right-side columns of a join's head row frame `a ++ b'` using
+expressions `es : Exprs D (.row b :: Γ) b'` evaluated over `b`, keeping left
+columns `a` and outer bindings unchanged. -/
+def Sub.ofRightExprs {Γ : Ctx D} {a b b' : Schema D} (es : Exprs D (.row b :: Γ) b') :
+    Sub (.row (a ++ b') :: Γ) (.row (a ++ b) :: Γ) where
+  var
+    | .here c =>
+      match c.split with
+      | .inl ca => .var (.here (Col.inl ca))
+      | .inr cb' => (es.get cb').rename (Ren.mapHead Col.inr)
+    | .there v => .var (.there v)
+  rel
+    | .there r => .there r
+
 /-- Reading an outer column list through `Sub.ofExprs es` selects from `es`: the
 syntactic bridge from projection fusion to pruning. -/
 theorem Exprs.ofCols_subst_ofExprs {Γ : Ctx D} {s ts : Schema D}

@@ -88,9 +88,9 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (114 verified rules).
+-- All catalog names are unique (118 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 114
+#guard catNames.length = 118
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -373,5 +373,31 @@ private def leftNullPlanRight : Plan P [] [.int] :=
 #guard (leftJoinNullToAnti nnB leftNullPlanRight).isNone = true
 #guard (checkEquivWithTrace nnB 20 leftNullPlan notExistsPlan).result = .equal
 #guard (checkEquivWithTrace bothNotNull 20 leftNullPlan notInPlan).result = .equal
+
+-- `semiAntiDropDistinct`: fires on `.semi`/`.anti` with `.distinct` right child; `none` on `.inner`.
+#guard (semiAntiDropDistinct (.join .semi scanA (.distinct scanB) (.eq c0 c1))).isSome = true
+#guard (semiAntiDropDistinct (.join .anti scanA (.distinct scanB) (.eq c0 c1))).isSome = true
+#guard (semiAntiDropDistinct (.join .inner scanA (.distinct scanB) (.eq c0 c1))).isNone = true
+
+-- `semiAntiPullProjectRight`: fires when right projection is error-free & deterministic; `none` on `.inner`.
+#guard (semiAntiPullProjectRight (.join .semi scanA (.project scanB (.cons c0 .nil)) (.eq c0 c1))).isSome = true
+#guard (semiAntiPullProjectRight (.join .anti scanA (.project scanB (.cons (intLit 1) .nil)) (.eq c0 c1))).isSome = true
+#guard (semiAntiPullProjectRight (.join .inner scanA (.project scanB (.cons c0 .nil)) (.eq c0 c1))).isNone = true
+
+-- `semiAntiPullFilterRight`: fires when condition and right filter are error-free & deterministic;
+-- `none` when right filter may error.
+#guard (semiAntiPullFilterRight (.join .semi scanA (.filter scanB isOne) (.eq c0 c1))).isSome = true
+#guard (semiAntiPullFilterRight (.join .semi scanA (.filter scanB invIsOne) (.eq c0 c1))).isNone = true
+
+-- `aggInnerJoinUniqueToSemi`: fires when aggregate reads only left cols and right join key is unique;
+-- `none` without uniqueness or when aggregate reads a right col.
+private def aggInnerLeft : Plan P [] [.int] :=
+  .aggregate (.join .inner scanA scanB (.eq c0 c1)) (.keys (.cons .here .nil)) .nil
+private def aggInnerRight : Plan P [] [.int] :=
+  .aggregate (.join .inner scanA scanB (.eq c0 c1)) (.keys (.cons (.there .here) .nil)) .nil
+
+#guard (aggInnerJoinUniqueToSemi pkB aggInnerLeft).isSome = true
+#guard (aggInnerJoinUniqueToSemi [] aggInnerLeft).isNone = true
+#guard (aggInnerJoinUniqueToSemi pkB aggInnerRight).isNone = true
 
 end Sqlemma.Tests.Normalize

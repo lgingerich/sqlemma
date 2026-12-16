@@ -4,6 +4,7 @@ import Runner.Falsify.Check
 import Runner.Protocol
 import Sqlemma.Analyses.Static
 import Sqlemma.Core.Exec
+import Sqlemma.EquivSearch
 import Sqlemma.Normalize
 
 /-!
@@ -142,6 +143,50 @@ def selectProbes (probes : List (Probe D)) : Option (List String) → Except Res
     | some n => throw (.fail s!"unknown probe {n}")
     | none => pure (probes.filter fun p => names.contains p.name)
 
+/-- Resolve positional column indices against a table's schema. -/
+def resolveCols (tableName : String) (s : Schema D) :
+    List Nat → Except Response (Σ ks, Cols s ks)
+  | [] => pure ⟨[], .nil⟩
+  | idx :: rest => do
+    let some ⟨t, c⟩ := colAt s idx
+      | throw (.fail s!"constraint column {idx} of table {tableName} is out of range")
+    let ⟨ks, cs⟩ ← resolveCols tableName s rest
+    pure ⟨t :: ks, .cons c cs⟩
+
+/-- Resolve a raw integrity constraint against the current table state. -/
+def resolveConstraint (st : State D) : RawConstraint → Except Response (Constraint D)
+  | .notNull table idx => do
+    let some tb := st.find? table | throw (.fail s!"unknown table {table}")
+    let some ⟨_, c⟩ := colAt tb.schema idx
+      | throw (.fail s!"constraint column {idx} of table {table} is out of range")
+    pure (.notNull ⟨tb.name, tb.schema⟩ c)
+  | .primaryKey table cols => do
+    let some tb := st.find? table | throw (.fail s!"unknown table {table}")
+    let ⟨_, cs⟩ ← resolveCols tb.name tb.schema cols
+    pure (.primaryKey ⟨tb.name, tb.schema⟩ cs)
+  | .unique table cols nullsNotDistinct => do
+    let some tb := st.find? table | throw (.fail s!"unknown table {table}")
+    let ⟨_, cs⟩ ← resolveCols tb.name tb.schema cols
+    pure (.unique ⟨tb.name, tb.schema⟩ cs nullsNotDistinct)
+  | .foreignKey table cols refTable refCols => do
+    let some child := st.find? table | throw (.fail s!"unknown table {table}")
+    let some parent := st.find? refTable | throw (.fail s!"unknown table {refTable}")
+    if cols.length != refCols.length then
+      throw (.fail s!"foreign key on {table} has {cols.length} columns but references {refCols.length} columns of {refTable}")
+    let ⟨childKs, childCs⟩ ← resolveCols child.name child.schema cols
+    let ⟨parentKs, parentCs⟩ ← resolveCols parent.name parent.schema refCols
+    have : DecidableEq D.Ty := D.tyDecEq
+    if h : parentKs = childKs then
+      pure (.foreignKey ⟨child.name, child.schema⟩ ⟨parent.name, parent.schema⟩ childCs (h ▸ parentCs))
+    else
+      throw (.fail s!"foreign key column types do not match between {table} and {refTable}")
+
+/-- Convert an `EquivCert` into a `Response.equiv`. -/
+def equivCertToResponse (cert : EquivCert) : Response :=
+  match cert.result with
+  | .equal => .equiv .equal cert.traceA cert.traceB ""
+  | .unknown => .equiv .unknown cert.traceA cert.traceB ""
+
 /-- One request: the next state and the response, or a response that leaves the
 state unchanged. A `falsify` request runs the probes of `probes` it selects. -/
 def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
@@ -198,6 +243,41 @@ def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
       pure (st, .falsified report)
     | _ :: _, _ => throw (.unsupported "falsify parameterized query")
   | .probeNames => pure (st, .probeNames (probes.map (·.name)))
+  | .checkEquiv rawA rawB rawConstraints fuel => do
+    let cs ← rawConstraints.mapM (resolveConstraint st)
+    let ⟨paramsA, outA, qA⟩ ← elaborate fe st [] rawA
+    let ⟨paramsB, outB, qB⟩ ← elaborate fe st [] rawB
+    have : DecidableEq D.Ty := D.tyDecEq
+    if hP : paramsB = paramsA then
+      if hO : outB = outA then
+        let qB' : Query D paramsA outA := hO ▸ hP ▸ qB
+        let noTopLevel {params out : Schema D} (q : Query D params out) : Bool :=
+          q.order.isEmpty && q.fetch.isNone && q.offset == 0
+        if noTopLevel qA && noTopLevel qB' then
+          let pA : Plan D [.row paramsA] outA := .project qA.plan (Exprs.ofCols qA.output)
+          let pB : Plan D [.row paramsA] outA := .project qB'.plan (Exprs.ofCols qB'.output)
+          pure (st, equivCertToResponse (checkEquivWithTrace cs fuel pA pB))
+        else if hF : qB'.full = qA.full then
+          let ordB : List (SortKey qA.full) := hF ▸ qB'.order
+          let outColsB : Cols qA.full outA := hF ▸ qB'.output
+          if qA.order == ordB && qA.fetch == qB'.fetch && qA.offset == qB'.offset &&
+              qA.output == outColsB then
+            let pB : Plan D [.row paramsA] qA.full := hF ▸ qB'.plan
+            pure (st, equivCertToResponse (checkEquivWithTrace cs fuel qA.plan pB))
+          else
+            pure (st, .equiv .unknown [] [] "")
+        else
+          pure (st, .equiv .unknown [] [] "")
+      else
+        let typesA := ", ".intercalate (outA.map fe.tyName)
+        let typesB := ", ".intercalate (outB.map fe.tyName)
+        pure (st, .equiv .schemaMismatch [] []
+          s!"output schema mismatch: [{typesA}] vs [{typesB}]")
+    else
+      let typesA := ", ".intercalate (paramsA.map fe.tyName)
+      let typesB := ", ".intercalate (paramsB.map fe.tyName)
+      pure (st, .equiv .schemaMismatch [] []
+        s!"parameter schema mismatch: [{typesA}] vs [{typesB}]")
 
 /-- Handle one request: the next state and the response. A request that does not
 succeed leaves the state unchanged. -/

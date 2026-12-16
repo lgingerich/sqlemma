@@ -475,16 +475,42 @@ fn changed_by_dml(from: &[TableWithJoins]) -> Changes {
     Changes::Tables(names)
 }
 
-/// Column and table constraints are accepted and not checked. They are assumed only to make the
-/// reference engine reject statements, which the corpus marks `statement error` and the harness
-/// never applies.
-fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> {
+/// Validates that `ct` is a plain `CREATE TABLE` (no `AS query`, no extra table options)
+/// and parses its deduplicated [`Column`] definitions.
+pub(super) fn parse_create_table_columns(ct: &CreateTable) -> Result<Vec<Column>> {
     refuse(ct.query.is_some(), "create table as")?;
     let plain = CreateTableBuilder::new(ct.name.clone())
         .columns(ct.columns.clone())
         .constraints(ct.constraints.clone())
         .build();
     refuse(plain != *ct, "create table options")?;
+    let mut columns: Vec<Column> = Vec::with_capacity(ct.columns.len());
+    for ColumnDef {
+        name: column,
+        data_type,
+        options: _,
+    } in &ct.columns
+    {
+        let column = ident_name(column);
+        if columns.iter().any(|c| c.name == column) {
+            return fail(format!("duplicate column {column}"));
+        }
+        let ct = column_type(data_type)?;
+        columns.push(Column {
+            name: column,
+            ty: ct.ty,
+            char_limit: ct.char_limit,
+            numeric_mod: ct.numeric_mod,
+        });
+    }
+    Ok(columns)
+}
+
+/// Column and table constraints are accepted and not checked. They are assumed only to make the
+/// reference engine reject statements, which the corpus marks `statement error` and the harness
+/// never applies.
+fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> {
+    let columns = parse_create_table_columns(ct)?;
     for constraint in &ct.constraints {
         match constraint {
             // Accepted and not checked; see above.
@@ -501,30 +527,17 @@ fn create_table(cat: &Catalog, name: &Name, ct: &CreateTable) -> Result<Action> 
             }
         }
     }
-    let mut columns: Vec<Column> = Vec::with_capacity(ct.columns.len());
-    let mut types = Vec::with_capacity(ct.columns.len());
     for ColumnDef {
-        name: column,
-        data_type,
+        name: _,
+        data_type: _,
         options,
     } in &ct.columns
     {
         for ColumnOptionDef { name: _, option } in options {
             column_option(option)?;
         }
-        let column = ident_name(column);
-        if columns.iter().any(|c| c.name == column) {
-            return fail(format!("duplicate column {column}"));
-        }
-        let ct = column_type(data_type)?;
-        columns.push(Column {
-            name: column,
-            ty: ct.ty,
-            char_limit: ct.char_limit,
-            numeric_mod: ct.numeric_mod,
-        });
-        types.push(ct.ty);
     }
+    let types = columns.iter().map(|c| c.ty).collect();
     match cat.get(name) {
         Some(CatalogEntry::Poisoned(reason)) => return unsupported(reason.as_str()),
         Some(CatalogEntry::View) => return fail(format!("relation {name} exists")),

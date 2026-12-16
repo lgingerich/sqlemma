@@ -15,7 +15,35 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 21;
+pub const PROTOCOL_VERSION: u64 = 22;
+
+/// A schema integrity constraint sent with a [`Request::CheckEquiv`] request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RawConstraint {
+    NotNull {
+        table: String,
+        col: usize,
+    },
+    PrimaryKey {
+        table: String,
+        cols: Vec<usize>,
+    },
+    Unique {
+        table: String,
+        cols: Vec<usize>,
+        #[serde(rename = "nullsNotDistinct")]
+        nulls_not_distinct: bool,
+    },
+    ForeignKey {
+        table: String,
+        cols: Vec<usize>,
+        #[serde(rename = "refTable")]
+        ref_table: String,
+        #[serde(rename = "refCols")]
+        ref_cols: Vec<usize>,
+    },
+}
 
 /// A request that changes the runner's tables: what a file's applied statements are logged as.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -64,13 +92,23 @@ pub enum Request<'a> {
     },
     /// Ask for the name of every registered probe, in registry order.
     ProbeNames,
+    /// Check whether `query_a` and `query_b` are equivalent under `constraints` with `fuel`
+    /// normalization steps.
+    CheckEquiv {
+        #[serde(rename = "queryA")]
+        query_a: &'a RawQuery,
+        #[serde(rename = "queryB")]
+        query_b: &'a RawQuery,
+        constraints: &'a [RawConstraint],
+        fuel: u64,
+    },
     /// A change, written as [`Change`] writes it: its own `op` names it.
     #[serde(untagged)]
     Change(&'a Change),
 }
 
 /// An IEEE-754 binary32 value on the wire, carrying its exact 32-bit representation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Float4Bits {
     pub float4: u32,
@@ -80,49 +118,49 @@ pub struct Float4Bits {
 ///
 /// The types of a falsification report also serialize, exactly as the runner writes them, so
 /// that `falsify --results` can keep them (`crate::slt::checkpoint`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RealBits {
     pub real: u64,
 }
 
 /// An exact decimal value on the wire, carrying its scale-preserving decimal text.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NumericText {
     pub numeric: String,
 }
 
 /// A `DATE` value on the wire, formatted as `YYYY-MM-DD`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DateText {
     pub date: String,
 }
 
 /// A `TIME` value on the wire, formatted as `HH:MM:SS[.ffffff]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimeText {
     pub time: String,
 }
 
 /// A `TIMESTAMP` value on the wire, formatted as `YYYY-MM-DD HH:MM:SS[.ffffff]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimestampText {
     pub timestamp: String,
 }
 
 /// A `TIMESTAMPTZ` value on the wire, formatted in UTC as `YYYY-MM-DD HH:MM:SS[.ffffff]+00[ BC]`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimestamptzText {
     pub timestamptz: String,
 }
 
 /// An `INTERVAL` value on the wire, carrying its three components.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntervalValue {
     pub interval: IntervalParts,
@@ -134,7 +172,7 @@ pub struct IntervalValue {
 /// `{"timestamp": "YYYY-MM-DD HH:MM:SS[.ffffff]"}`, and intervals as
 /// `{"interval": {"months": ..., "days": ..., "usec": ...}}` so every value round-trips
 /// losslessly and injectively.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Value {
     Null,
@@ -271,6 +309,24 @@ pub struct FalsifyReport {
     pub violations: Vec<Violation>,
 }
 
+/// The verdict of a `checkEquiv` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EquivVerdict {
+    Equal,
+    Unknown,
+    SchemaMismatch,
+}
+
+/// One rewrite step in a `checkEquiv` normalization trace.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TraceStep {
+    pub rule: String,
+    pub path: Vec<serde_json::Value>,
+    pub guarantee: String,
+}
+
 /// The runner's answer to one request: an object with one key, distinct for each kind of
 /// response, so the client never infers one from the request it sent.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -296,6 +352,15 @@ pub enum Response {
     Falsified(FalsifyReport),
     /// The name of every registered probe, the answer to [`Request::ProbeNames`].
     ProbeNames(Vec<String>),
+    /// What a `checkEquiv` request found.
+    Equiv {
+        result: EquivVerdict,
+        #[serde(rename = "traceA")]
+        trace_a: Vec<TraceStep>,
+        #[serde(rename = "traceB")]
+        trace_b: Vec<TraceStep>,
+        detail: String,
+    },
 }
 
 #[cfg(test)]
@@ -435,6 +500,85 @@ mod tests {
             )
         );
         assert_eq!(line(Request::ProbeNames), r#"{"op":"probeNames"}"#);
+        let constraints = [
+            RawConstraint::NotNull {
+                table: "t".into(),
+                col: 0,
+            },
+            RawConstraint::PrimaryKey {
+                table: "t".into(),
+                cols: vec![0, 1],
+            },
+            RawConstraint::Unique {
+                table: "t".into(),
+                cols: vec![2],
+                nulls_not_distinct: true,
+            },
+            RawConstraint::ForeignKey {
+                table: "t".into(),
+                cols: vec![1],
+                ref_table: "u".into(),
+                ref_cols: vec![0],
+            },
+        ];
+        assert_eq!(
+            line(Request::CheckEquiv {
+                query_a: &query,
+                query_b: &query,
+                constraints: &constraints,
+                fuel: 50,
+            }),
+            format!(
+                r#"{{"op":"checkEquiv","queryA":{query_line},"queryB":{query_line},"constraints":[{{"notNull":{{"table":"t","col":0}}}},{{"primaryKey":{{"table":"t","cols":[0,1]}}}},{{"unique":{{"table":"t","cols":[2],"nullsNotDistinct":true}}}},{{"foreignKey":{{"table":"t","cols":[1],"refTable":"u","refCols":[0]}}}}],"fuel":50}}"#
+            )
+        );
+    }
+
+    #[test]
+    fn equiv_responses_deserialize_all_verdicts() {
+        let eq: Response = serde_json::from_str(
+            r#"{"equiv":{"result":"equal","traceA":[{"rule":"filterTrue","path":[0,"input"],"guarantee":"equiv"}],"traceB":[],"detail":"normalized plans match"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            eq,
+            Response::Equiv {
+                result: EquivVerdict::Equal,
+                trace_a: vec![TraceStep {
+                    rule: "filterTrue".into(),
+                    path: vec![serde_json::json!(0), serde_json::json!("input")],
+                    guarantee: "equiv".into(),
+                }],
+                trace_b: vec![],
+                detail: "normalized plans match".into(),
+            }
+        );
+        let unk: Response = serde_json::from_str(
+            r#"{"equiv":{"result":"unknown","traceA":[],"traceB":[],"detail":"plans differ"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            unk,
+            Response::Equiv {
+                result: EquivVerdict::Unknown,
+                trace_a: vec![],
+                trace_b: vec![],
+                detail: "plans differ".into(),
+            }
+        );
+        let mismatch: Response = serde_json::from_str(
+            r#"{"equiv":{"result":"schemaMismatch","traceA":[],"traceB":[],"detail":"width 1 != 2"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            mismatch,
+            Response::Equiv {
+                result: EquivVerdict::SchemaMismatch,
+                trace_a: vec![],
+                trace_b: vec![],
+                detail: "width 1 != 2".into(),
+            }
+        );
     }
 
     /// The values pinned as raw strings (`r#"…"#`) in a Lean test file that start with `prefix`,

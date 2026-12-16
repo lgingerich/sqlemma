@@ -11,12 +11,12 @@
 
 use std::time::Duration;
 
-use conformance::protocol::{Change, FalsifyReport, Relation, ResultSet, Value};
+use conformance::protocol::{Change, FalsifyReport, RawConstraint, Relation, ResultSet, Value};
 use conformance::raw::{
     AggOp, DepJoinKind, IntervalParts, JoinKind, Literal, Operator, Quant, RawAggCall, RawExpr,
     RawPlan, RawQuery, ScalarMode, SetOpKind, SortKey, TypeName,
 };
-use conformance::runner::{Engine, EngineError, Runner, default_program};
+use conformance::runner::{Engine, EngineError, EquivOutcome, Runner, default_program};
 
 /// A client of the built runner, with the given row bound.
 fn runner_with(max_rows: Option<u64>) -> Runner {
@@ -1596,4 +1596,48 @@ fn let_rec_wire_contract() {
             ]
         ))
     );
+}
+
+#[test]
+fn check_equiv_wire_contract() {
+    let mut runner = runner_with_t();
+    let base = query(scan_t(), 3);
+    let with_true = query(
+        RawPlan::Filter {
+            input: bx(scan_t()),
+            pred: boolean(true),
+        },
+        3,
+    );
+    let with_false = query(
+        RawPlan::Filter {
+            input: bx(scan_t()),
+            pred: boolean(false),
+        },
+        3,
+    );
+    let narrow = query(
+        RawPlan::Project {
+            input: bx(scan_t()),
+            exprs: vec![RawExpr::col(0)],
+        },
+        1,
+    );
+    let constraints = [RawConstraint::NotNull {
+        table: "t".into(),
+        col: 0,
+    }];
+
+    let eq = runner
+        .check_equiv(&base, &with_true, &constraints, 50)
+        .unwrap();
+    assert!(matches!(eq, EquivOutcome::Equal { .. }));
+
+    let unk = runner
+        .check_equiv(&base, &with_false, &constraints, 50)
+        .unwrap();
+    assert!(matches!(unk, EquivOutcome::Unknown { .. }));
+
+    let mismatch = runner.check_equiv(&base, &narrow, &[], 50).unwrap();
+    assert!(matches!(mismatch, EquivOutcome::SchemaMismatch(_)));
 }

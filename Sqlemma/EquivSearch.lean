@@ -90,13 +90,12 @@ def findVisited {Γ : Ctx D} {s : Schema D}
     Option (List TraceStep) :=
   (visited.find? fun (p, _) => p == target).map Prod.snd
 
-/-- Expand one plan `cur` (reached via `trace`) by trying every `(path, rule)`
-in `equivSearchRules` that certifies `.equiv`, normalizing each neighbor (except
-for `skipPostNormalize` rules). -/
-def expandEquivNeighbors (C : List (Constraint D)) (normFuel : Nat)
-    {Γ : Ctx D} {s : Schema D} (cur : Plan D Γ s) (trace : List TraceStep) :
+/-- Expand one plan `cur` (reached via `trace`) by trying every `(path, entry)`
+in `entries` that certifies `.equiv`, normalizing each neighbor (except for
+`skipPostNormalize` rules). -/
+def expandEquivNeighbors (C : List (Constraint D)) (entries : List (CatalogEntry D))
+    (normFuel : Nat) {Γ : Ctx D} {s : Schema D} (cur : Plan D Γ s) (trace : List TraceStep) :
     List (Plan D Γ s × List TraceStep) :=
-  let entries := equivSearchRules.filterMap (catalogLookup C)
   cur.allPaths.flatMap fun path =>
     entries.filterMap fun entry =>
       match applyAt path entry.rule cur with
@@ -132,8 +131,8 @@ def processNeighbors {Γ : Ctx D} {s : Schema D} (maxStates : Nat)
 /-- Bounded bidirectional BFS from normalized roots `(p₀, tP₀)` and `(q₀, tQ₀)`.
 Always expands the smaller non-empty frontier so the search meets in the middle.
 Returns `some (mid, traceFromP, traceFromQ)` if the two frontiers meet. -/
-def equivSearchLoop (C : List (Constraint D)) (normFuel maxStates : Nat)
-    {Γ : Ctx D} {s : Schema D} :
+def equivSearchLoop (C : List (Constraint D)) (entries : List (CatalogEntry D))
+    (normFuel maxStates : Nat) {Γ : Ctx D} {s : Schema D} :
     Nat →
     List (Plan D Γ s × List TraceStep) → List (Plan D Γ s × List TraceStep) →
     List (Plan D Γ s × List TraceStep) → List (Plan D Γ s × List TraceStep) →
@@ -149,18 +148,20 @@ def equivSearchLoop (C : List (Constraint D)) (normFuel maxStates : Nat)
       match qA with
       | [] => none
       | (cur, trace) :: restA =>
-        let neighbors := expandEquivNeighbors C normFuel cur trace
+        let neighbors := expandEquivNeighbors C entries normFuel cur trace
         match processNeighbors maxStates visB visA restA neighbors with
         | .inl (mid, tA, tB) => some (mid, tA, tB)
-        | .inr (visA', qA') => equivSearchLoop C normFuel maxStates budget visA' qA' visB qB
+        | .inr (visA', qA') =>
+          equivSearchLoop C entries normFuel maxStates budget visA' qA' visB qB
     else
       match qB with
       | [] => none
       | (cur, trace) :: restB =>
-        let neighbors := expandEquivNeighbors C normFuel cur trace
+        let neighbors := expandEquivNeighbors C entries normFuel cur trace
         match processNeighbors maxStates visA visB restB neighbors with
         | .inl (mid, tB, tA) => some (mid, tA, tB)
-        | .inr (visB', qB') => equivSearchLoop C normFuel maxStates budget visA qA visB' qB'
+        | .inr (visB', qB') =>
+          equivSearchLoop C entries normFuel maxStates budget visA qA visB' qB'
 
 /-! ## Certified equivalence checking -/
 
@@ -193,7 +194,9 @@ def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
   else
     let budget := min (fuel * 4) 80
     let maxStates := min (fuel * 6) 120
-    match equivSearchLoop C fuel maxStates budget [(p₀, tP₀)] [(p₀, tP₀)] [(q₀, tQ₀)] [(q₀, tQ₀)] with
+    let entries := equivSearchRules.filterMap (catalogLookup C)
+    match equivSearchLoop C entries fuel maxStates budget
+        [(p₀, tP₀)] [(p₀, tP₀)] [(q₀, tQ₀)] [(q₀, tQ₀)] with
     | some (mid, traceA, traceB) =>
       if verifyTrace C (traceA.map TraceStep.toVerifyStep) p mid == .certified .equiv &&
          verifyTrace C (traceB.map TraceStep.toVerifyStep) q mid == .certified .equiv then

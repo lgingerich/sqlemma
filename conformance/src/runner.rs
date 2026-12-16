@@ -13,7 +13,10 @@ use std::time::Duration;
 
 use thiserror::Error;
 
-use crate::protocol::{Change, FalsifyReport, PROTOCOL_VERSION, Request, Response, ResultSet};
+use crate::protocol::{
+    Change, EquivVerdict, FalsifyReport, PROTOCOL_VERSION, RawConstraint, Request, Response,
+    ResultSet, TraceStep,
+};
 use crate::raw::RawQuery;
 
 /// Something that holds tables and answers queries: the runner process, or a stand-in in tests.
@@ -34,6 +37,20 @@ pub trait Engine {
         max_rows: u64,
         probes: Option<&[String]>,
     ) -> Result<FalsifyReport, EngineError>;
+}
+
+/// The typed outcome of a [`Runner::check_equiv`] request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EquivOutcome {
+    Equal {
+        trace_a: Vec<TraceStep>,
+        trace_b: Vec<TraceStep>,
+    },
+    Unknown {
+        trace_a: Vec<TraceStep>,
+        trace_b: Vec<TraceStep>,
+    },
+    SchemaMismatch(String),
 }
 
 /// Why a request did not succeed: the runner's answer, or a failure to get one.
@@ -83,6 +100,7 @@ impl EngineError {
             Response::Rows(_) => unexpected("rows"),
             Response::Falsified(_) => unexpected("falsified"),
             Response::ProbeNames(_) => unexpected("probeNames"),
+            Response::Equiv { .. } => unexpected("equiv"),
             Response::Unsupported(reason) => EngineError::Unsupported(reason),
             Response::Error(()) => EngineError::RuntimeError,
             Response::TooLarge(_) => EngineError::TooLarge,
@@ -180,7 +198,8 @@ impl Process {
                 | Response::TooLarge(_)
                 | Response::Fail(_)
                 | Response::Falsified(_)
-                | Response::ProbeNames(_),
+                | Response::ProbeNames(_)
+                | Response::Equiv { .. },
             )
             | Err(_) => Err(EngineError::Spawn(format!(
                 "{} does not report a protocol version (it answered {answer}), so it predates \
@@ -287,6 +306,37 @@ impl Runner {
             return Err(self.refused(response));
         };
         Ok(rows)
+    }
+
+    /// Checks whether `query_a` and `query_b` are equivalent under `constraints` with the given
+    /// normalization `fuel`.
+    pub fn check_equiv(
+        &mut self,
+        query_a: &RawQuery,
+        query_b: &RawQuery,
+        constraints: &[RawConstraint],
+        fuel: u64,
+    ) -> Result<EquivOutcome, EngineError> {
+        let response = self.send(&Request::CheckEquiv {
+            query_a,
+            query_b,
+            constraints,
+            fuel,
+        })?;
+        let Response::Equiv {
+            result,
+            trace_a,
+            trace_b,
+            detail,
+        } = response
+        else {
+            return Err(self.refused(response));
+        };
+        Ok(match result {
+            EquivVerdict::Equal => EquivOutcome::Equal { trace_a, trace_b },
+            EquivVerdict::Unknown => EquivOutcome::Unknown { trace_a, trace_b },
+            EquivVerdict::SchemaMismatch => EquivOutcome::SchemaMismatch(detail),
+        })
     }
 
     /// Sends one request and reads its response. On any failure to get a response the process

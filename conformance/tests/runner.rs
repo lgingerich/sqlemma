@@ -10,9 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use conformance::protocol::{Change, PROTOCOL_VERSION, ResultSet, Value};
+use conformance::protocol::{Change, PROTOCOL_VERSION, RawConstraint, ResultSet, TraceStep, Value};
 use conformance::raw::{RawPlan, RawQuery, TypeName};
-use conformance::runner::{Engine, EngineError, Runner};
+use conformance::runner::{Engine, EngineError, EquivOutcome, Runner};
 
 /// A fresh directory holding the stub, removed when dropped.
 struct Stub {
@@ -50,6 +50,11 @@ while IFS= read -r line; do
         *'"scan":"crash"'*) exit 3 ;;
       esac
       echo '{{"rows":{{"errorFree":true,"rows":[[1],[null]],"types":["int"]}}}}' ;;
+    *'"op":"checkEquiv"'*)
+      case "$line" in
+        *'"scan":"bad"'*) echo '{{"ok":null}}' ;;
+        *) echo '{{"equiv":{{"result":"equal","traceA":[{{"rule":"r1","path":[],"guarantee":"equiv"}}],"traceB":[],"detail":"ok"}}}}' ;;
+      esac ;;
     *'"name":"rows"'*) echo '{{"rows":{{"errorFree":true,"rows":[],"types":[]}}}}' ;;
     *) echo '{{"ok":null}}' ;;
   esac
@@ -242,5 +247,33 @@ fn a_missing_runner_is_an_error_not_a_panic() {
     assert!(matches!(
         runner.apply(&create("t1")),
         Err(EngineError::Spawn(_))
+    ));
+}
+
+#[test]
+fn check_equiv_decodes_equiv_response_and_rejects_wrong_kind() {
+    let stub = Stub::new("check-equiv");
+    let mut runner = stub.runner(Duration::from_secs(5), None);
+    let constraints = [RawConstraint::NotNull {
+        table: "t1".into(),
+        col: 0,
+    }];
+    let resp = runner
+        .check_equiv(&scan("t1"), &scan("t1"), &constraints, 25)
+        .unwrap();
+    assert_eq!(
+        resp,
+        EquivOutcome::Equal {
+            trace_a: vec![TraceStep {
+                rule: "r1".into(),
+                path: vec![],
+                guarantee: "equiv".into(),
+            }],
+            trace_b: vec![],
+        }
+    );
+    assert!(matches!(
+        runner.check_equiv(&scan("bad"), &scan("t1"), &[], 25),
+        Err(EngineError::Malformed(_))
     ));
 }

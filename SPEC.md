@@ -847,7 +847,7 @@ sqlemma/
 ├── conformance/                -- Rust crate: suite readers, `sqlparser` front end, comparison, unified multi-engine diff
 │   ├── src/lib.rs              -- crate root (8 modules: `coverage`, `diff`, `frontend`, `protocol`, `raw`, `runner`, `slt`, `util`)
 │   ├── src/main.rs             -- thin CLI entrypoint (`check`, `falsify`, `sqltest`, `tpc`, `diff-pg`, `diff`)
-│   ├── src/frontend/           -- SQL text → requests: names, `*`, desugaring, statements, poisoning
+│   ├── src/frontend/           -- SQL text → requests: names, `*`, desugaring, statements, poisoning, schema constraint extraction (`schema.rs`)
 │   ├── src/coverage/           -- `sqltest` (SQL:2016) and `tpc` (TPC-H / TPC-DS) front-end coverage reports (§9.1)
 │   ├── src/slt/                -- SQLite `sqllogictest` driver (`driver.rs`), reader, cursor, file pass, `check`, `falsify`, scheduler, checkpoints, baseline/exclusions
 │   ├── src/diff/               -- `DiffCase`, shared `Rng`, `engine` (`SqlEngine`), `runner` (suite dispatch + 3-way/opt-diff/falsify/validate/TPC-H/SLT),

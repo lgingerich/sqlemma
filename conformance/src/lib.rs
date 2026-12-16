@@ -9,4 +9,4 @@ pub mod protocol;
 pub mod raw;
 pub mod runner;
 pub mod slt;
-mod util;
+pub mod util;

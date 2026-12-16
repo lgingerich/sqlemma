@@ -210,7 +210,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":21}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":22}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -1195,5 +1195,120 @@ private def pcol (d i : Nat) : Json := json% {"col": {"depth": $(d), "index": $(
   = unsupported "implicit cast text to date"
 #guard answer (query (select [bin "eq" (date "2020-01-01") (txt "2020-01-01")]) 1)
   = r#"{"rows":{"errorFree":true,"rows":[[true]],"types":["bool"]}}"#
+
+/-! ### Equivalence checking (`checkEquiv`, protocol 22) -/
+
+private def checkEquivReq (qA qB : Json) (constraints : List Json := []) (fuel : Nat := 20) :
+    String :=
+  (json% {"op": "checkEquiv", "queryA": $(qA), "queryB": $(qB),
+          "constraints": $(constraints), "fuel": $(fuel)}).compress
+
+private def cNotNull (table : String) (col : Nat) : Json :=
+  json% {"notNull": {"table": $(table), "col": $(col)}}
+private def cPrimaryKey (table : String) (cols : List Nat) : Json :=
+  json% {"primaryKey": {"table": $(table), "cols": $(cols)}}
+private def cUnique (table : String) (cols : List Nat) (nullsNotDistinct : Bool) : Json :=
+  json% {"unique": {"table": $(table), "cols": $(cols), "nullsNotDistinct": $(nullsNotDistinct)}}
+private def cForeignKey (table : String) (cols : List Nat) (refTable : String) (refCols : List Nat) :
+    Json :=
+  json% {"foreignKey": {"table": $(table), "cols": $(cols), "refTable": $(refTable),
+                        "refCols": $(refCols)}}
+
+-- Decoding `checkEquiv` with all constraint kinds, and rejecting unknown fields
+#guard parseRequest (checkEquivReq (rawQuery (scan "t") 2) (rawQuery (scan "t") 2)
+    [cNotNull "t" 0, cPrimaryKey "t" [0], cUnique "t" [1] false, cForeignKey "u" [0] "t" [0]] 15)
+  matches .ok (.checkEquiv _ _
+    [.notNull "t" 0, .primaryKey "t" [0], .unique "t" [1] false, .foreignKey "u" [0] "t" [0]] 15)
+#guard answer (Json.mkObj [("op", "checkEquiv"), ("queryA", rawQuery (scan "t") 1),
+    ("queryB", rawQuery (scan "t") 1), ("constraints", .arr #[]), ("fuel", .num 10),
+    ("extra", .bool true)]).compress
+  = malformed "unknown field `extra` in request `checkEquiv`"
+#guard answer (checkEquivReq (rawQuery (scan "t") 1) (rawQuery (scan "t") 1)
+    [json% {"notNull": {"table": "t", "col": 0, "extra": true}}])
+  = malformed "unknown field `extra` in `notNull`"
+#guard answer (checkEquivReq (rawQuery (scan "t") 1) (rawQuery (scan "t") 1)
+    [json% {"check": {"table": "t"}}])
+  = malformed "unknown constraint `check`"
+
+-- Helper to extract `result` string from an `equiv` JSON response
+private def equivVerdictOf (resp : String) : Option String :=
+  match Json.parse resp with
+  | .ok j => (j.getObjVal? "equiv" >>= (·.getObjVal? "result") >>= (·.getStr?)).toOption
+  | .error _ => none
+
+-- Equal via join commutation: `t ⋈ u` projected to `(t.0, u.1)` vs `u ⋈ t` projected to `(t.0, u.1)`
+#guard equivVerdictOf (last [create "t" ["int", "text"], create "u" ["int", "text"],
+    checkEquivReq
+      (rawQuery (project (join "inner" (scan "t") (scan "u") (bin "eq" (col 0) (col 2)))
+        [col 0, col 3]) 2)
+      (rawQuery (project (join "inner" (scan "u") (scan "t") (bin "eq" (col 0) (col 2)))
+        [col 2, col 1]) 2)])
+  = some "equal"
+
+-- Equal using `primaryKey` constraint via `distinctUnique` (and `unknown` without the constraint)
+#guard equivVerdictOf (last [create "t" ["int", "text"],
+    checkEquivReq (rawQuery (distinct (scan "t")) 2) (rawQuery (scan "t") 2)])
+  = some "unknown"
+#guard equivVerdictOf (last [create "t" ["int", "text"],
+    checkEquivReq (rawQuery (distinct (scan "t")) 2) (rawQuery (scan "t") 2)
+      [cPrimaryKey "t" [0]]])
+  = some "equal"
+
+-- Equal using `unique` constraint (`nullsNotDistinct: true`, and `nullsNotDistinct: false` + `notNull`)
+#guard equivVerdictOf (last [create "t" ["int", "text"],
+    checkEquivReq (rawQuery (distinct (scan "t")) 2) (rawQuery (scan "t") 2)
+      [cUnique "t" [0] true]])
+  = some "equal"
+#guard equivVerdictOf (last [create "t" ["int", "text"],
+    checkEquivReq (rawQuery (distinct (scan "t")) 2) (rawQuery (scan "t") 2)
+      [cUnique "t" [0] false]])
+  = some "unknown"
+#guard equivVerdictOf (last [create "t" ["int", "text"],
+    checkEquivReq (rawQuery (distinct (scan "t")) 2) (rawQuery (scan "t") 2)
+      [cUnique "t" [0] false, cNotNull "t" 0]])
+  = some "equal"
+
+-- Schema mismatch (output types differ)
+#guard last [create "t" ["int", "text"],
+    checkEquivReq (rawQuery (project (scan "t") [col 0]) 1)
+      (rawQuery (project (scan "t") [col 1]) 1)]
+  = r#"{"equiv":{"detail":"output schema mismatch: [int] vs [text]","result":"schemaMismatch","traceA":[],"traceB":[]}}"#
+
+-- Non-equivalent queries return `unknown`
+#guard equivVerdictOf (last [create "t" ["int", "text"],
+    checkEquivReq
+      (rawQuery (filter (scan "t") (bin "eq" (col 0) (int 1))) 2)
+      (rawQuery (filter (scan "t") (bin "eq" (col 0) (int 2))) 2)])
+  = some "unknown"
+
+-- Top-level ORDER BY / LIMIT: matching outer clauses compare inner plans; mismatching return `unknown`
+#guard equivVerdictOf (last [create "t" ["int", "text"],
+    checkEquivReq
+      (rawQuery (filter (scan "t") (bin "and" (bin "eq" (col 0) (int 1)) (bool true))) 2
+        [key 0 false false] (some 5) 0)
+      (rawQuery (filter (scan "t") (bin "eq" (col 0) (int 1))) 2
+        [key 0 false false] (some 5) 0)])
+  = some "equal"
+#guard equivVerdictOf (last [create "t" ["int", "text"],
+    checkEquivReq
+      (rawQuery (scan "t") 2 [key 0 false false] (some 5) 0)
+      (rawQuery (scan "t") 2 [key 0 true false] (some 5) 0)])
+  = some "unknown"
+
+-- Constraint elaboration errors
+#guard last [create "t" ["int", "text"],
+    checkEquivReq (rawQuery (scan "t") 2) (rawQuery (scan "t") 2) [cNotNull "nope" 0]]
+  = fail "unknown table nope"
+#guard last [create "t" ["int", "text"],
+    checkEquivReq (rawQuery (scan "t") 2) (rawQuery (scan "t") 2) [cNotNull "t" 5]]
+  = fail "constraint column 5 of table t is out of range"
+#guard last [create "t" ["int", "text"], create "u" ["int", "text"],
+    checkEquivReq (rawQuery (scan "t") 2) (rawQuery (scan "t") 2)
+      [cForeignKey "u" [0] "t" [0, 1]]]
+  = fail "foreign key on u has 1 columns but references 2 columns of t"
+#guard last [create "t" ["int", "text"], create "u" ["int", "text"],
+    checkEquivReq (rawQuery (scan "t") 2) (rawQuery (scan "t") 2)
+      [cForeignKey "u" [0] "t" [1]]]
+  = fail "foreign key column types do not match between u and t"
 
 end Sqlemma.Tests.Runner

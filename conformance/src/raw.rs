@@ -36,7 +36,7 @@ impl fmt::Display for TypeName {
 }
 
 /// The three components of a PostgreSQL `INTERVAL` on the wire: months, days, and microseconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IntervalParts {
     pub months: i64,

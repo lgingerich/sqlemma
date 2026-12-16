@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import Runner.Falsify.Check
 import Runner.RawPlan
+import Sqlemma.EquivSearch
 
 /-!
 # The wire protocol
@@ -32,7 +33,20 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 21
+def protocolVersion : Nat := 22
+
+/-- A raw (untyped, positional) integrity constraint on base tables in the runner state. -/
+inductive RawConstraint where
+  | notNull (table : String) (col : Nat)
+  | primaryKey (table : String) (cols : List Nat)
+  | unique (table : String) (cols : List Nat) (nullsNotDistinct : Bool)
+  | foreignKey (table : String) (cols : List Nat) (refTable : String) (refCols : List Nat)
+
+/-- Verdict of a `checkEquiv` request. -/
+inductive EquivVerdict where
+  | equal
+  | unknown
+  | schemaMismatch
 
 /-- A request to `sqlemma-run`. -/
 inductive Request where
@@ -54,6 +68,8 @@ inductive Request where
   | falsify (query : RawQuery) (maxRows : Nat) (probes : Option (List String))
   /-- Ask for the name of every registered probe. -/
   | probeNames
+  /-- Check whether two queries are equivalent under the given constraints, with bounded search. -/
+  | checkEquiv (queryA queryB : RawQuery) (constraints : List RawConstraint) (fuel : Nat)
 
 /-- A response to a request. -/
 inductive Response where
@@ -76,8 +92,30 @@ inductive Response where
   | falsified (report : Report)
   /-- The name of every registered probe, in registry order. -/
   | probeNames (names : List String)
+  /-- Result of a `checkEquiv` request, with rewrite traces and an optional diagnostic detail. -/
+  | equiv (result : EquivVerdict) (traceA traceB : List TraceStep) (detail : String)
 
 namespace Decode
+
+/-- Decode a raw integrity constraint. -/
+def constraint (j : Json) : M RawConstraint := do
+  let (k, v) ← single j
+  match k with
+  | "notNull" =>
+    onlyFields "`notNull`" v ["table", "col"]
+    return .notNull (← strField v "table") (← natField v "col")
+  | "primaryKey" =>
+    onlyFields "`primaryKey`" v ["table", "cols"]
+    return .primaryKey (← strField v "table") (← nats (← field v "cols"))
+  | "unique" =>
+    onlyFields "`unique`" v ["table", "cols", "nullsNotDistinct"]
+    return .unique (← strField v "table") (← nats (← field v "cols"))
+      (← boolField v "nullsNotDistinct")
+  | "foreignKey" =>
+    onlyFields "`foreignKey`" v ["table", "cols", "refTable", "refCols"]
+    return .foreignKey (← strField v "table") (← nats (← field v "cols"))
+      (← strField v "refTable") (← nats (← field v "refCols"))
+  | _ => throw s!"unknown constraint `{k}`"
 
 /-- Decode a request, with the fields of its `op` and no other; `fuel` bounds the
 nesting depth of the plan it carries. -/
@@ -112,6 +150,10 @@ def request (fuel : Nat) (j : Json) : M Request := do
       | names => some <$> (← elems names).mapM (·.getStr?)
     return .falsify (← query fuel (← field j "query")) (← natField j "maxRows") probes
   | "probeNames" => only []; pure .probeNames
+  | "checkEquiv" =>
+    only ["queryA", "queryB", "constraints", "fuel"]
+    return .checkEquiv (← query fuel (← field j "queryA")) (← query fuel (← field j "queryB"))
+      (← (← elems (← field j "constraints")).mapM constraint) (← natField j "fuel")
   | _ => throw s!"unknown op `{op}`"
 
 end Decode
@@ -128,6 +170,29 @@ def guaranteeToJson : Guarantee → Json
   | .equiv => "equiv"
   | .refines => "refines"
   | .refinesRemoveErr => "refinesRemoveErr"
+
+/-- The wire name of an equivalence verdict. -/
+def EquivVerdict.toJson : EquivVerdict → Json
+  | .equal => .str "equal"
+  | .unknown => .str "unknown"
+  | .schemaMismatch => .str "schemaMismatch"
+
+/-- The JSON form of a path step, matching `Api/Codec.lean`. -/
+def stepToJson : Step → Json
+  | .input => .str "input"
+  | .left => .str "left"
+  | .right => .str "right"
+  | .bound => .str "bound"
+  | .step => .str "step"
+  | .body => .str "body"
+  | .child idx => Json.mkObj [("child", .num idx)]
+
+/-- The JSON form of a rewrite trace step, matching `Api/Protocol.lean`. -/
+def traceStepToJson (t : TraceStep) : Json :=
+  Json.mkObj [
+    ("rule", .str t.rule),
+    ("path", .arr (t.path.map stepToJson).toArray),
+    ("guarantee", guaranteeToJson t.guarantee)]
 
 /-- One side of a violation: `{"error":null}`, or `{"rows":{"count":…,"sample":[…]}}`. -/
 def Shown.toJson : Shown → Json
@@ -170,5 +235,11 @@ def Response.toJson : Response → Json
   | .fail message => Json.mkObj [("fail", .str message)]
   | .falsified report => Json.mkObj [("falsified", report.toJson)]
   | .probeNames names => Json.mkObj [("probeNames", .arr (names.map Json.str).toArray)]
+  | .equiv result traceA traceB detail =>
+    Json.mkObj [("equiv", Json.mkObj [
+      ("result", result.toJson),
+      ("traceA", .arr (traceA.map traceStepToJson).toArray),
+      ("traceB", .arr (traceB.map traceStepToJson).toArray),
+      ("detail", .str detail)])]
 
 end Sqlemma.Runner

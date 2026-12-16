@@ -127,7 +127,12 @@ def decodeVal : (t : Ty) → Json → DecodeM (Val t)
   | .utf8, j => j.getStr?
   | .decimal128, j => do
     onlyFields "a decimal128 value" j ["coeff", "scale"]
-    pure { coeff := ← reqInt j "coeff", scale := ← reqNat j "scale" }
+    let coeff ← reqInt j "coeff"
+    let scale ← reqNat j "scale"
+    if scale ≤ Decimal128.maxScale && coeff.natAbs ≤ Decimal128.maxCoeff.natAbs then
+      pure { coeff, scale }
+    else
+      throw "decimal128 value is out of range"
   | .date32, j => decodeBoundedInt "date32" Int32.minValue.toInt Int32.maxValue.toInt Int32.ofInt j
   | .timestamp, j => decodeBoundedInt "timestamp" Int64.minValue.toInt Int64.maxValue.toInt Int64.ofInt j
 

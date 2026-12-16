@@ -855,4 +855,27 @@ private def dfTblDataJson : Json :=
   | some j => (j.getObjVal? "error").isOk
   | none => false
 
+-- 9. Codec value and operator bounds validation (M5)
+#guard !(PostgresCodec.decodeVal .time (.num (-1))).isOk
+#guard !(PostgresCodec.decodeVal .time (.num 86400000001)).isOk
+#guard (PostgresCodec.decodeVal .time (.num 0)).isOk
+#guard !(PostgresCodec.decodeVal .date (.num (-999999999999))).isOk
+#guard !(PostgresCodec.decodeVal .timestamp (.num (-99999999999999999999))).isOk
+#guard !(PostgresCodec.decodeVal .timestamptz (.num 99999999999999999999)).isOk
+#guard !(PostgresCodec.decodeVal .numeric (Json.mkObj [("coeff", .num 1), ("scale", .num 20000)])).isOk
+#guard !(PostgresCodec.decodeVal .interval
+  (Json.mkObj [("months", .num 999999999999999), ("days", .num 0), ("usec", .num 0)])).isOk
+#guard !(PostgresCodec.decodeOp
+  (Json.mkObj [("name", .str "castNumeric"), ("p", .num 5), ("s", .num 6)])).isOk
+#guard !(PostgresCodec.decodeOp
+  (Json.mkObj [("name", .str "castNumeric"), ("p", .num 1001), ("s", .num 2)])).isOk
+#guard (PostgresCodec.decodeOp
+  (Json.mkObj [("name", .str "castNumeric"), ("p", .num 5), ("s", .num 2)])).isOk
+#guard !(DataFusionCodec.decodeVal .decimal128
+  (Json.mkObj [("coeff", .num 1), ("scale", .num 100)])).isOk
+#guard !(DataFusionCodec.decodeVal .decimal128
+  (Json.mkObj [("coeff", encodeInt ((10 : Int) ^ 38)), ("scale", .num 0)])).isOk
+#guard (DataFusionCodec.decodeVal .decimal128
+  (Json.mkObj [("coeff", encodeInt ((10 : Int) ^ 38 - 1)), ("scale", .num 38)])).isOk
+
 end Sqlemma.Tests.Api

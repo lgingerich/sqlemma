@@ -354,6 +354,16 @@ def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
   | .text, .timestamptz, (s : String) => some (parseTemporalLit "timestamptz" (parseTimestamptz 0) s)
   | _, _, _ => none
 
+/-- Whether an untyped string literal of type `t` can coerce to `u` via `coerceLit`. -/
+def canCoerceUnknown : Ty → Ty → Bool
+  | .text, .bpchar | .text, .date | .text, .time | .text, .timestamp | .text, .timestamptz => true
+  | _, _ => false
+
+/-- Resolve a `NUMERIC(p, s)` typmod cast operation. -/
+def castNumeric (p s : Nat) : ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
+  if s ≤ p && p ≤ 1000 then pure ⟨[.numeric], .numeric, .castNumeric p s⟩
+  else throw (.fail s!"invalid castNumeric parameters ({p}, {s})")
+
 /-- Numeric promotion rank (`int2 < int4 < int < numeric < float4 < real`), or `none` for
 non-numeric types. -/
 def numRank : Ty → Option Nat
@@ -550,6 +560,7 @@ def resolveFn (fn : String) (args : List (Option Ty)) :
     ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
   match fn, args with
   | "round", [some .float4] | "round", [some .real] => pure ⟨_, _, .roundR1⟩
+  | "round", [none] => throw .untypedNull
   | "round", [_] => pure ⟨_, _, .roundN1⟩
   | "round", [_, _] => pure ⟨_, _, .roundN2⟩
   | "abs", [some .int2] => pure ⟨_, _, .abs2⟩
@@ -558,18 +569,9 @@ def resolveFn (fn : String) (args : List (Option Ty)) :
   | "abs", [some .float4] => pure ⟨_, _, .absF4⟩
   | "abs", [some .real] => pure ⟨_, _, .absR⟩
   | "abs", [some .numeric] => pure ⟨_, _, .absN⟩
-  | "abs", [none] => pure ⟨_, _, .abs⟩
+  | "abs", [none] => throw .untypedNull
   | "upper", [_] => pure ⟨_, _, .upper⟩
   | "lower", [_] => pure ⟨_, _, .lower⟩
-  | fnName, [_] =>
-    if let some rest := fnName.dropPrefix? "cast_numeric:" then
-      match rest.toString.splitOn ":" with
-      | [pStr, sStr] =>
-        match pStr.toNat?, sStr.toNat? with
-        | some p, some s => pure ⟨[.numeric], .numeric, .castNumeric p s⟩
-        | _, _ => throw (.fail s!"invalid cast_numeric parameters `{fnName}`")
-      | _ => throw (.fail s!"invalid cast_numeric parameters `{fnName}`")
-    else throw (.unsupported s!"function {fnName}/1")
   | _, _ => throw (.unsupported s!"function {fn}/{args.length}")
 
 /-- Map a statistical aggregate wire name to its `StatKind`. -/
@@ -651,6 +653,8 @@ def postgres : FrontEnd Sqlemma.Postgres where
   promote := Postgres.promote
   explicitCast := Postgres.explicitCast
   coerceLit := Postgres.coerceLit
+  canCoerceUnknown := Postgres.canCoerceUnknown
+  castNumeric := Postgres.castNumeric
   cmpCommon := Postgres.cmpCommon
   resolveOp := Postgres.resolveOp
   resolveFn := Postgres.resolveFn

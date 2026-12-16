@@ -436,9 +436,14 @@ pub(crate) fn expr_in(
                 ty: ct.ty,
             };
             Ok(match ct.numeric_mod {
-                Some((p, s)) => RawExpr::Call {
-                    func: format!("cast_numeric:{p}:{s}"),
-                    args: vec![raw_cast],
+                Some((p, s)) => RawExpr::CastNumeric {
+                    expr: Box::new(raw_cast),
+                    precision: u32::try_from(p).map_err(|_| {
+                        super::Reject::Unsupported("numeric precision too large".into())
+                    })?,
+                    scale: u32::try_from(s).map_err(|_| {
+                        super::Reject::Unsupported("numeric scale too large".into())
+                    })?,
                 },
                 None => raw_cast,
             })
@@ -1377,8 +1382,9 @@ fn binary(op: &BinaryOperator) -> Result<Binary> {
     }
 }
 
-/// `CASE` as nested `ite`, innermost last; a missing `ELSE` is `NULL`. The simple form
-/// `CASE x WHEN v THEN r` compares with `x = v` (ISO 9075-2, 6.12).
+/// Searched `CASE` as nested `ite`, innermost last; a missing `ELSE` is `NULL`.
+/// The simple form `CASE x WHEN v₁ THEN r₁ ... ELSE e END` is sent as [`RawExpr::SimpleCase`]
+/// so the elaborator unifies `x` with all `WHEN` values to a single comparison type.
 fn case(
     cat: &Catalog,
     scope: &Scope,
@@ -1387,24 +1393,35 @@ fn case(
     conditions: &[CaseWhen],
     else_result: Option<&Expr>,
 ) -> Result<RawExpr> {
-    let operand = operand.map(|o| expr_in(cat, scope, mode, o)).transpose()?;
-    let mut acc = match else_result {
+    let else_raw = match else_result {
         Some(e) => expr_in(cat, scope, mode, e)?,
         None => RawExpr::Null(()),
     };
-    for when in conditions.iter().rev() {
-        let test = expr_in(cat, scope, mode, &when.condition)?;
-        let test = match &operand {
-            Some(o) => RawExpr::Eq(Box::new(o.clone()), Box::new(test)),
-            None => test,
-        };
-        acc = RawExpr::Ite(
-            Box::new(test),
-            Box::new(expr_in(cat, scope, mode, &when.result)?),
-            Box::new(acc),
-        );
+    if let Some(op) = operand {
+        let op_raw = expr_in(cat, scope, mode, op)?;
+        let mut whens = Vec::with_capacity(conditions.len());
+        for when in conditions {
+            let cond = expr_in(cat, scope, mode, &when.condition)?;
+            let res = expr_in(cat, scope, mode, &when.result)?;
+            whens.push((cond, res));
+        }
+        Ok(RawExpr::SimpleCase {
+            operand: Box::new(op_raw),
+            whens,
+            else_result: Box::new(else_raw),
+        })
+    } else {
+        let mut acc = else_raw;
+        for when in conditions.iter().rev() {
+            let test = expr_in(cat, scope, mode, &when.condition)?;
+            acc = RawExpr::Ite(
+                Box::new(test),
+                Box::new(expr_in(cat, scope, mode, &when.result)?),
+                Box::new(acc),
+            );
+        }
+        Ok(acc)
     }
-    Ok(acc)
 }
 
 fn function(cat: &Catalog, scope: &Scope, mode: &mut ExprCtx<'_>, f: &Function) -> Result<RawExpr> {
@@ -1482,12 +1499,12 @@ fn function(cat: &Catalog, scope: &Scope, mode: &mut ExprCtx<'_>, f: &Function) 
         "row" => unsupported("row constructor"),
         "coalesce" => coalesce(raw),
         "nullif" => match <[RawExpr; 2]>::try_from(raw) {
-            // `NULLIF(a, b)` is `CASE WHEN a = b THEN NULL ELSE a END` (ISO 9075-2, 6.12).
-            Ok([a, b]) => Ok(RawExpr::Ite(
-                Box::new(RawExpr::Eq(Box::new(a.clone()), Box::new(b))),
-                Box::new(RawExpr::Null(())),
-                Box::new(a),
-            )),
+            // `NULLIF(a, b)` is sent as `RawExpr::NullIf` so the elaborator unifies `(a, b)` once
+            // before lowering to `CASE WHEN a = b THEN NULL ELSE a END`.
+            Ok([a, b]) => Ok(RawExpr::NullIf {
+                left: Box::new(a),
+                right: Box::new(b),
+            }),
             Err(raw) => unsupported(format!("function nullif/{}", raw.len())),
         },
         // Any other function goes to the runner by name, which never resolves it to an

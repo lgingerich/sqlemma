@@ -139,12 +139,30 @@ pub enum RawExpr {
         expr: Box<RawExpr>,
         ty: TypeName,
     },
+    /// A `NUMERIC(precision, scale)` typmod cast (rounding and overflow check).
+    CastNumeric {
+        expr: Box<RawExpr>,
+        precision: u32,
+        scale: u32,
+    },
     And(Box<RawExpr>, Box<RawExpr>),
     Or(Box<RawExpr>, Box<RawExpr>),
     Not(Box<RawExpr>),
     Ite(Box<RawExpr>, Box<RawExpr>, Box<RawExpr>),
     Coalesce(Box<RawExpr>, Box<RawExpr>),
     IsNull(Box<RawExpr>),
+    /// `NULLIF(left, right)`: elaborated with a shared type between `=` and the `ELSE` branch.
+    NullIf {
+        left: Box<RawExpr>,
+        right: Box<RawExpr>,
+    },
+    /// Simple `CASE operand WHEN w₁ THEN t₁ ... ELSE else_result END`.
+    SimpleCase {
+        operand: Box<RawExpr>,
+        whens: Vec<(RawExpr, RawExpr)>,
+        #[serde(rename = "elseResult")]
+        else_result: Box<RawExpr>,
+    },
     Eq(Box<RawExpr>, Box<RawExpr>),
     NotDistinct(Box<RawExpr>, Box<RawExpr>),
     /// `expr IN (list)`, a derived form (SPEC.md §4.2) the runner expands into `=` and `OR`
@@ -246,15 +264,28 @@ impl RawExpr {
             RawExpr::Op { args, .. } | RawExpr::Call { args, .. } => {
                 args.iter().any(|a| a.refs_rel(target))
             }
-            RawExpr::Cast { expr: a, .. } | RawExpr::Not(a) | RawExpr::IsNull(a) => {
-                a.refs_rel(target)
-            }
+            RawExpr::Cast { expr: a, .. }
+            | RawExpr::CastNumeric { expr: a, .. }
+            | RawExpr::Not(a)
+            | RawExpr::IsNull(a) => a.refs_rel(target),
             RawExpr::And(a, b)
             | RawExpr::Or(a, b)
             | RawExpr::Coalesce(a, b)
             | RawExpr::Eq(a, b)
-            | RawExpr::NotDistinct(a, b) => a.refs_rel(target) || b.refs_rel(target),
+            | RawExpr::NotDistinct(a, b)
+            | RawExpr::NullIf { left: a, right: b } => a.refs_rel(target) || b.refs_rel(target),
             RawExpr::Ite(a, b, c) => a.refs_rel(target) || b.refs_rel(target) || c.refs_rel(target),
+            RawExpr::SimpleCase {
+                operand,
+                whens,
+                else_result,
+            } => {
+                operand.refs_rel(target)
+                    || whens
+                        .iter()
+                        .any(|(w, t)| w.refs_rel(target) || t.refs_rel(target))
+                    || else_result.refs_rel(target)
+            }
             RawExpr::InList { expr: a, list } => {
                 a.refs_rel(target) || list.iter().any(|x| x.refs_rel(target))
             }
@@ -273,14 +304,18 @@ impl RawExpr {
                     a.walk(frames, f);
                 }
             }
-            RawExpr::Cast { expr: a, .. } | RawExpr::Not(a) | RawExpr::IsNull(a) => {
+            RawExpr::Cast { expr: a, .. }
+            | RawExpr::CastNumeric { expr: a, .. }
+            | RawExpr::Not(a)
+            | RawExpr::IsNull(a) => {
                 a.walk(frames, f);
             }
             RawExpr::And(a, b)
             | RawExpr::Or(a, b)
             | RawExpr::Coalesce(a, b)
             | RawExpr::Eq(a, b)
-            | RawExpr::NotDistinct(a, b) => {
+            | RawExpr::NotDistinct(a, b)
+            | RawExpr::NullIf { left: a, right: b } => {
                 a.walk(frames, f);
                 b.walk(frames, f);
             }
@@ -288,6 +323,18 @@ impl RawExpr {
                 a.walk(frames, f);
                 b.walk(frames, f);
                 c.walk(frames, f);
+            }
+            RawExpr::SimpleCase {
+                operand,
+                whens,
+                else_result,
+            } => {
+                operand.walk(frames, f);
+                for (w, t) in whens {
+                    w.walk(frames, f);
+                    t.walk(frames, f);
+                }
+                else_result.walk(frames, f);
             }
             RawExpr::InList { expr, list } => {
                 expr.walk(frames, f);
@@ -325,14 +372,18 @@ impl RawExpr {
                     a.walk_mut(frames, f);
                 }
             }
-            RawExpr::Cast { expr: a, .. } | RawExpr::Not(a) | RawExpr::IsNull(a) => {
+            RawExpr::Cast { expr: a, .. }
+            | RawExpr::CastNumeric { expr: a, .. }
+            | RawExpr::Not(a)
+            | RawExpr::IsNull(a) => {
                 a.walk_mut(frames, f);
             }
             RawExpr::And(a, b)
             | RawExpr::Or(a, b)
             | RawExpr::Coalesce(a, b)
             | RawExpr::Eq(a, b)
-            | RawExpr::NotDistinct(a, b) => {
+            | RawExpr::NotDistinct(a, b)
+            | RawExpr::NullIf { left: a, right: b } => {
                 a.walk_mut(frames, f);
                 b.walk_mut(frames, f);
             }
@@ -340,6 +391,18 @@ impl RawExpr {
                 a.walk_mut(frames, f);
                 b.walk_mut(frames, f);
                 c.walk_mut(frames, f);
+            }
+            RawExpr::SimpleCase {
+                operand,
+                whens,
+                else_result,
+            } => {
+                operand.walk_mut(frames, f);
+                for (w, t) in whens {
+                    w.walk_mut(frames, f);
+                    t.walk_mut(frames, f);
+                }
+                else_result.walk_mut(frames, f);
             }
             RawExpr::InList { expr, list } => {
                 expr.walk_mut(frames, f);

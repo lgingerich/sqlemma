@@ -93,6 +93,8 @@ inductive RawExpr where
   | call (fn : String) (args : List RawExpr)
   /-- An explicit cast `CAST(expr AS ty)` (or PostgreSQL `expr::ty`) to a canonical type name. -/
   | cast (expr : RawExpr) (ty : String)
+  /-- A `NUMERIC(precision, scale)` typmod cast (rounding and overflow check). -/
+  | castNumeric (expr : RawExpr) (precision scale : Nat)
   /-- The remaining forms are those of `Expr` (`Core/Plan.lean`), untyped. -/
   | conn (c : Connective) (a b : RawExpr)
   | cmp (c : Comparison) (a b : RawExpr)
@@ -100,6 +102,11 @@ inductive RawExpr where
   | ite (c a b : RawExpr)
   | coalesce (a b : RawExpr)
   | isNull (a : RawExpr)
+  /-- `NULLIF(left, right)`: elaborates both operands to a shared type before lowering to `ite`. -/
+  | nullIf (left right : RawExpr)
+  /-- Simple `CASE operand WHEN w₁ THEN t₁ ... ELSE elseResult END`: unifies `operand` with all
+  `WHEN` values to a single comparison type and all `THEN`/`ELSE` branches to a single result type. -/
+  | simpleCase (operand : RawExpr) (whens : List (RawExpr × RawExpr)) (elseResult : RawExpr)
   /-- `x IN (a, b, ...)`, a derived form of `SPEC.md` §4.2: the elaborator expands it
   into `=` and `or`, typing the list as PostgreSQL does (`Runner/Elaborate.lean`). -/
   | inList (x : RawExpr) (items : List RawExpr)
@@ -155,12 +162,19 @@ def RawExpr.readsFrame (depth : Nat) : RawExpr → Bool
   | .col d _ => d == depth
   | .lit _ _ | .null => false
   | .op _ args | .call _ args => RawExpr.readsFrameList depth args
-  | .cast a _ | .not a | .isNull a => a.readsFrame depth
-  | .conn _ a b | .cmp _ a b | .coalesce a b => a.readsFrame depth || b.readsFrame depth
+  | .cast a _ | .castNumeric a _ _ | .not a | .isNull a => a.readsFrame depth
+  | .conn _ a b | .cmp _ a b | .coalesce a b | .nullIf a b => a.readsFrame depth || b.readsFrame depth
   | .ite c a b => c.readsFrame depth || a.readsFrame depth || b.readsFrame depth
+  | .simpleCase op whens els =>
+    op.readsFrame depth || RawExpr.readsFramePairs depth whens || els.readsFrame depth
   | .inList x items => x.readsFrame depth || RawExpr.readsFrameList depth items
   | .scalar _ p => p.readsFrame depth
   | .quant _ p e => p.readsFrame depth || e.readsFrame (depth + 1)
+
+/-- Whether some expression in a list of `(when, then)` pairs reads the row frame `depth` frames out. -/
+def RawExpr.readsFramePairs (depth : Nat) : List (RawExpr × RawExpr) → Bool
+  | [] => false
+  | (w, t) :: rest => w.readsFrame depth || t.readsFrame depth || RawExpr.readsFramePairs depth rest
 
 /-- Whether some expression of a list reads the row frame `depth` frames out. -/
 def RawExpr.readsFrameList (depth : Nat) : List RawExpr → Bool
@@ -372,6 +386,20 @@ def expr : Nat → Json → M RawExpr
     | "cast" =>
       onlyFields "`cast`" v ["expr", "ty"]
       return .cast (← sub (← field v "expr")) (← strField v "ty")
+    | "castNumeric" =>
+      onlyFields "`castNumeric`" v ["expr", "precision", "scale"]
+      return .castNumeric (← sub (← field v "expr")) (← natField v "precision") (← natField v "scale")
+    | "nullIf" =>
+      onlyFields "`nullIf`" v ["left", "right"]
+      return .nullIf (← sub (← field v "left")) (← sub (← field v "right"))
+    | "simpleCase" =>
+      onlyFields "`simpleCase`" v ["operand", "whens", "elseResult"]
+      let rawWhens ← elems (← field v "whens")
+      let whens ← rawWhens.mapM fun w => do
+        match ← elems w with
+        | [c, t] => pure (← sub c, ← sub t)
+        | _ => throw "`simpleCase` when entry expects a 2-element array"
+      return .simpleCase (← sub (← field v "operand")) whens (← sub (← field v "elseResult"))
     | "inList" =>
       onlyFields "`inList`" v ["expr", "list"]
       return .inList (← sub (← field v "expr")) (← (← elems (← field v "list")).mapM sub)

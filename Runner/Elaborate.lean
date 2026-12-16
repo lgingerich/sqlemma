@@ -99,6 +99,9 @@ structure FrontEnd (D : Dialect) where
   promote : (t u : D.Ty) → Option (D.Op [t] u)
   explicitCast : (t u : D.Ty) → Option (D.Op [t] u)
   coerceLit : (t u : D.Ty) → D.Val t → Option (ElabM (D.Val u)) := fun _ _ _ => none
+  canCoerceUnknown : D.Ty → D.Ty → Bool := fun _ _ => false
+  castNumeric : Nat → Nat → ElabM ((args : List D.Ty) × (ret : D.Ty) × D.Op args ret) :=
+    fun _ _ => throw (.unsupported "castNumeric")
   cmpCommon : D.Ty → D.Ty → Option D.Ty := fun _ _ => none
   resolveOp : Resolver D
   resolveFn : Resolver D
@@ -182,6 +185,53 @@ def relVarAt : (Γ : Ctx D) → Nat → Option (Σ s, RelVar Γ s)
 def typeOf? {Γ : Ctx D} : Option (TypedExpr D Γ) → Option D.Ty :=
   Option.map (·.ty)
 
+/-- Inferred type of a column or expression slot, tracking whether every non-null
+expression contributing to it so far was an untyped string literal (`isUnknown = true`). -/
+structure TypeHint (D : Dialect) where
+  ty : D.Ty
+  isUnknown : Bool := false
+
+/-- The `TypeHint` of an elaborated operand, if it has one. -/
+def typeHint? {Γ : Ctx D} : Option (TypedExpr D Γ) → Option (TypeHint D) :=
+  Option.map fun e => { ty := e.ty, isUnknown := e.isUnknownLit }
+
+/-- Combine two `TypeHint`s, preferring a concrete type `t` over an untyped string literal
+when `fe.canCoerceUnknown` allows coercing the literal to `t` (matching PostgreSQL's
+`unknown` literal resolution in `select_common_type`). -/
+def mergeTypeHint (a b : TypeHint D)
+    (override : D.Ty → D.Ty → Option D.Ty := fun _ _ => none) : Option (TypeHint D) :=
+  if a.ty = b.ty then
+    some { ty := a.ty, isUnknown := a.isUnknown && b.isUnknown }
+  else if !a.isUnknown && b.isUnknown && fe.canCoerceUnknown b.ty a.ty then
+    some a
+  else if a.isUnknown && !b.isUnknown && fe.canCoerceUnknown a.ty b.ty then
+    some b
+  else
+    (override a.ty b.ty <|> commonType fe a.ty b.ty).map fun c => { ty := c, isUnknown := false }
+
+/-- Resolve a `TypeHint` against an optional concrete `expected` type: if the hint is an
+untyped string literal and `expected` is a type it can coerce to, choose `expected`. -/
+def resolveHintWithExpected (h : TypeHint D) (expected : Option D.Ty) : TypeHint D :=
+  match expected with
+  | some u =>
+    if h.isUnknown && h.ty ≠ u && fe.canCoerceUnknown h.ty u then
+      { ty := u, isUnknown := false }
+    else h
+  | none => h
+
+/-- Unify a list of optional `TypeHint`s via `mergeTypeHint`, skipping `none` (untyped `NULL`).
+Throws `castError` if two non-null hints are incompatible. -/
+def unifyTypeHints (override : D.Ty → D.Ty → Option D.Ty := fun _ _ => none)
+    (hs : List (Option (TypeHint D))) : ElabM (Option (TypeHint D)) :=
+  hs.foldlM (init := none) fun acc o =>
+    match acc, o with
+    | acc, none => pure acc
+    | none, some h => pure (some h)
+    | some a, some b =>
+      match mergeTypeHint fe a b override with
+      | some c => pure (some c)
+      | none => throw (castError fe b.ty a.ty)
+
 /-- Two operands that must share a type (the branches of `ite` and `coalesce`, the
 sides of a comparison). Typed operands are widened to `override` (when provided) or
 `commonType` / `coerceLit`; an untyped-`NULL` operand takes the other's type; if both
@@ -249,14 +299,14 @@ def atType {Γ : Ctx D} (u : D.Ty) (e : Option D.Ty → ElabM (TypedExpr D Γ)) 
   | some v => coerce fe u v
   | none => coerce fe u (← e (some u))
 
-/-- The common type of some operands under `commonType`, or `none` if two of them
-have none; `D.boolTy` if every operand is an untyped `NULL`. -/
+/-- The common type of some operands under `mergeTypeHint` (preserving `isUnknownLit`), or
+`none` if two of them have none; `D.boolTy` if every operand is an untyped `NULL`. -/
 def commonTypeOf {Γ : Ctx D} (es : List (Option D.Ty → ElabM (TypedExpr D Γ))) :
     ElabM (Option D.Ty) := do
-  let ts ← es.filterMapM fun e => return typeOf? (← typed? (e none))
-  match ts with
+  let hs ← es.filterMapM fun e => return typeHint? (← typed? (e none))
+  match hs with
   | [] => pure (some D.boolTy)
-  | t :: rest => pure (rest.foldlM (commonType fe) t)
+  | h :: rest => pure ((rest.foldlM (mergeTypeHint fe) h).map (·.ty))
 
 /-- `x IN (a, b, …)` as Kleene `or` over `x = a`, `x = b`, … (`SPEC.md` §4.2;
 PostgreSQL manual §9.25.1, "a shorthand notation for `x = a OR x = b OR …`").
@@ -294,27 +344,29 @@ def toExprs {Γ : Ctx D} : List (TypedExpr D Γ) → (Σ ts, Exprs D Γ ts)
   | [] => ⟨[], .nil⟩
   | e :: es => let ⟨_, es⟩ := toExprs es; ⟨_, .cons e.expr es⟩
 
-/-- Combine the inferred types of column `i` across `rows` via `commonType`. -/
+/-- Combine the inferred types of column `i` across `rows` via `mergeTypeHint`,
+preserving `isUnknownLit` so untyped string literals coerce to `bpchar`/temporal types. -/
 def commonColType {Γ : Ctx D} (rows : List (List (Option (TypedExpr D Γ)))) (i : Nat) :
-    ElabM (Option D.Ty) :=
+    ElabM (Option (TypeHint D)) :=
   rows.foldlM (init := none) fun acc r =>
-    match acc, typeOf? r[i]?.join with
+    match acc, typeHint? r[i]?.join with
     | acc, none => pure acc
-    | none, some t => pure (some t)
+    | none, some h => pure (some h)
     | some a, some b =>
-      match commonType fe a b with
+      match mergeTypeHint fe a b with
       | some c => pure (some c)
-      | none => throw (castError fe b a)
+      | none => throw (castError fe b.ty a.ty)
 
 /-- The type of each column of `values`: the common supertype of the column's
-typed cells, falling back to `expected[i]` when every cell in the column is an
-untyped `NULL`. -/
+typed cells (resolving all-unknown columns against `expected[i]` when applicable),
+falling back to `expected[i]` when every cell in the column is an untyped `NULL`. -/
 def valuesSchema {Γ : Ctx D} (expected : List (Option D.Ty))
     (rows : List (List (Option (TypedExpr D Γ)))) (arity : Nat) : ElabM (Schema D) :=
   (List.range arity).mapM fun i => do
-    match (← commonColType fe rows i).or expected[i]?.join with
-    | some t => pure t
-    | none => throw .untypedNull
+    match ← commonColType fe rows i, expected[i]?.join with
+    | some h, exp => pure (resolveHintWithExpected fe h exp).ty
+    | none, some t => pure t
+    | none, none => throw .untypedNull
 
 /-- The common schema of two set-operation sides, column by column via
 `commonType`. -/
@@ -331,21 +383,21 @@ where
       | none => throw (castError fe u t)
     | sl, sr => throw (.fail s!"set operation sides have {sl.length} and {sr.length} columns")
 
-/-- Merge two per-column optional type lists via `commonType`, keeping whichever side
+/-- Merge two per-column optional `TypeHint` lists via `mergeTypeHint`, keeping whichever side
 is known when the other is an untyped `NULL`. -/
-def mergeExpected (tl tr : List (Option D.Ty)) : ElabM (List (Option D.Ty)) := do
+def mergeExpected (tl tr : List (Option (TypeHint D))) : ElabM (List (Option (TypeHint D))) := do
   unless tl.length = tr.length do
     throw (.fail s!"set operation sides have {tl.length} and {tr.length} columns")
   go tl tr
 where
-  go : List (Option D.Ty) → List (Option D.Ty) → ElabM (List (Option D.Ty))
+  go : List (Option (TypeHint D)) → List (Option (TypeHint D)) → ElabM (List (Option (TypeHint D)))
     | [], [] => pure []
     | none :: tl, u :: tr => return u :: (← go tl tr)
     | t :: tl, none :: tr => return t :: (← go tl tr)
     | some t :: tl, some u :: tr =>
-      match commonType fe t u with
+      match mergeTypeHint fe t u with
       | some c => return some c :: (← go tl tr)
-      | none => throw (castError fe u t)
+      | none => throw (castError fe u.ty t.ty)
     | tl, tr => throw (.fail s!"set operation sides have {tl.length} and {tr.length} columns")
 
 /-- Projection expressions widening each column of `fromS` to the corresponding
@@ -461,7 +513,10 @@ def aggInputExpected (group : Option (List Nat)) (calls : List RawAggCall)
           match fromMinMax with
           | some t => some t
           | none =>
-            if calls.any fun c => c.op == "count" && c.args == [idx] then some D.boolTy
+            if !gCols.contains idx &&
+               !(calls.any fun c => (c.op == "min" || c.op == "max") && c.args.contains idx) &&
+               calls.any fun c => c.op == "count" && c.args == [idx] then
+              some D.boolTy
             else none
 
 variable (tables : String → Option (Schema D))
@@ -477,9 +532,16 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
   | .col d i, _ => match varAt Γ d i with
     | some ⟨t, v⟩ => pure { ty := t, expr := .var v }
     | none => throw (.fail s!"column {d}.{i} is out of range")
-  | .lit ty v, _ => do
+  | .lit ty v, expected => do
     let t ← fe.ty ty
-    return { ty := t, expr := .lit (some (← fe.lit t v)), isUnknownLit := ty == "text" }
+    let val ← fe.lit t v
+    let isUnk := ty == "text"
+    if isUnk then
+      if let some u := expected then
+        if t ≠ u then
+          if let some res := fe.coerceLit t u val then
+            return { ty := u, expr := .lit (some (← res)), isUnknownLit := false }
+    return { ty := t, expr := .lit (some val), isUnknownLit := isUnk }
   | .null, some t => pure { ty := t, expr := .lit none }
   | .null, none => throw .untypedNull
   | .op name args, _ => do
@@ -504,6 +566,15 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
     match ← typed? (elabExpr Γ inner none) with
     | some e => return { ty := target, expr := ← castExpr fe target e }
     | none => return { ty := target, expr := ← castExpr fe target (← elabExpr Γ inner (some target)) }
+  | .castNumeric inner p s, _ => do
+    let ⟨ts, ret, op⟩ ← fe.castNumeric p s
+    match ts, op with
+    | [t], op =>
+      let e ← match ← typed? (elabExpr Γ inner none) with
+        | some v => coerce fe t v
+        | none => coerce fe t (← elabExpr Γ inner (some t))
+      return { ty := ret, expr := .call op (.cons e .nil) }
+    | ts, _ => throw (.fail s!"expected 1 argument for castNumeric, got {ts.length}")
   | .conn c a b, _ => do
     let a ← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))
     let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
@@ -526,6 +597,32 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
       | some v => pure v
       | none => elabExpr Γ a (some D.boolTy)
     pure { ty := D.boolTy, expr := .isNull a.expr }
+  | .nullIf a b, expected => do
+    let ⟨t, va, vb⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected fe.cmpCommon
+    pure { ty := t, expr := .ite (.eq va vb) (.lit none) va }
+  | .simpleCase op whens els, expected => do
+    let opRes ← typed? (elabExpr Γ op none)
+    let whenConds ← elabWhenConds Γ whens
+    let cmpHint ← unifyTypeHints fe fe.cmpCommon (typeHint? opRes :: whenConds.map typeHint?)
+    let cmpTy := (cmpHint.map (·.ty)).getD D.boolTy
+    let op' ← match opRes with
+      | some v => coerce fe cmpTy v
+      | none => coerce fe cmpTy (← elabExpr Γ op (some cmpTy))
+    let ws' ← fitWhenConds Γ cmpTy whens whenConds
+    let whenResults ← elabWhenResults Γ whens
+    let elsRes ← typed? (elabExpr Γ els none)
+    let resHint ← unifyTypeHints fe (fun _ _ => none) (whenResults.map typeHint? ++ [typeHint? elsRes])
+    let resTy ← match resHint with
+      | some h => pure (resolveHintWithExpected fe h expected).ty
+      | none => match expected with
+        | some u => pure u
+        | none => throw .untypedNull
+    let ts' ← fitWhenResults Γ resTy whens whenResults
+    let els' ← match elsRes with
+      | some v => coerce fe resTy v
+      | none => coerce fe resTy (← elabExpr Γ els (some resTy))
+    let expr := (ws'.zip ts').foldr (fun (w, t) acc => .ite (.eq op' w) t acc) els'
+    pure { ty := resTy, expr }
   | .scalar mode q, expected => do
     let ⟨s, p⟩ ← elabPlan Γ [expected] q
     match s, p with
@@ -543,6 +640,36 @@ def elabArgs (Γ : Ctx D) : List RawExpr → ElabM (List (Option (TypedExpr D Γ
   | e :: es => do
     let x ← typed? (elabExpr Γ e none)
     return x :: (← elabArgs Γ es)
+
+/-- Elaborate the `WHEN` condition expressions of a `simpleCase`. -/
+def elabWhenConds (Γ : Ctx D) : List (RawExpr × RawExpr) → ElabM (List (Option (TypedExpr D Γ)))
+  | [] => pure []
+  | (w, _) :: rest => return (← typed? (elabExpr Γ w none)) :: (← elabWhenConds Γ rest)
+
+/-- Elaborate the `THEN` result expressions of a `simpleCase`. -/
+def elabWhenResults (Γ : Ctx D) : List (RawExpr × RawExpr) → ElabM (List (Option (TypedExpr D Γ)))
+  | [] => pure []
+  | (_, t) :: rest => return (← typed? (elabExpr Γ t none)) :: (← elabWhenResults Γ rest)
+
+/-- Fit the `WHEN` condition expressions of a `simpleCase` to the unified comparison type `u`. -/
+def fitWhenConds (Γ : Ctx D) (u : D.Ty) : List (RawExpr × RawExpr) →
+    List (Option (TypedExpr D Γ)) → ElabM (List (Expr D Γ u))
+  | [], [] => pure []
+  | (w, _) :: rest, none :: es =>
+    return (← coerce fe u (← elabExpr Γ w (some u))) :: (← fitWhenConds Γ u rest es)
+  | _ :: rest, some e :: es =>
+    return (← coerce fe u e) :: (← fitWhenConds Γ u rest es)
+  | _, _ => throw (.fail "simpleCase condition count mismatch")
+
+/-- Fit the `THEN` result expressions of a `simpleCase` to the unified result type `u`. -/
+def fitWhenResults (Γ : Ctx D) (u : D.Ty) : List (RawExpr × RawExpr) →
+    List (Option (TypedExpr D Γ)) → ElabM (List (Expr D Γ u))
+  | [], [] => pure []
+  | (_, t) :: rest, none :: es =>
+    return (← coerce fe u (← elabExpr Γ t (some u))) :: (← fitWhenResults Γ u rest es)
+  | _ :: rest, some e :: es =>
+    return (← coerce fe u e) :: (← fitWhenResults Γ u rest es)
+  | _, _ => throw (.fail "simpleCase result count mismatch")
 
 /-- The items of `IN (list)` for `inList`: each item's elaborator, and whether it
 reads the current row. -/
@@ -588,31 +715,33 @@ def elabProjection (Γ : Ctx D) (expected : List (Option D.Ty)) (i : Nat) :
     let x ← elabExpr Γ e expected[i]?.join
     return x :: (← elabProjection Γ expected (i + 1) es)
 
-/-- Infer each projection expression's type, returning `none` for untyped `NULL`s. -/
+/-- Infer each projection expression's `TypeHint`, returning `none` for untyped `NULL`s. -/
 def elabProjTypes (Γ : Ctx D) (expected : List (Option D.Ty)) (i : Nat) :
-    List RawExpr → ElabM (List (Option D.Ty))
+    List RawExpr → ElabM (List (Option (TypeHint D)))
   | [] => pure []
   | e :: es => do
     let x ← typed? (elabExpr Γ e expected[i]?.join)
-    return typeOf? x :: (← elabProjTypes Γ expected (i + 1) es)
+    return typeHint? x :: (← elabProjTypes Γ expected (i + 1) es)
 
 /-- Convert a wire dependent join kind to Core's `DepKind`. -/
 def RawDepKind.toDepKind : RawDepKind → DepKind
   | .inner => .inner
   | .left => .left
 
-/-- Infer known output column types for a plan that may contain untyped `NULL`s in
-some columns (for example complementary `NULL` columns across `GROUPING SETS` or
-`UNION ALL` branches). -/
+/-- Infer known output column `TypeHint`s for a plan that may contain untyped `NULL`s or
+untyped string literals in some columns (for example complementary `NULL` columns across
+`GROUPING SETS` or `UNION ALL` branches, or `bpchar` paired with string literals). -/
 def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
-    RawPlan → ElabM (List (Option D.Ty))
+    RawPlan → ElabM (List (Option (TypeHint D)))
   | .scan name => match tables name with
-    | some s => pure (s.map some)
+    | some s => pure (s.map fun t => some { ty := t, isUnknown := false })
     | none => throw (.fail s!"unknown table {name}")
   | .values arity rawRows => do
     let rows ← elabRowArgs Γ arity rawRows
     (List.range arity).mapM fun i => do
-      pure ((← commonColType fe rows i).or expected[i]?.join)
+      match ← commonColType fe rows i, expected[i]?.join with
+      | some h, exp => pure (some (resolveHintWithExpected fe h exp))
+      | none, exp => pure (exp.map fun t => { ty := t, isUnknown := false })
   | .filter input _ | .distinct input | .limit input _ _ _ =>
     elabPlanTypes Γ expected input
   | .project input exprs => do
@@ -621,11 +750,11 @@ def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
   | .join kind left right _ => do
     let ⟨a, _⟩ ← elabPlan Γ expected left
     let ⟨b, _⟩ ← elabPlan Γ (expected.drop a.length) right
-    pure ((kind.out D a b).map some)
+    pure ((kind.out D a b).map fun t => some { ty := t, isUnknown := false })
   | .depJoin kind left right _ => do
     let ⟨a, _⟩ ← elabPlan Γ expected left
     let ⟨b, _⟩ ← elabPlan (.row a :: Γ) (expected.drop a.length) right
-    pure ((kind.toDepKind.toJoin.out D a b).map some)
+    pure ((kind.toDepKind.toJoin.out D a b).map fun t => some { ty := t, isUnknown := false })
   | .setOp _ _ left right => do
     let tl ← elabPlanTypes Γ expected left
     let tr ← elabPlanTypes Γ expected right
@@ -635,14 +764,14 @@ def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
     let ⟨s, _⟩ ← elabPlan Γ inExpected input
     let ⟨as, _⟩ ← elabAggCalls fe s calls
     match group with
-    | none => pure (as.map some)
+    | none => pure (as.map fun t => some { ty := t, isUnknown := false })
     | some gs =>
       let ⟨ks, _⟩ ← colsAt s gs
-      pure ((ks ++ as).map some)
+      pure ((ks ++ as).map fun t => some { ty := t, isUnknown := false })
   | .window input calls => do
     let ⟨s, _⟩ ← elabPlan Γ expected input
     let ⟨ws, _⟩ ← elabWinCalls fe s calls
-    pure ((s ++ ws).map some)
+    pure ((s ++ ws).map fun t => some { ty := t, isUnknown := false })
   | .letRel bound body => do
     let ⟨a, _⟩ ← elabPlan Γ [] bound
     elabPlanTypes (.rel a :: Γ) expected body
@@ -650,7 +779,7 @@ def elabPlanTypes (Γ : Ctx D) (expected : List (Option D.Ty)) :
     let ⟨a, _⟩ ← elabPlan Γ [] base
     elabPlanTypes (.rel a :: Γ) expected body
   | .relRef depth => match relVarAt Γ depth with
-    | some ⟨s, _⟩ => pure (s.map some)
+    | some ⟨s, _⟩ => pure (s.map fun t => some { ty := t, isUnknown := false })
     | none => throw (.fail s!"relation {depth} is out of range")
 
 /-- Elaborate a plan in context `Γ`, given the tables' schemas. `expected` holds an
@@ -692,7 +821,8 @@ def elabPlan (Γ : Ctx D) (expected : List (Option D.Ty)) (p : RawPlan)
     -- retry recursion on nested `UNION ALL` chains with complementary `NULL` columns,
     -- e.g. `GROUPING SETS`), then elaborate every branch with the merged expected schema.
     let merged ← if inferSetOp then
-      mergeExpected fe (← elabPlanTypes Γ expected left) (← elabPlanTypes Γ expected right)
+      let hints ← mergeExpected fe (← elabPlanTypes Γ expected left) (← elabPlanTypes Γ expected right)
+      pure (hints.map (Option.map (·.ty)))
     else
       pure expected
     let ⟨sl, l⟩ ← elabPlan Γ merged left false

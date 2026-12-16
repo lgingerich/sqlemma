@@ -94,15 +94,31 @@ def decodeVal : (t : Ty) → Json → DecodeM (Val t)
     | .str s => throw s!"unknown numeric special value `{s}`"
     | .obj _ => do
       onlyFields "a numeric value" j ["coeff", "scale"]
-      pure (.finite (← reqInt j "coeff") (← reqNat j "scale"))
+      let n : Numeric := .finite (← reqInt j "coeff") (← reqNat j "scale")
+      if isValidNumeric n then pure n
+      else throw "numeric value is out of range"
     | _ => throw "expected a numeric object or special string"
-  | .date, j => j.getInt?
-  | .time, j => j.getInt?
-  | .timestamp, j => j.getInt?
-  | .timestamptz, j => j.getInt?
+  | .date, j => do
+    let d ← j.getInt?
+    if isValidDate d then pure d
+    else throw s!"date value {d} is out of range"
+  | .time, j => do
+    let t ← j.getInt?
+    if isValidTime t then pure t
+    else throw s!"time value {t} is out of range"
+  | .timestamp, j => do
+    let ts ← j.getInt?
+    if isValidTimestamp ts then pure ts
+    else throw s!"timestamp value {ts} is out of range"
+  | .timestamptz, j => do
+    let ts ← j.getInt?
+    if isValidTimestamp ts then pure ts
+    else throw s!"timestamptz value {ts} is out of range"
   | .interval, j => do
     onlyFields "an interval value" j ["months", "days", "usec"]
-    pure { months := ← reqInt j "months", days := ← reqInt j "days", usec := ← reqInt j "usec" }
+    let iv : Interval := { months := ← reqInt j "months", days := ← reqInt j "days", usec := ← reqInt j "usec" }
+    if isValidInterval iv then pure iv
+    else throw "interval value is out of range"
 
 /-- Encode a `DatePart`. -/
 def encodeDatePart : DatePart → Json
@@ -341,7 +357,12 @@ def decodeOp (j : Json) : DecodeM (Σ ts t, Op ts t) := do
   | "numericToInt4" => only []; pure ⟨_, _, .numericToInt4⟩
   | "numericToInt" => only []; pure ⟨_, _, .numericToInt⟩
   | "realToNumeric" => only []; pure ⟨_, _, .realToNumeric⟩
-  | "castNumeric" => only ["p", "s"]; pure ⟨_, _, .castNumeric (← reqNat j "p") (← reqNat j "s")⟩
+  | "castNumeric" =>
+    only ["p", "s"]
+    let p ← reqNat j "p"
+    let s ← reqNat j "s"
+    if s ≤ p && p ≤ 1000 then pure ⟨_, _, .castNumeric p s⟩
+    else throw s!"castNumeric precision/scale ({p}, {s}) is out of range"
   | "dateToTimestamp" => only []; pure ⟨_, _, .dateToTimestamp⟩
   | "timestampToDate" => only []; pure ⟨_, _, .timestampToDate⟩
   | "dateAddInterval" => only []; pure ⟨_, _, .dateAddInterval⟩

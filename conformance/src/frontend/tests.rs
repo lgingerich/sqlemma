@@ -286,7 +286,19 @@ fn case_desugars_to_nested_ite() {
     );
     assert_eq!(
         expr_of("CASE a WHEN 1 THEN b ELSE c END"),
-        RawExpr::Ite(b(eq(c(0), int(1))), b(c(1)), b(c(2)))
+        RawExpr::SimpleCase {
+            operand: b(c(0)),
+            whens: vec![(int(1), c(1))],
+            else_result: b(c(2)),
+        }
+    );
+    assert_eq!(
+        expr_of("CASE a WHEN 1 THEN b WHEN 2 THEN c END"),
+        RawExpr::SimpleCase {
+            operand: b(c(0)),
+            whens: vec![(int(1), c(1)), (int(2), c(2))],
+            else_result: b(NULL),
+        }
     );
 }
 
@@ -298,7 +310,10 @@ fn coalesce_nullif_between_in() {
     );
     assert_eq!(
         expr_of("NULLIF(a, b)"),
-        RawExpr::Ite(b(eq(c(0), c(1))), b(NULL), b(c(0)))
+        RawExpr::NullIf {
+            left: b(c(0)),
+            right: b(c(1)),
+        }
     );
     let between = RawExpr::And(
         b(op(Operator::Ge, vec![c(0), c(1)])),
@@ -1511,12 +1526,13 @@ fn numeric_types_and_literals() {
     assert_eq!(expr_of("1e5"), RawExpr::Lit(Literal::Numeric("1e5".into())));
     assert_eq!(
         expr_of("CAST(1 AS DECIMAL(10, 2))"),
-        RawExpr::Call {
-            func: "cast_numeric:10:2".into(),
-            args: vec![RawExpr::Cast {
+        RawExpr::CastNumeric {
+            expr: Box::new(RawExpr::Cast {
                 expr: Box::new(int(1)),
                 ty: TypeName::Numeric,
-            }],
+            }),
+            precision: 10,
+            scale: 2,
         }
     );
     assert_eq!(
@@ -2837,9 +2853,16 @@ fn insert_enforces_numeric_mod_on_select_and_wrapped_values() {
         matches!(
             &query.plan,
             RawPlan::Project { exprs, .. }
-                if matches!(&exprs[0], RawExpr::Call { func, .. } if func == "cast_numeric:5:2")
+                if matches!(
+                    &exprs[0],
+                    RawExpr::CastNumeric {
+                        precision: 5,
+                        scale: 2,
+                        ..
+                    }
+                )
         ),
-        "expected cast_numeric:5:2 in INSERT ... SELECT, got {:?}",
+        "expected CastNumeric(5, 2) in INSERT ... SELECT, got {:?}",
         query.plan
     );
 
@@ -2868,8 +2891,15 @@ fn insert_enforces_numeric_mod_on_select_and_wrapped_values() {
         "expected Limit(Values) under Project, got {input:?}"
     );
     assert!(
-        matches!(&exprs[0], RawExpr::Call { func, .. } if func == "cast_numeric:5:2"),
-        "expected cast_numeric:5:2 above Limit, got {:?}",
+        matches!(
+            &exprs[0],
+            RawExpr::CastNumeric {
+                precision: 5,
+                scale: 2,
+                ..
+            }
+        ),
+        "expected CastNumeric(5, 2) above Limit, got {:?}",
         exprs[0]
     );
 
@@ -2890,8 +2920,15 @@ fn insert_enforces_numeric_mod_on_select_and_wrapped_values() {
         panic!("expected Values inside LetRel, got {body:?}");
     };
     assert!(
-        matches!(&rows[0][0], RawExpr::Call { func, .. } if func == "cast_numeric:5:2"),
-        "expected cast_numeric:5:2, got {:?}",
+        matches!(
+            &rows[0][0],
+            RawExpr::CastNumeric {
+                precision: 5,
+                scale: 2,
+                ..
+            }
+        ),
+        "expected CastNumeric(5, 2), got {:?}",
         rows[0][0]
     );
     assert_eq!(rows[0][1], RawExpr::Lit(Literal::Bpchar("b  ".into())));
@@ -2967,8 +3004,15 @@ fn insert_values_with_order_by_limit_applies_numeric_mod_after_limit() {
         "expected raw Values under Limit, got {inner:?}"
     );
     assert!(
-        matches!(&exprs[0], RawExpr::Call { func, .. } if func == "cast_numeric:3:0"),
-        "expected cast_numeric:3:0 above Limit, got {:?}",
+        matches!(
+            &exprs[0],
+            RawExpr::CastNumeric {
+                precision: 3,
+                scale: 0,
+                ..
+            }
+        ),
+        "expected CastNumeric(3, 0) above Limit, got {:?}",
         exprs[0]
     );
 }

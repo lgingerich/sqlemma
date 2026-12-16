@@ -32,6 +32,12 @@ def int4 (n : Int) : Json := lit "int4" n
 def float4 (s : String) : Json := lit "float4" s
 def real (s : String) : Json := lit "real" s
 def cast (e : Json) (ty : String) : Json := json% {"cast": {"expr": $(e), "ty": $(ty)}}
+def castNumeric (e : Json) (p s : Nat) : Json :=
+  json% {"castNumeric": {"expr": $(e), "precision": $(p), "scale": $(s)}}
+def nullIf (l r : Json) : Json := json% {"nullIf": {"left": $(l), "right": $(r)}}
+def simpleCase (op : Json) (whens : List (Json × Json)) (els : Json) : Json :=
+  let ws : List Json := whens.map fun (w, t) => Json.arr #[w, t]
+  json% {"simpleCase": {"operand": $(op), "whens": $(ws), "elseResult": $(els)}}
 def txt (s : String) : Json := lit "text" s
 def bpchar (s : String) : Json := lit "bpchar" s
 def numeric (s : String) : Json := lit "numeric" s
@@ -858,11 +864,14 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
     3 [key 0 false false, key 1 false false])
   = r#"{"rows":{"errorFree":true,"rows":[[1,null,null],[null,"x",null],[null,null,true]],"types":["int4","text","bool"]}}"#
 
--- `cast_numeric:p:s` rounds half away from zero and errors on precision overflow
-#guard answer (query (select [call "cast_numeric:5:2" [numeric "1.2345"], call "cast_numeric:5:2" [numeric "1.235"]]) 2)
+-- `castNumeric` rounds half away from zero and errors on precision overflow;
+-- `call "cast_numeric:5:2"` is not reachable from the user SQL function namespace (L4).
+#guard answer (query (select [castNumeric (numeric "1.2345") 5 2, castNumeric (numeric "1.235") 5 2]) 2)
   = r#"{"rows":{"errorFree":false,"rows":[[{"numeric":"1.23"},{"numeric":"1.24"}]],"types":["numeric","numeric"]}}"#
-#guard answer (query (select [call "cast_numeric:3:0" [numeric "12345"]]) 1)
+#guard answer (query (select [castNumeric (numeric "12345") 3 0]) 1)
   = r#"{"error":null}"#
+#guard answer (query (select [call "cast_numeric:5:2" [numeric "1.2345"]]) 1)
+  = unsupported "function cast_numeric:5:2/1"
 
 /-! ### `errorFree` flag in `rows` responses (protocol 13) -/
 
@@ -1310,5 +1319,42 @@ private def equivVerdictOf (resp : String) : Option String :=
     checkEquivReq (rawQuery (scan "t") 2) (rawQuery (scan "t") 2)
       [cForeignKey "u" [0] "t" [1]]]
   = fail "foreign key column types do not match between u and t"
+
+/-! ### Phase 2B regression tests (H13, H14, H16, H17, L5) -/
+
+-- H13: `'a   '::bpchar IN ('a ', 'b')` preserves `isUnknownLit` and compares as `bpchar` (`true`).
+#guard answer (query (select [inList (cast (txt "a   ") "bpchar") [txt "a ", txt "b"]]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[true]],"types":["bool"]}}"#
+
+-- H14: `SELECT 'a   '::bpchar UNION SELECT 'a '` preserves `isUnknownLit` and deduplicates as `bpchar` (1 row).
+#guard answer (query (setOp "union" false (select [cast (txt "a   ") "bpchar"]) (select [txt "a "])) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[["a   "]],"types":["bpchar"]}}"#
+-- `VALUES ('a   '::bpchar), ('a ')` infers `bpchar` rather than widening to `text`.
+#guard answer (query (values 1 [[cast (txt "a   ") "bpchar"], [txt "a "]]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[["a   "],["a "]],"types":["bpchar"]}}"#
+
+-- H16: `NULLIF(a, b)` shares coerced type between `a = b` and the `ELSE` branch.
+#guard answer (query (select [bin "eq" (nullIf (txt "a ") (cast (txt "b") "bpchar")) (txt "a")]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[true]],"types":["bool"]}}"#
+#guard answer (query (select [nullIf (txt "2020-01-01") (date "2020-01-02")]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"date":"2020-01-01"}]],"types":["date"]}}"#
+
+-- H17: Simple `CASE` unifies `operand` and all `WHEN` values to a single comparison type.
+#guard answer (query (select [simpleCase (txt "1") [(int4 1, txt "a"), (txt "x", txt "b")] nul]) 1)
+  = unsupported "implicit cast int4 to text"
+#guard answer (query (select [simpleCase (txt "2020-01-01") [(date "2020-01-01", txt "a"), (txt "x", txt "b")] nul]) 1)
+  = fail "invalid date literal x"
+#guard answer (query (select [simpleCase (cast (txt "a   ") "bpchar") [(txt "b", int4 1), (txt "a ", int4 2)] (int4 3)]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[2]],"types":["int4"]}}"#
+
+-- L5: `abs(NULL)` and `round(NULL)` reject untyped `NULL` instead of silently picking an overload.
+#guard answer (query (select [call "abs" [nul]]) 1) = unsupported "untyped NULL"
+#guard answer (query (select [call "round" [nul]]) 1) = unsupported "untyped NULL"
+-- L5: `aggInputExpected` does not leak `bool` onto an untyped `NULL` column used as a GROUP BY key
+-- or `MIN`/`MAX` argument alongside `COUNT`.
+#guard answer (query (aggregate (values 1 [[nul]]) (some [0]) [aggCall "count" [0]]) 2)
+  = unsupported "untyped NULL"
+#guard answer (query (aggregate (values 1 [[nul]]) none [aggCall "min" [0], aggCall "count" [0]]) 2)
+  = unsupported "untyped NULL"
 
 end Sqlemma.Tests.Runner

@@ -707,15 +707,20 @@ fn listed_columns(
     Ok(listed)
 }
 
-/// Wrap an expression in `cast_numeric:p:s(CAST(expr AS numeric))` for a `NUMERIC(p, s)` column.
-fn wrap_numeric_mod(expr: RawExpr, p: u64, s: u64) -> RawExpr {
-    RawExpr::Call {
-        func: format!("cast_numeric:{p}:{s}"),
-        args: vec![RawExpr::Cast {
+/// Wrap an expression in `CastNumeric(CAST(expr AS numeric), p, s)` for a `NUMERIC(p, s)` column.
+fn wrap_numeric_mod(expr: RawExpr, p: u64, s: u64) -> Result<RawExpr> {
+    let precision =
+        u32::try_from(p).map_err(|_| Reject::Unsupported("numeric precision too large".into()))?;
+    let scale =
+        u32::try_from(s).map_err(|_| Reject::Unsupported("numeric scale too large".into()))?;
+    Ok(RawExpr::CastNumeric {
+        expr: Box::new(RawExpr::Cast {
             expr: Box::new(expr),
             ty: TypeName::Numeric,
-        }],
-    }
+        }),
+        precision,
+        scale,
+    })
 }
 
 /// Descend through `LetRel` / `LetRec` wrappers to reach an underlying `RawPlan::Values`.
@@ -787,7 +792,7 @@ fn check_lengths(
             {
                 if let Some((p, s)) = table_columns.get(*position).and_then(|c| c.numeric_mod) {
                     let inner = std::mem::replace(raw_e, RawExpr::Null(()));
-                    *raw_e = wrap_numeric_mod(inner, p, s);
+                    *raw_e = wrap_numeric_mod(inner, p, s)?;
                 }
                 let limit = table_columns.get(*position).and_then(|c| c.char_limit);
                 let Some(text) = string_literal(e) else {
@@ -833,7 +838,7 @@ fn check_lengths(
                     && let Some(e) = exprs.get_mut(i)
                 {
                     let inner = std::mem::replace(e, RawExpr::Null(()));
-                    *e = wrap_numeric_mod(inner, p, s);
+                    *e = wrap_numeric_mod(inner, p, s)?;
                 }
             }
         } else {
@@ -862,10 +867,10 @@ fn check_lengths(
                     if let Some((p, s)) = table_columns.get(*pos).and_then(|c| c.numeric_mod) {
                         wrap_numeric_mod(col, p, s)
                     } else {
-                        col
+                        Ok(col)
                     }
                 })
-                .collect();
+                .collect::<Result<Vec<_>>>()?;
             query.plan = RawPlan::Project {
                 input: Box::new(input),
                 exprs,

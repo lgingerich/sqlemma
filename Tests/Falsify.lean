@@ -413,6 +413,16 @@ def registered : List (String × Guarantee) :=
   , ("letRecEmptyStep", .equiv), ("letRecEmptyStep@lhs", .equiv)
   , ("filterPushLetRec", .equiv), ("filterPushLetRec@lhs", .equiv)
   , ("projectPushLetRec", .equiv), ("projectPushLetRec@lhs", .equiv)
+  , ("constFold", .equiv)
+  , ("filterIsNullNotNull", .equiv)
+  , ("joinCondToFilter", .equiv)
+  , ("innerJoinUniqueToSemi", .equiv)
+  , ("leftJoinNullToAnti", .equiv)
+  , ("semiAntiDropDistinct", .equiv)
+  , ("semiAntiPullProjectRight", .equiv)
+  , ("semiAntiPullFilterRight", .equiv)
+  , ("aggInnerJoinUniqueToSemi", .equiv)
+  , ("distinctSetOpAbsorb", .equiv)
   , ("filter_partition", .refinesRemoveErr)
   , ("filter_partition_refines", .refines)
   , ("filter_partition_equiv", .equiv) ]
@@ -637,7 +647,20 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .join .inner (.project scanA (.cons c0 .nil)) scanA (bool true)⟩
   , ⟨_, .join .inner scanA (.project scanA (.cons c0 .nil)) (bool true)⟩
     -- `CASE WHEN e THEN TRUE ELSE FALSE END` in filter/join: `iteTrueFalseCond`.
-  , ⟨_, .filter scanA (.ite isOne (bool true) (bool false))⟩ ]
+  , ⟨_, .filter scanA (.ite isOne (bool true) (bool false))⟩
+    -- Constant folding, `IS NULL` on non-null col, `joinCondToFilter`, semi/anti rules,
+    -- and `distinctSetOpAbsorb`.
+  , ⟨_, .project scanA (.cons (call2 .add (int 1) (int 2)) .nil)⟩
+  , ⟨_, .filter (.filter scanA notNull0) (.isNull c0)⟩
+  , ⟨_, .project (.join .inner scanA (.distinct scanA) (.eq c0 c1)) (.cons c0 .nil)⟩
+  , ⟨_, .project (.filter (.join .left scanA (.filter scanA notNull0) (.eq c0 c1)) (.isNull c1))
+      (.cons c0 .nil)⟩
+  , ⟨_, .join .semi scanA (.distinct scanA) (.eq c0 c1)⟩
+  , ⟨_, .join .semi scanA (.project scanA (.cons c0 .nil)) (.eq c0 c1)⟩
+  , ⟨_, .join .semi scanA (.filter scanA isOne) (.eq c0 c1)⟩
+  , ⟨_, .aggregate (.join .inner scanA (.distinct scanA) (.eq c0 c1)) (.keys (.cons .here .nil))
+      (.cons ⟨[], .countStar, .nil, false, none, []⟩ .nil)⟩
+  , ⟨_, .setOp .union false (.distinct scanA) scanA⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

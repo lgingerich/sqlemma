@@ -197,6 +197,16 @@ def rules : List (RuleEntry D) :=
   , .plan "letRecEmptyStep" [.equiv] letRecEmptyStep [letRecEmptySteps]
   , .plan "filterPushLetRec" [.equiv] filterPushLetRec [filteredLetRecs]
   , .plan "projectPushLetRec" [.equiv] projectPushLetRec [projectedLetRecs]
+  , .expr "constFold" [.equiv] constFold
+  , .plan "filterIsNullNotNull" [.equiv] (filterIsNullNotNull [])
+  , .plan "joinCondToFilter" [.equiv] joinCondToFilter
+  , .plan "innerJoinUniqueToSemi" [.equiv] (innerJoinUniqueToSemi [])
+  , .plan "leftJoinNullToAnti" [.equiv] (leftJoinNullToAnti [])
+  , .plan "semiAntiDropDistinct" [.equiv] semiAntiDropDistinct
+  , .plan "semiAntiPullProjectRight" [.equiv] semiAntiPullProjectRight
+  , .plan "semiAntiPullFilterRight" [.equiv] semiAntiPullFilterRight
+  , .plan "aggInnerJoinUniqueToSemi" [.equiv] (aggInnerJoinUniqueToSemi [])
+  , .plan "distinctSetOpAbsorb" [.equiv] distinctSetOpAbsorb
   ]
 
 /-- The laws with no rule (`SPEC.md` §8.1), each named by its theorem with the

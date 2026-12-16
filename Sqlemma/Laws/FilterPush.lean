@@ -714,4 +714,54 @@ example [LawfulDialect D] (t₁ t₂ : Table D)
       (.join .inner (.scan t₁) (.filter (.scan t₂) trueIsNull) c) :=
   filter_push_join_right (.scan t₁) (.scan t₂) c trueIsNull (Expr.errorFree_sound rfl)
 
+/-- Soundness of `filterPullJoinLeft`. -/
+theorem filterPullJoinLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : filterPullJoinLeft p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | join k l r c =>
+    cases k with
+    | inner =>
+      cases l with
+      | filter l' e =>
+        simp only [filterPullJoinLeft] at h
+        split at h
+        · rename_i hflags
+          cases h
+          simp only [Bool.and_eq_true] at hflags
+          exact (filter_push_join_left_equiv l' r c e
+            (Expr.errorFree_sound hflags.1.1)
+            (Expr.deterministic_sound hflags.1.2)
+            (Expr.errorFree_sound hflags.2)).symm
+        · cases h
+      | _ => cases h
+    | _ => cases h
+  | _ => cases h
+
+/-- Soundness of `filterPullJoinRight`. -/
+theorem filterPullJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : filterPullJoinRight p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | join k l r c =>
+    cases k with
+    | inner =>
+      cases r with
+      | filter r' e =>
+        simp only [filterPullJoinRight] at h
+        split at h
+        · rename_i hflags
+          cases h
+          simp only [Bool.and_eq_true] at hflags
+          exact (filter_push_join_right_equiv l r' c e
+            (Expr.errorFree_sound hflags.1.1)
+            (Expr.deterministic_sound hflags.1.2)
+            (Expr.errorFree_sound hflags.2)).symm
+        · cases h
+      | _ => cases h
+    | _ => cases h
+  | _ => cases h
+
 end Sqlemma

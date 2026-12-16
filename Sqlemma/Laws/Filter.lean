@@ -417,4 +417,363 @@ theorem filterIsNullNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {�
     rw [elimIsNullVar_eval M (.row r ρ) (p'.headVarNotNull C) hnn he']
   | _ => cases h
 
+/-! ## Transitive equality elimination and canonicalization -/
+
+/-- An error-free, deterministic expression evaluates to a unique `Outcomes.pure v`. -/
+private theorem evalE_pure_of_errorFree_det [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {t : D.Ty} {e : Expr D Γ t}
+    (hef : e.errorFree = true) (hdet : e.deterministic = true) :
+    ∃ v : Option (D.Val t), evalE M ρ e = Outcomes.pure v := by
+  have hne := evalE_nonempty M ρ e
+  have hnf := Expr.errorFree_sound (C := []) hef M (fun _ h => nomatch h) ρ
+  have hdt := Expr.deterministic_sound (C := []) hdet M (fun _ h => nomatch h) ρ
+  obtain ⟨r, hr⟩ := hne
+  cases r with
+  | error u => cases u; exact absurd hr hnf
+  | ok v =>
+    refine ⟨v, ?_⟩
+    ext x
+    constructor
+    · intro hx
+      cases x with
+      | error u => cases u; exact absurd hx hnf
+      | ok v' => exact hdt hx hr
+    · intro hx
+      change x = .ok v at hx
+      rw [hx]; exact hr
+
+/-- Every row `r` in an outcome bag `b` of `p` satisfies every error-free
+deterministic equality edge `(a, b') ∈ p.filterEqEdges t`: both sides evaluate
+deterministically to non-`NULL` values with equal grouping keys. -/
+private theorem filterEqEdges_holds [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {s : Schema D} {t : D.Ty} (ht : D.eqIsKeyEq t = true) :
+    (p : Plan D Γ s) → {b : Bag D s} → .ok b ∈ eval M ρ p → {r : Row D s} → r ∈ b →
+    ∀ ab ∈ p.filterEqEdges t,
+      ∃ va vb : D.Val t,
+        evalE M (.row r ρ) ab.1 = Outcomes.pure (some va) ∧
+        evalE M (.row r ρ) ab.2 = Outcomes.pure (some vb) ∧
+        D.gkey t va = D.gkey t vb
+  | .filter p' e, b, hb, r, hr, ab, hab => by
+    simp only [eval] at hb
+    rcases hb with ⟨h, _⟩ | ⟨b₀, hb₀, hflt⟩
+    · cases h
+    · obtain ⟨hr₀, htrue⟩ := mem_of_ok_mem_evalBagFilter hflt r hr
+      cases e with
+      | eq a' b' =>
+        rename_i t'
+        simp only [Plan.filterEqEdges] at hab
+        split at hab
+        · rename_i ht'; cases ht'
+          split at hab
+          · rename_i hflags
+            simp only [Bool.and_eq_true] at hflags
+            obtain ⟨⟨⟨hefa, hdeta⟩, hefb⟩, hdetb⟩ := hflags
+            cases List.mem_cons.mp hab with
+            | inl heq =>
+              subst heq
+              obtain ⟨va?, hva⟩ := evalE_pure_of_errorFree_det M (.row r ρ) hefa hdeta
+              obtain ⟨vb?, hvb⟩ := evalE_pure_of_errorFree_det M (.row r ρ) hefb hdetb
+              simp only [evalE, hva, hvb, Outcomes.both_pure_left, Outcomes.bind_pure] at htrue
+              cases va? with
+              | none =>
+                simp only [Outcomes.map_pure, truthOf, Option.map_none] at htrue
+                change Except.ok (some true) = Except.ok none at htrue
+                cases htrue
+              | some va =>
+                cases vb? with
+                | none =>
+                  simp only [Outcomes.map_pure, truthOf, Option.map_none] at htrue
+                  change Except.ok (some true) = Except.ok none at htrue
+                  cases htrue
+                | some vb =>
+                  simp only [LawfulDialect.eqIsKeyEq_spec t ht va vb, Except.map,
+                    Outcomes.ofExcept] at htrue
+                  change Except.ok (some true) ∈
+                    (Outcomes.pure (ofTruth (some (decide (D.gkey t va = D.gkey t vb))))).map truthOf at htrue
+                  simp only [Outcomes.map_pure, truthOf, ofTruth, Option.map_some,
+                    LawfulDialect.toBool_ofBool] at htrue
+                  change Except.ok (some true) = Except.ok (some (decide (D.gkey t va = D.gkey t vb))) at htrue
+                  have hd : decide (D.gkey t va = D.gkey t vb) = true := by
+                    injection htrue with h1; injection h1 with h2; exact h2.symm
+                  exact ⟨va, vb, hva, hvb, of_decide_eq_true hd⟩
+            | inr hrest => exact filterEqEdges_holds M ρ ht p' hb₀ hr₀ ab hrest
+          · exact filterEqEdges_holds M ρ ht p' hb₀ hr₀ ab hab
+        · exact filterEqEdges_holds M ρ ht p' hb₀ hr₀ ab hab
+      | _ =>
+        simp only [Plan.filterEqEdges] at hab
+        exact filterEqEdges_holds M ρ ht p' hb₀ hr₀ ab hab
+  | .scan _, _, _, _, _, _, hab | .values _, _, _, _, _, _, hab
+  | .project _ _, _, _, _, _, _, hab | .distinct _, _, _, _, _, _, hab
+  | .join _ _ _ _, _, _, _, _, _, hab | .setOp _ _ _ _, _, _, _, _, _, hab
+  | .limit _ _ _ _, _, _, _, _, _, hab | .aggregate _ _ _, _, _, _, _, _, hab
+  | .depJoin _ _ _ _, _, _, _, _, _, hab | .relRef _, _, _, _, _, _, hab
+  | .letRel _ _, _, _, _, _, _, hab | .window _ _, _, _, _, _, _, hab
+  | .letRec _ _ _ _, _, _, _, _, _, hab | .opaquePlan _ _, _, _, _, _, _, hab =>
+    by cases hab
+
+/-- Every element in `eqStep edges frontier` satisfies a symmetric, transitive
+relation `P src ·` when every edge satisfies `P` and every element of `frontier`
+already satisfies `P src ·`. -/
+private theorem eqStep_holds {α : Type} [DecidableEq α]
+    (P : α → α → Prop) (hSymm : ∀ x y, P x y → P y x)
+    (hTrans : ∀ x y z, P x y → P y z → P x z)
+    (src : α) (frontier : List α) (hFront : ∀ w ∈ frontier, P src w)
+    (edges : List (α × α)) (hEdges : ∀ ab ∈ edges, P ab.1 ab.2) :
+    ∀ z ∈ eqStep edges frontier, P src z := by
+  unfold eqStep
+  suffices ∀ (es : List (α × α)) (acc : List α),
+      (∀ ab ∈ es, P ab.1 ab.2) →
+      (∀ w ∈ acc, P src w) →
+      ∀ z ∈ es.foldl (fun acc (a, b) =>
+        let acc := if frontier.contains a && !acc.contains b then b :: acc else acc
+        if frontier.contains b && !acc.contains a then a :: acc else acc) acc, P src z from
+    this edges frontier hEdges hFront
+  intro es
+  induction es with
+  | nil => intro acc _ hacc z hz; exact hacc z hz
+  | cons ab rest ih =>
+    intro acc hes hacc z hz
+    have hab : P ab.1 ab.2 := hes ab List.mem_cons_self
+    have hrest : ∀ e ∈ rest, P e.1 e.2 := fun e he => hes e (List.mem_cons_of_mem _ he)
+    refine ih _ hrest (fun w hw => ?_) z hz
+    dsimp only at hw
+    set acc1 := if frontier.contains ab.1 && !acc.contains ab.2 then ab.2 :: acc else acc
+    have hacc1 : ∀ u ∈ acc1, P src u := by
+      intro u hu
+      dsimp only [acc1] at hu
+      split at hu
+      · rename_i hcond
+        simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq] at hcond
+        cases List.mem_cons.mp hu with
+        | inl heq => subst heq; exact hTrans src ab.1 ab.2 (hFront ab.1 hcond.1) hab
+        | inr hmem => exact hacc u hmem
+      · exact hacc u hu
+    split at hw
+    · rename_i hcond
+      simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq] at hcond
+      cases List.mem_cons.mp hw with
+      | inl heq => subst heq; exact hTrans src ab.2 ab.1 (hFront ab.2 hcond.1) (hSymm _ _ hab)
+      | inr hmem => exact hacc1 w hmem
+    · exact hacc1 w hw
+
+/-- Every element in `eqReachGo edges fuel vis` satisfies `P src ·`. -/
+private theorem eqReachGo_holds {α : Type} [DecidableEq α]
+    (P : α → α → Prop) (hSymm : ∀ x y, P x y → P y x)
+    (hTrans : ∀ x y z, P x y → P y z → P x z)
+    (src : α) (edges : List (α × α)) (hEdges : ∀ ab ∈ edges, P ab.1 ab.2) :
+    ∀ (fuel : Nat) (vis : List α), (∀ w ∈ vis, P src w) →
+      ∀ z ∈ eqReachGo edges fuel vis, P src z
+  | 0, vis, hvis, z, hz => hvis z hz
+  | n + 1, vis, hvis, z, hz => by
+    simp only [eqReachGo] at hz
+    split at hz
+    · exact hvis z hz
+    · exact eqReachGo_holds P hSymm hTrans src edges hEdges n _
+        (eqStep_holds P hSymm hTrans src vis hvis edges hEdges) z hz
+
+/-- Every element in `eqReachable edges src` satisfies `P src ·` for any
+symmetric, transitive relation `P` that holds on every edge in `edges`. -/
+private theorem eqReachable_holds {α : Type} [DecidableEq α]
+    (P : α → α → Prop) (hSymm : ∀ x y, P x y → P y x)
+    (hTrans : ∀ x y z, P x y → P y z → P x z)
+    (edges : List (α × α)) (hEdges : ∀ ab ∈ edges, P ab.1 ab.2)
+    (src : α) :
+    ∀ z ∈ eqReachable edges src, P src z := by
+  unfold eqReachable
+  refine eqReachGo_holds P hSymm hTrans src edges hEdges edges.length _ ?_
+  suffices ∀ (es : List (α × α)) (acc : List α),
+      (∀ ab ∈ es, P ab.1 ab.2) →
+      (∀ w ∈ acc, P src w) →
+      ∀ z ∈ es.foldl (fun acc (a, b) =>
+        let acc := if a == src && !acc.contains b then b :: acc else acc
+        if b == src && !acc.contains a then a :: acc else acc) acc, P src z from
+    this edges [] hEdges (fun _ h => by cases h)
+  intro es
+  induction es with
+  | nil => intro acc _ hacc z hz; exact hacc z hz
+  | cons ab rest ih =>
+    intro acc hes hacc z hz
+    have hab : P ab.1 ab.2 := hes ab List.mem_cons_self
+    have hrest : ∀ e ∈ rest, P e.1 e.2 := fun e he => hes e (List.mem_cons_of_mem _ he)
+    refine ih _ hrest (fun w hw => ?_) z hz
+    dsimp only at hw
+    set acc1 := if ab.1 == src && !acc.contains ab.2 then ab.2 :: acc else acc
+    have hacc1 : ∀ u ∈ acc1, P src u := by
+      intro u hu
+      dsimp only [acc1] at hu
+      split at hu
+      · rename_i hcond
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        cases List.mem_cons.mp hu with
+        | inl heq => subst heq; rw [← hcond.1]; exact hab
+        | inr hmem => exact hacc u hmem
+      · exact hacc u hu
+    split at hw
+    · rename_i hcond
+      simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+      cases List.mem_cons.mp hw with
+      | inl heq => subst heq; rw [← hcond.1]; exact hSymm _ _ hab
+      | inr hmem => exact hacc1 w hmem
+    · exact hacc1 w hw
+
+/-- Any expression returned by `pickMinSmallerExpr cur zs` belongs to `zs`. -/
+private theorem pickMinSmallerExpr_mem {Γ : Ctx D} {t : D.Ty} (cur : Expr D Γ t) :
+    (zs : List (Expr D Γ t)) → {w : Expr D Γ t} → pickMinSmallerExpr cur zs = some w → w ∈ zs
+  | [], _, h => by cases h
+  | z :: zs, w, h => by
+    simp only [pickMinSmallerExpr] at h
+    split at h
+    · cases hrest : pickMinSmallerExpr cur zs with
+      | none =>
+        simp only [hrest] at h
+        cases h; exact List.mem_cons_self
+      | some w' =>
+        simp only [hrest] at h
+        split at h
+        · cases h; exact List.mem_cons_self
+        · cases h; exact List.mem_cons_of_mem _ (pickMinSmallerExpr_mem cur zs hrest)
+    · exact List.mem_cons_of_mem _ (pickMinSmallerExpr_mem cur zs h)
+
+/-- Shared semantic relation for transitive equality on a single row: both
+expressions evaluate deterministically to non-`NULL` values with equal grouping keys. -/
+private theorem eqReachable_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {s : Schema D} {t : D.Ty} (ht : D.eqIsKeyEq t = true)
+    (p : Plan D Γ s) {b : Bag D s} (hb : .ok b ∈ eval M ρ p) {r : Row D s} (hr : r ∈ b)
+    (x z : Expr D (.row s :: Γ) t) (hz : z ∈ eqReachable (p.filterEqEdges t) x) :
+    ∃ vx vz : D.Val t,
+      evalE M (.row r ρ) x = Outcomes.pure (some vx) ∧
+      evalE M (.row r ρ) z = Outcomes.pure (some vz) ∧
+      D.gkey t vx = D.gkey t vz := by
+  let P : Expr D (.row s :: Γ) t → Expr D (.row s :: Γ) t → Prop := fun e₁ e₂ =>
+    ∃ v₁ v₂ : D.Val t,
+      evalE M (.row r ρ) e₁ = Outcomes.pure (some v₁) ∧
+      evalE M (.row r ρ) e₂ = Outcomes.pure (some v₂) ∧
+      D.gkey t v₁ = D.gkey t v₂
+  have hSymm : ∀ e₁ e₂, P e₁ e₂ → P e₂ e₁ := fun _ _ ⟨v₁, v₂, h₁, h₂, hk⟩ =>
+    ⟨v₂, v₁, h₂, h₁, hk.symm⟩
+  have hTrans : ∀ e₁ e₂ e₃, P e₁ e₂ → P e₂ e₃ → P e₁ e₃ := by
+    rintro e₁ e₂ e₃ ⟨v₁, v₂, h₁, h₂, hk₁⟩ ⟨v₂', v₃, h₂', h₃, hk₂⟩
+    have hv : v₂ = v₂' := by
+      have hmem : Except.ok (some v₂) ∈ Outcomes.pure (some v₂') := by
+        rw [← h₂', h₂]; rfl
+      change Except.ok (some v₂) = Except.ok (some v₂') at hmem
+      injection hmem with hopt; injection hopt
+    subst hv
+    exact ⟨v₁, v₃, h₁, h₃, hk₁.trans hk₂⟩
+  exact eqReachable_holds P hSymm hTrans (p.filterEqEdges t)
+    (filterEqEdges_holds M ρ ht p hb hr) x z hz
+
+/-- Soundness of `filterRedundantEq`. -/
+theorem filterRedundantEq_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : filterRedundantEq p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | filter p' e =>
+    cases e with
+    | eq x y =>
+      rename_i t
+      simp only [filterRedundantEq] at h
+      split at h
+      · rename_i hflags
+        split at h
+        · rename_i hreach
+          cases h
+          simp only [Bool.and_eq_true] at hflags
+          have ht : D.eqIsKeyEq t = true := hflags.1.1.1.1
+          have hy : y ∈ eqReachable (q.filterEqEdges t) x :=
+            (List.contains_iff_mem (a := y)).mp hreach
+          intro M _ ρ
+          show eval M ρ q = eval M ρ (.filter q (.eq x y))
+          simp only [eval]
+          refine (Outcomes.bind_eq_self fun b hb => ?_).symm
+          have hcongr : evalBagFilter b (fun r => (evalE M (.row r ρ) (.eq x y)).map truthOf) =
+              evalBagFilter b (fun _ => Outcomes.pure (some true)) := by
+            refine evalBagFilter_congr fun r hr => ?_
+            obtain ⟨vx, vy, hvx, hvy, hk⟩ := eqReachable_eval M ρ ht q hb hr x y hy
+            simp only [evalE, hvx, hvy, Outcomes.both_pure_left, Outcomes.bind_pure,
+              LawfulDialect.eqIsKeyEq_spec t ht vx vy, hk, decide_true, Except.map,
+              Outcomes.ofExcept]
+            change (Outcomes.pure (ofTruth (some true))).map truthOf = Outcomes.pure (some true)
+            simp only [Outcomes.map_pure, truthOf, ofTruth, Option.map_some,
+              LawfulDialect.toBool_ofBool]
+          rw [hcongr, evalBagFilter_const]
+          rfl
+        · cases h
+      · cases h
+    | _ => cases h
+  | _ => cases h
+
+/-- Soundness of `filterEqRewrite`. -/
+theorem filterEqRewrite_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : filterEqRewrite p = some (q, g)) :
+    Rel g C p q := by
+  have hevalEq_subst : ∀ (M : Model D) (ρ : Valuation D Γ) {t : D.Ty}
+      (ht : D.eqIsKeyEq t = true) (r : Row D s) (a a' b : Expr D (.row s :: Γ) t)
+      (va va' : D.Val t),
+      evalE M (.row r ρ) a = Outcomes.pure (some va) →
+      evalE M (.row r ρ) a' = Outcomes.pure (some va') →
+      D.gkey t va = D.gkey t va' →
+      evalE M (.row r ρ) (.eq a b) = evalE M (.row r ρ) (.eq a' b) := by
+    intro M ρ t ht r a a' b va va' hva hva' hk
+    simp only [evalE, hva, hva', Outcomes.both_pure_left]
+    congr 1; funext vb?
+    cases vb? with
+    | none => rfl
+    | some vb => simp only [LawfulDialect.eqIsKeyEq_spec t ht, hk]
+  have hevalEq_subst_right : ∀ (M : Model D) (ρ : Valuation D Γ) {t : D.Ty}
+      (ht : D.eqIsKeyEq t = true) (r : Row D s) (a b b' : Expr D (.row s :: Γ) t)
+      (vb vb' : D.Val t),
+      evalE M (.row r ρ) b = Outcomes.pure (some vb) →
+      evalE M (.row r ρ) b' = Outcomes.pure (some vb') →
+      D.gkey t vb = D.gkey t vb' →
+      evalE M (.row r ρ) (.eq a b) = evalE M (.row r ρ) (.eq a b') := by
+    intro M ρ t ht r a b b' vb vb' hvb hvb' hk
+    simp only [evalE, hvb, hvb', Outcomes.both_pure_right]
+    congr 1; funext va?
+    cases va? with
+    | none => rfl
+    | some va => simp only [LawfulDialect.eqIsKeyEq_spec t ht, hk]
+  cases p with
+  | filter p' e =>
+    cases e with
+    | eq x y =>
+      rename_i t
+      simp only [filterEqRewrite] at h
+      split at h
+      · rename_i hflags
+        simp only [Bool.and_eq_true] at hflags
+        have ht : D.eqIsKeyEq t = true := hflags.1.1.1.1
+        cases hpx : pickMinSmallerExpr x (eqReachable (p'.filterEqEdges t) x) with
+        | some z =>
+          simp only [hpx] at h
+          cases h
+          have hz := pickMinSmallerExpr_mem x _ hpx
+          intro M _ ρ
+          show eval M ρ (.filter p' (.eq z y)) = eval M ρ (.filter p' (.eq x y))
+          simp only [eval]
+          refine Outcomes.bind_congr_mem fun b hb => ?_
+          refine evalBagFilter_congr fun r hr => ?_
+          obtain ⟨vx, vz, hvx, hvz, hk⟩ := eqReachable_eval M ρ ht p' hb hr x z hz
+          rw [hevalEq_subst M ρ ht r x z y vx vz hvx hvz hk]
+        | none =>
+          simp only [hpx] at h
+          cases hpy : pickMinSmallerExpr y (eqReachable (p'.filterEqEdges t) y) with
+          | some z =>
+            simp only [hpy] at h
+            cases h
+            have hz := pickMinSmallerExpr_mem y _ hpy
+            intro M _ ρ
+            show eval M ρ (.filter p' (.eq x z)) = eval M ρ (.filter p' (.eq x y))
+            simp only [eval]
+            refine Outcomes.bind_congr_mem fun b hb => ?_
+            refine evalBagFilter_congr fun r hr => ?_
+            obtain ⟨vy, vz, hvy, hvz, hk⟩ := eqReachable_eval M ρ ht p' hb hr y z hz
+            rw [hevalEq_subst_right M ρ ht r x y z vy vz hvy hvz hk]
+          | none => simp only [hpy] at h; cases h
+      · cases h
+    | _ => cases h
+  | _ => cases h
+
 end Sqlemma

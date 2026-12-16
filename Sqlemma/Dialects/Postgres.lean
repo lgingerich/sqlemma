@@ -1543,6 +1543,11 @@ def constFoldOp {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Args args) :
     | .error _ => none
   else none
 
+/-- Whether an operator is `<>` (the Kleene negation of `=`). -/
+def isNotEqOp : {t : Ty} → Op [t, t] .bool → Bool
+  | _, .ne _ => true
+  | _, _ => false
+
 end Postgres
 
 /-- The `Postgres` dialect. Grouping keys are value identity for `int`, `int4`,
@@ -1570,6 +1575,7 @@ def Postgres : Dialect where
   opStrict := Postgres.opStrict
   opErrorFree := Postgres.opErrorFree
   constFoldOp := Postgres.constFoldOp
+  isNotEqOp := Postgres.isNotEqOp
   AggOp := Postgres.AggOp
   aggOpDecEq := inferInstance
   evalAgg := Postgres.evalAgg

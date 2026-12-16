@@ -88,9 +88,9 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (119 verified rules).
+-- All catalog names are unique (124 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 119
+#guard catNames.length = 124
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -420,5 +420,37 @@ private def aggOverLitProj : Plan P [] [.int] :=
 
 #guard (aggProjectCols aggOverColProj).isSome = true
 #guard (aggProjectCols aggOverLitProj).isNone = true
+
+-- `neToNotEq`: fires on `Op.ne`, returns `none` on `Op.lt`.
+private def neZero : Expr P [.row [.int]] P.boolTy :=
+  .call (Postgres.Op.ne .int) (.cons c0 (.cons (intLit 0) .nil))
+private def ltZero : Expr P [.row [.int]] P.boolTy :=
+  .call (Postgres.Op.lt .int) (.cons c0 (.cons (intLit 0) .nil))
+
+#guard neToNotEq neZero = some (.not (.eq c0 (intLit 0)), .equiv)
+#guard neToNotEq ltZero = none
+
+-- `filterPullJoinLeft` and `filterPullJoinRight`: lift error-free deterministic filters out of inner joins;
+-- return `none` on error-prone filters or `.left` joins.
+#guard (filterPullJoinLeft (.join .inner (.filter scanA isOne) scanB (boolLit true))).isSome = true
+#guard (filterPullJoinLeft (.join .inner (.filter scanA invIsOne) scanB (boolLit true))).isNone = true
+#guard (filterPullJoinLeft (.join .left (.filter scanA isOne) scanB (boolLit true))).isNone = true
+#guard (filterPullJoinRight (.join .inner scanA (.filter scanB isOne) (boolLit true))).isSome = true
+#guard (filterPullJoinRight (.join .inner scanA (.filter scanB invIsOne) (boolLit true))).isNone = true
+
+-- `filterRedundantEq` and `filterEqRewrite`: transitive equality elimination and
+-- star-tree canonicalization on stacked equality filters; near-miss on `x = x` without inner edge.
+private def t3 : Table P := ⟨"t3", [.int, .int, .int]⟩
+private def c0_3 : Expr P [.row [.int, .int, .int]] .int := .var (.here .here)
+private def c1_3 : Expr P [.row [.int, .int, .int]] .int := .var (.here (.there .here))
+private def c2_3 : Expr P [.row [.int, .int, .int]] .int := .var (.here (.there (.there .here)))
+private def transBase : Plan P [] [.int, .int, .int] :=
+  .filter (.filter (.scan t3) (.eq c0_3 c1_3)) (.eq c1_3 c2_3)
+
+#guard filterRedundantEq (.filter transBase (.eq c0_3 c2_3)) = some (transBase, .equiv)
+#guard filterRedundantEq (.filter (.scan t3) (.eq c0_3 c0_3)) = none
+#guard filterEqRewrite (.filter (.filter (.scan t3) (.eq c0_3 c1_3)) (.eq c1_3 c2_3))
+  = some (.filter (.filter (.scan t3) (.eq c0_3 c1_3)) (.eq c0_3 c2_3), .equiv)
+#guard filterEqRewrite (.filter (.filter (.scan t3) (.eq c0_3 c1_3)) (.eq c0_3 c2_3)) = none
 
 end Sqlemma.Tests.Normalize

@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.Eq
 public import Sqlemma.Core.Subst
 public import Sqlemma.Rewrite.Rule
 
@@ -127,6 +128,28 @@ def filterPushJoinRight : Rule D
     | none => none
   | _, _, _ => none
 
+/-- Pull a filter out of the left input of an inner join:
+`σ[e](l) ⋈[c] r → σ[e'](l ⋈[c] r)` where `e'` lifts `e` to `l ++ r`, when `e`
+is statically error-free and deterministic and `c` is statically error-free.
+Certifies `.equiv` (`filterPullJoinLeft_sound`). -/
+def filterPullJoinLeft : Rule D
+  | _, _, .join .inner (a := a) (b := b) (.filter l e) r c =>
+    if e.errorFree && e.deterministic && c.errorFree then
+      some (.filter (.join .inner l r c) (e.rename (Ren.mapHead (Col.inl (a := a) (b := b)))), .equiv)
+    else none
+  | _, _, _ => none
+
+/-- Pull a filter out of the right input of an inner join:
+`l ⋈[c] σ[e](r) → σ[e'](l ⋈[c] r)` where `e'` lifts `e` to `l ++ r`, when `e`
+is statically error-free and deterministic and `c` is statically error-free.
+Certifies `.equiv` (`filterPullJoinRight_sound`). -/
+def filterPullJoinRight : Rule D
+  | _, _, .join .inner (a := a) (b := b) l (.filter r e) c =>
+    if e.errorFree && e.deterministic && c.errorFree then
+      some (.filter (.join .inner l r c) (e.rename (Ren.mapHead (Col.inr (a := a) (b := b)))), .equiv)
+    else none
+  | _, _, _ => none
+
 /-! ## Below `distinct` and `project` -/
 
 /-- Push a filter below `distinct`: `σ[e](δ(p)) → δ(σ[e](p))`. Certifies
@@ -191,6 +214,88 @@ Certifies `.equiv` (`filterIsNullNotNull_sound`). -/
 def filterIsNullNotNull (C : List (Constraint D)) : Rule D
   | _, _, .filter p e =>
     (e.elimIsNullVar (p.headVarNotNull C)).map fun e' => (.filter p e', .equiv)
+  | _, _, _ => none
+
+/-! ## Transitive equality elimination and canonicalization -/
+
+/-- Collect all error-free, deterministic equality pairs `(a, b)` at type `t`
+enforced by stacked `.filter` nodes on `p`. -/
+def Plan.filterEqEdges {Γ : Ctx D} {s : Schema D} (t : D.Ty) :
+    Plan D Γ s → List (Expr D (.row s :: Γ) t × Expr D (.row s :: Γ) t)
+  | .filter p' (.eq (t := t') a b) =>
+    let rest := p'.filterEqEdges t
+    if h : t' = t then
+      if a.errorFree && a.deterministic && b.errorFree && b.deterministic then
+        (h ▸ a, h ▸ b) :: rest
+      else rest
+    else rest
+  | .filter p' _ => p'.filterEqEdges t
+  | _ => []
+
+/-- One undirected graph-expansion step along `edges` from `frontier`. -/
+def eqStep {α : Type} [DecidableEq α] (edges : List (α × α)) (frontier : List α) : List α :=
+  edges.foldl (fun acc (a, b) =>
+    let acc := if frontier.contains a && !acc.contains b then b :: acc else acc
+    if frontier.contains b && !acc.contains a then a :: acc else acc) frontier
+
+/-- Iterate `eqStep` up to `fuel` times, stopping early at a fixpoint. -/
+def eqReachGo {α : Type} [DecidableEq α] (edges : List (α × α)) : Nat → List α → List α
+  | 0, vis => vis
+  | n + 1, vis =>
+    let next := eqStep edges vis
+    if next.length == vis.length then vis else eqReachGo edges n next
+
+/-- All elements reachable from `src` via a non-empty undirected path in `edges`. -/
+def eqReachable {α : Type} [DecidableEq α] (edges : List (α × α)) (src : α) : List α :=
+  let first : List α :=
+    edges.foldl (fun acc (a, b) =>
+      let acc := if a == src && !acc.contains b then b :: acc else acc
+      if b == src && !acc.contains a then a :: acc else acc) []
+  eqReachGo edges edges.length first
+
+/-- Pick the expression in `zs` with the smallest `sortKey` strictly smaller
+than `cur.sortKey`, or `none` if no element in `zs` is strictly smaller. -/
+def pickMinSmallerExpr {Γ : Ctx D} {t : D.Ty} (cur : Expr D Γ t) :
+    List (Expr D Γ t) → Option (Expr D Γ t)
+  | [] => none
+  | z :: zs =>
+    let bestRest := pickMinSmallerExpr cur zs
+    if listNatLt z.sortKey cur.sortKey then
+      match bestRest with
+      | none => some z
+      | some w => if listNatLt z.sortKey w.sortKey then some z else some w
+    else bestRest
+
+/-- Drop an equality filter `σ[x = y](p)` when `D.eqIsKeyEq t = true`, `x` and
+`y` are error-free and deterministic, and `x = y` is already implied by a
+non-empty chain of stacked equality filters on `p` (so both `x` and `y` are
+guaranteed non-`NULL` and key-equal on every row of `p`). Certifies `.equiv`
+(`filterRedundantEq_sound`). -/
+def filterRedundantEq : Rule D
+  | _, _, .filter p (.eq (t := t) x y) =>
+    if D.eqIsKeyEq t && x.errorFree && x.deterministic && y.errorFree && y.deterministic then
+      if (eqReachable (p.filterEqEdges t) x).contains y then
+        some (p, .equiv)
+      else none
+    else none
+  | _, _, _ => none
+
+/-- Canonically rewrite an equality filter `σ[x = y](p)` by replacing `x` (or
+`y`) with a strictly smaller (`Expr.sortKey`) equivalent expression implied by
+stacked equality filters on `p`, converging any spanning tree of an equality
+equivalence class to its unique minimum-rooted star. Certifies `.equiv`
+(`filterEqRewrite_sound`). -/
+def filterEqRewrite : Rule D
+  | _, _, .filter p (.eq (t := t) x y) =>
+    if D.eqIsKeyEq t && x.errorFree && x.deterministic && y.errorFree && y.deterministic then
+      let edges := p.filterEqEdges t
+      match pickMinSmallerExpr x (eqReachable edges x) with
+      | some z => some (.filter p (.eq z y), .equiv)
+      | none =>
+        match pickMinSmallerExpr y (eqReachable edges y) with
+        | some z => some (.filter p (.eq x z), .equiv)
+        | none => none
+    else none
   | _, _, _ => none
 
 end Sqlemma

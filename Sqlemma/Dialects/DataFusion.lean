@@ -1064,6 +1064,10 @@ def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .countStar | .count _ | .sumFloat _ | .avgInt _ | .avgFloat _ | .min _ | .max _ => true
   | .sumInt _ | .sumDec => false
 
+/-- Whether an operator is `<>` (the Kleene negation of `=`). -/
+def isNotEqOp {t : Ty} (f : Op [t, t] .bool) : Bool :=
+  decide (f = .ne t)
+
 end DataFusion
 
 /-- The `DataFusion` dialect (Apache DataFusion 56 / Arrow 60 SQL semantics).
@@ -1095,6 +1099,7 @@ def DataFusion : Dialect where
   evalOp := DataFusion.evalOp
   opStrict := DataFusion.opStrict
   opErrorFree := DataFusion.opErrorFree
+  isNotEqOp := DataFusion.isNotEqOp
   AggOp := DataFusion.AggOp
   aggOpDecEq := inferInstance
   evalAgg := DataFusion.evalAgg

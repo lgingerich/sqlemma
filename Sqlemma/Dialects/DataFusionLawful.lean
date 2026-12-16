@@ -276,6 +276,24 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
   | avgFloat w =>
     cases w <;> (simp only [evalAgg]; split <;> (intro h; cases h))
 
+private theorem isNotEqOp_spec {t : Ty} (f : Op [t, t] .bool)
+    (hf : isNotEqOp f = true) (env : Env) (x y : Option (Val t)) :
+    evalOp env f (.cons x (.cons y .nil)) =
+      match x, y with
+      | some a, some b => (evalEq t a b).map fun r => r.map (! ·)
+      | _, _ => .ok none := by
+  have hne : f = .ne t := of_decide_eq_true hf
+  subst hne
+  cases x with
+  | none => rfl
+  | some a =>
+    cases y with
+    | none => rfl
+    | some b =>
+      change Except.ok (some (decide (gkey t a ≠ gkey t b))) =
+        Except.ok (some (!decide (gkey t a = gkey t b)))
+      simp only [ne_eq, decide_not]
+
 end DataFusion
 
 /-- `DataFusion` satisfies every `LawfulDialect` obligation. -/
@@ -287,6 +305,17 @@ instance : LawfulDialect DataFusion where
   opStrict_spec := DataFusion.opStrict_spec
   opErrorFree_spec := DataFusion.opErrorFree_spec
   constFoldOp_spec _ _ _ h := nomatch h
+  isNotEqOp_spec := fun {t} f hf env x y => by
+    have h := DataFusion.isNotEqOp_spec f hf env x y
+    cases x with
+    | none => exact h
+    | some a =>
+      cases y with
+      | none => exact h
+      | some b =>
+        change DataFusion.evalOp env f (.cons (some a) (.cons (some b) .nil)) =
+          (DataFusion.evalEq t a b).map fun r => r.map (! ·)
+        exact h
   eqIsKeyEq_spec := DataFusion.eqIsKeyEq_spec
   keyIsId_spec := DataFusion.keyIsId_spec
   evalAgg_nil _ f := by

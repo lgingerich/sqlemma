@@ -813,4 +813,101 @@ theorem constFold_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
       rfl
   | _ => cases h
 
+/-- A dialect inequality operator (`D.isNotEqOp f = true`) is equivalent to
+`NOT (a = b)`. -/
+theorem ne_to_not_eq [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
+    (f : D.Op [t, t] D.boolTy) (hf : D.isNotEqOp f = true) (a b : Expr D Γ t) :
+    Expr.Equiv C (.call f (.cons a (.cons b .nil))) (.not (.eq a b)) := by
+  intro M _ ρ
+  show evalE M ρ (.not (.eq a b)) = evalE M ρ (.call f (.cons a (.cons b .nil)))
+  simp only [evalE, evalEs, Outcomes.both_pure_right]
+  have h2 :
+      (evalE M ρ a).both ((evalE M ρ b).bind fun y => Outcomes.pure (HList.cons y Row.nil))
+        (fun x xs => Outcomes.pure (HList.cons x xs)) =
+      (evalE M ρ a).both (evalE M ρ b) (fun x y => Outcomes.pure (HList.cons x (HList.cons y Row.nil))) := by
+    ext r
+    constructor
+    · rintro ⟨ra, hra, rb, hrb, hr⟩
+      rcases hrb with ⟨rfl, herr⟩ | ⟨y, hy, hrb⟩
+      · cases ra with
+        | error _ => exact ⟨_, hra, .error (), herr, hr⟩
+        | ok _ => exact ⟨_, hra, .error (), herr, hr⟩
+      · cases hrb
+        cases ra with
+        | error _ => exact ⟨_, hra, .ok y, hy, hr⟩
+        | ok _ => exact ⟨_, hra, .ok y, hy, hr⟩
+    · rintro ⟨ra, hra, rb, hrb, hr⟩
+      cases rb with
+      | error u =>
+        cases u
+        cases ra with
+        | error _ => exact ⟨_, hra, .error (), Or.inl ⟨rfl, hrb⟩, hr⟩
+        | ok _ => exact ⟨_, hra, .error (), Or.inl ⟨rfl, hrb⟩, hr⟩
+      | ok y =>
+        cases ra with
+        | error _ => exact ⟨_, hra, .ok (HList.cons y Row.nil), Or.inr ⟨y, hrb, rfl⟩, hr⟩
+        | ok _ => exact ⟨_, hra, .ok (HList.cons y Row.nil), Or.inr ⟨y, hrb, rfl⟩, hr⟩
+  rw [h2, Outcomes.bind_both, Outcomes.bind_both]
+  congr 1; funext x y
+  simp only [Outcomes.bind_pure, LawfulDialect.isNotEqOp_spec f hf M.env x y]
+  cases x with
+  | none =>
+    simp only [Outcomes.bind_pure, Outcomes.ofExcept, truthOf, ofTruth, Option.map_none]
+    rfl
+  | some vx =>
+    cases y with
+    | none =>
+      simp only [Outcomes.bind_pure, Outcomes.ofExcept, truthOf, ofTruth, Option.map_none]
+      rfl
+    | some vy =>
+      cases hq : D.evalEq t vx vy with
+      | error u =>
+        cases u
+        simp only [hq, Except.map, Outcomes.ofExcept]
+        ext z
+        simp only [Outcomes.bind, Set.mem_ofPred_eq, Set.mem_singleton_iff]
+        constructor
+        · rintro (⟨rfl, _⟩ | ⟨_, h, _⟩)
+          · rfl
+          · cases h
+        · intro hz; exact Or.inl ⟨hz, trivial⟩
+      | ok r =>
+        simp only [hq, Except.map, Outcomes.ofExcept]
+        change (Outcomes.pure (ofTruth r)).bind _ = Outcomes.pure (ofTruth (r.map (! ·)))
+        rw [Outcomes.bind_pure]
+        congr 1
+        cases r with
+        | none => rfl
+        | some bv => simp only [truthOf, ofTruth, Option.map_some, LawfulDialect.toBool_ofBool]
+
+/-- Soundness of `neToNotEq`. -/
+theorem neToNotEq_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} {e₁ e₂ : Expr D Γ t} {g : Guarantee}
+    (h : neToNotEq e₁ = some (e₂, g)) :
+    Expr.Rel g C e₁ e₂ := by
+  cases e₁ with
+  | call f es =>
+    cases es with
+    | nil => cases h
+    | cons a rest =>
+      cases rest with
+      | nil => cases h
+      | cons b rest' =>
+        cases rest' with
+        | nil =>
+          simp only [neToNotEq, neToNotEqCall] at h
+          split at h
+          · rename_i h₁; subst h₁
+            split at h
+            · rename_i h₂; subst h₂
+              split at h
+              · rename_i hf
+                cases h
+                exact ne_to_not_eq f hf a b
+              · cases h
+            · cases h
+          · cases h
+        | cons _ _ => cases h
+  | _ => cases h
+
 end Sqlemma

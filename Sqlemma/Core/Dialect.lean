@@ -79,6 +79,7 @@ structure Dialect where
   constFoldOp : {args : List Ty} → {ret : Ty} →
     Op args ret → HList (fun t => Option (Val t)) args → Option (Option (Val ret)) :=
     fun _ _ => none
+  isNotEqOp : {t : Ty} → Op [t, t] boolTy → Bool := fun _ => false
   AggOp : List Ty → Ty → Type
   aggOpDecEq : ∀ {args : List Ty} {ret : Ty}, DecidableEq (AggOp args ret)
   evalAgg : {args : List Ty} → {ret : Ty} →

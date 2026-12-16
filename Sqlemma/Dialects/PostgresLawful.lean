@@ -424,6 +424,238 @@ theorem constFoldOp_spec {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Arg
   all_goals cases h
   all_goals assumption
 
+private theorem normalizeAux_spec (c : Int) (s : Nat) :
+    ∃ c' s', Numeric.normalizeAux c s = .finite c' s' ∧
+      s' ≤ s ∧ c = c' * Int.ofNat (10 ^ (s - s')) ∧ (s' = 0 ∨ c' % 10 ≠ 0) := by
+  induction s generalizing c with
+  | zero => exact ⟨c, 0, rfl, Nat.le_refl 0, by simp, Or.inl rfl⟩
+  | succ s ih =>
+    simp only [Numeric.normalizeAux]
+    split
+    · rename_i hdiv
+      have hmod : c % 10 = 0 := of_decide_eq_true hdiv
+      obtain ⟨c', s', heq, hle, hmul, hnz⟩ := ih (c / 10)
+      refine ⟨c', s', heq, Nat.le_succ_of_le hle, ?_, hnz⟩
+      have h1 : c = (c / 10) * 10 := by omega
+      have h2 : s + 1 - s' = (s - s') + 1 := by omega
+      rw [h2, Nat.pow_succ, Int.ofNat_eq_natCast, Int.natCast_mul, ← Int.mul_assoc]
+      have hmul' : c / 10 = c' * ((10 ^ (s - s') : Nat) : Int) := hmul
+      rw [← hmul']
+      exact h1
+    · rename_i hndiv
+      have hmod : c % 10 ≠ 0 := fun h => hndiv (decide_eq_true h)
+      exact ⟨c, s + 1, rfl, Nat.le_refl _, by simp, Or.inr hmod⟩
+
+private theorem numeric_normalize_finite_eq_iff (a : Int) (sa : Nat) (b : Int) (sb : Nat) :
+    (Numeric.finite a sa).normalize = (Numeric.finite b sb).normalize ↔
+      a * Int.ofNat (10 ^ sb) = b * Int.ofNat (10 ^ sa) := by
+  have h10 : ∀ n : Nat, (Int.ofNat (10 ^ n)) ≠ 0 := fun n =>
+    Int.ofNat_ne_zero.mpr (Nat.ne_of_gt (Nat.pow_pos (by omega)))
+  have hmul_pow : ∀ m n : Nat,
+      Int.ofNat (10 ^ m) * Int.ofNat (10 ^ n) = Int.ofNat (10 ^ (m + n)) := by
+    intro m n
+    simp only [Int.ofNat_eq_natCast, ← Int.natCast_mul, ← Nat.pow_add]
+  by_cases ha : a = 0
+  · subst ha
+    simp only [Numeric.normalize, beq_self_eq_true, ↓reduceIte, Int.zero_mul]
+    by_cases hb : b = 0
+    · subst hb; simp
+    · simp only [beq_iff_eq, hb, ↓reduceIte]
+      obtain ⟨b', sb', heq, _, hmul, _⟩ := normalizeAux_spec b sb
+      rw [heq]
+      constructor
+      · intro h; cases h; simp at hmul; exact absurd hmul hb
+      · intro h
+        have : b = 0 := (Int.mul_eq_zero.mp h.symm).resolve_right (h10 sa)
+        exact absurd this hb
+  · by_cases hb : b = 0
+    · subst hb
+      simp only [Numeric.normalize, beq_iff_eq, ha, ↓reduceIte, beq_self_eq_true, Int.zero_mul]
+      obtain ⟨a', sa', heq, _, hmul, _⟩ := normalizeAux_spec a sa
+      rw [heq]
+      constructor
+      · intro h; cases h; simp at hmul; exact absurd hmul ha
+      · intro h
+        have : a = 0 := (Int.mul_eq_zero.mp h).resolve_right (h10 sb)
+        exact absurd this ha
+    · simp only [Numeric.normalize, beq_iff_eq, ha, hb, ↓reduceIte]
+      obtain ⟨a', sa', heqa, hlea, hmula, hnza⟩ := normalizeAux_spec a sa
+      obtain ⟨b', sb', heqb, hleb, hmulb, hnzb⟩ := normalizeAux_spec b sb
+      rw [heqa, heqb]
+      constructor
+      · intro h
+        cases h
+        rw [hmula, hmulb, Int.mul_assoc, Int.mul_assoc, hmul_pow, hmul_pow]
+        congr 3; omega
+      · intro h
+        rw [hmula, hmulb, Int.mul_assoc, Int.mul_assoc, hmul_pow, hmul_pow] at h
+        have hlt : ∀ (x y : Int) (sx sy p q : Nat), sx < sy → (sy = 0 ∨ y % 10 ≠ 0) →
+            p = q + (sy - sx) →
+            x * Int.ofNat (10 ^ p) = y * Int.ofNat (10 ^ q) → False := by
+          intro x y sx sy p q hxy hny hp heq'
+          have hmod : y % 10 ≠ 0 := hny.resolve_left (by omega)
+          rw [hp, ← hmul_pow, ← Int.mul_assoc] at heq'
+          have hcancel : x * Int.ofNat (10 ^ (sy - sx)) = y := by
+            have heq'' : (x * Int.ofNat (10 ^ (sy - sx))) * Int.ofNat (10 ^ q) =
+                y * Int.ofNat (10 ^ q) := by
+              calc (x * Int.ofNat (10 ^ (sy - sx))) * Int.ofNat (10 ^ q)
+                  = x * (Int.ofNat (10 ^ (sy - sx)) * Int.ofNat (10 ^ q)) := Int.mul_assoc _ _ _
+                _ = x * (Int.ofNat (10 ^ q) * Int.ofNat (10 ^ (sy - sx))) := by
+                    rw [Int.mul_comm (Int.ofNat (10 ^ (sy - sx)))]
+                _ = (x * Int.ofNat (10 ^ q)) * Int.ofNat (10 ^ (sy - sx)) := (Int.mul_assoc _ _ _).symm
+                _ = y * Int.ofNat (10 ^ q) := heq'
+            exact Int.eq_of_mul_eq_mul_right (h10 q) heq''
+          have hstep : sy - sx = (sy - sx - 1) + 1 := by omega
+          rw [hstep, Nat.pow_succ, Int.ofNat_eq_natCast, Int.natCast_mul, ← Int.mul_assoc] at hcancel
+          have : y % 10 = 0 := by rw [← hcancel]; omega
+          exact hmod this
+        have hseq : sa' = sb' := by
+          by_contra hne
+          rcases Nat.lt_or_gt_of_ne hne with h1 | h2
+          · exact hlt a' b' sa' sb' (sa - sa' + sb) (sb - sb' + sa) h1 hnzb (by omega) h
+          · exact hlt b' a' sb' sa' (sb - sb' + sa) (sa - sa' + sb) h2 hnza (by omega) h.symm
+        subst hseq
+        have hpow_eq : sa - sa' + sb = sb - sa' + sa := by omega
+        rw [hpow_eq] at h
+        have ha'b' : a' = b' := Int.eq_of_mul_eq_mul_right (h10 (sb - sa' + sa)) h
+        subst ha'b'; rfl
+
+/-- `cmp t x y = .eq` iff `gkey t x = gkey t y` at every PostgreSQL type. -/
+private theorem cmp_eq_iff_gkey_eq (t : Ty) (x y : Val t) :
+    cmp t x y = .eq ↔ gkey t x = gkey t y := by
+  have hcmp_swap_refl : ∀ (u : Ty) (v : Val u), cmp u v v = .eq := by
+    intro u v
+    have hs := cmp_swap u v v
+    cases h : cmp u v v <;> rw [h] at hs <;> cases hs
+  cases t with
+  | int =>
+    simp only [cmp, gkey, GKey]
+    constructor
+    · intro h
+      have hi : x.toInt = y.toInt := by
+        simp only [compare, compareOfLessAndEq] at h
+        split at h
+        · cases h
+        · split at h
+          · assumption
+          · cases h
+      exact Int64.toInt_inj.mp hi
+    · intro h; subst h; exact hcmp_swap_refl .int x
+  | int2 =>
+    simp only [cmp, gkey, GKey]
+    constructor
+    · intro h
+      have hi : x.toInt = y.toInt := by
+        simp only [compare, compareOfLessAndEq] at h
+        split at h
+        · cases h
+        · split at h
+          · assumption
+          · cases h
+      exact Int16.toInt_inj.mp hi
+    · intro h; subst h; exact hcmp_swap_refl .int2 x
+  | int4 =>
+    simp only [cmp, gkey, GKey]
+    constructor
+    · intro h
+      have hi : x.toInt = y.toInt := by
+        simp only [compare, compareOfLessAndEq] at h
+        split at h
+        · cases h
+        · split at h
+          · assumption
+          · cases h
+      exact Int32.toInt_inj.mp hi
+    · intro h; subst h; exact hcmp_swap_refl .int4 x
+  | bool =>
+    cases x <;> cases y <;> simp [cmp, gkey, GKey]
+  | float4 | real | date | time | timestamp | timestamptz | interval =>
+    simp only [cmp, gkey, GKey]
+    constructor
+    · intro h
+      simp only [compare, compareOfLessAndEq] at h
+      split at h
+      · cases h
+      · split at h
+        · assumption
+        · cases h
+    · intro h; rw [h]; exact compare_eq_iff_eq.mpr rfl
+  | text =>
+    simp only [cmp, gkey, GKey]
+    constructor
+    · intro h; exact String.toList_injective (cmpText_eq x.toList y.toList h)
+    · intro h; subst h; exact hcmp_swap_refl .text x
+  | bpchar =>
+    simp only [cmp, gkey, GKey]
+    constructor
+    · intro h; exact String.toList_injective (cmpText_eq _ _ h)
+    · intro h; rw [h]; exact hcmp_swap_refl .bpchar y
+  | numeric =>
+    simp only [cmp, gkey, GKey]
+    cases x with
+    | finite a sa =>
+      cases y with
+      | finite b sb =>
+        simp only [cmpNumeric]
+        rw [numeric_normalize_finite_eq_iff]
+        simp only [compare, compareOfLessAndEq]
+        constructor
+        · intro h
+          split at h
+          · cases h
+          · split at h
+            · assumption
+            · cases h
+        · intro h; rw [h]; simp
+      | posInf | negInf | nan =>
+        simp only [cmpNumeric, Numeric.normalize]
+        constructor
+        · intro h; cases h
+        · intro h
+          by_cases ha : a = 0
+          · simp only [beq_iff_eq, ha, ↓reduceIte] at h; cases h
+          · simp only [beq_iff_eq, ha, ↓reduceIte] at h
+            obtain ⟨c', s', heq, _, _, _⟩ := normalizeAux_spec a sa
+            rw [heq] at h; cases h
+    | posInf | negInf | nan =>
+      cases y with
+      | finite b sb =>
+        simp only [cmpNumeric, Numeric.normalize]
+        constructor
+        · intro h; cases h
+        · intro h
+          by_cases hb : b = 0
+          · simp only [beq_iff_eq, hb, ↓reduceIte] at h; cases h
+          · simp only [beq_iff_eq, hb, ↓reduceIte] at h
+            obtain ⟨c', s', heq, _, _, _⟩ := normalizeAux_spec b sb
+            rw [heq] at h; cases h
+      | posInf | negInf | nan =>
+        simp [cmpNumeric, Numeric.normalize]
+
+private theorem isNotEqOp_spec {t : Ty} (f : Op [t, t] .bool)
+    (hf : isNotEqOp f = true) (env : Env) (x y : Option (Val t)) :
+    evalOp env f (.cons x (.cons y .nil)) =
+      match x, y with
+      | some a, some b => (evalEq t a b).map fun r => r.map (! ·)
+      | _, _ => .ok none := by
+  cases f with
+  | ne _ =>
+    cases x with
+    | none => rfl
+    | some a =>
+      cases y with
+      | none => rfl
+      | some b =>
+        change Except.ok (some (cmp t a b != .eq)) =
+          Except.ok (some (!decide (gkey t a = gkey t b)))
+        congr 2
+        by_cases h : gkey t a = gkey t b
+        · have hc := (cmp_eq_iff_gkey_eq t a b).mpr h
+          simp [h, hc]
+        · have hc : cmp t a b ≠ .eq := fun heq => h ((cmp_eq_iff_gkey_eq t a b).mp heq)
+          simp [h, hc]
+  | _ => cases hf
+
 end Postgres
 
 /-- `Postgres` satisfies every `LawfulDialect` obligation. -/
@@ -435,6 +667,17 @@ instance : LawfulDialect Postgres where
   opStrict_spec := Postgres.opStrict_spec
   opErrorFree_spec := Postgres.opErrorFree_spec
   constFoldOp_spec := Postgres.constFoldOp_spec
+  isNotEqOp_spec := fun {t} f hf env x y => by
+    have h := Postgres.isNotEqOp_spec f hf env x y
+    cases x with
+    | none => exact h
+    | some a =>
+      cases y with
+      | none => exact h
+      | some b =>
+        change Postgres.evalOp env f (.cons (some a) (.cons (some b) .nil)) =
+          (Postgres.evalEq t a b).map fun r => r.map (! ·)
+        exact h
   eqIsKeyEq_spec _ _ _ _ := rfl
   keyIsId_spec := Postgres.keyIsId_spec
   evalAgg_nil _ f := by cases f <;> rfl
@@ -591,5 +834,32 @@ example : ¬ Expr.Deterministic [] anyOfTrueFalse := by
   cases h M (fun _ hc => nomatch hc) .nil ht hf
 
 example : anyOfTrueFalse.deterministic = false := rfl
+
+/-- Concrete example: `a <> 1 ≡ NOT (a = 1)` at `Postgres`. -/
+example :
+    Expr.Equiv (D := Postgres) (Γ := [.row [.int]]) []
+      (.call (Postgres.Op.ne .int) (.cons (.var (.here .here)) (.cons (.lit (some (1 : Int64))) .nil)))
+      (.not (.eq (.var (.here .here)) (.lit (some (1 : Int64))))) :=
+  ne_to_not_eq (D := Postgres) (Postgres.Op.ne .int) rfl _ _
+
+/-- Concrete example: `σ[a = c](σ[b = c](σ[a = b](t))) ≡ σ[b = c](σ[a = b](t))` at `Postgres`. -/
+example :
+    let tbl : Table Postgres := ⟨"t", [.int, .int, .int]⟩
+    let a : Expr Postgres [.row [.int, .int, .int]] .int := .var (.here .here)
+    let b : Expr Postgres [.row [.int, .int, .int]] .int := .var (.here (.there .here))
+    let c : Expr Postgres [.row [.int, .int, .int]] .int := .var (.here (.there (.there .here)))
+    let base : Plan Postgres [] [.int, .int, .int] := .filter (.filter (.scan tbl) (.eq a b)) (.eq b c)
+    Equiv [] (.filter base (.eq a c)) base :=
+  filterRedundantEq_sound rfl
+
+/-- Concrete example: `σ[b = c](σ[a = b](t)) ≡ σ[a = c](σ[a = b](t))` at `Postgres`. -/
+example :
+    let tbl : Table Postgres := ⟨"t", [.int, .int, .int]⟩
+    let a : Expr Postgres [.row [.int, .int, .int]] .int := .var (.here .here)
+    let b : Expr Postgres [.row [.int, .int, .int]] .int := .var (.here (.there .here))
+    let c : Expr Postgres [.row [.int, .int, .int]] .int := .var (.here (.there (.there .here)))
+    let base : Plan Postgres [] [.int, .int, .int] := .filter (.scan tbl) (.eq a b)
+    Equiv [] (.filter base (.eq b c)) (.filter base (.eq a c)) :=
+  filterEqRewrite_sound rfl
 
 end Sqlemma

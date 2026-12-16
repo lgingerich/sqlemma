@@ -141,7 +141,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   -- Filter
   · exact filterSplit_sound
   · exact filterMerge_sound
@@ -149,10 +149,14 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact filterTrue_sound
   · exact filterFalse_sound
   · exact filterIsNullNotNull_sound
+  · exact filterRedundantEq_sound
+  · exact filterEqRewrite_sound
   · exact filterPushUnion_sound
   · exact filterIntoJoin_sound
   · exact filterPushJoinLeft_sound
   · exact filterPushJoinRight_sound
+  · exact filterPullJoinLeft_sound
+  · exact filterPullJoinRight_sound
   · exact filterPushDistinct_sound
   · exact filterPushProject_sound
   -- Join & outer join & join elimination
@@ -255,6 +259,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceSelf_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => isNullNotNull_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => constFold_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => neToNotEq_sound he) h
   -- CTEs (`letRel`), window functions (`window`), and recursive CTEs (`letRec`)
   · exact letRelId_sound
   · exact letRelUnused_sound

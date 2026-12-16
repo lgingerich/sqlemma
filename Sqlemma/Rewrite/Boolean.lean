@@ -221,4 +221,26 @@ def constFold : ExprRule D
     | none => none
   | _, _, _ => none
 
+/-- Helper for `neToNotEq` matching a binary call's argument list structurally. -/
+def neToNotEqCall {Γ : Ctx D} :
+    {ts : Schema D} → {r : D.Ty} → D.Op ts r → Exprs D Γ ts → Option (Expr D Γ r × Guarantee)
+  | [t₁, t₂], r, f, .cons a (.cons b .nil) =>
+    if h₁ : t₁ = t₂ then
+      if h₂ : r = D.boolTy then
+        let f' : D.Op [t₂, t₂] D.boolTy := h₂ ▸ h₁ ▸ f
+        if D.isNotEqOp f' then
+          some (h₂ ▸ .not (.eq (h₁ ▸ a) b), .equiv)
+        else none
+      else none
+    else none
+  | [], _, _, _ => none
+  | [_], _, _, _ => none
+  | _ :: _ :: _ :: _, _, _, _ => none
+
+/-- Normalize a dialect inequality call `a <> b` (`D.isNotEqOp f = true`) to
+`NOT (a = b)`. Certifies `.equiv` (`neToNotEq_sound`). -/
+def neToNotEq : ExprRule D
+  | _, _, .call f es => neToNotEqCall f es
+  | _, _, _ => none
+
 end Sqlemma

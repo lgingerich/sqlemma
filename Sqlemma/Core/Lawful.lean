@@ -53,6 +53,12 @@ class LawfulDialect (D : Dialect) : Prop where
   constFoldOp_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.Op args ret)
     (xs : Row D args) (v : Option (D.Val ret)),
     D.constFoldOp f xs = some v → ∀ (env : D.Env), D.evalOp env f xs = .ok v
+  isNotEqOp_spec : ∀ {t : D.Ty} (f : D.Op [t, t] D.boolTy),
+    D.isNotEqOp f = true → ∀ (env : D.Env) (x y : Option (D.Val t)),
+      D.evalOp env f (.cons x (.cons y .nil)) =
+        match x, y with
+        | some a, some b => (D.evalEq t a b).map fun r => ofTruth (r.map (! ·))
+        | _, _ => .ok none
   eqIsKeyEq_spec : ∀ (t : D.Ty),
     D.eqIsKeyEq t = true → ∀ (x y : D.Val t),
       D.evalEq t x y = .ok (some (decide (D.gkey t x = D.gkey t y)))

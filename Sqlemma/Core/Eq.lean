@@ -930,4 +930,51 @@ instance {params out : Schema D} : DecidableEq (Query D params out) := fun q₁ 
     else exact isFalse fun h => hp (by cases h; rfl)
   else exact isFalse fun h => hf (by cases h; rfl)
 
+/-! ## Canonical structural sort keys -/
+
+/-- Zero-based column index inside its schema. -/
+def Col.toNat {D : Dialect} : {s : Schema D} → {t : D.Ty} → Col s t → Nat
+  | _, _, .here => 0
+  | _, _, .there c => c.toNat + 1
+
+/-- Frame depth and column index of a variable, used for canonical ordering. -/
+def Var.toPair {D : Dialect} : {Γ : Ctx D} → {t : D.Ty} → Var Γ t → Nat × Nat
+  | _, _, .here c => (0, c.toNat)
+  | _, _, .there v => let (d, i) := v.toPair; (d + 1, i)
+
+/-- Strict lexicographic order on `List Nat`. -/
+def listNatLt : List Nat → List Nat → Bool
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | x :: xs, y :: ys => if x == y then listNatLt xs ys else x < y
+
+mutual
+
+/-- Structural sort key for an expression, used to canonically orient equalities
+and order commuting filters during equivalence checking. -/
+def Expr.sortKey {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → List Nat
+  | _, .var v => let (d, i) := v.toPair; [0, d, i]
+  | _, .lit none => [1, 0]
+  | _, .lit (some _) => [1, 1]
+  | _, .eq a b => 2 :: a.sortKey ++ b.sortKey
+  | _, .notDistinct a b => 3 :: a.sortKey ++ b.sortKey
+  | _, .and a b => 4 :: a.sortKey ++ b.sortKey
+  | _, .or a b => 5 :: a.sortKey ++ b.sortKey
+  | _, .not a => 6 :: a.sortKey
+  | _, .isNull a => 7 :: a.sortKey
+  | _, .call _ es => 8 :: es.sortKey
+  | _, .ite c a b => 9 :: c.sortKey ++ a.sortKey ++ b.sortKey
+  | _, .coalesce a b => 10 :: a.sortKey ++ b.sortKey
+  | _, .scalar _ _ => [11]
+  | _, .quant _ _ _ => [12]
+  | _, .opaqueOp op es => 13 :: op.name.length :: es.sortKey
+
+/-- Structural sort key for an expression list. -/
+def Exprs.sortKey {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → List Nat
+  | _, .nil => []
+  | _, .cons e es => e.sortKey ++ es.sortKey
+
+end
+
 end Sqlemma

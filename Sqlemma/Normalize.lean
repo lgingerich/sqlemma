@@ -180,6 +180,7 @@ commutativity or idempotent wrapping rules that would cycle). -/
 /-- Phase 1 and Phase 5: expression and operator simplifications. -/
 def simplifyRules : List String :=
   [ "constFold"
+  , "neToNotEq"
   , "notNot"
   , "notAnd"
   , "notOr"
@@ -202,6 +203,8 @@ def simplifyRules : List String :=
   , "filterFalse"
   , "filterSplit"
   , "filterIsNullNotNull"
+  , "filterRedundantEq"
+  , "filterEqRewrite"
   , "iteTrueFalseCond"
   , "joinFalse"
   , "unionAssoc"

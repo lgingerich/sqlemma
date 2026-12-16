@@ -167,51 +167,6 @@ def equivSearchLoop (phases : NormPhases D) (entries : List (CatalogEntry D))
 
 /-! ## Deterministic join-tree and filter-stack canonicalization -/
 
-/-- Zero-based column index inside its schema. -/
-def Col.toNat {D : Dialect} : {s : Schema D} → {t : D.Ty} → Col s t → Nat
-  | _, _, .here => 0
-  | _, _, .there c => c.toNat + 1
-
-/-- Frame depth and column index of a variable, used for canonical ordering. -/
-def Var.toPair {D : Dialect} : {Γ : Ctx D} → {t : D.Ty} → Var Γ t → Nat × Nat
-  | _, _, .here c => (0, c.toNat)
-  | _, _, .there v => let (d, i) := v.toPair; (d + 1, i)
-
-/-- Strict lexicographic order on `List Nat`. -/
-def listNatLt : List Nat → List Nat → Bool
-  | [], [] => false
-  | [], _ :: _ => true
-  | _ :: _, [] => false
-  | x :: xs, y :: ys => if x == y then listNatLt xs ys else x < y
-
-mutual
-
-/-- Structural sort key for an expression, used to canonically orient equalities
-and order commuting filters during equivalence checking. -/
-def Expr.sortKey {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → List Nat
-  | _, .var v => let (d, i) := v.toPair; [0, d, i]
-  | _, .lit none => [1, 0]
-  | _, .lit (some _) => [1, 1]
-  | _, .eq a b => 2 :: a.sortKey ++ b.sortKey
-  | _, .notDistinct a b => 3 :: a.sortKey ++ b.sortKey
-  | _, .and a b => 4 :: a.sortKey ++ b.sortKey
-  | _, .or a b => 5 :: a.sortKey ++ b.sortKey
-  | _, .not a => 6 :: a.sortKey
-  | _, .isNull a => 7 :: a.sortKey
-  | _, .call _ es => 8 :: es.sortKey
-  | _, .ite c a b => 9 :: c.sortKey ++ a.sortKey ++ b.sortKey
-  | _, .coalesce a b => 10 :: a.sortKey ++ b.sortKey
-  | _, .scalar _ _ => [11]
-  | _, .quant _ _ _ => [12]
-  | _, .opaqueOp op es => 13 :: op.name.length :: es.sortKey
-
-/-- Structural sort key for an expression list. -/
-def Exprs.sortKey {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → List Nat
-  | _, .nil => []
-  | _, .cons e es => e.sortKey ++ es.sortKey
-
-end
-
 /-- Representative base-table name for a join leaf, invariant under single-table
 filters and projections, used to sort multi-way inner join leaves canonically. -/
 def Plan.leafKey {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → String
@@ -234,18 +189,24 @@ def Plan.filterIsSingleSide {Γ : Ctx D} :
     (e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b)))).isSome
   | _, _, _ => false
 
+/-- Whether `p` contains an inner join underneath zero or more filters or projections. -/
+def Plan.hasInnerJoin {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
+  | _, .join .inner _ _ _ => true
+  | _, .filter p _ | _, .project p _ => p.hasInnerJoin
+  | _, _ => false
+
 /-- Catalog rules applied eagerly during canonicalization to flatten inner joins,
-lift column projections out of inner joins, split conjunctions, and push
-single-side filters below joins and projections. -/
+lift column projections out of inner joins, split conjunctions, and eliminate
+redundant/non-canonical transitive equalities. Single-table filter pushdown and
+multi-table filter pullout are handled deterministically in `findCanonReorder`. -/
 def canonFlatRuleNames : List String :=
   [ "constFold"
+  , "neToNotEq"
   , "joinCondToFilter"
   , "projectPullJoinLeft"
   , "projectPullJoinRight"
   , "filterPushProject"
   , "filterSplit"
-  , "filterPushJoinLeft"
-  , "filterPushJoinRight"
   , "projectFuse"
   , "projectId"
   , "aggProjectCols"
@@ -256,6 +217,8 @@ def canonFlatRuleNames : List String :=
   , "andAssoc"
   , "andTrue"
   , "filterTrue"
+  , "filterRedundantEq"
+  , "filterEqRewrite"
   ]
 
 /-- Prepend a path step to every action in a macro. -/
@@ -279,6 +242,12 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
           | _ => none
         orientEq.orElse fun _ =>
           match inner with
+          | .join .inner (a := a) (b := b) l r _ =>
+            if !l.hasInnerJoin && (e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b)))).isSome then
+              some [([], "filterPushJoinLeft")]
+            else if !r.hasInnerJoin && (e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b)))).isSome then
+              some [([], "filterPushJoinRight")]
+            else none
           | .filter base a =>
             if a.errorFree && e.errorFree then
               let pa : Nat := if base.filterIsSingleSide a then 0 else 1
@@ -291,10 +260,30 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
       | .join .inner l r c =>
         if c.boolLit? == some true then
           match l with
+          | .filter l' _ =>
+            if l'.hasInnerJoin then some [([], "filterPullJoinLeft")] else
+              match r with
+              | .filter r' _ =>
+                if r'.hasInnerJoin then some [([], "filterPullJoinRight")]
+                else if r.leafKey < l.leafKey then some [([], "joinComm")] else none
+              | .join .inner r₁ _ c₂ =>
+                if c₂.boolLit? == some true && r₁.leafKey < l.leafKey then
+                  some
+                    [ ([], "joinAssocLeft")
+                    , ([.input, .left], "joinComm")
+                    , ([.input], "projectPullJoinLeft")
+                    , ([.input, .input], "joinAssocRight")
+                    ]
+                else none
+              | _ =>
+                if r.leafKey < l.leafKey then some [([], "joinComm")] else none
           | .join .inner _ _ c₁ =>
             if c₁.boolLit? == some true then some [([], "joinAssocRight")] else none
           | _ =>
             match r with
+            | .filter r' _ =>
+              if r'.hasInnerJoin then some [([], "filterPullJoinRight")]
+              else if r.leafKey < l.leafKey then some [([], "joinComm")] else none
             | .join .inner r₁ _ c₂ =>
               if c₂.boolLit? == some true && r₁.leafKey < l.leafKey then
                 some

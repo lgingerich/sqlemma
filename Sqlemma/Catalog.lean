@@ -171,10 +171,14 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"filterTrue", .alwaysWin, filterTrue⟩
   , ⟨"filterFalse", .alwaysWin, filterFalse⟩
   , ⟨"filterIsNullNotNull", .alwaysWin, filterIsNullNotNull C⟩
+  , ⟨"filterRedundantEq", .alwaysWin, filterRedundantEq⟩
+  , ⟨"filterEqRewrite", .alwaysWin, filterEqRewrite⟩
   , ⟨"filterPushUnion", .filterPlacement, filterPushUnion⟩
   , ⟨"filterIntoJoin", .filterPlacement, filterIntoJoin⟩
   , ⟨"filterPushJoinLeft", .filterPlacement, filterPushJoinLeft⟩
   , ⟨"filterPushJoinRight", .filterPlacement, filterPushJoinRight⟩
+  , ⟨"filterPullJoinLeft", .filterPlacement, filterPullJoinLeft⟩
+  , ⟨"filterPullJoinRight", .filterPlacement, filterPullJoinRight⟩
   , ⟨"filterPushDistinct", .filterPlacement, filterPushDistinct⟩
   , ⟨"filterPushProject", .filterPlacement, filterPushProject⟩
     -- Join & outer join & join elimination
@@ -277,6 +281,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , .expr "coalesceSelf" .alwaysWin coalesceSelf
   , .expr "isNullNotNull" .alwaysWin isNullNotNull
   , .expr "constFold" .alwaysWin constFold
+  , .expr "neToNotEq" .alwaysWin neToNotEq
     -- CTEs (`letRel`), window functions (`window`), and recursive CTEs (`letRec`)
   , ⟨"letRelId", .alwaysWin, letRelId⟩
   , ⟨"letRelUnused", .alwaysWin, letRelUnused⟩

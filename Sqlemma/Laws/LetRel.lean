@@ -337,6 +337,15 @@ theorem letRel_inline_strict_equiv [LawfulDialect D] (C : List (Constraint D)) {
           exact hr
       rw [hbody, overLists_eq bb fun _ => eval M ρ (body.substRel (RelSub.single b))]
 
+/-- Concrete non-vacuity example for `letRel_inline_strict_equiv`: inlining a
+deterministic CTE that is strictly referenced by the body. -/
+example [LawfulDialect D] (t : Table D) :
+    Equiv (Γ := []) []
+      (.letRel (.scan t) (.filter (.relRef .here) (.lit (some (D.ofBool true)))))
+      (.filter (.scan t) (.lit (some (D.ofBool true)))) :=
+  letRel_inline_strict_equiv [] (.scan t) (.filter (.relRef .here) (.lit (some (D.ofBool true))))
+    (Plan.deterministic_sound rfl) rfl
+
 /-- `letRelInline` is sound (`letRel_inline`, `letRel_inline_equiv`, `letRel_inline_strict_equiv`). -/
 theorem letRelInline_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}

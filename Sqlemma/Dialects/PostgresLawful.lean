@@ -6,6 +6,7 @@ public import Sqlemma.Dialects.Postgres
 import Sqlemma.Analyses.ErrorFreeSound
 import Sqlemma.Analyses.KeysSound
 import Sqlemma.Laws.FilterPush
+import Sqlemma.Laws.JoinElim
 
 /-!
 # Lawfulness of the `Postgres` dialect
@@ -861,5 +862,18 @@ example :
     let base : Plan Postgres [] [.int, .int, .int] := .filter (.scan tbl) (.eq a b)
     Equiv [] (.filter base (.eq b c)) (.filter base (.eq a c)) :=
   filterEqRewrite_sound rfl
+
+/-- Concrete example: a `NOT NULL` foreign key turns `child ⟕[c] parent` into
+`child ⋈[c] parent` at `Postgres` (`left_join_to_inner_fk`). -/
+example :
+    let child : Table Postgres := ⟨"child", [.int]⟩
+    let parent : Table Postgres := ⟨"parent", [.int]⟩
+    let C : List (Constraint Postgres) :=
+      [.notNull child .here, .foreignKey child parent (.cons .here .nil) (.cons .here .nil)]
+    let c : Expr Postgres [.row [.int, .int]] Postgres.boolTy :=
+      .eq (.var (.here .here)) (.var (.here (.there .here)))
+    Equiv C (.join .left (.scan child) (.scan parent) c)
+      (.join .inner (.scan child) (.scan parent) c) :=
+  leftJoinToInnerFK_sound rfl
 
 end Sqlemma

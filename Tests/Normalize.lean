@@ -438,6 +438,32 @@ private def ltZero : Expr P [.row [.int]] P.boolTy :=
 #guard (filterPullJoinRight (.join .inner scanA (.filter scanB isOne) (boolLit true))).isSome = true
 #guard (filterPullJoinRight (.join .inner scanA (.filter scanB invIsOne) (boolLit true))).isNone = true
 
+-- `filterIsNullNotNull`: fires on `IS NOT NULL` when column is `NOT NULL`; `none` without constraint.
+private def nnA : List (Constraint P) := [.notNull tA .here]
+#guard (filterIsNullNotNull nnA (.filter scanA (.not (.isNull c0)))).isSome = true
+#guard (filterIsNullNotNull [] (.filter scanA (.not (.isNull c0)))).isNone = true
+
+-- `joinCondToFilter`: fires on non-TRUE inner join condition; `none` on `TRUE` or `.left` join.
+#guard (joinCondToFilter (.join .inner scanA scanB (.eq c0 c1))).isSome = true
+#guard (joinCondToFilter (.join .inner scanA scanB (boolLit true))).isNone = true
+#guard (joinCondToFilter (.join .left scanA scanB (.eq c0 c1))).isNone = true
+
+-- `leftJoinToInnerFK`: fires on `NOT NULL` FK child → parent; `none` without FK.
+private def fkAB : List (Constraint P) :=
+  [.notNull tA .here, .foreignKey tA tB (.cons .here .nil) (.cons .here .nil)]
+#guard (leftJoinToInnerFK fkAB (.join .left scanA scanB (.eq c0 c1))).isSome = true
+#guard (leftJoinToInnerFK [] (.join .left scanA scanB (.eq c0 c1))).isNone = true
+
+-- `constFold`: folds literal `1 + 2 → 3`; `none` when an argument is a variable.
+private def addLit : Expr P [.row [.int]] .int :=
+  .call Postgres.Op.add (.cons (intLit 1) (.cons (intLit 2) .nil))
+private def addVar : Expr P [.row [.int]] .int :=
+  .call Postgres.Op.add (.cons c0 (.cons (intLit 2) .nil))
+#guard match constFold addLit with
+  | some (e, .equiv) => e.beq (intLit 3)
+  | _ => false
+#guard (constFold addVar).isNone = true
+
 -- `filterRedundantEq` and `filterEqRewrite`: transitive equality elimination and
 -- star-tree canonicalization on stacked equality filters; near-miss on `x = x` without inner edge.
 private def t3 : Table P := ⟨"t3", [.int, .int, .int]⟩

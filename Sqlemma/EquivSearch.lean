@@ -237,16 +237,25 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
       | .filter inner e =>
         let orientEq : Option (List (Path × String)) :=
           match e with
-          | .eq e₁ e₂ =>
-            if listNatLt e₂.sortKey e₁.sortKey then some [([], "eqComm")] else none
+          | .eq (t := t) e₁ e₂ =>
+            if D.eqIsKeyEq t && listNatLt e₂.sortKey e₁.sortKey then some [([], "eqComm")] else none
           | _ => none
         orientEq.orElse fun _ =>
           match inner with
-          | .join .inner (a := a) (b := b) l r _ =>
-            if !l.hasInnerJoin && (e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b)))).isSome then
-              some [([], "filterPushJoinLeft")]
-            else if !r.hasInnerJoin && (e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b)))).isSome then
-              some [([], "filterPushJoinRight")]
+          | .join .inner (a := a) (b := b) l r c =>
+            if c.errorFree then
+              match e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
+              | some e' =>
+                if !l.hasInnerJoin && e'.errorFree && e'.deterministic then
+                  some [([], "filterPushJoinLeft")]
+                else none
+              | none =>
+                match e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b))) with
+                | some e' =>
+                  if !r.hasInnerJoin && e'.errorFree && e'.deterministic then
+                    some [([], "filterPushJoinRight")]
+                  else none
+                | none => none
             else none
           | .filter base a =>
             if a.errorFree && e.errorFree then
@@ -259,30 +268,20 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
           | _ => none
       | .join .inner l r c =>
         if c.boolLit? == some true then
-          match l with
-          | .filter l' _ =>
-            if l'.hasInnerJoin then some [([], "filterPullJoinLeft")] else
-              match r with
-              | .filter r' _ =>
-                if r'.hasInnerJoin then some [([], "filterPullJoinRight")]
-                else if r.leafKey < l.leafKey then some [([], "joinComm")] else none
-              | .join .inner r₁ _ c₂ =>
-                if c₂.boolLit? == some true && r₁.leafKey < l.leafKey then
-                  some
-                    [ ([], "joinAssocLeft")
-                    , ([.input, .left], "joinComm")
-                    , ([.input], "projectPullJoinLeft")
-                    , ([.input, .input], "joinAssocRight")
-                    ]
-                else none
-              | _ =>
-                if r.leafKey < l.leafKey then some [([], "joinComm")] else none
-          | .join .inner _ _ c₁ =>
-            if c₁.boolLit? == some true then some [([], "joinAssocRight")] else none
-          | _ =>
+          let leftAction : Option (List (Path × String)) :=
+            match l with
+            | .filter l' e =>
+              if l'.hasInnerJoin && e.errorFree && e.deterministic then
+                some [([], "filterPullJoinLeft")]
+              else none
+            | .join .inner _ _ c₁ =>
+              if c₁.boolLit? == some true then some [([], "joinAssocRight")] else none
+            | _ => none
+          leftAction.orElse fun _ =>
             match r with
-            | .filter r' _ =>
-              if r'.hasInnerJoin then some [([], "filterPullJoinRight")]
+            | .filter r' e =>
+              if r'.hasInnerJoin && e.errorFree && e.deterministic then
+                some [([], "filterPullJoinRight")]
               else if r.leafKey < l.leafKey then some [([], "joinComm")] else none
             | .join .inner r₁ _ c₂ =>
               if c₂.boolLit? == some true && r₁.leafKey < l.leafKey then
@@ -296,8 +295,8 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
             | _ =>
               if r.leafKey < l.leafKey then some [([], "joinComm")] else none
         else none
-      | .join .semi _ _ (.eq e₁ e₂) | .join .anti _ _ (.eq e₁ e₂) =>
-        if listNatLt e₂.sortKey e₁.sortKey then some [([], "eqComm")] else none
+      | .join .semi _ _ (.eq (t := t) e₁ e₂) | .join .anti _ _ (.eq (t := t) e₁ e₂) =>
+        if D.eqIsKeyEq t && listNatLt e₂.sortKey e₁.sortKey then some [([], "eqComm")] else none
       | _ => none
     rootAction.orElse fun _ =>
       match p with

@@ -183,6 +183,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"joinAssocLeft", .joinReorder, joinAssocLeft⟩
   , ⟨"joinFalse", .alwaysWin, joinFalse⟩
   , ⟨"joinCondSplit", .filterPlacement, joinCondSplit⟩
+  , ⟨"joinCondToFilter", .filterPlacement, joinCondToFilter⟩
   , ⟨"leftJoinToInner", .outerToInner, leftJoinToInner⟩
   , ⟨"fullJoinToLeft", .outerToInner, fullJoinToLeft⟩
   , ⟨"leftJoinElimUnique", .alwaysWin, leftJoinElimUnique C⟩

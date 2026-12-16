@@ -102,4 +102,14 @@ def joinCondSplit : Rule D
     some (.filter (.join .inner l r c) e, if e.errorFree then .equiv else .refinesRemoveErr)
   | _, _, _ => none
 
+/-- Lift a non-`TRUE` inner join condition into a filter above a Cartesian
+inner join: `l ⋈[c] r → σ[c](l ⋈[TRUE] r)`. Unconditionally certifies `.equiv`
+(`joinCondToFilter_sound`), unifying explicit `INNER JOIN ... ON` with comma
+joins. -/
+def joinCondToFilter : Rule D
+  | _, _, .join .inner l r c =>
+    if c.boolLit? == some true then none
+    else some (.filter (.join .inner l r (.lit (ofTruth (some true)))) c, .equiv)
+  | _, _, _ => none
+
 end Sqlemma

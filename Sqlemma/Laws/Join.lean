@@ -242,4 +242,62 @@ example [LawfulDialect D] (t₁ t₂ : Table D)
     (by simp only [Plan.rewriteExpr, Expr.rewriteFirst, andTrue, Expr.boolLit?,
       LawfulDialect.toBool_ofBool, ↓reduceIte, Option.orElse, Option.map])
 
+/-! ## Lifting an inner join condition to a filter -/
+
+/-- Lifting an inner join condition to a filter above a `TRUE` inner join is
+unconditionally `Equiv`: `l ⋈[c] r ≡ σ[c](l ⋈[TRUE] r)`. -/
+theorem join_cond_to_filter [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+    Equiv C (.join .inner l r c)
+      (.filter (.join .inner l r (.lit (ofTruth (some true)))) c) := by
+  intro M _ ρ
+  show eval M ρ (.filter (.join .inner l r (.lit (ofTruth (some true)))) c) =
+    eval M ρ (.join .inner l r c)
+  simp only [eval, Outcomes.bind_both]
+  congr 1; funext bl br
+  have htrue : ∀ prod : Bag D (a ++ b),
+      evalBagFilter prod
+        (fun xy => Outcomes.map truthOf (evalE M (.row xy ρ) (.lit (ofTruth (some true))))) =
+        Outcomes.pure prod := fun prod => by
+    simp only [evalE, Outcomes.map_pure, truthOf_ofTruth]
+    refine Quotient.inductionOn prod fun xs => ?_
+    change evalBagFilter (xs : Bag D (a ++ b)) (fun _ => Outcomes.pure (some true)) =
+      Outcomes.pure (xs : Bag D (a ++ b))
+    rw [evalBagFilter_ofList]
+    have hl : ∀ ys : List (Row D (a ++ b)),
+        evalListFilter ys (fun _ => Outcomes.pure (some true)) = Outcomes.pure ys := by
+      intro ys
+      induction ys with
+      | nil => rfl
+      | cons y ys ih =>
+        simp only [evalListFilter, ih, Outcomes.both_pure_left, Outcomes.bind_pure, ↓reduceIte]
+    rw [hl xs, Outcomes.map_pure]
+  rw [htrue _, Outcomes.bind_pure]
+
+/-- Soundness of `joinCondToFilter`. -/
+theorem joinCondToFilter_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : joinCondToFilter p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | join k l r c =>
+    cases k with
+    | inner =>
+      simp only [joinCondToFilter] at h
+      split at h
+      · cases h
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact join_cond_to_filter l r c
+    | left | full | semi | anti | antiNA | mark | mark2 | single => cases h
+  | _ => cases h
+
+/-- Concrete example: `join_cond_to_filter` on two base tables. -/
+example [LawfulDialect D] (t₁ t₂ : Table D)
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    Equiv [] (.join .inner (.scan t₁) (.scan t₂) c)
+      (.filter (.join .inner (.scan t₁) (.scan t₂) (.lit (ofTruth (some true)))) c) :=
+  join_cond_to_filter (.scan t₁) (.scan t₂) c
+
 end Sqlemma

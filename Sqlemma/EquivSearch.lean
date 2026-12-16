@@ -163,6 +163,198 @@ def equivSearchLoop (phases : NormPhases D) (entries : List (CatalogEntry D))
         | .inr (visB', qB') =>
           equivSearchLoop phases entries normFuel maxStates budget visA qA visB' qB'
 
+/-! ## Deterministic join-tree and filter-stack canonicalization -/
+
+/-- Zero-based column index inside its schema. -/
+def Col.toNat {D : Dialect} : {s : Schema D} → {t : D.Ty} → Col s t → Nat
+  | _, _, .here => 0
+  | _, _, .there c => c.toNat + 1
+
+/-- Frame depth and column index of a variable, used for canonical ordering. -/
+def Var.toPair {D : Dialect} : {Γ : Ctx D} → {t : D.Ty} → Var Γ t → Nat × Nat
+  | _, _, .here c => (0, c.toNat)
+  | _, _, .there v => let (d, i) := v.toPair; (d + 1, i)
+
+/-- Strict lexicographic order on `List Nat`. -/
+def listNatLt : List Nat → List Nat → Bool
+  | [], [] => false
+  | [], _ :: _ => true
+  | _ :: _, [] => false
+  | x :: xs, y :: ys => if x == y then listNatLt xs ys else x < y
+
+mutual
+
+/-- Structural sort key for an expression, used to canonically orient equalities
+and order commuting filters during equivalence checking. -/
+def Expr.sortKey {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → List Nat
+  | _, .var v => let (d, i) := v.toPair; [0, d, i]
+  | _, .lit none => [1, 0]
+  | _, .lit (some _) => [1, 1]
+  | _, .eq a b => 2 :: a.sortKey ++ b.sortKey
+  | _, .notDistinct a b => 3 :: a.sortKey ++ b.sortKey
+  | _, .and a b => 4 :: a.sortKey ++ b.sortKey
+  | _, .or a b => 5 :: a.sortKey ++ b.sortKey
+  | _, .not a => 6 :: a.sortKey
+  | _, .isNull a => 7 :: a.sortKey
+  | _, .call _ es => 8 :: es.sortKey
+  | _, .ite c a b => 9 :: c.sortKey ++ a.sortKey ++ b.sortKey
+  | _, .coalesce a b => 10 :: a.sortKey ++ b.sortKey
+  | _, .scalar _ _ => [11]
+  | _, .quant _ _ _ => [12]
+  | _, .opaqueOp op es => 13 :: op.name.length :: es.sortKey
+
+/-- Structural sort key for an expression list. -/
+def Exprs.sortKey {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → List Nat
+  | _, .nil => []
+  | _, .cons e es => e.sortKey ++ es.sortKey
+
+end
+
+/-- Representative base-table name for a join leaf, invariant under single-table
+filters and projections, used to sort multi-way inner join leaves canonically. -/
+def Plan.leafKey {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → String
+  | _, .scan t => t.name
+  | _, .filter p _ | _, .project p _ | _, .distinct p | _, .limit p _ _ _
+  | _, .aggregate p _ _ | _, .window p _ => p.leafKey
+  | _, .join _ l _ _ | _, .setOp _ _ l _ | _, .depJoin _ l _ _ => l.leafKey
+  | _, .letRel _ body | _, .letRec _ _ _ body => body.leafKey
+  | _, .values _ => ""
+  | _, .relRef _ => "#rel"
+  | _, .opaquePlan op _ => op.name
+
+/-- Whether predicate `e` references only one side of an inner join sitting
+below zero or more filters on `p`. -/
+def Plan.filterIsSingleSide {Γ : Ctx D} :
+    {s : Schema D} → Plan D Γ s → Expr D (.row s :: Γ) D.boolTy → Bool
+  | _, .filter p _, e => p.filterIsSingleSide e
+  | _, .join .inner (a := a) (b := b) _ _ _, e =>
+    (e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b)))).isSome ||
+    (e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b)))).isSome
+  | _, _, _ => false
+
+/-- Catalog rules applied eagerly during canonicalization to flatten inner joins,
+lift column projections out of inner joins, split conjunctions, and push
+single-side filters below joins and projections. -/
+def canonFlatRuleNames : List String :=
+  [ "joinCondToFilter"
+  , "projectPullJoinLeft"
+  , "projectPullJoinRight"
+  , "filterPushProject"
+  , "filterSplit"
+  , "filterPushJoinLeft"
+  , "filterPushJoinRight"
+  , "projectFuse"
+  , "projectId"
+  , "andAssoc"
+  , "andTrue"
+  , "filterTrue"
+  ]
+
+/-- Prepend a path step to every action in a macro. -/
+def prefixCanonActions (st : Step) (acts : List (Path × String)) : List (Path × String) :=
+  acts.map fun (p, r) => (st :: p, r)
+
+/-- Find the next canonicalization reordering macro (filter bubbling/sorting,
+equality orientation, right-association, or leaf sorting on `⋈[TRUE]`) in
+pre-order, descending at most `depth` levels. -/
+def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s →
+    Option (List (Path × String))
+  | 0, _, _, _ => none
+  | depth + 1, _, _, p =>
+    let rootAction : Option (List (Path × String)) :=
+      match p with
+      | .filter inner e =>
+        let orientEq : Option (List (Path × String)) :=
+          match e with
+          | .eq e₁ e₂ =>
+            if listNatLt e₂.sortKey e₁.sortKey then some [([], "eqComm")] else none
+          | _ => none
+        orientEq.orElse fun _ =>
+          match inner with
+          | .filter base a =>
+            if a.errorFree && e.errorFree then
+              let pa : Nat := if base.filterIsSingleSide a then 0 else 1
+              let pe : Nat := if base.filterIsSingleSide e then 0 else 1
+              if pe < pa || (pe == pa && listNatLt e.sortKey a.sortKey) then
+                some [([], "filterComm")]
+              else none
+            else none
+          | _ => none
+      | .join .inner l r c =>
+        if c.boolLit? == some true then
+          match l with
+          | .join .inner _ _ c₁ =>
+            if c₁.boolLit? == some true then some [([], "joinAssocRight")] else none
+          | _ =>
+            match r with
+            | .join .inner r₁ _ c₂ =>
+              if c₂.boolLit? == some true && r₁.leafKey < l.leafKey then
+                some
+                  [ ([], "joinAssocLeft")
+                  , ([.input, .left], "joinComm")
+                  , ([.input], "projectPullJoinLeft")
+                  , ([.input, .input], "joinAssocRight")
+                  ]
+              else none
+            | _ =>
+              if r.leafKey < l.leafKey then some [([], "joinComm")] else none
+        else none
+      | _ => none
+    rootAction.orElse fun _ =>
+      match p with
+      | .filter p' _ | .project p' _ | .distinct p' | .limit p' _ _ _
+      | .aggregate p' _ _ | .window p' _ =>
+        (findCanonReorder depth p').map (prefixCanonActions .input)
+      | .join _ l r _ | .setOp _ _ l r | .depJoin _ l r _ =>
+        ((findCanonReorder depth l).map (prefixCanonActions .left)).orElse fun _ =>
+          (findCanonReorder depth r).map (prefixCanonActions .right)
+      | .letRel b body =>
+        ((findCanonReorder depth b).map (prefixCanonActions .bound)).orElse fun _ =>
+          (findCanonReorder depth body).map (prefixCanonActions .body)
+      | .letRec _ base step body =>
+        ((findCanonReorder depth base).map (prefixCanonActions .bound)).orElse fun _ =>
+          ((findCanonReorder depth step).map (prefixCanonActions .step)).orElse fun _ =>
+            (findCanonReorder depth body).map (prefixCanonActions .body)
+      | .scan _ | .values _ | .relRef _ | .opaquePlan _ _ => none
+
+/-- Apply a sequence of `(path, ruleName)` actions to `p`, stopping and returning
+`none` if any step does not certify `.equiv`. -/
+def applyCanonActions (table : List (CatalogEntry D)) :
+    {Γ : Ctx D} → {s : Schema D} → Plan D Γ s → List (Path × String) →
+    Option (Plan D Γ s × List TraceStep)
+  | _, _, p, [] => some (p, [])
+  | _, _, p, (path, name) :: rest =>
+    match table.find? fun e => e.name == name with
+    | none => none
+    | some entry =>
+      match applyAt path entry.rule p with
+      | .applied next .equiv =>
+        (applyCanonActions table next rest).map fun (fin, ts) =>
+          (fin, ⟨entry.name, path, .equiv⟩ :: ts)
+      | _ => none
+
+/-- Iteratively flatten inner joins, push single-side filters, bubble-sort
+stacked filters, orient equalities, and canonicalize multi-way `⋈[TRUE]` join
+trees to right-deep leaf-sorted form, recording every `.equiv` trace step. -/
+def canonicalizeLoop (table : List (CatalogEntry D)) (flatEntries : List (CatalogEntry D))
+    (depth : Nat) : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s →
+    Plan D Γ s × List TraceStep
+  | 0, _, _, p => (p, [])
+  | fuel + 1, _, _, p =>
+    match stepEntries .equiv flatEntries depth p with
+    | some (next, step) =>
+      let (fin, rest) := canonicalizeLoop table flatEntries depth fuel next
+      (fin, step :: rest)
+    | none =>
+      match findCanonReorder depth p with
+      | none => (p, [])
+      | some acts =>
+        match applyCanonActions table p acts with
+        | none => (p, [])
+        | some (next, steps) =>
+          let (fin, rest) := canonicalizeLoop table flatEntries depth fuel next
+          (fin, steps ++ rest)
+
 /-! ## Certified equivalence checking -/
 
 /-- Result of `checkEquivWithTrace`: the equivalence verdict together with the
@@ -182,9 +374,11 @@ def TraceStep.toVerifyStep (t : TraceStep) : Path × String :=
 certified rewrite traces.
 
 Fast path: normalize both plans at `.equiv`; if they agree syntactically, return
-`.equal` immediately. Otherwise run bounded bidirectional search over
-`equivSearchRules` and certify the discovered meeting plan by replaying both
-traces through `verifyTrace` (`checkEquivWithTrace_sound`). -/
+`.equal` immediately. Otherwise run deterministic join-tree and filter-stack
+canonicalization (certifying via `verifyTrace`), and if still distinct, run
+bounded bidirectional search over `equivSearchRules` and certify the discovered
+meeting plan by replaying both traces through `verifyTrace`
+(`checkEquivWithTrace_sound`). -/
 def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
     {Γ : Ctx D} {s : Schema D} (p q : Plan D Γ s) : EquivCert :=
   let (p₀, tP₀) := normalize C .equiv fuel p
@@ -198,22 +392,36 @@ def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
         decorrelate := resolvePhaseRules table decorrelateRules
         filterPush := resolvePhaseRules table filterPushRules
         project := resolvePhaseRules table projectRules }
-    let entries := resolvePhaseRules table equivSearchRules
-    let planNodes := p₀.allPaths.length + q₀.allPaths.length
-    let (budget, maxStates, stepNormFuel) :=
-      if planNodes > 60 then
-        (min (fuel * 2) 20, min (fuel * 3) 36, min fuel 8)
-      else
-        (min (fuel * 4) 80, min (fuel * 6) 120, min fuel 12)
-    match equivSearchLoop phases entries stepNormFuel maxStates budget
-        [(p₀, tP₀)] [(p₀, tP₀)] [(q₀, tQ₀)] [(q₀, tQ₀)] with
-    | some (mid, traceA, traceB) =>
-      if verifyTrace C (traceA.map TraceStep.toVerifyStep) p mid == .certified .equiv &&
-         verifyTrace C (traceB.map TraceStep.toVerifyStep) q mid == .certified .equiv then
-        { result := .equal, traceA, traceB }
+    let flatEntries := resolvePhaseRules table canonFlatRuleNames
+    let canonFuel := min (fuel * 12) 240
+    let canonDepth := max fuel 32
+    let (p₁, tP₁) := canonicalizeLoop table flatEntries canonDepth canonFuel p₀
+    let (q₁, tQ₁) := canonicalizeLoop table flatEntries canonDepth canonFuel q₀
+    let traceP₁ := tP₀ ++ tP₁
+    let traceQ₁ := tQ₀ ++ tQ₁
+    if p₁ == q₁ then
+      if verifyTrace C (traceP₁.map TraceStep.toVerifyStep) p p₁ == .certified .equiv &&
+         verifyTrace C (traceQ₁.map TraceStep.toVerifyStep) q q₁ == .certified .equiv then
+        { result := .equal, traceA := traceP₁, traceB := traceQ₁ }
       else
         { result := .unknown, traceA := tP₀, traceB := tQ₀ }
-    | none =>
-      { result := .unknown, traceA := tP₀, traceB := tQ₀ }
+    else
+      let entries := resolvePhaseRules table equivSearchRules
+      let planNodes := p₁.allPaths.length + q₁.allPaths.length
+      let (budget, maxStates, stepNormFuel) :=
+        if planNodes > 60 then
+          (min (fuel * 2) 20, min (fuel * 3) 36, min fuel 8)
+        else
+          (min (fuel * 4) 80, min (fuel * 6) 120, min fuel 12)
+      match equivSearchLoop phases entries stepNormFuel maxStates budget
+          [(p₁, traceP₁)] [(p₁, traceP₁)] [(q₁, traceQ₁)] [(q₁, traceQ₁)] with
+      | some (mid, traceA, traceB) =>
+        if verifyTrace C (traceA.map TraceStep.toVerifyStep) p mid == .certified .equiv &&
+           verifyTrace C (traceB.map TraceStep.toVerifyStep) q mid == .certified .equiv then
+          { result := .equal, traceA, traceB }
+        else
+          { result := .unknown, traceA := tP₀, traceB := tQ₀ }
+      | none =>
+        { result := .unknown, traceA := tP₀, traceB := tQ₀ }
 
 end Sqlemma

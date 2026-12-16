@@ -35,14 +35,25 @@ theorem checkEquivWithTrace_sound [LawfulDialect D] {C : List (Constraint D)} {f
     rw [heq'] at hp
     exact fun M hM ρ => (hp M hM ρ).trans (hq M hM ρ).symm
   · split at h
-    · rename_i mid traceA traceB _
+    · rename_i heq₁
       split at h
       · rename_i hv
         simp only [Bool.and_eq_true, beq_iff_eq] at hv
-        have hp : Equiv C p mid := verifyTrace_sound hv.1
-        have hq : Equiv C q mid := verifyTrace_sound hv.2
+        have hp : Equiv C p _ := verifyTrace_sound hv.1
+        have hq : Equiv C q _ := verifyTrace_sound hv.2
+        have heq₁' := beq_iff_eq.mp heq₁
+        rw [heq₁'] at hp
         exact fun M hM ρ => (hp M hM ρ).trans (hq M hM ρ).symm
       · cases h
-    · cases h
+    · split at h
+      · rename_i mid traceA traceB _
+        split at h
+        · rename_i hv
+          simp only [Bool.and_eq_true, beq_iff_eq] at hv
+          have hp : Equiv C p mid := verifyTrace_sound hv.1
+          have hq : Equiv C q mid := verifyTrace_sound hv.2
+          exact fun M hM ρ => (hp M hM ρ).trans (hq M hM ρ).symm
+        · cases h
+      · cases h
 
 end Sqlemma

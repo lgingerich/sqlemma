@@ -1,7 +1,7 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use datafusion::arrow::datatypes::Field;
+use datafusion::arrow::datatypes::{DataType, Field, TimeUnit};
 use datafusion::catalog::cte_worktable::CteWorkTable;
 use datafusion::common::tree_node::{Transformed, TreeNode};
 use datafusion::common::{Column, DFSchema, NullEquality, ScalarValue, Spans, TableReference};
@@ -12,20 +12,21 @@ use datafusion::logical_expr::expr::{
 };
 use datafusion::logical_expr::logical_plan::builder::build_join_schema;
 use datafusion::logical_expr::{
-    Aggregate, BinaryExpr, Case, Cast, Distinct, EmptyRelation, Expr, Filter, Join, JoinConstraint,
-    JoinType, Limit, LogicalPlan, LogicalPlanBuilder, MaterializedCte, MaterializedCteId,
-    MaterializedCtePlan, MaterializedCteScan, Operator, Projection, RecursiveQuery, Sort, SortExpr,
-    Subquery, SubqueryAlias, Union, Window, WindowFrame, WindowFrameBound, WindowFrameUnits,
-    WindowFunctionDefinition,
+    Aggregate, BinaryExpr, Case, Cast, Distinct, EmptyRelation, Expr, ExprSchemable, Filter, Join,
+    JoinConstraint, JoinType, Limit, LogicalPlan, LogicalPlanBuilder, MaterializedCte,
+    MaterializedCteId, MaterializedCtePlan, MaterializedCteScan, Operator, Projection,
+    RecursiveQuery, Sort, SortExpr, Subquery, SubqueryAlias, Union, Window, WindowFrame,
+    WindowFrameBound, WindowFrameUnits, WindowFunctionDefinition,
 };
 use serde_json::Value;
 
 use crate::error::AdapterError;
 use crate::translate::lower_expr::expr_is_statically_error_free;
 use crate::translate::{
-    PLACEHOLDER_PREFIX, TranslationContext, align_plan_schema, concat_df_schemas, fields_collide,
-    req_arr, req_bool, req_field, req_obj, req_str, req_usize, schema_has_duplicate_field_names,
-    schemas_have_field_collision, single_entry, wire_ty_to_arrow,
+    PLACEHOLDER_PREFIX, TranslationContext, align_plan_schema, arrow_to_wire_ty, concat_df_schemas,
+    fields_collide, req_arr, req_bool, req_field, req_obj, req_str, req_usize,
+    schema_has_duplicate_field_names, schemas_have_field_collision, single_entry, unshift_ir_depth,
+    wire_ty_to_arrow,
 };
 
 #[derive(Clone)]
@@ -44,11 +45,196 @@ pub(crate) enum RecBinding {
     },
 }
 
+pub(crate) struct RecState {
+    scope: Vec<RecBinding>,
+    alias_counter: usize,
+    has_local_row_frame: bool,
+    saved_local_row_frames: Vec<bool>,
+    outer_ref_collectors: Vec<(usize, Vec<Expr>)>,
+}
+
+impl RecState {
+    pub(crate) fn new() -> Self {
+        Self {
+            scope: Vec::new(),
+            alias_counter: 0,
+            has_local_row_frame: true,
+            saved_local_row_frames: Vec::new(),
+            outer_ref_collectors: Vec::new(),
+        }
+    }
+
+    fn next_alias_id(&mut self) -> usize {
+        let id = self.alias_counter;
+        self.alias_counter += 1;
+        id
+    }
+
+    fn push_row(&mut self, schema: DFSchema) {
+        self.scope.push(RecBinding::Row(schema));
+        self.saved_local_row_frames.push(self.has_local_row_frame);
+        self.has_local_row_frame = true;
+    }
+
+    fn push_binding(&mut self, binding: RecBinding) {
+        self.scope.push(binding);
+        self.saved_local_row_frames.push(self.has_local_row_frame);
+    }
+
+    fn pop(&mut self) {
+        self.scope.pop();
+        if let Some(prev) = self.saved_local_row_frames.pop() {
+            self.has_local_row_frame = prev;
+        }
+    }
+
+    fn set_has_local_row_frame(&mut self, has_local: bool) -> bool {
+        std::mem::replace(&mut self.has_local_row_frame, has_local)
+    }
+
+    fn push_outer_ref_collector(&mut self) {
+        self.outer_ref_collectors
+            .push((self.scope.len(), Vec::new()));
+    }
+
+    fn pop_outer_ref_collector(&mut self) -> Vec<Expr> {
+        self.outer_ref_collectors
+            .pop()
+            .map_or_else(Vec::new, |(_, refs)| refs)
+    }
+
+    fn record_outer_ref(&mut self, target_pos: usize, expr: &Expr) {
+        for (base_len, collected) in &mut self.outer_ref_collectors {
+            if target_pos < *base_len && !collected.contains(expr) {
+                collected.push(expr.clone());
+            }
+        }
+    }
+
+    fn record_opaque_outer_ref(&mut self, expr: &Expr) {
+        for (base_len, collected) in &mut self.outer_ref_collectors {
+            if *base_len > 0 && !collected.contains(expr) {
+                collected.push(expr.clone());
+            }
+        }
+    }
+}
+
+pub(crate) fn reconstruct_plan_root(
+    ctx: &TranslationContext,
+    v: &Value,
+) -> Result<LogicalPlan, AdapterError> {
+    let mut state = RecState::new();
+    reconstruct_plan_inner(ctx, v, &mut state)
+}
+
+fn dedup_field_name(base: &str, used: &mut HashSet<String>) -> String {
+    if used.insert(base.to_owned()) {
+        return base.to_owned();
+    }
+    let mut suffix = 1_usize;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if used.insert(candidate.clone()) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+#[allow(clippy::wildcard_enum_match_arm)]
+fn default_parameterized_null_wire_ty(expr: &Expr) -> Option<&'static str> {
+    match expr {
+        Expr::Literal(ScalarValue::Decimal128(None, 38, 0), _) => Some("decimal128"),
+        Expr::Literal(ScalarValue::TimestampNanosecond(None, None), _) => Some("timestamp"),
+        Expr::Literal(ScalarValue::Utf8(None), _) => Some("utf8"),
+        _ => None,
+    }
+}
+
+#[allow(clippy::wildcard_enum_match_arm)]
+fn is_default_parameterized_dt(dt: &DataType) -> Option<&'static str> {
+    match dt {
+        DataType::Decimal128(38, 0) => Some("decimal128"),
+        DataType::Timestamp(TimeUnit::Nanosecond, None) => Some("timestamp"),
+        DataType::Utf8 => Some("utf8"),
+        _ => None,
+    }
+}
+
+#[allow(clippy::wildcard_enum_match_arm)]
+fn typed_null_scalar_for_dt(dt: &DataType) -> Option<ScalarValue> {
+    match dt {
+        DataType::Decimal128(p, s) => Some(ScalarValue::Decimal128(None, *p, *s)),
+        DataType::Timestamp(TimeUnit::Second, tz) => {
+            Some(ScalarValue::TimestampSecond(None, tz.clone()))
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, tz) => {
+            Some(ScalarValue::TimestampMillisecond(None, tz.clone()))
+        }
+        DataType::Timestamp(TimeUnit::Microsecond, tz) => {
+            Some(ScalarValue::TimestampMicrosecond(None, tz.clone()))
+        }
+        DataType::Timestamp(TimeUnit::Nanosecond, tz) => {
+            Some(ScalarValue::TimestampNanosecond(None, tz.clone()))
+        }
+        DataType::Utf8 => Some(ScalarValue::Utf8(None)),
+        DataType::LargeUtf8 => Some(ScalarValue::LargeUtf8(None)),
+        DataType::Utf8View => Some(ScalarValue::Utf8View(None)),
+        _ => None,
+    }
+}
+
+#[allow(clippy::wildcard_enum_match_arm)]
+fn rewrite_default_null_literal(expr: Expr, wire_ty: &str, target_dt: &DataType) -> Expr {
+    if default_parameterized_null_wire_ty(&expr) == Some(wire_ty) {
+        return typed_null_scalar_for_dt(target_dt).map_or(expr, |s| Expr::Literal(s, None));
+    }
+    if let Expr::Case(case) = expr {
+        let when_then_expr = case
+            .when_then_expr
+            .into_iter()
+            .map(|(w, t)| {
+                (
+                    w,
+                    Box::new(rewrite_default_null_literal(*t, wire_ty, target_dt)),
+                )
+            })
+            .collect();
+        let else_expr = case
+            .else_expr
+            .map(|e| Box::new(rewrite_default_null_literal(*e, wire_ty, target_dt)));
+        return Expr::Case(Case::new(case.expr, when_then_expr, else_expr));
+    }
+    expr
+}
+
+fn align_null_literal_branches(a: Expr, b: Expr, schema: &DFSchema) -> (Expr, Expr) {
+    let a_dt = a.get_type(schema).ok();
+    let b_dt = b.get_type(schema).ok();
+    let (Some(a_dt), Some(b_dt)) = (a_dt, b_dt) else {
+        return (a, b);
+    };
+    if a_dt == b_dt {
+        return (a, b);
+    }
+    if let Some(wire_ty) = is_default_parameterized_dt(&a_dt)
+        && arrow_to_wire_ty(&b_dt).ok() == Some(wire_ty)
+    {
+        return (rewrite_default_null_literal(a, wire_ty, &b_dt), b);
+    }
+    if let Some(wire_ty) = is_default_parameterized_dt(&b_dt)
+        && arrow_to_wire_ty(&a_dt).ok() == Some(wire_ty)
+    {
+        return (a, rewrite_default_null_literal(b, wire_ty, &a_dt));
+    }
+    (a, b)
+}
+
 pub(crate) fn reconstruct_plan_inner(
     ctx: &TranslationContext,
     v: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let (tag, body) = single_entry(v)?;
     match tag {
@@ -60,21 +246,14 @@ pub(crate) fn reconstruct_plan_inner(
             })?;
             Ok(LogicalPlan::TableScan(scan.clone()))
         }
-        "values" => reconstruct_values(ctx, body, rec_scope, alias_counter),
+        "values" => reconstruct_values(ctx, body, state),
         "filter" => {
             let obj = req_obj(body, "filter")?;
-            let input =
-                reconstruct_plan_inner(ctx, req_field(obj, "input")?, rec_scope, alias_counter)?;
+            let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, state)?;
             let in_schema = input.schema().as_ref().clone();
-            rec_scope.push(RecBinding::Row(in_schema.clone()));
-            let pred_res = reconstruct_expr(
-                ctx,
-                &in_schema,
-                req_field(obj, "pred")?,
-                rec_scope,
-                alias_counter,
-            );
-            rec_scope.pop();
+            state.push_row(in_schema.clone());
+            let pred_res = reconstruct_expr(ctx, &in_schema, req_field(obj, "pred")?, state);
+            state.pop();
             let pred = pred_res?;
             if let LogicalPlan::Filter(inner) = input {
                 if expr_is_statically_error_free(&pred, inner.input.schema().as_ref()) {
@@ -90,22 +269,21 @@ pub(crate) fn reconstruct_plan_inner(
         }
         "project" => {
             let obj = req_obj(body, "project")?;
-            let input =
-                reconstruct_plan_inner(ctx, req_field(obj, "input")?, rec_scope, alias_counter)?;
+            let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, state)?;
             let in_schema = input.schema().as_ref().clone();
             let raw_exprs = req_arr(obj, "exprs")?;
-            rec_scope.push(RecBinding::Row(in_schema.clone()));
+            state.push_row(in_schema.clone());
             let mut exprs = Vec::with_capacity(raw_exprs.len());
             for e in raw_exprs {
-                match reconstruct_expr(ctx, &in_schema, e, rec_scope, alias_counter) {
+                match reconstruct_expr(ctx, &in_schema, e, state) {
                     Ok(ex) => exprs.push(ex),
                     Err(err) => {
-                        rec_scope.pop();
+                        state.pop();
                         return Err(err);
                     }
                 }
             }
-            rec_scope.pop();
+            state.pop();
             let deduped = deduplicate_projection_exprs(exprs);
             Ok(LogicalPlan::Projection(Projection::try_new(
                 deduped,
@@ -113,21 +291,21 @@ pub(crate) fn reconstruct_plan_inner(
             )?))
         }
         "distinct" => {
-            let input = reconstruct_plan_inner(ctx, body, rec_scope, alias_counter)?;
+            let input = reconstruct_plan_inner(ctx, body, state)?;
             Ok(LogicalPlan::Distinct(Distinct::All(Arc::new(input))))
         }
-        "join" => reconstruct_join(ctx, body, rec_scope, alias_counter),
-        "setOp" => reconstruct_set_op(ctx, body, rec_scope, alias_counter),
-        "limit" => reconstruct_limit(ctx, body, rec_scope, alias_counter),
-        "aggregate" => reconstruct_aggregate(ctx, body, rec_scope, alias_counter),
-        "window" => reconstruct_window(ctx, body, rec_scope, alias_counter),
-        "letRel" => reconstruct_let_rel(ctx, body, rec_scope, alias_counter),
-        "letRec" => reconstruct_let_rec(ctx, body, rec_scope, alias_counter),
-        "relRef" => reconstruct_rel_ref(body, rec_scope),
+        "join" => reconstruct_join(ctx, body, state),
+        "setOp" => reconstruct_set_op(ctx, body, state),
+        "limit" => reconstruct_limit(ctx, body, state),
+        "aggregate" => reconstruct_aggregate(ctx, body, state),
+        "window" => reconstruct_window(ctx, body, state),
+        "letRel" => reconstruct_let_rel(ctx, body, state),
+        "letRec" => reconstruct_let_rec(ctx, body, state),
+        "relRef" => reconstruct_rel_ref(body, &state.scope),
         "depJoin" => Err(AdapterError::UnrepresentablePlan(
             "depJoin has no direct DataFusion LogicalPlan equivalent".to_owned(),
         )),
-        "opaquePlan" => reconstruct_opaque_plan(ctx, body, rec_scope, alias_counter),
+        "opaquePlan" => reconstruct_opaque_plan(ctx, body, state),
         other => Err(AdapterError::Reconstruction(format!(
             "unsupported plan node `{other}` in reconstruction"
         ))),
@@ -137,24 +315,22 @@ pub(crate) fn reconstruct_plan_inner(
 fn reconstruct_let_rel(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "letRel")?;
-    let bound = reconstruct_plan_inner(ctx, req_field(obj, "bound")?, rec_scope, alias_counter)?;
+    let bound = reconstruct_plan_inner(ctx, req_field(obj, "bound")?, state)?;
     let id = MaterializedCteId::next();
-    let idx = *alias_counter;
-    *alias_counter += 1;
+    let idx = state.next_alias_id();
     let name = format!("__sqlemma_cte_{idx}");
     let schema = Arc::clone(bound.schema());
 
-    rec_scope.push(RecBinding::LetRel {
+    state.push_binding(RecBinding::LetRel {
         id,
         name: name.clone(),
         schema,
     });
-    let cont_res = reconstruct_plan_inner(ctx, req_field(obj, "body")?, rec_scope, alias_counter);
-    rec_scope.pop();
+    let cont_res = reconstruct_plan_inner(ctx, req_field(obj, "body")?, state);
+    state.pop();
     let continuation = cont_res?;
 
     Ok(LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(
@@ -170,24 +346,28 @@ fn reconstruct_let_rel(
 fn reconstruct_let_rec(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "letRec")?;
     let all = req_bool(obj, "all")?;
-    let base = reconstruct_plan_inner(ctx, req_field(obj, "base")?, rec_scope, alias_counter)?;
+    let base = reconstruct_plan_inner(ctx, req_field(obj, "base")?, state)?;
     let base_schema = Arc::clone(base.schema());
 
-    let idx = *alias_counter;
-    *alias_counter += 1;
+    let idx = state.next_alias_id();
     let name = format!("__sqlemma_rec_{idx}");
 
     // Build a CteWorkTable and RecursiveQuery schema with nullable fields matching DataFusion's
     // `create_cte_work_table` (since recursive terms may widen nullability relative to `base`).
+    // Deduplicate unqualified field names in `work_arrow_schema` because stripping table
+    // qualifiers from joins like `(t1.a, t2.a)` would otherwise create duplicate column names.
+    let mut used_names = HashSet::with_capacity(base_schema.fields().len());
     let arrow_fields: Vec<Field> = base_schema
         .fields()
         .iter()
-        .map(|f| Field::new(f.name(), f.data_type().clone(), true))
+        .map(|f| {
+            let unique_name = dedup_field_name(f.name(), &mut used_names);
+            Field::new(unique_name, f.data_type().clone(), true)
+        })
         .collect();
     let work_arrow_schema = Arc::new(datafusion::arrow::datatypes::Schema::new(arrow_fields));
     let rq_fields: Vec<(Option<TableReference>, Arc<Field>)> = base_schema
@@ -204,9 +384,9 @@ fn reconstruct_let_rec(
     let work_source = provider_as_source(work_table);
     let work_scan = LogicalPlanBuilder::scan(name.clone(), work_source, None)?.build()?;
 
-    rec_scope.push(RecBinding::LetRecWorkTable { scan: work_scan });
-    let step_res = reconstruct_plan_inner(ctx, req_field(obj, "step")?, rec_scope, alias_counter);
-    rec_scope.pop();
+    state.push_binding(RecBinding::LetRecWorkTable { scan: work_scan });
+    let step_res = reconstruct_plan_inner(ctx, req_field(obj, "step")?, state);
+    state.pop();
     let step_raw = step_res?;
     let step = align_plan_schema(step_raw, rq_schema.as_ref())?;
 
@@ -218,9 +398,9 @@ fn reconstruct_let_rec(
         schema: rq_schema,
     });
 
-    rec_scope.push(RecBinding::LetRecBody { plan: rq_plan });
-    let body_res = reconstruct_plan_inner(ctx, req_field(obj, "body")?, rec_scope, alias_counter);
-    rec_scope.pop();
+    state.push_binding(RecBinding::LetRecBody { plan: rq_plan });
+    let body_res = reconstruct_plan_inner(ctx, req_field(obj, "body")?, state);
+    state.pop();
     body_res
 }
 
@@ -290,54 +470,100 @@ fn deduplicate_projection_exprs(exprs: Vec<Expr>) -> Vec<Expr> {
 fn reconstruct_values(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "values")?;
     let schema_arr = req_arr(obj, "schema")?;
     let rows_arr = req_arr(obj, "rows")?;
 
-    let mut fields = Vec::with_capacity(schema_arr.len());
-    for (i, ty_val) in schema_arr.iter().enumerate() {
+    let mut wire_types = Vec::with_capacity(schema_arr.len());
+    let mut col_dts = Vec::with_capacity(schema_arr.len());
+    for ty_val in schema_arr {
         let ty_str = ty_val.as_str().ok_or_else(|| {
             AdapterError::Reconstruction("values schema entry must be a string".to_owned())
         })?;
-        let dt = wire_ty_to_arrow(ty_str)?;
-        fields.push((None, Arc::new(Field::new(format!("c{i}"), dt, true))));
+        wire_types.push(ty_str);
+        col_dts.push(wire_ty_to_arrow(ty_str)?);
     }
-    let df_schema = Arc::new(DFSchema::new_with_metadata(fields, HashMap::new())?);
 
     if rows_arr.is_empty() {
+        let fields = col_dts
+            .into_iter()
+            .enumerate()
+            .map(|(i, dt)| (None, Arc::new(Field::new(format!("c{i}"), dt, true))))
+            .collect();
+        let df_schema = Arc::new(DFSchema::new_with_metadata(fields, HashMap::new())?);
         return Ok(LogicalPlan::EmptyRelation(EmptyRelation {
             produce_one_row: false,
             schema: df_schema,
         }));
     }
     if rows_arr.len() == 1 && schema_arr.is_empty() {
+        let df_schema = Arc::new(DFSchema::new_with_metadata(Vec::new(), HashMap::new())?);
         return Ok(LogicalPlan::EmptyRelation(EmptyRelation {
             produce_one_row: true,
             schema: df_schema,
         }));
     }
 
+    // `Plan.values` evaluates in context `Γ` with no new row frame pushed, so depth 0 indexes
+    // `state.scope` directly as an `OuterReferenceColumn`.
     let empty_schema = DFSchema::empty();
+    let prev_has_local = state.set_has_local_row_frame(false);
     let mut values = Vec::with_capacity(rows_arr.len());
     for row_val in rows_arr {
-        let row_elems = row_val.as_array().ok_or_else(|| {
-            AdapterError::Reconstruction("values row must be an array".to_owned())
-        })?;
+        let Some(row_elems) = row_val.as_array() else {
+            state.set_has_local_row_frame(prev_has_local);
+            return Err(AdapterError::Reconstruction(
+                "values row must be an array".to_owned(),
+            ));
+        };
         let mut row_exprs = Vec::with_capacity(row_elems.len());
         for elem in row_elems {
-            row_exprs.push(reconstruct_expr(
-                ctx,
-                &empty_schema,
-                elem,
-                rec_scope,
-                alias_counter,
-            )?);
+            match reconstruct_expr(ctx, &empty_schema, elem, state) {
+                Ok(ex) => row_exprs.push(ex),
+                Err(err) => {
+                    state.set_has_local_row_frame(prev_has_local);
+                    return Err(err);
+                }
+            }
         }
         values.push(row_exprs);
     }
+    state.set_has_local_row_frame(prev_has_local);
+
+    // Infer parameterized Arrow types (e.g. `Decimal128(38, 2)`, `Timestamp(u, tz)`, `LargeUtf8`,
+    // `Utf8View`) from concrete cells in each column and align default-typed NULL literals to them.
+    for (col_idx, (&wire_ty, col_dt)) in wire_types.iter().zip(col_dts.iter_mut()).enumerate() {
+        if let Some(inferred_dt) = values.iter().find_map(|row| {
+            let cell = row.get(col_idx)?;
+            if default_parameterized_null_wire_ty(cell).is_some() {
+                return None;
+            }
+            let dt = cell.get_type(&empty_schema).ok()?;
+            if arrow_to_wire_ty(&dt).ok() == Some(wire_ty) && dt != *col_dt {
+                Some(dt)
+            } else {
+                None
+            }
+        }) {
+            *col_dt = inferred_dt;
+            for row in &mut values {
+                if let Some(cell) = row.get_mut(col_idx) {
+                    let cur = std::mem::replace(cell, Expr::Literal(ScalarValue::Null, None));
+                    *cell = rewrite_default_null_literal(cur, wire_ty, col_dt);
+                }
+            }
+        }
+    }
+
+    let fields = col_dts
+        .into_iter()
+        .enumerate()
+        .map(|(i, dt)| (None, Arc::new(Field::new(format!("c{i}"), dt, true))))
+        .collect();
+    let df_schema = Arc::new(DFSchema::new_with_metadata(fields, HashMap::new())?);
+
     Ok(LogicalPlan::Values(datafusion::logical_expr::Values {
         schema: df_schema,
         values,
@@ -359,27 +585,44 @@ fn split_and_conjuncts(expr: Expr, out: &mut Vec<Expr>) {
     }
 }
 
+#[allow(clippy::wildcard_enum_match_arm)]
 fn expr_refs_only_schema(expr: &Expr, schema: &DFSchema) -> bool {
     let mut ok = true;
+    let mut has_local_col = false;
     let _ = expr.apply(|node| {
-        if let Expr::Column(col) = node
-            && schema.index_of_column(col).is_err()
-        {
-            ok = false;
+        match node {
+            Expr::Column(col) => {
+                if schema.index_of_column(col).is_err() {
+                    ok = false;
+                } else {
+                    has_local_col = true;
+                }
+            }
+            Expr::OuterReferenceColumn(_, _)
+            | Expr::ScalarSubquery(_)
+            | Expr::Exists(_)
+            | Expr::InSubquery(_)
+            | Expr::SetComparison(_) => {
+                ok = false;
+            }
+            _ => {}
         }
-        Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+        if ok {
+            Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+        } else {
+            Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+        }
     });
-    ok
+    ok && has_local_col
 }
 
 fn disambiguate_join_right(
     left: &LogicalPlan,
     mut right: LogicalPlan,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     if schemas_have_field_collision(left.schema().as_ref(), right.schema().as_ref()) {
-        let alias_idx = *alias_counter;
-        *alias_counter += 1;
+        let alias_idx = state.next_alias_id();
         let alias_name = format!("__sqlemma_r_{alias_idx}");
         let needs_rename = schema_has_duplicate_field_names(right.schema().as_ref())
             || left.schema().iter().any(|(lq, lf)| {
@@ -411,8 +654,7 @@ fn disambiguate_join_right(
 fn reconstruct_join(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "join")?;
     let kind_str = req_str(obj, "kind")?;
@@ -437,21 +679,14 @@ fn reconstruct_join(
         }
     };
 
-    let left = reconstruct_plan_inner(ctx, req_field(obj, "left")?, rec_scope, alias_counter)?;
-    let right_raw =
-        reconstruct_plan_inner(ctx, req_field(obj, "right")?, rec_scope, alias_counter)?;
-    let right = disambiguate_join_right(&left, right_raw, alias_counter)?;
+    let left = reconstruct_plan_inner(ctx, req_field(obj, "left")?, state)?;
+    let right_raw = reconstruct_plan_inner(ctx, req_field(obj, "right")?, state)?;
+    let right = disambiguate_join_right(&left, right_raw, state)?;
 
     let combined = concat_df_schemas(left.schema().as_ref(), right.schema().as_ref())?;
-    rec_scope.push(RecBinding::Row(combined.clone()));
-    let cond_res = reconstruct_expr(
-        ctx,
-        &combined,
-        req_field(obj, "cond")?,
-        rec_scope,
-        alias_counter,
-    );
-    rec_scope.pop();
+    state.push_row(combined.clone());
+    let cond_res = reconstruct_expr(ctx, &combined, req_field(obj, "cond")?, state);
+    state.pop();
     let cond_expr = cond_res?;
 
     let mut conjuncts = Vec::new();
@@ -532,8 +767,7 @@ fn null_equality_from_flag(null_equals_null: bool) -> NullEquality {
 fn reconstruct_set_op(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "setOp")?;
     let op = req_str(obj, "op")?;
@@ -543,27 +777,93 @@ fn reconstruct_set_op(
             "setOp `{op}` has no direct DataFusion LogicalPlan equivalent"
         )));
     }
-    let left = reconstruct_plan_inner(ctx, req_field(obj, "left")?, rec_scope, alias_counter)?;
-    let right_raw =
-        reconstruct_plan_inner(ctx, req_field(obj, "right")?, rec_scope, alias_counter)?;
-    let right = align_plan_schema(right_raw, left.schema().as_ref())?;
-    let union_fields: Vec<(Option<TableReference>, Arc<Field>)> = left
+    let left_raw = reconstruct_plan_inner(ctx, req_field(obj, "left")?, state)?;
+    let right_raw = reconstruct_plan_inner(ctx, req_field(obj, "right")?, state)?;
+    if left_raw.schema().fields().len() != right_raw.schema().fields().len() {
+        return Err(AdapterError::SchemaMismatch(format!(
+            "cannot union schemas of {} and {} columns",
+            left_raw.schema().fields().len(),
+            right_raw.schema().fields().len()
+        )));
+    }
+
+    // Prefer concrete parameterized Arrow types over default wire types (`Decimal128(38, 0)`,
+    // `Timestamp(Nanosecond, None)`, `Utf8`) so an empty `Values`/`EmptyRelation` branch aligns
+    // to a real parameterized branch rather than casting the real branch down to defaults.
+    let target_dts: Vec<DataType> = left_raw
         .schema()
         .fields()
         .iter()
-        .zip(right.schema().fields().iter())
+        .zip(right_raw.schema().fields().iter())
         .map(|(lf, rf)| {
+            let l_dt = lf.data_type();
+            let r_dt = rf.data_type();
+            if l_dt == r_dt {
+                return l_dt.clone();
+            }
+            if let Some(l_wire) = is_default_parameterized_dt(l_dt)
+                && arrow_to_wire_ty(r_dt).ok() == Some(l_wire)
+            {
+                return r_dt.clone();
+            }
+            if let Some(r_wire) = is_default_parameterized_dt(r_dt)
+                && arrow_to_wire_ty(l_dt).ok() == Some(r_wire)
+            {
+                return l_dt.clone();
+            }
+            l_dt.clone()
+        })
+        .collect();
+
+    // Deduplicate unqualified field names since stripping table qualifiers from joins like
+    // `(t1.a, t2.a)` would otherwise create duplicate unqualified fields in `DFSchema`.
+    let mut used_names = HashSet::with_capacity(left_raw.schema().fields().len());
+    let union_fields: Vec<(Option<TableReference>, Arc<Field>)> = left_raw
+        .schema()
+        .fields()
+        .iter()
+        .zip(right_raw.schema().fields().iter())
+        .zip(target_dts.iter())
+        .map(|((lf, rf), target_dt)| {
+            let unique_name = dedup_field_name(lf.name(), &mut used_names);
             (
                 None,
                 Arc::new(Field::new(
-                    lf.name(),
-                    lf.data_type().clone(),
+                    unique_name,
+                    target_dt.clone(),
                     lf.is_nullable() || rf.is_nullable(),
                 )),
             )
         })
         .collect();
     let schema = Arc::new(DFSchema::new_with_metadata(union_fields, HashMap::new())?);
+
+    let left_needs_align = matches!(left_raw, LogicalPlan::EmptyRelation(_))
+        || left_raw
+            .schema()
+            .fields()
+            .iter()
+            .zip(target_dts.iter())
+            .any(|(f, dt)| f.data_type() != dt);
+    let left = if left_needs_align {
+        align_plan_schema(left_raw, schema.as_ref())?
+    } else {
+        left_raw
+    };
+
+    let right_needs_align = matches!(right_raw, LogicalPlan::EmptyRelation(_))
+        || right_raw
+            .schema()
+            .fields()
+            .iter()
+            .zip(target_dts.iter())
+            .any(|(f, dt)| f.data_type() != dt);
+    let right = if right_needs_align {
+        align_plan_schema(right_raw, schema.as_ref())?
+    } else {
+        right_raw
+    };
+
     let union_plan = LogicalPlan::Union(Union {
         inputs: vec![Arc::new(left), Arc::new(right)],
         schema,
@@ -578,11 +878,10 @@ fn reconstruct_set_op(
 fn reconstruct_limit(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "limit")?;
-    let mut plan = reconstruct_plan_inner(ctx, req_field(obj, "input")?, rec_scope, alias_counter)?;
+    let mut plan = reconstruct_plan_inner(ctx, req_field(obj, "input")?, state)?;
     let order_arr = req_arr(obj, "order")?;
     let fetch = if req_field(obj, "fetch")?.is_null() {
         None
@@ -671,11 +970,10 @@ pub(crate) fn reconstruct_agg_udf(
 fn reconstruct_aggregate(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "aggregate")?;
-    let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, rec_scope, alias_counter)?;
+    let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, state)?;
     let input_schema = input.schema();
 
     let (grp_tag, grp_body) = single_entry(req_field(obj, "group")?)?;
@@ -767,8 +1065,7 @@ fn reconstruct_aggregate(
                 null_treatment: None,
             },
         });
-        let agg_id = *alias_counter;
-        *alias_counter += 1;
+        let agg_id = state.next_alias_id();
         aggr_expr.push(agg_fn.alias(format!("__sqlemma_agg_{agg_id}")));
     }
 
@@ -911,11 +1208,10 @@ fn reconstruct_win_fn(
 fn reconstruct_window(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "window")?;
-    let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, rec_scope, alias_counter)?;
+    let input = reconstruct_plan_inner(ctx, req_field(obj, "input")?, state)?;
     let input_schema = input.schema();
     let raw_calls = req_arr(obj, "calls")?;
     if raw_calls.is_empty() {
@@ -967,8 +1263,7 @@ fn reconstruct_window(
                 distinct: false,
             },
         }));
-        let win_id = *alias_counter;
-        *alias_counter += 1;
+        let win_id = state.next_alias_id();
         window_exprs.push(wf.alias(format!("__sqlemma_win_{win_id}")));
     }
 
@@ -981,8 +1276,7 @@ fn reconstruct_window(
 fn reconstruct_opaque_plan(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<LogicalPlan, AdapterError> {
     let obj = req_obj(body, "opaquePlan")?;
     let op_obj = req_obj(req_field(obj, "op")?, "opaquePlan.op")?;
@@ -1006,9 +1300,18 @@ fn reconstruct_opaque_plan(
 
     let mut aligned_children = Vec::with_capacity(raw_inputs.len());
     for (raw_child, orig_child) in raw_inputs.iter().zip(orig_inputs.iter()) {
-        let child = reconstruct_plan_inner(ctx, raw_child, rec_scope, alias_counter)?;
+        let child = reconstruct_plan_inner(ctx, raw_child, state)?;
         let aligned = align_plan_schema(child, orig_child.schema().as_ref())?;
         aligned_children.push(aligned);
+    }
+
+    for expr in entry.template.expressions() {
+        let _ = expr.apply(|e| {
+            if matches!(e, Expr::OuterReferenceColumn(_, _)) {
+                state.record_opaque_outer_ref(e);
+            }
+            Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+        });
     }
 
     if let LogicalPlan::Aggregate(agg) = &entry.template
@@ -1052,17 +1355,18 @@ fn column_expr_at(schema: &DFSchema, idx: usize) -> Result<Expr, AdapterError> {
 }
 
 fn outer_ref_expr_at(
-    rec_scope: &[RecBinding],
+    state: &mut RecState,
     depth: usize,
     col_idx: usize,
 ) -> Result<Expr, AdapterError> {
-    let len = rec_scope.len();
+    let len = state.scope.len();
     if depth >= len {
         return Err(AdapterError::Reconstruction(format!(
             "outer variable depth {depth} out of range (scope len {len})"
         )));
     }
-    let Some(RecBinding::Row(outer_schema)) = rec_scope.get(len - 1 - depth) else {
+    let target_pos = len - 1 - depth;
+    let Some(RecBinding::Row(outer_schema)) = state.scope.get(target_pos) else {
         return Err(AdapterError::Reconstruction(format!(
             "outer variable depth {depth} does not point to a row frame"
         )));
@@ -1073,26 +1377,9 @@ fn outer_ref_expr_at(
             outer_schema.fields().len()
         ))
     })?;
-    Ok(Expr::OuterReferenceColumn(
-        Arc::clone(field),
-        Column::from((qual, field.as_ref())),
-    ))
-}
-
-fn collect_outer_refs(plan: &LogicalPlan) -> Vec<Expr> {
-    let mut out = Vec::new();
-    let _ = plan.apply_with_subqueries(|node| {
-        for expr in node.expressions() {
-            let _ = expr.apply(|e| {
-                if matches!(e, Expr::OuterReferenceColumn(_, _)) && !out.contains(e) {
-                    out.push(e.clone());
-                }
-                Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
-            });
-        }
-        Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
-    });
-    out
+    let expr = Expr::OuterReferenceColumn(Arc::clone(field), Column::from((qual, field.as_ref())));
+    state.record_outer_ref(target_pos, &expr);
+    Ok(expr)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1100,8 +1387,7 @@ fn reconstruct_expr(
     ctx: &TranslationContext,
     schema: &DFSchema,
     v: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<Expr, AdapterError> {
     let (tag, body) = single_entry(v)?;
     match tag {
@@ -1109,29 +1395,17 @@ fn reconstruct_expr(
             let obj = req_obj(body, "var")?;
             let depth = req_usize(obj, "depth")?;
             let col_idx = req_usize(obj, "col")?;
-            if depth == 0 {
+            if depth == 0 && state.has_local_row_frame {
                 column_expr_at(schema, col_idx)
             } else {
-                outer_ref_expr_at(rec_scope, depth, col_idx)
+                outer_ref_expr_at(state, depth, col_idx)
             }
         }
         "lit" => reconstruct_literal(body),
         "and" => {
             let obj = req_obj(body, "and")?;
-            let l = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "left")?,
-                rec_scope,
-                alias_counter,
-            )?;
-            let r = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "right")?,
-                rec_scope,
-                alias_counter,
-            )?;
+            let l = reconstruct_expr(ctx, schema, req_field(obj, "left")?, state)?;
+            let r = reconstruct_expr(ctx, schema, req_field(obj, "right")?, state)?;
             Ok(Expr::BinaryExpr(BinaryExpr::new(
                 Box::new(l),
                 Operator::And,
@@ -1140,20 +1414,8 @@ fn reconstruct_expr(
         }
         "or" => {
             let obj = req_obj(body, "or")?;
-            let l = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "left")?,
-                rec_scope,
-                alias_counter,
-            )?;
-            let r = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "right")?,
-                rec_scope,
-                alias_counter,
-            )?;
+            let l = reconstruct_expr(ctx, schema, req_field(obj, "left")?, state)?;
+            let r = reconstruct_expr(ctx, schema, req_field(obj, "right")?, state)?;
             Ok(Expr::BinaryExpr(BinaryExpr::new(
                 Box::new(l),
                 Operator::Or,
@@ -1161,29 +1423,17 @@ fn reconstruct_expr(
             )))
         }
         "not" => {
-            let inner = reconstruct_expr(ctx, schema, body, rec_scope, alias_counter)?;
+            let inner = reconstruct_expr(ctx, schema, body, state)?;
             Ok(Expr::Not(Box::new(inner)))
         }
         "isNull" => {
-            let inner = reconstruct_expr(ctx, schema, body, rec_scope, alias_counter)?;
+            let inner = reconstruct_expr(ctx, schema, body, state)?;
             Ok(Expr::IsNull(Box::new(inner)))
         }
         "eq" => {
             let obj = req_obj(body, "eq")?;
-            let l = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "left")?,
-                rec_scope,
-                alias_counter,
-            )?;
-            let r = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "right")?,
-                rec_scope,
-                alias_counter,
-            )?;
+            let l = reconstruct_expr(ctx, schema, req_field(obj, "left")?, state)?;
+            let r = reconstruct_expr(ctx, schema, req_field(obj, "right")?, state)?;
             Ok(Expr::BinaryExpr(BinaryExpr::new(
                 Box::new(l),
                 Operator::Eq,
@@ -1192,20 +1442,8 @@ fn reconstruct_expr(
         }
         "notDistinct" => {
             let obj = req_obj(body, "notDistinct")?;
-            let l = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "left")?,
-                rec_scope,
-                alias_counter,
-            )?;
-            let r = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "right")?,
-                rec_scope,
-                alias_counter,
-            )?;
+            let l = reconstruct_expr(ctx, schema, req_field(obj, "left")?, state)?;
+            let r = reconstruct_expr(ctx, schema, req_field(obj, "right")?, state)?;
             Ok(Expr::BinaryExpr(BinaryExpr::new(
                 Box::new(l),
                 Operator::IsNotDistinctFrom,
@@ -1214,27 +1452,10 @@ fn reconstruct_expr(
         }
         "ite" => {
             let obj = req_obj(body, "ite")?;
-            let cond = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "cond")?,
-                rec_scope,
-                alias_counter,
-            )?;
-            let then_e = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "then")?,
-                rec_scope,
-                alias_counter,
-            )?;
-            let else_e = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "else")?,
-                rec_scope,
-                alias_counter,
-            )?;
+            let cond = reconstruct_expr(ctx, schema, req_field(obj, "cond")?, state)?;
+            let then_e = reconstruct_expr(ctx, schema, req_field(obj, "then")?, state)?;
+            let else_e = reconstruct_expr(ctx, schema, req_field(obj, "else")?, state)?;
+            let (then_e, else_e) = align_null_literal_branches(then_e, else_e, schema);
             Ok(Expr::Case(Case::new(
                 None,
                 vec![(Box::new(cond), Box::new(then_e))],
@@ -1243,26 +1464,15 @@ fn reconstruct_expr(
         }
         "coalesce" => {
             let obj = req_obj(body, "coalesce")?;
-            let first = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "first")?,
-                rec_scope,
-                alias_counter,
-            )?;
-            let second = reconstruct_expr(
-                ctx,
-                schema,
-                req_field(obj, "second")?,
-                rec_scope,
-                alias_counter,
-            )?;
+            let first = reconstruct_expr(ctx, schema, req_field(obj, "first")?, state)?;
+            let second = reconstruct_expr(ctx, schema, req_field(obj, "second")?, state)?;
+            let (first, second) = align_null_literal_branches(first, second, schema);
             Ok(datafusion::functions::core::coalesce().call(vec![first, second]))
         }
-        "scalar" => reconstruct_scalar_subquery(ctx, body, rec_scope, alias_counter),
-        "quant" => reconstruct_quant(ctx, schema, body, rec_scope, alias_counter),
-        "call" => reconstruct_call(ctx, schema, body, rec_scope, alias_counter),
-        "opaqueOp" => reconstruct_opaque_expr(ctx, schema, body, rec_scope, alias_counter),
+        "scalar" => reconstruct_scalar_subquery(ctx, body, state),
+        "quant" => reconstruct_quant(ctx, schema, body, state),
+        "call" => reconstruct_call(ctx, schema, body, state),
+        "opaqueOp" => reconstruct_opaque_expr(ctx, schema, body, state),
         other => Err(AdapterError::Reconstruction(format!(
             "unsupported expression kind `{other}` in reconstruction"
         ))),
@@ -1272,12 +1482,13 @@ fn reconstruct_expr(
 fn reconstruct_scalar_subquery(
     ctx: &TranslationContext,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<Expr, AdapterError> {
     let obj = req_obj(body, "scalar")?;
-    let plan = reconstruct_plan_inner(ctx, req_field(obj, "plan")?, rec_scope, alias_counter)?;
-    let outer_ref_columns = collect_outer_refs(&plan);
+    state.push_outer_ref_collector();
+    let plan_res = reconstruct_plan_inner(ctx, req_field(obj, "plan")?, state);
+    let outer_ref_columns = state.pop_outer_ref_collector();
+    let plan = plan_res?;
     Ok(Expr::ScalarSubquery(Subquery {
         subquery: Arc::new(plan),
         outer_ref_columns,
@@ -1285,64 +1496,102 @@ fn reconstruct_scalar_subquery(
     }))
 }
 
-#[allow(clippy::wildcard_enum_match_arm)]
-fn unshift_outer_refs_for_lhs(expr: Expr) -> Expr {
-    // When reconstructing `lhs` of `InSubquery` / `SetComparison` from inside `quant`'s pred,
-    // `lhs` was shifted by `+1` so depth 1 refers to the enclosing query's current row.
-    // Converting `OuterReferenceColumn(_, col)` at depth 1 back to `Expr::Column(col)` yields
-    // the exact DataFusion LHS expression.
-    expr.transform_up(|node| match node {
-        Expr::OuterReferenceColumn(_, col) => Ok(Transformed::yes(Expr::Column(col))),
-        other => Ok(Transformed::no(other)),
-    })
-    .map_or_else(
-        |_| Expr::Literal(ScalarValue::Boolean(None), None),
-        |t| t.data,
-    )
+fn is_var_0_0(v: &Value) -> bool {
+    v.as_object()
+        .and_then(|o| (o.len() == 1).then(|| o.get("var")).flatten())
+        .and_then(Value::as_object)
+        .is_some_and(|m| {
+            m.get("depth").and_then(Value::as_u64) == Some(0)
+                && m.get("col").and_then(Value::as_u64) == Some(0)
+        })
 }
 
-#[allow(clippy::wildcard_enum_match_arm)]
+fn is_lit_bool_true(v: &Value) -> bool {
+    v.as_object()
+        .and_then(|o| (o.len() == 1).then(|| o.get("lit")).flatten())
+        .and_then(Value::as_object)
+        .is_some_and(|m| {
+            m.get("ty").and_then(Value::as_str) == Some("bool")
+                && m.get("value").and_then(Value::as_bool) == Some(true)
+        })
+}
+
+fn extract_quant_comparison(pred_val: &Value) -> Option<(Operator, &Value, &Value)> {
+    let (tag, body) = single_entry(pred_val).ok()?;
+    match tag {
+        "eq" => {
+            let obj = body.as_object()?;
+            Some((Operator::Eq, obj.get("left")?, obj.get("right")?))
+        }
+        "call" => {
+            let obj = body.as_object()?;
+            let op_name = obj.get("op")?.as_object()?.get("name")?.as_str()?;
+            let op = match op_name {
+                "ne" => Operator::NotEq,
+                "lt" => Operator::Lt,
+                "le" => Operator::LtEq,
+                "gt" => Operator::Gt,
+                "ge" => Operator::GtEq,
+                _ => return None,
+            };
+            let args = obj.get("args")?.as_array()?;
+            if args.len() != 2 {
+                return None;
+            }
+            Some((op, args.first()?, args.get(1)?))
+        }
+        _ => None,
+    }
+}
+
 fn reconstruct_quant(
     ctx: &TranslationContext,
-    _outer_schema: &DFSchema,
+    outer_schema: &DFSchema,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<Expr, AdapterError> {
     let obj = req_obj(body, "quant")?;
     let quant_str = req_str(obj, "quant")?;
-    let plan = reconstruct_plan_inner(ctx, req_field(obj, "plan")?, rec_scope, alias_counter)?;
-    let outer_ref_columns = collect_outer_refs(&plan);
+    let quantifier = match quant_str {
+        "any" => SetQuantifier::Any,
+        "all" => SetQuantifier::All,
+        other => {
+            return Err(AdapterError::Reconstruction(format!(
+                "unknown quantifier `{other}`"
+            )));
+        }
+    };
+
+    state.push_outer_ref_collector();
+    let plan_res = reconstruct_plan_inner(ctx, req_field(obj, "plan")?, state);
+    let outer_ref_columns = state.pop_outer_ref_collector();
+    let plan = plan_res?;
+    let sub_schema = plan.schema().as_ref().clone();
     let subquery = Subquery {
-        subquery: Arc::new(plan.clone()),
+        subquery: Arc::new(plan),
         outer_ref_columns,
         spans: Spans::new(),
     };
 
-    let sub_schema = plan.schema().as_ref().clone();
-    rec_scope.push(RecBinding::Row(sub_schema.clone()));
-    let pred_res = reconstruct_expr(
-        ctx,
-        &sub_schema,
-        req_field(obj, "pred")?,
-        rec_scope,
-        alias_counter,
-    );
-    rec_scope.pop();
-    let pred = pred_res?;
+    let pred_val = req_field(obj, "pred")?;
 
-    if quant_str == "any" && matches!(pred, Expr::Literal(ScalarValue::Boolean(Some(true)), _)) {
+    if quant_str == "any" && is_lit_bool_true(pred_val) {
         return Ok(Expr::Exists(Exists {
             subquery,
             negated: false,
         }));
     }
 
-    if let Expr::BinaryExpr(BinaryExpr { left, op, right }) = pred
-        && sub_schema.fields().len() == 1
-        && matches!(right.as_ref(), Expr::Column(_))
+    if sub_schema.fields().len() == 1
+        && let Some((op, left_val, right_val)) = extract_quant_comparison(pred_val)
+        && is_var_0_0(right_val)
     {
-        let lhs = unshift_outer_refs_for_lhs(*left);
+        let Some(unshifted_left) = unshift_ir_depth(left_val, 0) else {
+            return Err(AdapterError::UnrepresentablePlan(
+                "quantified subquery LHS references inner subquery columns".to_owned(),
+            ));
+        };
+        let lhs = reconstruct_expr(ctx, outer_schema, &unshifted_left, state)?;
         if quant_str == "any" && op == Operator::Eq {
             return Ok(Expr::InSubquery(InSubquery {
                 expr: Box::new(lhs),
@@ -1350,15 +1599,6 @@ fn reconstruct_quant(
                 negated: false,
             }));
         }
-        let quantifier = match quant_str {
-            "any" => SetQuantifier::Any,
-            "all" => SetQuantifier::All,
-            other => {
-                return Err(AdapterError::Reconstruction(format!(
-                    "unknown quantifier `{other}`"
-                )));
-            }
-        };
         return Ok(Expr::SetComparison(SetComparison {
             expr: Box::new(lhs),
             subquery,
@@ -1516,8 +1756,7 @@ fn reconstruct_call(
     ctx: &TranslationContext,
     schema: &DFSchema,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<Expr, AdapterError> {
     let obj = req_obj(body, "call")?;
     let op_obj = req_obj(req_field(obj, "op")?, "call.op")?;
@@ -1525,7 +1764,7 @@ fn reconstruct_call(
     let raw_args = req_arr(obj, "args")?;
     let mut args = Vec::with_capacity(raw_args.len());
     for a in raw_args {
-        args.push(reconstruct_expr(ctx, schema, a, rec_scope, alias_counter)?);
+        args.push(reconstruct_expr(ctx, schema, a, state)?);
     }
 
     let mut args_iter = args.into_iter();
@@ -1593,8 +1832,7 @@ fn reconstruct_opaque_expr(
     ctx: &TranslationContext,
     schema: &DFSchema,
     body: &Value,
-    rec_scope: &mut Vec<RecBinding>,
-    alias_counter: &mut usize,
+    state: &mut RecState,
 ) -> Result<Expr, AdapterError> {
     let obj = req_obj(body, "opaqueOp")?;
     let op_obj = req_obj(req_field(obj, "op")?, "opaqueOp.op")?;
@@ -1609,7 +1847,7 @@ fn reconstruct_opaque_expr(
     let raw_args = req_arr(obj, "args")?;
     let mut arg_exprs = Vec::with_capacity(raw_args.len());
     for a in raw_args {
-        arg_exprs.push(reconstruct_expr(ctx, schema, a, rec_scope, alias_counter)?);
+        arg_exprs.push(reconstruct_expr(ctx, schema, a, state)?);
     }
 
     let mut first_err: Option<AdapterError> = None;

@@ -748,6 +748,25 @@ fn lower_coalesce_fn(
     Ok(acc)
 }
 
+/// Conservative check that `expr` is strict in every column reference it contains (if any
+/// referenced column evaluates to `NULL`, `expr` evaluates to `NULL`).
+///
+/// Ceiling: handles bare columns and unary NULL-preserving wrappers (`Alias`, `Cast`, `TryCast`,
+/// `Negative`), returning `false` for compound expressions such as `COALESCE`, `CASE`, or UDFs.
+/// Upgrade path: extend to strict binary arithmetic/comparison operators whose operands are all
+/// strict in their columns.
+#[allow(clippy::wildcard_enum_match_arm)]
+fn expr_is_strict_in_cols(expr: &Expr) -> bool {
+    match expr {
+        Expr::Column(_) => true,
+        Expr::Alias(a) => expr_is_strict_in_cols(&a.expr),
+        Expr::Cast(c) => expr_is_strict_in_cols(&c.expr),
+        Expr::TryCast(tc) => expr_is_strict_in_cols(&tc.expr),
+        Expr::Negative(inner) => expr_is_strict_in_cols(inner),
+        _ => false,
+    }
+}
+
 fn lower_try_cast_opaque(
     ctx: &mut TranslationContext,
     schema: &DFSchema,
@@ -756,6 +775,7 @@ fn lower_try_cast_opaque(
     col_offset: usize,
 ) -> Result<Value, AdapterError> {
     let error_free = expr_is_statically_error_free(&tc.expr, schema);
+    let strict = expr_is_strict_in_cols(&tc.expr);
     let deterministic = expr_is_deterministic(&tc.expr);
     lower_opaque_expr_with_flags(
         ctx,
@@ -764,7 +784,7 @@ fn lower_try_cast_opaque(
         col_offset,
         "df.TryCast",
         error_free,
-        true,
+        strict,
         deterministic,
     )
 }

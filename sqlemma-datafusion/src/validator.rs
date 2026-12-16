@@ -1,10 +1,21 @@
 use std::path::Path;
 
+use datafusion::common::DFSchema;
 use datafusion::logical_expr::LogicalPlan;
 use sqlemma_client::{Client, EquivResult, TraceStep};
 
 use crate::error::AdapterError;
 use crate::translate::{TranslationContext, lower_plan};
+
+pub(crate) fn schemas_have_matching_arrow_types(before: &DFSchema, after: &DFSchema) -> bool {
+    let before_fields = before.fields();
+    let after_fields = after.fields();
+    before_fields.len() == after_fields.len()
+        && before_fields
+            .iter()
+            .zip(after_fields.iter())
+            .all(|(bf, af)| bf.data_type() == af.data_type())
+}
 
 /// Result of validating equivalence between two `DataFusion` [`LogicalPlan`]s.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +58,16 @@ impl TranslationValidator {
         after: &LogicalPlan,
         fuel: u64,
     ) -> Result<ValidationReport, AdapterError> {
+        // Wire types erase Arrow type parameters such as `Decimal128(p, s)`, `Timestamp(u, tz)`,
+        // and `LargeUtf8`/`Utf8View`; require exact Arrow `DataType` equality before certifying.
+        if !schemas_have_matching_arrow_types(before.schema().as_ref(), after.schema().as_ref()) {
+            return Ok(ValidationReport {
+                result: EquivResult::Unknown,
+                trace_before: Vec::new(),
+                trace_after: Vec::new(),
+            });
+        }
+
         let mut ctx = TranslationContext::new();
         let (before_json, mut constraints) = lower_plan(&mut ctx, before)?;
         let (after_json, after_constraints) = lower_plan(&mut ctx, after)?;
@@ -72,5 +93,48 @@ impl TranslationValidator {
         after: &LogicalPlan,
     ) -> Result<ValidationReport, AdapterError> {
         Self::check_equiv_with_client(&mut self.client, before, after, self.fuel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use datafusion::arrow::datatypes::{DataType, Field};
+    use datafusion::common::DFSchema;
+
+    use super::schemas_have_matching_arrow_types;
+
+    #[test]
+    fn validator_rejects_distinct_decimal_arrow_types() -> Result<(), Box<dyn std::error::Error>> {
+        let dec_10_2 = DFSchema::new_with_metadata(
+            vec![(
+                None,
+                Arc::new(Field::new("x", DataType::Decimal128(10, 2), true)),
+            )],
+            HashMap::new(),
+        )?;
+        let dec_38_0 = DFSchema::new_with_metadata(
+            vec![(
+                None,
+                Arc::new(Field::new("x", DataType::Decimal128(38, 0), true)),
+            )],
+            HashMap::new(),
+        )?;
+        let dec_10_2_other_name = DFSchema::new_with_metadata(
+            vec![(
+                None,
+                Arc::new(Field::new("y", DataType::Decimal128(10, 2), true)),
+            )],
+            HashMap::new(),
+        )?;
+
+        assert!(!schemas_have_matching_arrow_types(&dec_10_2, &dec_38_0));
+        assert!(schemas_have_matching_arrow_types(
+            &dec_10_2,
+            &dec_10_2_other_name
+        ));
+        Ok(())
     }
 }

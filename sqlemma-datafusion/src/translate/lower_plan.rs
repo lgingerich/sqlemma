@@ -164,13 +164,23 @@ fn lower_table_scan(
     constraints: &mut Vec<Constraint>,
 ) -> Result<PlanJson, AdapterError> {
     // Detect a self-reference to an active `RecursiveQuery` worktable (`CteWorkTable`).
-    if is_identity_projection(scan)
-        && scan.filters.is_empty()
-        && scan.fetch.is_none()
-        && let Ok(provider) = source_as_provider(&scan.source)
+    // Never fall through to `register_table_scan` (`Plan.scan`) for a `CteWorkTable`, since a
+    // worktable is a dynamic recursive binding, not a static base table.
+    if let Ok(provider) = source_as_provider(&scan.source)
         && let Some(wt) = (provider.as_ref() as &dyn std::any::Any).downcast_ref::<CteWorkTable>()
-        && let Some(depth) = scope.resolve_rec_cte(wt.name())
     {
+        let Some(depth) = scope.resolve_rec_cte(wt.name()) else {
+            return Err(AdapterError::UnrepresentablePlan(format!(
+                "unresolved recursive CTE worktable `{}`",
+                wt.name()
+            )));
+        };
+        if !is_identity_projection(scan) || !scan.filters.is_empty() || scan.fetch.is_some() {
+            return Err(AdapterError::UnrepresentablePlan(format!(
+                "recursive CTE worktable `{}` with pushed-down projection, filters, or fetch is not supported",
+                wt.name()
+            )));
+        }
         return Ok(PlanJson::new(json!({ "relRef": depth })));
     }
 
@@ -585,21 +595,39 @@ fn lower_values(
     let schema_wire = df_schema_to_wire(values.schema.as_ref())?;
     let empty_schema = DFSchema::empty();
 
+    // `Plan.values` evaluates in context `Γ` with no new row frame pushed, so outer references
+    // resolve starting at depth 0 (`scope.entries[len - 1]`).
+    let prev_min_outer_depth = scope.set_min_outer_depth(0);
     let mut rows_json = Vec::with_capacity(values.values.len());
     for row in &values.values {
         if row.len() != values.schema.fields().len() {
+            scope.set_min_outer_depth(prev_min_outer_depth);
             return lower_opaque_plan(ctx, full_plan, scope, constraints);
         }
         let mut cells_json = Vec::with_capacity(row.len());
         for (cell, field) in row.iter().zip(values.schema.fields().iter()) {
-            let cell_dt = cell.get_type(&empty_schema)?;
+            let cell_dt = match cell.get_type(&empty_schema) {
+                Ok(dt) => dt,
+                Err(err) => {
+                    scope.set_min_outer_depth(prev_min_outer_depth);
+                    return Err(err.into());
+                }
+            };
             if cell_dt != *field.data_type() {
+                scope.set_min_outer_depth(prev_min_outer_depth);
                 return lower_opaque_plan(ctx, full_plan, scope, constraints);
             }
-            cells_json.push(lower_expr(ctx, &empty_schema, cell, 0, scope, constraints)?);
+            match lower_expr(ctx, &empty_schema, cell, 0, scope, constraints) {
+                Ok(v) => cells_json.push(v),
+                Err(err) => {
+                    scope.set_min_outer_depth(prev_min_outer_depth);
+                    return Err(err);
+                }
+            }
         }
         rows_json.push(cells_json);
     }
+    scope.set_min_outer_depth(prev_min_outer_depth);
 
     Ok(PlanJson::new(json!({
         "values": {

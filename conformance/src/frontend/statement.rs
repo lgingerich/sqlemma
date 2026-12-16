@@ -718,13 +718,15 @@ fn wrap_numeric_mod(expr: RawExpr, p: u64, s: u64) -> RawExpr {
     }
 }
 
-/// Descend through `LetRel` / `LetRec` / `Limit` wrappers to reach an underlying `RawPlan::Values`.
+/// Descend through `LetRel` / `LetRec` wrappers to reach an underlying `RawPlan::Values`.
+/// Does not descend through `RawPlan::Limit`, because `ORDER BY` / `LIMIT` / `OFFSET` must run
+/// before target-column `NUMERIC(p, s)` typmod casts or `CHAR`/`VARCHAR` literal checks.
 fn unwrap_values_mut(plan: &mut RawPlan) -> Option<&mut Vec<Vec<RawExpr>>> {
     match plan {
         RawPlan::Values { rows, .. } => Some(rows),
-        RawPlan::Limit { input, .. } => unwrap_values_mut(input),
         RawPlan::LetRel { body, .. } | RawPlan::LetRec { body, .. } => unwrap_values_mut(body),
-        RawPlan::Scan(_)
+        RawPlan::Limit { .. }
+        | RawPlan::Scan(_)
         | RawPlan::Filter { .. }
         | RawPlan::Project { .. }
         | RawPlan::Distinct(_)
@@ -771,11 +773,14 @@ fn check_lengths(
     table_columns: &[Column],
     positions: &[usize],
 ) -> Result<()> {
+    let has_tail = !query.order.is_empty() || query.fetch.is_some() || query.offset != 0;
     let mut numeric_handled_in_values = false;
-    if let (Some(values), Some(raw_rows)) = (
-        unwrap_ast_values(source.body.as_ref()),
-        unwrap_values_mut(&mut query.plan),
-    ) {
+    if !has_tail
+        && let (Some(values), Some(raw_rows)) = (
+            unwrap_ast_values(source.body.as_ref()),
+            unwrap_values_mut(&mut query.plan),
+        )
+    {
         numeric_handled_in_values = true;
         for (row, raw_row) in values.rows.iter().zip(raw_rows.iter_mut()) {
             for ((e, raw_e), position) in row.content.iter().zip(raw_row.iter_mut()).zip(positions)
@@ -822,7 +827,6 @@ fn check_lengths(
             .is_some()
     });
     if has_numeric_mod && !numeric_handled_in_values {
-        let has_tail = !query.order.is_empty() || query.fetch.is_some() || query.offset != 0;
         if !has_tail && let RawPlan::Project { exprs, .. } = &mut query.plan {
             for (i, pos) in positions.iter().enumerate() {
                 if let Some((p, s)) = table_columns.get(*pos).and_then(|c| c.numeric_mod)

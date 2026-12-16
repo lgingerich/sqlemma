@@ -12,10 +12,10 @@ use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
 use crate::raw::{AggOp, Literal, RawAggCall, RawExpr, RawPlan, SetOpKind, SortKey};
 
 /// Whether the aggregate call `f`, written in a query level whose row `scope` names, belongs to
-/// an enclosing level: its arguments and `FILTER` read columns of enclosing levels and none of
-/// this one (PostgreSQL manual §4.2.7; ISO 9075-2, 6.9 <set function specification>, syntax
-/// rule 6). Such an aggregate is outside the stage. An argument that does not translate is
-/// left to the caller to report.
+/// an enclosing level: its arguments, `ORDER BY`, and `FILTER` read columns of enclosing levels
+/// and none of this one (PostgreSQL manual §4.2.7; `transformAggregateCall`; ISO 9075-2, 6.9
+/// <set function specification>, syntax rule 6). Such an aggregate is outside the stage. An
+/// argument that does not translate is left to the caller to report.
 pub(crate) fn outer_aggregate(cat: &Catalog, scope: &Scope, f: &Function) -> bool {
     let param_depth = scope.param_depth();
     if param_depth <= 1 {
@@ -34,8 +34,23 @@ pub(crate) fn outer_aggregate(cat: &Catalog, scope: &Scope, f: &Function) -> boo
         | FunctionArg::Named { .. }
         | FunctionArg::ExprNamed { .. } => None,
     });
+    let order_exprs = list
+        .clauses
+        .iter()
+        .flat_map(|clause| match clause {
+            FunctionArgumentClause::OrderBy(items) => items.as_slice(),
+            FunctionArgumentClause::IgnoreOrRespectNulls(_)
+            | FunctionArgumentClause::Limit(_)
+            | FunctionArgumentClause::OnOverflow(_)
+            | FunctionArgumentClause::Having(_)
+            | FunctionArgumentClause::Separator(_)
+            | FunctionArgumentClause::JsonNullClause(_)
+            | FunctionArgumentClause::JsonReturningClause(_)
+            | FunctionArgumentClause::Where(_) => &[],
+        })
+        .map(|item| &item.expr);
     let (mut here, mut outer) = (false, false);
-    for e in args.chain(f.filter.as_deref()) {
+    for e in args.chain(order_exprs).chain(f.filter.as_deref()) {
         let Ok(raw) = expr(cat, scope, e) else {
             return false;
         };

@@ -256,6 +256,7 @@ impl Scope {
 
     /// The position of column `column` in this scope's own row, qualified by `qualifier` if
     /// given; enclosing query levels are not searched.
+    #[cfg(test)]
     pub(crate) fn resolve(&self, qualifier: Option<&str>, column: &str) -> Result<usize> {
         let lookup = self.lookup(qualifier, column);
         match lookup.found.as_slice() {
@@ -264,6 +265,20 @@ impl Scope {
                 Err(Reject::Unsupported(format!("system column {column}")))
             }
             _ => Err(not_found(qualifier, column, &lookup)),
+        }
+    }
+
+    /// Resolve an unqualified column in this scope's own row, returning `Ok(None)` when no column
+    /// matches, `Ok(Some(pos))` when one matches, or `Err` on ambiguity or a system column.
+    pub(crate) fn try_resolve(&self, column: &str) -> Result<Option<usize>> {
+        let lookup = self.lookup(None, column);
+        match lookup.found.as_slice() {
+            [position] => Ok(Some(*position)),
+            [] if is_system_column(column) && self.has_base_table(None) => {
+                Err(Reject::Unsupported(format!("system column {column}")))
+            }
+            [] => Ok(None),
+            _ => Err(not_found(None, column, &lookup)),
         }
     }
 

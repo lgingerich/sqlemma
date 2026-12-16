@@ -232,14 +232,24 @@ pub(crate) fn column_type(ty: &DataType) -> Result<ColumnType> {
 
 /// The limit of `VARCHAR(n)`, in characters as PostgreSQL counts it; none without `(n)`. The
 /// forms PostgreSQL does not have (a length in octets, `MAX`) are refused rather than read as
-/// some limit.
+/// some limit; lengths of 0 or above PostgreSQL's `MaxAttrSize` (`10_485_760`) fail.
 fn varchar_limit(length: Option<&CharacterLength>) -> Result<Option<u64>> {
     match length {
         None => Ok(None),
         Some(CharacterLength::IntegerLength {
             length,
             unit: None | Some(CharLengthUnits::Characters),
-        }) => Ok(Some(*length)),
+        }) => {
+            if *length == 0 {
+                return fail("length for type varchar must be at least 1");
+            }
+            if *length > MAX_CHAR_LENGTH {
+                return fail(format!(
+                    "length for type varchar cannot exceed {MAX_CHAR_LENGTH}"
+                ));
+            }
+            Ok(Some(*length))
+        }
         Some(CharacterLength::IntegerLength {
             unit: Some(CharLengthUnits::Octets),
             ..
@@ -268,7 +278,7 @@ fn numeric_column_type(p: u64, s: u64) -> Result<ColumnType> {
 
 /// The width of `CHAR(n)` / `CHARACTER(n)`, in characters as PostgreSQL counts it; defaults to 1
 /// when `(n)` is omitted (PostgreSQL manual §8.3). Octet lengths and `MAX` are refused, and
-/// lengths above PostgreSQL's `MaxAttrSize` (`10_485_760`) fail.
+/// lengths of 0 or above PostgreSQL's `MaxAttrSize` (`10_485_760`) fail.
 fn char_limit(length: Option<&CharacterLength>) -> Result<u64> {
     match length {
         None => Ok(1),
@@ -276,6 +286,9 @@ fn char_limit(length: Option<&CharacterLength>) -> Result<u64> {
             length,
             unit: None | Some(CharLengthUnits::Characters),
         }) => {
+            if *length == 0 {
+                return fail("length for type char must be at least 1");
+            }
             if *length > MAX_CHAR_LENGTH {
                 return fail(format!(
                     "length for type char cannot exceed {MAX_CHAR_LENGTH}"

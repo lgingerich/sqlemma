@@ -2843,7 +2843,8 @@ fn insert_enforces_numeric_mod_on_select_and_wrapped_values() {
         query.plan
     );
 
-    // `INSERT ... VALUES (...) LIMIT 1` enforces both `NUMERIC(5, 2)` and `CHAR(3)` padding.
+    // `INSERT ... VALUES (...) LIMIT 1` wraps `Limit(Values)` in `Project` with `cast_numeric:5:2`
+    // so `ORDER BY` / `LIMIT` runs before `NUMERIC(5, 2)` typmod casts.
     let ins_lim = parse_statement("INSERT INTO n VALUES (1.2345, 'a') LIMIT 1").unwrap();
     let Action::Apply {
         change: Some(Change::Insert { query, .. }),
@@ -2852,15 +2853,25 @@ fn insert_enforces_numeric_mod_on_select_and_wrapped_values() {
     else {
         panic!("expected Insert change");
     };
-    let RawPlan::Values { rows, .. } = &query.plan else {
-        panic!("expected Values plan, got {:?}", query.plan);
+    let RawPlan::Project { input, exprs } = &query.plan else {
+        panic!("expected Project above Limit, got {:?}", query.plan);
     };
     assert!(
-        matches!(&rows[0][0], RawExpr::Call { func, .. } if func == "cast_numeric:5:2"),
-        "expected cast_numeric:5:2, got {:?}",
-        rows[0][0]
+        matches!(
+            input.as_ref(),
+            RawPlan::Limit {
+                input: inner,
+                fetch: Some(1),
+                ..
+            } if matches!(inner.as_ref(), RawPlan::Values { .. })
+        ),
+        "expected Limit(Values) under Project, got {input:?}"
     );
-    assert_eq!(rows[0][1], RawExpr::Lit(Literal::Bpchar("a  ".into())));
+    assert!(
+        matches!(&exprs[0], RawExpr::Call { func, .. } if func == "cast_numeric:5:2"),
+        "expected cast_numeric:5:2 above Limit, got {:?}",
+        exprs[0]
+    );
 
     // `INSERT ... WITH ... VALUES (...)` also descends through `LetRel` to enforce both.
     let ins_with =
@@ -2884,4 +2895,144 @@ fn insert_enforces_numeric_mod_on_select_and_wrapped_values() {
         rows[0][0]
     );
     assert_eq!(rows[0][1], RawExpr::Lit(Literal::Bpchar("b  ".into())));
+}
+
+#[test]
+fn outer_aggregate_inspects_order_by_clause() {
+    // Only outer column `t1.a` is referenced (in `ORDER BY`) -> outer aggregate.
+    assert_eq!(
+        unsupported_reason("SELECT (SELECT COUNT(1 ORDER BY t1.a) FROM t2) FROM t1"),
+        "outer aggregate"
+    );
+    // Inner column `t2.d` in `ORDER BY` makes it an inner aggregate despite `t1.a` in args.
+    assert!(
+        query("SELECT (SELECT COUNT(t1.a ORDER BY t2.d) FROM t2) FROM t1").is_ok(),
+        "expected inner aggregate when ORDER BY references inner column"
+    );
+}
+
+#[test]
+fn substring_with_string_literal_bounds_rejected_as_regex() {
+    assert_eq!(
+        unsupported_reason("SELECT SUBSTRING('abcdef' FROM '2')"),
+        "regex substring"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT SUBSTRING('abcdef' FROM '2' FOR '3')"),
+        "regex substring"
+    );
+    assert_eq!(
+        expr_of("SUBSTRING('abcdef' FROM 2 FOR 3)"),
+        op(
+            Operator::SubstringFromFor,
+            vec![RawExpr::Lit(Literal::Text("abcdef".into())), int(2), int(3)],
+        )
+    );
+}
+
+#[test]
+fn insert_values_with_order_by_limit_applies_numeric_mod_after_limit() {
+    let mut cat = Catalog::default();
+    let create = parse_statement("CREATE TABLE n (x NUMERIC(3, 0))").unwrap();
+    if let Action::Apply { edit, .. } = plan_statement(&cat, &create).action {
+        cat.apply(edit);
+    }
+
+    let ins = parse_statement("INSERT INTO n VALUES (1), (9999) ORDER BY 1 LIMIT 1").unwrap();
+    let Action::Apply {
+        change: Some(Change::Insert { query, .. }),
+        ..
+    } = plan_statement(&cat, &ins).action
+    else {
+        panic!("expected Insert change");
+    };
+    assert!(query.order.is_empty() && query.fetch.is_none() && query.offset == 0);
+    let RawPlan::Project { input, exprs } = &query.plan else {
+        panic!("expected Project above Limit, got {:?}", query.plan);
+    };
+    let RawPlan::Limit {
+        input: inner,
+        order,
+        fetch,
+        offset,
+    } = input.as_ref()
+    else {
+        panic!("expected Limit under Project, got {input:?}");
+    };
+    assert_eq!(order.len(), 1);
+    assert_eq!(*fetch, Some(1));
+    assert_eq!(*offset, 0);
+    assert!(
+        matches!(inner.as_ref(), RawPlan::Values { rows, .. } if rows.len() == 2),
+        "expected raw Values under Limit, got {inner:?}"
+    );
+    assert!(
+        matches!(&exprs[0], RawExpr::Call { func, .. } if func == "cast_numeric:3:0"),
+        "expected cast_numeric:3:0 above Limit, got {:?}",
+        exprs[0]
+    );
+}
+
+#[test]
+fn order_by_aggregate_triggers_scalar_aggregation() {
+    let q = query("SELECT 1 FROM t1 ORDER BY COUNT(*)").unwrap();
+    assert_eq!(q.width, 1);
+    assert_eq!(q.order.len(), 1);
+    let RawPlan::Project { input, exprs } = q.plan else {
+        panic!("expected Project, got {:?}", q.plan);
+    };
+    assert_eq!(exprs, vec![int(1), c(0)]);
+    assert!(
+        matches!(
+            input.as_ref(),
+            RawPlan::Aggregate { group: None, calls, .. } if calls.len() == 1
+        ),
+        "expected scalar Aggregate under Project, got {input:?}"
+    );
+}
+
+#[test]
+fn group_by_rejects_non_integer_constants() {
+    for sql in [
+        "SELECT 1 FROM t1 GROUP BY 'a'",
+        "SELECT 1 FROM t1 GROUP BY 1.5",
+        "SELECT 1 FROM t1 GROUP BY TRUE",
+        "SELECT 1 FROM t1 GROUP BY NULL",
+    ] {
+        assert_eq!(fails(sql), "non-integer constant in GROUP BY", "{sql}");
+    }
+}
+
+#[test]
+fn group_by_propagates_ambiguous_and_system_column_errors_over_alias() {
+    assert_eq!(
+        fails("SELECT 1 AS a, COUNT(*) FROM t1, t2 GROUP BY a"),
+        "ambiguous column a"
+    );
+    assert_eq!(
+        unsupported_reason("SELECT 1 AS ctid, COUNT(*) FROM t1 GROUP BY ctid"),
+        "system column ctid"
+    );
+}
+
+#[test]
+fn varchar_and_char_reject_zero_and_excessive_lengths() {
+    let cat = Catalog::default();
+    for sql in [
+        "CREATE TABLE t (x VARCHAR(0))",
+        "CREATE TABLE t (x CHAR(0))",
+        "CREATE TABLE t (x VARCHAR(20000000))",
+    ] {
+        let stmt = parse_statement(sql).unwrap();
+        assert!(
+            matches!(
+                plan_statement(&cat, &stmt).action,
+                Action::Skip {
+                    reject: Reject::Fail(_),
+                    ..
+                }
+            ),
+            "expected Fail for {sql}"
+        );
+    }
 }

@@ -142,8 +142,9 @@ pub(crate) fn root_with_params(
     let (bound_plans, inner_env) = translate_with(&env, c.with)?;
     let (fetch, offset) = window(c.limit_clause, c.fetch)?;
     let items = order_items(c.order_by)?;
+    let order_has_agg = items.iter().any(|(e, _)| contains_aggregate(e));
     let mut order = Vec::with_capacity(items.len());
-    let (plan, width) = match translate(&inner_env, c.body)? {
+    let (plan, width) = match translate_with_order(&inner_env, c.body, order_has_agg)? {
         Translated::Select(mut parts) => {
             let mut extra = Vec::new();
             for (e, options) in items {
@@ -186,8 +187,9 @@ pub(super) fn subquery(env: &Env<'_>, q: &Query) -> Result<Body> {
         body.plan = wrap_ctes(bound_plans, body.plan);
         return Ok(body);
     }
+    let order_has_agg = items.iter().any(|(e, _)| contains_aggregate(e));
     let mut order = Vec::with_capacity(items.len());
-    let (plan, names, has_extra) = match translate(&inner_env, c.body)? {
+    let (plan, names, has_extra) = match translate_with_order(&inner_env, c.body, order_has_agg)? {
         Translated::Select(mut parts) => {
             let mut extra = Vec::new();
             for (e, options) in items {
@@ -252,8 +254,16 @@ pub(crate) fn expression_subquery(
 }
 
 pub(super) fn translate(env: &Env<'_>, s: &SetExpr) -> Result<Translated> {
+    translate_with_order(env, s, false)
+}
+
+fn translate_with_order(env: &Env<'_>, s: &SetExpr, order_has_agg: bool) -> Result<Translated> {
     match s {
-        SetExpr::Select(select) => Ok(Translated::Select(Box::new(select_parts(env, select)?))),
+        SetExpr::Select(select) => Ok(Translated::Select(Box::new(select_parts(
+            env,
+            select,
+            order_has_agg,
+        )?))),
         SetExpr::Query(q) => Ok(Translated::Other(subquery(env, q)?)),
         SetExpr::SetOperation {
             left,
@@ -856,9 +866,12 @@ fn resolve_group_item(
             None => fail(format!("group by ordinal {k} out of range")),
         };
     }
+    if is_non_integer_constant(ge) {
+        return fail("non-integer constant in GROUP BY");
+    }
     if let Expr::Identifier(ident) = ge {
         let name = ident_name(ident);
-        if let Ok(pos) = scope.resolve(None, &name) {
+        if let Some(pos) = scope.try_resolve(&name)? {
             return Ok(RawExpr::col(pos));
         }
         let mut matched: Option<RawExpr> = None;
@@ -919,7 +932,7 @@ fn resolve_grouping_sets(
     Ok((all_exprs, sets))
 }
 
-fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
+fn select_parts(env: &Env<'_>, select: &Select, order_has_agg: bool) -> Result<SelectParts> {
     refuse_select_clauses(select)?;
     let Select {
         distinct,
@@ -949,6 +962,7 @@ fn select_parts(env: &Env<'_>, select: &Select) -> Result<SelectParts> {
     };
     let has_agg = !group_ast.is_empty()
         || having.is_some()
+        || order_has_agg
         || items
             .iter()
             .any(|it| matches!(it, ExpandedItem::Expr(e, _, _) if contains_aggregate(e)));

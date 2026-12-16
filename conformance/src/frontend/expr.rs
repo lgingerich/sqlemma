@@ -580,26 +580,36 @@ pub(crate) fn expr_in(
         } => {
             let s = expr_in(cat, scope, mode, inner)?;
             match (substring_from, substring_for) {
-                (Some(from), None) => Ok(RawExpr::op(
-                    Operator::SubstringFrom,
-                    vec![s, expr_in(cat, scope, mode, from)?],
-                )),
-                (Some(from), Some(for_len)) => Ok(RawExpr::op(
-                    Operator::SubstringFromFor,
-                    vec![
-                        s,
-                        expr_in(cat, scope, mode, from)?,
-                        expr_in(cat, scope, mode, for_len)?,
-                    ],
-                )),
-                (None, Some(for_len)) => Ok(RawExpr::op(
-                    Operator::SubstringFromFor,
-                    vec![
-                        s,
-                        RawExpr::Lit(Literal::Int4(1)),
-                        expr_in(cat, scope, mode, for_len)?,
-                    ],
-                )),
+                (Some(from), None) => {
+                    let from_raw = expr_in(cat, scope, mode, from)?;
+                    if matches!(from_raw, RawExpr::Lit(Literal::Text(_))) {
+                        return unsupported("regex substring");
+                    }
+                    Ok(RawExpr::op(Operator::SubstringFrom, vec![s, from_raw]))
+                }
+                (Some(from), Some(for_len)) => {
+                    let from_raw = expr_in(cat, scope, mode, from)?;
+                    let for_raw = expr_in(cat, scope, mode, for_len)?;
+                    if matches!(from_raw, RawExpr::Lit(Literal::Text(_)))
+                        || matches!(for_raw, RawExpr::Lit(Literal::Text(_)))
+                    {
+                        return unsupported("regex substring");
+                    }
+                    Ok(RawExpr::op(
+                        Operator::SubstringFromFor,
+                        vec![s, from_raw, for_raw],
+                    ))
+                }
+                (None, Some(for_len)) => {
+                    let for_raw = expr_in(cat, scope, mode, for_len)?;
+                    if matches!(for_raw, RawExpr::Lit(Literal::Text(_))) {
+                        return unsupported("regex substring");
+                    }
+                    Ok(RawExpr::op(
+                        Operator::SubstringFromFor,
+                        vec![s, RawExpr::Lit(Literal::Int4(1)), for_raw],
+                    ))
+                }
                 (None, None) => unsupported("substring without bounds"),
             }
         }

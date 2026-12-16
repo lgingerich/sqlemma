@@ -220,6 +220,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"aggKeysNoCalls", .aggregate, aggKeysNoCalls C⟩
   , ⟨"aggUniqueSimplify", .aggregate, aggUniqueSimplify C⟩
   , ⟨"aggDupInsensitiveDrop", .aggregate, aggDupInsensitiveDrop⟩
+  , ⟨"aggProjectCols", .aggregate, aggProjectCols⟩
     -- Limit
   , ⟨"limitZero", .limit, limitZero⟩
   , ⟨"limitNoneZero", .limit, limitNoneZero⟩

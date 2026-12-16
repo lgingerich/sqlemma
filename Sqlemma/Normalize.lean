@@ -273,6 +273,7 @@ def projectRules : List String :=
   , "semiAntiDropDistinct"
   , "semiAntiPullProjectRight"
   , "semiAntiPullFilterRight"
+  , "aggProjectCols"
   , "limitProject"
   , "projectPushLetRel"
   , "projectDropWindow"

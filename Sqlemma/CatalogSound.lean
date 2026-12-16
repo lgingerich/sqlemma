@@ -141,7 +141,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   -- Filter
   · exact filterSplit_sound
   · exact filterMerge_sound
@@ -198,6 +198,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact aggKeysNoCalls_sound
   · exact aggUniqueSimplify_sound
   · exact aggDupInsensitiveDrop_sound
+  · exact aggProjectCols_sound
   -- Limit
   · exact limitZero_sound
   · exact limitNoneZero_sound

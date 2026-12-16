@@ -248,6 +248,7 @@ def canonFlatRuleNames : List String :=
   , "filterPushJoinRight"
   , "projectFuse"
   , "projectId"
+  , "aggProjectCols"
   , "leftJoinNullToAnti"
   , "semiAntiDropDistinct"
   , "semiAntiPullProjectRight"

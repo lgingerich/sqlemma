@@ -120,4 +120,36 @@ def aggDupInsensitiveDrop : Rule D
     else none
   | _, _, _ => none
 
+/-- Remap a `SortKey` through a column projection `proj : Cols s s'`. -/
+def SortKey.mapCols {s s' : Schema D} (proj : Cols s s') (k : SortKey s') : SortKey s :=
+  { k with col := proj.get k.col }
+
+/-- Remap a `Group` through a column projection `proj : Cols s s'`. -/
+def Group.mapCols {s s' : Schema D} (proj : Cols s s') : {ks : Schema D} → Group s' ks → Group s ks
+  | [], .scalar => .scalar
+  | _, .keys cs => .keys (cs.map proj.get)
+
+/-- Remap an `AggCall` through a column projection `proj : Cols s s'`. -/
+def AggCall.mapCols {s s' : Schema D} {r : D.Ty} (proj : Cols s s') (c : AggCall D s' r) :
+    AggCall D s r :=
+  { c with
+    argCols := c.argCols.map proj.get
+    filter := c.filter.map proj.get
+    order := c.order.map (SortKey.mapCols proj) }
+
+/-- Remap an `AggCalls` list through a column projection `proj : Cols s s'`. -/
+def AggCalls.mapCols {s s' : Schema D} (proj : Cols s s') :
+    {as : Schema D} → AggCalls D s' as → AggCalls D s as
+  | [], .nil => .nil
+  | _ :: _, .cons c cs => .cons (c.mapCols proj) (cs.mapCols proj)
+
+/-- Fuse a column-selection projection directly beneath an `aggregate` into the
+aggregate's grouping keys and calls:
+`γ[grp; aggs](π[cols](p)) → γ[grp'; aggs'](p)`.
+Unconditionally certifies `.equiv` (`aggProjectCols_sound`). -/
+def aggProjectCols : Rule D
+  | _, _, .aggregate (.project p es) grp aggs =>
+    es.asCols.map fun proj => (.aggregate p (grp.mapCols proj) (aggs.mapCols proj), .equiv)
+  | _, _, _ => none
+
 end Sqlemma

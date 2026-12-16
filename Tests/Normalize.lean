@@ -88,9 +88,9 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (118 verified rules).
+-- All catalog names are unique (119 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 118
+#guard catNames.length = 119
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -410,5 +410,15 @@ private def depAntiErr : Plan P [] [.int] :=
 
 #guard (depJoinProjectExprs depSemiLit).isSome = true
 #guard (depJoinProjectExprs depAntiErr).isNone = true
+
+-- `aggProjectCols`: fuses column-selection projection below aggregate; `none` on non-column expr.
+private def aggOverColProj : Plan P [] [.int] :=
+  .aggregate (.project (.join .inner scanA scanB (.eq c0 c1)) (.cons c1 .nil))
+    (.keys (.cons .here .nil)) .nil
+private def aggOverLitProj : Plan P [] [.int] :=
+  .aggregate (.project scanA (.cons (intLit 1) .nil)) (.keys (.cons .here .nil)) .nil
+
+#guard (aggProjectCols aggOverColProj).isSome = true
+#guard (aggProjectCols aggOverLitProj).isNone = true
 
 end Sqlemma.Tests.Normalize

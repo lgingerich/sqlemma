@@ -6,6 +6,7 @@ public import Sqlemma.Analyses.UniqueSound
 public import Sqlemma.Core.ExecSound
 public import Sqlemma.Laws.Distinct
 public import Sqlemma.Laws.Eval
+public import Sqlemma.Laws.JoinElim
 public import Sqlemma.Laws.Subst
 public import Sqlemma.Rewrite.Aggregate
 
@@ -1083,5 +1084,197 @@ theorem filterPushAggregate_sound [LawfulDialect D] {C : List (Constraint D)} {�
               exact filter_push_aggregate p'' cols aggs eKeys hrk hd hcond.2
     | _ => cases h
   | _ => cases h
+
+/-! ## `aggProjectCols`: fusing a column projection below an aggregate -/
+
+/-- Reading column `c` from `r.select proj` equals reading `proj.get c` from `r`. -/
+private theorem row_get_select {s : Schema D} :
+    {s' : Schema D} → (proj : Cols s s') → {t : D.Ty} → (c : Col s' t) → (r : Row D s) →
+    (r.select proj).get c = r.get (proj.get c)
+  | [], .nil, _, c, _ => by cases c
+  | _ :: _, .cons _ _, _, .here, _ => rfl
+  | _ :: _, .cons _ ps, _, .there c', r => row_get_select ps c' r
+
+/-- Selecting `cs` from `r.select proj` equals selecting `cs.map proj.get` from `r`. -/
+private theorem row_select_select {s s' : Schema D} (proj : Cols s s') :
+    {ks : Schema D} → (cs : Cols s' ks) → (r : Row D s) →
+    (r.select proj).select cs = r.select (cs.map proj.get)
+  | [], .nil, _ => rfl
+  | _ :: _, .cons c cs, r => by
+    simp only [Row.select, Cols.map, row_get_select proj c r, row_select_select proj cs r]
+
+/-- Comparing projected rows with `ks` equals comparing original rows with `ks.map (SortKey.mapCols proj)`. -/
+private theorem cmpRows_mapCols {s s' : Schema D} (proj : Cols s s') :
+    (ks : List (SortKey s')) → (x y : Row D s) →
+    cmpRows ks (x.select proj) (y.select proj) = cmpRows (ks.map (SortKey.mapCols proj)) x y
+  | [], _, _ => rfl
+  | k :: ks, x, y => by
+    simp only [List.map_cons, cmpRows, SortKey.mapCols, row_get_select proj k.col x,
+      row_get_select proj k.col y, cmpRows_mapCols proj ks x y, SortKey.cmpVal]
+    cases x.get (proj.get k.col) <;> cases y.get (proj.get k.col) <;> rfl
+
+/-- `aggFilterBag` commutes with `Multiset.map (·.select proj)`. -/
+private theorem aggFilterBag_mapCols {s s' : Schema D} (proj : Cols s s')
+    (f : Option (Col s' D.boolTy)) (b : Bag D s) :
+    aggFilterBag f (b.map (·.select proj)) = (aggFilterBag (f.map proj.get) b).map (·.select proj) := by
+  cases f with
+  | none => rfl
+  | some c =>
+    simp only [aggFilterBag, Option.map_some, Multiset.filter_map]
+    congr 1
+    refine Multiset.filter_congr fun r _ => by simp only [Function.comp_apply, row_get_select proj c r]
+
+/-- `evalAggCall` on `b.map (·.select proj)` equals `evalAggCall` of `c.mapCols proj` on `b`. -/
+private theorem evalAggCall_mapCols (env : D.Env) {s s' : Schema D} {r : D.Ty}
+    (proj : Cols s s') (c : AggCall D s' r) (b : Bag D s) :
+    evalAggCall env c (b.map (·.select proj)) = evalAggCall env (c.mapCols proj) b := by
+  have hfg : aggFilterBag c.filter (b.map (·.select proj)) =
+      (aggFilterBag (c.mapCols proj).filter b).map (·.select proj) :=
+    aggFilterBag_mapCols proj c.filter b
+  have harg : aggArgLists c (aggFilterBag c.filter (b.map (·.select proj))) =
+      aggArgLists (c.mapCols proj) (aggFilterBag (c.mapCols proj).filter b) := by
+    rw [hfg]
+    set fg := aggFilterBag (c.mapCols proj).filter b
+    have hsel : ∀ row : Row D s, (row.select proj).select c.argCols = row.select (c.argCols.map proj.get) :=
+      row_select_select proj c.argCols
+    have hcmp : ∀ x y : Row D s,
+        cmpRows c.order (x.select proj) (y.select proj) = cmpRows (c.order.map (SortKey.mapCols proj)) x y :=
+      cmpRows_mapCols proj c.order
+    have hmap_sel : (fg.map (·.select proj)).map (·.select c.argCols) =
+        fg.map (·.select (c.argCols.map proj.get)) := by
+      rw [Multiset.map_map]; congr 1; funext row; exact hsel row
+    ext xs
+    cases hdist : c.distinct
+    · simp only [aggArgLists, AggCall.mapCols, hdist, Bool.false_eq_true, ↓reduceIte,
+        Set.mem_ofPred_eq]
+      constructor
+      · rintro ⟨l', hl'_eq, hl'_pw, rfl⟩
+        obtain ⟨l₀, hl₀⟩ := Quotient.exists_rep fg
+        have hperm : (l₀.map (·.select proj)).Perm l' := by
+          rw [← Multiset.coe_eq_coe]
+          have hl₀' : (l₀ : Bag D s) = fg := hl₀
+          have h1 : ((l₀.map (·.select proj) : List (Row D s')) : Bag D s') =
+              (l₀ : Bag D s).map (·.select proj) := rfl
+          rw [h1, hl₀', hl'_eq]
+        obtain ⟨l, hpl, hl_map⟩ := list_map_perm_lift (·.select proj) l₀ l' hperm
+        refine ⟨l, (Multiset.coe_eq_coe.mpr hpl).trans hl₀, ?_, ?_⟩
+        · rw [← hl_map, List.pairwise_map] at hl'_pw
+          exact hl'_pw.imp fun hxy => by simpa only [hcmp] using hxy
+        · rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => hsel row
+      · rintro ⟨l, hl_eq, hl_pw, rfl⟩
+        refine ⟨l.map (·.select proj), ?_, ?_, ?_⟩
+        · rw [← hl_eq]; rfl
+        · exact List.pairwise_map.mpr (hl_pw.imp fun hxy => by simpa only [← hcmp] using hxy)
+        · rw [List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
+    · simp only [aggArgLists, AggCall.mapCols, hdist, ↓reduceIte, Set.mem_ofPred_eq]
+      constructor
+      · rintro ⟨l', hl'_mem, hl'_pw, hl'_rep, rfl⟩
+        have hlft : ∀ (ys : List (Row D s')), (∀ y ∈ ys, y ∈ fg.map (·.select proj)) →
+            ∃ l : List (Row D s), (∀ row ∈ l, row ∈ fg) ∧ l.map (·.select proj) = ys := by
+          intro ys hys
+          induction ys with
+          | nil => exact ⟨[], (fun _ h => by cases h), rfl⟩
+          | cons y ys ih =>
+            obtain ⟨row, hrow, rfl⟩ := Multiset.mem_map.mp (hys y List.mem_cons_self)
+            obtain ⟨l, hl, hmap⟩ := ih fun z hz => hys z (List.mem_cons_of_mem _ hz)
+            refine ⟨row :: l, fun w hw => ?_, by simp only [List.map_cons, hmap]⟩
+            cases List.mem_cons.mp hw with
+            | inl heq => subst heq; exact hrow
+            | inr hmem => exact hl w hmem
+        obtain ⟨l, hl_mem, hl_map⟩ := hlft l' hl'_mem
+        refine ⟨l, hl_mem, ?_, ?_, ?_⟩
+        · rw [← hl_map, List.pairwise_map] at hl'_pw
+          exact hl'_pw.imp fun hxy => by simpa only [hcmp] using hxy
+        · rw [← hmap_sel]
+          have : l.map (·.select (c.argCols.map proj.get)) = l'.map (·.select c.argCols) := by
+            rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
+          rwa [this]
+        · rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => hsel row
+      · rintro ⟨l, hl_mem, hl_pw, hl_rep, rfl⟩
+        refine ⟨l.map (·.select proj), ?_, ?_, ?_, ?_⟩
+        · intro x hx
+          obtain ⟨row, hrow, rfl⟩ := List.mem_map.mp hx
+          exact Multiset.mem_map_of_mem (·.select proj) (hl_mem row hrow)
+        · exact List.pairwise_map.mpr (hl_pw.imp fun hxy => by simpa only [← hcmp] using hxy)
+        · rw [hmap_sel]
+          have : (l.map (·.select proj)).map (·.select c.argCols) =
+              l.map (·.select (c.argCols.map proj.get)) := by
+            rw [List.map_map]; exact List.map_congr_left fun row _ => hsel row
+          rwa [this]
+        · rw [List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
+  simp only [evalAggCall, harg, AggCall.mapCols]
+  rfl
+
+/-- `evalAggCalls` on `b.map (·.select proj)` equals `evalAggCalls` of `aggs.mapCols proj` on `b`. -/
+private theorem evalAggCalls_mapCols (env : D.Env) {s s' : Schema D} (proj : Cols s s') :
+    {as : Schema D} → (aggs : AggCalls D s' as) → (b : Bag D s) →
+    evalAggCalls env aggs (b.map (·.select proj)) = evalAggCalls env (aggs.mapCols proj) b
+  | [], .nil, _ => rfl
+  | _ :: _, .cons c cs, b => by
+    simp only [AggCalls.mapCols, evalAggCalls, evalAggCall_mapCols env proj c b,
+      evalAggCalls_mapCols env proj cs b]
+
+/-- Fusing a column-selection projection directly beneath an `aggregate` into the
+aggregate's grouping keys and calls is unconditionally `Equiv`:
+`γ[grp; aggs](π[cols](p)) ≡ γ[grp'; aggs'](p)`. -/
+theorem agg_project_cols {C : List (Constraint D)} {Γ : Ctx D} {s s' ks as : Schema D}
+    (p : Plan D Γ s) (proj : Cols s s') (grp : Group s' ks) (aggs : AggCalls D s' as) :
+    Equiv C
+      (.aggregate (.project p (Exprs.ofCols proj)) grp aggs)
+      (.aggregate p (grp.mapCols proj) (aggs.mapCols proj)) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel]
+  cases grp with
+  | scalar =>
+    show (eval M ρ p).bind (fun b => Outcomes.map (fun av => ({av} : Bag D as))
+          (evalAggCalls M.env (aggs.mapCols proj) b)) =
+        (eval M ρ (.project p (Exprs.ofCols proj))).bind (fun b =>
+          Outcomes.map (fun av => ({av} : Bag D as)) (evalAggCalls M.env aggs b))
+    rw [eval_project_ofCols, Outcomes.bind_map]
+    refine Outcomes.bind_congr_mem fun b _ => ?_
+    rw [evalAggCalls_mapCols M.env proj aggs b]
+  | keys cols =>
+    simp only [Group.mapCols]
+    rw [eval, eval, eval_project_ofCols, Outcomes.bind_map]
+    refine Outcomes.bind_congr_mem fun b _ => ?_
+    simp only [evalGroupKeys]
+    have hmap : (b.map (·.select proj)).map (·.select cols) = b.map (·.select (cols.map proj.get)) := by
+      rw [Multiset.map_map]; congr 1; funext r; exact row_select_select proj cols r
+    rw [hmap]
+    refine Outcomes.bind_congr_mem fun reps _ => ?_
+    refine evalBagMap_congr fun kv _ => ?_
+    congr 1
+    have hflt : (b.map (·.select proj)).filter (fun r => Row.key (r.select cols) == Row.key kv) =
+        (b.filter fun r => Row.key (r.select (cols.map proj.get)) == Row.key kv).map (·.select proj) := by
+      rw [Multiset.filter_map]; congr 1
+      refine Multiset.filter_congr fun r _ => by
+        simp only [Function.comp_apply, row_select_select proj cols r]
+    rw [hflt, evalAggCalls_mapCols M.env proj aggs]
+
+/-- Soundness of `aggProjectCols`. -/
+theorem aggProjectCols_sound {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : aggProjectCols p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | aggregate p' grp aggs =>
+    cases p' with
+    | project p'' es =>
+      simp only [aggProjectCols, Option.map_eq_some_iff, Prod.mk.injEq] at h
+      obtain ⟨proj, hproj, rfl, rfl⟩ := h
+      rw [← Exprs.ofCols_of_asCols es hproj]
+      exact agg_project_cols p'' proj grp aggs
+    | _ => cases h
+  | _ => cases h
+
+/-- Concrete non-vacuity example for `agg_project_cols`. -/
+example {t : D.Ty} :
+    let tbl : Table D := ⟨"t", [t, t]⟩
+    let proj : Cols [t, t] [t] := .cons (.there .here) .nil
+    Equiv (D := D) (Γ := []) []
+      (.aggregate (.project (.scan tbl) (Exprs.ofCols proj)) (.keys (.cons .here .nil)) .nil)
+      (.aggregate (.scan tbl) (.keys (.cons (.there .here) .nil)) .nil) :=
+  agg_project_cols (D := D) (.scan ⟨"t", [t, t]⟩) (.cons (.there .here) .nil)
+    (.keys (.cons .here .nil)) .nil
 
 end Sqlemma

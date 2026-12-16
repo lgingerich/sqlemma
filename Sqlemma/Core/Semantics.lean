@@ -128,11 +128,11 @@ def distinctOutcomes {s : Schema D} (b : Bag D s) : Outcomes (Bag D s) :=
   { r | ∃ out, IsDistinctRep b out ∧ r = .ok out }
 
 /-- `out` is a valid `INTERSECT` (`all = false`) or `INTERSECT ALL` (`all = true`)
-result of bags `bl` and `br` (`SPEC.md` §5.1, §6.4): every row comes from `bl` or
-`br`, and each grouping key `k` appears `min m n` times (`all = true`) or once
-when both bags contain `k` (`all = false`). -/
+result of bags `bl` and `br` (`SPEC.md` §5.1, §6.4): `out` is a sub-bag of
+`bl + br`, and each grouping key `k` appears `min m n` times (`all = true`) or
+once when both bags contain `k` (`all = false`). -/
 def IsIntersectRep {s : Schema D} (all : Bool) (bl br out : Bag D s) : Prop :=
-  (∀ r ∈ out, r ∈ bl + br) ∧
+  out ≤ bl + br ∧
   ∀ k : RowKey D s,
     (out.map Row.key).count k =
       let m := (bl.map Row.key).count k
@@ -140,11 +140,11 @@ def IsIntersectRep {s : Schema D} (all : Bool) (bl br out : Bag D s) : Prop :=
       if all then min m n else if m > 0 ∧ n > 0 then 1 else 0
 
 /-- `out` is a valid `EXCEPT` (`all = false`) or `EXCEPT ALL` (`all = true`)
-result of bags `bl` and `br` (`SPEC.md` §5.1, §6.4): every row comes from `bl`,
+result of bags `bl` and `br` (`SPEC.md` §5.1, §6.4): `out` is a sub-bag of `bl`,
 and each grouping key `k` appears `m - n` times (`all = true`) or once when `bl`
 contains `k` and `br` does not (`all = false`). -/
 def IsExceptRep {s : Schema D} (all : Bool) (bl br out : Bag D s) : Prop :=
-  (∀ r ∈ out, r ∈ bl) ∧
+  out ≤ bl ∧
   ∀ k : RowKey D s,
     (out.map Row.key).count k =
       let m := (bl.map Row.key).count k

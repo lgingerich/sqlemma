@@ -41,8 +41,10 @@ checks the sources under `Sqlemma/` and `Runner/` (`SPEC.md` §11, §13, `AGENTS
   `forbiddenEverywhere` or a `#` command. Compute and `Runner/` files also contain no
   word of `forbiddenInCompute` and no panicking `!` accessor (`head!`, `xs[i]!`).
 
-`Tests/` is not scanned: the axiom check there is a metaprogram that imports the
-proof layer, and the test files are made of `#guard` commands.
+`Tests/` as a whole is not scanned because the axiom check is a metaprogram
+that imports the proof layer and the test files are made of `#guard` commands;
+however, `Tests/RegistrySound.lean` proves soundness of the falsification
+registry and is scanned under the proof-layer escape-hatch rules.
 
 `Tests.AxiomCheck` and the kernel replay are run separately by the `lakefile.lean`
 `test` script, so this executable stays Mathlib-free (no Mathlib C compilation on
@@ -240,6 +242,10 @@ they are held to the same rules as the compute modules: no escape hatches and
 no Mathlib. -/
 def scannedDirs : List System.FilePath := ["Sqlemma", "Runner", "Api"]
 
+/-- Proof-bearing files outside `Sqlemma/` that are held to the proof-layer
+escape-hatch rules. -/
+def extraProofFiles : List System.FilePath := [("Tests" : System.FilePath) / "RegistrySound.lean"]
+
 /-- The layer of a scanned file. -/
 inductive Layer where
   /-- A module of the compute layer (`SqlemmaRuntime.lean`). -/
@@ -371,6 +377,11 @@ def main : IO UInt32 := do
           problems := problems.push s!"{file}: imported by neither {runtimeUmbrella} nor {proofsUmbrella}"
         -- A file in both or neither umbrella is held to the stricter, compute rules.
         files := files.push (file, if inProofs && !inCompute then .proof else .compute)
+  for file in extraProofFiles do
+    if !(← file.pathExists) then
+      problems := problems.push s!"{file}: missing"
+    else
+      files := files.push (file, .proof)
   for (file, layer) in files do
     problems := problems ++ (← scanFile file layer computeMods proofMods)
   if problems.isEmpty then

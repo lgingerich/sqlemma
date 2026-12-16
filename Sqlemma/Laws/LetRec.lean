@@ -35,11 +35,9 @@ private theorem exceptOutcomes_distinct_zero_left {s : Schema D} (b : Bag D s) :
   simp only [exceptOutcomes, Outcomes.pure, Set.mem_ofPred_eq, Set.mem_singleton_iff]
   constructor
   · rintro ⟨out, ⟨hsub, _⟩, rfl⟩
-    have hout : out = 0 := Multiset.eq_zero_of_forall_notMem fun x hx =>
-      Multiset.notMem_zero x (hsub x hx)
-    rw [hout]
+    rw [Multiset.le_zero.mp hsub]
   · rintro rfl
-    refine ⟨0, ⟨fun _ h => h, fun k => ?_⟩, rfl⟩
+    refine ⟨0, ⟨le_rfl, fun k => ?_⟩, rfl⟩
     simp only [Multiset.map_zero, Multiset.count_zero, gt_iff_lt, lt_self_iff_false, false_and,
       Bool.false_eq_true, ↓reduceIte]
 
@@ -106,9 +104,7 @@ private theorem not_diverges_empty_step (all : Bool) {s : Schema D} (r₀ : Bag 
     | true => exact htrans.2
     | false =>
       obtain ⟨fresh, ⟨hsub, _⟩, _, hfw⟩ := htrans
-      have hf0 : fresh = 0 := Multiset.eq_zero_of_forall_notMem fun x hx =>
-        Multiset.notMem_zero x (hsub x hx)
-      exact hfw.trans hf0
+      exact hfw.trans (Multiset.le_zero.mp hsub)
   exact (hstep 1).1 hw1
 
 /-! ## Dead `letRec` elimination -/

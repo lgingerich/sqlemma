@@ -431,7 +431,7 @@ On a query with a constant subexpression that can fail, PostgreSQL is therefore 
 | `project p es` | One output row per input row |
 | `distinct p` | One member of each key class of `p` |
 | `join inner/left/full` | Pairs on which the condition is `TRUE`; unmatched rows padded with `NULL` on the outer sides |
-| `setOp` | Per key class with multiplicities `m`, `n`: `UNION ALL` gives `m + n` (distinct: `1` if `m + n > 0`); `INTERSECT ALL` gives `min m n` with representatives from `bl + br` (distinct: `1` if `m > 0 ∧ n > 0`); `EXCEPT ALL` gives `m − n` floored at zero with representatives from `bl` (distinct: `1` if `m > 0 ∧ n = 0`, never keeping a key present on the right) |
+| `setOp` | Per key class with multiplicities `m`, `n`: `UNION ALL` gives `m + n` (distinct: `1` if `m + n > 0`); `INTERSECT ALL` gives `min m n` as a sub-bag `out ≤ bl + br` (distinct: `1` if `m > 0 ∧ n > 0`); `EXCEPT ALL` gives `m − n` floored at zero as a sub-bag `out ≤ bl` (distinct: `1` if `m > 0 ∧ n = 0`, never keeping a key present on the right) |
 | `aggregate p g aggs` | For `keys`: one row per non-empty key class. For `scalar`: exactly one row. Each call filters, projects its arguments, deduplicates by key if `distinct`, takes any permutation consistent with its sort keys, and applies `evalAgg` |
 | `window p calls` | For any list presentation of `p`, each call partitions by `partitionBy`, takes any permutation of each partition consistent with `orderBy`, evaluates `rowNumber`/`rank`/`denseRank` or framed `evalAgg` (`rows` or `range` peer groups), and appends the computed columns to each input row |
 | `limit p keys fetch offset` | Any ordering of `p` consistent with `keys`; drop `offset` rows, keep `fetch` |

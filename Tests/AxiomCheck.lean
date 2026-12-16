@@ -1,14 +1,15 @@
 import Lean
 import SqlemmaRuntime
 import SqlemmaProofs
+import Tests.RegistrySound
 
 /-!
 # Axiom check
 
-Every declaration of the `Sqlemma` modules may depend only on `propext`,
-`Quot.sound` and `Classical.choice` (`SPEC.md` §13). This rejects `sorry`
-(`sorryAx`), `native_decide` (`Lean.ofReduceBool`), `decide +native` (the
-auxiliary axiom it declares) and any declared axiom.
+Every declaration of the `Sqlemma` modules and `Tests.RegistrySound` may depend
+only on `propext`, `Quot.sound` and `Classical.choice` (`SPEC.md` §13). This
+rejects `sorry` (`sorryAx`), `native_decide` (`Lean.ofReduceBool`),
+`decide +native` (the auxiliary axiom it declares) and any declared axiom.
 
 The modules are imported through the two layer umbrellas, so every module of
 either layer is checked; `lake test` separately checks that every file under
@@ -21,9 +22,9 @@ The check runs while this file is compiled, so `lake test` fails if it fails.
 
 open Lean Elab Command
 
-/-- Fail if any declaration from a module under `Sqlemma` (or from an umbrella,
-which should hold none) depends on an axiom other than `propext`, `Quot.sound`
-and `Classical.choice`. -/
+/-- Fail if any declaration from a module under `Sqlemma`, an umbrella (which
+should hold none), or `Tests.RegistrySound` depends on an axiom other than
+`propext`, `Quot.sound` and `Classical.choice`. -/
 elab "#check_sqlemma_axioms" : command => do
   let env ← getEnv
   let allowed : List Name := [``propext, ``Quot.sound, ``Classical.choice]
@@ -32,7 +33,8 @@ elab "#check_sqlemma_axioms" : command => do
   for (n, _) in env.constants.map₁.toList do
     let some idx := env.getModuleIdxFor? n | continue
     let some mod := env.header.moduleNames[idx.toNat]? | continue
-    unless (`Sqlemma).isPrefixOf mod || mod == `SqlemmaRuntime || mod == `SqlemmaProofs do
+    unless (`Sqlemma).isPrefixOf mod || mod == `SqlemmaRuntime || mod == `SqlemmaProofs ||
+        mod == `Tests.RegistrySound do
       continue
     checked := checked + 1
     for ax in ← liftCoreM (collectAxioms n) do

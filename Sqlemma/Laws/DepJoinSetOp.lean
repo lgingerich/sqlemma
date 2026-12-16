@@ -78,7 +78,7 @@ theorem count_key_map_append_of_ne {a b : Schema D} (x : Row D a) (B : Bag D b)
 `left`) or of `bl + br`, `φ m n` rows of each key, where `m` and `n` are the key's
 counts in `bl` and `br` (`SPEC.md` §6.4). -/
 def SetRep {s : Schema D} (left : Bool) (φ : Nat → Nat → Nat) (bl br out : Bag D s) : Prop :=
-  (∀ r ∈ out, r ∈ (if left then bl else bl + br)) ∧
+  out ≤ (if left then bl else bl + br) ∧
   ∀ k : RowKey D s, (out.map Row.key).count k =
     φ ((bl.map Row.key).count k) ((br.map Row.key).count k)
 
@@ -87,11 +87,11 @@ def repOutcomes {s : Schema D} (left : Bool) (φ : Nat → Nat → Nat) (bl br :
     Outcomes (Bag D s) :=
   { r | ∃ out, SetRep left φ bl br out ∧ r = .ok out }
 
-/-- A count rule keeps no row of a key neither input has, and keeps rows of a key
-only when the rows it keeps from have some. -/
+/-- A count rule keeps no row of a key neither input has, and keeps at most as
+many rows of a key as the source bag has. -/
 structure CountRule (left : Bool) (φ : Nat → Nat → Nat) : Prop where
   zero : φ 0 0 = 0
-  pos : ∀ m n, 0 < φ m n → 0 < (if left then m else m + n)
+  le : ∀ m n, φ m n ≤ (if left then m else m + n)
 
 /-- The rows a set operation keeps from. -/
 private theorem setRep_src_count {s : Schema D} (left : Bool) (bl br : Bag D s) (k : RowKey D s) :
@@ -112,13 +112,11 @@ private theorem count_pos_of_mem_src {s : Schema D} {left : Bool} {bl br : Bag D
 /-- A set operation decided by a count rule has a result. -/
 theorem repOutcomes_nonempty {left : Bool} {φ : Nat → Nat → Nat} (hφ : CountRule left φ)
     {s : Schema D} (bl br : Bag D s) : (repOutcomes left φ bl br).Nonempty := by
-  obtain ⟨out, hmem, hcnt⟩ := exists_bag_with_key_counts (if left then bl else bl + br)
-    (fun k => φ ((bl.map Row.key).count k) ((br.map Row.key).count k)) fun k hk => by
-      have h := hφ.pos _ _ hk
-      rw [← setRep_src_count] at h
-      obtain ⟨r, hr, hkr⟩ := Multiset.mem_map.mp (Multiset.count_pos.mp h)
-      exact ⟨r, hr, hkr⟩
-  exact ⟨.ok out, out, ⟨hmem, hcnt⟩, rfl⟩
+  obtain ⟨out, hle, hcnt⟩ := exists_subbag_with_key_counts (if left then bl else bl + br)
+    (fun k => φ ((bl.map Row.key).count k) ((br.map Row.key).count k)) fun k => by
+      rw [setRep_src_count]
+      exact hφ.le _ _
+  exact ⟨.ok out, out, ⟨hle, hcnt⟩, rfl⟩
 
 /-- A set operation decided by a count rule over no rows returns no rows. -/
 theorem repOutcomes_zero {left : Bool} {φ : Nat → Nat → Nat} (hφ : CountRule left φ)
@@ -127,11 +125,11 @@ theorem repOutcomes_zero {left : Bool} {φ : Nat → Nat → Nat} (hφ : CountRu
   simp only [repOutcomes, Outcomes.pure, Set.mem_ofPred_eq, Set.mem_singleton_iff]
   constructor
   · rintro ⟨out, ⟨hmem, -⟩, rfl⟩
-    refine congrArg Except.ok (Multiset.eq_zero_of_forall_notMem fun r hr => ?_)
-    have h := hmem r hr
-    cases left <;> simp only [Bool.false_eq_true, ↓reduceIte, add_zero, Multiset.notMem_zero] at h
+    cases left <;> simp only [Bool.false_eq_true, ↓reduceIte, add_zero] at hmem
+    · exact congrArg Except.ok (Multiset.le_zero.mp hmem)
+    · exact congrArg Except.ok (Multiset.le_zero.mp hmem)
   · rintro rfl
-    refine ⟨0, ⟨fun r hr => absurd hr (Multiset.notMem_zero r), fun k => ?_⟩, rfl⟩
+    refine ⟨0, ⟨Multiset.zero_le _, fun k => ?_⟩, rfl⟩
     simp only [Multiset.map_zero, Multiset.count_zero, hφ.zero]
 
 /-- Two bags no key of which is in both. -/
@@ -178,31 +176,50 @@ theorem setRep_add_iff {left : Bool} {φ : Nat → Nat → Nat} (hφ : CountRule
   · rintro ⟨hmem, hcnt⟩
     let P : RowKey D s → Prop := fun k => 0 < ((u + v).map Row.key).count k
     refine ⟨out.filter fun r => P (Row.key r), out.filter fun r => ¬ P (Row.key r),
-      (Multiset.filter_add_not _ _).symm, ⟨fun r hr => ?_, fun k => ?_⟩, ⟨fun r hr => ?_, fun k => ?_⟩⟩
-    · obtain ⟨hr, hP⟩ := Multiset.mem_filter.mp hr
-      have h := hmem r hr
-      rw [hsrc, Multiset.mem_add] at h
-      refine h.resolve_right fun hwz => ?_
-      have := count_pos_of_mem_src hwz
-      rcases hd (Row.key r) with h0 | h0 <;> omega
+      (Multiset.filter_add_not _ _).symm, ⟨?_, fun k => ?_⟩, ⟨?_, fun k => ?_⟩⟩
+    · rw [Multiset.le_iff_count]
+      intro r
+      by_cases hP : P (Row.key r)
+      · have hle : (out.filter fun r => P (Row.key r)).count r ≤ out.count r :=
+          Multiset.le_iff_count.mp (Multiset.filter_le _ out) r
+        have hout : out.count r ≤
+            ((if left then u else u + v) + (if left then w else w + z)).count r := by
+          rw [← hsrc]; exact Multiset.le_iff_count.mp hmem r
+        have hzero : (if left then w else w + z).count r = 0 :=
+          Multiset.count_eq_zero.mpr fun hwz => by
+            have := count_pos_of_mem_src hwz
+            rcases hd (Row.key r) with h0 | h0 <;> omega
+        rw [Multiset.count_add, hzero, add_zero] at hout
+        omega
+      · have hzero : (out.filter fun r => P (Row.key r)).count r = 0 :=
+          Multiset.count_eq_zero.mpr fun hr => hP (Multiset.mem_filter.mp hr).2
+        omega
     · refine (count_key_filter out P k).trans ?_
       rw [hcnt k]
       simp only [P, Multiset.map_add, Multiset.count_add]
       exact (count_split hφ.zero (hk k)).1
-    · obtain ⟨hr, hP⟩ := Multiset.mem_filter.mp hr
-      have h := hmem r hr
-      rw [hsrc, Multiset.mem_add] at h
-      exact h.resolve_left fun huv => hP (count_pos_of_mem_src huv)
+    · rw [Multiset.le_iff_count]
+      intro r
+      by_cases hP : P (Row.key r)
+      · have hzero : (out.filter fun r => ¬ P (Row.key r)).count r = 0 :=
+          Multiset.count_eq_zero.mpr fun hr => (Multiset.mem_filter.mp hr).2 hP
+        omega
+      · have hle : (out.filter fun r => ¬ P (Row.key r)).count r ≤ out.count r :=
+          Multiset.le_iff_count.mp (Multiset.filter_le _ out) r
+        have hout : out.count r ≤
+            ((if left then u else u + v) + (if left then w else w + z)).count r := by
+          rw [← hsrc]; exact Multiset.le_iff_count.mp hmem r
+        have hzero : (if left then u else u + v).count r = 0 :=
+          Multiset.count_eq_zero.mpr fun huv => hP (count_pos_of_mem_src huv)
+        rw [Multiset.count_add, hzero, zero_add] at hout
+        omega
     · refine (count_key_filter out (fun k => ¬ P k) k).trans ?_
       rw [hcnt k]
       simp only [P, Multiset.map_add, Multiset.count_add]
       exact (count_split hφ.zero (hk k)).2
   · rintro ⟨o₁, o₂, rfl, ⟨hm₁, hc₁⟩, ⟨hm₂, hc₂⟩⟩
-    refine ⟨fun r hr => ?_, fun k => ?_⟩
-    · rw [hsrc, Multiset.mem_add]
-      rcases Multiset.mem_add.mp hr with h | h
-      · exact .inl (hm₁ r h)
-      · exact .inr (hm₂ r h)
+    refine ⟨?_, fun k => ?_⟩
+    · rw [hsrc]; exact add_le_add hm₁ hm₂
     · rw [Multiset.map_add, Multiset.count_add, hc₁ k, hc₂ k]
       simp only [Multiset.map_add, Multiset.count_add]
       rcases hk k with ⟨h1, h2⟩ | ⟨h1, h2⟩ <;> simp only [h1, h2, add_zero, zero_add, hφ.zero]
@@ -250,26 +267,28 @@ theorem repOutcomes_map {left : Bool} {φ : Nat → Nat → Nat} (hφ : CountRul
   constructor
   · rintro ⟨out, ⟨hmem, hcnt⟩, rfl⟩
     -- Every row of `out` is a row joined with `x`: split it back.
+    rw [hsrc] at hmem
     have hback : ∀ r ∈ out, Row.append x (Row.split r).2 = r := fun r hr => by
-      rw [hsrc] at hmem
-      obtain ⟨y, -, rfl⟩ := Multiset.mem_map.mp (hmem r hr)
+      obtain ⟨y, -, rfl⟩ := Multiset.mem_map.mp (Multiset.mem_of_le hmem hr)
       rw [Row.split_append]
     have hout : (out.map fun r => (Row.split r).2).map (Row.append x) = out := by
       rw [Multiset.map_map]
       exact (Multiset.map_congr rfl fun r hr => hback r hr).trans (Multiset.map_id out)
-    refine ⟨.ok (out.map fun r => (Row.split r).2), ⟨_, ⟨fun y hy => ?_, fun k => ?_⟩, rfl⟩, ?_⟩
-    · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hy
-      have h := hmem r hr
-      rw [hsrc] at h
-      obtain ⟨y, hy, rfl⟩ := Multiset.mem_map.mp h
-      rwa [Row.split_append]
+    have hinj : Function.Injective (Row.append (b := b) x) := fun y₁ y₂ h => by
+      have := congrArg (fun r => (Row.split r).2) h
+      simpa only [Row.split_append] using this
+    refine ⟨.ok (out.map fun r => (Row.split r).2), ⟨_, ⟨?_, fun k => ?_⟩, rfl⟩, ?_⟩
+    · rw [Multiset.le_iff_count]
+      intro y
+      have h1 := Multiset.le_iff_count.mp hmem (Row.append x y)
+      rw [← hout, Multiset.count_map_eq_count' _ _ hinj, Multiset.count_map_eq_count' _ _ hinj] at h1
+      exact h1
     · rw [← count_key_map_append x, hout, hcnt, count_key_map_append, count_key_map_append]
     · exact congrArg Except.ok hout.symm
   · rintro ⟨_, ⟨o, ⟨hmem, hcnt⟩, rfl⟩, rfl⟩
-    refine ⟨o.map (Row.append x), ⟨fun r hr => ?_, fun k => hcount o o k hcnt⟩, rfl⟩
-    obtain ⟨y, hy, rfl⟩ := Multiset.mem_map.mp hr
+    refine ⟨o.map (Row.append x), ⟨?_, fun k => hcount o o k hcnt⟩, rfl⟩
     rw [hsrc]
-    exact Multiset.mem_map_of_mem _ (hmem y hy)
+    exact Multiset.map_le_map hmem
 
 /-! ## Every set operation -/
 
@@ -286,21 +305,21 @@ def exceptCount (all : Bool) (m n : Nat) : Nat :=
 
 /-- `UNION`'s count rule is a count rule. -/
 theorem unionCount_rule : CountRule false unionCount :=
-  ⟨rfl, fun m n h => by
-    simp only [unionCount, Bool.false_eq_true, ↓reduceIte] at h ⊢
-    split_ifs at h <;> omega⟩
+  ⟨rfl, fun m n => by
+    simp only [unionCount, Bool.false_eq_true, ↓reduceIte]
+    split_ifs <;> omega⟩
 
 /-- `INTERSECT [ALL]`'s count rule is a count rule. -/
 theorem intersectCount_rule (all : Bool) : CountRule false (intersectCount all) :=
-  ⟨by cases all <;> rfl, fun m n h => by
-    simp only [intersectCount, Bool.false_eq_true, ↓reduceIte] at h ⊢
-    split_ifs at h <;> omega⟩
+  ⟨by cases all <;> rfl, fun m n => by
+    simp only [intersectCount, Bool.false_eq_true, ↓reduceIte]
+    split_ifs <;> omega⟩
 
 /-- `EXCEPT [ALL]`'s count rule is a count rule. -/
 theorem exceptCount_rule (all : Bool) : CountRule true (exceptCount all) :=
-  ⟨by cases all <;> rfl, fun m n h => by
-    simp only [exceptCount, ↓reduceIte] at h ⊢
-    split_ifs at h <;> omega⟩
+  ⟨by cases all <;> rfl, fun m n => by
+    simp only [exceptCount, ↓reduceIte]
+    split_ifs <;> omega⟩
 
 /-- `DISTINCT` of `u + v` keeps one row of each key either has. -/
 theorem isDistinctRep_add_iff {s : Schema D} {u v out : Bag D s} :
@@ -309,7 +328,7 @@ theorem isDistinctRep_add_iff {s : Schema D} {u v out : Bag D s} :
     fun k => by rw [Multiset.map_add, Multiset.count_add]
   constructor
   · rintro ⟨hsub, hnd, hcov⟩
-    refine ⟨hsub, fun k => ?_⟩
+    refine ⟨isDistinctRep_le ⟨hsub, hnd, hcov⟩, fun k => ?_⟩
     simp only [unionCount, ← hcnt]
     split
     · rename_i hpos
@@ -320,7 +339,8 @@ theorem isDistinctRep_add_iff {s : Schema D} {u v out : Bag D s} :
       obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
       exact Multiset.count_pos.mpr (Multiset.mem_map_of_mem _ (hsub r hr))
   · rintro ⟨hsub, hc⟩
-    refine ⟨hsub, Multiset.nodup_iff_count_le_one.mpr fun k => ?_, fun r hr => ?_⟩
+    refine ⟨fun r hr => Multiset.mem_of_le hsub hr, Multiset.nodup_iff_count_le_one.mpr fun k => ?_,
+      fun r hr => ?_⟩
     · rw [hc k]; simp only [unionCount]; split <;> omega
     · have hpos : 0 < ((u + v).map Row.key).count (Row.key r) :=
         Multiset.count_pos.mpr (Multiset.mem_map_of_mem _ hr)

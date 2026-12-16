@@ -870,7 +870,7 @@ private theorem nodup_select_of_isIntersectRep_right {s ks : Schema D} {all : Bo
     (hbr : (br.map fun r => Row.key (r.select cols)).Nodup) :
     (out.map fun r => Row.key (r.select cols)).Nodup := by
   refine nodup_select_of_isIntersectRep_left (all := all) (bl := br) (br := bl) ?_ hbr
-  refine ⟨fun r hr => by rw [add_comm]; exact hrep.1 r hr, fun k => ?_⟩
+  refine ⟨by rw [add_comm]; exact hrep.1, fun k => ?_⟩
   rw [hrep.2 k]
   cases all with
   | true => simp only [↓reduceIte, Nat.min_comm]
@@ -898,7 +898,7 @@ private theorem nodup_select_of_isExceptRep {s ks : Schema D} {all : Bool}
       simp only [Bool.false_eq_true, ↓reduceIte]
       split <;> omega
   refine multiset_nodup_map_of_imp houtKey fun r₁ hr₁ r₂ hr₂ hsel => ?_
-  have heq := eq_of_nodup_map hbl (hrep.1 r₁ hr₁) (hrep.1 r₂ hr₂) hsel
+  have heq := eq_of_nodup_map hbl (Multiset.mem_of_le hrep.1 hr₁) (Multiset.mem_of_le hrep.1 hr₂) hsel
   rw [heq]
 
 /-- `Nodup` on `Row.key` for any `DISTINCT` (`all = false`) `IsIntersectRep`. -/
@@ -1297,7 +1297,8 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
     · obtain ⟨bl, _, hbl, _, out, hrep, hout⟩ := Outcomes.ok_mem_both.mp hb
       cases hout
-      exact Plan.funcDepCol_sound hl M hM ρ bl hbl r₁ (hrep.1 r₁ hr₁) r₂ (hrep.1 r₂ hr₂) hkey
+      exact Plan.funcDepCol_sound hl M hM ρ bl hbl
+        r₁ (Multiset.mem_of_le hrep.1 hr₁) r₂ (Multiset.mem_of_le hrep.1 hr₂) hkey
   | _, _, _, .setOp .intersect all l r, lhs, col, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
     simp only [Plan.funcDepCol, Bool.or_eq_true] at h
     rcases h with (hbase | hl) | hr

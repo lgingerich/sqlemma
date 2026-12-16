@@ -612,7 +612,7 @@ theorem eval_notNullColsWith [LawfulDialect D] (C : List (Constraint D)) (M : Mo
     obtain ⟨bl, _, hbl, _, hmem⟩ := Outcomes.ok_mem_both.mp hb
     obtain ⟨out, hrep, hout⟩ := hmem
     cases hout
-    exact eval_notNullColsWith C M hM ρ l bl hbl r (hrep.1 r hr) t i h
+    exact eval_notNullColsWith C M hM ρ l bl hbl r (Multiset.mem_of_le hrep.1 hr) t i h
   | _, .limit p _ fetch offset, b, hb, r, hr, t, i, h => by
     obtain ⟨b₀, hb₀, hmem⟩ := Outcomes.ok_mem_bind.mp hb
     obtain ⟨xs, hxs, _, hout⟩ := hmem

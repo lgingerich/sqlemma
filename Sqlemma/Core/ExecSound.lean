@@ -101,6 +101,15 @@ private theorem dedupKeyFrom_spec {s : Schema D} :
             · exact Or.inl hseen''
           · exact Or.inr (List.mem_cons_of_mem (Row.key r) hrest)
 
+private theorem dedupKeyFrom_sublist {s : Schema D} :
+    ∀ (rows seen : List (Row D s)), List.Sublist (dedupKeyFrom seen rows) rows
+  | [], _ => .slnil
+  | r :: rs, seen => by
+    simp only [dedupKeyFrom]
+    split
+    · exact List.Sublist.cons r (dedupKeyFrom_sublist rs seen)
+    · exact List.Sublist.cons_cons r (dedupKeyFrom_sublist rs (r :: seen))
+
 /-- `dedupKey` produces a valid `DISTINCT` representative of its input list. -/
 theorem dedupKey_isDistinctRep {s : Schema D} (rows : List (Row D s)) :
     IsDistinctRep (rows : Bag D s) (dedupKey rows : Bag D s) := by
@@ -152,20 +161,14 @@ private theorem removeFirstKey_some {s : Schema D} (x : Row D s) :
           Row.key x ::ₘ Row.key y ::ₘ ((rs'' : Bag D s).map Row.key)
         rw [ih, Multiset.cons_swap]
 
-private theorem intersectAll_mem {s : Schema D} :
-    ∀ (ls rs : List (Row D s)) {r : Row D s}, r ∈ intersectAll ls rs → r ∈ ls
-  | [], _, _, h => by cases h
-  | x :: xs, rs, r, h => by
-    simp only [intersectAll] at h
-    cases hrem : removeFirstKey x rs with
-    | none =>
-      rw [hrem] at h
-      exact List.mem_cons_of_mem x (intersectAll_mem xs rs h)
-    | some rs' =>
-      rw [hrem] at h
-      rcases List.mem_cons.mp h with rfl | h'
-      · exact List.mem_cons_self
-      · exact List.mem_cons_of_mem x (intersectAll_mem xs rs' h')
+private theorem intersectAll_sublist {s : Schema D} :
+    ∀ (ls rs : List (Row D s)), List.Sublist (intersectAll ls rs) ls
+  | [], _ => .slnil
+  | x :: xs, rs => by
+    simp only [intersectAll]
+    cases removeFirstKey x rs with
+    | none => exact List.Sublist.cons x (intersectAll_sublist xs rs)
+    | some rs' => exact List.Sublist.cons_cons x (intersectAll_sublist xs rs')
 
 private theorem intersectAll_count {s : Schema D} (k : RowKey D s) :
     ∀ (ls rs : List (Row D s)),
@@ -206,26 +209,19 @@ private theorem intersectAll_count {s : Schema D} (k : RowKey D s) :
 theorem intersectAll_isIntersectRep {s : Schema D} (ls rs : List (Row D s)) :
     IsIntersectRep true (ls : Bag D s) (rs : Bag D s) (intersectAll ls rs : Bag D s) := by
   refine ⟨?_, ?_⟩
-  · intro r hr
-    exact Multiset.mem_add.mpr (Or.inl (Multiset.mem_coe.mpr
-      (intersectAll_mem ls rs (Multiset.mem_coe.mp hr))))
+  · exact le_trans (Multiset.coe_le.mpr (intersectAll_sublist ls rs).subperm)
+      (Multiset.le_add_right _ _)
   · intro k
     simpa only [↓reduceIte] using intersectAll_count k ls rs
 
-private theorem exceptAll_mem {s : Schema D} :
-    ∀ (ls rs : List (Row D s)) {r : Row D s}, r ∈ exceptAll ls rs → r ∈ ls
-  | [], _, _, h => by cases h
-  | x :: xs, rs, r, h => by
-    simp only [exceptAll] at h
-    cases hrem : removeFirstKey x rs with
-    | some rs' =>
-      rw [hrem] at h
-      exact List.mem_cons_of_mem x (exceptAll_mem xs rs' h)
-    | none =>
-      rw [hrem] at h
-      rcases List.mem_cons.mp h with rfl | h'
-      · exact List.mem_cons_self
-      · exact List.mem_cons_of_mem x (exceptAll_mem xs rs h')
+private theorem exceptAll_sublist {s : Schema D} :
+    ∀ (ls rs : List (Row D s)), List.Sublist (exceptAll ls rs) ls
+  | [], _ => .slnil
+  | x :: xs, rs => by
+    simp only [exceptAll]
+    cases removeFirstKey x rs with
+    | some rs' => exact List.Sublist.cons x (exceptAll_sublist xs rs')
+    | none => exact List.Sublist.cons_cons x (exceptAll_sublist xs rs)
 
 private theorem exceptAll_count {s : Schema D} (k : RowKey D s) :
     ∀ (ls rs : List (Row D s)),
@@ -263,8 +259,7 @@ private theorem exceptAll_count {s : Schema D} (k : RowKey D s) :
 theorem exceptAll_isExceptRep {s : Schema D} (ls rs : List (Row D s)) :
     IsExceptRep true (ls : Bag D s) (rs : Bag D s) (exceptAll ls rs : Bag D s) := by
   refine ⟨?_, ?_⟩
-  · intro r hr
-    exact Multiset.mem_coe.mpr (exceptAll_mem ls rs (Multiset.mem_coe.mp hr))
+  · exact Multiset.coe_le.mpr (exceptAll_sublist ls rs).subperm
   · intro k
     simpa only [↓reduceIte] using exceptAll_count k ls rs
 
@@ -287,9 +282,9 @@ theorem intersectDistinct_isIntersectRep {s : Schema D} (ls rs : List (Row D s))
   let flt := ls.filter fun x => rs.any (Row.keyEq x ·)
   obtain ⟨hsub, hnd, hcov⟩ := dedupKey_isDistinctRep flt
   refine ⟨?_, ?_⟩
-  · intro r hr
-    have hmem : r ∈ flt := Multiset.mem_coe.mp (hsub r hr)
-    exact Multiset.mem_add.mpr (Or.inl (Multiset.mem_coe.mpr (List.mem_of_mem_filter hmem)))
+  · exact le_trans
+      (Multiset.coe_le.mpr ((dedupKeyFrom_sublist flt []).trans List.filter_sublist).subperm)
+      (Multiset.le_add_right _ _)
   · intro k
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [nodup_count_eq_ite hnd k]
@@ -323,9 +318,7 @@ theorem exceptDistinct_isExceptRep {s : Schema D} (ls rs : List (Row D s)) :
   let flt := ls.filter fun x => !rs.any (Row.keyEq x ·)
   obtain ⟨hsub, hnd, hcov⟩ := dedupKey_isDistinctRep flt
   refine ⟨?_, ?_⟩
-  · intro r hr
-    have hmem : r ∈ flt := Multiset.mem_coe.mp (hsub r hr)
-    exact Multiset.mem_coe.mpr (List.mem_of_mem_filter hmem)
+  · exact Multiset.coe_le.mpr ((dedupKeyFrom_sublist flt []).trans List.filter_sublist).subperm
   · intro k
     simp only [Bool.false_eq_true, ↓reduceIte]
     rw [nodup_count_eq_ite hnd k]

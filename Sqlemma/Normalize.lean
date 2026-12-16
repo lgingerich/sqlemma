@@ -68,13 +68,6 @@ def tryEntriesAtRoot (level : Guarantee) :
       else tryEntriesAtRoot level rest p
     | none => tryEntriesAtRoot level rest p
 
-/-- Try the named catalog rules in order at the root of `p`, accepting the first
-one that fires with a guarantee at or above `level`. -/
-def tryRulesAtRoot (C : List (Constraint D)) (level : Guarantee) (names : List String)
-    {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) :
-    Option (Plan D Γ s × TraceStep) :=
-  tryEntriesAtRoot level (resolvePhaseRules (catalog C) names) p
-
 /-- Prepend a `Step` to a `TraceStep`'s path. -/
 def TraceStep.consStep (st : Step) (t : TraceStep) : TraceStep :=
   { t with path := st :: t.path }
@@ -144,14 +137,6 @@ def stepEntries (level : Guarantee) (entries : List (CatalogEntry D)) :
           (.opaquePlan op ps', t)
       | .scan _ | .values _ | .relRef _ => none
 
-/-- Apply `tryRulesAtRoot C level names` at the first node in pre-order where a
-rule fires with guarantee at or above `level`, descending at most `depth` levels
-of plan inputs. -/
-def stepPhase (C : List (Constraint D)) (level : Guarantee) (names : List String)
-    (depth : Nat) {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) :
-    Option (Plan D Γ s × TraceStep) :=
-  stepEntries level (resolvePhaseRules (catalog C) names) depth p
-
 /-- Iterate `stepEntries` up to `fuel` times (using `depth` for tree descent on
 each step), accumulating the trace in application order. -/
 def runEntries (level : Guarantee) (entries : List (CatalogEntry D))
@@ -164,13 +149,6 @@ def runEntries (level : Guarantee) (entries : List (CatalogEntry D))
     | some (q, step) =>
       let (r, rest) := runEntries level entries depth fuel q
       (r, step :: rest)
-
-/-- Iterate `stepPhase` up to `fuel` times (using `depth` for tree descent on
-each step), accumulating the trace in application order. -/
-def runPhase (C : List (Constraint D)) (level : Guarantee) (names : List String)
-    (depth fuel : Nat) {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) :
-    Plan D Γ s × List TraceStep :=
-  runEntries level (resolvePhaseRules (catalog C) names) depth fuel p
 
 /-! ## Normalization phases (`SPEC.md` §8.3)
 
@@ -290,13 +268,17 @@ structure NormPhases (D : Dialect) where
   filterPush : List (CatalogEntry D)
   project : List (CatalogEntry D)
 
-/-- Pre-resolve the catalog entries for all normalization phases once under `C`. -/
-def mkNormPhases (C : List (Constraint D)) : NormPhases D :=
-  let table := catalog C
+/-- Pre-resolve the catalog entries for all normalization phases from an
+already-constructed catalog `table`. -/
+def mkNormPhasesFromTable (table : List (CatalogEntry D)) : NormPhases D :=
   { simplify := resolvePhaseRules table simplifyRules
     decorrelate := resolvePhaseRules table decorrelateRules
     filterPush := resolvePhaseRules table filterPushRules
     project := resolvePhaseRules table projectRules }
+
+/-- Pre-resolve the catalog entries for all normalization phases once under `C`. -/
+def mkNormPhases (C : List (Constraint D)) : NormPhases D :=
+  mkNormPhasesFromTable (catalog C)
 
 /-- Normalize plan `p` using pre-resolved `phases`, applying only rules whose
 emitted guarantee is at or above `level`, in five phases (`SPEC.md` §8.3). -/

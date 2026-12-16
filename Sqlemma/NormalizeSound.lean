@@ -69,12 +69,6 @@ theorem tryEntriesAtRoot_sound [LawfulDialect D] {C : List (Constraint D)} {leve
       · simp only [hle] at h
         exact tryEntriesAtRoot_sound (fun e he => hmem e (List.mem_cons_of_mem _ he)) h
 
-/-- `tryRulesAtRoot` returns a plan related to its input at `level`. -/
-theorem tryRulesAtRoot_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
-    (names : List String) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {t : TraceStep}
-    (h : tryRulesAtRoot C level names p = some (q, t)) : Rel level C p q :=
-  tryEntriesAtRoot_sound (fun _ he => resolvePhaseRules_mem he) h
-
 private theorem orElse_eq_some {α : Type} {o : Option α} {f : Unit → Option α} {x : α}
     (h : o.orElse f = some x) : o = some x ∨ f () = some x := by
   cases o with
@@ -192,12 +186,6 @@ theorem stepEntries_sound [LawfulDialect D] {C : List (Constraint D)} {level : G
         exact opaquePlan_congr op
           (stepPhasePlans_sound (fun h' => stepEntries_sound hmem depth h') 0 hps')
 
-/-- `stepPhase` returns a plan related to its input at `level`. -/
-theorem stepPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
-    (names : List String) (depth : Nat) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s}
-    {t : TraceStep} (h : stepPhase C level names depth p = some (q, t)) : Rel level C p q :=
-  stepEntries_sound (fun _ he => resolvePhaseRules_mem he) depth h
-
 /-- `runEntries` returns a plan related to its input at `level` whenever every
 entry in `entries` belongs to `catalog C`. -/
 theorem runEntries_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
@@ -213,19 +201,13 @@ theorem runEntries_sound [LawfulDialect D] {C : List (Constraint D)} {level : Gu
       rcases res with ⟨q, step⟩
       exact Rel.trans (stepEntries_sound hmem depth hstep) (runEntries_sound hmem depth fuel q)
 
-/-- `runPhase` returns a plan related to its input at `level`. -/
-theorem runPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
-    (names : List String) (depth fuel : Nat) {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) :
-    Rel level C p (runPhase C level names depth fuel p).1 :=
-  runEntries_sound (fun _ he => resolvePhaseRules_mem he) depth fuel p
-
 /-- Soundness of the multi-phase normalizer: for any constraints `C`, guarantee
 `level`, and `fuel`, the normalized plan is related to the input plan at `level`
 (`SPEC.md` §8.3). -/
 theorem normalize_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
     {fuel : Nat} {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) :
     Rel level C p (normalize C level fuel p).1 := by
-  simp only [normalize, normalizeWithPhases, mkNormPhases]
+  simp only [normalize, normalizeWithPhases, mkNormPhases, mkNormPhasesFromTable]
   have hmem : ∀ names, ∀ e ∈ resolvePhaseRules (catalog C) names, e ∈ catalog C :=
     fun _ _ he => resolvePhaseRules_mem he
   exact Rel.trans (runEntries_sound (level := level) (hmem simplifyRules) fuel fuel p)

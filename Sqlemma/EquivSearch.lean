@@ -385,11 +385,7 @@ def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
     { result := .equal, traceA := tP₀, traceB := tQ₀ }
   else
     let table := catalog C
-    let phases : NormPhases D :=
-      { simplify := resolvePhaseRules table simplifyRules
-        decorrelate := resolvePhaseRules table decorrelateRules
-        filterPush := resolvePhaseRules table filterPushRules
-        project := resolvePhaseRules table projectRules }
+    let phases := mkNormPhasesFromTable table
     let flatEntries := resolvePhaseRules table canonFlatRuleNames
     let canonFuel := min (fuel * 24) 480
     let canonDepth := max fuel 32

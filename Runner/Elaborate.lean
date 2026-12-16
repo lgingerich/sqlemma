@@ -598,8 +598,23 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
       | none => elabExpr Γ a (some D.boolTy)
     pure { ty := D.boolTy, expr := .isNull a.expr }
   | .nullIf a b, expected => do
-    let ⟨t, va, vb⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected fe.cmpCommon
-    pure { ty := t, expr := .ite (.eq va vb) (.lit none) va }
+    -- PostgreSQL `transformAExprNullIf`: if the first argument already has a
+    -- concrete (non-`unknown`) type, `NULLIF(a, b)` returns `a`'s type while
+    -- comparing `a = b` at their common comparison type. Only when `a` is
+    -- untyped `NULL` or an `unknown` string literal does `a` adopt `b`'s type
+    -- (so `NULLIF('02', 3)` returns `int4` `2`).
+    let ea ← typed? (elabExpr Γ a none)
+    match ea with
+    | some va =>
+      if !va.isUnknownLit then
+        let eqExpr ← cmpPair fe .eq (elabExpr Γ a ·) (elabExpr Γ b ·)
+        pure { ty := va.ty, expr := .ite eqExpr (.lit none) va.expr }
+      else
+        let ⟨t, va', vb'⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected fe.cmpCommon
+        pure { ty := t, expr := .ite (.eq va' vb') (.lit none) va' }
+    | none =>
+      let ⟨t, va', vb'⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected fe.cmpCommon
+      pure { ty := t, expr := .ite (.eq va' vb') (.lit none) va' }
   | .simpleCase op whens els, expected => do
     let opRes ← typed? (elabExpr Γ op none)
     let whenConds ← elabWhenConds Γ whens

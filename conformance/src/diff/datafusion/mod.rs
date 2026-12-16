@@ -966,8 +966,20 @@ impl SqlEngine for DataFusionEngine {
             }
         };
 
+        // Mirror `SqlemmaOptimizerRule`: preserve a root `Sort` (without `fetch`) outside the
+        // bag-valued `Plan` IR so `limitNoneZero` is not tested against root `ORDER BY` output
+        // ordering (`SPEC.md` §4.2).
+        let (root_sort, target_plan) = if let datafusion::logical_expr::LogicalPlan::Sort(sort) =
+            &unoptimized
+            && sort.fetch.is_none()
+        {
+            (Some(sort.clone()), sort.input.as_ref())
+        } else {
+            (None, &unoptimized)
+        };
+
         let mut tctx = TranslationContext::new();
-        let (plan_json, constraints) = match lower_plan(&mut tctx, &unoptimized) {
+        let (plan_json, constraints) = match lower_plan(&mut tctx, target_plan) {
             Ok(pair) => pair,
             Err(AdapterError::UnsupportedType(msg) | AdapterError::UnsupportedExpr(msg)) => {
                 return Ok(RuleFalsifyCaseResult {
@@ -997,8 +1009,18 @@ impl SqlEngine for DataFusionEngine {
             };
             for mv in expanded {
                 let guarantee = from_client_guarantee(mv.guarantee);
-                match reconstruct_plan(&tctx, &mv.plan, unoptimized.schema().as_ref()) {
-                    Ok(rebuilt) => {
+                match reconstruct_plan(&tctx, &mv.plan, target_plan.schema().as_ref()) {
+                    Ok(rebuilt_inner) => {
+                        let rebuilt = match &root_sort {
+                            Some(sort) => datafusion::logical_expr::LogicalPlan::Sort(
+                                datafusion::logical_expr::Sort {
+                                    expr: sort.expr.clone(),
+                                    input: Arc::new(rebuilt_inner),
+                                    fetch: sort.fetch,
+                                },
+                            ),
+                            None => rebuilt_inner,
+                        };
                         let outcome = self
                             .rt
                             .block_on(execute_plan_catch_panic(&self.baseline_ctx, rebuilt));

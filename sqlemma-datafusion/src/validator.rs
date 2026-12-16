@@ -68,9 +68,49 @@ impl TranslationValidator {
             });
         }
 
+        // A root `LogicalPlan::Sort` (without `fetch`) defines observable output order in
+        // DataFusion (`Query.order` in `SPEC.md` §4.2), whereas `Plan` IR has bag semantics
+        // where `limitNoneZero` drops `Sort(fetch = None)`. Do not certify a rewrite that drops
+        // or changes a root `Sort`; when both roots carry identical `Sort` keys, validate their
+        // bag-valued inputs.
+        let before_root_sort = if let LogicalPlan::Sort(sb) = before
+            && sb.fetch.is_none()
+        {
+            Some(sb)
+        } else {
+            None
+        };
+        let after_root_sort = if let LogicalPlan::Sort(sa) = after
+            && sa.fetch.is_none()
+        {
+            Some(sa)
+        } else {
+            None
+        };
+        let (before_bag, after_bag) = match (before_root_sort, after_root_sort) {
+            (Some(sb), Some(sa)) => {
+                if sb.expr != sa.expr {
+                    return Ok(ValidationReport {
+                        result: EquivResult::Unknown,
+                        trace_before: Vec::new(),
+                        trace_after: Vec::new(),
+                    });
+                }
+                (sb.input.as_ref(), sa.input.as_ref())
+            }
+            (Some(_), None) | (None, Some(_)) => {
+                return Ok(ValidationReport {
+                    result: EquivResult::Unknown,
+                    trace_before: Vec::new(),
+                    trace_after: Vec::new(),
+                });
+            }
+            (None, None) => (before, after),
+        };
+
         let mut ctx = TranslationContext::new();
-        let (before_json, mut constraints) = lower_plan(&mut ctx, before)?;
-        let (after_json, after_constraints) = lower_plan(&mut ctx, after)?;
+        let (before_json, mut constraints) = lower_plan(&mut ctx, before_bag)?;
+        let (after_json, after_constraints) = lower_plan(&mut ctx, after_bag)?;
         for c in after_constraints {
             if !constraints.contains(&c) {
                 constraints.push(c);

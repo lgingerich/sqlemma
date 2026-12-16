@@ -1,10 +1,10 @@
 use std::fmt;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use datafusion::common::tree_node::Transformed;
 use datafusion::error::{DataFusionError, Result as DfResult};
-use datafusion::logical_expr::LogicalPlan;
+use datafusion::logical_expr::{LogicalPlan, Sort};
 use datafusion::optimizer::{OptimizerConfig, OptimizerRule};
 use sqlemma_client::{Client, Guarantee, NormalizeResult};
 
@@ -74,8 +74,20 @@ impl SqlemmaOptimizerRule {
         level: Guarantee,
         fuel: u64,
     ) -> Result<Option<(LogicalPlan, NormalizeResult, bool)>, AdapterError> {
+        // `sqlemma`'s `Plan` IR has bag semantics (so `limitNoneZero` drops `Sort` with
+        // `fetch = None`), whereas a root `LogicalPlan::Sort` in DataFusion defines the query's
+        // observable output order (`Query.order` in `SPEC.md` §4.2). Preserve a root `Sort`
+        // (without `fetch`) outside the bag-valued plan and optimize its input.
+        let (root_sort, target_plan) = if let LogicalPlan::Sort(sort) = plan
+            && sort.fetch.is_none()
+        {
+            (Some(sort), sort.input.as_ref())
+        } else {
+            (None, plan)
+        };
+
         let mut ctx = TranslationContext::new();
-        let (plan_json, constraints) = match lower_plan(&mut ctx, plan) {
+        let (plan_json, constraints) = match lower_plan(&mut ctx, target_plan) {
             Ok(pair) => pair,
             Err(AdapterError::UnsupportedType(_) | AdapterError::UnsupportedExpr(_)) => {
                 return Ok(None);
@@ -89,10 +101,19 @@ impl SqlemmaOptimizerRule {
             return Ok(Some((plan.clone(), norm, false)));
         }
 
-        let rebuilt = match reconstruct_plan(&ctx, &norm.plan, plan.schema().as_ref()) {
+        let rebuilt_inner = match reconstruct_plan(&ctx, &norm.plan, target_plan.schema().as_ref())
+        {
             Ok(p) => p,
             Err(AdapterError::UnrepresentablePlan(_)) => return Ok(None),
             Err(err) => return Err(err),
+        };
+        let rebuilt = match root_sort {
+            Some(sort) => LogicalPlan::Sort(Sort {
+                expr: sort.expr.clone(),
+                input: Arc::new(rebuilt_inner),
+                fetch: sort.fetch,
+            }),
+            None => rebuilt_inner,
         };
         Ok(Some((rebuilt, norm, true)))
     }

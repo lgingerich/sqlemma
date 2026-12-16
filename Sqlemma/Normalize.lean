@@ -268,6 +268,7 @@ def projectRules : List String :=
   , "projectPushUnion"
   , "leftJoinElimUnique"
   , "innerJoinElimFK"
+  , "leftJoinNullToAnti"
   , "limitProject"
   , "projectPushLetRel"
   , "projectDropWindow"

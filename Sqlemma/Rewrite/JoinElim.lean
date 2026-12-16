@@ -209,4 +209,50 @@ def leftJoinToInnerFK (C : List (Constraint D)) : Rule D
         else none
   | _, _, _ => none
 
+/-- Convert an inner join under a left-only projection into a semi-join when the
+join condition equates a unique key of the right input (under `C`, at
+`eqIsKeyEq` types) to left columns: `π[es](l ⋈[c] r) → π[es'](l ⋉[c] r)`.
+Unconditionally certifies `.equiv` (`innerJoinUniqueToSemi_sound`). -/
+def innerJoinUniqueToSemi (C : List (Constraint D)) : Rule D
+  | _, _, .project (.join .inner (a := a) (b := b) l r c) es =>
+    match es.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
+    | none => none
+    | some es' =>
+      let rCols := extractEquiRightCols c
+      if r.uniqueKeys C rCols.2 then
+        some (.project (.join .semi l r c) es', .equiv)
+      else none
+  | _, _, _ => none
+
+/-- Convert a `LEFT JOIN` filtered by `r_col IS NULL` under a left-only
+projection into an `ANTI` join when `r.notNullWith C r_col = true`:
+`π[es](σ[r_col IS NULL](l ⟕[c] r)) → π[es'](l ▷[c] r)`.
+Unconditionally certifies `.equiv` (`leftJoinNullToAnti_sound`). -/
+def leftJoinNullToAnti (C : List (Constraint D)) : Rule D
+  | _, _, .project p' es =>
+    match p' with
+    | .filter p'' e =>
+      match p'' with
+      | .join k (a := a) (b := b) l r c =>
+        match k with
+        | .left =>
+          match e with
+          | .isNull e₀ =>
+            match e₀.asHeadCol? with
+            | none => none
+            | some col =>
+              match col.split with
+              | .inl _ => none
+              | .inr rb =>
+                if r.notNullWith C rb then
+                  match es.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
+                  | none => none
+                  | some es' => some (.project (.join .anti l r c) es', .equiv)
+                else none
+          | _ => none
+        | _ => none
+      | _ => none
+    | _ => none
+  | _, _, _ => none
+
 end Sqlemma

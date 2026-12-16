@@ -88,9 +88,9 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (112 verified rules).
+-- All catalog names are unique (114 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 112
+#guard catNames.length = 114
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -347,5 +347,31 @@ private def bothNotNull : List (Constraint P) :=
 
 #guard (checkEquivWithTrace [] 20 notInPlan notExistsPlan).result = .unknown
 #guard (checkEquivWithTrace bothNotNull 20 notInPlan notExistsPlan).result = .equal
+
+-- `innerJoinUniqueToSemi`: fires when right join key is unique and projection reads only left cols;
+-- returns `none` without uniqueness or when projection reads a right col.
+private def pkB : List (Constraint P) := [.primaryKey tB (.cons .here .nil)]
+private def projInnerAB : Plan P [] [.int] :=
+  .project (.join .inner scanA scanB (.eq c0 c1)) (.cons c0 .nil)
+private def projInnerABRight : Plan P [] [.int] :=
+  .project (.join .inner scanA scanB (.eq c0 c1)) (.cons c1 .nil)
+
+#guard (innerJoinUniqueToSemi pkB projInnerAB).isSome = true
+#guard (innerJoinUniqueToSemi [] projInnerAB).isNone = true
+#guard (innerJoinUniqueToSemi pkB projInnerABRight).isNone = true
+
+-- `leftJoinNullToAnti`: fires when right col in `IS NULL` is `NOT NULL` and projection reads only left cols;
+-- returns `none` without `NOT NULL` or when projection reads a right col.
+private def nnB : List (Constraint P) := [.notNull tB .here]
+private def leftNullPlan : Plan P [] [.int] :=
+  .project (.filter (.join .left scanA scanB (.eq c0 c1)) (.isNull c1)) (.cons c0 .nil)
+private def leftNullPlanRight : Plan P [] [.int] :=
+  .project (.filter (.join .left scanA scanB (.eq c0 c1)) (.isNull c1)) (.cons c1 .nil)
+
+#guard (leftJoinNullToAnti nnB leftNullPlan).isSome = true
+#guard (leftJoinNullToAnti [] leftNullPlan).isNone = true
+#guard (leftJoinNullToAnti nnB leftNullPlanRight).isNone = true
+#guard (checkEquivWithTrace nnB 20 leftNullPlan notExistsPlan).result = .equal
+#guard (checkEquivWithTrace bothNotNull 20 leftNullPlan notInPlan).result = .equal
 
 end Sqlemma.Tests.Normalize

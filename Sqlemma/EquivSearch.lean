@@ -65,6 +65,7 @@ def equivSearchRules : List String :=
   , "joinAssocLeft"
   , "projectPullJoinLeft"
   , "projectPullJoinRight"
+  , "innerJoinUniqueToSemi"
   , "unionComm"
   , "unionDistinctComm"
   , "intersectComm"
@@ -246,6 +247,7 @@ def canonFlatRuleNames : List String :=
   , "filterPushJoinRight"
   , "projectFuse"
   , "projectId"
+  , "leftJoinNullToAnti"
   , "andAssoc"
   , "andTrue"
   , "filterTrue"
@@ -300,6 +302,8 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
             | _ =>
               if r.leafKey < l.leafKey then some [([], "joinComm")] else none
         else none
+      | .join .semi _ _ (.eq e₁ e₂) | .join .anti _ _ (.eq e₁ e₂) =>
+        if listNatLt e₂.sortKey e₁.sortKey then some [([], "eqComm")] else none
       | _ => none
     rootAction.orElse fun _ =>
       match p with

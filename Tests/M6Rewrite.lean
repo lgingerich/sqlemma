@@ -76,9 +76,10 @@ private def bodyOnce : Plan P [.rel I1] I1 :=
 
 #guard agrees letRelInline (.letRel nums bodyOnce) .equiv
 #guard agrees letRelInline (.letRel none0 bodyOnce) .equiv
-#guard agrees letRelInline (.letRel boomP bodyOnce) .refinesRemoveErr
--- Counterexample regression: inlining an erroring `b` into an unused body removes the error,
--- so `ErrorFree` is required for `.equiv` (original fails, inlined succeeds).
+-- Strict single-use inlining preserves errors, so `boomP` certifies `.equiv`.
+#guard agrees letRelInline (.letRel boomP bodyOnce) .equiv
+-- Counterexample regression: inlining an erroring `b` into an unused (non-strict) body removes
+-- the error, so `.refinesRemoveErr` is required there (original fails, inlined succeeds).
 #guard (letRelInline (.letRel boomP unusedBody)).map (·.2) == some .refinesRemoveErr
 #guard run (.letRel boomP unusedBody) == none
 #guard run (unusedBody.substRel (RelSub.single boomP)) == some [["1"], ["2"], ["NULL"], ["1"]]
@@ -87,8 +88,11 @@ private def bodyOnce : Plan P [.rel I1] I1 :=
 -- whereas inlining yields `{(1,2)}` and `{(2,1)}` as well.)
 #guard nondetP.deterministic == false
 #guard misses letRelInline (.letRel nondetP bodyOnce)
--- Near miss: `b` referenced twice is blocked by the single-use guard `countRel .here ≤ 1`.
-#guard misses letRelInline (.letRel nums (.setOp .union true (.relRef .here) (.relRef .here)))
+-- Trivial leaf CTEs (`isSmall`) inline even when referenced twice.
+#guard agrees letRelInline (.letRel nums (.setOp .union true (.relRef .here) (.relRef .here))) .equiv
+-- Near miss: non-small `b` referenced twice is blocked by the single-use guard `countRel .here ≤ 1`.
+#guard misses letRelInline
+  (.letRel (.filter nums (.eq c0 (int 1))) (.setOp .union true (.relRef .here) (.relRef .here)))
 #guard misses letRelInline nums
 
 /-! ## `letRelAssoc` -/

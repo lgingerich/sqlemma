@@ -186,6 +186,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"fullJoinToLeft", .outerToInner, fullJoinToLeft⟩
   , ⟨"leftJoinElimUnique", .alwaysWin, leftJoinElimUnique C⟩
   , ⟨"innerJoinElimFK", .alwaysWin, innerJoinElimFK C⟩
+  , ⟨"leftJoinToInnerFK", .outerToInner, leftJoinToInnerFK C⟩
     -- Union & set operations
   , ⟨"unionComm", .setOp, unionComm⟩
   , ⟨"unionAssoc", .setOp, unionAssoc⟩

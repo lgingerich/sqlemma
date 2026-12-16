@@ -88,9 +88,9 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (108 verified rules).
+-- All catalog names are unique (109 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 108
+#guard catNames.length = 109
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true

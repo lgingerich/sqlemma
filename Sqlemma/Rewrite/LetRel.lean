@@ -115,14 +115,38 @@ def letRelUnused : Rule D
     | none => none
   | _, _, _ => none
 
-/-- Inline a deterministic single-use binding `letRel b body → body[b/0]`.
-Guarded by `body.countRel .here ≤ 1` to avoid plan duplication. Certifies
-`.equiv` when `b` is statically error-free, and `.refinesRemoveErr` otherwise
-(`letRelInline_sound`). -/
+/-- Whether a plan is a trivial leaf or single-projection wrapper that can be
+inlined into multiple CTE references without duplicating complex work. -/
+def Plan.isSmall {Γ : Ctx D} {s : Schema D} : Plan D Γ s → Bool
+  | .scan _ | .relRef _ | .values _ => true
+  | .project (.scan _) _ | .project (.relRef _) _ => true
+  | _ => false
+
+/-- Whether `p` is guaranteed to evaluate relation variable `x` unconditionally
+(in a strict position, never guarded by a subquery or recursive step). When
+`body.usesRelStrictly .here = true`, an error in a deterministic bound plan `b`
+still propagates after inlining `b` into `body`, so `letRelInline` certifies
+`.equiv` even without `b.errorFree`. -/
+def Plan.usesRelStrictly {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
+    {s : Schema D} → Plan D Γ s → Bool
+  | _, .relRef v => v.sameAs x
+  | _, .filter p _ | _, .project p _ | _, .distinct p | _, .limit p _ _ _
+  | _, .aggregate p _ _ | _, .window p _ => p.usesRelStrictly x
+  | _, .join _ l r _ | _, .setOp _ _ l r => l.usesRelStrictly x || r.usesRelStrictly x
+  | _, .depJoin _ l _ _ => l.usesRelStrictly x
+  | _, .letRel b body => b.usesRelStrictly x || body.usesRelStrictly (.there x)
+  | _, .scan _ | _, .values _ | _, .letRec _ _ _ _ | _, .opaquePlan _ _ => false
+
+/-- Inline a deterministic `letRel` binding `letRel b body → body[b/0]`.
+Guarded by `body.countRel .here ≤ 1 || b.isSmall` to avoid duplicating complex
+CTE plans while still inlining trivial pass-through CTEs. Certifies `.equiv`
+when `b` is statically error-free or `body` evaluates `.here` strictly, and
+`.refinesRemoveErr` otherwise (`letRelInline_sound`). -/
 def letRelInline : Rule D
   | _, _, .letRel b body =>
-    if b.deterministic && body.countRel .here ≤ 1 then
-      some (body.substRel (RelSub.single b), if b.errorFree then .equiv else .refinesRemoveErr)
+    if b.deterministic && (body.countRel .here ≤ 1 || b.isSmall) then
+      let g := if b.errorFree || body.usesRelStrictly .here then .equiv else .refinesRemoveErr
+      some (body.substRel (RelSub.single b), g)
     else none
   | _, _, _ => none
 

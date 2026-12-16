@@ -129,6 +129,32 @@ def leftJoinElimUnique (C : List (Constraint D)) : Rule D
       else none
   | _, _, _ => none
 
+/-- If `p` produces a subset of the rows of a base table `t` (through zero or
+more `filter` or `distinct` wrappers), return `t` together with `t.schema = s`. -/
+def Plan.subsetOfScan {Γ : Ctx D} {s : Schema D} :
+    Plan D Γ s → Option { t : Table D // t.schema = s }
+  | .scan t => some ⟨t, rfl⟩
+  | .filter p _ => p.subsetOfScan
+  | .distinct p => p.subsetOfScan
+  | _ => none
+
+/-- Check whether `C` has a `NOT NULL` foreign key from `child` to `parent`
+matching condition `c` (so every row of `child` matches at least one row of
+`parent`). -/
+def hasMatchingFK {Γ : Ctx D} (C : List (Constraint D)) (child parent : Table D)
+    (c : Expr D (.row (child.schema ++ parent.schema) :: Γ) D.boolTy) : Bool :=
+  C.any fun
+    | .foreignKey ch pa chCols paCols =>
+      if hch : ch = child then
+        if hpa : pa = parent then
+          let chCols' := hch ▸ chCols
+          let paCols' := hpa ▸ paCols
+          chCols'.allP (Constraint.tableColNotNull C child) &&
+            matchesExactFKCond chCols' paCols' c
+        else false
+      else false
+    | _ => false
+
 /-- Check whether `C` has a foreign key from `child` to `parent` that matches
 condition `c`, with `parentCols` unique on `parent` and `childCols` non-`NULL`
 on `child`. -/
@@ -147,18 +173,40 @@ def hasEliminableFK {Γ : Ctx D} (C : List (Constraint D)) (child parent : Table
       else false
     | _ => false
 
-/-- Eliminate an inner join of base tables `child ⋈[c] parent` under a projection
-reading only `child` columns when `C` contains a matching `NOT NULL` foreign key
-from `child` to a unique key of `parent`: `π[es](child ⋈[c] parent) → π[es'](child)`.
-Certifies `.equiv` (`innerJoinElimFK_sound`). -/
+/-- Eliminate an inner join `l ⋈[c] parent` under a projection reading only
+left columns when `l` produces a subset of base table `child` and `C` contains a
+matching `NOT NULL` foreign key from `child` to a unique key of `parent`:
+`π[es](l ⋈[c] parent) → π[es'](l)`. Certifies `.equiv` (`innerJoinElimFK_sound`). -/
 def innerJoinElimFK (C : List (Constraint D)) : Rule D
-  | _, _, .project (.join .inner (.scan child) (.scan parent) c) es =>
-    match es.renameOpt (PRen.mapHead (Col.dropRight (a := child.schema) (b := parent.schema))) with
+  | _, _, .project (.join .inner l (.scan parent) c) es =>
+    match l.subsetOfScan with
     | none => none
-    | some es' =>
-      if hasEliminableFK C child parent c then
-        some (.project (.scan child) es', .equiv)
-      else none
+    | some ⟨child, hsch⟩ =>
+      match hsch with
+      | rfl =>
+        match es.renameOpt (PRen.mapHead (Col.dropRight (a := child.schema) (b := parent.schema))) with
+        | none => none
+        | some es' =>
+          if hasEliminableFK C child parent c then
+            some (.project l es', .equiv)
+          else none
+  | _, _, _ => none
+
+/-- Strength-reduce a `LEFT OUTER JOIN` `l ⟕[c] parent` to an `INNER JOIN`
+`l ⋈[c] parent` when `l` produces a subset of base table `child` and `C`
+contains a matching `NOT NULL` foreign key from `child` to `parent` (so every
+row of `l` has at least one match in `parent`). Certifies `.equiv`
+(`leftJoinToInnerFK_sound`). -/
+def leftJoinToInnerFK (C : List (Constraint D)) : Rule D
+  | _, _, .join .left l (.scan parent) c =>
+    match l.subsetOfScan with
+    | none => none
+    | some ⟨child, hsch⟩ =>
+      match hsch with
+      | rfl =>
+        if hasMatchingFK C child parent c then
+          some (.join .inner l (.scan parent) c, .equiv)
+        else none
   | _, _, _ => none
 
 end Sqlemma

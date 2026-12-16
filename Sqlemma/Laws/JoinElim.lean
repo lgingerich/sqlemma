@@ -973,14 +973,80 @@ private theorem allNotNull_of_tableColNotNull [LawfulDialect D] {C : List (Const
     simp only [Row.select, Row.allNotNull, Bool.and_eq_true]
     exact ⟨Option.isSome_iff_ne_none.mpr hrc, allNotNull_of_tableColNotNull hM hr cs h.2⟩
 
-/-- Eliminating an inner join `child ⋈[c] parent` under a projection reading only
-`child` columns when `C` has a `NOT NULL` foreign key from `child` to a unique
-key of `parent` and `c` is the exact equi-join on those columns is `Equiv`. -/
+/-- Every row produced by a plan `p` with `p.subsetOfScan = some ⟨t, hsch⟩`
+belongs to the base table `t`. -/
+theorem Plan.subsetOfScan_mem {Γ : Ctx D} :
+    {s : Schema D} → {p : Plan D Γ s} →
+    {t : Table D} → {hsch : t.schema = s} → p.subsetOfScan = some ⟨t, hsch⟩ →
+    ∀ (M : Model D) (ρ : Valuation D Γ) (b : Bag D s),
+      .ok b ∈ eval M ρ p → ∀ x ∈ b, x ∈ (hsch ▸ (M.db.rows t : Bag D t.schema))
+  | _, .scan t', t, hsch, h => by
+    simp only [Plan.subsetOfScan, Option.some.injEq, Subtype.mk.injEq] at h
+    subst h
+    intro M ρ b hb x hx
+    simp only [eval, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hb
+    subst hb
+    exact hx
+  | _, .filter p' e, t, hsch, h => by
+    intro M ρ b hb x hx
+    simp only [Plan.subsetOfScan] at h
+    simp only [eval, Outcomes.bind, Set.mem_ofPred_eq] at hb
+    rcases hb with ⟨hbad, _⟩ | ⟨b', hb', hflt⟩
+    · cases hbad
+    · have hmem : x ∈ b' := by
+        obtain ⟨xs, rfl, hxs⟩ := hflt
+        obtain ⟨ys, hys, hyeq⟩ := Outcomes.ok_mem_map.mp hxs
+        have hsub : ∀ z ∈ ys, z ∈ xs := by
+          clear hxs hyeq hx hb' h
+          induction xs generalizing ys with
+          | nil =>
+            simp only [evalListFilter, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hys
+            subst hys; intro _ hz; cases hz
+          | cons a as iha =>
+            simp only [evalListFilter] at hys
+            obtain ⟨ra, _, rb, hrb, hr⟩ := hys
+            cases ra with
+            | error u => cases u; cases hr
+            | ok va =>
+              cases rb with
+              | error u => cases u; cases hr
+              | ok ys' =>
+                simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr
+                subst hr
+                intro z hz
+                split at hz
+                · rcases List.mem_cons.mp hz with rfl | hrest
+                  · exact List.mem_cons_self
+                  · exact List.mem_cons_of_mem a (iha ys' hrb z hrest)
+                · exact List.mem_cons_of_mem a (iha ys' hrb z hz)
+        rw [hyeq] at hx
+        exact Multiset.mem_coe.mpr (hsub x (Multiset.mem_coe.mp hx))
+      exact Plan.subsetOfScan_mem h M ρ b' hb' x hmem
+  | _, .distinct p', t, hsch, h => by
+    intro M ρ b hb x hx
+    simp only [Plan.subsetOfScan] at h
+    simp only [eval, Outcomes.bind, Set.mem_ofPred_eq] at hb
+    rcases hb with ⟨hbad, _⟩ | ⟨b', hb', hd⟩
+    · cases hbad
+    · obtain ⟨out, hout, houteq⟩ := hd
+      cases houteq
+      exact Plan.subsetOfScan_mem h M ρ b' hb' x (hout.1 x hx)
+  | _, .values _, _, _, h | _, .project _ _, _, _, h | _, .join _ _ _ _, _, _, h
+  | _, .setOp _ _ _ _, _, _, h | _, .limit _ _ _ _, _, _, h | _, .aggregate _ _ _, _, _, h
+  | _, .window _ _, _, _, h | _, .depJoin _ _ _ _, _, _, h | _, .letRel _ _, _, _, h
+  | _, .letRec _ _ _ _, _, _, h | _, .relRef _, _, _, h | _, .opaquePlan _ _, _, _, h =>
+    nomatch h
+
+/-- Eliminating an inner join `l ⋈[c] parent` under a projection reading only
+left columns when `l` produces a subset of `child`, `C` has a `NOT NULL` foreign
+key from `child` to a unique key of `parent`, and `c` is the exact equi-join on
+those columns is `Equiv`. -/
 theorem inner_join_elim_fk [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {ts : Schema D} (child parent : Table D) {ks : Schema D}
+    {ts : Schema D} (child parent : Table D) (l : Plan D Γ child.schema) {ks : Schema D}
     (chCols : Cols child.schema ks) (paCols : Cols parent.schema ks)
     (c : Expr D (.row (child.schema ++ parent.schema) :: Γ) D.boolTy)
     (es' : Exprs D (.row child.schema :: Γ) ts)
+    (hl_sub : ∀ M ρ b, .ok b ∈ eval M ρ l → ∀ x ∈ b, x ∈ (M.db.rows child : Bag D child.schema))
     (hfk : ∀ M, M ⊨ C → ∀ x ∈ (M.db.rows child : Bag D child.schema),
       Row.allNotNull (x.select chCols) = true →
       ∃ y ∈ (M.db.rows parent : Bag D parent.schema),
@@ -990,11 +1056,11 @@ theorem inner_join_elim_fk [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
       Row.allNotNull (x.select chCols) = true)
     (hcond : matchesExactFKCond chCols paCols c = true) :
     Equiv C
-      (.project (.join .inner (.scan child) (.scan parent) c) (es'.rename (Ren.mapHead Col.inl)))
-      (.project (.scan child) es') := by
+      (.project (.join .inner l (.scan parent) c) (es'.rename (Ren.mapHead Col.inl)))
+      (.project l es') := by
   intro M hM ρ
-  simp only [Outcomes.Rel, eval, Outcomes.both_pure_left, Outcomes.bind_pure]
-  let bl : Bag D child.schema := (M.db.rows child : Bag D child.schema)
+  simp only [Outcomes.Rel, eval, Outcomes.both_pure_right, Outcomes.bind_assoc]
+  refine Outcomes.bind_congr_mem fun bl hbl => ?_
   let br : Bag D parent.schema := (M.db.rows parent : Bag D parent.schema)
   let pc : Row D (child.schema ++ parent.schema) → Outcomes (Option Bool) :=
     fun xy => (evalE M (.row xy ρ) c).map truthOf
@@ -1003,8 +1069,9 @@ theorem inner_join_elim_fk [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
   have hrow_match : ∀ x ∈ bl,
       ∃ y₀ ∈ br, evalBagFilter (br.map (Row.append x ·)) pc = Outcomes.pure {Row.append x y₀} := by
     intro x hx
-    have hxnn := hnn M hM x hx
-    obtain ⟨y, hy, hky⟩ := hfk M hM x hx hxnn
+    have hx_ch : x ∈ (M.db.rows child : Bag D child.schema) := hl_sub M ρ bl hbl x hx
+    have hxnn := hnn M hM x hx_ch
+    obtain ⟨y, hy, hky⟩ := hfk M hM x hx_ch hxnn
     exact evalBagFilter_row_unique_match x br (fun y => Row.key (y.select paCols))
       (Row.key (x.select chCols)) pc hnd ⟨y, hy, hky.symm⟩
       (fun y _ => by
@@ -1038,8 +1105,7 @@ theorem inner_join_elim_fk [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
       refine ⟨{Row.append x y₀} + out', rfl, ?_⟩
       rw [Multiset.map_add, Multiset.map_singleton, rowTakeLeft_append, htl']
       rfl
-  have hjoin_pure := hjoin_pure_gen bl hrow_match
-  obtain ⟨out, hout, htl⟩ := hjoin_pure
+  obtain ⟨out, hout, htl⟩ := hjoin_pure_gen bl hrow_match
   change evalBagMap bl (fun x => evalEs M (.row x ρ) es') =
     (evalBagFilter ((bl.product br).map fun xy => Row.append xy.1 xy.2) pc).bind
       (fun j => evalBagMap j fun xy => evalEs M (.row xy ρ) (es'.rename (Ren.mapHead Col.inl)))
@@ -1058,11 +1124,15 @@ theorem innerJoinElimFK_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     | join k l r c =>
       cases k with
       | inner =>
-        cases l with
-        | scan child =>
-          cases r with
-          | scan parent =>
-            simp only [innerJoinElimFK] at h
+        cases r with
+        | scan parent =>
+          simp only [innerJoinElimFK] at h
+          cases hsub : l.subsetOfScan with
+          | none => simp only [hsub] at h; cases h
+          | some ch =>
+            rcases ch with ⟨child, hsch⟩
+            subst hsch
+            simp only [hsub] at h
             cases hren : es.renameOpt (PRen.mapHead Col.dropRight) with
             | none => simp only [hren] at h; cases h
             | some es' =>
@@ -1087,7 +1157,8 @@ theorem innerJoinElimFK_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
                     · rename_i hpa
                       subst hpa
                       simp only [Bool.and_eq_true] at hcn
-                      exact inner_join_elim_fk ch pa chCols paCols c es'
+                      exact inner_join_elim_fk ch pa l chCols paCols c es'
+                        (Plan.subsetOfScan_mem hsub)
                         (fun M hM => hM _ hcn_mem)
                         (Plan.uniqueKeys_sound (p := Plan.scan (Γ := Γ) pa) hcn.1.1)
                         (fun M hM x hx => allNotNull_of_tableColNotNull hM hx chCols hcn.1.2)
@@ -1097,10 +1168,157 @@ theorem innerJoinElimFK_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
                 | notNull _ _ => cases hcn
                 | unique _ _ _ => cases hcn
                 | primaryKey _ _ => cases hcn
-          | _ => cases h
         | _ => cases h
       | left | full | semi | anti | antiNA | mark | mark2 | single => cases h
     | _ => cases h
+  | _ => cases h
+
+/-! ## `LEFT JOIN` → `INNER JOIN` strength reduction via `NOT NULL` FK -/
+
+/-- If `y ∈ rs` and `p x y = Outcomes.pure (some true)`, then any outcome list
+`ms` of `evalListMap rs (fun y => (p x y).map (y, ·))` contains `(y, some true)`. -/
+private theorem mem_evalListMap_pair_of_pure {a b : Schema D}
+    {p : Row D a → Row D b → Outcomes (Option Bool)} {x : Row D a} {y : Row D b}
+    (hy_true : p x y = Outcomes.pure (some true)) :
+    ∀ {rs : List (Row D b)} {ms : List (Row D b × Option Bool)},
+      y ∈ rs →
+      .ok ms ∈ evalListMap rs (fun r => (p x r).map (r, ·)) →
+      (y, some true) ∈ ms
+  | [], _, hy, _ => nomatch hy
+  | r :: rs, ms, hy, hms => by
+    simp only [evalListMap] at hms
+    obtain ⟨ra, hra, rb, hrb, hr⟩ := hms
+    cases ra with
+    | error u => cases u; cases hr
+    | ok pr =>
+      cases rb with
+      | error u => cases u; cases hr
+      | ok ms' =>
+        simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr
+        subst hr
+        rcases List.mem_cons.mp hy with rfl | hrest
+        · rw [hy_true, Outcomes.map_pure] at hra
+          have heq := Outcomes.ok_mem_pure.mp hra
+          subst heq
+          exact List.mem_cons_self
+        · exact List.mem_cons_of_mem pr (mem_evalListMap_pair_of_pure hy_true hrest hrb)
+
+/-- When every row `x ∈ bl` matches at least one row `y ∈ br` under `p`
+(`p x y = Outcomes.pure (some true)`), `evalPerLeftRow .left` equals
+`evalPerLeftRow .inner`. -/
+private theorem evalPerLeftRow_left_eq_inner_of_all_match {a b : Schema D}
+    (bl : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool))
+    (hmatch : ∀ x ∈ bl, ∃ y ∈ br, p x y = Outcomes.pure (some true)) :
+    evalPerLeftRow .left bl (fun _ => Outcomes.pure br) p =
+      evalPerLeftRow .inner bl (fun _ => Outcomes.pure br) p := by
+  simp only [evalPerLeftRow_eq]
+  congr 1
+  refine evalBagMap_congr fun x hx => ?_
+  obtain ⟨y, hy, hy_true⟩ := hmatch x hx
+  simp only [perLeftRow, Outcomes.bind_pure]
+  ext r
+  simp only [overLists, Set.mem_ofPred_eq]
+  have hrow : ∀ (rs : List (Row D b)), (rs : Bag D b) = br →
+      (evalListMap rs fun r => (p x r).map (r, ·)).bind
+          (fun ms => Outcomes.ofExcept ((DepKind.joinRows .left x ms).map Multiset.ofList)) =
+        (evalListMap rs fun r => (p x r).map (r, ·)).bind
+          (fun ms => Outcomes.ofExcept ((DepKind.joinRows .inner x ms).map Multiset.ofList)) := by
+    intro rs hrs
+    refine Outcomes.bind_congr_mem fun ms hms => ?_
+    have hyrs : y ∈ rs := Multiset.mem_coe.mp (hrs.symm ▸ hy)
+    have hmem : (y, some true) ∈ ms := mem_evalListMap_pair_of_pure hy_true hyrs hms
+    have hflt_mem : (y, some true) ∈ ms.filter (·.2 == some true) :=
+      List.mem_filter.mpr ⟨hmem, rfl⟩
+    simp only [DepKind.joinRows]
+    cases hflt : ms.filter (·.2 == some true) with
+    | nil => rw [hflt] at hflt_mem; cases hflt_mem
+    | cons _ _ => rfl
+  constructor
+  · rintro ⟨rs, hrs, h⟩
+    rw [hrow rs hrs] at h
+    exact ⟨rs, hrs, h⟩
+  · rintro ⟨rs, hrs, h⟩
+    rw [← hrow rs hrs] at h
+    exact ⟨rs, hrs, h⟩
+
+/-- Strength-reducing `l ⟕[c] parent` to `l ⋈[c] parent` when `l` produces a
+subset of `child`, `C` has a `NOT NULL` foreign key from `child` to `parent`,
+and `c` is the exact equi-join on those columns is `Equiv`. -/
+theorem left_join_to_inner_fk [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    (child parent : Table D) (l : Plan D Γ child.schema) {ks : Schema D}
+    (chCols : Cols child.schema ks) (paCols : Cols parent.schema ks)
+    (c : Expr D (.row (child.schema ++ parent.schema) :: Γ) D.boolTy)
+    (hl_sub : ∀ M ρ b, .ok b ∈ eval M ρ l → ∀ x ∈ b, x ∈ (M.db.rows child : Bag D child.schema))
+    (hfk : ∀ M, M ⊨ C → ∀ x ∈ (M.db.rows child : Bag D child.schema),
+      Row.allNotNull (x.select chCols) = true →
+      ∃ y ∈ (M.db.rows parent : Bag D parent.schema),
+        Row.key (x.select chCols) = Row.key (y.select paCols))
+    (hnn : ∀ M, M ⊨ C → ∀ x ∈ (M.db.rows child : Bag D child.schema),
+      Row.allNotNull (x.select chCols) = true)
+    (hcond : matchesExactFKCond chCols paCols c = true) :
+    Equiv C (.join .left l (.scan parent) c) (.join .inner l (.scan parent) c) := by
+  intro M hM ρ
+  show eval M ρ (.join .inner l (.scan parent) c) = eval M ρ (.join .left l (.scan parent) c)
+  simp only [eval, Outcomes.both_pure_right]
+  refine Outcomes.bind_congr_mem fun bl hbl => ?_
+  rw [evalOuterJoin_false_eq, evalBagFilter_product_eq bl _ fun _ =>
+    evalE_map_truthOf_nonempty M _ c]
+  refine (evalPerLeftRow_left_eq_inner_of_all_match bl _ _ fun x hx => ?_).symm
+  have hx_ch : x ∈ (M.db.rows child : Bag D child.schema) := hl_sub M ρ bl hbl x hx
+  have hxnn := hnn M hM x hx_ch
+  obtain ⟨y, hy, hky⟩ := hfk M hM x hx_ch hxnn
+  refine ⟨y, hy, ?_⟩
+  obtain ⟨v, hv, hiff⟩ := matchesExactFKCond_spec M ρ chCols paCols c hcond x hxnn y
+  rw [hv, hiff.mpr hky]
+
+/-- Soundness of `leftJoinToInnerFK`. -/
+theorem leftJoinToInnerFK_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : leftJoinToInnerFK C p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | join k l r c =>
+    cases k with
+    | left =>
+      cases r with
+      | scan parent =>
+        simp only [leftJoinToInnerFK] at h
+        cases hsub : l.subsetOfScan with
+        | none => simp only [hsub] at h; cases h
+        | some ch =>
+          rcases ch with ⟨child, hsch⟩
+          subst hsch
+          simp only [hsub] at h
+          cases hfk : hasMatchingFK C child parent c with
+          | false => simp only [hfk, Bool.false_eq_true, ↓reduceIte] at h; cases h
+          | true =>
+            simp only [hfk, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            unfold hasMatchingFK at hfk
+            obtain ⟨cn, hcn_mem, hcn⟩ := List.any_eq_true.mp hfk
+            cases cn with
+            | foreignKey ch pa chCols paCols =>
+              dsimp only at hcn
+              split at hcn
+              · rename_i hch
+                subst hch
+                split at hcn
+                · rename_i hpa
+                  subst hpa
+                  simp only [Bool.and_eq_true] at hcn
+                  exact left_join_to_inner_fk ch pa l chCols paCols c
+                    (Plan.subsetOfScan_mem hsub)
+                    (fun M hM => hM _ hcn_mem)
+                    (fun M hM x hx => allNotNull_of_tableColNotNull hM hx chCols hcn.1)
+                    hcn.2
+                · cases hcn
+              · cases hcn
+            | notNull _ _ => cases hcn
+            | unique _ _ _ => cases hcn
+            | primaryKey _ _ => cases hcn
+      | _ => cases h
+    | inner | full | semi | anti | antiNA | mark | mark2 | single => cases h
   | _ => cases h
 
 end Sqlemma

@@ -245,6 +245,7 @@ def filterPushRules : List String :=
   [ "filterSplit"
   , "joinCondSplit"
   , "leftJoinToInner"
+  , "leftJoinToInnerFK"
   , "fullJoinToLeft"
   , "filterPushProject"
   , "filterPushUnion"

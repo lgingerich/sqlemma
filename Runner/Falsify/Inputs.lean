@@ -694,9 +694,12 @@ def letRelIds : LhsBuilder D
 def letRelUnuseds : LhsBuilder D
   | s, p => [⟨_, .letRel p (.values .nil : Plan D [.rel s] s)⟩]
 
-/-- At any node `p`, `letRel p (filter (relRef .here) TRUE)` for `letRelInline`. -/
+/-- At any node `p`, both a strict-use (`filter (relRef .here) TRUE`) and a
+non-strict-use (`values .nil`) `letRel` for `letRelInline`. -/
 def letRelInlines : LhsBuilder D
-  | _, p => [⟨_, .letRel p (.filter (.relRef .here) (truthLit true))⟩]
+  | s, p =>
+    [ ⟨_, .letRel p (.filter (.relRef .here) (truthLit true))⟩
+    , ⟨_, .letRel p (.values .nil : Plan D [.rel s] s)⟩ ]
 
 /-- At any node `p`, `letRel (letRel p (relRef .here)) (relRef .here)` for `letRelAssoc`. -/
 def letRelAssocs : LhsBuilder D

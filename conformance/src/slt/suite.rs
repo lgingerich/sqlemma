@@ -9,8 +9,9 @@
 //!   its kind.
 //! - `statement ok|error`: the SQL is every following line of the record.
 //! - `query <types> [<sort>] [<label>]`: the types are letters of `TIR`; the sort mode is
-//!   `nosort` (the default), `rowsort` or `valuesort`; the label is not used here. The SQL runs
-//!   up to a `----` line, and the expected lines are the rest of the record.
+//!   `nosort` (the default), `rowsort` or `valuesort`; the optional label is preserved as
+//!   `hash_label`. The SQL runs up to a `----` line, and the expected lines are the rest of the
+//!   record.
 //! - `hash-threshold <n>` and `halt` are records of their own.
 //! - Whatever follows what a record's kind reads, up to the next blank line, is skipped.
 //!
@@ -81,6 +82,8 @@ pub struct QueryRecord {
     pub sql: String,
     pub types: Vec<TypeLetter>,
     pub sort: SortMode,
+    /// Optional 4th header token (`query <types> <sort> <label>`).
+    pub hash_label: Option<String>,
     /// The expected lines: one value per line, or a single `N values hashing to H` line.
     pub expected: Vec<String>,
 }
@@ -214,7 +217,7 @@ pub fn parse(text: &str) -> Result<Vec<Record>, SuiteError> {
                     expect_ok,
                 }
             }
-            "query" => RecordKind::Query(query(&mut lines, line, token(1), token(2))?),
+            "query" => RecordKind::Query(query(&mut lines, line, token(1), token(2), token(3))?),
             "hash-threshold" => {
                 let threshold = token(1)
                     .parse()
@@ -240,6 +243,7 @@ fn query(
     line: u32,
     types: &str,
     sort: &str,
+    label: &str,
 ) -> Result<QueryRecord, SuiteError> {
     if types.is_empty() {
         return Err(format_error(line, "missing type string"));
@@ -278,10 +282,12 @@ fn query(
     while let Some(l) = lines.in_record() {
         expected.push(l.to_owned());
     }
+    let hash_label = (!label.is_empty()).then(|| label.to_owned());
     Ok(QueryRecord {
         sql: sql.join("\n"),
         types,
         sort,
+        hash_label,
         expected,
     })
 }
@@ -331,6 +337,7 @@ mod tests {
                         sql: "SELECT a,\n 'x' FROM t1".into(),
                         types: vec![TypeLetter::Integer, TypeLetter::Text],
                         sort: SortMode::RowSort,
+                        hash_label: Some("label-1".into()),
                         expected: vec!["1".into(), "x".into(), "NULL".into(), "(empty)".into()],
                     })
                 ),
@@ -340,6 +347,7 @@ mod tests {
                         sql: "SELECT 1".into(),
                         types: vec![TypeLetter::Integer],
                         sort: SortMode::ValueSort,
+                        hash_label: None,
                         expected: vec![
                             "30 values hashing to 3c13dee48d9356ae19af2515e05e6b54".into()
                         ],
@@ -351,6 +359,7 @@ mod tests {
                         sql: "SELECT 1.0".into(),
                         types: vec![TypeLetter::Real],
                         sort: SortMode::NoSort,
+                        hash_label: None,
                         expected: vec![],
                     })
                 ),
@@ -421,6 +430,7 @@ mod tests {
                     sql: "SELECT 'a  b'".into(),
                     types: vec![TypeLetter::Text],
                     sort: SortMode::NoSort,
+                    hash_label: Some("label-x".into()),
                     expected: vec!["skipif  x".into()],
                 }),
             ]
@@ -450,6 +460,7 @@ mod tests {
                         sql: "SELECT 1".into(),
                         types: vec![TypeLetter::Integer],
                         sort: SortMode::NoSort,
+                        hash_label: None,
                         expected: vec!["1".into()],
                     })
                 ),

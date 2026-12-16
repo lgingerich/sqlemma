@@ -237,6 +237,18 @@ pub(crate) fn record_batches_to_engine_outcome(
     Ok(EngineOutcome::Rows { rows, types })
 }
 
+fn json_value_to_i128(v: &Value) -> Option<i128> {
+    if let Some(n) = v.as_i64() {
+        Some(i128::from(n))
+    } else if let Some(n) = v.as_u64() {
+        Some(i128::from(n))
+    } else if let Some(s) = v.as_str() {
+        s.parse::<i128>().ok()
+    } else {
+        v.to_string().parse::<i128>().ok()
+    }
+}
+
 /// Convert a single `sqlemma-api` wire JSON cell into the exact same canonical `Option<String>`
 /// representation produced by [`array_cell_to_canonical`].
 fn wire_cell_to_canonical(cell: &Value, ty: &str) -> Option<String> {
@@ -265,7 +277,7 @@ fn wire_cell_to_canonical(cell: &Value, ty: &str) -> Option<String> {
             .map_or_else(|| format!("utf8:{cell}"), |s| format!("utf8:{s:?}")),
         "decimal128" => {
             if let Some(obj) = cell.as_object()
-                && let Some(coeff) = obj.get("coeff").and_then(Value::as_i64)
+                && let Some(coeff) = obj.get("coeff").and_then(json_value_to_i128)
                 && let Some(scale) = obj.get("scale").and_then(Value::as_u64)
             {
                 format!("dec({coeff},s={scale})")
@@ -1115,4 +1127,34 @@ pub(crate) fn tpch_fixture_tables() -> Result<FixtureBundle, SqlEngineError> {
         wire_tables,
         udfs: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wire_decimal128_parses_i128_coefficients_outside_i64_range() {
+        let large_pos: i128 = i128::from(i64::MAX) + 1_000;
+        let large_neg: i128 = i128::from(i64::MIN) - 1_000;
+        let arr = Decimal128Array::from(vec![Some(large_pos), Some(large_neg)])
+            .with_precision_and_scale(38, 2)
+            .expect("decimal128");
+
+        // Positive coeff > i64::MAX fitting in u64 JSON number matches array_cell_to_canonical.
+        let pos_u64 = u64::try_from(large_pos).expect("fits in u64");
+        assert_eq!(
+            wire_cell_to_canonical(&json!({ "coeff": pos_u64, "scale": 2 }), "decimal128"),
+            array_cell_to_canonical(&arr, 0).expect("row 0")
+        );
+
+        // Full-width negative i128 coeff (outside i64/u64) matches array_cell_to_canonical.
+        assert_eq!(
+            wire_cell_to_canonical(
+                &json!({ "coeff": large_neg.to_string(), "scale": 2 }),
+                "decimal128"
+            ),
+            array_cell_to_canonical(&arr, 1).expect("row 1")
+        );
+    }
 }

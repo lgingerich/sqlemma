@@ -276,13 +276,26 @@ fn value_has_fallible_op(v: &Value) -> bool {
 fn plan_may_short_circuit_error(v: &Value) -> bool {
     match v {
         Value::Object(map) => {
-            if map.contains_key("and")
-                || map.contains_key("or")
-                || map.contains_key("ite")
-                || map.contains_key("coalesce")
-                || map.contains_key("join")
-            {
-                return value_has_fallible_op(v);
+            if let Some(body) = map.get("and").or_else(|| map.get("or")) {
+                return value_has_fallible_op(body);
+            }
+            if let Some(Value::Object(ite)) = map.get("ite") {
+                return ite.get("then").is_some_and(value_has_fallible_op)
+                    || ite.get("else").is_some_and(value_has_fallible_op)
+                    || ite.get("cond").is_some_and(plan_may_short_circuit_error);
+            }
+            if let Some(Value::Object(coal)) = map.get("coalesce") {
+                return coal.get("second").is_some_and(value_has_fallible_op)
+                    || coal.get("first").is_some_and(plan_may_short_circuit_error);
+            }
+            if let Some(Value::Object(flt)) = map.get("filter") {
+                return flt.get("pred").is_some_and(value_has_fallible_op)
+                    || flt.get("input").is_some_and(plan_may_short_circuit_error);
+            }
+            if let Some(Value::Object(join)) = map.get("join").or_else(|| map.get("depJoin")) {
+                return join.get("cond").is_some_and(value_has_fallible_op)
+                    || join.get("right").is_some_and(value_has_fallible_op)
+                    || join.get("left").is_some_and(plan_may_short_circuit_error);
             }
             if let Some(Value::Object(lim)) = map.get("limit") {
                 let is_unsorted = lim
@@ -586,27 +599,30 @@ impl SqlEngine for DataFusionEngine {
         if trimmed.is_empty() {
             return Ok(());
         }
-        let base = self.baseline_ctx.clone();
         let def = self.ctx.clone();
         let stmt = trimmed.to_owned();
-        // Execute DDL/DML on `baseline_ctx` and `ctx` (not `raw_ctx`, which has 0 logical
-        // optimizer rules and cannot execute e.g. `INSERT INTO ... SELECT DISTINCT ...`), then
-        // mirror the resulting registered `TableProvider`s and UDFs into a fresh `raw_ctx`.
-        let synced_raw = self.rt.block_on(async move {
-            for target in [&base, &def] {
-                let df = target
-                    .sql(&stmt)
-                    .await
-                    .map_err(|e| SqlEngineError::Engine(e.to_string()))?;
-                let _ = df
-                    .collect()
-                    .await
-                    .map_err(|e| SqlEngineError::Engine(e.to_string()))?;
-            }
-            clone_context_with_rules(&base, vec![], safe_physical_rules()).await
-        })?;
-        self.raw_ctx = synced_raw;
+        // Mark wire tables dirty before executing so a partially-applied DML cannot leave stale
+        // cached wire tables. Execute DDL/DML once on `ctx`, then mirror the resulting registered
+        // `TableProvider`s and UDFs into fresh `baseline_ctx` and `raw_ctx` so all three contexts
+        // never desynchronize on error.
         self.wire_tables_dirty = true;
+        let (synced_base, synced_raw) = self.rt.block_on(async move {
+            let df = def
+                .sql(&stmt)
+                .await
+                .map_err(|e| SqlEngineError::Engine(e.to_string()))?;
+            let _ = df
+                .collect()
+                .await
+                .map_err(|e| SqlEngineError::Engine(e.to_string()))?;
+            let base =
+                clone_context_with_rules(&def, baseline_logical_rules(), safe_physical_rules())
+                    .await?;
+            let raw = clone_context_with_rules(&def, vec![], safe_physical_rules()).await?;
+            Ok::<_, SqlEngineError>((base, raw))
+        })?;
+        self.baseline_ctx = synced_base;
+        self.raw_ctx = synced_raw;
         Ok(())
     }
 
@@ -1135,5 +1151,75 @@ mod tests {
         if let Some(o) = out {
             assert!(o.bags_equal(&wire));
         }
+    }
+
+    #[test]
+    fn short_circuit_error_detection_is_position_scoped() {
+        let mut engine = match DataFusionEngine::new() {
+            Ok(e) => e,
+            Err(e) => {
+                assert_eq!(e.to_string(), "");
+                return;
+            }
+        };
+        assert!(engine.apply_ddl("CREATE TABLE a(k BIGINT)").is_ok());
+        assert!(engine.apply_ddl("CREATE TABLE b(k BIGINT)").is_ok());
+
+        // Fallible op in a projection above a join is NOT in a short-circuitable position.
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff("SELECT 1 / (a.k + 1) FROM a JOIN b ON a.k = b.k")
+                .ok(),
+            Some(false)
+        );
+        // Fallible op in CASE THEN branch IS short-circuitable.
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff(
+                    "SELECT CASE WHEN k > 0 THEN 1 / k ELSE 0 END FROM a"
+                )
+                .ok(),
+            Some(true)
+        );
+        // Fallible op ONLY in CASE condition is NOT short-circuitable.
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff(
+                    "SELECT CASE WHEN 1 / k > 0 THEN 1 ELSE 0 END FROM a"
+                )
+                .ok(),
+            Some(false)
+        );
+        // Fallible op ONLY in COALESCE lhs is NOT short-circuitable, while rhs IS.
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff("SELECT COALESCE(1 / k, 0) FROM a")
+                .ok(),
+            Some(false)
+        );
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff("SELECT COALESCE(k, 1 / k) FROM a")
+                .ok(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn apply_ddl_keeps_contexts_synchronized_after_failed_statement() {
+        let mut engine = match DataFusionEngine::new() {
+            Ok(e) => e,
+            Err(e) => {
+                assert_eq!(e.to_string(), "");
+                return;
+            }
+        };
+        assert!(engine.apply_ddl("CREATE TABLE t(a INT)").is_ok());
+        assert!(engine.apply_ddl("INSERT INTO t VALUES (1)").is_ok());
+        // Invalid DDL fails cleanly without desynchronizing `ctx` and `baseline_ctx`.
+        assert!(engine.apply_ddl("CREATE TABLE t(a INT)").is_err());
+        let def = engine.query("SELECT a FROM t").ok();
+        let base = engine.query_unoptimized("SELECT a FROM t").ok();
+        assert_eq!(def, base);
     }
 }

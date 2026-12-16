@@ -383,7 +383,9 @@ fn run_one_fuzz_case<E: Engine>(
 ) -> FuzzCaseOutcome {
     let query = match prepare_case(engine, case) {
         PreparedCase::Ready { query, .. } => query,
-        PreparedCase::Unsupported(_) => return FuzzCaseOutcome::Skipped,
+        PreparedCase::Unsupported(_) | PreparedCase::SetupRuntimeError(_) => {
+            return FuzzCaseOutcome::Skipped;
+        }
         PreparedCase::Error(msg) => return FuzzCaseOutcome::Failed(msg),
         PreparedCase::EngineErr(err) => return classify_setup_error(&err),
     };
@@ -1002,5 +1004,49 @@ mod tests {
         assert_eq!(render(&resumed), render(&expected));
         assert_eq!(passed(&resumed), passed(&expected));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn fuzz_skips_cases_with_setup_runtime_error() {
+        struct SetupRuntimeErrEngine;
+
+        impl Engine for SetupRuntimeErrEngine {
+            fn reset(&mut self) -> Result<(), EngineError> {
+                Ok(())
+            }
+            fn apply(&mut self, _change: &crate::protocol::Change) -> Result<(), EngineError> {
+                Err(EngineError::RuntimeError)
+            }
+            fn query(
+                &mut self,
+                _query: &crate::raw::RawQuery,
+            ) -> Result<crate::protocol::ResultSet, EngineError> {
+                Err(EngineError::Fail(
+                    "query should not run when setup raises RuntimeError".into(),
+                ))
+            }
+            fn falsify(
+                &mut self,
+                _query: &crate::raw::RawQuery,
+                _max_rows: u64,
+                _probes: Option<&[String]>,
+            ) -> Result<FalsifyReport, EngineError> {
+                Err(EngineError::Fail(
+                    "falsify should not run when setup raises RuntimeError".into(),
+                ))
+            }
+        }
+
+        let mut case = DiffCase::new("setup_err", "SELECT a FROM t");
+        case.setup = vec![
+            "CREATE TABLE t(a INT)".to_owned(),
+            "INSERT INTO t VALUES (1 / 0)".to_owned(),
+        ];
+        let report = run_fuzz_cases(&[case], 1, 64, None, || SetupRuntimeErrEngine);
+        assert_eq!(report.cases, 1);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(report.falsified, 0);
+        assert_eq!(report.failures, Vec::new());
+        assert_eq!(report.violations, Vec::new());
     }
 }

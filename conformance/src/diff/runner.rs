@@ -19,7 +19,7 @@ use super::generator::{
     targeted_optimizer_bug_probes, tpch_smoke_queries,
 };
 use crate::slt::config::list_file;
-use crate::slt::suite::{Condition, RecordKind, read_file};
+use crate::slt::suite::{Condition, RecordKind, SortMode, read_file};
 
 /// One recorded failure from a 3-way oracle, per-rule falsification, SLT, or TPC-H run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,10 +240,7 @@ fn classify_opt_diff(
     ordered: bool,
 ) -> Option<OptDiffKind> {
     match (baseline, candidate) {
-        (EngineOutcome::Panic(_), _)
-        | (EngineOutcome::Rows { .. } | EngineOutcome::Error(_), EngineOutcome::Panic(_)) => {
-            Some(OptDiffKind::Panic)
-        }
+        (EngineOutcome::Panic(_), _) | (_, EngineOutcome::Panic(_)) => Some(OptDiffKind::Panic),
         (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => {
             if outcomes_match_rows(baseline, candidate, ordered) {
                 None
@@ -283,6 +280,7 @@ fn compare_rewrite_outcome(
 ) -> Option<String> {
     match (baseline, rewritten) {
         (EngineOutcome::Panic(p), _) => Some(format!("baseline panicked: {p}")),
+        (_, EngineOutcome::Panic(msg)) => Some(format!("{label}-rewritten plan panicked: {msg}")),
         (EngineOutcome::Rows { .. }, EngineOutcome::Rows { .. }) => {
             if outcomes_match_rows(baseline, rewritten, ordered) {
                 None
@@ -300,9 +298,6 @@ fn compare_rewrite_outcome(
                 "base succeeded ({} rows), but {label}-rewritten plan errored: {err}{plan_note}",
                 rows.len()
             ))
-        }
-        (EngineOutcome::Rows { .. } | EngineOutcome::Error(_), EngineOutcome::Panic(msg)) => {
-            Some(format!("{label}-rewritten plan panicked: {msg}"))
         }
         (EngineOutcome::Error(err), EngineOutcome::Rows { rows, .. })
             if matches!(guarantee, GuaranteeLevel::Equiv | GuaranteeLevel::Refines) =>
@@ -1103,9 +1098,11 @@ pub fn run_slt_suite<E: SqlEngine>(
                     file_checked += 1;
                     report.queries_checked += 1;
 
+                    let ordered = matches!(q.sort, SortMode::NoSort);
+
                     // Check 1: opt-diff (when engine supports unoptimized baseline)
                     if features.supports_unoptimized() {
-                        match classify_opt_diff(&base_res, &def_res, false) {
+                        match classify_opt_diff(&base_res, &def_res, ordered) {
                             None => {}
                             Some(OptDiffKind::ErrorRemoved) => {
                                 report.opt_diff_error_removed += 1;
@@ -1114,7 +1111,7 @@ pub fn run_slt_suite<E: SqlEngine>(
                                 let bisection = if features.supports_bisect()
                                     && !matches!(base_res, EngineOutcome::Panic(_))
                                 {
-                                    Some(engine.bisect_rules(&q.sql, &base_res, false)?)
+                                    Some(engine.bisect_rules(&q.sql, &base_res, ordered)?)
                                 } else {
                                     None
                                 };
@@ -1145,7 +1142,7 @@ pub fn run_slt_suite<E: SqlEngine>(
                                 &base_res,
                                 &outcome,
                                 GuaranteeLevel::Equiv,
-                                false,
+                                ordered,
                                 "slt(sqlemma)",
                                 rebuilt_plan_debug.as_deref(),
                             ) {
@@ -1216,6 +1213,10 @@ pub fn format_slt_report(report: &SltReport) -> String {
     out
 }
 
+/// TPC-H queries whose top-level `ORDER BY` is deterministic (keys cover the `GROUP BY` keys
+/// or a unique/primary key).
+const ORDERED_TPCH_QUERIES: &[u32] = &[1, 4, 7, 8, 9, 12, 13, 15, 16, 20, 21, 22];
+
 /// Load official TPC-H queries (`1.sql`..`22.sql`) from `tpc_root/resources/sql/tpch/`.
 fn load_official_tpch_queries(tpc_root: &Path) -> Result<Vec<DiffCase>, SqlEngineError> {
     let dir = tpc_root.join("resources/sql/tpch");
@@ -1223,7 +1224,13 @@ fn load_official_tpch_queries(tpc_root: &Path) -> Result<Vec<DiffCase>, SqlEngin
     for idx in 1..=22_u32 {
         let path = dir.join(format!("{idx}.sql"));
         let sql = std::fs::read_to_string(&path)?;
-        queries.push(DiffCase::new(format!("Q{idx}"), sql));
+        let name = format!("Q{idx}");
+        let case = if ORDERED_TPCH_QUERIES.contains(&idx) {
+            DiffCase::ordered(name, sql)
+        } else {
+            DiffCase::new(name, sql)
+        };
+        queries.push(case);
     }
     Ok(queries)
 }
@@ -1785,5 +1792,47 @@ mod tests {
             run_slt_suite(&mut bare, Path::new("."), &[], None, 60),
             Err(SqlEngineError::UnsupportedOperation(_))
         ));
+    }
+
+    #[test]
+    fn ordered_comparison_catches_reversed_row_order() {
+        let asc = EngineOutcome::Rows {
+            rows: vec![vec![Some("1".to_owned())], vec![Some("2".to_owned())]],
+            types: vec!["int32".to_owned()],
+        };
+        let desc = EngineOutcome::Rows {
+            rows: vec![vec![Some("2".to_owned())], vec![Some("1".to_owned())]],
+            types: vec!["int32".to_owned()],
+        };
+
+        assert_eq!(classify_opt_diff(&asc, &desc, false), None);
+        assert_eq!(
+            classify_opt_diff(&asc, &desc, true),
+            Some(OptDiffKind::WrongResult)
+        );
+        assert!(
+            compare_rewrite_outcome(&asc, &desc, GuaranteeLevel::Equiv, false, "equiv", None)
+                .is_none()
+        );
+        assert!(
+            compare_rewrite_outcome(&asc, &desc, GuaranteeLevel::Equiv, true, "equiv", None)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn panic_after_unsupported_baseline_is_reported() {
+        let unsup = EngineOutcome::Unsupported("not supported".to_owned());
+        let panic = EngineOutcome::Panic("boom".to_owned());
+
+        assert_eq!(
+            classify_opt_diff(&unsup, &panic, false),
+            Some(OptDiffKind::Panic)
+        );
+        assert!(is_opt_diff_bug(&unsup, &panic, false));
+        assert!(
+            compare_rewrite_outcome(&unsup, &panic, GuaranteeLevel::Equiv, false, "equiv", None)
+                .is_some_and(|msg| msg.contains("panicked"))
+        );
     }
 }

@@ -393,6 +393,7 @@ pub(crate) enum PreparedCase {
         args: Vec<serde_json::Value>,
     },
     Unsupported(String),
+    SetupRuntimeError(String),
     Error(String),
     EngineErr(EngineError),
 }
@@ -417,9 +418,9 @@ pub(crate) fn prepare_case<E: Engine>(engine: &mut E, case: &DiffCase) -> Prepar
                     && let Err(err) = engine.apply(&ch)
                 {
                     return match err {
-                        EngineError::RuntimeError => {
-                            PreparedCase::Error(format!("runtime error in setup: {stmt_sql}"))
-                        }
+                        EngineError::RuntimeError => PreparedCase::SetupRuntimeError(format!(
+                            "runtime error in setup: {stmt_sql}"
+                        )),
                         EngineError::Unsupported(r) => PreparedCase::Unsupported(r),
                         EngineError::Fail(msg) => PreparedCase::Error(msg),
                         EngineError::TooLarge => PreparedCase::Unsupported("resource limit".into()),
@@ -470,7 +471,9 @@ fn eval_sqlemma_with_norm(
     let (query, json_args) = match prepare_case(runner, case) {
         PreparedCase::Ready { query, args } => (query, args),
         PreparedCase::Unsupported(r) => return Ok((SqlemmaOutcome::Unsupported(r), None)),
-        PreparedCase::Error(msg) => return Ok((SqlemmaOutcome::Error(msg), None)),
+        PreparedCase::Error(msg) | PreparedCase::SetupRuntimeError(msg) => {
+            return Ok((SqlemmaOutcome::Error(msg), None));
+        }
         PreparedCase::EngineErr(err) => return Err(DiffPgError::Runner(err)),
     };
     let sq = match runner.query_with_args(&query, &json_args, false) {
@@ -572,7 +575,7 @@ fn floats_match(val: f64, rel_tol: f64, pg: &str) -> bool {
         if p.is_nan() || p.is_infinite() {
             false
         } else {
-            let tol = rel_tol * val.abs().max(p.abs()).max(1.0);
+            let tol = rel_tol * val.abs().max(p.abs());
             (val - p).abs() <= tol
         }
     } else {
@@ -1330,5 +1333,17 @@ mod tests {
         ])]);
         let pg = oracle.run_case(&c).expect("mock");
         assert!(compare_outcomes(&c, &sq, &pg).is_none());
+    }
+
+    #[test]
+    fn floats_match_rejects_subnormal_flush_to_zero_and_opposite_signs() {
+        assert!(!floats_match(0.0, 1e-6, "1.1754944e-38"));
+        assert!(!floats_match(1.175_494_4e-38, 1e-6, "0.0"));
+        assert!(!floats_match(-5e-7, 1e-6, "5e-7"));
+        assert!(!floats_match(5e-7, 1e-6, "-5e-7"));
+        assert!(floats_match(0.0, 1e-6, "0.0"));
+        assert!(floats_match(-0.0, 1e-6, "0.0"));
+        assert!(floats_match(1.0e-20, 1e-6, "1.0000001e-20"));
+        assert!(floats_match(100.0, 1e-6, "100.00001"));
     }
 }

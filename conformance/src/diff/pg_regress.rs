@@ -628,15 +628,65 @@ fn is_copy_from_stdin(sql: &str) -> bool {
     })
 }
 
-/// Returns `true` if `sql` looks like a top-level query (`SELECT`, `WITH`, `VALUES`, `TABLE`, or
-/// parenthesized query).
+fn is_dml_keyword(w: &str) -> bool {
+    w.eq_ignore_ascii_case("insert")
+        || w.eq_ignore_ascii_case("update")
+        || w.eq_ignore_ascii_case("delete")
+        || w.eq_ignore_ascii_case("merge")
+}
+
+/// Returns `true` when a `WITH ...` statement is a read-only query (neither a data-modifying
+/// CTE body nor a `WITH ... INSERT/UPDATE/DELETE/MERGE` main statement).
+fn is_readonly_with_query(words: &[String]) -> bool {
+    let mut depth: usize = 0;
+    let mut i = 1;
+    if words
+        .get(i)
+        .is_some_and(|w| w.eq_ignore_ascii_case("recursive"))
+    {
+        i += 1;
+    }
+    let mut saw_cte_body = false;
+    while let Some(w) = words.get(i) {
+        if w == "(" {
+            depth += 1;
+            if words.get(i + 1).is_some_and(|next| is_dml_keyword(next)) {
+                return false;
+            }
+        } else if w == ")" {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                saw_cte_body = true;
+            }
+        } else if depth == 0 && saw_cte_body {
+            if w == "," {
+                saw_cte_body = false;
+            } else if is_dml_keyword(w) {
+                return false;
+            } else if w.eq_ignore_ascii_case("select")
+                || w.eq_ignore_ascii_case("values")
+                || w.eq_ignore_ascii_case("table")
+            {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    true
+}
+
+/// Returns `true` if `sql` looks like a read-only top-level query (`SELECT`, read-only `WITH`,
+/// `VALUES`, `TABLE`, or parenthesized query). Data-modifying CTEs (`WITH ... INSERT/UPDATE/DELETE`)
+/// return `false`.
 fn is_query_sql(sql: &str) -> bool {
     let words = sql_words(sql);
     let Some(first) = words.first().map(String::as_str) else {
         return false;
     };
+    if first.eq_ignore_ascii_case("with") {
+        return is_readonly_with_query(&words);
+    }
     first.eq_ignore_ascii_case("select")
-        || first.eq_ignore_ascii_case("with")
         || first.eq_ignore_ascii_case("values")
         || first.eq_ignore_ascii_case("table")
         || first == "("
@@ -778,26 +828,41 @@ fn normalize_ident_token(tok: &str) -> String {
     }
 }
 
-/// Best-effort extraction of the target table name from a DDL/DML SQL statement that failed to
-/// parse or returned `Changes::Unknown`, so poisoning stays scoped to that table.
-fn extract_target_table(sql: &str) -> Option<String> {
-    let words = sql_words(sql);
-    let w0 = words.first()?.to_ascii_lowercase();
-    let idx = match w0.as_str() {
-        "insert" => {
+/// Parse a possibly schema-qualified table name starting at `words[idx]`, returning
+/// `(normalized_table_name, next_index)`.
+fn parse_qualified_table_at(words: &[String], mut idx: usize) -> Option<(String, usize)> {
+    let mut tok = words.get(idx)?;
+    if matches!(tok.as_str(), "(" | ";" | "," | ".") {
+        return None;
+    }
+    idx += 1;
+    while words.get(idx).map(String::as_str) == Some(".") {
+        let next_tok = words.get(idx + 1)?;
+        if matches!(next_tok.as_str(), "(" | ";" | "," | ".") {
+            return None;
+        }
+        tok = next_tok;
+        idx += 2;
+    }
+    Some((normalize_ident_token(tok), idx))
+}
+
+fn target_table_start_index(words: &[String], w0: &str) -> Option<usize> {
+    match w0 {
+        "insert" => Some(
             if words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("into")) {
                 2
             } else {
                 1
-            }
-        }
-        "update" => {
+            },
+        ),
+        "update" => Some(
             if words.get(1).is_some_and(|w| w.eq_ignore_ascii_case("only")) {
                 2
             } else {
                 1
-            }
-        }
+            },
+        ),
         "delete" => {
             let mut k = 1;
             if words.get(k).is_some_and(|w| w.eq_ignore_ascii_case("from")) {
@@ -806,7 +871,7 @@ fn extract_target_table(sql: &str) -> Option<String> {
             if words.get(k).is_some_and(|w| w.eq_ignore_ascii_case("only")) {
                 k += 1;
             }
-            k
+            Some(k)
         }
         "alter" | "truncate" | "drop" => {
             let mut k = 1;
@@ -826,7 +891,7 @@ fn extract_target_table(sql: &str) -> Option<String> {
             if words.get(k).is_some_and(|w| w.eq_ignore_ascii_case("only")) {
                 k += 1;
             }
-            k
+            Some(k)
         }
         "create" => {
             let mut k = 1;
@@ -859,16 +924,49 @@ fn extract_target_table(sql: &str) -> Option<String> {
             {
                 k += 3;
             }
-            k
+            Some(k)
         }
-        "copy" => 1,
-        _ => return None,
-    };
-    let tok = words.get(idx)?;
-    if tok == "(" || tok == ";" {
-        return None;
+        "copy" => Some(1),
+        _ => None,
     }
-    Some(normalize_ident_token(tok))
+}
+
+/// Best-effort extraction of target table names from a DDL/DML SQL statement that failed to
+/// parse or returned `Changes::Unknown`, so poisoning stays scoped to those tables.
+///
+/// Handles schema-qualified names (`public.t` -> `"t"`) and multi-table `DROP TABLE t1, t2` /
+/// `TRUNCATE t1, t2` lists.
+fn extract_target_tables(sql: &str) -> Vec<String> {
+    let words = sql_words(sql);
+    let Some(first) = words.first() else {
+        return Vec::new();
+    };
+    let w0 = first.to_ascii_lowercase();
+    let multi_table = matches!(w0.as_str(), "drop" | "truncate");
+    let Some(idx) = target_table_start_index(&words, &w0) else {
+        return Vec::new();
+    };
+    let Some((first_tbl, mut next)) = parse_qualified_table_at(&words, idx) else {
+        return Vec::new();
+    };
+    let mut tables = vec![first_tbl];
+    if multi_table {
+        while words.get(next).map(String::as_str) == Some(",") {
+            next += 1;
+            if words
+                .get(next)
+                .is_some_and(|w| w.eq_ignore_ascii_case("only"))
+            {
+                next += 1;
+            }
+            let Some((tbl, after)) = parse_qualified_table_at(&words, next) else {
+                break;
+            };
+            tables.push(tbl);
+            next = after;
+        }
+    }
+    tables
 }
 
 /// Strip `temporary = true` from `CREATE TEMP TABLE` so `sqlemma`'s front end accepts it while
@@ -1374,12 +1472,15 @@ fn poison_scoped(cat: &mut Catalog, changes: &Changes, sql: &str, cause: &str) {
     match changes {
         Changes::Nothing => {}
         Changes::Tables(names) => cat.poison(&Changes::Tables(names.clone()), cause),
-        Changes::Unknown => {
-            if !is_benign_pg_sql(sql)
-                && let Some(tbl) = extract_target_table(sql)
-            {
-                cat.poison(&Changes::Tables(vec![tbl]), cause);
-            }
+        Changes::Unknown => poison_unparsed_dml(cat, sql, cause),
+    }
+}
+
+fn poison_unparsed_dml(cat: &mut Catalog, sql: &str, cause: &str) {
+    if !is_benign_pg_sql(sql) {
+        let tbls = extract_target_tables(sql);
+        if !tbls.is_empty() {
+            cat.poison(&Changes::Tables(tbls), cause);
         }
     }
 }
@@ -1435,20 +1536,16 @@ fn replay_one_file(
                     Err(Reject::Unsupported(r)) => {
                         if is_query_sql(&sql) {
                             record_unsupported(report, r);
-                        } else if !is_benign_pg_sql(&sql)
-                            && let Some(tbl) = extract_target_table(&sql)
-                        {
-                            cat.poison(&Changes::Tables(vec![tbl]), "unparsed DDL/DML");
+                        } else {
+                            poison_unparsed_dml(&mut cat, &sql, "unparsed DDL/DML");
                         }
                         continue;
                     }
                     Err(Reject::Fail(_)) => {
                         if is_query_sql(&sql) {
                             record_unsupported(report, "parse error".to_owned());
-                        } else if !is_benign_pg_sql(&sql)
-                            && let Some(tbl) = extract_target_table(&sql)
-                        {
-                            cat.poison(&Changes::Tables(vec![tbl]), "unparsed DDL/DML");
+                        } else {
+                            poison_unparsed_dml(&mut cat, &sql, "unparsed DDL/DML");
                         }
                         continue;
                     }
@@ -1530,8 +1627,9 @@ fn handle_copy_stdin(
     rows_tsv: &[String],
 ) -> Result<(), DiffPgError> {
     let Some(header) = parse_copy_header(sql) else {
-        if let Some(tbl) = extract_target_table(sql) {
-            cat.poison(&Changes::Tables(vec![tbl]), "COPY FROM stdin");
+        let tbls = extract_target_tables(sql);
+        if !tbls.is_empty() {
+            cat.poison(&Changes::Tables(tbls), "COPY FROM stdin");
         }
         return Ok(());
     };
@@ -2152,5 +2250,46 @@ SELECT * FROM t;
             insert_cols,
             "INSERT INTO mix (code, id) VALUES ('123', 456)"
         );
+    }
+
+    #[test]
+    fn extract_target_tables_handles_schema_qualified_and_multi_table_ddl() {
+        assert_eq!(
+            extract_target_tables("INSERT INTO public.t VALUES (1)"),
+            vec!["t".to_owned()]
+        );
+        assert_eq!(
+            extract_target_tables("ALTER TABLE \"my_schema\".\"MyTable\" ADD COLUMN x INT"),
+            vec!["MyTable".to_owned()]
+        );
+        assert_eq!(
+            extract_target_tables("DROP TABLE IF EXISTS t1, public.t2, t3 CASCADE"),
+            vec!["t1".to_owned(), "t2".to_owned(), "t3".to_owned()]
+        );
+        assert_eq!(
+            extract_target_tables("TRUNCATE TABLE ONLY t1, ONLY public.t2 RESTART IDENTITY"),
+            vec!["t1".to_owned(), "t2".to_owned()]
+        );
+    }
+
+    #[test]
+    fn is_query_sql_rejects_data_modifying_ctes() {
+        assert!(is_query_sql("WITH c AS (SELECT 1) SELECT * FROM c"));
+        assert!(is_query_sql(
+            "WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT * FROM c"
+        ));
+        assert!(!is_query_sql(
+            "WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c"
+        ));
+        assert!(!is_query_sql(
+            "WITH c AS (SELECT 1) UPDATE t SET x = 2 FROM c"
+        ));
+        assert!(!is_query_sql("WITH c AS (SELECT 1) DELETE FROM t USING c"));
+        assert!(!is_query_sql(
+            "WITH moved AS (DELETE FROM t1 RETURNING *) SELECT * FROM moved"
+        ));
+        assert!(!is_query_sql(
+            "WITH ins AS (INSERT INTO t1 VALUES (1) RETURNING *) SELECT * FROM ins"
+        ));
     }
 }

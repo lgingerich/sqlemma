@@ -445,7 +445,9 @@ fn run_diff_pg(
         postgres::format_report(suite, cases.len(), &report, rewrite)
     );
     print_wall_time(started);
-    Ok(exit_code(report.mismatches.is_empty()))
+    Ok(exit_code(
+        report.mismatches.is_empty() && report.unexpected_not_error_free.is_empty(),
+    ))
 }
 
 #[cfg(feature = "datafusion")]

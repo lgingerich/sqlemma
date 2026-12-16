@@ -17,9 +17,16 @@ use super::{DiffCase, Rng};
 #[allow(clippy::too_many_lines)]
 pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
     #[derive(Clone, Copy)]
+    enum RowOrder {
+        Bag,
+        Ordered,
+    }
+
+    #[derive(Clone, Copy)]
     struct BoundarySpec {
         name: &'static str,
         sql: &'static str,
+        order: RowOrder,
         needs_unsigned: bool,
         needs_tinyint: bool,
         needs_opaque_udf: bool,
@@ -29,9 +36,17 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
         BoundarySpec {
             name,
             sql,
+            order: RowOrder::Bag,
             needs_unsigned: false,
             needs_tinyint: false,
             needs_opaque_udf: false,
+        }
+    }
+
+    const fn ordered_case(name: &'static str, sql: &'static str) -> BoundarySpec {
+        BoundarySpec {
+            order: RowOrder::Ordered,
+            ..case(name, sql)
         }
     }
 
@@ -40,6 +55,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
         BoundarySpec {
             name: "all_ints_scan",
             sql: "SELECT i8, i16, i32, i64, u8, u16, u32, u64 FROM t_ints",
+            order: RowOrder::Bag,
             needs_unsigned: true,
             needs_tinyint: true,
             needs_opaque_udf: false,
@@ -49,6 +65,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
         BoundarySpec {
             name: "int_width_comparisons",
             sql: "SELECT i8, u8, i16, u16, i32, u32, i64, u64 FROM t_ints WHERE i8 >= 0 AND u8 > 0 AND i16 <= 10 AND u16 < 100",
+            order: RowOrder::Bag,
             needs_unsigned: true,
             needs_tinyint: true,
             needs_opaque_udf: false,
@@ -60,6 +77,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
         BoundarySpec {
             name: "int_div_mod_safe",
             sql: "SELECT i32 / 2, i32 % 2, u32 / 2, u32 % 2 FROM t_ints WHERE i32 IS NOT NULL AND u32 IS NOT NULL",
+            order: RowOrder::Bag,
             needs_unsigned: true,
             needs_tinyint: false,
             needs_opaque_udf: false,
@@ -83,6 +101,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
         BoundarySpec {
             name: "uint_sub_underflow_wrapping",
             sql: "SELECT u8 - CAST(1 AS TINYINT UNSIGNED) FROM t_ints",
+            order: RowOrder::Bag,
             needs_unsigned: true,
             needs_tinyint: true,
             needs_opaque_udf: false,
@@ -120,7 +139,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
             "float64_filter_split_div",
             "SELECT id, f64 FROM t_floats WHERE (f64 / 0.0 > 0.0) AND (id > 0)",
         ),
-        case(
+        ordered_case(
             "float64_order_limit",
             "SELECT id, f64 FROM t_floats ORDER BY f64 ASC NULLS LAST, id ASC LIMIT 5",
         ),
@@ -133,7 +152,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
             "utf8_upper_lower",
             "SELECT k, UPPER(s), LOWER(s) FROM t_mixed",
         ),
-        case(
+        ordered_case(
             "decimal128_cmp",
             "SELECT k, d FROM t_mixed WHERE d IS NOT NULL ORDER BY d ASC, k ASC",
         ),
@@ -141,7 +160,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
             "date32_cmp",
             "SELECT k, dt FROM t_mixed WHERE dt >= DATE '1970-01-01' OR dt IS NULL",
         ),
-        case(
+        ordered_case(
             "timestamp_cmp",
             "SELECT k, ts FROM t_mixed WHERE ts IS NOT NULL ORDER BY ts DESC, k ASC",
         ),
@@ -153,6 +172,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
         BoundarySpec {
             name: "cast_narrowing_overflow_err",
             sql: "SELECT CAST(i64 AS TINYINT) FROM t_ints",
+            order: RowOrder::Bag,
             needs_unsigned: false,
             needs_tinyint: true,
             needs_opaque_udf: false,
@@ -220,27 +240,27 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
             "union_all_empty",
             "SELECT k FROM t_mixed UNION ALL SELECT k FROM t_empty",
         ),
-        case(
+        ordered_case(
             "order_limit_offset",
             "SELECT k, v FROM t_right ORDER BY k ASC NULLS LAST, v ASC NULLS LAST LIMIT 3 OFFSET 1",
         ),
-        case(
+        ordered_case(
             "order_limit_zero",
             "SELECT k, v FROM t_right WHERE k IS NOT NULL AND TRUE ORDER BY k ASC NULLS LAST LIMIT 0",
         ),
-        case(
+        ordered_case(
             "order_limit_zero_offset",
             "SELECT k, v FROM t_right ORDER BY k DESC NULLS FIRST, v ASC NULLS LAST LIMIT 0 OFFSET 1",
         ),
-        case(
+        ordered_case(
             "order_desc_nulls_first",
             "SELECT k, v FROM t_right ORDER BY k DESC NULLS FIRST, v DESC NULLS LAST LIMIT 4 OFFSET 1",
         ),
-        case(
+        ordered_case(
             "float64_order_desc_nulls_first",
             "SELECT id, f64 FROM t_floats ORDER BY f64 DESC NULLS FIRST, id ASC LIMIT 6 OFFSET 1",
         ),
-        case(
+        ordered_case(
             "float32_order_asc_nulls_first",
             "SELECT id, f32 FROM t_floats ORDER BY f32 ASC NULLS FIRST, id ASC LIMIT 6",
         ),
@@ -310,11 +330,11 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
             "SELECT k, d FROM t_mixed WHERE d > CAST(0.00 AS DECIMAL(10, 2)) AND d <= CAST(123.45 AS DECIMAL(10, 2))",
         ),
         // Date32 & Timestamp range comparisons
-        case(
+        ordered_case(
             "date32_range_order",
             "SELECT k, dt FROM t_mixed WHERE dt > DATE '1969-01-01' AND dt < DATE '2025-01-01' ORDER BY dt DESC NULLS FIRST, k ASC",
         ),
-        case(
+        ordered_case(
             "timestamp_range_cmp",
             "SELECT k, ts FROM t_mixed WHERE ts >= TIMESTAMP '1970-01-01 00:00:00' OR ts IS NULL ORDER BY ts ASC NULLS FIRST, k ASC",
         ),
@@ -322,6 +342,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
         BoundarySpec {
             name: "cast_chain_ints",
             sql: "SELECT CAST(CAST(i8 AS SMALLINT) AS BIGINT), CAST(CAST(u8 AS INT UNSIGNED) AS DOUBLE) FROM t_ints",
+            order: RowOrder::Bag,
             needs_unsigned: true,
             needs_tinyint: true,
             needs_opaque_udf: false,
@@ -348,6 +369,7 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
         BoundarySpec {
             name: "opaque_udf_filter",
             sql: "SELECT i64, double_i64(i64) FROM t_ints WHERE i64 > 0 AND TRUE",
+            order: RowOrder::Bag,
             needs_unsigned: false,
             needs_tinyint: false,
             needs_opaque_udf: true,
@@ -369,7 +391,10 @@ pub fn boundary_cases(caps: DialectCapabilities) -> Vec<DiffCase> {
                 && (!s.needs_tinyint || caps.supports_tinyint)
                 && (!s.needs_opaque_udf || caps.supports_opaque_udf)
         })
-        .map(|s| DiffCase::new(s.name, s.sql))
+        .map(|s| match s.order {
+            RowOrder::Ordered => DiffCase::ordered(s.name, s.sql),
+            RowOrder::Bag => DiffCase::new(s.name, s.sql),
+        })
         .collect()
 }
 
@@ -553,9 +578,11 @@ fn default_select_cols(table: &str) -> &'static str {
 }
 
 #[allow(clippy::too_many_lines)]
-fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
+fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> (String, bool) {
     const TABLES: &[&str] = &["t_ints", "t_floats", "t_mixed", "t_right", "t_empty"];
-    match rng.gen_range(13) {
+    let arm = rng.gen_range(13);
+    let ordered = arm == 7;
+    let sql = match arm {
         // 0: Filter(Scan)
         0 => {
             let tbl = rng.choose(TABLES).copied().unwrap_or("t_mixed");
@@ -778,7 +805,8 @@ fn gen_single_fuzz_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
                 format!("SELECT i64, (i64 + i64) AS d FROM t_ints WHERE {pred}")
             }
         }
-    }
+    };
+    (sql, ordered)
 }
 
 /// Generate `count` deterministic SQL queries from `seed`, parameterized by `caps`.
@@ -786,8 +814,13 @@ pub fn generate_fuzz_cases(caps: DialectCapabilities, seed: u64, count: usize) -
     let mut rng = Rng::new(seed);
     let mut cases = Vec::with_capacity(count);
     for idx in 0..count {
-        let sql = gen_single_fuzz_query(&mut rng, caps);
-        cases.push(DiffCase::new(format!("fuzz_s{seed}_{idx}"), sql));
+        let (sql, ordered) = gen_single_fuzz_query(&mut rng, caps);
+        let name = format!("fuzz_s{seed}_{idx}");
+        cases.push(if ordered {
+            DiffCase::ordered(name, sql)
+        } else {
+            DiffCase::new(name, sql)
+        });
     }
     cases
 }
@@ -807,8 +840,9 @@ fn gen_chaos_cmp(rng: &mut Rng) -> &'static str {
 }
 
 #[allow(clippy::too_many_lines)]
-fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
-    match rng.gen_range(16) {
+fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> (String, bool) {
+    let mut ordered = false;
+    let sql = match rng.gen_range(16) {
         // 0: NOT IN / IN with NULLs and subqueries
         0 => match rng.gen_range(4) {
             0 => "SELECT k, s FROM t_mixed WHERE k NOT IN (SELECT k FROM t_right)".to_owned(),
@@ -883,7 +917,10 @@ fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
         6 => match rng.gen_range(5) {
             0 => "SELECT a.id AS id1, b.id AS id2, a.f64 FROM t_floats a INNER JOIN t_floats b ON a.f64 = b.f64".to_owned(),
             1 => "SELECT f64, COUNT(*) AS cnt FROM t_floats GROUP BY f64".to_owned(),
-            2 => "SELECT DISTINCT f32 FROM t_floats ORDER BY f32 DESC NULLS FIRST".to_owned(),
+            2 => {
+                ordered = true;
+                "SELECT DISTINCT f32 FROM t_floats ORDER BY f32 DESC NULLS FIRST".to_owned()
+            }
             3 => "SELECT f64 FROM t_floats UNION SELECT f64 FROM t_floats".to_owned(),
             _ => "SELECT f64 FROM t_floats INTERSECT SELECT f64 FROM t_floats WHERE id <= 8"
                 .to_owned(),
@@ -902,7 +939,10 @@ fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
             0 => "SELECT b, SUM(d) AS sd, MIN(d) AS md, MAX(d) AS xd FROM t_mixed GROUP BY b"
                 .to_owned(),
             1 => "SELECT k, d + CAST(1.50 AS DECIMAL(10, 2)) AS c1 FROM t_mixed WHERE d IS NOT NULL AND d >= CAST(0.00 AS DECIMAL(10, 2))".to_owned(),
-            _ => "SELECT k, d FROM t_mixed WHERE d <> CAST(1.00 AS DECIMAL(10, 2)) ORDER BY d DESC NULLS LAST".to_owned(),
+            _ => {
+                ordered = true;
+                "SELECT k, d FROM t_mixed WHERE d <> CAST(1.00 AS DECIMAL(10, 2)) ORDER BY d DESC NULLS LAST".to_owned()
+            }
         },
         // 9: INTERSECT / EXCEPT / UNION (ALL and DISTINCT)
         9 => {
@@ -917,10 +957,13 @@ fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
             format!("SELECT k FROM t_mixed {op} SELECT k FROM t_right")
         }
         // 10: DISTINCT ON
-        10 => match rng.gen_range(2) {
-            0 => "SELECT DISTINCT ON (k) k, v FROM t_right ORDER BY k ASC NULLS LAST, v DESC NULLS LAST".to_owned(),
-            _ => "SELECT DISTINCT ON (b) b, k, s FROM t_mixed ORDER BY b ASC NULLS FIRST, k ASC NULLS LAST".to_owned(),
-        },
+        10 => {
+            ordered = true;
+            match rng.gen_range(2) {
+                0 => "SELECT DISTINCT ON (k) k, v FROM t_right ORDER BY k ASC NULLS LAST, v DESC NULLS LAST".to_owned(),
+                _ => "SELECT DISTINCT ON (b) b, k, s FROM t_mixed ORDER BY b ASC NULLS FIRST, k ASC NULLS LAST".to_owned(),
+            }
+        }
         // 11: WINDOW functions with outer WHERE / LIMIT
         11 => match rng.gen_range(4) {
             0 => "SELECT k, v, rn FROM (SELECT k, v, ROW_NUMBER() OVER (PARTITION BY k ORDER BY v ASC NULLS LAST) AS rn FROM t_right) w WHERE rn = 1".to_owned(),
@@ -936,6 +979,7 @@ fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
         },
         // 13: LIMIT 0 / OFFSET / ORDER BY NULLS FIRST/LAST
         13 => {
+            ordered = true;
             let lim = match rng.gen_range(3) {
                 0 => 0,
                 1 => 1,
@@ -964,7 +1008,8 @@ fn gen_chaos_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
                 "SELECT k, b FROM t_mixed WHERE (b OR NOT b) AND ((k {cmp} 2) OR k IS NULL)"
             )
         }
-    }
+    };
+    (sql, ordered)
 }
 
 /// Generate `count` adversarial SQL queries targeting known SQL optimizer minefields
@@ -974,10 +1019,13 @@ pub fn generate_chaos_cases(caps: DialectCapabilities, seed: u64, count: usize) 
     let mut rng = Rng::new(seed);
     let mut cases = Vec::with_capacity(count);
     for idx in 0..count {
-        cases.push(DiffCase::new(
-            format!("chaos_s{seed}_{idx}"),
-            gen_chaos_query(&mut rng, caps),
-        ));
+        let (sql, ordered) = gen_chaos_query(&mut rng, caps);
+        let name = format!("chaos_s{seed}_{idx}");
+        cases.push(if ordered {
+            DiffCase::ordered(name, sql)
+        } else {
+            DiffCase::new(name, sql)
+        });
     }
     cases
 }
@@ -1011,8 +1059,10 @@ fn gen_error_free_float_expr(
     }
 }
 
-fn gen_error_free_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
-    match rng.gen_range(10) {
+fn gen_error_free_query(rng: &mut Rng, caps: DialectCapabilities) -> (String, bool) {
+    let arm = rng.gen_range(10);
+    let ordered = arm == 9;
+    let sql = match arm {
         // 0: IEEE-754 float arithmetic (including / 0.0 when non-trapping)
         0 => {
             let e1 =
@@ -1109,7 +1159,8 @@ fn gen_error_free_query(rng: &mut Rng, caps: DialectCapabilities) -> String {
             let off = rng.gen_range(2);
             format!("SELECT id, f64 FROM t_floats ORDER BY f64 ASC NULLS LAST, id ASC LIMIT {lim} OFFSET {off}")
         }
-    }
+    };
+    (sql, ordered)
 }
 
 /// Generate `count` SQL queries designed to exercise `Plan.errorFree == true` soundness
@@ -1123,10 +1174,13 @@ pub fn generate_error_free_cases(
     let mut rng = Rng::new(seed);
     let mut cases = Vec::with_capacity(count);
     for idx in 0..count {
-        cases.push(DiffCase::new(
-            format!("error_free_s{seed}_{idx}"),
-            gen_error_free_query(&mut rng, caps),
-        ));
+        let (sql, ordered) = gen_error_free_query(&mut rng, caps);
+        let name = format!("error_free_s{seed}_{idx}");
+        cases.push(if ordered {
+            DiffCase::ordered(name, sql)
+        } else {
+            DiffCase::new(name, sql)
+        });
     }
     cases
 }
@@ -1681,7 +1735,7 @@ pub fn targeted_optimizer_bug_probes(caps: DialectCapabilities) -> Vec<DiffCase>
 /// The 8 synthetic TPC-H smoke queries (`Q1`, `Q3`, `Q5`, `Q6`, `Q10`, `Q12`, `Q14`, `Q19`).
 #[allow(clippy::too_many_lines)]
 pub fn tpch_smoke_queries() -> Vec<DiffCase> {
-    let specs: &[(&str, &str)] = &[
+    let specs: &[(&str, &str, bool)] = &[
         (
             "Q1",
             "SELECT l_returnflag, l_linestatus, SUM(l_quantity) AS sum_qty, \
@@ -1690,6 +1744,7 @@ pub fn tpch_smoke_queries() -> Vec<DiffCase> {
              WHERE l_shipdate <= DATE '1998-09-02' \
              GROUP BY l_returnflag, l_linestatus \
              ORDER BY l_returnflag, l_linestatus",
+            true,
         ),
         (
             "Q3",
@@ -1704,6 +1759,7 @@ pub fn tpch_smoke_queries() -> Vec<DiffCase> {
              GROUP BY l.l_orderkey, o.o_orderdate, o.o_shippriority \
              ORDER BY revenue DESC, o.o_orderdate ASC \
              LIMIT 10",
+            false,
         ),
         (
             "Q5",
@@ -1719,6 +1775,7 @@ pub fn tpch_smoke_queries() -> Vec<DiffCase> {
                AND o.o_orderdate < DATE '1995-01-01' \
              GROUP BY n.n_name \
              ORDER BY revenue DESC",
+            false,
         ),
         (
             "Q6",
@@ -1728,6 +1785,7 @@ pub fn tpch_smoke_queries() -> Vec<DiffCase> {
                AND l_shipdate < DATE '1995-01-01' \
                AND l_discount >= 0.05 AND l_discount <= 0.07 \
                AND l_quantity < 24",
+            false,
         ),
         (
             "Q10",
@@ -1743,6 +1801,7 @@ pub fn tpch_smoke_queries() -> Vec<DiffCase> {
              GROUP BY c.c_custkey, c.c_name, c.c_acctbal, n.n_name \
              ORDER BY revenue DESC \
              LIMIT 20",
+            false,
         ),
         (
             "Q12",
@@ -1758,6 +1817,7 @@ pub fn tpch_smoke_queries() -> Vec<DiffCase> {
                AND l.l_receiptdate < DATE '1995-01-01' \
              GROUP BY l.l_shipmode \
              ORDER BY l.l_shipmode",
+            true,
         ),
         (
             "Q14",
@@ -1767,6 +1827,7 @@ pub fn tpch_smoke_queries() -> Vec<DiffCase> {
              INNER JOIN part p ON l.l_partkey = p.p_partkey \
              WHERE l.l_shipdate >= DATE '1995-09-01' \
                AND l.l_shipdate < DATE '1995-10-01'",
+            false,
         ),
         (
             "Q19",
@@ -1785,12 +1846,19 @@ pub fn tpch_smoke_queries() -> Vec<DiffCase> {
                     AND p.p_size >= 1 AND p.p_size <= 10 \
                     AND (l.l_shipmode = 'AIR' OR l.l_shipmode = 'AIR REG') \
                     AND l.l_shipinstruct = 'DELIVER IN PERSON')",
+            false,
         ),
     ];
 
     specs
         .iter()
-        .map(|(name, sql)| DiffCase::new(*name, *sql))
+        .map(|(name, sql, ordered)| {
+            if *ordered {
+                DiffCase::ordered(*name, *sql)
+            } else {
+                DiffCase::new(*name, *sql)
+            }
+        })
         .collect()
 }
 
@@ -1859,5 +1927,29 @@ mod tests {
             ef.iter()
                 .all(|c| !c.query.contains("UNSIGNED") && !c.query.contains("/ 0.0"))
         );
+    }
+
+    #[test]
+    fn deterministic_order_by_cases_are_marked_ordered() {
+        let boundary = boundary_cases(full_caps());
+        let is_ordered = |name: &str| boundary.iter().find(|c| c.name == name).map(|c| c.ordered);
+        assert_eq!(is_ordered("float64_order_limit"), Some(true));
+        assert_eq!(is_ordered("decimal128_cmp"), Some(true));
+        assert_eq!(is_ordered("timestamp_cmp"), Some(true));
+        assert_eq!(is_ordered("all_floats_scan"), Some(false));
+
+        let tpch = tpch_smoke_queries();
+        let tpch_ordered = |name: &str| tpch.iter().find(|c| c.name == name).map(|c| c.ordered);
+        assert_eq!(tpch_ordered("Q1"), Some(true));
+        assert_eq!(tpch_ordered("Q12"), Some(true));
+        assert_eq!(tpch_ordered("Q3"), Some(false));
+        assert_eq!(tpch_ordered("Q5"), Some(false));
+
+        let fuzz = generate_fuzz_cases(full_caps(), 42, 100);
+        assert!(
+            fuzz.iter()
+                .any(|c| c.ordered && c.query.contains("ORDER BY"))
+        );
+        assert!(fuzz.iter().any(|c| !c.ordered));
     }
 }

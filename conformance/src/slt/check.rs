@@ -161,20 +161,36 @@ pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) ->
     }
     let values = order(rows, record.sort);
     let n = values.len();
-    if hash_threshold == 0 || u64::try_from(n).is_ok_and(|n| n <= hash_threshold) {
-        if values == record.expected {
-            Status::Pass
-        } else {
-            wrong(values)
-        }
-    } else {
+    let over_threshold = hash_threshold > 0 && u64::try_from(n).is_ok_and(|n| n > hash_threshold);
+    let labeled_hash = record.hash_label.is_some()
+        && record.expected.len() == 1
+        && record
+            .expected
+            .first()
+            .is_some_and(|line| is_hash_line(line));
+    if over_threshold || labeled_hash {
         let line = format!("{n} values hashing to {}", hash(&values));
         if record.expected == [line.as_str()] {
             Status::Pass
         } else {
             wrong(vec![line])
         }
+    } else if values == record.expected {
+        Status::Pass
+    } else {
+        wrong(values)
     }
+}
+
+/// Returns `true` when `line` has the `sqllogictest` hash format `<N> values hashing to <32-hex>`.
+fn is_hash_line(line: &str) -> bool {
+    let Some((count, digest)) = line.split_once(" values hashing to ") else {
+        return false;
+    };
+    !count.is_empty()
+        && count.bytes().all(|b| b.is_ascii_digit())
+        && digest.len() == 32
+        && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// Renders a value of type `ty` under `letter`, or `None` if it is not one. `NULL` is `NULL`;
@@ -327,6 +343,7 @@ mod tests {
             sql: String::new(),
             types: types.to_vec(),
             sort,
+            hash_label: None,
             expected: expected.lines().map(str::to_owned).collect(),
         }
     }
@@ -459,6 +476,33 @@ mod tests {
         );
         assert_eq!(compare(&expected, 0, &r), Status::Pass);
         assert!(matches!(compare(&expected, 8, &r), Status::Fail { .. }));
+    }
+
+    #[test]
+    fn hash_label_hashes_expected_hash_line_even_below_threshold() {
+        let r = result(vec![TypeName::Int], vec![vec![int(1)], vec![int(2)]]);
+        let digest = hash(&["1".to_owned(), "2".to_owned()]);
+        let hashed_expected = format!("2 values hashing to {digest}");
+        let mut labeled = record(&[TypeLetter::Integer], SortMode::NoSort, &hashed_expected);
+        labeled.hash_label = Some("lbl".to_owned());
+
+        // Below threshold (and even with threshold 0), a labeled query with a hash line is hashed.
+        assert_eq!(compare(&labeled, 0, &r), Status::Pass);
+        assert_eq!(compare(&labeled, 8, &r), Status::Pass);
+
+        // Wrong hash fails cleanly.
+        let mut bad = record(
+            &[TypeLetter::Integer],
+            SortMode::NoSort,
+            "2 values hashing to 00000000000000000000000000000000",
+        );
+        bad.hash_label = Some("lbl".to_owned());
+        assert!(matches!(compare(&bad, 8, &r), Status::Fail { .. }));
+
+        // Labeled query with literal expected lines below threshold still compares literally.
+        let mut literal = record(&[TypeLetter::Integer], SortMode::NoSort, "1\n2");
+        literal.hash_label = Some("lbl".to_owned());
+        assert_eq!(compare(&literal, 8, &r), Status::Pass);
     }
 
     #[test]

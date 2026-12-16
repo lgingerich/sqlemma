@@ -2919,6 +2919,84 @@ private theorem aggFilterBag_dropRight {a b : Schema D}
     refine Multiset.filter_congr fun xy _ => ?_
     simp only [Function.comp_apply, row_get_inl_eq_takeLeft c' xy]
 
+/-- Mapping a bag through `f : Row D s → Row D s'` preserves `evalAggCall`
+whenever `f` commutes with `aggFilterBag`, `argCols`, and `cmpRows`. -/
+theorem evalAggCall_map (env : D.Env) {s s' args : Schema D} {r : D.Ty}
+    (f : Row D s → Row D s') (op : D.AggOp args r) (dist : Bool)
+    (argCols : Cols s args) (argCols' : Cols s' args)
+    (flt : Option (Col s D.boolTy)) (flt' : Option (Col s' D.boolTy))
+    (ord : List (SortKey s)) (ord' : List (SortKey s'))
+    (b : Bag D s)
+    (hfg : (aggFilterBag flt b).map f = aggFilterBag flt' (b.map f))
+    (hsel : ∀ row : Row D s, row.select argCols = (f row).select argCols')
+    (hcmp : ∀ x y : Row D s, cmpRows ord x y = cmpRows ord' (f x) (f y)) :
+    evalAggCall env ⟨args, op, argCols, dist, flt, ord⟩ b =
+      evalAggCall env ⟨args, op, argCols', dist, flt', ord'⟩ (b.map f) := by
+  have harglists :
+      aggArgLists ⟨args, op, argCols, dist, flt, ord⟩ (aggFilterBag flt b) =
+      aggArgLists ⟨args, op, argCols', dist, flt', ord'⟩ (aggFilterBag flt' (b.map f)) := by
+    rw [← hfg]
+    set fg := aggFilterBag flt b
+    have hmap_sel : fg.map (·.select argCols) = (fg.map f).map (·.select argCols') := by
+      rw [Multiset.map_map]; congr 1; funext row; exact hsel row
+    ext xs
+    cases dist
+    · simp only [aggArgLists, Bool.false_eq_true, ↓reduceIte, Set.mem_ofPred_eq]
+      constructor
+      · rintro ⟨l, hl_eq, hl_pw, rfl⟩
+        refine ⟨l.map f, ?_, ?_, ?_⟩
+        · rw [← hl_eq]; rfl
+        · exact List.pairwise_map.mpr (hl_pw.imp fun hxy => by simpa only [← hcmp] using hxy)
+        · rw [List.map_map]; exact List.map_congr_left fun row _ => hsel row
+      · rintro ⟨l', hl'_eq, hl'_pw, rfl⟩
+        obtain ⟨l₀, hl₀⟩ := Quotient.exists_rep fg
+        have hperm : (l₀.map f).Perm l' := by
+          rw [← Multiset.coe_eq_coe]
+          have hl₀' : (l₀ : Bag D s) = fg := hl₀
+          have h1 : ((l₀.map f : List (Row D s')) : Bag D s') = (l₀ : Bag D s).map f := rfl
+          rw [h1, hl₀', hl'_eq]
+        obtain ⟨l, hpl, hl_map⟩ := list_map_perm_lift f l₀ l' hperm
+        refine ⟨l, (Multiset.coe_eq_coe.mpr hpl).trans hl₀, ?_, ?_⟩
+        · rw [← hl_map, List.pairwise_map] at hl'_pw
+          exact hl'_pw.imp fun hxy => by simpa only [hcmp] using hxy
+        · rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
+    · simp only [aggArgLists, ↓reduceIte, Set.mem_ofPred_eq]
+      constructor
+      · rintro ⟨l, hl_mem, hl_pw, hl_rep, rfl⟩
+        refine ⟨l.map f, ?_, ?_, ?_, ?_⟩
+        · intro x hx
+          obtain ⟨row, hrow, rfl⟩ := List.mem_map.mp hx
+          exact Multiset.mem_map_of_mem f (hl_mem row hrow)
+        · exact List.pairwise_map.mpr (hl_pw.imp fun hxy => by simpa only [← hcmp] using hxy)
+        · rw [← hmap_sel]
+          have : (l.map f).map (·.select argCols') = l.map (·.select argCols) := by
+            rw [List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
+          rwa [this]
+        · rw [List.map_map]; exact List.map_congr_left fun row _ => hsel row
+      · rintro ⟨l', hl'_mem, hl'_pw, hl'_rep, rfl⟩
+        have hlft : ∀ (ys : List (Row D s')), (∀ y ∈ ys, y ∈ fg.map f) →
+            ∃ l : List (Row D s), (∀ row ∈ l, row ∈ fg) ∧ l.map f = ys := by
+          intro ys hys
+          induction ys with
+          | nil => exact ⟨[], (fun _ h => by cases h), rfl⟩
+          | cons y ys ih =>
+            obtain ⟨row, hrow, rfl⟩ := Multiset.mem_map.mp (hys y List.mem_cons_self)
+            obtain ⟨l, hl, hmap⟩ := ih fun z hz => hys z (List.mem_cons_of_mem _ hz)
+            refine ⟨row :: l, fun w hw => ?_, by simp only [List.map_cons, hmap]⟩
+            cases List.mem_cons.mp hw with
+            | inl heq => subst heq; exact hrow
+            | inr hmem => exact hl w hmem
+        obtain ⟨l, hl_mem, hl_map⟩ := hlft l' hl'_mem
+        refine ⟨l, hl_mem, ?_, ?_, ?_⟩
+        · rw [← hl_map, List.pairwise_map] at hl'_pw
+          exact hl'_pw.imp fun hxy => by simpa only [hcmp] using hxy
+        · rw [hmap_sel]
+          have : l.map (·.select argCols) = l'.map (·.select argCols') := by
+            rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => hsel row
+          rwa [this]
+        · rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
+  simp only [evalAggCall, harglists]
+
 /-- `evalAggCall` on `grp` equals `evalAggCall` of `call'` on `grp.map rowTakeLeft`
 when `AggCall.dropRightOpt call = some call'`. -/
 private theorem evalAggCall_dropRightOpt (env : D.Env) {a b : Schema D} {r : D.Ty}
@@ -2927,80 +3005,9 @@ private theorem evalAggCall_dropRightOpt (env : D.Env) {a b : Schema D} {r : D.T
     evalAggCall env call grp = evalAggCall env call' (grp.map rowTakeLeft) := by
   simp only [AggCall.dropRightOpt, Option.bind_eq_some_iff, Option.map_eq_some_iff] at hcall
   obtain ⟨argCols', hargs, flt', hflt, ord', hord, rfl⟩ := hcall
-  have hfg : (aggFilterBag call.filter grp).map rowTakeLeft =
-      aggFilterBag flt' (grp.map rowTakeLeft) := aggFilterBag_dropRight hflt grp
-  have harglists : aggArgLists call (aggFilterBag call.filter grp) =
-      aggArgLists { args := call.args, op := call.op, argCols := argCols',
-                    distinct := call.distinct, filter := flt', order := ord' }
-                  (aggFilterBag flt' (grp.map rowTakeLeft)) := by
-    rw [← hfg]
-    set fg := aggFilterBag call.filter grp
-    have hsel : ∀ xy : Row D (a ++ b), xy.select call.argCols = (rowTakeLeft xy).select argCols' :=
-      row_select_dropRightOpt hargs
-    have hcmp : ∀ x y : Row D (a ++ b),
-        cmpRows call.order x y = cmpRows ord' (rowTakeLeft x) (rowTakeLeft y) :=
-      cmpRows_dropRightListOpt hord
-    have hmap_sel : fg.map (·.select call.argCols) = (fg.map rowTakeLeft).map (·.select argCols') := by
-      rw [Multiset.map_map]; congr 1; funext xy; exact hsel xy
-    ext xs
-    simp only [aggArgLists]
-    split_ifs with hdist
-    · simp only [Set.mem_ofPred_eq]
-      constructor
-      · rintro ⟨l, hl_mem, hl_pw, hl_rep, rfl⟩
-        refine ⟨l.map rowTakeLeft, ?_, ?_, ?_, ?_⟩
-        · intro x hx
-          obtain ⟨xy, hxy, rfl⟩ := List.mem_map.mp hx
-          exact Multiset.mem_map_of_mem rowTakeLeft (hl_mem xy hxy)
-        · exact List.pairwise_map.mpr (hl_pw.imp fun hxy => by simpa only [← hcmp] using hxy)
-        · rw [← hmap_sel]
-          have : (l.map rowTakeLeft).map (·.select argCols') = l.map (·.select call.argCols) := by
-            rw [List.map_map]; exact List.map_congr_left fun xy _ => (hsel xy).symm
-          rwa [this]
-        · rw [List.map_map]; exact List.map_congr_left fun xy _ => hsel xy
-      · rintro ⟨l', hl'_mem, hl'_pw, hl'_rep, rfl⟩
-        have hlft : ∀ (ys : List (Row D a)), (∀ y ∈ ys, y ∈ fg.map rowTakeLeft) →
-            ∃ l : List (Row D (a ++ b)), (∀ xy ∈ l, xy ∈ fg) ∧ l.map rowTakeLeft = ys := by
-          intro ys hys
-          induction ys with
-          | nil => exact ⟨[], (fun _ h => by cases h), rfl⟩
-          | cons y ys ih =>
-            obtain ⟨xy, hxy, rfl⟩ := Multiset.mem_map.mp (hys y List.mem_cons_self)
-            obtain ⟨l, hl, hmap⟩ := ih fun z hz => hys z (List.mem_cons_of_mem _ hz)
-            refine ⟨xy :: l, fun w hw => ?_, by simp only [List.map_cons, hmap]⟩
-            cases List.mem_cons.mp hw with
-            | inl heq => subst heq; exact hxy
-            | inr hmem => exact hl w hmem
-        obtain ⟨l, hl_mem, hl_map⟩ := hlft l' hl'_mem
-        refine ⟨l, hl_mem, ?_, ?_, ?_⟩
-        · rw [← hl_map, List.pairwise_map] at hl'_pw
-          exact hl'_pw.imp fun hxy => by simpa only [hcmp] using hxy
-        · rw [hmap_sel]
-          have : l.map (·.select call.argCols) = l'.map (·.select argCols') := by
-            rw [← hl_map, List.map_map]; exact List.map_congr_left fun xy _ => hsel xy
-          rwa [this]
-        · rw [← hl_map, List.map_map]; exact List.map_congr_left fun xy _ => (hsel xy).symm
-    · simp only [Set.mem_ofPred_eq]
-      constructor
-      · rintro ⟨l, hl_eq, hl_pw, rfl⟩
-        refine ⟨l.map rowTakeLeft, ?_, ?_, ?_⟩
-        · rw [← hl_eq]; rfl
-        · exact List.pairwise_map.mpr (hl_pw.imp fun hxy => by simpa only [← hcmp] using hxy)
-        · rw [List.map_map]; exact List.map_congr_left fun xy _ => hsel xy
-      · rintro ⟨l', hl'_eq, hl'_pw, rfl⟩
-        obtain ⟨l₀, hl₀⟩ := Quotient.exists_rep fg
-        have hperm : (l₀.map rowTakeLeft).Perm l' := by
-          rw [← Multiset.coe_eq_coe]
-          have hl₀' : (l₀ : Bag D (a ++ b)) = fg := hl₀
-          have h1 : ((l₀.map rowTakeLeft : List (Row D a)) : Bag D a) =
-              (l₀ : Bag D (a ++ b)).map rowTakeLeft := rfl
-          rw [h1, hl₀', hl'_eq]
-        obtain ⟨l, hpl, hl_map⟩ := list_map_perm_lift rowTakeLeft l₀ l' hperm
-        refine ⟨l, (Multiset.coe_eq_coe.mpr hpl).trans hl₀, ?_, ?_⟩
-        · rw [← hl_map, List.pairwise_map] at hl'_pw
-          exact hl'_pw.imp fun hxy => by simpa only [hcmp] using hxy
-        · rw [← hl_map, List.map_map]; exact List.map_congr_left fun xy _ => (hsel xy).symm
-  simp only [evalAggCall, harglists]
+  exact evalAggCall_map env rowTakeLeft call.op call.distinct call.argCols argCols'
+    call.filter flt' call.order ord' grp (aggFilterBag_dropRight hflt grp)
+    (row_select_dropRightOpt hargs) (cmpRows_dropRightListOpt hord)
 
 /-- `evalAggCalls` on `grp` equals `evalAggCalls` of `aggs'` on `grp.map rowTakeLeft`. -/
 private theorem evalAggCalls_dropRightOpt (env : D.Env) {a b : Schema D} :

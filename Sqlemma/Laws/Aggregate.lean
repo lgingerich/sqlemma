@@ -1127,83 +1127,12 @@ private theorem aggFilterBag_mapCols {s s' : Schema D} (proj : Cols s s')
 /-- `evalAggCall` on `b.map (·.select proj)` equals `evalAggCall` of `c.mapCols proj` on `b`. -/
 private theorem evalAggCall_mapCols (env : D.Env) {s s' : Schema D} {r : D.Ty}
     (proj : Cols s s') (c : AggCall D s' r) (b : Bag D s) :
-    evalAggCall env c (b.map (·.select proj)) = evalAggCall env (c.mapCols proj) b := by
-  have hfg : aggFilterBag c.filter (b.map (·.select proj)) =
-      (aggFilterBag (c.mapCols proj).filter b).map (·.select proj) :=
-    aggFilterBag_mapCols proj c.filter b
-  have harg : aggArgLists c (aggFilterBag c.filter (b.map (·.select proj))) =
-      aggArgLists (c.mapCols proj) (aggFilterBag (c.mapCols proj).filter b) := by
-    rw [hfg]
-    set fg := aggFilterBag (c.mapCols proj).filter b
-    have hsel : ∀ row : Row D s, (row.select proj).select c.argCols = row.select (c.argCols.map proj.get) :=
-      row_select_select proj c.argCols
-    have hcmp : ∀ x y : Row D s,
-        cmpRows c.order (x.select proj) (y.select proj) = cmpRows (c.order.map (SortKey.mapCols proj)) x y :=
-      cmpRows_mapCols proj c.order
-    have hmap_sel : (fg.map (·.select proj)).map (·.select c.argCols) =
-        fg.map (·.select (c.argCols.map proj.get)) := by
-      rw [Multiset.map_map]; congr 1; funext row; exact hsel row
-    ext xs
-    cases hdist : c.distinct
-    · simp only [aggArgLists, AggCall.mapCols, hdist, Bool.false_eq_true, ↓reduceIte,
-        Set.mem_ofPred_eq]
-      constructor
-      · rintro ⟨l', hl'_eq, hl'_pw, rfl⟩
-        obtain ⟨l₀, hl₀⟩ := Quotient.exists_rep fg
-        have hperm : (l₀.map (·.select proj)).Perm l' := by
-          rw [← Multiset.coe_eq_coe]
-          have hl₀' : (l₀ : Bag D s) = fg := hl₀
-          have h1 : ((l₀.map (·.select proj) : List (Row D s')) : Bag D s') =
-              (l₀ : Bag D s).map (·.select proj) := rfl
-          rw [h1, hl₀', hl'_eq]
-        obtain ⟨l, hpl, hl_map⟩ := list_map_perm_lift (·.select proj) l₀ l' hperm
-        refine ⟨l, (Multiset.coe_eq_coe.mpr hpl).trans hl₀, ?_, ?_⟩
-        · rw [← hl_map, List.pairwise_map] at hl'_pw
-          exact hl'_pw.imp fun hxy => by simpa only [hcmp] using hxy
-        · rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => hsel row
-      · rintro ⟨l, hl_eq, hl_pw, rfl⟩
-        refine ⟨l.map (·.select proj), ?_, ?_, ?_⟩
-        · rw [← hl_eq]; rfl
-        · exact List.pairwise_map.mpr (hl_pw.imp fun hxy => by simpa only [← hcmp] using hxy)
-        · rw [List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
-    · simp only [aggArgLists, AggCall.mapCols, hdist, ↓reduceIte, Set.mem_ofPred_eq]
-      constructor
-      · rintro ⟨l', hl'_mem, hl'_pw, hl'_rep, rfl⟩
-        have hlft : ∀ (ys : List (Row D s')), (∀ y ∈ ys, y ∈ fg.map (·.select proj)) →
-            ∃ l : List (Row D s), (∀ row ∈ l, row ∈ fg) ∧ l.map (·.select proj) = ys := by
-          intro ys hys
-          induction ys with
-          | nil => exact ⟨[], (fun _ h => by cases h), rfl⟩
-          | cons y ys ih =>
-            obtain ⟨row, hrow, rfl⟩ := Multiset.mem_map.mp (hys y List.mem_cons_self)
-            obtain ⟨l, hl, hmap⟩ := ih fun z hz => hys z (List.mem_cons_of_mem _ hz)
-            refine ⟨row :: l, fun w hw => ?_, by simp only [List.map_cons, hmap]⟩
-            cases List.mem_cons.mp hw with
-            | inl heq => subst heq; exact hrow
-            | inr hmem => exact hl w hmem
-        obtain ⟨l, hl_mem, hl_map⟩ := hlft l' hl'_mem
-        refine ⟨l, hl_mem, ?_, ?_, ?_⟩
-        · rw [← hl_map, List.pairwise_map] at hl'_pw
-          exact hl'_pw.imp fun hxy => by simpa only [hcmp] using hxy
-        · rw [← hmap_sel]
-          have : l.map (·.select (c.argCols.map proj.get)) = l'.map (·.select c.argCols) := by
-            rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
-          rwa [this]
-        · rw [← hl_map, List.map_map]; exact List.map_congr_left fun row _ => hsel row
-      · rintro ⟨l, hl_mem, hl_pw, hl_rep, rfl⟩
-        refine ⟨l.map (·.select proj), ?_, ?_, ?_, ?_⟩
-        · intro x hx
-          obtain ⟨row, hrow, rfl⟩ := List.mem_map.mp hx
-          exact Multiset.mem_map_of_mem (·.select proj) (hl_mem row hrow)
-        · exact List.pairwise_map.mpr (hl_pw.imp fun hxy => by simpa only [← hcmp] using hxy)
-        · rw [hmap_sel]
-          have : (l.map (·.select proj)).map (·.select c.argCols) =
-              l.map (·.select (c.argCols.map proj.get)) := by
-            rw [List.map_map]; exact List.map_congr_left fun row _ => hsel row
-          rwa [this]
-        · rw [List.map_map]; exact List.map_congr_left fun row _ => (hsel row).symm
-  simp only [evalAggCall, harg, AggCall.mapCols]
-  rfl
+    evalAggCall env c (b.map (·.select proj)) = evalAggCall env (c.mapCols proj) b :=
+  (evalAggCall_map env (·.select proj) c.op c.distinct (c.argCols.map proj.get) c.argCols
+    (c.filter.map proj.get) c.filter (c.order.map (SortKey.mapCols proj)) c.order b
+    (aggFilterBag_mapCols proj c.filter b).symm
+    (fun row => (row_select_select proj c.argCols row).symm)
+    (fun x y => (cmpRows_mapCols proj c.order x y).symm)).symm
 
 /-- `evalAggCalls` on `b.map (·.select proj)` equals `evalAggCalls` of `aggs.mapCols proj` on `b`. -/
 private theorem evalAggCalls_mapCols (env : D.Env) {s s' : Schema D} (proj : Cols s s') :

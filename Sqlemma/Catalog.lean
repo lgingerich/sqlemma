@@ -227,7 +227,8 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"subqueryToDepJoin", .decorrelate, subqueryToDepJoin⟩
   , ⟨"depJoinToJoin", .decorrelate, depJoinToJoin⟩
   , ⟨"singleToLeft", .decorrelate, singleToLeft C⟩
-  , ⟨"antiNAToAnti", .decorrelate, antiNAToAnti⟩
+  , ⟨"antiNAToAnti", .decorrelate, antiNAToAnti C⟩
+  , ⟨"iteTrueFalseCond", .alwaysWin, iteTrueFalseCond⟩
   , ⟨"quantFilterToJoin", .decorrelate, quantFilterToJoin⟩
   , ⟨"depJoinFilter", .decorrelate, depJoinFilter⟩
   , ⟨"depJoinProject", .decorrelate, depJoinProject⟩

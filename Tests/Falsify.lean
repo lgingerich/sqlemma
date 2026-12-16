@@ -353,6 +353,7 @@ def registered : List (String × Guarantee) :=
   , ("singleToLeft", .equiv), ("singleToLeft", .refinesRemoveErr)
   , ("singleToLeft@lhs", .equiv), ("singleToLeft@lhs", .refinesRemoveErr)
   , ("antiNAToAnti", .equiv), ("antiNAToAnti@lhs", .equiv)
+  , ("iteTrueFalseCond", .equiv)
   , ("quantFilterToJoin", .equiv), ("quantFilterToJoin", .refines)
   , ("quantFilterToJoin@lhs", .equiv), ("quantFilterToJoin@lhs", .refines)
   , ("depJoinFilter", .equiv), ("depJoinFilter@lhs", .equiv)
@@ -634,7 +635,9 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .project (.letRec true scanA (.values .nil) (.relRef .here)) (.cons c0 .nil)⟩
     -- Column projections on inner-join inputs: `projectPullJoinLeft`, `projectPullJoinRight`.
   , ⟨_, .join .inner (.project scanA (.cons c0 .nil)) scanA (bool true)⟩
-  , ⟨_, .join .inner scanA (.project scanA (.cons c0 .nil)) (bool true)⟩ ]
+  , ⟨_, .join .inner scanA (.project scanA (.cons c0 .nil)) (bool true)⟩
+    -- `CASE WHEN e THEN TRUE ELSE FALSE END` in filter/join: `iteTrueFalseCond`.
+  , ⟨_, .filter scanA (.ite isOne (bool true) (bool false))⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

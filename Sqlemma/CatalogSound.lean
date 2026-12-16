@@ -141,7 +141,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   -- Filter
   · exact filterSplit_sound
   · exact filterMerge_sound
@@ -206,6 +206,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact depJoinToJoin_sound
   · exact singleToLeft_sound
   · exact antiNAToAnti_sound
+  · exact iteTrueFalseCond_sound
   · exact quantFilterToJoin_sound
   · exact depJoinFilter_sound
   · exact depJoinProject_sound

@@ -67,13 +67,29 @@ def singleToLeft (C : List (Constraint D)) : Rule D
     some (.join .left l r c, if r.atMostOneRow C then .equiv else .refinesRemoveErr)
   | _, _, _ => none
 
+/-- Non-`NULL` variables of a joined row `a ++ b` given the statically non-`NULL`
+columns `nl` of the left input and `nr` of the right input. -/
+def joinNotNullVars {Γ : Ctx D} {a b : Schema D} (nl : ColSet a) (nr : ColSet b) :
+    {t : D.Ty} → Var (.row (a ++ b) :: Γ) t → Bool
+  | _, .here col =>
+    match col.split with
+    | .inl ca => nl.contains ca
+    | .inr cb => nr.contains cb
+  | _, .there _ => false
+
 /-- Rewrite an `antiNA` join, dependent or not, to an `anti` join when its
-condition is never `NULL`. Certifies `.equiv` (`antiNAToAnti_sound`). -/
-def antiNAToAnti : Rule D
+condition is never `NULL` on rows of its inputs under constraints `C` (using
+`Plan.notNullColsWith C` on both sides). Certifies `.equiv`
+(`antiNAToAnti_sound`). -/
+def antiNAToAnti (C : List (Constraint D)) : Rule D
   | _, _, .depJoin .antiNA l r c =>
-    if c.notNull (fun _ => false) then some (.depJoin .anti l r c, .equiv) else none
+    if c.notNull (joinNotNullVars (l.notNullColsWith C) (r.notNullColsWith C)) then
+      some (.depJoin .anti l r c, .equiv)
+    else none
   | _, _, .join .antiNA l r c =>
-    if c.notNull (fun _ => false) then some (.join .anti l r c, .equiv) else none
+    if c.notNull (joinNotNullVars (l.notNullColsWith C) (r.notNullColsWith C)) then
+      some (.join .anti l r c, .equiv)
+    else none
   | _, _, _ => none
 
 /-- `filterQuantToDepJoin`, then `depJoinToJoin` on its result: a filter on a
@@ -83,5 +99,25 @@ quantified subquery that does not read the filtered row becomes a `semi` or
 of the two rules' guarantees (`quantFilterToJoin_sound`). -/
 def quantFilterToJoin : Rule D :=
   Rule.andThen filterQuantToDepJoin depJoinToJoin
+
+/-- Whether a `JoinKind` treats `FALSE` and `NULL` identically (testing only
+whether the condition is `TRUE`). Every join kind except `antiNA` and `mark`
+has this property. -/
+def JoinKind.boolOnly : JoinKind → Bool
+  | .antiNA | .mark => false
+  | _ => true
+
+/-- Simplify `CASE WHEN e THEN TRUE ELSE FALSE END` to `e` in a `filter`
+predicate or a `JoinKind.boolOnly` join condition. Unconditionally certifies
+`.equiv` (`iteTrueFalseCond_sound`), cleaning up the `CASE` wrapper introduced
+by `depJoinFilter`. -/
+def iteTrueFalseCond : Rule D
+  | _, _, .filter p (.ite e t f) =>
+    if t.boolLit? = some true && f.boolLit? = some false then some (.filter p e, .equiv) else none
+  | _, _, .join k l r (.ite e t f) =>
+    if k.boolOnly && t.boolLit? = some true && f.boolLit? = some false then
+      some (.join k l r e, .equiv)
+    else none
+  | _, _, _ => none
 
 end Sqlemma

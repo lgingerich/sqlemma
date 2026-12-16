@@ -77,9 +77,9 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (106 verified rules).
+-- All catalog names are unique (107 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 106
+#guard catNames.length = 107
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -324,5 +324,17 @@ private def join3AC_B : Plan P [] [.int, .int] :=
   (.join .left scanA scanB (.eq c0 c1))
   (.project (.join .left scanB scanA (.eq c0 c1))
     (Exprs.ofCols (Cols.swap (D := P) [.int] [.int])))).result = .unknown
+
+-- `NOT IN` vs `NOT EXISTS`: `.unknown` without `NOT NULL` constraints, certified `.equal`
+-- when both columns are `NOT NULL` (via constraint-aware `antiNAToAnti`).
+private def notInPlan : Plan P [] [.int] :=
+  .filter scanA (.not (.quant .any (.scan tB) (.eq (.var (.there (.here .here))) c0)))
+private def notExistsPlan : Plan P [] [.int] :=
+  .filter scanA (.not (.quant .any (.filter (.scan tB) (.eq c0 (.var (.there (.here .here))))) (boolLit true)))
+private def bothNotNull : List (Constraint P) :=
+  [.notNull tA .here, .notNull tB .here]
+
+#guard (checkEquivWithTrace [] 20 notInPlan notExistsPlan).result = .unknown
+#guard (checkEquivWithTrace bothNotNull 20 notInPlan notExistsPlan).result = .equal
 
 end Sqlemma.Tests.Normalize

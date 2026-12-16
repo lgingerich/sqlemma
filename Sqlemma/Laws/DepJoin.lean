@@ -278,24 +278,32 @@ private theorem all_false_eq_not_any_true {b : Schema D} :
     · rfl
 
 /-- Per left row, an `antiNA` join is an `anti` join when its condition is never
+`NULL` on rows actually produced by the left and right inputs. -/
+theorem evalPerLeftRow_antiNA_eq_anti_mem {a b : Schema D} (bl : Bag D a)
+    (right : Row D a → Outcomes (Bag D b)) (p : Row D a → Row D b → Outcomes (Option Bool))
+    (hp : ∀ x ∈ bl, ∀ br, .ok br ∈ right x → ∀ y ∈ br, .ok none ∉ p x y) :
+    evalPerLeftRow .antiNA bl right p = evalPerLeftRow .anti bl right p := by
+  simp only [evalPerLeftRow_eq]
+  refine congrArg (Outcomes.map Multiset.join) (evalBagMap_congr fun x hx => ?_)
+  refine Outcomes.bind_congr_mem fun br hbr => overLists_congr fun ys hys => ?_
+  refine Outcomes.bind_congr_mem fun ms hms => ?_
+  have hnn : ∀ m ∈ ms, m.2 ≠ none := by
+    intro m hm hnone
+    obtain ⟨y, hy_ys, hy⟩ := exists_of_ok_mem_evalListMap ys hms m hm
+    obtain ⟨t, ht, heq⟩ := Outcomes.ok_mem_map.mp hy
+    cases heq
+    have hy_br : y ∈ br := hys ▸ Multiset.mem_coe.mpr hy_ys
+    exact hp x hx br hbr y hy_br (hnone ▸ ht)
+  simp only [DepKind.joinRows, all_false_eq_not_any_true ms hnn]
+  cases ms.any (·.2 == some true) <;> rfl
+
+/-- Per left row, an `antiNA` join is an `anti` join when its condition is never
 `NULL`. -/
 theorem evalPerLeftRow_antiNA_eq_anti {a b : Schema D} (bl : Bag D a)
     (right : Row D a → Outcomes (Bag D b)) (p : Row D a → Row D b → Outcomes (Option Bool))
     (hp : ∀ x y, .ok none ∉ p x y) :
-    evalPerLeftRow .antiNA bl right p = evalPerLeftRow .anti bl right p := by
-  simp only [evalPerLeftRow_eq]
-  refine congrArg (Outcomes.map Multiset.join) (congrArg (evalBagMap bl) (funext fun x => ?_))
-  refine congrArg (Outcomes.bind (right x)) (funext fun br => ?_)
-  refine congrArg (overLists br) (funext fun ys => ?_)
-  refine Outcomes.bind_congr_mem fun ms hms => ?_
-  have hnn : ∀ m ∈ ms, m.2 ≠ none := by
-    intro m hm hnone
-    obtain ⟨y, _, hy⟩ := exists_of_ok_mem_evalListMap ys hms m hm
-    obtain ⟨t, ht, heq⟩ := Outcomes.ok_mem_map.mp hy
-    cases heq
-    exact hp x y (hnone ▸ ht)
-  simp only [DepKind.joinRows, all_false_eq_not_any_true ms hnn]
-  cases ms.any (·.2 == some true) <;> rfl
+    evalPerLeftRow .antiNA bl right p = evalPerLeftRow .anti bl right p :=
+  evalPerLeftRow_antiNA_eq_anti_mem bl right p fun x _ _ _ y _ => hp x y
 
 /-- A condition that is never `NULL` has no `NULL` truth value. -/
 private theorem map_truthOf_ne_none {C : List (Constraint D)} {Γ : Ctx D}
@@ -306,6 +314,29 @@ private theorem map_truthOf_ne_none {C : List (Constraint D)} {Γ : Ctx D}
   cases v with
   | none => exact hc M hM ρ hv
   | some _ => cases heq
+
+/-- On a joined row `Row.append x y` whose left and right columns satisfy
+`nl`/`nr`, `joinNotNullVars nl nr` holds only for non-`NULL` variables. -/
+private theorem lookup_ne_none_of_joinNotNullVars {Γ : Ctx D} {a b : Schema D}
+    {nl : ColSet a} {nr : ColSet b} {x : Row D a} {y : Row D b} (ρ : Valuation D Γ)
+    (hx : ∀ {t : D.Ty} (ca : Col a t), nl.contains ca = true → x.get ca ≠ none)
+    (hy : ∀ {t : D.Ty} (cb : Col b t), nr.contains cb = true → y.get cb ≠ none) :
+    ∀ {t : D.Ty} (v : Var (.row (a ++ b) :: Γ) t),
+      joinNotNullVars nl nr v = true → Valuation.lookup (.row (Row.append x y) ρ) v ≠ none
+  | _, .there _, hv => by cases hv
+  | _, .here col, hv => by
+    simp only [joinNotNullVars] at hv
+    cases hs : col.split with
+    | inl ca =>
+      rw [hs] at hv
+      simp only [Valuation.lookup]
+      rw [← Col.eq_inl_of_split col hs, Row.get_append_inl]
+      exact hx ca hv
+    | inr cb =>
+      rw [hs] at hv
+      simp only [Valuation.lookup]
+      rw [← Col.eq_inr_of_split col hs, Row.get_append_inr]
+      exact hy cb hv
 
 /-- An `antiNA` dependent join equals an `anti` one when its condition is never
 `NULL`. -/
@@ -330,22 +361,47 @@ theorem join_antiNA_anti (C : List (Constraint D)) {Γ : Ctx D} {a b : Schema D}
   congr 1; funext bl br
   exact (evalPerLeftRow_antiNA_eq_anti bl _ _ fun _ _ => map_truthOf_ne_none hc hM _).symm
 
-/-- `antiNAToAnti` is sound: it certifies `.equiv` (`depJoin_antiNA_anti`,
-`join_antiNA_anti`). -/
+/-- `antiNAToAnti C` is sound: it certifies `.equiv` whenever the condition is
+statically non-`NULL` given the non-`NULL` columns of both inputs under `C`. -/
 theorem antiNAToAnti_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
-    (h : antiNAToAnti p = some (q, g)) : Rel g C p q := by
+    (h : antiNAToAnti C p = some (q, g)) : Rel g C p q := by
   unfold antiNAToAnti at h
   split at h
   · split at h
     · rename_i l r c hc
       cases h
-      exact depJoin_antiNA_anti C l r c (Expr.notNull_sound hc)
+      intro M hM ρ
+      change eval M ρ (.depJoin .anti l r c) = eval M ρ (.depJoin .antiNA l r c)
+      simp only [eval]
+      refine Outcomes.bind_congr_mem fun bl hbl => ?_
+      refine (evalPerLeftRow_antiNA_eq_anti_mem bl _ _ fun x hx br hbr y hy => ?_).symm
+      intro hnone
+      obtain ⟨v, hv, heq⟩ := Outcomes.ok_mem_map.mp hnone
+      cases v with
+      | some _ => cases heq
+      | none =>
+        exact evalE_notNull M (lookup_ne_none_of_joinNotNullVars ρ
+          (fun ca hca => Plan.notNullWith_sound hca M hM ρ bl hbl x hx)
+          (fun cb hcb => Plan.notNullWith_sound hcb M hM (.row x ρ) br hbr y hy)) hc hv
     · cases h
   · split at h
     · rename_i l r c hc
       cases h
-      exact join_antiNA_anti C l r c (Expr.notNull_sound hc)
+      intro M hM ρ
+      change eval M ρ (.join .anti l r c) = eval M ρ (.join .antiNA l r c)
+      simp only [eval]
+      refine Outcomes.both_congr_mem fun bl br hbl hbr => ?_
+      refine (evalPerLeftRow_antiNA_eq_anti_mem bl _ _ fun x hx br' hbr' y hy => ?_).symm
+      cases Outcomes.ok_mem_pure.mp hbr'
+      intro hnone
+      obtain ⟨v, hv, heq⟩ := Outcomes.ok_mem_map.mp hnone
+      cases v with
+      | some _ => cases heq
+      | none =>
+        exact evalE_notNull M (lookup_ne_none_of_joinNotNullVars ρ
+          (fun ca hca => Plan.notNullWith_sound hca M hM ρ bl hbl x hx)
+          (fun cb hcb => Plan.notNullWith_sound hcb M hM ρ br hbr y hy)) hc hv
     · cases h
   · cases h
 
@@ -354,6 +410,223 @@ theorem quantFilterToJoin_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
     (h : quantFilterToJoin p = some (q, g)) : Rel g C p q :=
   Rule.andThen_sound (fun h => filterQuantToDepJoin_sound h) (fun h => depJoinToJoin_sound h) h
+
+/-! ## `CASE WHEN e THEN TRUE ELSE FALSE END` in boolean-only positions -/
+
+private def normFalse : Option Bool → Option Bool
+  | some true => some true
+  | _ => some false
+
+private theorem evalE_ite_true_false_truth [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (e : Expr D Γ D.boolTy) :
+    (evalE M ρ (.ite e (.lit (some (D.ofBool true))) (.lit (some (D.ofBool false))))).map truthOf =
+      (evalE M ρ e).map (normFalse ∘ truthOf) := by
+  rw [evalE, Outcomes.map_bind]
+  have hite : ∀ v : Option (D.Val D.boolTy),
+      (if truthOf v = some true then evalE M ρ (.lit (some (D.ofBool true)))
+       else evalE M ρ (.lit (some (D.ofBool false)))).map truthOf =
+      Outcomes.pure (normFalse (truthOf v)) := by
+    intro v
+    split
+    · rename_i ht
+      simp only [evalE, Outcomes.map_pure, truthOf_ofBool, ht, normFalse]
+    · rename_i ht
+      simp only [evalE, Outcomes.map_pure, truthOf_ofBool]
+      cases htv : truthOf v with
+      | none => rfl
+      | some b => cases b; rfl; simp only [htv, not_true_eq_false] at ht
+  simp only [hite]
+  ext r
+  constructor
+  · rintro (⟨rfl, herr⟩ | ⟨v, hv, hr⟩)
+    · exact ⟨.error (), herr, rfl⟩
+    · exact ⟨.ok v, hv, hr⟩
+  · rintro ⟨w, hw, rfl⟩
+    cases w with
+    | error u => cases u; exact Or.inl ⟨rfl, hw⟩
+    | ok v => exact Or.inr ⟨v, hw, rfl⟩
+
+private theorem normFalse_eq_some_true (t : Option Bool) :
+    (normFalse t = some true) ↔ (t = some true) := by
+  cases t with
+  | none => decide
+  | some b => cases b <;> decide
+
+private theorem normFalse_beq_some_true (t : Option Bool) :
+    (normFalse t == some true) = (t == some true) := by
+  cases t with
+  | none => rfl
+  | some b => cases b <;> rfl
+
+private theorem evalListFilter_normFalse {α : Type} (xs : List α)
+    (p : α → Outcomes (Option Bool)) :
+    evalListFilter xs (fun x => (p x).map normFalse) = evalListFilter xs p := by
+  induction xs with
+  | nil => rfl
+  | cons a as ih =>
+    simp only [evalListFilter, ih, Outcomes.both_map_left]
+    congr 1; funext t ys
+    simp only [normFalse_eq_some_true]
+
+private theorem evalBagFilter_normFalse {α : Type} (b : Multiset α)
+    (p : α → Outcomes (Option Bool)) :
+    evalBagFilter b (fun x => (p x).map normFalse) = evalBagFilter b p := by
+  simp only [evalBagFilter, evalListFilter_normFalse]
+
+private theorem evalOuterJoin_normFalse {a b : Schema D} (full : Bool) (bl : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool)) :
+    evalOuterJoin full bl br (fun x y => (p x y).map normFalse) = evalOuterJoin full bl br p := by
+  have hpm : ∀ (ls : List (Row D a)) (rs : List (Row D b)),
+      evalPairMatrix ls rs (fun x y => (p x y).map normFalse) = evalPairMatrix ls rs p := by
+    intro ls rs
+    simp only [evalPairMatrix, Outcomes.map_map]
+    congr 1; funext x; congr 1; funext y; congr 1; funext t
+    exact normFalse_beq_some_true t
+  simp only [evalOuterJoin, hpm]
+
+private theorem filter_map_normFalse {b : Schema D} :
+    ∀ ms : List (Row D b × Option Bool),
+      (ms.map fun m => (m.1, normFalse m.2)).filter (·.2 == some true) =
+        ms.filter (·.2 == some true)
+  | [] => rfl
+  | (r, t) :: rest => by
+    have ih := filter_map_normFalse rest
+    cases t with
+    | none => exact ih
+    | some bv =>
+      cases bv
+      · exact ih
+      · exact congrArg ((r, some true) :: ·) ih
+
+private theorem any_map_normFalse {b : Schema D} (ms : List (Row D b × Option Bool)) :
+    (ms.map fun m => (m.1, normFalse m.2)).any (·.2 == some true) =
+      ms.any (·.2 == some true) := by
+  rw [List.any_map]
+  congr 1; funext m
+  exact normFalse_beq_some_true m.2
+
+private theorem joinRows_normFalse {a b : Schema D} {k : DepKind}
+    (hk : k.toJoin.boolOnly = true) (x : Row D a) (ms : List (Row D b × Option Bool)) :
+    k.joinRows x (ms.map fun m => (m.1, normFalse m.2)) = k.joinRows x ms := by
+  cases k with
+  | antiNA | mark => simp only [JoinKind.boolOnly] at hk; cases hk
+  | inner | left | single => simp only [DepKind.joinRows, filter_map_normFalse]
+  | semi | anti | mark2 => simp only [DepKind.joinRows, any_map_normFalse]
+
+private theorem evalListMap_map_snd {α β γ : Type} (xs : List α)
+    (f : α → Outcomes β) (g : β → γ) :
+    evalListMap xs (fun x => (f x).map g) = (evalListMap xs f).map (List.map g) := by
+  induction xs with
+  | nil => simp only [evalListMap, Outcomes.map_pure, List.map_nil]
+  | cons a as ih =>
+    simp only [evalListMap, ih, Outcomes.both_map_left, Outcomes.both_map_right, Outcomes.map_both,
+      Outcomes.map_pure, List.map_cons]
+
+private theorem evalPerLeftRow_normFalse {a b : Schema D} {k : DepKind}
+    (hk : k.toJoin.boolOnly = true) (bl : Bag D a)
+    (right : Row D a → Outcomes (Bag D b)) (p : Row D a → Row D b → Outcomes (Option Bool)) :
+    evalPerLeftRow k bl right (fun x y => (p x y).map normFalse) = evalPerLeftRow k bl right p := by
+  simp only [evalPerLeftRow_eq]
+  refine congrArg (Outcomes.map Multiset.join) (congrArg (evalBagMap bl) (funext fun x => ?_))
+  refine congrArg (Outcomes.bind (right x)) (funext fun br => ?_)
+  refine congrArg (overLists br) (funext fun ys => ?_)
+  have hlm : evalListMap ys (fun y => ((p x y).map normFalse).map (y, ·)) =
+      (evalListMap ys (fun y => (p x y).map (y, ·))).map
+        (List.map fun m : Row D b × Option Bool => (m.1, normFalse m.2)) := by
+    rw [← evalListMap_map_snd]
+    congr 1; funext y
+    rw [Outcomes.map_map, Outcomes.map_map]
+    rfl
+  rw [hlm, Outcomes.bind_map]
+  congr 1; funext ms
+  rw [joinRows_normFalse hk x ms]
+
+/-- Simplifying `CASE WHEN e THEN TRUE ELSE FALSE END` to `e` in a `filter`
+predicate is unconditionally an equivalence (`Equiv`). -/
+theorem filter_ite_true_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} (p : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy) :
+    Equiv C (.filter p (.ite e (.lit (some (D.ofBool true))) (.lit (some (D.ofBool false)))))
+      (.filter p e) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel, eval]
+  congr 1; funext b
+  have hp : (fun r => (evalE M (.row r ρ)
+        (.ite e (.lit (some (D.ofBool true))) (.lit (some (D.ofBool false))))).map truthOf) =
+      (fun r => ((evalE M (.row r ρ) e).map truthOf).map normFalse) := by
+    funext r
+    rw [evalE_ite_true_false_truth, Outcomes.map_map]
+  rw [hp, evalBagFilter_normFalse]
+
+/-- Simplifying `CASE WHEN e THEN TRUE ELSE FALSE END` to `e` in a
+`JoinKind.boolOnly` join condition is unconditionally an equivalence (`Equiv`). -/
+theorem join_ite_true_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} {k : JoinKind} (hk : k.boolOnly = true)
+    (l : Plan D Γ a) (r : Plan D Γ b) (e : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+    Equiv C (.join k l r (.ite e (.lit (some (D.ofBool true))) (.lit (some (D.ofBool false)))))
+      (.join k l r e) := by
+  intro M _ ρ
+  have hp : ∀ row : Row D (a ++ b),
+      (evalE M (.row row ρ)
+          (.ite e (.lit (some (D.ofBool true))) (.lit (some (D.ofBool false))))).map truthOf =
+        ((evalE M (.row row ρ) e).map truthOf).map normFalse := fun row => by
+    rw [evalE_ite_true_false_truth, Outcomes.map_map]
+  cases k with
+  | antiNA | mark => simp only [JoinKind.boolOnly] at hk; cases hk
+  | inner =>
+    simp only [Outcomes.Rel, eval_join_inner, hp]
+    congr 1; funext bl br
+    exact (evalBagFilter_normFalse _ _).symm
+  | left =>
+    simp only [Outcomes.Rel, eval, hp]
+    congr 1; funext bl br
+    exact (evalOuterJoin_normFalse false bl br _).symm
+  | full =>
+    simp only [Outcomes.Rel, eval, hp]
+    congr 1; funext bl br
+    exact (evalOuterJoin_normFalse true bl br _).symm
+  | semi =>
+    simp only [Outcomes.Rel, eval, hp]
+    congr 1; funext bl br
+    exact (evalPerLeftRow_normFalse (k := .semi) rfl bl _ _).symm
+  | anti =>
+    simp only [Outcomes.Rel, eval, hp]
+    congr 1; funext bl br
+    exact (evalPerLeftRow_normFalse (k := .anti) rfl bl _ _).symm
+  | mark2 =>
+    simp only [Outcomes.Rel, eval, hp]
+    congr 1; funext bl br
+    exact (evalPerLeftRow_normFalse (k := .mark2) rfl bl _ _).symm
+  | single =>
+    simp only [Outcomes.Rel, eval, hp]
+    congr 1; funext bl br
+    exact (evalPerLeftRow_normFalse (k := .single) rfl bl _ _).symm
+
+/-- Soundness of `iteTrueFalseCond`. -/
+theorem iteTrueFalseCond_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : iteTrueFalseCond p = some (q, g)) : Rel g C p q := by
+  cases p with
+  | filter p' c =>
+    cases c with
+    | ite e t f =>
+      simp only [iteTrueFalseCond] at h
+      obtain ⟨htf, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at htf
+      obtain rfl := Expr.eq_lit_of_boolLit? htf.1
+      obtain rfl := Expr.eq_lit_of_boolLit? htf.2
+      exact filter_ite_true_false p' e
+    | _ => cases h
+  | join k l r c =>
+    cases c with
+    | ite e t f =>
+      simp only [iteTrueFalseCond] at h
+      obtain ⟨htf, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at htf
+      obtain rfl := Expr.eq_lit_of_boolLit? htf.1.2
+      obtain rfl := Expr.eq_lit_of_boolLit? htf.2
+      exact join_ite_true_false htf.1.1 l r e
+    | _ => cases h
+  | _ => cases h
 
 /-! ## Non-vacuity examples -/
 

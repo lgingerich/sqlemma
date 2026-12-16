@@ -138,15 +138,28 @@ def matchOf (ys : List (Option (Postgres.Val .int))) : Expr P [.row [.int]] .int
 /-! ## `antiNAToAnti` -/
 
 -- A condition that is never `NULL` (`NOT EXISTS`, decorrelated): `.equiv`.
-#guard agrees antiNAToAnti (.depJoin .antiNA L R (bool true)) .equiv
-#guard agrees antiNAToAnti (.join .antiNA L E (bool true)) .equiv
-#guard agrees antiNAToAnti (.join .antiNA L R (.isNull c1)) .equiv
+#guard agrees (antiNAToAnti []) (.depJoin .antiNA L R (bool true)) .equiv
+#guard agrees (antiNAToAnti []) (.join .antiNA L E (bool true)) .equiv
+#guard agrees (antiNAToAnti []) (.join .antiNA L R (.isNull c1)) .equiv
 -- Near miss, and why: `x = y` can be `NULL`, where `antiNA` and `anti` differ.
-#guard misses antiNAToAnti (.join .antiNA L R eqXY)
+#guard misses (antiNAToAnti []) (.join .antiNA L R eqXY)
 #guard run (.join .antiNA L R eqXY) = some []
 #guard run (.join .anti L R eqXY) = some [["1"], ["NULL"]]
+-- With `NOT NULL` filters on both inputs, `x = y` is never `NULL` so `antiNA` becomes `anti`.
+#guard agrees (antiNAToAnti [])
+  (.join .antiNA (.filter L (.not (.isNull c0))) (.filter R (.not (.isNull c0))) eqXY) .equiv
 -- Near miss: an `anti` join.
-#guard misses antiNAToAnti (.join .anti L R (bool true))
+#guard misses (antiNAToAnti []) (.join .anti L R (bool true))
+
+/-! ## `iteTrueFalseCond` -/
+
+#guard agrees iteTrueFalseCond (.filter L (.ite (.eq c0 (int 1)) (bool true) (bool false))) .equiv
+#guard agrees iteTrueFalseCond (.join .anti L R (.ite eqXY (bool true) (bool false))) .equiv
+#guard agrees iteTrueFalseCond (.join .semi L R (.ite eqXY (bool true) (bool false))) .equiv
+-- Near misses: `antiNA` and `mark` distinguish `FALSE` from `NULL`, so the rule must not fire.
+#guard misses iteTrueFalseCond (.join .antiNA L R (.ite eqXY (bool true) (bool false)))
+#guard misses iteTrueFalseCond (.join .mark L R (.ite eqXY (bool true) (bool false)))
+#guard misses iteTrueFalseCond (.filter L (.ite (.eq c0 (int 1)) (bool false) (bool true)))
 
 /-! ## `quantFilterToJoin` -/
 

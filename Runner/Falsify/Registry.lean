@@ -143,7 +143,8 @@ def rules : List (RuleEntry D) :=
   , .plan "subqueryToDepJoin" [.equiv] subqueryToDepJoin [subqueryNodes]
   , .plan "depJoinToJoin" [.equiv, .refines] depJoinToJoin [dependentJoins]
   , .plan "singleToLeft" [.equiv, .refinesRemoveErr] (singleToLeft []) [dependentJoins]
-  , .plan "antiNAToAnti" [.equiv] antiNAToAnti [dependentJoins]
+  , .plan "antiNAToAnti" [.equiv] (antiNAToAnti []) [dependentJoins]
+  , .plan "iteTrueFalseCond" [.equiv] iteTrueFalseCond
   , .plan "quantFilterToJoin" [.equiv, .refines] quantFilterToJoin [quantFilters]
   , .plan "depJoinFilter" [.equiv] depJoinFilter [pushableDepJoins]
   , .plan "depJoinProject" [.equiv] depJoinProject [pushableDepJoins]

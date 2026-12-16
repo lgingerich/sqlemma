@@ -119,7 +119,7 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   · exact ruleEntry_probes_sound filterSplit_sound
   · exact ruleEntry_probes_sound filterMerge_sound
   · exact ruleEntry_probes_sound filterComm_sound
@@ -174,7 +174,8 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact ruleEntry_probes_sound subqueryToDepJoin_sound
   · exact ruleEntry_probes_sound depJoinToJoin_sound
   · exact ruleEntry_probes_sound fun h => rel_of_empty (singleToLeft_sound h)
-  · exact ruleEntry_probes_sound antiNAToAnti_sound
+  · exact ruleEntry_probes_sound fun h => rel_of_empty (antiNAToAnti_sound h)
+  · exact ruleEntry_probes_sound iteTrueFalseCond_sound
   · exact ruleEntry_probes_sound quantFilterToJoin_sound
   · exact ruleEntry_probes_sound depJoinFilter_sound
   · exact ruleEntry_probes_sound depJoinProject_sound

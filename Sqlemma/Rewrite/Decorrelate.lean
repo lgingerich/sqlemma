@@ -43,7 +43,7 @@ a set operation, a `DISTINCT`, a computing projection, an `inner` join or a one-
 `VALUES` at the right side's top, and otherwise to the domain form (last, since the
 other rules are cheaper where they fire). -/
 def depJoinPushStep (C : List (Constraint D)) : Rule D :=
-  Rule.orElse depJoinToJoin <| Rule.orElse (singleToLeft C) <| Rule.orElse antiNAToAnti <|
+  Rule.orElse depJoinToJoin <| Rule.orElse (singleToLeft C) <| Rule.orElse (antiNAToAnti C) <|
     Rule.orElse depJoinFilter <| Rule.orElse depJoinProject <| Rule.orElse (depJoinAggregate C) <|
       Rule.orElse (depJoinSetOp C) <| Rule.orElse (depJoinDistinct C) <|
         Rule.orElse depJoinProjectExprs <| Rule.orElse depJoinJoin <|

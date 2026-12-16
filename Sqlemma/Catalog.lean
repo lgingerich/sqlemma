@@ -170,6 +170,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"filterComm", .filterPlacement, filterComm⟩
   , ⟨"filterTrue", .alwaysWin, filterTrue⟩
   , ⟨"filterFalse", .alwaysWin, filterFalse⟩
+  , ⟨"filterIsNullNotNull", .alwaysWin, filterIsNullNotNull C⟩
   , ⟨"filterPushUnion", .filterPlacement, filterPushUnion⟩
   , ⟨"filterIntoJoin", .filterPlacement, filterIntoJoin⟩
   , ⟨"filterPushJoinLeft", .filterPlacement, filterPushJoinLeft⟩

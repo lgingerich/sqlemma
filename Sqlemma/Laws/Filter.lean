@@ -332,4 +332,89 @@ example [LawfulDialect D] (u : D.Ty) (a : Expr D [.row [u]] D.boolTy) :
     Equiv (Γ := []) [] (.filter (.scan t) (.and a b)) (.filter (.filter (.scan t) a) b) :=
   filter_split_equiv (.scan ⟨"t", [u]⟩) a _ (Expr.errorFree_sound rfl)
 
+/-! ## `NOT NULL` column `IS NULL` / `IS NOT NULL` elimination -/
+
+private theorem elimIsNullVar_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (nn : {t : D.Ty} → Var Γ t → Bool)
+    (hnn : ∀ {t : D.Ty} (v : Var Γ t), nn v = true → ρ.lookup v ≠ none) :
+    {t' : D.Ty} → {e e' : Expr D Γ t'} →
+      e.elimIsNullVar nn = some e' →
+      evalE M ρ e' = evalE M ρ e
+  | _, .isNull e₀, e', h => by
+    cases e₀ with
+    | var v =>
+      simp only [Expr.elimIsNullVar] at h
+      split at h
+      · rename_i hv
+        simp only [Option.some.injEq] at h
+        subst h
+        have hne := hnn v hv
+        simp only [evalE, Outcomes.bind_pure]
+        cases hget : ρ.lookup v with
+        | none => exact absurd hget hne
+        | some _ => rfl
+      · cases h
+    | _ => cases h
+  | _, .not e₀, e', h => by
+    unfold Expr.elimIsNullVar at h
+    split at h
+    · rename_i v
+      split at h
+      · rename_i hv
+        simp only [Option.some.injEq] at h
+        subst h
+        have hne := hnn v hv
+        simp only [evalE, Outcomes.bind_pure]
+        cases hget : ρ.lookup v with
+        | none => exact absurd hget hne
+        | some _ => simp only [Option.isNone_some, truthOf_ofBool]; rfl
+      · cases h
+    · obtain ⟨e₁, he₁, rfl⟩ := Option.map_eq_some_iff.mp h
+      simp only [evalE, elimIsNullVar_eval M ρ nn hnn he₁]
+  | _, .and a b, e', h => by
+    simp only [Expr.elimIsNullVar] at h
+    cases ha : a.elimIsNullVar nn <;> cases hb : b.elimIsNullVar nn <;>
+      simp only [ha, hb, Option.some.injEq] at h
+    · cases h
+    · subst h; simp only [evalE, elimIsNullVar_eval M ρ nn hnn hb]
+    · subst h; simp only [evalE, elimIsNullVar_eval M ρ nn hnn ha]
+    · subst h
+      simp only [evalE, elimIsNullVar_eval M ρ nn hnn ha, elimIsNullVar_eval M ρ nn hnn hb]
+  | _, .or a b, e', h => by
+    simp only [Expr.elimIsNullVar] at h
+    cases ha : a.elimIsNullVar nn <;> cases hb : b.elimIsNullVar nn <;>
+      simp only [ha, hb, Option.some.injEq] at h
+    · cases h
+    · subst h; simp only [evalE, elimIsNullVar_eval M ρ nn hnn hb]
+    · subst h; simp only [evalE, elimIsNullVar_eval M ρ nn hnn ha]
+    · subst h
+      simp only [evalE, elimIsNullVar_eval M ρ nn hnn ha, elimIsNullVar_eval M ρ nn hnn hb]
+  | _, .var _, _, h | _, .lit _, _, h | _, .call _ _, _, h | _, .ite _ _ _, _, h
+  | _, .coalesce _ _, _, h | _, .eq _ _, _, h | _, .notDistinct _ _, _, h
+  | _, .scalar _ _, _, h | _, .quant _ _ _, _, h | _, .opaqueOp _ _, _, h =>
+    nomatch h
+
+/-- Soundness of `filterIsNullNotNull`. -/
+theorem filterIsNullNotNull_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : filterIsNullNotNull C p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | filter p' e =>
+    simp only [filterIsNullNotNull, Option.map_eq_some_iff, Prod.mk.injEq] at h
+    obtain ⟨e', he', rfl, rfl⟩ := h
+    intro M hM ρ
+    show eval M ρ (.filter p' e') = eval M ρ (.filter p' e)
+    simp only [eval]
+    refine Outcomes.bind_congr_mem fun b hb => ?_
+    refine evalBagFilter_congr fun r hr => ?_
+    have hnn : ∀ {t : D.Ty} (v : Var (.row s :: Γ) t),
+        p'.headVarNotNull C v = true → (Valuation.row r ρ).lookup v ≠ none := by
+      intro t v hv
+      cases v with
+      | here c => exact Plan.notNullWith_sound hv M hM ρ b hb r hr
+      | there _ => cases hv
+    rw [elimIsNullVar_eval M (.row r ρ) (p'.headVarNotNull C) hnn he']
+  | _ => cases h
+
 end Sqlemma

@@ -152,4 +152,45 @@ def filterPushProject : Rule D
     else none
   | _, _, _ => none
 
+/-- Simplify `v IS NULL → FALSE` and `v IS NOT NULL → TRUE` inside top-level
+Boolean connectives when `nn v = true`. Returns `some e'` if at least one
+occurrence was eliminated, or `none` if unchanged. -/
+def Expr.elimIsNullVar {Γ : Ctx D}
+    (nn : {t : D.Ty} → Var Γ t → Bool) :
+    {t' : D.Ty} → Expr D Γ t' → Option (Expr D Γ t')
+  | _, .isNull (.var v) =>
+    if nn v then some (.lit (ofTruth (some false))) else none
+  | _, .not e =>
+    match e with
+    | .isNull (.var v) =>
+      if nn v then some (.lit (ofTruth (some true))) else none
+    | _ => (e.elimIsNullVar nn).map .not
+  | _, .and a b =>
+    match a.elimIsNullVar nn, b.elimIsNullVar nn with
+    | some a', some b' => some (.and a' b')
+    | some a', none => some (.and a' b)
+    | none, some b' => some (.and a b')
+    | none, none => none
+  | _, .or a b =>
+    match a.elimIsNullVar nn, b.elimIsNullVar nn with
+    | some a', some b' => some (.or a' b')
+    | some a', none => some (.or a' b)
+    | none, some b' => some (.or a b')
+    | none, none => none
+  | _, _ => none
+
+/-- Check whether a head-row variable is guaranteed non-`NULL` by `p.notNullWith C`. -/
+def Plan.headVarNotNull {Γ : Ctx D} {s : Schema D} (C : List (Constraint D))
+    (p : Plan D Γ s) : {t : D.Ty} → Var (.row s :: Γ) t → Bool
+  | _, .here c => p.notNullWith C c
+  | _, .there _ => false
+
+/-- Eliminate `col IS NULL` / `col IS NOT NULL` checks in a filter predicate
+when `p.notNullWith C` guarantees `col` is never `NULL` on any row of `p`.
+Certifies `.equiv` (`filterIsNullNotNull_sound`). -/
+def filterIsNullNotNull (C : List (Constraint D)) : Rule D
+  | _, _, .filter p e =>
+    (e.elimIsNullVar (p.headVarNotNull C)).map fun e' => (.filter p e', .equiv)
+  | _, _, _ => none
+
 end Sqlemma

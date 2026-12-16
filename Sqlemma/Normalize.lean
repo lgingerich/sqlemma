@@ -199,6 +199,7 @@ def simplifyRules : List String :=
   , "coalesceAssoc"
   , "filterTrue"
   , "filterFalse"
+  , "filterIsNullNotNull"
   , "iteTrueFalseCond"
   , "joinFalse"
   , "unionAssoc"

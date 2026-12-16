@@ -201,6 +201,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"exceptEmptyRight", .setOp, exceptEmptyRight⟩
   , ⟨"exceptEmptyLeft", .setOp, exceptEmptyLeft⟩
   , ⟨"exceptSelf", .setOp, exceptSelf⟩
+  , ⟨"distinctSetOpAbsorb", .setOp, distinctSetOpAbsorb⟩
     -- Distinct
   , ⟨"distinctIdem", .alwaysWin, distinctIdem⟩
   , ⟨"distinctValues", .alwaysWin, distinctValues⟩

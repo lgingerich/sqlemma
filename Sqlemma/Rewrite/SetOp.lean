@@ -114,4 +114,16 @@ def exceptSelf : Rule D
     else none
   | _, _, _ => none
 
+/-- Absorb a redundant `DISTINCT` child into a `DISTINCT` set operation
+(`UNION DISTINCT`, `INTERSECT DISTINCT`, `EXCEPT DISTINCT`):
+`δ(l) op_d r → l op_d r` and `l op_d δ(r) → l op_d r`.
+Certifies `.equiv` (`distinctSetOpAbsorb_sound`). -/
+def distinctSetOpAbsorb : Rule D
+  | _, _, .setOp op false l r =>
+    match l, r with
+    | .distinct l', _ => some (.setOp op false l' r, .equiv)
+    | _, .distinct r' => some (.setOp op false l r', .equiv)
+    | _, _ => none
+  | _, _, _ => none
+
 end Sqlemma

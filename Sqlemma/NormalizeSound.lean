@@ -37,34 +37,43 @@ theorem Rel.of_atLeast {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
   · cases hle
   · exact hrel
 
-/-- `tryRulesAtRoot` returns a plan related to its input at `level`. -/
-theorem tryRulesAtRoot_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee} :
-    ∀ (names : List String) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {t : TraceStep},
-      tryRulesAtRoot C level names p = some (q, t) → Rel level C p q
-  | [], _, _, _, _, _, h => nomatch h
-  | name :: rest, _, _, p, q, t, h => by
-    simp only [tryRulesAtRoot] at h
-    cases hlk : catalogLookup C name with
+/-- Every entry returned by `resolvePhaseRules table names` belongs to `table`. -/
+theorem resolvePhaseRules_mem {table : List (CatalogEntry D)} {names : List String}
+    {e : CatalogEntry D} (h : e ∈ resolvePhaseRules table names) : e ∈ table := by
+  simp only [resolvePhaseRules, List.mem_filterMap] at h
+  obtain ⟨_, _, hfind⟩ := h
+  exact List.mem_of_find?_eq_some hfind
+
+/-- `tryEntriesAtRoot` returns a plan related to its input at `level` whenever
+every entry in `entries` belongs to `catalog C`. -/
+theorem tryEntriesAtRoot_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee} :
+    ∀ {entries : List (CatalogEntry D)},
+      (∀ e ∈ entries, e ∈ catalog C) →
+      ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {t : TraceStep},
+        tryEntriesAtRoot level entries p = some (q, t) → Rel level C p q
+  | [], _, _, _, _, _, _, h => nomatch h
+  | entry :: rest, hmem, _, _, p, q, t, h => by
+    simp only [tryEntriesAtRoot] at h
+    cases hrule : entry.rule p with
     | none =>
-      rw [hlk] at h
-      exact tryRulesAtRoot_sound rest h
-    | some entry =>
-      rw [hlk] at h
+      rw [hrule] at h
+      exact tryEntriesAtRoot_sound (fun e he => hmem e (List.mem_cons_of_mem _ he)) h
+    | some res =>
+      rw [hrule] at h
       dsimp only at h
-      cases hrule : entry.rule p with
-      | none =>
-        rw [hrule] at h
-        exact tryRulesAtRoot_sound rest h
-      | some res =>
-        rw [hrule] at h
-        dsimp only at h
-        rcases res with ⟨q', g⟩
-        by_cases hle : g.atLeast level = true
-        · simp only [hle, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
-          rcases h with ⟨rfl, _⟩
-          exact Rel.of_atLeast hle (catalogLookup_sound hlk hrule)
-        · simp only [hle] at h
-          exact tryRulesAtRoot_sound rest h
+      rcases res with ⟨q', g⟩
+      by_cases hle : g.atLeast level = true
+      · simp only [hle, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+        rcases h with ⟨rfl, _⟩
+        exact Rel.of_atLeast hle (catalog_sound entry (hmem entry List.mem_cons_self) hrule)
+      · simp only [hle] at h
+        exact tryEntriesAtRoot_sound (fun e he => hmem e (List.mem_cons_of_mem _ he)) h
+
+/-- `tryRulesAtRoot` returns a plan related to its input at `level`. -/
+theorem tryRulesAtRoot_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
+    (names : List String) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {t : TraceStep}
+    (h : tryRulesAtRoot C level names p = some (q, t)) : Rel level C p q :=
+  tryEntriesAtRoot_sound (fun _ he => resolvePhaseRules_mem he) h
 
 private theorem orElse_eq_some {α : Type} {o : Option α} {f : Unit → Option α} {x : α}
     (h : o.orElse f = some x) : o = some x ∨ f () = some x := by
@@ -89,112 +98,126 @@ private theorem stepPhasePlans_sound {C : List (Constraint D)} {level : Guarante
       cases heq
       exact evalPlans_congr (Rel.refl level C p) (stepPhasePlans_sound hf (idx + 1) hps')
 
-/-- `stepPhase` returns a plan related to its input at `level`. -/
-theorem stepPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
-    (names : List String) :
+/-- `stepEntries` returns a plan related to its input at `level` whenever every
+entry in `entries` belongs to `catalog C`. -/
+theorem stepEntries_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
+    {entries : List (CatalogEntry D)} (hmem : ∀ e ∈ entries, e ∈ catalog C) :
     ∀ (depth : Nat) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {t : TraceStep},
-      stepPhase C level names depth p = some (q, t) → Rel level C p q
+      stepEntries level entries depth p = some (q, t) → Rel level C p q
   | 0, _, _, _, _, _, h => nomatch h
   | depth + 1, _, _, p, q, t, h => by
-    simp only [stepPhase] at h
+    simp only [stepEntries] at h
     rcases orElse_eq_some h with hroot | hchild
-    · exact tryRulesAtRoot_sound names hroot
+    · exact tryEntriesAtRoot_sound hmem hroot
     · cases p with
       | scan _ | values _ | relRef _ => cases hchild
       | filter p' e =>
         obtain ⟨⟨q', _⟩, hq', heq⟩ := Option.map_eq_some_iff.mp hchild
         cases heq
-        exact filter_congr (stepPhase_sound names depth hq') (Expr.Rel.refl level C e)
+        exact filter_congr (stepEntries_sound hmem depth hq') (Expr.Rel.refl level C e)
       | project p' es =>
         obtain ⟨⟨q', _⟩, hq', heq⟩ := Option.map_eq_some_iff.mp hchild
         cases heq
-        exact project_congr (stepPhase_sound names depth hq') (Exprs.Rel.refl level C es)
+        exact project_congr (stepEntries_sound hmem depth hq') (Exprs.Rel.refl level C es)
       | distinct p' =>
         obtain ⟨⟨q', _⟩, hq', heq⟩ := Option.map_eq_some_iff.mp hchild
         cases heq
-        exact distinct_congr (stepPhase_sound names depth hq')
+        exact distinct_congr (stepEntries_sound hmem depth hq')
       | limit p' ks f o =>
         obtain ⟨⟨q', _⟩, hq', heq⟩ := Option.map_eq_some_iff.mp hchild
         cases heq
-        exact limit_congr ks f o (stepPhase_sound names depth hq')
+        exact limit_congr ks f o (stepEntries_sound hmem depth hq')
       | aggregate p' grp aggs =>
         obtain ⟨⟨q', _⟩, hq', heq⟩ := Option.map_eq_some_iff.mp hchild
         cases heq
-        exact aggregate_congr grp aggs (stepPhase_sound names depth hq')
+        exact aggregate_congr grp aggs (stepEntries_sound hmem depth hq')
       | window p' calls =>
         obtain ⟨⟨q', _⟩, hq', heq⟩ := Option.map_eq_some_iff.mp hchild
         cases heq
-        exact window_congr calls (stepPhase_sound names depth hq')
+        exact window_congr calls (stepEntries_sound hmem depth hq')
       | join k l r c =>
         rcases orElse_eq_some hchild with hl | hr
         · obtain ⟨⟨l', _⟩, hl', heq⟩ := Option.map_eq_some_iff.mp hl
           cases heq
-          exact join_congr k (stepPhase_sound names depth hl') (Rel.refl level C r)
+          exact join_congr k (stepEntries_sound hmem depth hl') (Rel.refl level C r)
             (Expr.Rel.refl level C c)
         · obtain ⟨⟨r', _⟩, hr', heq⟩ := Option.map_eq_some_iff.mp hr
           cases heq
-          exact join_congr k (Rel.refl level C l) (stepPhase_sound names depth hr')
+          exact join_congr k (Rel.refl level C l) (stepEntries_sound hmem depth hr')
             (Expr.Rel.refl level C c)
       | setOp op all l r =>
         rcases orElse_eq_some hchild with hl | hr
         · obtain ⟨⟨l', _⟩, hl', heq⟩ := Option.map_eq_some_iff.mp hl
           cases heq
-          exact setOp_congr op all (stepPhase_sound names depth hl') (Rel.refl level C r)
+          exact setOp_congr op all (stepEntries_sound hmem depth hl') (Rel.refl level C r)
         · obtain ⟨⟨r', _⟩, hr', heq⟩ := Option.map_eq_some_iff.mp hr
           cases heq
-          exact setOp_congr op all (Rel.refl level C l) (stepPhase_sound names depth hr')
+          exact setOp_congr op all (Rel.refl level C l) (stepEntries_sound hmem depth hr')
       | depJoin k l r c =>
         rcases orElse_eq_some hchild with hl | hr
         · obtain ⟨⟨l', _⟩, hl', heq⟩ := Option.map_eq_some_iff.mp hl
           cases heq
-          exact depJoin_congr k (stepPhase_sound names depth hl') (Rel.refl level C r)
+          exact depJoin_congr k (stepEntries_sound hmem depth hl') (Rel.refl level C r)
             (Expr.Rel.refl level C c)
         · obtain ⟨⟨r', _⟩, hr', heq⟩ := Option.map_eq_some_iff.mp hr
           cases heq
-          exact depJoin_congr k (Rel.refl level C l) (stepPhase_sound names depth hr')
+          exact depJoin_congr k (Rel.refl level C l) (stepEntries_sound hmem depth hr')
             (Expr.Rel.refl level C c)
       | letRel b body =>
         rcases orElse_eq_some hchild with hb | hbody
         · obtain ⟨⟨b', _⟩, hb', heq⟩ := Option.map_eq_some_iff.mp hb
           cases heq
-          exact letRel_congr (stepPhase_sound names depth hb') (Rel.refl level C body)
+          exact letRel_congr (stepEntries_sound hmem depth hb') (Rel.refl level C body)
         · obtain ⟨⟨body', _⟩, hbody', heq⟩ := Option.map_eq_some_iff.mp hbody
           cases heq
-          exact letRel_congr (Rel.refl level C b) (stepPhase_sound names depth hbody')
+          exact letRel_congr (Rel.refl level C b) (stepEntries_sound hmem depth hbody')
       | letRec all base step body =>
         rcases orElse_eq_some hchild with hbase | hrest
         · obtain ⟨⟨base', _⟩, hbase', heq⟩ := Option.map_eq_some_iff.mp hbase
           cases heq
-          exact letRec_congr all (stepPhase_sound names depth hbase') (Rel.refl level C step)
+          exact letRec_congr all (stepEntries_sound hmem depth hbase') (Rel.refl level C step)
             (Rel.refl level C body)
         · rcases orElse_eq_some hrest with hstep | hbody
           · obtain ⟨⟨step', _⟩, hstep', heq⟩ := Option.map_eq_some_iff.mp hstep
             cases heq
-            exact letRec_congr all (Rel.refl level C base) (stepPhase_sound names depth hstep')
+            exact letRec_congr all (Rel.refl level C base) (stepEntries_sound hmem depth hstep')
               (Rel.refl level C body)
           · obtain ⟨⟨body', _⟩, hbody', heq⟩ := Option.map_eq_some_iff.mp hbody
             cases heq
             exact letRec_congr all (Rel.refl level C base) (Rel.refl level C step)
-              (stepPhase_sound names depth hbody')
+              (stepEntries_sound hmem depth hbody')
       | opaquePlan op ps =>
         obtain ⟨⟨ps', _⟩, hps', heq⟩ := Option.map_eq_some_iff.mp hchild
         cases heq
         exact opaquePlan_congr op
-          (stepPhasePlans_sound (fun h' => stepPhase_sound names depth h') 0 hps')
+          (stepPhasePlans_sound (fun h' => stepEntries_sound hmem depth h') 0 hps')
 
-/-- `runPhase` returns a plan related to its input at `level`. -/
-theorem runPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
-    (names : List String) (depth : Nat) :
+/-- `stepPhase` returns a plan related to its input at `level`. -/
+theorem stepPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
+    (names : List String) (depth : Nat) {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s}
+    {t : TraceStep} (h : stepPhase C level names depth p = some (q, t)) : Rel level C p q :=
+  stepEntries_sound (fun _ he => resolvePhaseRules_mem he) depth h
+
+/-- `runEntries` returns a plan related to its input at `level` whenever every
+entry in `entries` belongs to `catalog C`. -/
+theorem runEntries_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
+    {entries : List (CatalogEntry D)} (hmem : ∀ e ∈ entries, e ∈ catalog C) (depth : Nat) :
     ∀ (fuel : Nat) {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s),
-      Rel level C p (runPhase C level names depth fuel p).1
+      Rel level C p (runEntries level entries depth fuel p).1
   | 0, _, _, p => Rel.refl level C p
   | fuel + 1, _, _, p => by
-    simp only [runPhase]
-    cases hstep : stepPhase C level names depth p with
+    simp only [runEntries]
+    cases hstep : stepEntries level entries depth p with
     | none => exact Rel.refl level C p
     | some res =>
       rcases res with ⟨q, step⟩
-      exact Rel.trans (stepPhase_sound names depth hstep) (runPhase_sound names depth fuel q)
+      exact Rel.trans (stepEntries_sound hmem depth hstep) (runEntries_sound hmem depth fuel q)
+
+/-- `runPhase` returns a plan related to its input at `level`. -/
+theorem runPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
+    (names : List String) (depth fuel : Nat) {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) :
+    Rel level C p (runPhase C level names depth fuel p).1 :=
+  runEntries_sound (fun _ he => resolvePhaseRules_mem he) depth fuel p
 
 /-- Soundness of the multi-phase normalizer: for any constraints `C`, guarantee
 `level`, and `fuel`, the normalized plan is related to the input plan at `level`
@@ -202,23 +225,14 @@ theorem runPhase_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guar
 theorem normalize_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}
     {fuel : Nat} {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) :
     Rel level C p (normalize C level fuel p).1 := by
-  simp only [normalize]
-  have h₁ := runPhase_sound (C := C) (level := level) simplifyRules fuel fuel p
-  have h₂ := runPhase_sound (C := C) (level := level) decorrelateRules fuel fuel
-    (runPhase C level simplifyRules fuel fuel p).1
-  have h₃ := runPhase_sound (C := C) (level := level) filterPushRules fuel fuel
-    (runPhase C level decorrelateRules fuel fuel
-      (runPhase C level simplifyRules fuel fuel p).1).1
-  have h₄ := runPhase_sound (C := C) (level := level) projectRules fuel fuel
-    (runPhase C level filterPushRules fuel fuel
-      (runPhase C level decorrelateRules fuel fuel
-        (runPhase C level simplifyRules fuel fuel p).1).1).1
-  have h₅ := runPhase_sound (C := C) (level := level) simplifyRules fuel fuel
-    (runPhase C level projectRules fuel fuel
-      (runPhase C level filterPushRules fuel fuel
-        (runPhase C level decorrelateRules fuel fuel
-          (runPhase C level simplifyRules fuel fuel p).1).1).1).1
-  exact Rel.trans h₁ (Rel.trans h₂ (Rel.trans h₃ (Rel.trans h₄ h₅)))
+  simp only [normalize, normalizeWithPhases, mkNormPhases]
+  have hmem : ∀ names, ∀ e ∈ resolvePhaseRules (catalog C) names, e ∈ catalog C :=
+    fun _ _ he => resolvePhaseRules_mem he
+  exact Rel.trans (runEntries_sound (level := level) (hmem simplifyRules) fuel fuel p)
+    (Rel.trans (runEntries_sound (level := level) (hmem decorrelateRules) fuel fuel _)
+      (Rel.trans (runEntries_sound (level := level) (hmem filterPushRules) fuel fuel _)
+        (Rel.trans (runEntries_sound (level := level) (hmem projectRules) fuel fuel _)
+          (runEntries_sound (level := level) (hmem simplifyRules) fuel fuel _))))
 
 /-- Soundness of `normalizeRule`. -/
 theorem normalizeRule_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}

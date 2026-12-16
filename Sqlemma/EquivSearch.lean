@@ -92,8 +92,8 @@ def findVisited {Γ : Ctx D} {s : Schema D}
 
 /-- Expand one plan `cur` (reached via `trace`) by trying every `(path, entry)`
 in `entries` that certifies `.equiv`, normalizing each neighbor (except for
-`skipPostNormalize` rules). -/
-def expandEquivNeighbors (C : List (Constraint D)) (entries : List (CatalogEntry D))
+`skipPostNormalize` rules) using pre-resolved `phases`. -/
+def expandEquivNeighbors (phases : NormPhases D) (entries : List (CatalogEntry D))
     (normFuel : Nat) {Γ : Ctx D} {s : Schema D} (cur : Plan D Γ s) (trace : List TraceStep) :
     List (Plan D Γ s × List TraceStep) :=
   cur.allPaths.flatMap fun path =>
@@ -104,7 +104,7 @@ def expandEquivNeighbors (C : List (Constraint D)) (entries : List (CatalogEntry
         if skipPostNormalize entry.name then
           some (next, trace ++ [step])
         else
-          let (normNext, normTrace) := normalize C .equiv normFuel next
+          let (normNext, normTrace) := normalizeWithPhases phases .equiv normFuel next
           some (normNext, trace ++ [step] ++ normTrace)
       | _ => none
 
@@ -131,7 +131,7 @@ def processNeighbors {Γ : Ctx D} {s : Schema D} (maxStates : Nat)
 /-- Bounded bidirectional BFS from normalized roots `(p₀, tP₀)` and `(q₀, tQ₀)`.
 Always expands the smaller non-empty frontier so the search meets in the middle.
 Returns `some (mid, traceFromP, traceFromQ)` if the two frontiers meet. -/
-def equivSearchLoop (C : List (Constraint D)) (entries : List (CatalogEntry D))
+def equivSearchLoop (phases : NormPhases D) (entries : List (CatalogEntry D))
     (normFuel maxStates : Nat) {Γ : Ctx D} {s : Schema D} :
     Nat →
     List (Plan D Γ s × List TraceStep) → List (Plan D Γ s × List TraceStep) →
@@ -148,20 +148,20 @@ def equivSearchLoop (C : List (Constraint D)) (entries : List (CatalogEntry D))
       match qA with
       | [] => none
       | (cur, trace) :: restA =>
-        let neighbors := expandEquivNeighbors C entries normFuel cur trace
+        let neighbors := expandEquivNeighbors phases entries normFuel cur trace
         match processNeighbors maxStates visB visA restA neighbors with
         | .inl (mid, tA, tB) => some (mid, tA, tB)
         | .inr (visA', qA') =>
-          equivSearchLoop C entries normFuel maxStates budget visA' qA' visB qB
+          equivSearchLoop phases entries normFuel maxStates budget visA' qA' visB qB
     else
       match qB with
       | [] => none
       | (cur, trace) :: restB =>
-        let neighbors := expandEquivNeighbors C entries normFuel cur trace
+        let neighbors := expandEquivNeighbors phases entries normFuel cur trace
         match processNeighbors maxStates visA visB restB neighbors with
         | .inl (mid, tB, tA) => some (mid, tA, tB)
         | .inr (visB', qB') =>
-          equivSearchLoop C entries normFuel maxStates budget visA qA visB' qB'
+          equivSearchLoop phases entries normFuel maxStates budget visA qA visB' qB'
 
 /-! ## Certified equivalence checking -/
 
@@ -192,10 +192,20 @@ def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
   if p₀ == q₀ then
     { result := .equal, traceA := tP₀, traceB := tQ₀ }
   else
-    let budget := min (fuel * 4) 80
-    let maxStates := min (fuel * 6) 120
-    let entries := equivSearchRules.filterMap (catalogLookup C)
-    match equivSearchLoop C entries fuel maxStates budget
+    let table := catalog C
+    let phases : NormPhases D :=
+      { simplify := resolvePhaseRules table simplifyRules
+        decorrelate := resolvePhaseRules table decorrelateRules
+        filterPush := resolvePhaseRules table filterPushRules
+        project := resolvePhaseRules table projectRules }
+    let entries := resolvePhaseRules table equivSearchRules
+    let planNodes := p₀.allPaths.length + q₀.allPaths.length
+    let (budget, maxStates, stepNormFuel) :=
+      if planNodes > 60 then
+        (min (fuel * 2) 20, min (fuel * 3) 36, min fuel 8)
+      else
+        (min (fuel * 4) 80, min (fuel * 6) 120, min fuel 12)
+    match equivSearchLoop phases entries stepNormFuel maxStates budget
         [(p₀, tP₀)] [(p₀, tP₀)] [(q₀, tQ₀)] [(q₀, tQ₀)] with
     | some (mid, traceA, traceB) =>
       if verifyTrace C (traceA.map TraceStep.toVerifyStep) p mid == .certified .equiv &&

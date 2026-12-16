@@ -958,4 +958,255 @@ theorem exceptSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
       exact except_self all l
   · cases h
 
+/-! ## `DISTINCT` absorption into `DISTINCT` set operations -/
+
+private theorem isDistinctRep_count_pos_iff {s : Schema D} {b d : Bag D s}
+    (hd : IsDistinctRep b d) (k : RowKey D s) :
+    (d.map Row.key).count k > 0 ↔ (b.map Row.key).count k > 0 := by
+  simp only [Multiset.count_pos, Multiset.mem_map]
+  constructor
+  · rintro ⟨r, hr, rfl⟩
+    exact ⟨r, hd.1 r hr, rfl⟩
+  · rintro ⟨r, hr, rfl⟩
+    exact Multiset.mem_map.mp (hd.2.2 r hr)
+
+private theorem distinctOutcomes_bind_intersect_left {s : Schema D} (bl br : Bag D s) :
+    (distinctOutcomes bl).bind (fun dl => intersectOutcomes false dl br) =
+      intersectOutcomes false bl br := by
+  ext r
+  constructor
+  · rintro (⟨rfl, herr⟩ | ⟨dl, ⟨dl', hdl, h1⟩, out, hout, rfl⟩)
+    · exact absurd herr (error_not_mem_distinctOutcomes _)
+    · cases h1
+      refine ⟨out, ⟨fun x hx => ?_, fun k => ?_⟩, rfl⟩
+      · rcases Multiset.mem_add.mp (hout.1 x hx) with hxl | hxr
+        · exact Multiset.mem_add.mpr (Or.inl (hdl.1 x hxl))
+        · exact Multiset.mem_add.mpr (Or.inr hxr)
+      · rw [hout.2 k]
+        simp only [Bool.false_eq_true, ↓reduceIte, isDistinctRep_count_pos_iff hdl]
+  · rintro ⟨out, hout, rfl⟩
+    have houtNodup : (out.map Row.key).Nodup := by
+      rw [Multiset.nodup_iff_count_le_one]
+      intro k
+      rw [hout.2 k]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      split <;> omega
+    let outL := out.filter fun x => x ∈ bl
+    obtain ⟨extra, hextra⟩ := exists_isDistinctRep
+      (bl.filter fun x => Row.key x ∉ outL.map Row.key)
+    let dl := outL + extra
+    have hdl : IsDistinctRep bl dl := by
+      refine ⟨fun x hx => ?_, ?_, fun x hx => ?_⟩
+      · rcases Multiset.mem_add.mp hx with hx1 | hx2
+        · exact (Multiset.mem_filter.mp hx1).2
+        · exact (Multiset.mem_filter.mp (hextra.1 x hx2)).1
+      · rw [Multiset.map_add, Multiset.nodup_add]
+        refine ⟨Multiset.nodup_of_le (Multiset.map_le_map (Multiset.filter_le _ out)) houtNodup,
+          hextra.2.1, Multiset.disjoint_right.mpr fun hk => ?_⟩
+        obtain ⟨y, hy, rfl⟩ := Multiset.mem_map.mp hk
+        exact (Multiset.mem_filter.mp (hextra.1 y hy)).2
+      · rw [Multiset.map_add, Multiset.mem_add]
+        by_cases hk : Row.key x ∈ outL.map Row.key
+        · exact Or.inl hk
+        · exact Or.inr (hextra.2.2 x (Multiset.mem_filter.mpr ⟨hx, hk⟩))
+    have hout' : IsIntersectRep false dl br out := by
+      refine ⟨fun x hx => ?_, fun k => ?_⟩
+      · by_cases hmem : x ∈ bl
+        · exact Multiset.mem_add.mpr (Or.inl (Multiset.mem_add.mpr
+            (Or.inl (Multiset.mem_filter.mpr ⟨hx, hmem⟩))))
+        · rcases Multiset.mem_add.mp (hout.1 x hx) with hbad | hbr
+          · exact absurd hbad hmem
+          · exact Multiset.mem_add.mpr (Or.inr hbr)
+      · rw [hout.2 k]
+        simp only [Bool.false_eq_true, ↓reduceIte, isDistinctRep_count_pos_iff hdl]
+    exact Or.inr ⟨dl, ⟨dl, hdl, rfl⟩, out, hout', rfl⟩
+
+private theorem distinctOutcomes_bind_except_left {s : Schema D} (bl br : Bag D s) :
+    (distinctOutcomes bl).bind (fun dl => exceptOutcomes false dl br) =
+      exceptOutcomes false bl br := by
+  ext r
+  constructor
+  · rintro (⟨rfl, herr⟩ | ⟨dl, ⟨dl', hdl, h1⟩, out, hout, rfl⟩)
+    · exact absurd herr (error_not_mem_distinctOutcomes _)
+    · cases h1
+      refine ⟨out, ⟨fun x hx => hdl.1 x (hout.1 x hx), fun k => ?_⟩, rfl⟩
+      rw [hout.2 k]
+      simp only [Bool.false_eq_true, ↓reduceIte, isDistinctRep_count_pos_iff hdl]
+  · rintro ⟨out, hout, rfl⟩
+    have houtNodup : (out.map Row.key).Nodup := by
+      rw [Multiset.nodup_iff_count_le_one]
+      intro k
+      rw [hout.2 k]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      split <;> omega
+    obtain ⟨extra, hextra⟩ := exists_isDistinctRep
+      (bl.filter fun x => Row.key x ∉ out.map Row.key)
+    let dl := out + extra
+    have hdl : IsDistinctRep bl dl := by
+      refine ⟨fun x hx => ?_, ?_, fun x hx => ?_⟩
+      · rcases Multiset.mem_add.mp hx with hx1 | hx2
+        · exact hout.1 x hx1
+        · exact (Multiset.mem_filter.mp (hextra.1 x hx2)).1
+      · rw [Multiset.map_add, Multiset.nodup_add]
+        refine ⟨houtNodup, hextra.2.1, Multiset.disjoint_right.mpr fun hk => ?_⟩
+        obtain ⟨y, hy, rfl⟩ := Multiset.mem_map.mp hk
+        exact (Multiset.mem_filter.mp (hextra.1 y hy)).2
+      · rw [Multiset.map_add, Multiset.mem_add]
+        by_cases hk : Row.key x ∈ out.map Row.key
+        · exact Or.inl hk
+        · exact Or.inr (hextra.2.2 x (Multiset.mem_filter.mpr ⟨hx, hk⟩))
+    have hout' : IsExceptRep false dl br out := by
+      refine ⟨fun x hx => Multiset.mem_add.mpr (Or.inl hx), fun k => ?_⟩
+      rw [hout.2 k]
+      simp only [Bool.false_eq_true, ↓reduceIte, isDistinctRep_count_pos_iff hdl]
+    exact Or.inr ⟨dl, ⟨dl, hdl, rfl⟩, out, hout', rfl⟩
+
+private theorem distinctOutcomes_bind_except_right {s : Schema D} (bl br : Bag D s) :
+    (distinctOutcomes br).bind (fun dr => exceptOutcomes false bl dr) =
+      exceptOutcomes false bl br := by
+  ext r
+  constructor
+  · rintro (⟨rfl, herr⟩ | ⟨dr, ⟨dr', hdr, h1⟩, out, hout, rfl⟩)
+    · exact absurd herr (error_not_mem_distinctOutcomes _)
+    · cases h1
+      refine ⟨out, ⟨hout.1, fun k => ?_⟩, rfl⟩
+      rw [hout.2 k]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hiff := isDistinctRep_count_pos_iff hdr k
+      have hzero : (dr.map Row.key).count k = 0 ↔ (br.map Row.key).count k = 0 := by
+        constructor <;> intro h <;> omega
+      simp only [hzero]
+  · rintro ⟨out, hout, rfl⟩
+    obtain ⟨dr, hdr⟩ := exists_isDistinctRep br
+    have hout' : IsExceptRep false bl dr out := by
+      refine ⟨hout.1, fun k => ?_⟩
+      rw [hout.2 k]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      have hiff := isDistinctRep_count_pos_iff hdr k
+      have hzero : (dr.map Row.key).count k = 0 ↔ (br.map Row.key).count k = 0 := by
+        constructor <;> intro h <;> omega
+      simp only [hzero]
+    exact Or.inr ⟨dr, ⟨dr, hdr, rfl⟩, out, hout', rfl⟩
+
+/-- Collapse a left `Outcomes.bind` inside `Outcomes.both` when each `f a` is
+nonempty and error-free (always true for `distinctOutcomes`). -/
+private theorem both_bind_left_eq {α β γ δ : Type} {rx : Outcomes α} {ry : Outcomes β}
+    {f : α → Outcomes γ} {g : γ → β → Outcomes δ}
+    (hf : ∀ a, (f a).Nonempty)
+    (herr : ∀ a, .error () ∉ f a) :
+    Outcomes.both (rx.bind f) ry g =
+      Outcomes.both rx ry fun a b => (f a).bind fun a' => g a' b := by
+  ext r
+  constructor
+  · rintro ⟨ra', hra', rb, hrb, hr⟩
+    rcases hra' with ⟨rfl, hxerr⟩ | ⟨a, ha, ha'⟩
+    · exact ⟨.error (), hxerr, rb, hrb, hr⟩
+    · refine ⟨.ok a, ha, rb, hrb, ?_⟩
+      cases rb with
+      | error u => cases u; cases ra' <;> exact hr
+      | ok b =>
+        cases ra' with
+        | error u => cases u; exact absurd ha' (herr a)
+        | ok a' => exact Or.inr ⟨a', ha', hr⟩
+  · rintro ⟨ra, hra, rb, hrb, hr⟩
+    cases ra with
+    | error u =>
+      cases u
+      exact ⟨.error (), Or.inl ⟨rfl, hra⟩, rb, hrb, hr⟩
+    | ok a =>
+      cases rb with
+      | error u =>
+        cases u
+        obtain ⟨ra', hra'⟩ := hf a
+        cases ra' with
+        | error u => cases u; exact absurd hra' (herr a)
+        | ok a' => exact ⟨.ok a', Or.inr ⟨a, hra, hra'⟩, .error (), hrb, hr⟩
+      | ok b =>
+        rcases hr with ⟨rfl, hferr⟩ | ⟨a', ha', hr'⟩
+        · exact absurd hferr (herr a)
+        · exact ⟨.ok a', Or.inr ⟨a, hra, ha'⟩, .ok b, hrb, hr'⟩
+
+/-- `DISTINCT` on the left input of a `DISTINCT` set operation (`UNION DISTINCT`,
+`INTERSECT DISTINCT`, `EXCEPT DISTINCT`) is redundant: `δ(l) op_d r ≡ l op_d r`. -/
+theorem distinct_setOp_absorb_left {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} (op : SetOp) (l r : Plan D Γ s) :
+    Equiv C (.setOp op false (.distinct l) r) (.setOp op false l r) := by
+  intro M _ ρ
+  cases op with
+  | union =>
+    simp only [Outcomes.Rel, eval, Bool.false_eq_true, ↓reduceIte]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    congr 1; funext bl br
+    have h := distinctOutcomes_bind_add_left bl 0 br
+    simpa only [add_zero] using h.symm
+  | intersect =>
+    simp only [Outcomes.Rel, eval]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    congr 1; funext bl br
+    exact (distinctOutcomes_bind_intersect_left bl br).symm
+  | except =>
+    simp only [Outcomes.Rel, eval]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    congr 1; funext bl br
+    exact (distinctOutcomes_bind_except_left bl br).symm
+
+/-- `DISTINCT` on the right input of a `DISTINCT` set operation (`UNION DISTINCT`,
+`INTERSECT DISTINCT`, `EXCEPT DISTINCT`) is redundant: `l op_d δ(r) ≡ l op_d r`. -/
+theorem distinct_setOp_absorb_right {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} (op : SetOp) (l r : Plan D Γ s) :
+    Equiv C (.setOp op false l (.distinct r)) (.setOp op false l r) := by
+  intro M _ ρ
+  cases op with
+  | union =>
+    simp only [Outcomes.Rel, eval, Bool.false_eq_true, ↓reduceIte]
+    rw [Outcomes.both_comm (eval M ρ l), Outcomes.both_comm (eval M ρ l)]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    congr 1; funext br bl
+    have h := distinctOutcomes_bind_add_left br 0 bl
+    simpa only [add_zero, add_comm] using h.symm
+  | intersect =>
+    simp only [Outcomes.Rel, eval]
+    rw [Outcomes.both_comm (eval M ρ l), Outcomes.both_comm (eval M ρ l)]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    congr 1; funext br bl
+    rw [show (fun dr => intersectOutcomes false bl dr) = (fun dr => intersectOutcomes false dr bl)
+      from funext fun dr => intersectOutcomes_comm false bl dr]
+    rw [distinctOutcomes_bind_intersect_left br bl, intersectOutcomes_comm]
+  | except =>
+    simp only [Outcomes.Rel, eval]
+    rw [Outcomes.both_comm (eval M ρ l), Outcomes.both_comm (eval M ρ l)]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    congr 1; funext br bl
+    exact (distinctOutcomes_bind_except_right bl br).symm
+
+/-- Soundness of `distinctSetOpAbsorb`. -/
+theorem distinctSetOpAbsorb_sound {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : distinctSetOpAbsorb p = some (q, g)) :
+    Rel g C p q := by
+  unfold distinctSetOpAbsorb at h
+  split at h
+  · rename_i op l r
+    split at h
+    · rename_i l'
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      rcases h with ⟨rfl, rfl⟩
+      exact distinct_setOp_absorb_left op l' r
+    · rename_i r' _
+      simp only [Option.some.injEq, Prod.mk.injEq] at h
+      rcases h with ⟨rfl, rfl⟩
+      exact distinct_setOp_absorb_right op _ r'
+    · cases h
+  · cases h
+
+/-- Concrete application of `distinct_setOp_absorb_left` to `INTERSECT DISTINCT`. -/
+example {D : Dialect} {Γ : Ctx D} {s : Schema D} (l r : Plan D Γ s) :
+    Equiv (D := D) [] (.setOp .intersect false (.distinct l) r) (.setOp .intersect false l r) :=
+  distinct_setOp_absorb_left .intersect l r
+
+/-- Concrete application of `distinct_setOp_absorb_right` to `EXCEPT DISTINCT`. -/
+example {D : Dialect} {Γ : Ctx D} {s : Schema D} (l r : Plan D Γ s) :
+    Equiv (D := D) [] (.setOp .except false l (.distinct r)) (.setOp .except false l r) :=
+  distinct_setOp_absorb_right .except l r
+
 end Sqlemma

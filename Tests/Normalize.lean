@@ -75,11 +75,22 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
   = some (.values .nil, .refinesRemoveErr)
 #guard exceptSelf (.setOp .except true scanA scanB) = none
 
+#guard distinctSetOpAbsorb (.setOp .intersect false (.distinct scanA) scanB)
+  = some (.setOp .intersect false scanA scanB, .equiv)
+#guard distinctSetOpAbsorb (.setOp .intersect false scanA (.distinct scanB))
+  = some (.setOp .intersect false scanA scanB, .equiv)
+#guard distinctSetOpAbsorb (.setOp .union false (.distinct scanA) scanB)
+  = some (.setOp .union false scanA scanB, .equiv)
+#guard distinctSetOpAbsorb (.setOp .except false scanA (.distinct scanB))
+  = some (.setOp .except false scanA scanB, .equiv)
+#guard distinctSetOpAbsorb (.setOp .intersect true (.distinct scanA) scanB) = none
+#guard distinctSetOpAbsorb (.setOp .intersect false scanA scanB) = none
+
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (107 verified rules).
+-- All catalog names are unique (108 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 107
+#guard catNames.length = 108
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true

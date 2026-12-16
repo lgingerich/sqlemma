@@ -201,6 +201,16 @@ theorem runEntries_sound [LawfulDialect D] {C : List (Constraint D)} {level : Gu
       rcases res with ⟨q, step⟩
       exact Rel.trans (stepEntries_sound hmem depth hstep) (runEntries_sound hmem depth fuel q)
 
+private theorem postDecorrelate_sound [LawfulDialect D] {C : List (Constraint D)}
+    {level : Guarantee} {phases : NormPhases D}
+    (hsimp : ∀ e ∈ phases.simplify, e ∈ catalog C) (fuel : Nat) {Γ : Ctx D} {s : Schema D}
+    (res : Plan D Γ s × List TraceStep) :
+    Rel level C res.1 (postDecorrelate phases level fuel res).1 := by
+  rcases res with ⟨p, t⟩
+  cases t with
+  | nil => exact Rel.refl level C p
+  | cons _ _ => exact runEntries_sound (level := level) hsimp fuel fuel p
+
 /-- Soundness of the multi-phase normalizer: for any constraints `C`, guarantee
 `level`, and `fuel`, the normalized plan is related to the input plan at `level`
 (`SPEC.md` §8.3). -/
@@ -212,9 +222,10 @@ theorem normalize_sound [LawfulDialect D] {C : List (Constraint D)} {level : Gua
     fun _ _ he => resolvePhaseRules_mem he
   exact Rel.trans (runEntries_sound (level := level) (hmem simplifyRules) fuel fuel p)
     (Rel.trans (runEntries_sound (level := level) (hmem decorrelateRules) fuel fuel _)
-      (Rel.trans (runEntries_sound (level := level) (hmem filterPushRules) fuel fuel _)
-        (Rel.trans (runEntries_sound (level := level) (hmem projectRules) fuel fuel _)
-          (runEntries_sound (level := level) (hmem simplifyRules) fuel fuel _))))
+      (Rel.trans (postDecorrelate_sound (hmem simplifyRules) fuel _)
+        (Rel.trans (runEntries_sound (level := level) (hmem filterPushRules) fuel fuel _)
+          (Rel.trans (runEntries_sound (level := level) (hmem projectRules) fuel fuel _)
+            (runEntries_sound (level := level) (hmem simplifyRules) fuel fuel _)))))
 
 /-- Soundness of `normalizeRule`. -/
 theorem normalizeRule_sound [LawfulDialect D] {C : List (Constraint D)} {level : Guarantee}

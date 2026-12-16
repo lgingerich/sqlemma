@@ -224,12 +224,16 @@ def simplifyRules : List String :=
 def decorrelateRules : List String :=
   [ "decorrelate" ]
 
-/-- Phase 3: split and push filters, convert outer joins under null-rejecting filters. -/
+/-- Phase 3: eliminate redundant FK/unique joins before splitting composite join
+conditions, convert outer joins under null-rejecting filters or FKs, and split
+and push filters. -/
 def filterPushRules : List String :=
   [ "filterSplit"
-  , "joinCondSplit"
+  , "leftJoinElimUnique"
+  , "innerJoinElimFK"
   , "leftJoinToInner"
   , "leftJoinToInnerFK"
+  , "joinCondSplit"
   , "fullJoinToLeft"
   , "filterPushProject"
   , "filterPushUnion"
@@ -280,12 +284,24 @@ def mkNormPhasesFromTable (table : List (CatalogEntry D)) : NormPhases D :=
 def mkNormPhases (C : List (Constraint D)) : NormPhases D :=
   mkNormPhasesFromTable (catalog C)
 
+/-- Simplify `p` after decorrelation only when decorrelation fired (its trace is
+non-empty), avoiding extra work when no subquery was rewritten. -/
+def postDecorrelate (phases : NormPhases D) (level : Guarantee) (fuel : Nat)
+    {Γ : Ctx D} {s : Schema D} : Plan D Γ s × List TraceStep → Plan D Γ s × List TraceStep
+  | (p, []) => (p, [])
+  | (p, t) =>
+    let (p', t') := runEntries level phases.simplify fuel fuel p
+    (p', t ++ t')
+
 /-- Normalize plan `p` using pre-resolved `phases`, applying only rules whose
-emitted guarantee is at or above `level`, in five phases (`SPEC.md` §8.3). -/
+emitted guarantee is at or above `level`, in five phases (`SPEC.md` §8.3),
+running `simplify` on `decorrelate`'s output when decorrelation fired so
+`iteTrueFalseCond` and `letRelInline` clean it up before filter pushdown and
+join elimination. -/
 def normalizeWithPhases (phases : NormPhases D) (level : Guarantee) (fuel : Nat)
     {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) : Plan D Γ s × List TraceStep :=
   let (p₁, t₁) := runEntries level phases.simplify fuel fuel p
-  let (p₂, t₂) := runEntries level phases.decorrelate fuel fuel p₁
+  let (p₂, t₂) := postDecorrelate phases level fuel (runEntries level phases.decorrelate fuel fuel p₁)
   let (p₃, t₃) := runEntries level phases.filterPush fuel fuel p₂
   let (p₄, t₄) := runEntries level phases.project fuel fuel p₃
   let (p₅, t₅) := runEntries level phases.simplify fuel fuel p₄

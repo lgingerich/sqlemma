@@ -421,7 +421,12 @@ def Plan.notNullColsWith (C : List (Constraint D)) {Γ : Ctx D} :
   | _, .setOp .except _ l _ => l.notNullColsWith C
   | _, .limit p _ _ _ => p.notNullColsWith C
   | _, .aggregate (as := as) _ .scalar _ => .ofFn as fun _ => false
-  | _, .window (s := s) (ws := ws) _ _ => .ofFn (s ++ ws) fun _ => false
+  | _, .window (s := s) (ws := ws) p _ =>
+    let n := p.notNullColsWith C
+    .ofFn (s ++ ws) fun i =>
+      match i.split with
+      | .inl cs => n.contains cs
+      | .inr _ => false
   | _, .aggregate (ks := ks) (as := as) p (.keys cols) _ =>
     let n := p.notNullColsWith C
     .ofFn (ks ++ as) fun i =>

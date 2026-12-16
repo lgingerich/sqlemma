@@ -225,6 +225,8 @@ def canonFlatRuleNames : List String :=
 def prefixCanonActions (st : Step) (acts : List (Path × String)) : List (Path × String) :=
   acts.map fun (p, r) => (st :: p, r)
 
+mutual
+
 /-- Find the next canonicalization reordering macro (filter bubbling/sorting,
 equality orientation, right-association, or leaf sorting on `⋈[TRUE]`) in
 pre-order, descending at most `depth` levels. -/
@@ -313,7 +315,19 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
         ((findCanonReorder depth base).map (prefixCanonActions .bound)).orElse fun _ =>
           ((findCanonReorder depth step).map (prefixCanonActions .step)).orElse fun _ =>
             (findCanonReorder depth body).map (prefixCanonActions .body)
-      | .scan _ | .values _ | .relRef _ | .opaquePlan _ _ => none
+      | .opaquePlan _ ps => findCanonReorderPlans depth 0 ps
+      | .scan _ | .values _ | .relRef _ => none
+
+/-- Find the next canonicalization reordering macro in a `Plans` list, tagging
+actions with `Step.child idx`. -/
+def findCanonReorderPlans (depth : Nat) : Nat → {Γ : Ctx D} → {ss : List (Schema D)} →
+    Plans D Γ ss → Option (List (Path × String))
+  | _, _, _, .nil => none
+  | idx, _, _, .cons p ps =>
+    ((findCanonReorder depth p).map (prefixCanonActions (.child idx))).orElse fun _ =>
+      findCanonReorderPlans depth (idx + 1) ps
+
+end
 
 /-- Apply a sequence of `(path, ruleName)` actions to `p`, stopping and returning
 `none` if any step does not certify `.equiv`. -/

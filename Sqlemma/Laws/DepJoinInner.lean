@@ -758,12 +758,186 @@ theorem depJoin_join_equiv [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx
         (Exprs.ofCols (Cols.assocLeft a b₁ b₂))).filterUnlessTrue c) :=
   depJoin_inner_of_true C c (depJoin_join_true_equiv C l r₁ r₂ e h₂ hd)
 
-/-- `depJoinJoin` is sound: with `r₂` uncorrelated, `depJoin_join` (`Refines`) or
-`depJoin_join_equiv` (`Equiv`, `r₂` deterministic); with only `r₁` uncorrelated, the
-join's inputs are swapped by `join_comm` under the dependent join (`Equiv`). -/
+/-! ## `semi`, `anti`, `antiNA` joins on the right side -/
+
+/-- Nonemptiness of `perLeftRow` when the right side is pure and the predicate is total. -/
+private theorem perLeftRow_pure_nonempty {s t : Schema D} (k : DepKind) (br : Bag D t)
+    {q : Row D s → Row D t → Outcomes (Option Bool)} (hq : ∀ x y, (q x y).Nonempty) (x : Row D s) :
+    (perLeftRow k (fun _ => Outcomes.pure br) q x).Nonempty := by
+  simp only [perLeftRow, Outcomes.bind_pure]
+  obtain ⟨xs, hxs⟩ := Quot.exists_rep br
+  obtain ⟨r, hr⟩ := Outcomes.bind_nonempty
+    (evalListMap_nonempty (fun y => map_ne _ (hq x y)) xs)
+    (fun ms => ⟨_, Set.mem_singleton _⟩)
+  exact ⟨r, xs, hxs, hr⟩
+
+/-- `evalPerLeftRow` over a sum of left bags sums each bag's `evalPerLeftRow`. -/
+private theorem evalPerLeftRow_join {s t : Schema D} (k : DepKind) (Bs : Multiset (Bag D s))
+    (br : Bag D t) {q : Row D s → Row D t → Outcomes (Option Bool)}
+    (hq : ∀ x y, (q x y).Nonempty) :
+    evalPerLeftRow k Bs.join (fun _ => Outcomes.pure br) q =
+      (evalBagMap Bs fun B => evalPerLeftRow k B (fun _ => Outcomes.pure br) q).map Multiset.join := by
+  simp only [evalPerLeftRow_eq]
+  rw [evalBagMap_join Bs (perLeftRow_pure_nonempty k br hq), Outcomes.map_map,
+    ← map_evalBagMap, Outcomes.map_map]
+  congr 1; funext m
+  simp only [Function.comp_apply]
+  induction m using Multiset.induction_on with
+  | empty => simp only [Multiset.join_zero, Multiset.map_zero]
+  | cons a s ih => simp only [Multiset.join_cons, Multiset.map_cons, Multiset.join_add, ih]
+
+/-- Nonemptiness of `evalPerLeftRow` when the right side is pure and the predicate is total. -/
+private theorem evalPerLeftRow_pure_nonempty {s t : Schema D} (k : DepKind) (B : Bag D s)
+    (br : Bag D t) {q : Row D s → Row D t → Outcomes (Option Bool)}
+    (hq : ∀ x y, (q x y).Nonempty) :
+    (evalPerLeftRow k B (fun _ => Outcomes.pure br) q).Nonempty := by
+  rw [evalPerLeftRow_eq]
+  exact map_ne _ (evalBagMap_nonempty B (perLeftRow_pure_nonempty k br hq))
+
+/-- For `k ∈ {.semi, .anti, .antiNA}`, `evalPerLeftRow` on `b1.map (Row.append x)` with
+`e.assocJoined` equals `evalPerLeftRow` on `b1` with `e`, prefixed by `x`. -/
+private theorem evalPerLeftRow_filterKind_assoc (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ)
+    {a b₁ b₂ : Schema D} (k : DepKind) (hk : k = .semi ∨ k = .anti ∨ k = .antiNA)
+    (x : Row D a) (b1 : Bag D b₁) (b2 : Bag D b₂)
+    (e : Expr D (.row (b₁ ++ b₂) :: .row a :: Γ) D.boolTy)
+    (hcast : ∀ s t, k.toJoin.out D s t = s) :
+    hcast (a ++ b₁) b₂ ▸
+      evalPerLeftRow k (b1.map (Row.append x)) (fun _ => Outcomes.pure b2) (fun z y =>
+        (evalE M (.row (Row.append z y) ρ) e.assocJoined).map truthOf) =
+      (hcast b₁ b₂ ▸
+        evalPerLeftRow k b1 (fun _ => Outcomes.pure b2) (fun y₁ y₂ =>
+          (evalE M (.row (Row.append y₁ y₂) (.row x ρ)) e).map truthOf)).map
+          (Multiset.map (Row.append x)) := by
+  rcases hk with rfl | rfl | rfl <;>
+  · simp only [evalPerLeftRow_eq, evalBagMap_map, map_join_evalBagMap]
+    congr 1; apply evalBagMap_congr; intro y₁ _
+    simp only [perLeftRow, Outcomes.bind_pure, map_overLists]
+    congr 1; funext xs
+    simp only [evalE_assocJoined, Outcomes.map_bind]
+    congr 1; funext ms
+    simp only [DepKind.joinRows]
+    split <;>
+    · simp only [pure, Except.pure, Except.map, Outcomes.ofExcept]
+      show Outcomes.pure _ = Outcomes.map (Multiset.map x.append) (Outcomes.pure _)
+      rw [Outcomes.map_pure]
+      rfl
+
+/-- Helper for `depJoin_filterJoin_true` shared across `.semi`, `.anti`, `.antiNA`. -/
+private theorem depJoin_filterJoin_pure [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {a b₁ b₂ : Schema D} (k : DepKind)
+    (hk : k = .semi ∨ k = .anti ∨ k = .antiNA) (hcast : ∀ s t, k.toJoin.out D s t = s)
+    (l : Plan D Γ a) (r₁ : Plan D (.row a :: Γ) b₁)
+    (e : Expr D (.row (b₁ ++ b₂) :: .row a :: Γ) D.boolTy) (b2 : Bag D b₂) :
+    (Outcomes.both (eval M ρ (.depJoin .inner l r₁ .trueLit)) (Outcomes.pure b2) fun B br =>
+      hcast (a ++ b₁) b₂ ▸ evalPerLeftRow k B (fun _ => Outcomes.pure br) fun z y =>
+        (evalE M (.row (Row.append z y) ρ) e.assocJoined).map truthOf) =
+    (eval M ρ l).bind fun bl => (evalBagMap bl fun x =>
+      (Outcomes.both (eval M (.row x ρ) r₁) (Outcomes.pure b2) fun b1 br =>
+        hcast b₁ b₂ ▸ evalPerLeftRow k b1 (fun _ => Outcomes.pure br) fun y₁ y₂ =>
+          (evalE M (.row (Row.append y₁ y₂) (.row x ρ)) e).map truthOf).map
+            (Multiset.map (Row.append x))).map Multiset.join := by
+  have hq : ∀ z y, ((evalE M (.row (Row.append z y) ρ) e.assocJoined).map truthOf).Nonempty :=
+    fun _ _ => evalE_map_truthOf_nonempty M _ _
+  have go : ∀ (k' : DepKind) (hk' : k' = .semi ∨ k' = .anti ∨ k' = .antiNA)
+      (hc : ∀ s t, k'.toJoin.out D s t = s),
+      (Outcomes.both (eval M ρ (.depJoin .inner l r₁ .trueLit)) (Outcomes.pure b2) fun B br =>
+        hc (a ++ b₁) b₂ ▸ evalPerLeftRow k' B (fun _ => Outcomes.pure br) fun z y =>
+          (evalE M (.row (Row.append z y) ρ) e.assocJoined).map truthOf) =
+      (eval M ρ l).bind fun bl => (evalBagMap bl fun x =>
+        (Outcomes.both (eval M (.row x ρ) r₁) (Outcomes.pure b2) fun b1 br =>
+          hc b₁ b₂ ▸ evalPerLeftRow k' b1 (fun _ => Outcomes.pure br) fun y₁ y₂ =>
+            (evalE M (.row (Row.append y₁ y₂) (.row x ρ)) e).map truthOf).map
+              (Multiset.map (Row.append x))).map Multiset.join := by
+    intro k' hk' hc
+    have hbody := fun x b1 => evalPerLeftRow_filterKind_assoc M ρ k' hk' x b1 b2 e hc
+    rcases hk' with rfl | rfl | rfl <;>
+    · simp only [Outcomes.both_pure_right]
+      rw [eval_depJoin_inner_true, Outcomes.bind_assoc]
+      congr 1; funext bl
+      rw [bind_join_evalBagMap bl (fun x => map_ne _ (eval_nonempty M _ r₁))
+        (fun B => evalPerLeftRow_pure_nonempty _ B b2 hq)
+        (fun Bs => evalPerLeftRow_join _ Bs b2 hq)]
+      congr 1; apply evalBagMap_congr; intro x _
+      rw [Outcomes.bind_map, Outcomes.map_bind]
+      congr 1; funext b1
+      exact hbody x b1
+  exact go k hk hcast
+
+/-- On `TRUE`, an `inner` dependent join whose right side is a `.semi`/`.anti`/`.antiNA` join
+`r₁ ⋈[k, e] r₂` with `r₂` uncorrelated and error-free is refined by `(l ⋈dep[TRUE] r₁) ⋈[k, e'] r₂`
+(and equivalent when `r₂` is deterministic). -/
+private theorem depJoin_filterJoin_rel [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
+    {a b₁ b₂ : Schema D} (k : DepKind) (hk : k = .semi ∨ k = .anti ∨ k = .antiNA)
+    (hcast : ∀ s t, k.toJoin.out D s t = s)
+    (l : Plan D Γ a) (r₁ : Plan D (.row a :: Γ) b₁) (r₂ : Plan D Γ b₂)
+    (e : Expr D (.row (b₁ ++ b₂) :: .row a :: Γ) D.boolTy)
+    (h₂ : Plan.ErrorFree C r₂) (g : Guarantee)
+    (hg : g = .refines ∨ (g = .equiv ∧ Plan.Deterministic C r₂)) :
+    ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ),
+      Outcomes.Rel g
+        ((eval M ρ l).bind fun bl => (evalBagMap bl fun x =>
+          (Outcomes.both (eval M (.row x ρ) r₁) (eval M ρ r₂) fun b1 br =>
+            hcast b₁ b₂ ▸ evalPerLeftRow k b1 (fun _ => Outcomes.pure br) fun y₁ y₂ =>
+              (evalE M (.row (Row.append y₁ y₂) (.row x ρ)) e).map truthOf).map
+                (Multiset.map (Row.append x))).map Multiset.join)
+        (Outcomes.both (eval M ρ (.depJoin .inner l r₁ .trueLit)) (eval M ρ r₂) fun B br =>
+          hcast (a ++ b₁) b₂ ▸ evalPerLeftRow k B (fun _ => Outcomes.pure br) fun z y =>
+            (evalE M (.row (Row.append z y) ρ) e.assocJoined).map truthOf) := by
+  intro M hM ρ
+  rcases hg with rfl | ⟨rfl, hd⟩
+  · intro z hz
+    obtain ⟨rx, hrx, ry, hry, hm⟩ := hz
+    cases ry with
+    | error u => exact absurd hry (h₂ M hM ρ)
+    | ok b2 =>
+      have hz' : z ∈ Outcomes.both (eval M ρ (.depJoin .inner l r₁ .trueLit)) (Outcomes.pure b2)
+          fun B br => hcast (a ++ b₁) b₂ ▸ evalPerLeftRow k B (fun _ => Outcomes.pure br) fun z y =>
+            (evalE M (.row (Row.append z y) ρ) e.assocJoined).map truthOf :=
+        ⟨rx, hrx, .ok b2, Set.mem_singleton _, hm⟩
+      rw [depJoin_filterJoin_pure M ρ k hk hcast l r₁ e b2] at hz'
+      exact Outcomes.Rel.bind (g := .refines) (Outcomes.Rel.refl _ _) (fun bl =>
+        Outcomes.Rel.map _ (Outcomes.Rel.evalBagMap bl fun _ =>
+          Outcomes.Rel.map _ (Outcomes.Rel.both (Outcomes.Rel.refl _ _)
+            (Set.singleton_subset_iff.mpr hry) fun _ _ => Outcomes.Rel.refl _ _))) hz'
+  · obtain ⟨r, hr⟩ :=
+      outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M ρ r₂) (hd M hM ρ)
+    cases r with
+    | error u => exact absurd (hr ▸ Set.mem_singleton _) (h₂ M hM ρ)
+    | ok b2 =>
+      show _ = _
+      rw [hr]
+      exact depJoin_filterJoin_pure M ρ k hk hcast l r₁ e b2
+
+/-- `depJoinJoin` is sound: with `r₂` uncorrelated and error-free on `.inner`, `.semi`, `.anti`,
+or `.antiNA`, pushes the dependent join into `r₁` (`Refines`, or `Equiv` when `r₂` is
+deterministic); on `.inner` when `r₂` cannot be pulled out and `r₁` is uncorrelated and error-free,
+commutes the right side's join by `join_comm` (`Equiv`). -/
 theorem depJoinJoin_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
     (h : depJoinJoin p = some (q, g)) : Rel g C p q := by
+  have hcomm : ∀ {a b₁ b₂ : Schema D} (l : Plan D Γ a) (r₁ : Plan D (.row a :: Γ) b₁)
+      (r₂ : Plan D (.row a :: Γ) b₂) (e : Expr D (.row (b₁ ++ b₂) :: .row a :: Γ) D.boolTy)
+      (c : Expr D (.row (a ++ (b₁ ++ b₂)) :: Γ) D.boolTy)
+      {q' : Plan D Γ (a ++ (b₁ ++ b₂))} {g' : Guarantee},
+      (match r₁.strengthen with
+        | some r₁' =>
+          if r₁'.errorFree then
+            some (.depJoin .inner l (.project (.join .inner r₂ r₁ (e.rename (Ren.mapHead Col.swap)))
+              (Exprs.ofCols (Cols.swap b₁ b₂))) c, .equiv)
+          else none
+        | none => none) = some (q', g') →
+      Rel g' C (.depJoin .inner l (.join .inner r₁ r₂ e) c) q' := by
+    intro a b₁ b₂ l r₁ r₂ e c q' g' h'
+    cases hs₁ : r₁.strengthen with
+    | none => rw [hs₁] at h'; cases h'
+    | some r₁' =>
+      rw [hs₁] at h'
+      cases hef₁ : r₁'.errorFree with
+      | false => simp only [hef₁, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h'
+      | true =>
+        simp only [hef₁, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h'
+        obtain ⟨rfl, rfl⟩ := h'
+        exact depJoin_congr .inner (Rel.refl _ C l) (join_comm r₁ r₂ e) (Expr.Rel.refl _ C c)
   cases p with
   | depJoin k l r c =>
     cases k with
@@ -776,10 +950,10 @@ theorem depJoinJoin_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
           cases hs : r₂.strengthen with
           | some r₂' =>
             rw [hs] at h
-            have hr₂ := Plan.rename_weaken_of_strengthen hs
-            subst hr₂
             cases hef : r₂'.errorFree with
             | true =>
+              have hr₂ := Plan.rename_weaken_of_strengthen hs
+              subst hr₂
               simp only [hef, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
               obtain ⟨rfl, rfl⟩ := h
               cases hdet : r₂'.deterministic with
@@ -787,17 +961,93 @@ theorem depJoinJoin_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
                 exact depJoin_join_equiv C l r₁ r₂' e c (Plan.errorFree_sound hef)
                   (Plan.deterministic_sound hdet)
               | false => exact depJoin_join C l r₁ r₂' e c (Plan.errorFree_sound hef)
-            | false => simp [hef] at h
+            | false =>
+              simp only [hef, Bool.false_eq_true, ↓reduceIte] at h
+              exact hcomm l r₁ r₂ e c h
           | none =>
             rw [hs] at h
-            cases hs₁ : r₁.strengthen with
-            | some _ =>
-              rw [hs₁] at h
-              simp only [Option.some.injEq, Prod.mk.injEq] at h
+            exact hcomm l r₁ r₂ e c h
+        | semi =>
+          simp only [depJoinJoin] at h
+          cases hs : r₂.strengthen with
+          | none => rw [hs] at h; cases h
+          | some r₂' =>
+            rw [hs] at h
+            cases hef : r₂'.errorFree with
+            | false => simp only [hef, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
+            | true =>
+              have hr₂ := Plan.rename_weaken_of_strengthen hs
+              subst hr₂
+              simp only [hef, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
               obtain ⟨rfl, rfl⟩ := h
-              exact depJoin_congr .inner (Rel.refl _ C l) (join_comm r₁ r₂ e)
-                (Expr.Rel.refl _ C c)
-            | none => rw [hs₁] at h; cases h
+              cases hdet : r₂'.deterministic with
+              | true =>
+                exact depJoin_inner_of_true C c fun M hM ρ => by
+                  rw [eval_depJoin_inner_true]
+                  simp only [eval, eval_weaken]
+                  exact depJoin_filterJoin_rel C .semi (Or.inl rfl) (fun _ _ => rfl) l r₁ r₂' e
+                    (Plan.errorFree_sound hef) .equiv
+                    (Or.inr ⟨rfl, Plan.deterministic_sound hdet⟩) M hM ρ
+              | false =>
+                exact depJoin_inner_of_true C c fun M hM ρ => by
+                  rw [eval_depJoin_inner_true]
+                  simp only [eval, eval_weaken]
+                  exact depJoin_filterJoin_rel C .semi (Or.inl rfl) (fun _ _ => rfl) l r₁ r₂' e
+                    (Plan.errorFree_sound hef) .refines (Or.inl rfl) M hM ρ
+        | anti =>
+          simp only [depJoinJoin] at h
+          cases hs : r₂.strengthen with
+          | none => rw [hs] at h; cases h
+          | some r₂' =>
+            rw [hs] at h
+            cases hef : r₂'.errorFree with
+            | false => simp only [hef, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
+            | true =>
+              have hr₂ := Plan.rename_weaken_of_strengthen hs
+              subst hr₂
+              simp only [hef, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl⟩ := h
+              cases hdet : r₂'.deterministic with
+              | true =>
+                exact depJoin_inner_of_true C c fun M hM ρ => by
+                  rw [eval_depJoin_inner_true]
+                  simp only [eval, eval_weaken]
+                  exact depJoin_filterJoin_rel C .anti (Or.inr (Or.inl rfl)) (fun _ _ => rfl) l r₁ r₂' e
+                    (Plan.errorFree_sound hef) .equiv
+                    (Or.inr ⟨rfl, Plan.deterministic_sound hdet⟩) M hM ρ
+              | false =>
+                exact depJoin_inner_of_true C c fun M hM ρ => by
+                  rw [eval_depJoin_inner_true]
+                  simp only [eval, eval_weaken]
+                  exact depJoin_filterJoin_rel C .anti (Or.inr (Or.inl rfl)) (fun _ _ => rfl) l r₁ r₂' e
+                    (Plan.errorFree_sound hef) .refines (Or.inl rfl) M hM ρ
+        | antiNA =>
+          simp only [depJoinJoin] at h
+          cases hs : r₂.strengthen with
+          | none => rw [hs] at h; cases h
+          | some r₂' =>
+            rw [hs] at h
+            cases hef : r₂'.errorFree with
+            | false => simp only [hef, Bool.false_eq_true, ↓reduceIte, reduceCtorEq] at h
+            | true =>
+              have hr₂ := Plan.rename_weaken_of_strengthen hs
+              subst hr₂
+              simp only [hef, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl⟩ := h
+              cases hdet : r₂'.deterministic with
+              | true =>
+                exact depJoin_inner_of_true C c fun M hM ρ => by
+                  rw [eval_depJoin_inner_true]
+                  simp only [eval, eval_weaken]
+                  exact depJoin_filterJoin_rel C .antiNA (Or.inr (Or.inr rfl)) (fun _ _ => rfl) l r₁ r₂' e
+                    (Plan.errorFree_sound hef) .equiv
+                    (Or.inr ⟨rfl, Plan.deterministic_sound hdet⟩) M hM ρ
+              | false =>
+                exact depJoin_inner_of_true C c fun M hM ρ => by
+                  rw [eval_depJoin_inner_true]
+                  simp only [eval, eval_weaken]
+                  exact depJoin_filterJoin_rel C .antiNA (Or.inr (Or.inr rfl)) (fun _ _ => rfl) l r₁ r₂' e
+                    (Plan.errorFree_sound hef) .refines (Or.inl rfl) M hM ρ
         | _ => cases h
       | _ => cases h
     | _ => cases h

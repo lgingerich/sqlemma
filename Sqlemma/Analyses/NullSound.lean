@@ -627,10 +627,25 @@ theorem eval_notNullColsWith [LawfulDialect D] (C : List (Constraint D)) (M : Mo
     simp only [Plan.notNullColsWith, List.nil_append] at h
     rw [ColSet.contains_ofFn] at h
     cases h
-  | _, .window _ _, _, _, _, _, _, _, h => by
-    simp only [Plan.notNullColsWith] at h
-    rw [ColSet.contains_ofFn] at h
-    cases h
+  | _, .window p _, b, hb, r, hr, t, i, h => by
+    simp only [eval] at hb
+    obtain ⟨b₀, hb₀, hwin⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨xs, hxs, hmap⟩ := hwin
+    obtain ⟨wrows, _, hout⟩ := Outcomes.ok_mem_map.mp hmap
+    subst hout
+    simp only [Plan.notNullColsWith, ColSet.contains_ofFn] at h
+    cases hs : i.split with
+    | inr _ => rw [hs] at h; cases h
+    | inl cs =>
+      rw [hs] at h
+      have hmem : r ∈ List.zipWith Row.append xs wrows := Multiset.mem_coe.mp hr
+      rw [List.mem_iff_getElem] at hmem
+      obtain ⟨idx, hidx, hr_eq⟩ := hmem
+      simp only [List.length_zipWith, List.getElem_zipWith] at hidx hr_eq
+      rw [← hr_eq, ← Col.eq_inl_of_split i hs, Row.get_append_inl]
+      exact eval_notNullColsWith C M hM ρ p b₀ hb₀ xs[idx]
+        (hxs ▸ Multiset.mem_coe.mpr (List.getElem_mem (Nat.lt_of_lt_of_le hidx (Nat.min_le_left _ _))))
+        t cs h
   | _, .aggregate p (.keys cols) aggs, b, hb, r, hr, t, i, h => by
     simp only [eval] at hb
     obtain ⟨b₀, hb₀, hgk⟩ := Outcomes.ok_mem_bind.mp hb

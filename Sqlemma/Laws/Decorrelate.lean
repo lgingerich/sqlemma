@@ -72,9 +72,10 @@ theorem decorrelate_sound [LawfulDialect D] {C : List (Constraint D)} (fuel : Na
   · rename_i q' g' hit
     split at h
     · cases h
+      exact Rule.iterate_sound (Rule.orElse_sound
+        (Rule.anywhere_sound (Rule.equivOnly_sound subqueryStep_sound) fuel)
+        (Rule.anywhere_sound (Rule.equivOnly_sound depJoinPushStep_sound) fuel)) fuel hit
     · cases h
-      exact Rule.iterate_sound (Rule.anywhere_sound (Rule.equivOnly_sound
-        (Rule.orElse_sound subqueryStep_sound depJoinPushStep_sound)) fuel) fuel hit
   · cases h
 
 end Sqlemma

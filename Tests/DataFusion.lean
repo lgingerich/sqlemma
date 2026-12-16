@@ -1,5 +1,6 @@
 import Sqlemma.Dialects.DataFusion
 import Sqlemma.Core.Exec
+import Sqlemma.EquivSearch
 import Sqlemma.Normalize
 
 /-!
@@ -184,5 +185,22 @@ private def iInvGtTwo : Expr DF [.row [.int32]] DF.boolTy :=
 
 #guard (normalize (D := DF) (Γ := []) [] .equiv 10 (.filter (.scan fTable) (.and xPos xPos))).1 =
   .filter (.scan fTable) xPos
+
+-- Regression (H9): `findCanonReorder` respects `D.eqIsKeyEq` on `float64` equality, so
+-- canonicalization does not abort on `col1 = col0` and still commutes `t2 ⋈ t1` to `t1 ⋈ t2`.
+private def fTable1 : Table DF := ⟨"f1", [.float64]⟩
+private def fTable2 : Table DF := ⟨"f2", [.float64]⟩
+private def fCol0 : Expr DF [.row [.float64, .float64]] .float64 := .var (.here .here)
+private def fCol1 : Expr DF [.row [.float64, .float64]] .float64 := .var (.here (.there .here))
+private def fJoin21 : Plan DF [] [.float64, .float64] :=
+  .filter (.join .inner (.scan fTable2) (.scan fTable1) (.lit (some true))) (.eq fCol1 fCol0)
+
+#guard
+  let table := catalog (D := DF) []
+  let flat := resolvePhaseRules table canonFlatRuleNames
+  let (canon, steps) := canonicalizeLoop table flat 20 50 fJoin21
+  steps.any (fun s => s.rule == "joinComm") &&
+    !(steps.any (fun s => s.rule == "eqComm")) &&
+    canon != fJoin21
 
 end Sqlemma.Tests.DataFusion

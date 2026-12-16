@@ -170,4 +170,78 @@ def existsValuesPlan : Plan P [] [.int] :=
 #guard (decorrelate [] 10 (Examples.notInPlan tableL tableR .here .here)).map
   (fun (q, g) => (Plan.decorrelated 10 q, g)) = some (true, .equiv)
 
+/-! ## Regression tests: unique outer inputs and nested (2-level) correlated subqueries -/
+
+/-- `SELECT k FROM (SELECT DISTINCT k FROM l) sub WHERE EXISTS (SELECT r.v FROM r
+WHERE r.k = sub.k EXCEPT SELECT 10)`: `depJoinDomain` must still fire on a `.semi`
+dependent join whose outer input is already unique (`DISTINCT`). -/
+def distinctOuterExistsExceptPlan : Plan P [] [.int] :=
+  .project
+    (.filter (.distinct (.scan tableL))
+      (.quant .any
+        (.setOp .except false (.project Examples.correlatedR (.cons (.var (.here (.there .here))) .nil))
+          (.project (.values (.cons .nil .nil)) (.cons (.lit (some (Int64.ofInt 10))) .nil)))
+        (.lit (some true))))
+    (.cons (.var (.here .here)) .nil)
+
+#guard runT distinctOuterExistsExceptPlan = some [["2"], ["3"]]
+#guard decorrelatedRun distinctOuterExistsExceptPlan = some (some [["2"], ["3"]], .equiv)
+#guard (decorrelate [] 20 distinctOuterExistsExceptPlan).map
+  (fun (q, _) => Plan.decorrelated 30 q) = some true
+
+/-- `tableL` with `PRIMARY KEY (k)`: `countPlan` and `existsExceptPlan` must still
+decorrelate when the outer table is unique under constraints. -/
+def pkL : List (Constraint P) := [.primaryKey tableL (.cons .here .nil)]
+
+#guard (decorrelate pkL 20 countPlan).map
+  (fun (q, g) => (Plan.decorrelated 30 q, g)) = some (true, .equiv)
+#guard (decorrelate pkL 20 existsExceptPlan).map
+  (fun (q, g) => (Plan.decorrelated 30 q, g)) = some (true, .equiv)
+
+/-- 2-level nested correlated subquery:
+`SELECT a.x FROM a WHERE EXISTS (SELECT b.y FROM b WHERE EXISTS (SELECT c.x, c.y FROM c
+WHERE c.x = a.x AND c.y = b.y))`. -/
+def tableA : Table P := ⟨"a", [.int]⟩
+def tableB : Table P := ⟨"b", [.int]⟩
+def tableC : Table P := ⟨"c", [.int, .int]⟩
+
+def nestedExistsPlan : Plan P [] [.int] :=
+  .project
+    (.filter (.scan tableA)
+      (.quant .any
+        (.project
+          (.filter (.scan tableB)
+            (.quant .any
+              (.filter (.scan tableC)
+                (.and
+                  (.eq (.var (.here .here)) (.var (.there (.there (.here .here)))))
+                  (.eq (.var (.here (.there .here))) (.var (.there (.here .here))))))
+              (.lit (some true))))
+          (.cons (.var (.here .here)) .nil))
+        (.lit (some true))))
+    (.cons (.var (.here .here)) .nil)
+
+def nestedDb : DB P where
+  rows t :=
+    if h : t.name = "a" ∧ t.schema = [.int] then
+      h.2 ▸ ([vi 1, vi 2, vi 3, none].map fun x => .cons x .nil : List (Row P [.int]))
+    else if h : t.name = "b" ∧ t.schema = [.int] then
+      h.2 ▸ ([vi 10, vi 20, none].map fun y => .cons y .nil : List (Row P [.int]))
+    else if h : t.name = "c" ∧ t.schema = [.int, .int] then
+      h.2 ▸ ([(vi 1, vi 10), (vi 2, vi 99), (vi 3, none), (none, vi 10)].map
+        fun (x, y) => .cons x (.cons y .nil) : List (Row P [.int, .int]))
+    else []
+
+def runNested {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
+  (render (exec ({} : Postgres.Env) nestedDb .nil p)).map fun rows =>
+    rows.mergeSort (fun a b => decide (a ≤ b))
+
+-- Only `a.x = 1` has a pair `(1, 10)` matching `b.y = 10`.
+#guard runNested nestedExistsPlan = some [["1"]]
+#guard (decorrelate [] 30 nestedExistsPlan).map
+  (fun (q, g) => (Plan.decorrelated 30 q, Plan.hasDepJoin 30 q, g)) =
+  some (true, false, .equiv)
+#guard (decorrelate [] 30 nestedExistsPlan).map (fun (q, _) => runNested q) =
+  some (some [["1"]])
+
 end Sqlemma.Tests.DecorrelateDriver

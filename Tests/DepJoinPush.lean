@@ -126,10 +126,13 @@ def dupLefts : List (List (Option (Postgres.Val .int))) :=
   some [["2", "2"], ["2", "2"], ["2", "2"], ["2", "2"]]
 #guard agrees (depJoinDomain [])
   (.depJoin .inner (vals [vi 2, vi 2, none]) (eqRows [vi 2, vi 2]) (bool true)) .equiv
--- Near misses: an uncorrelated right side (`depJoinToJoin`'s case), a left input already
--- unique on all its columns, a left column without `keyIsId`, a nondeterministic right side.
+-- Near misses: an uncorrelated right side (`depJoinToJoin`'s case), an `inner` join on
+-- `TRUE` whose left input is already unique on all its columns (loop prevention), a left
+-- column without `keyIsId`, a nondeterministic right side. A `semi` join over a unique
+-- left input DOES fire so `depJoinDomain` does not block decorrelation on `DISTINCT` / PK.
 #guard misses (depJoinDomain []) (.depJoin .semi L R eqXY)
-#guard misses (depJoinDomain []) (.depJoin .semi (.distinct L) (eqRows [vi 2]) (bool true))
+#guard agrees (depJoinDomain []) (.depJoin .semi (.distinct L) (eqRows [vi 2]) (bool true)) .equiv
+#guard misses (depJoinDomain []) (.depJoin .inner (.distinct L) (eqRows [vi 2]) (bool true))
 #guard misses (depJoinDomain [])
   (.depJoin .semi (.values (.cons (.cons (real 0.0) .nil) .nil) : Plan P [] [.real])
     (.project (vals [vi 0]) (.cons (.var (.there (.here .here))) .nil)) (bool true))

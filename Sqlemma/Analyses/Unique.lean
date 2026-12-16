@@ -95,7 +95,7 @@ def Plan.atMostOneRow (C : List (Constraint D)) {Γ : Ctx D} :
       | _ => false) || Plan.atMostOneRow C p
   | _, .aggregate _ .scalar _ => true
   | _, .aggregate p (.keys _) _ => Plan.atMostOneRow C p
-  | _, .window _ _ => false
+  | _, .window p _ => Plan.atMostOneRow C p
   | _, .opaquePlan _ _ => false
 
 /-- Whether column selection `cols` is guaranteed to be a unique key of `p`
@@ -164,7 +164,7 @@ def Plan.uniqueKeys (C : List (Constraint D)) {Γ : Ctx D} :
   | _, _, .aggregate _ .scalar _, _ => true
   | _, _, .aggregate (ks := gks) p (.keys _) _, cols =>
     Plan.atMostOneRow C p || ((Cols.id gks).map Col.inl).subset cols
-  | _, _, .window _ _, _ => false
+  | _, _, .window p _, cols => Plan.uniqueKeys C p cols.filterLeft.2
   | _, _, .opaquePlan _ _, _ => false
 
 /-- Whether `lhs` functionally determines single column `col` on plan `p` under
@@ -227,7 +227,10 @@ def Plan.funcDepCol (C : List (Constraint D)) {Γ : Ctx D} :
   | _, _, _, .aggregate p' g aggs, lhs, col =>
     lhs.contains col || Plan.uniqueKeys C (.aggregate p' g aggs) lhs
   | _, _, _, .window p' calls, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.window p' calls) lhs
+    lhs.contains col || Plan.uniqueKeys C (.window p' calls) lhs ||
+      match col.split with
+      | .inl ca => Plan.funcDepCol C p' lhs.filterLeft.2 ca
+      | .inr _ => false
   | _, _, _, .depJoin .semi l r c, lhs, col =>
     lhs.contains col || Plan.uniqueKeys C (.depJoin .semi l r c) lhs ||
       Plan.funcDepCol C l lhs col

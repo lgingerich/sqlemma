@@ -164,15 +164,17 @@ where
 rows, joined back to `l`. Fires when every column type of `l` has `keyIsId`
 (grouping equality is equality, so the domain row equal to a left row is that
 row) and `r` is deterministic (each left row with the same values gets the same
-right rows); certifies `.equiv` (`depJoinDomain_sound`). It does not fire when `l`
-is already unique on all its columns, where the domain would be `l` itself.
+right rows); certifies `.equiv` (`depJoinDomain_sound`). It does not fire when
+the join is already an `inner` dependent join on `TRUE` whose left input is
+unique on all its columns, where the domain form would be a no-op and could
+loop.
 *Ceiling:* the domain holds every column of `l`, not only the ones `r` reads, so
 `keyIsId` is required of every column and the domain is no smaller than `δ(l)`.
 *Upgrade path:* the columns `r` reads, through `Plan.renameOpt`. -/
 def depJoinDomain (C : List (Constraint D)) : Rule D
   | _, _, .depJoin (a := a) k l r c =>
     if r.strengthen.isNone && a.all D.keyIsId && r.deterministic &&
-        !l.uniqueKeys C (Cols.id a) then
+        !(k == .inner && c.boolLit? == some true && l.uniqueKeys C (Cols.id a)) then
       some (depJoinOverDomain k l r c, .equiv)
     else none
   | _, _, _ => none
@@ -357,38 +359,66 @@ def Expr.assocJoined {Γ : Ctx D} {a b₁ b₂ : Schema D}
     Expr D (.row ((a ++ b₁) ++ b₂) :: Γ) D.boolTy :=
   (e.rename Ren.merge).rename (Ren.mapHead fun c => (Cols.assocLeft a b₁ b₂).get c)
 
-/-- Rewrite `l ⋈dep[c] (r₁ ⋈[e] r₂)`, an `inner` dependent join with an `inner`
-join at the right side's top:
+/-- Rewrite `l ⋈dep[c] (r₁ ⋈[k, e] r₂)`, an `inner` dependent join with an `inner`,
+`semi`, `anti`, or `antiNA` join at the right side's top:
 
-* when `r₂` does not read the left row (`Plan.strengthen`), to
-  `σ[c](π((l ⋈dep[TRUE] r₁) ⋈[e] r₂))`, the dependent join moved onto `r₁` and the
-  columns put back in order by the `project` (no filter when `c` is `TRUE`). The
-  join evaluates `r₂` once rather than once per left row, so `r₂` must be
-  statically error-free (over an empty left input the original never evaluates
-  it), and the rule certifies `.refines`, or `.equiv` when `r₂` is also
-  statically deterministic (`depJoinJoin_sound`), as `depJoinToJoin` does;
-* when only `r₁` does not read it, to the same dependent join with the right
-  side's join commuted (`π(r₂ ⋈ r₁)`, `join_comm`), `.equiv`: the column
-  projection then moves above the dependent join (`depJoinProject`), and the
-  first case applies.
+* for `.inner`, when `r₂` does not read the left row (`Plan.strengthen`) and is
+  statically error-free, to `σ[c](π((l ⋈dep[TRUE] r₁) ⋈[e] r₂))`, the dependent
+  join moved onto `r₁` and the columns put back in order by the `project` (no
+  filter when `c` is `TRUE`). Certifies `.refines`, or `.equiv` when `r₂` is
+  also statically deterministic (`depJoinJoin_sound`). When `r₂` cannot be pulled
+  out (reads the left row or is not error-free) and `r₁` does not read the left
+  row and is error-free, commutes the right side's `inner` join (`π(r₂ ⋈ r₁)`,
+  `join_comm`, `.equiv`) so the next step can push through;
+* for `.semi`, `.anti`, or `.antiNA`, when `r₂` does not read the left row and
+  is statically error-free, to `σ[c]((l ⋈dep[TRUE] r₁) ⋈[k, e] r₂)` (no
+  projection needed since the output schema is `a ++ b₁`), certifying `.refines`
+  or `.equiv` when `r₂` is also deterministic.
 
-*Ceiling:* only the `inner` kind (others reach it through `depJoinDomain`), and
-not when both inputs read the left row. -/
+*Ceiling:* only the `inner` dependent-join kind (others reach it through
+`depJoinDomain`), and not when both inputs read the left row. -/
 def depJoinJoin : Rule D
-  | _, _, .depJoin (a := a) .inner l (.join (a := b₁) (b := b₂) .inner r₁ r₂ e) c =>
+  | Γ, _, .depJoin (a := a) .inner l (.join (a := b₁) (b := b₂) .inner r₁ r₂ e) c =>
+    let tryCommute : Option (Plan D Γ (a ++ (b₁ ++ b₂)) × Guarantee) :=
+      match r₁.strengthen with
+      | some r₁' =>
+        if r₁'.errorFree then
+          some (.depJoin .inner l (.project (.join .inner r₂ r₁ (e.rename (Ren.mapHead Col.swap)))
+            (Exprs.ofCols (Cols.swap b₁ b₂))) c, .equiv)
+        else none
+      | none => none
     match r₂.strengthen with
     | some r₂' =>
       if r₂'.errorFree then
         some ((Plan.project (.join .inner (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined)
           (Exprs.ofCols (Cols.assocLeft a b₁ b₂))).filterUnlessTrue c,
           if r₂'.deterministic then .equiv else .refines)
+      else tryCommute
+    | none => tryCommute
+  | _, _, .depJoin .inner l (.join .semi r₁ r₂ e) c =>
+    match r₂.strengthen with
+    | some r₂' =>
+      if r₂'.errorFree then
+        some ((Plan.join .semi (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined).filterUnlessTrue c,
+          if r₂'.deterministic then .equiv else .refines)
       else none
-    | none =>
-      match r₁.strengthen with
-      | some _ =>
-        some (.depJoin .inner l (.project (.join .inner r₂ r₁ (e.rename (Ren.mapHead Col.swap)))
-          (Exprs.ofCols (Cols.swap b₁ b₂))) c, .equiv)
-      | none => none
+    | none => none
+  | _, _, .depJoin .inner l (.join .anti r₁ r₂ e) c =>
+    match r₂.strengthen with
+    | some r₂' =>
+      if r₂'.errorFree then
+        some ((Plan.join .anti (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined).filterUnlessTrue c,
+          if r₂'.deterministic then .equiv else .refines)
+      else none
+    | none => none
+  | _, _, .depJoin .inner l (.join .antiNA r₁ r₂ e) c =>
+    match r₂.strengthen with
+    | some r₂' =>
+      if r₂'.errorFree then
+        some ((Plan.join .antiNA (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined).filterUnlessTrue c,
+          if r₂'.deterministic then .equiv else .refines)
+      else none
+    | none => none
   | _, _, _ => none
 
 /-! ## `VALUES` on the right side -/

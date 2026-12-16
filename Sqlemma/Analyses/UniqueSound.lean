@@ -578,7 +578,17 @@ theorem Plan.atMostOneRow_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
     obtain ⟨_, _, hout⟩ := Outcomes.ok_mem_map.mp hmap
     subst hout
     simp only [Multiset.card_singleton, Nat.le_refl]
-  | _, .window _ _, h => by cases h
+  | _, .window p _, h => fun M hM ρ b hb => by
+    simp only [Plan.atMostOneRow] at h
+    simp only [eval] at hb
+    obtain ⟨b₀, hb₀, hwin⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨xs, hxs, hmap⟩ := hwin
+    obtain ⟨wrows, _, hout⟩ := Outcomes.ok_mem_map.mp hmap
+    subst hout
+    have hcard : b₀.card ≤ 1 := Plan.atMostOneRow_sound h M hM ρ b₀ hb₀
+    rw [← hxs, Multiset.coe_card] at hcard
+    simp only [Multiset.coe_card, List.length_zipWith]
+    omega
   | _, .opaquePlan _ _, h => by cases h
   | _, .aggregate p (.keys _) _, h => fun M hM ρ b hb => by
     simp only [Plan.atMostOneRow] at h
@@ -1147,7 +1157,43 @@ theorem Plan.uniqueKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     obtain ⟨_, _, hout⟩ := Outcomes.ok_mem_map.mp hmap
     subst hout
     simp only [Multiset.map_singleton, Multiset.nodup_singleton]
-  | _, _, .window _ _, _, h => by cases h
+  | _, _, .window p _, cols, h => fun M hM ρ b hb => by
+    simp only [Plan.uniqueKeys] at h
+    simp only [eval] at hb
+    obtain ⟨b₀, hb₀, hwin⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨xs, hxs, hmap⟩ := hwin
+    obtain ⟨wrows, _, hout⟩ := Outcomes.ok_mem_map.mp hmap
+    subst hout
+    have hnd : (xs.map fun x => Row.key (x.select cols.filterLeft.2)).Nodup := by
+      have h' := Plan.uniqueKeys_sound h M hM ρ b₀ hb₀
+      rw [← hxs] at h'
+      exact Multiset.coe_nodup.mp h'
+    have hzip : ∀ {a b' ks : Schema D} (cs : Cols (a ++ b') ks) (ls : List (Row D a))
+        (rs : List (Row D b')),
+        (ls.map fun x => Row.key (x.select cs.filterLeft.2)).Nodup →
+        ((List.zipWith Row.append ls rs).map fun r => Row.key (r.select cs)).Nodup := by
+      intro a b' ks cs ls
+      induction ls with
+      | nil => intro rs _; simp only [List.zipWith_nil_left, List.map_nil, List.nodup_nil]
+      | cons x ls ih =>
+        intro rs hnd'
+        cases rs with
+        | nil => simp only [List.zipWith_nil_right, List.map_nil, List.nodup_nil]
+        | cons w rs =>
+          simp only [List.map_cons, List.nodup_cons] at hnd'
+          simp only [List.zipWith_cons_cons, List.map_cons, List.nodup_cons]
+          refine ⟨?_, ih rs hnd'.2⟩
+          intro hmem
+          rw [List.mem_map] at hmem
+          obtain ⟨r, hr, hkey⟩ := hmem
+          rw [List.mem_iff_getElem] at hr
+          obtain ⟨idx, hidx, hr_eq⟩ := hr
+          simp only [List.length_zipWith, List.getElem_zipWith] at hidx hr_eq
+          rw [← hr_eq] at hkey
+          have hkx := Row.key_select_filterLeft cs hkey
+          exact hnd'.1 (List.mem_map.mpr ⟨ls[idx],
+            List.getElem_mem (Nat.lt_of_lt_of_le hidx (Nat.min_le_left _ _)), hkx⟩)
+    exact Multiset.coe_nodup.mpr (hzip cols xs wrows hnd)
   | _, _, .opaquePlan _ _, _, h => by cases h
   | _, _, .aggregate p (.keys _) _, _, h => fun M hM ρ b hb => by
     simp only [Plan.uniqueKeys, Bool.or_eq_true] at h
@@ -1199,7 +1245,7 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
   | _, _, _, .join .full _ _ _, _, _, h => fun M hM ρ b hb _ hr₁ _ hr₂ hkey =>
     funcDepCol_of_contains_or_unique h M hM ρ b hb hr₁ hr₂ hkey
-  | _, _, _, .aggregate _ _ _, _, _, h | _, _, _, .window _ _, _, _, h
+  | _, _, _, .aggregate _ _ _, _, _, h
   | _, _, _, .join .mark _ _ _, _, _, h
   | _, _, _, .join .mark2 _ _ _, _, _, h | _, _, _, .join .single _ _ _, _, _, h
   | _, _, _, .depJoin .inner _ _ _, _, _, h | _, _, _, .depJoin .left _ _ _, _, _, h
@@ -1431,6 +1477,32 @@ theorem Plan.funcDepCol_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
         obtain ⟨y₂, rfl⟩ := hrow₂'
         rw [← Col.eq_inl_of_split col hs, Row.get_append_inl, Row.get_append_inl]
         exact Plan.funcDepCol_sound hjoin M hM ρ bl hbl x₁ hx₁bl x₂ hx₂bl
+          (Row.key_select_filterLeft lhs hkey)
+
+  | _, _, _, .window p' calls, lhs, col, h => fun M hM ρ b hb r₁ hr₁ r₂ hr₂ hkey => by
+    simp only [Plan.funcDepCol, Bool.or_eq_true] at h
+    rcases h with hbase | hwin
+    · exact funcDepCol_of_contains_or_unique (Bool.or_eq_true _ _ |>.mpr hbase) M hM ρ b hb hr₁ hr₂ hkey
+    · simp only [eval] at hb
+      obtain ⟨b₀, hb₀, hrest⟩ := Outcomes.ok_mem_bind.mp hb
+      obtain ⟨xs, hxs, hmap⟩ := hrest
+      obtain ⟨wrows, _, hout⟩ := Outcomes.ok_mem_map.mp hmap
+      subst hout
+      cases hs : col.split with
+      | inr _ => rw [hs] at hwin; cases hwin
+      | inl ca =>
+        rw [hs] at hwin
+        have hm₁ : r₁ ∈ List.zipWith Row.append xs wrows := Multiset.mem_coe.mp hr₁
+        have hm₂ : r₂ ∈ List.zipWith Row.append xs wrows := Multiset.mem_coe.mp hr₂
+        rw [List.mem_iff_getElem] at hm₁ hm₂
+        obtain ⟨i₁, hi₁, hreq₁⟩ := hm₁
+        obtain ⟨i₂, hi₂, hreq₂⟩ := hm₂
+        simp only [List.length_zipWith, List.getElem_zipWith] at hi₁ hreq₁ hi₂ hreq₂
+        rw [← hreq₁, ← hreq₂] at hkey ⊢
+        rw [← Col.eq_inl_of_split col hs, Row.get_append_inl, Row.get_append_inl]
+        exact Plan.funcDepCol_sound hwin M hM ρ b₀ hb₀
+          xs[i₁] (hxs ▸ Multiset.mem_coe.mpr (List.getElem_mem (Nat.lt_of_lt_of_le hi₁ (Nat.min_le_left _ _))))
+          xs[i₂] (hxs ▸ Multiset.mem_coe.mpr (List.getElem_mem (Nat.lt_of_lt_of_le hi₂ (Nat.min_le_left _ _))))
           (Row.key_select_filterLeft lhs hkey)
 
 /-- Soundness of `Plan.funcDeps`: if `p.funcDeps C lhs rhs = true`, then `lhs → rhs`

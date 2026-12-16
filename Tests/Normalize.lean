@@ -479,4 +479,66 @@ private def transBase : Plan P [] [.int, .int, .int] :=
   = some (.filter (.filter (.scan t3) (.eq c0_3 c1_3)) (.eq c0_3 c2_3), .equiv)
 #guard filterEqRewrite (.filter (.filter (.scan t3) (.eq c0_3 c1_3)) (.eq c0_3 c2_3)) = none
 
+-- Regression (L1): `findCanonReorder` descends into `Plan.opaquePlan` children.
+private def dummyOp : OpaquePlan P [[.int, .int]] [.int, .int] :=
+  ⟨"op", "", true, true⟩
+private def opaqueJoinBA : Plan P [] [.int, .int] :=
+  .opaquePlan dummyOp (.cons (.join .inner scanB scanA (boolLit true)) .nil)
+private def opaqueJoinAB : Plan P [] [.int, .int] :=
+  .opaquePlan dummyOp (.cons (.project (.join .inner scanA scanB (boolLit true))
+    (Exprs.ofCols (Cols.swap (D := P) [.int] [.int]))) .nil)
+
+#guard (checkEquivWithTrace [] 20 opaqueJoinBA opaqueJoinAB).result = .equal
+
+-- Regression (M4): composite-key FK join elimination fires in `normalize` before
+-- `joinCondSplit` splits `c1 = p1 AND c2 = p2`.
+private def tChild : Table P := ⟨"child", [.int, .int]⟩
+private def tParent : Table P := ⟨"parent", [.int, .int]⟩
+private def fkComposite : List (Constraint P) :=
+  [ .notNull tChild .here
+  , .notNull tChild (.there .here)
+  , .primaryKey tParent (.cons .here (.cons (.there .here) .nil))
+  , .foreignKey tChild tParent
+      (.cons .here (.cons (.there .here) .nil))
+      (.cons .here (.cons (.there .here) .nil))
+  ]
+private def compositeFKJoin : Plan P [] [.int] :=
+  .project
+    (.join .inner (.scan tChild) (.scan tParent)
+      (.and
+        (.eq (.var (.here .here)) (.var (.here (.there (.there .here)))))
+        (.eq (.var (.here (.there .here))) (.var (.here (.there (.there (.there .here))))))))
+    (.cons (.var (.here .here)) .nil)
+
+#guard (normalize fkComposite .equiv 20 compositeFKJoin).1 =
+  .project (.scan tChild) (.cons (.var (.here .here)) .nil)
+
+-- Regression (L2): `Plan.window` propagates `notNullColsWith`, `atMostOneRow`,
+-- `uniqueKeys`, and `funcDepCol` on the input-schema prefix.
+private def winRowNum : WinCalls P [.int] [P.rankTy] :=
+  .cons ⟨.rowNumber, [], .nil, [], .rows .unboundedPreceding .currentRow⟩ .nil
+private def winScanA : Plan P [] [.int, P.rankTy] :=
+  .window scanA winRowNum
+private def winOneRow : Plan P [] [.int, P.rankTy] :=
+  .window (.limit scanA [] (some 1) 0) winRowNum
+
+#guard winScanA.notNullWith nnA .here = true
+#guard winScanA.notNullWith nnA (.there .here) = false
+#guard winOneRow.atMostOneRow [] = true
+#guard winScanA.atMostOneRow [] = false
+#guard winScanA.uniqueKeys [.primaryKey tA (.cons .here .nil)] (.cons .here .nil) = true
+#guard winScanA.uniqueKeys [] (.cons .here .nil) = false
+#guard winScanA.funcDepCol [.primaryKey tA (.cons .here .nil)] (.cons .here .nil) .here = true
+
+-- Regression (L2): `depJoinJoin` falls back to commuting `r₁` when `r₂` is uncorrelated
+-- but not error-free, and `r₁` is uncorrelated and error-free.
+private def invIsOneUnderOuter : Expr P [.row [.int], .row [.int]] P.boolTy :=
+  .eq (.call Postgres.Op.div (.cons (intLit 1) (.cons (.var (.here .here)) .nil))) (intLit 1)
+private def depJoinFallbackPlan : Plan P [] [.int, .int, .int] :=
+  .depJoin .inner scanA
+    (.join .inner (.scan tB) (.filter (.scan tC) invIsOneUnderOuter) (boolLit true))
+    (boolLit true)
+
+#guard (depJoinJoin depJoinFallbackPlan).isSome = true
+
 end Sqlemma.Tests.Normalize

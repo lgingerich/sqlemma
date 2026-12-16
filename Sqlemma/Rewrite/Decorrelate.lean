@@ -50,16 +50,14 @@ def depJoinPushStep (C : List (Constraint D)) : Rule D :=
           Rule.orElse depJoinValues (depJoinDomain C)
 
 /-- One decorrelation step anywhere in the plan, `fuel` levels deep, kept only
-where it certifies `.equiv`. -/
+where it certifies `.equiv`. All subqueries in strict positions are lowered to
+dependent joins (`subqueryStep` anywhere) before any dependent join is pushed
+down (`depJoinPushStep` anywhere), so outer `depJoinFilter` / `depJoinProjectExprs`
+cannot hoist a nested subquery into a join condition where it would be stranded. -/
 def decorrelateStep (C : List (Constraint D)) (fuel : Nat) : Rule D :=
-  Rule.anywhere (Rule.equivOnly (Rule.orElse subqueryStep (depJoinPushStep C))) fuel
-
-/-- Decorrelate a plan: up to `fuel` steps of `decorrelateStep`, each looking
-`fuel` levels deep; `none` when no step fires or a dependent join is left. -/
-def decorrelate (C : List (Constraint D)) (fuel : Nat) : Rule D := fun p =>
-  match Rule.iterate (decorrelateStep C fuel) fuel p with
-  | some (q, g) => if Plan.hasDepJoin fuel q then none else some (q, g)
-  | none => none
+  Rule.orElse
+    (Rule.anywhere (Rule.equivOnly subqueryStep) fuel)
+    (Rule.anywhere (Rule.equivOnly (depJoinPushStep C)) fuel)
 
 /-! ## Plans free of subqueries -/
 
@@ -121,6 +119,14 @@ def Plans.decorrelated {Γ : Ctx D} (n : Nat) : {ss : List (Schema D)} → Plans
   | _, .cons p ps => Plan.decorrelated n p && Plans.decorrelated n ps
 
 end
+
+/-- Decorrelate a plan: up to `fuel` steps of `decorrelateStep`, each looking
+`fuel` levels deep; `none` when no step fires or any dependent join or subquery
+remains (`Plan.decorrelated`). -/
+def decorrelate (C : List (Constraint D)) (fuel : Nat) : Rule D := fun p =>
+  match Rule.iterate (decorrelateStep C fuel) fuel p with
+  | some (q, g) => if Plan.decorrelated fuel q then some (q, g) else none
+  | none => none
 
 end Sqlemma
 

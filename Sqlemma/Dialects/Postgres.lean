@@ -967,7 +967,10 @@ def evalOp {args : List Ty} {ret : Ty} (env : Env) : Op args ret â†’ Args args â
     strict2 (a := .date) (b := .interval) (r := .timestamp)
       (fun (d : Int) (iv : Interval) =>
         let ts0 := d * usecPerDay
-        if isValidTimestamp ts0 then checkedTimestamp (addIntervalToTimestamp ts0 iv)
+        if isValidTimestamp ts0 then
+          match addIntervalToTimestamp ts0 iv with
+          | some ts' => .ok (some ts')
+          | none => .error ()
         else .error ()) xs
   | .dateSubInterval, xs =>
     strict2 (a := .date) (b := .interval) (r := .timestamp)
@@ -975,16 +978,24 @@ def evalOp {args : List Ty} {ret : Ty} (env : Env) : Op args ret â†’ Args args â
         let ts0 := d * usecPerDay
         let niv := negInterval iv
         if isValidTimestamp ts0 && isValidInterval niv then
-          checkedTimestamp (addIntervalToTimestamp ts0 niv)
+          match addIntervalToTimestamp ts0 niv with
+          | some ts' => .ok (some ts')
+          | none => .error ()
         else .error ()) xs
   | .timestampAddInterval, xs =>
     strict2 (a := .timestamp) (b := .interval) (r := .timestamp)
-      (fun (ts : Int) (iv : Interval) => checkedTimestamp (addIntervalToTimestamp ts iv)) xs
+      (fun (ts : Int) (iv : Interval) =>
+        match addIntervalToTimestamp ts iv with
+        | some ts' => .ok (some ts')
+        | none => .error ()) xs
   | .timestampSubInterval, xs =>
     strict2 (a := .timestamp) (b := .interval) (r := .timestamp)
       (fun (ts : Int) (iv : Interval) =>
         let niv := negInterval iv
-        if isValidInterval niv then checkedTimestamp (addIntervalToTimestamp ts niv)
+        if isValidInterval niv then
+          match addIntervalToTimestamp ts niv with
+          | some ts' => .ok (some ts')
+          | none => .error ()
         else .error ()) xs
   | .dateAddInt4, xs =>
     strict2 (a := .date) (b := .int4) (r := .date)
@@ -1137,19 +1148,25 @@ def evalOp {args : List Ty} {ret : Ty} (env : Env) : Op args ret â†’ Args args â
     let off := env.tzOffsetSec * usecPerSec
     strict2 (a := .timestamptz) (b := .interval) (r := .timestamptz)
       (fun (tz : Int) (iv : Interval) =>
-        checkedTimestamp (addIntervalToTimestamp (tz + off) iv - off)) xs
+        match addIntervalToTimestamp (tz + off) iv with
+        | some ts' => checkedTimestamp (ts' - off)
+        | none => .error ()) xs
   | .intervalAddTimestamptz, xs =>
     let off := env.tzOffsetSec * usecPerSec
     strict2 (a := .interval) (b := .timestamptz) (r := .timestamptz)
       (fun (iv : Interval) (tz : Int) =>
-        checkedTimestamp (addIntervalToTimestamp (tz + off) iv - off)) xs
+        match addIntervalToTimestamp (tz + off) iv with
+        | some ts' => checkedTimestamp (ts' - off)
+        | none => .error ()) xs
   | .timestamptzSubInterval, xs =>
     let off := env.tzOffsetSec * usecPerSec
     strict2 (a := .timestamptz) (b := .interval) (r := .timestamptz)
       (fun (tz : Int) (iv : Interval) =>
         let niv := negInterval iv
         if isValidInterval niv then
-          checkedTimestamp (addIntervalToTimestamp (tz + off) niv - off)
+          match addIntervalToTimestamp (tz + off) niv with
+          | some ts' => checkedTimestamp (ts' - off)
+          | none => .error ()
         else .error ()) xs
   | .timestamptzSub, xs =>
     strict2 (a := .timestamptz) (b := .timestamptz) (r := .interval)

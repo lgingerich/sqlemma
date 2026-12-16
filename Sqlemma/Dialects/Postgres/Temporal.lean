@@ -89,14 +89,6 @@ def addMonthsClamped (days : Int) (deltaMonths : Int) : Int :=
   let newD : Nat := min d (daysInMonth newY newM)
   daysFromCivil newY newM newD
 
-/-- Add an `Interval` to a `timestamp` (microseconds since `2000-01-01 00:00:00`):
-adds `months` with end-of-month clamping, then `days`, then `usec`. -/
-def addIntervalToTimestamp (ts : Int) (iv : Interval) : Int :=
-  let day : Int := Int.ediv ts usecPerDay
-  let tod : Int := Int.emod ts usecPerDay
-  let day' : Int := addMonthsClamped day iv.months + iv.days
-  day' * usecPerDay + tod + iv.usec
-
 /-- Minimum PostgreSQL `DATE` (`4714-11-24 BC`, astronomical year `-4713`; Julian day 0 =
 `4713-01-01 BC` in the Julian calendar = `4714-11-24 BC` in the proleptic Gregorian calendar;
 PostgreSQL `DATE_MIN_JULIAN = 0`, manual §8.5). -/
@@ -120,6 +112,26 @@ def isValidDate (days : Int) : Bool :=
 (`4714-11-24 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
 def isValidTimestamp (ts : Int) : Bool :=
   decide (tsMinUsec ≤ ts ∧ ts ≤ tsMaxUsec)
+
+/-- Add an `Interval` to a `timestamp` (microseconds since `2000-01-01 00:00:00`), matching
+PostgreSQL `timestamp_pl_interval` (`src/backend/utils/adt/timestamp.c`): adds `months` with
+end-of-month clamping (checking `isValidTimestamp` after month addition), then `days * usecPerDay`
+(checking signed 64-bit overflow on both `days * usecPerDay` and the intermediate sum), then `usec`,
+and validates the final timestamp against PostgreSQL's `TIMESTAMP` range. -/
+def addIntervalToTimestamp (ts : Int) (iv : Interval) : Option Int :=
+  let day : Int := Int.ediv ts usecPerDay
+  let tod : Int := Int.emod ts usecPerDay
+  let day1 : Int := addMonthsClamped day iv.months
+  let ts1 : Int := day1 * usecPerDay + tod
+  if iv.months != 0 && !isValidTimestamp ts1 then none
+  else
+    let daysUsec : Int := iv.days * usecPerDay
+    let ts2 : Int := ts1 + daysUsec
+    if daysUsec < Int64.minValue.toInt || daysUsec > Int64.maxValue.toInt ||
+       ts2 < Int64.minValue.toInt || ts2 > Int64.maxValue.toInt then none
+    else
+      let ts' : Int := ts2 + iv.usec
+      if isValidTimestamp ts' then some ts' else none
 
 /-- Whether `iv` lies within PostgreSQL's `Interval` component bounds (`int32` months and days,
 `int64` microseconds; `datatype/timestamp.h`). -/
@@ -353,16 +365,23 @@ def parseTimePrefix (allowShort : Bool) (cs : List Char) : Option (Int × List C
           let (ss, sDigits, r) := parseDigits r
           if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
           else
-            let fracAndTail : Option (Nat × List Char) := match r with
+            let fracAndTail : Option (Nat × Bool × List Char) := match r with
               | '.' :: r'' =>
                 let (fVal, fDigits, tail) := parseDigits r''
-                if fDigits == 0 || fDigits > 6 then none
-                else some (fVal * (10 ^ (6 - fDigits)), tail)
-              | r' => some (0, r')
+                if fDigits == 0 then none
+                else if fDigits ≤ 6 then
+                  some (fVal * (10 ^ (6 - fDigits)), fVal != 0, tail)
+                else
+                  let scale := 10 ^ (fDigits - 6)
+                  let q := fVal / scale
+                  let rem := fVal % scale
+                  let us := if 2 * rem ≥ scale then q + 1 else q
+                  some (us, fVal != 0, tail)
+              | r' => some (0, false, r')
             match fracAndTail with
             | none => none
-            | some (us, tail) =>
-              if hh == 24 && (mm != 0 || ss != 0 || us != 0) then none
+            | some (us, fracNonZero, tail) =>
+              if hh == 24 && (mm != 0 || ss != 0 || fracNonZero) then none
               else some (Int.ofNat hh * usecPerHour + Int.ofNat mm * usecPerMin +
                 Int.ofNat ss * usecPerSec + Int.ofNat us, tail)
         | r =>
@@ -372,7 +391,7 @@ def parseTimePrefix (allowShort : Bool) (cs : List Char) : Option (Int × List C
           else none
     | _ => none
 
-/-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM:SS[.ffffff]][ BC|AD]"` (or ISO `'T'`/`'t'`
+/-- Parse a `TIMESTAMP` literal `"YYYY-MM-DD[ HH:MM[:SS[.ffffff...]]][ BC|AD]"` (or ISO `'T'`/`'t'`
 separator, including ISO `24:00:00` midnight rollover), or the special value `'epoch'`
 (`1970-01-01 00:00:00`), into microseconds since `2000-01-01 00:00:00`, enforcing PostgreSQL's
 `TIMESTAMP` range (`4714-11-24 00:00:00 BC` .. `294276-12-31 23:59:59.999999 AD`). -/
@@ -389,7 +408,8 @@ def parseTimestamp (s : String) : Option Int :=
       | sep :: r =>
         if sep != ' ' && sep != 'T' && sep != 't' then none
         else do
-          let (tod, tail) ← parseTimePrefix false r
+          let r' := if sep == ' ' then r.dropWhile (· == ' ') else r
+          let (tod, tail) ← parseTimePrefix true r'
           let isBC ← parseEraSuffix tail
           let days ← resolveCivilDate yVal mVal dVal isBC
           let ts := days * usecPerDay + tod
@@ -446,7 +466,8 @@ def parseTimestamptz (tzOffsetSec : Int) (s : String) : Option Int :=
       | sep :: r =>
         if sep != ' ' && sep != 'T' && sep != 't' then none
         else do
-          let (tod, tail) ← parseTimePrefix true r
+          let r' := if sep == ' ' then r.dropWhile (· == ' ') else r
+          let (tod, tail) ← parseTimePrefix true r'
           let tail' := tail.dropWhile isAsciiSpace
           let (offsetSec, afterTz) ← match tail' with
             | 'Z' :: rem | 'z' :: rem => some (0, rem)

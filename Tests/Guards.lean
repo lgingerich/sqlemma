@@ -1917,4 +1917,26 @@ private def recErrBody : Plan P [] [.int] :=
 #guard notNulls (.letRec true recBase1 (.values .nil)
     (.values (.cons (.cons (int 7) .nil) .nil))) = [true]
 
+/-! ## Regression tests: `divN` bounds, `addIntervalToTimestamp` overflow, temporal parsing -/
+
+-- `divN` enforces PostgreSQL `NUMERIC` integer-digit bounds (H11)
+#guard Postgres.evalOp {} .divN
+  (.cons (some (.finite (10 ^ 131071) 0)) (.cons (some (.finite 1 10)) .nil)) matches .error ()
+
+-- `addIntervalToTimestamp` checks intermediate month-addition range and `days * usecPerDay` int64 overflow (M8)
+#guard Postgres.addIntervalToTimestamp 0 ⟨0, 107000000, -9000000000000000000⟩ = none
+#guard Postgres.addIntervalToTimestamp 0 ⟨3600000, 0, -9000000000000000000⟩ = none
+#guard Postgres.evalOp {} .timestampAddInterval
+  (.cons (some (0 : Int)) (.cons (some ⟨0, 107000000, -9000000000000000000⟩) .nil)) matches .error ()
+#guard Postgres.evalOp {} .timestampAddInterval
+  (.cons (some (0 : Int)) (.cons (some ⟨3600000, 0, -9000000000000000000⟩) .nil)) matches .error ()
+
+-- Temporal literal parsing: `HH:MM`, multiple spaces, and > 6 fractional digits rounded half away from zero (L3)
+#guard (Postgres.parseTimestamp "2020-01-01 12:30").map Postgres.formatTimestamp = some "2020-01-01 12:30:00"
+#guard (Postgres.parseTimestamp "2020-01-01  12:00:00").map Postgres.formatTimestamp = some "2020-01-01 12:00:00"
+#guard (Postgres.parseTimestamptz 0 "2020-01-01  12:00:00+00").map Postgres.formatTimestamptz = some "2020-01-01 12:00:00+00"
+#guard (Postgres.parseTimestamp "2020-01-01 12:00:00.1234567").map Postgres.formatTimestamp = some "2020-01-01 12:00:00.123457"
+#guard (Postgres.parseTimestamp "2020-01-01 23:59:59.9999995").map Postgres.formatTimestamp = some "2020-01-02 00:00:00"
+#guard Postgres.parseTimestamp "2020-01-01 24:00:00.0000001" = none
+
 end Sqlemma.Tests

@@ -588,19 +588,67 @@ def intToFloat : Int → Float
   | .ofNat k => Float.ofNat k
   | .negSucc k => -(Float.ofNat (k + 1))
 
-/-- Convert an exact `Int` to `Float32` (total, rounding to nearest IEEE-754 binary32). -/
-def intToFloat32 (n : Int) : Float32 := (intToFloat n).toFloat32
+/-- Convert an exact `Int` to `Float32` (total, rounding directly to nearest IEEE-754 binary32
+without intermediate `Float` double-rounding). -/
+def intToFloat32 (n : Int) : Float32 := Float32.ofInt n
 
-/-- IEEE-754 non-trapping floating-point remainder (`x % y`, matching Rust `f64::rem`). -/
+/-- Compute `(acc * base ^ e) % m` by binary exponentiation using explicit `fuel`. -/
+def powModAux : Nat → Nat → Nat → Nat → Nat → Nat
+  | 0, _, _, acc, _ => acc
+  | fuel + 1, e, base, acc, m =>
+    if e == 0 then acc
+    else
+      let acc' := if e % 2 == 1 then (acc * base) % m else acc
+      powModAux fuel (e / 2) ((base * base) % m) acc' m
+
+/-- Compute `(2 ^ e) % m` (for `m > 0`) in `O(log e)` steps (`e < 2^16`). -/
+def pow2Mod (e m : Nat) : Nat :=
+  powModAux 16 e (2 % m) (1 % m) m
+
+/-- Exact IEEE-754 non-trapping floating-point remainder (`x % y`, matching Rust `f64::rem` / C `fmod`).
+Uses exact binary significand arithmetic with modular exponentiation so arbitrarily large quotients
+and negative zero (`-4.0 % 2.0 = -0.0`) are exact with zero intermediate rounding. -/
 def float64Rem (x y : Float) : Float :=
   if x.isNaN || y.isNaN || x.isInf || y == 0.0 then 0.0 / 0.0
   else if y.isInf then x
   else
-    let q := x / y
-    let t := if q < 0.0 then Float.ceil q else Float.floor q
-    x - t * y
+    let xBits := x.toBits
+    let sx : UInt64 := xBits >>> 63
+    let xExpBits := ((xBits >>> 52) &&& 0x7ff).toNat
+    let xFrac := (xBits &&& 0xfffffffffffff).toNat
+    if xExpBits == 0 && xFrac == 0 then x
+    else
+      let (mx, ex) : Nat × Int :=
+        if xExpBits == 0 then (xFrac, -1074)
+        else ((1 <<< 52) + xFrac, Int.ofNat xExpBits - 1075)
+      let yBits := y.toBits
+      let yExpBits := ((yBits >>> 52) &&& 0x7ff).toNat
+      let yFrac := (yBits &&& 0xfffffffffffff).toNat
+      let (my, ey) : Nat × Int :=
+        if yExpBits == 0 then (yFrac, -1074)
+        else ((1 <<< 52) + yFrac, Int.ofNat yExpBits - 1075)
+      if ex < ey && (ey - ex).toNat ≥ 53 then x
+      else
+        let (rem, eRes) : Nat × Int :=
+          if ex ≥ ey then
+            ((mx * pow2Mod (ex - ey).toNat my) % my, ey)
+          else
+            (mx % (my <<< (ey - ex).toNat), ex)
+        if rem == 0 then Float.ofBits (sx <<< 63)
+        else
+          let k := Nat.log2 rem
+          let biased : Int := eRes + Int.ofNat k + 1023
+          if biased ≤ 0 then
+            let frac := rem <<< (eRes + 1074).toNat
+            Float.ofBits ((sx <<< 63) ||| UInt64.ofNat frac)
+          else
+            let sig := rem <<< (52 - k)
+            let frac := sig - (1 <<< 52)
+            Float.ofBits ((sx <<< 63) ||| (UInt64.ofNat biased.toNat <<< 52) ||| UInt64.ofNat frac)
 
-/-- IEEE-754 non-trapping 32-bit floating-point remainder (`x % y`, matching Rust `f32::rem`). -/
+/-- IEEE-754 non-trapping 32-bit floating-point remainder (`x % y`, matching Rust `f32::rem` / C `fmodf`).
+Exact via `float64Rem` because every binary32 operand and its exact IEEE-754 remainder are
+representable without rounding in binary64. -/
 def float32Rem (x y : Float32) : Float32 :=
   (float64Rem x.toFloat y.toFloat).toFloat32
 
@@ -860,6 +908,10 @@ def evalOp {args : List Ty} {ret : Ty} (_ : Env) :
   | .addDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) => Decimal128.checked (Decimal128.addRaw a b)) xs
   | .subDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) => Decimal128.checked (Decimal128.addRaw a ⟨-b.coeff, b.scale⟩)) xs
   | .mulDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) => Decimal128.checked ⟨a.coeff * b.coeff, a.scale + b.scale⟩) xs
+  -- Simplification ceiling: Arrow/DataFusion `Decimal128(p1, s1) / Decimal128(p2, s2)` derives the
+  -- result scale from schema-level `p2` (typically `max(6, s1 + p2 + 1)` clamped to precision 38),
+  -- which `DataFusion.Ty.decimal128` does not currently carry; here `divDec` uses `max a.scale b.scale`.
+  -- Upgrade path: parameterize `Ty.decimal128` or `Op.divDec` by target `(precision, scale)`.
   | .divDec, xs => strict2 (a := .decimal128) (b := .decimal128) (r := .decimal128) (fun (a b : Decimal128) =>
       if b.coeff == 0 then .error ()
       else
@@ -1004,6 +1056,13 @@ def sumCountFloat64 (xs : List (Args [.float64])) : Option (Float × Nat) :=
       | none => some (x, 1)
       | some (s, n) => some (s + x, n + 1)
 
+/-- Widen integer aggregate argument rows to `float64` for `avgInt` (matching DataFusion's
+`Float64` accumulator for `AVG` on integer columns). -/
+def widenIntArgs (w : IntTy) (xs : List (Args [w.toTy])) : List (Args [.float64]) :=
+  xs.map fun
+    | .cons none .nil => .cons none .nil
+    | .cons (some x) .nil => .cons (some (intToFloat (intValToInt w x))) .nil
+
 /-- Widen `float32` aggregate argument rows to `float64` for `avgFloat .f32`. -/
 def widenFloat32Args (xs : List (Args [.float32])) : List (Args [.float64]) :=
   xs.map fun
@@ -1030,8 +1089,9 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Env) :
     let (s, n) := sumCountDec xs
     if n == 0 then .ok none else Decimal128.checked s
   | .avgInt w, xs =>
-    let (s, n) := sumCountInt (intValToInt w) xs
-    if n == 0 then .ok none else .ok (some (intToFloat s / Float.ofNat n))
+    match sumCountFloat64 (widenIntArgs w xs) with
+    | none => .ok none
+    | some (s, n) => .ok (some (s / Float.ofNat n))
   | .avgFloat .f32, xs =>
     match sumCountFloat64 (widenFloat32Args xs) with
     | none => .ok none
@@ -1050,8 +1110,8 @@ def aggOnEmpty {args : List Ty} {ret : Ty} : AggOp args ret → Option (Val ret)
 
 /-- Whether `evalAgg` is invariant under row permutations. -/
 def aggPermInvariant {args : List Ty} {ret : Ty} : AggOp args ret → Bool
-  | .countStar | .count _ | .sumInt _ | .sumDec | .avgInt _ => true
-  | .sumFloat _ | .avgFloat _ => false
+  | .countStar | .count _ | .sumInt _ | .sumDec => true
+  | .sumFloat _ | .avgInt _ | .avgFloat _ => false
   | .min t | .max t => keyIsId t
 
 /-- Whether `evalAgg` depends only on the set of input rows (insensitive to duplicates and order). -/

@@ -203,4 +203,32 @@ private def fJoin21 : Plan DF [] [.float64, .float64] :=
     !(steps.any (fun s => s.rule == "eqComm")) &&
     canon != fJoin21
 
+/-! ## Regression tests: exact IEEE-754 `fmod`, `intToFloat32`, `avgInt` -/
+
+-- Exact IEEE-754 `float64Rem` / `float32Rem` on large quotients, `|x/y| ≥ 2^53`, and `-0.0` (H10)
+#guard
+  let r := DataFusion.float64Rem 1e300 1e-100
+  !r.isNaN && !r.isInf && r >= 0.0 && r < 1e-100
+#guard DataFusion.float64Rem 1e17 3.0 == 1.0
+#guard (DataFusion.float64Rem (-4.0) 2.0).toBits == 0x8000000000000000
+#guard
+  let r := DataFusion.float32Rem (1e30 : Float32) (1e-20 : Float32)
+  !r.isNaN && !r.isInf && r >= (0.0 : Float32) && r < (1e-20 : Float32)
+
+-- Direct `Int → Float32` rounding without intermediate `Float64` double-rounding (M7)
+#guard (DataFusion.intToFloat32 4611686843061108735).toBits == 0x5e800001
+
+-- `avgInt` accumulates left-to-right in `Float64` and is not permutation-invariant (M9)
+#guard DataFusion.aggPermInvariant (.avgInt .i64) = false
+#guard
+  let big : Int64 := Int64.ofInt (2 ^ 53)
+  let one : Int64 := 1
+  let r1 := DataFusion.evalAgg env (.avgInt .i64)
+    [.cons (some big) .nil, .cons (some one) .nil, .cons (some one) .nil]
+  let r2 := DataFusion.evalAgg env (.avgInt .i64)
+    [.cons (some one) .nil, .cons (some one) .nil, .cons (some big) .nil]
+  match r1, r2 with
+  | .ok (some v1), .ok (some v2) => v1.toBits != v2.toBits
+  | _, _ => false
+
 end Sqlemma.Tests.DataFusion

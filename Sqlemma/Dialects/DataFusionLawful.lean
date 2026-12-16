@@ -257,8 +257,7 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   | count _ => simp only [evalAgg, countNonNull_perm hperm]
   | sumInt w => simp only [evalAgg, sumCountInt_perm (intValToInt w) hperm]
   | sumDec => simp only [evalAgg, sumCountDec_perm hperm]
-  | avgInt w => simp only [evalAgg, sumCountInt_perm (intValToInt w) hperm]
-  | sumFloat _ | avgFloat _ => cases hf
+  | sumFloat _ | avgInt _ | avgFloat _ => cases hf
   | min => exact aggDupInsensitive_spec (.min ret) hf env xs ys (fun _ => hperm.mem_iff)
   | max => exact aggDupInsensitive_spec (.max ret) hf env xs ys (fun _ => hperm.mem_iff)
 

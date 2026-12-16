@@ -152,9 +152,36 @@ def selectDivScale (a : Int) (sa : Nat) (b : Int) (sb : Nat) : Nat :=
   let baseScale : Nat := max sa sb
   if sigScale > Int.ofNat baseScale then min 1000 sigScale.toNat else baseScale
 
+/-- Maximum display scale of PostgreSQL `NUMERIC` (`NUMERIC_MAX_DISPLAY_SCALE = 16383`,
+PostgreSQL manual §8.1.2). -/
+def numericMaxScale : Nat := 16383
+
+/-- Maximum integer digits before the decimal point of PostgreSQL `NUMERIC` (`131072`,
+PostgreSQL manual §8.1.2). -/
+def numericMaxIntDigits : Nat := 131072
+
+/-- Whether a `Numeric` value is within PostgreSQL's `NUMERIC` limits (`scale ≤ 16383` and
+at most `131072` digits before the decimal point; `NaN` and `±Infinity` are always valid). -/
+def isValidNumeric : Numeric → Bool
+  | .posInf | .negInf | .nan => true
+  | .finite coeff scale =>
+    if scale > numericMaxScale then false
+    else if coeff == 0 then true
+    else
+      let mag := coeff.natAbs
+      -- Fast path: `2^435000 < 10^131072 ≤ 10^(131072 + scale)`.
+      if Nat.log2 mag < 435000 then true
+      else mag < 10 ^ (numericMaxIntDigits + scale)
+
+/-- Return `.ok (some n)` if `n` is within PostgreSQL's `NUMERIC` bounds, else `.error ()`
+(`numeric_value_out_of_range`, SQLSTATE 22003). -/
+def checkedNumeric (n : Numeric) : Except Unit (Option Numeric) :=
+  if isValidNumeric n then .ok (some n) else .error ()
+
 /-- Exact `numeric` square root of a non-negative `Numeric` `v` at display scale `s`
-with half-away-from-zero rounding (matching PostgreSQL's `sqrt_var` as called by
-`numeric_stddev_internal` in `src/backend/utils/adt/numeric.c`). -/
+with half-away-from-zero rounding (matching PostgreSQL's `numeric_stddev_internal` in
+`src/backend/utils/adt/numeric.c`, which passes the same `rscale = select_div_scale(...)`
+to both `div_var` and `sqrt_var`). -/
 def sqrtNumeric : Numeric → Numeric
   | .nan => .nan
   | .posInf => .posInf
@@ -185,11 +212,12 @@ def divNumericNonZero : Numeric → Numeric → Numeric
 
 /-- `numeric` division (`numeric_div`): `NaN / x = x / NaN = NaN` (even for `x = 0`),
 else raises `division_by_zero` (SQLSTATE 22012) on a zero divisor, else delegates to
-`divNumericNonZero`. -/
+`divNumericNonZero` and checks PostgreSQL's `NUMERIC` bounds (`numeric_value_out_of_range`,
+SQLSTATE 22003). -/
 def divNumeric : Numeric → Numeric → Except Unit (Option Numeric)
   | .nan, _ | _, .nan => .ok (some .nan)
   | _, .finite 0 _ => .error ()
-  | a, b => .ok (some (divNumericNonZero a b))
+  | a, b => checkedNumeric (divNumericNonZero a b)
 
 /-- `numeric` remainder (`numeric_mod`): `NaN % x = x % NaN = NaN` (even for `x = 0`),
 else raises `division_by_zero` (SQLSTATE 22012) on a zero divisor, `±Infinity % nonzero = NaN`,
@@ -322,32 +350,6 @@ def evalCastNumeric (p s : Nat) : Numeric → Except Unit (Option Numeric)
       else roundHalfAwayFromZero coeff (10 ^ (scale - s))
     if c.natAbs < 10 ^ p then .ok (some (.finite c s))
     else .error ()
-
-/-- Maximum display scale of PostgreSQL `NUMERIC` (`NUMERIC_MAX_DISPLAY_SCALE = 16383`,
-PostgreSQL manual §8.1.2). -/
-def numericMaxScale : Nat := 16383
-
-/-- Maximum integer digits before the decimal point of PostgreSQL `NUMERIC` (`131072`,
-PostgreSQL manual §8.1.2). -/
-def numericMaxIntDigits : Nat := 131072
-
-/-- Whether a `Numeric` value is within PostgreSQL's `NUMERIC` limits (`scale ≤ 16383` and
-at most `131072` digits before the decimal point; `NaN` and `±Infinity` are always valid). -/
-def isValidNumeric : Numeric → Bool
-  | .posInf | .negInf | .nan => true
-  | .finite coeff scale =>
-    if scale > numericMaxScale then false
-    else if coeff == 0 then true
-    else
-      let mag := coeff.natAbs
-      -- Fast path: `2^435000 < 10^131072 ≤ 10^(131072 + scale)`.
-      if Nat.log2 mag < 435000 then true
-      else mag < 10 ^ (numericMaxIntDigits + scale)
-
-/-- Return `.ok (some n)` if `n` is within PostgreSQL's `NUMERIC` bounds, else `.error ()`
-(`numeric_value_out_of_range`, SQLSTATE 22003). -/
-def checkedNumeric (n : Numeric) : Except Unit (Option Numeric) :=
-  if isValidNumeric n then .ok (some n) else .error ()
 
 /-- Evaluate `ROUND(x)` on `numeric`: preserves `NaN`/`±Infinity`, rounds finite values
 half away from zero to scale `0` (PostgreSQL manual §9.3). -/

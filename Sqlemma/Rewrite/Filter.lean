@@ -232,26 +232,24 @@ def Plan.filterEqEdges {Γ : Ctx D} {s : Schema D} (t : D.Ty) :
   | .filter p' _ => p'.filterEqEdges t
   | _ => []
 
-/-- One undirected graph-expansion step along `edges` from `frontier`. -/
-def eqStep {α : Type} [DecidableEq α] (edges : List (α × α)) (frontier : List α) : List α :=
+/-- One undirected graph-expansion step along `edges` from `frontier`, appending
+newly discovered endpoints onto `init`. -/
+def eqStepFrom {α : Type} [DecidableEq α] (edges : List (α × α)) (frontier init : List α) :
+    List α :=
   edges.foldl (fun acc (a, b) =>
     let acc := if frontier.contains a && !acc.contains b then b :: acc else acc
-    if frontier.contains b && !acc.contains a then a :: acc else acc) frontier
+    if frontier.contains b && !acc.contains a then a :: acc else acc) init
 
-/-- Iterate `eqStep` up to `fuel` times, stopping early at a fixpoint. -/
+/-- Iterate `eqStepFrom` up to `fuel` times, stopping early at a fixpoint. -/
 def eqReachGo {α : Type} [DecidableEq α] (edges : List (α × α)) : Nat → List α → List α
   | 0, vis => vis
   | n + 1, vis =>
-    let next := eqStep edges vis
+    let next := eqStepFrom edges vis vis
     if next.length == vis.length then vis else eqReachGo edges n next
 
 /-- All elements reachable from `src` via a non-empty undirected path in `edges`. -/
 def eqReachable {α : Type} [DecidableEq α] (edges : List (α × α)) (src : α) : List α :=
-  let first : List α :=
-    edges.foldl (fun acc (a, b) =>
-      let acc := if a == src && !acc.contains b then b :: acc else acc
-      if b == src && !acc.contains a then a :: acc else acc) []
-  eqReachGo edges edges.length first
+  eqReachGo edges edges.length (eqStepFrom edges [src] [])
 
 /-- Pick the expression in `zs` with the smallest `sortKey` strictly smaller
 than `cur.sortKey`, or `none` if no element in `zs` is strictly smaller. -/

@@ -511,23 +511,30 @@ private theorem filterEqEdges_holds [LawfulDialect D] (M : Model D) {Γ : Ctx D}
   | .letRec _ _ _ _, _, _, _, _, _, hab | .opaquePlan _ _, _, _, _, _, _, hab =>
     by cases hab
 
-/-- Every element in `eqStep edges frontier` satisfies a symmetric, transitive
-relation `P src ·` when every edge satisfies `P` and every element of `frontier`
-already satisfies `P src ·`. -/
-private theorem eqStep_holds {α : Type} [DecidableEq α]
+/-- Every element in `eqStepFrom edges frontier init` satisfies a symmetric,
+transitive relation `P src ·` when every edge satisfies `P`, every element of
+`init` satisfies `P src ·`, and every element of `frontier` is either `src` or
+satisfies `P src ·`. -/
+private theorem eqStepFrom_holds {α : Type} [DecidableEq α]
     (P : α → α → Prop) (hSymm : ∀ x y, P x y → P y x)
     (hTrans : ∀ x y z, P x y → P y z → P x z)
-    (src : α) (frontier : List α) (hFront : ∀ w ∈ frontier, P src w)
+    (src : α) (frontier init : List α)
+    (hFront : ∀ w ∈ frontier, w = src ∨ P src w)
+    (hInit : ∀ w ∈ init, P src w)
     (edges : List (α × α)) (hEdges : ∀ ab ∈ edges, P ab.1 ab.2) :
-    ∀ z ∈ eqStep edges frontier, P src z := by
-  unfold eqStep
+    ∀ z ∈ eqStepFrom edges frontier init, P src z := by
+  have hstep : ∀ (a b : α), a ∈ frontier → P a b → P src b := fun a b ha hab =>
+    match hFront a ha with
+    | Or.inl rfl => hab
+    | Or.inr hp => hTrans src a b hp hab
+  unfold eqStepFrom
   suffices ∀ (es : List (α × α)) (acc : List α),
       (∀ ab ∈ es, P ab.1 ab.2) →
       (∀ w ∈ acc, P src w) →
       ∀ z ∈ es.foldl (fun acc (a, b) =>
         let acc := if frontier.contains a && !acc.contains b then b :: acc else acc
         if frontier.contains b && !acc.contains a then a :: acc else acc) acc, P src z from
-    this edges frontier hEdges hFront
+    this edges init hEdges hInit
   intro es
   induction es with
   | nil => intro acc _ hacc z hz; exact hacc z hz
@@ -545,14 +552,14 @@ private theorem eqStep_holds {α : Type} [DecidableEq α]
       · rename_i hcond
         simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq] at hcond
         cases List.mem_cons.mp hu with
-        | inl heq => subst heq; exact hTrans src ab.1 ab.2 (hFront ab.1 hcond.1) hab
+        | inl heq => subst heq; exact hstep ab.1 ab.2 hcond.1 hab
         | inr hmem => exact hacc u hmem
       · exact hacc u hu
     split at hw
     · rename_i hcond
       simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq] at hcond
       cases List.mem_cons.mp hw with
-      | inl heq => subst heq; exact hTrans src ab.2 ab.1 (hFront ab.2 hcond.1) (hSymm _ _ hab)
+      | inl heq => subst heq; exact hstep ab.2 ab.1 hcond.1 (hSymm _ _ hab)
       | inr hmem => exact hacc1 w hmem
     · exact hacc1 w hw
 
@@ -569,7 +576,8 @@ private theorem eqReachGo_holds {α : Type} [DecidableEq α]
     split at hz
     · exact hvis z hz
     · exact eqReachGo_holds P hSymm hTrans src edges hEdges n _
-        (eqStep_holds P hSymm hTrans src vis hvis edges hEdges) z hz
+        (eqStepFrom_holds P hSymm hTrans src vis vis (fun w hw => Or.inr (hvis w hw)) hvis
+          edges hEdges) z hz
 
 /-- Every element in `eqReachable edges src` satisfies `P src ·` for any
 symmetric, transitive relation `P` that holds on every edge in `edges`. -/
@@ -578,43 +586,10 @@ private theorem eqReachable_holds {α : Type} [DecidableEq α]
     (hTrans : ∀ x y z, P x y → P y z → P x z)
     (edges : List (α × α)) (hEdges : ∀ ab ∈ edges, P ab.1 ab.2)
     (src : α) :
-    ∀ z ∈ eqReachable edges src, P src z := by
-  unfold eqReachable
-  refine eqReachGo_holds P hSymm hTrans src edges hEdges edges.length _ ?_
-  suffices ∀ (es : List (α × α)) (acc : List α),
-      (∀ ab ∈ es, P ab.1 ab.2) →
-      (∀ w ∈ acc, P src w) →
-      ∀ z ∈ es.foldl (fun acc (a, b) =>
-        let acc := if a == src && !acc.contains b then b :: acc else acc
-        if b == src && !acc.contains a then a :: acc else acc) acc, P src z from
-    this edges [] hEdges (fun _ h => by cases h)
-  intro es
-  induction es with
-  | nil => intro acc _ hacc z hz; exact hacc z hz
-  | cons ab rest ih =>
-    intro acc hes hacc z hz
-    have hab : P ab.1 ab.2 := hes ab List.mem_cons_self
-    have hrest : ∀ e ∈ rest, P e.1 e.2 := fun e he => hes e (List.mem_cons_of_mem _ he)
-    refine ih _ hrest (fun w hw => ?_) z hz
-    dsimp only at hw
-    set acc1 := if ab.1 == src && !acc.contains ab.2 then ab.2 :: acc else acc
-    have hacc1 : ∀ u ∈ acc1, P src u := by
-      intro u hu
-      dsimp only [acc1] at hu
-      split at hu
-      · rename_i hcond
-        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-        cases List.mem_cons.mp hu with
-        | inl heq => subst heq; rw [← hcond.1]; exact hab
-        | inr hmem => exact hacc u hmem
-      · exact hacc u hu
-    split at hw
-    · rename_i hcond
-      simp only [Bool.and_eq_true, beq_iff_eq] at hcond
-      cases List.mem_cons.mp hw with
-      | inl heq => subst heq; rw [← hcond.1]; exact hSymm _ _ hab
-      | inr hmem => exact hacc1 w hmem
-    · exact hacc1 w hw
+    ∀ z ∈ eqReachable edges src, P src z :=
+  eqReachGo_holds P hSymm hTrans src edges hEdges edges.length _
+    (eqStepFrom_holds P hSymm hTrans src [src] []
+      (fun _ hw => Or.inl (List.mem_singleton.mp hw)) (fun _ h => by cases h) edges hEdges)
 
 /-- Any expression returned by `pickMinSmallerExpr cur zs` belongs to `zs`. -/
 private theorem pickMinSmallerExpr_mem {Γ : Ctx D} {t : D.Ty} (cur : Expr D Γ t) :

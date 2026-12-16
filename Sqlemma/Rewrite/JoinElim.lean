@@ -6,23 +6,26 @@ public import Sqlemma.Core.Subst
 public import Sqlemma.Rewrite.Rule
 
 /-!
-# Join elimination rewrite rules
+# Join elimination and semi/anti-join rewrite rules
 
-Computable rewrite rules that eliminate a redundant right input of a join when
-the outer projection reads only the left input (`SPEC.md` §6.5, §8.1, §12):
+Computable rewrite rules that eliminate a redundant right input of a join,
+convert FK-backed outer joins, and normalize semi/anti joins (`SPEC.md` §6.5,
+§8.1, §12):
 
 * `leftJoinElimUnique C`: `π[es](l ⟕[c] r) → π[es'](l)` when `es` reads only
-  left columns and `c` contains equi-join conjuncts equating a unique key of `r`
-  (under `C`, at `eqIsKeyEq` types) to left columns. Every left row matches at
-  most one right row, so `LEFT JOIN` produces exactly one row per left row.
-  Certifies `.equiv` when `r` and `c` are statically error-free, and
-  `.refinesRemoveErr` otherwise.
-* `innerJoinElimFK C`: `π[es](child ⋈[c] parent) → π[es'](child)` when `C` has
-  `.foreignKey child parent childCols parentCols`, `parentCols` is a unique key
-  of `parent`, every column of `childCols` is `NOT NULL` under `C`, every key
-  type satisfies `D.eqIsKeyEq`, `c` is the exact equi-join on
-  `childCols = parentCols`, and `es` reads only `child` columns. Every child row
-  matches exactly one parent row, certifying `.equiv`.
+  left columns and `c` equates a unique key of `r` to left columns.
+* `innerJoinElimFK C`: `π[es](l ⋈[c] parent) → π[es'](l)` when `l` is a subset
+  of `child` and `C` has a `NOT NULL` FK from `child` to a unique key of `parent`.
+* `leftJoinToInnerFK C`: `l ⟕[c] parent → l ⋈[c] parent` under a matching
+  `NOT NULL` foreign key from `l` to `parent`.
+* `innerJoinUniqueToSemi C` / `aggInnerJoinUniqueToSemi C`: converts an inner
+  join with a unique right join key under a left-only projection or aggregate
+  into a `.semi` join.
+* `leftJoinNullToAnti C`: converts `π[left](σ[rcol IS NULL](l ⟕[c] r))` into
+  `π[left](l ▷[c] r)` when `rcol` is `NOT NULL` on `r`.
+* `semiAntiDropDistinct`, `semiAntiPullProjectRight`, `semiAntiPullFilterRight`:
+  drops `DISTINCT` and pulls error-free deterministic projections/filters out of
+  the right input of `.semi` / `.anti` joins.
 
 Soundness proofs live in `Laws/JoinElim.lean`.
 -/
@@ -139,9 +142,10 @@ def Plan.subsetOfScan {Γ : Ctx D} {s : Schema D} :
   | _ => none
 
 /-- Check whether `C` has a `NOT NULL` foreign key from `child` to `parent`
-matching condition `c` (so every row of `child` matches at least one row of
-`parent`). -/
-def hasMatchingFK {Γ : Ctx D} (C : List (Constraint D)) (child parent : Table D)
+matching condition `c` (and, when `requireUnique = true`, with `parentCols`
+unique on `parent`). -/
+def hasMatchingFK {Γ : Ctx D} (requireUnique : Bool) (C : List (Constraint D))
+    (child parent : Table D)
     (c : Expr D (.row (child.schema ++ parent.schema) :: Γ) D.boolTy) : Bool :=
   C.any fun
     | .foreignKey ch pa chCols paCols =>
@@ -149,7 +153,8 @@ def hasMatchingFK {Γ : Ctx D} (C : List (Constraint D)) (child parent : Table D
         if hpa : pa = parent then
           let chCols' := hch ▸ chCols
           let paCols' := hpa ▸ paCols
-          chCols'.allP (Constraint.tableColNotNull C child) &&
+          (!requireUnique || Constraint.tableHasUnique C parent paCols') &&
+            chCols'.allP (Constraint.tableColNotNull C child) &&
             matchesExactFKCond chCols' paCols' c
         else false
       else false
@@ -158,20 +163,9 @@ def hasMatchingFK {Γ : Ctx D} (C : List (Constraint D)) (child parent : Table D
 /-- Check whether `C` has a foreign key from `child` to `parent` that matches
 condition `c`, with `parentCols` unique on `parent` and `childCols` non-`NULL`
 on `child`. -/
-def hasEliminableFK {Γ : Ctx D} (C : List (Constraint D)) (child parent : Table D)
+abbrev hasEliminableFK {Γ : Ctx D} (C : List (Constraint D)) (child parent : Table D)
     (c : Expr D (.row (child.schema ++ parent.schema) :: Γ) D.boolTy) : Bool :=
-  C.any fun
-    | .foreignKey ch pa chCols paCols =>
-      if hch : ch = child then
-        if hpa : pa = parent then
-          let chCols' := hch ▸ chCols
-          let paCols' := hpa ▸ paCols
-          Constraint.tableHasUnique C parent paCols' &&
-            chCols'.allP (Constraint.tableColNotNull C child) &&
-            matchesExactFKCond chCols' paCols' c
-        else false
-      else false
-    | _ => false
+  hasMatchingFK true C child parent c
 
 /-- Eliminate an inner join `l ⋈[c] parent` under a projection reading only
 left columns when `l` produces a subset of base table `child` and `C` contains a
@@ -204,7 +198,7 @@ def leftJoinToInnerFK (C : List (Constraint D)) : Rule D
     | some ⟨child, hsch⟩ =>
       match hsch with
       | rfl =>
-        if hasMatchingFK C child parent c then
+        if hasMatchingFK false C child parent c then
           some (.join .inner l (.scan parent) c, .equiv)
         else none
   | _, _, _ => none

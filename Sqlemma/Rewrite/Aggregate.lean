@@ -23,6 +23,9 @@ Computable rewrite rules for `Plan.aggregate` (`SPEC.md` §6.5, §8.1, §12):
 * `aggDupInsensitiveDrop`: drops `DISTINCT` and `ORDER BY` inside any aggregate
   call whose operator satisfies `D.aggDupInsensitive` and whose argument types
   all satisfy `D.keyIsId` (e.g., `MIN(DISTINCT x) → MIN(x)` on exact types).
+* `aggProjectCols`: `γ[grp; aggs](π[cols](p)) → γ[grp'; aggs'](p)` fuses a
+  column-selection projection directly into the aggregate's keys and calls.
+  Certifies `.equiv`.
   Certifies `.equiv`.
 
 Soundness proofs live in `Laws/Aggregate.lean`.

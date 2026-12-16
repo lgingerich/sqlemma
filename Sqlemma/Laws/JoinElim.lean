@@ -1148,7 +1148,7 @@ theorem innerJoinElimFK_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
                 have hes : es'.rename (Ren.mapHead Col.inl) = es :=
                   Exprs.rename_renameOpt pren_dropRight_rightInv es hren
                 rw [← hes]
-                unfold hasEliminableFK at hfk
+                unfold hasEliminableFK hasMatchingFK at hfk
                 obtain ⟨cn, hcn_mem, hcn⟩ := List.any_eq_true.mp hfk
                 cases cn with
                 | foreignKey ch pa chCols paCols =>
@@ -1293,7 +1293,7 @@ theorem leftJoinToInnerFK_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
           rcases ch with ⟨child, hsch⟩
           subst hsch
           simp only [hsub] at h
-          cases hfk : hasMatchingFK C child parent c with
+          cases hfk : hasMatchingFK false C child parent c with
           | false => simp only [hfk, Bool.false_eq_true, ↓reduceIte] at h; cases h
           | true =>
             simp only [hfk, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
@@ -1313,7 +1313,7 @@ theorem leftJoinToInnerFK_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
                   exact left_join_to_inner_fk ch pa l chCols paCols c
                     (Plan.subsetOfScan_mem hsub)
                     (fun M hM => hM _ hcn_mem)
-                    (fun M hM x hx => allNotNull_of_tableColNotNull hM hx chCols hcn.1)
+                    (fun M hM x hx => allNotNull_of_tableColNotNull hM hx chCols hcn.1.2)
                     hcn.2
                 · cases hcn
               · cases hcn

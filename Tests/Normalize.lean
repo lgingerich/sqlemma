@@ -88,9 +88,9 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 /-! ## Catalog and `applyAt` (M4.2) -/
 
--- All catalog names are unique (124 verified rules).
+-- All catalog names are unique (126 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 124
+#guard catNames.length = 126
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -557,5 +557,33 @@ private def i4Lit (n : Int) : Expr P [.row [.text]] .int4 := .lit (some (Int32.o
   (.cons txtCol (.cons (i4Lit 1) (.cons (i4Lit (-1)) .nil)))).errorFree = false
 #guard (Expr.call Postgres.Op.substringFromFor
   (.cons txtCol (.cons (i4Lit 1) (.cons (Expr.lit (D := P) (t := .int4) none) .nil)))).errorFree = true
+
+-- Fire and near-miss tests for `projectPullSemiAntiLeft` and `filterPushSemiAntiLeft`.
+private def projSemiPlan : Plan P [] [.int] :=
+  .join .semi (.project scanA (.cons c0 .nil)) scanB (boolLit true)
+private def projAntiPlan : Plan P [] [.int] :=
+  .join .anti (.project scanA (.cons c0 .nil)) scanB (boolLit true)
+private def projSemiNonColPlan : Plan P [] [.int] :=
+  .join .semi (.project scanA (.cons (intLit 1) .nil)) scanB (boolLit true)
+
+#guard (projectPullSemiAntiLeft projSemiPlan).isSome = true
+#guard (projectPullSemiAntiLeft projAntiPlan).isSome = true
+#guard (projectPullSemiAntiLeft projSemiNonColPlan).isNone = true
+#guard (projectPullSemiAntiLeft (.join .semi scanA scanB (boolLit true))).isNone = true
+
+private def fltSemiPlan : Plan P [] [.int] :=
+  .filter (.join .semi scanA scanB (boolLit true)) isOne
+private def fltAntiPlan : Plan P [] [.int] :=
+  .filter (.join .anti scanA scanB (boolLit true)) isOne
+private def fltSemiErrPlan : Plan P [] [.int] :=
+  .filter (.join .semi scanA scanB (boolLit true)) invIsOne
+private def fltSemiCondErrPlan : Plan P [] [.int] :=
+  .filter (.join .semi scanA scanB
+    (.eq (.call .div (.cons (intLit 1) (.cons (.var (.here .here)) .nil))) (intLit 1))) isOne
+
+#guard ((filterPushSemiAntiLeft fltSemiPlan).map Prod.snd) = some .equiv
+#guard ((filterPushSemiAntiLeft fltAntiPlan).map Prod.snd) = some .equiv
+#guard ((filterPushSemiAntiLeft fltSemiCondErrPlan).map Prod.snd) = some .refinesRemoveErr
+#guard (filterPushSemiAntiLeft fltSemiErrPlan).isNone = true
 
 end Sqlemma.Tests.Normalize

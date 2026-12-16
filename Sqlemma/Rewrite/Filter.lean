@@ -150,6 +150,24 @@ def filterPullJoinRight : Rule D
     else none
   | _, _, _ => none
 
+/-- Push a filter below a semi-join or anti-join on its left input:
+`σ[e](l ⋉[c] r) → σ[e](l) ⋉[c] r` and `σ[e](l ▷[c] r) → σ[e](l) ▷[c] r`,
+when `e` is statically error-free. Certifies `.equiv` when `c` is statically
+error-free too and `e` statically deterministic, and `.refinesRemoveErr`
+otherwise (`filterPushSemiAntiLeft_sound`). -/
+def filterPushSemiAntiLeft : Rule D
+  | _, _, .filter (.join .semi l r c) e =>
+    if e.errorFree then
+      some (.join .semi (.filter l e) r c,
+        if c.errorFree && e.deterministic then .equiv else .refinesRemoveErr)
+    else none
+  | _, _, .filter (.join .anti l r c) e =>
+    if e.errorFree then
+      some (.join .anti (.filter l e) r c,
+        if c.errorFree && e.deterministic then .equiv else .refinesRemoveErr)
+    else none
+  | _, _, _ => none
+
 /-! ## Below `distinct` and `project` -/
 
 /-- Push a filter below `distinct`: `σ[e](δ(p)) → δ(σ[e](p))`. Certifies

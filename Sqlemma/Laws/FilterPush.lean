@@ -764,4 +764,430 @@ theorem filterPullJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} {�
     | _ => cases h
   | _ => cases h
 
+/-! ## Below the left side of a semi-join or anti-join -/
+
+private theorem evalBagFilter_filter_subset {α : Type} {b b' : Multiset α}
+    {pe : α → Outcomes (Option Bool)} {out : Multiset α}
+    (hkeep : ∀ x ∈ b', .ok (some true) ∈ pe x)
+    (hdrop : ∀ x ∈ b, ∃ v ≠ some true, .ok v ∈ pe x)
+    (hsub₁ : ∀ x ∈ out, x ∈ b') (b₂ : Multiset α) (hsub₂ : ∀ x ∈ b₂, x ∈ b) :
+    .ok out ∈ evalBagFilter (out + b₂) pe := by
+  exact ok_mem_evalBagFilter_iff.mpr
+    ⟨b₂, rfl, fun x hx => hkeep x (hsub₁ x hx), fun x hx => hdrop x (hsub₂ x hx)⟩
+
+/-- Bag-level `RefinesRemoveErr` core for `filter_push_semi_left` and
+`filter_push_anti_left`. -/
+private theorem filter_push_bag_additive_removeErr {α : Type} (b : Multiset α)
+    (F : Multiset α → Outcomes (Multiset α))
+    (hF_add : ∀ b₁ b₂, F (b₁ + b₂) = Outcomes.both (F b₁) (F b₂) fun x y => Outcomes.pure (x + y))
+    (hF_ne : ∀ b', (F b').Nonempty)
+    (hF_mem : ∀ b' out, .ok out ∈ F b' → ∀ x ∈ out, x ∈ b')
+    (pe : α → Outcomes (Option Bool)) (hpe_ne : ∀ x, .error () ∉ pe x) :
+    Outcomes.Rel .refinesRemoveErr
+      ((F b).bind fun bs => evalBagFilter bs pe)
+      ((evalBagFilter b pe).bind fun b' => F b') := by
+  intro hne r hr
+  have hno_F : .error () ∉ F b := fun herr => hne (Or.inl ⟨rfl, herr⟩)
+  rcases hr with ⟨rfl, herr⟩ | ⟨b', hb', hr⟩
+  · exact absurd herr (error_not_mem_evalBagFilter hpe_ne)
+  · obtain ⟨bDrop, hb_split, hkeep, hdrop⟩ := ok_mem_evalBagFilter_iff.mp hb'
+    have hsum : F b = Outcomes.both (F b') (F bDrop) fun x y => Outcomes.pure (x + y) := by
+      rw [hb_split, hF_add]
+    have hno_b' : .error () ∉ F b' := fun herr => hno_F <| by
+      rw [hsum]; exact Outcomes.error_mem_both_left (hF_ne bDrop) herr
+    have hno_drop : .error () ∉ F bDrop := fun herr => hno_F <| by
+      rw [hsum]; exact Outcomes.error_mem_both_right (hF_ne b') herr
+    cases r with
+    | error u => cases u; exact absurd hr hno_b'
+    | ok out =>
+      obtain ⟨r₂, hr₂⟩ := hF_ne bDrop
+      cases r₂ with
+      | error u => cases u; exact absurd hr₂ hno_drop
+      | ok bs₂ =>
+        have hbs : .ok (out + bs₂) ∈ F b := by
+          rw [hsum]; exact Outcomes.ok_mem_both.mpr ⟨out, bs₂, hr, hr₂, rfl⟩
+        exact Or.inr ⟨out + bs₂, hbs,
+          evalBagFilter_filter_subset hkeep hdrop (hF_mem b' out hr) bs₂ (hF_mem bDrop bs₂ hr₂)⟩
+
+/-- Bag-level `Equiv` core for `filter_push_semi_left_equiv` and
+`filter_push_anti_left_equiv`. -/
+private theorem filter_push_bag_additive_equiv {α : Type} (b : Multiset α)
+    (F : Multiset α → Outcomes (Multiset α))
+    (hF_add : ∀ b₁ b₂, F (b₁ + b₂) = Outcomes.both (F b₁) (F b₂) fun x y => Outcomes.pure (x + y))
+    (hF_ne : ∀ b', (F b').Nonempty)
+    (hF_noerr : ∀ b', .error () ∉ F b')
+    (hF_mem : ∀ b' out, .ok out ∈ F b' → ∀ x ∈ out, x ∈ b')
+    (fe : α → Except Unit (Option Bool)) (hfe_ne : ∀ x, fe x ≠ .error ()) :
+    ((F b).bind fun bs => evalBagFilter bs fun x => {fe x}) =
+      ((evalBagFilter b fun x => {fe x}).bind fun b' => F b') := by
+  let Q : α → Prop := fun x => isOkTrue (fe x) = true
+  have hfilter : ∀ s : Multiset α,
+      evalBagFilter s (fun x => {fe x}) = Outcomes.pure (s.filter Q) := fun s => by
+    rw [evalBagFilter_singleton]
+    have hno : ¬ ∃ x ∈ s, fe x = .error () := fun ⟨x, _, hx⟩ => hfe_ne x hx
+    simp only [hno, ↓reduceIte, Q]
+  rw [hfilter b, Outcomes.bind_pure]
+  have hsplit : b = (b.filter Q) + (b.filter fun x => ¬ Q x) := (Multiset.filter_add_not Q b).symm
+  conv_lhs => rw [hsplit, hF_add]
+  simp only [hfilter]
+  have hfil₁ : ∀ {b₁}, .ok b₁ ∈ F (b.filter Q) → b₁.filter Q = b₁ := fun hb₁ =>
+    Multiset.filter_eq_self.mpr fun x hx => (Multiset.mem_filter.mp (hF_mem _ _ hb₁ x hx)).2
+  have hfil₂ : ∀ {b₂}, .ok b₂ ∈ F (b.filter fun x => ¬ Q x) → b₂.filter Q = 0 := fun hb₂ =>
+    Multiset.filter_eq_nil.mpr fun x hx => (Multiset.mem_filter.mp (hF_mem _ _ hb₂ x hx)).2
+  obtain ⟨r₂₀, hr₂₀⟩ := hF_ne (b.filter fun x => ¬ Q x)
+  cases r₂₀ with
+  | error u => cases u; exact absurd hr₂₀ (hF_noerr _)
+  | ok b₂₀ =>
+    ext r
+    constructor
+    · rintro (⟨rfl, herr⟩ | ⟨bs, hbs, hr⟩)
+      · exact absurd herr (Outcomes.error_not_mem_both (hF_noerr _) (hF_noerr _)
+          fun _ _ _ _ => Outcomes.error_not_mem_pure _)
+      · obtain ⟨b₁, b₂, hb₁, hb₂, hbs⟩ := Outcomes.ok_mem_both.mp hbs
+        cases Outcomes.ok_mem_pure.mp hbs
+        dsimp only at hr
+        rw [Multiset.filter_add, hfil₁ hb₁, hfil₂ hb₂, add_zero] at hr
+        rw [Outcomes.pure, Set.mem_singleton_iff] at hr
+        subst hr; exact hb₁
+    · intro hr
+      cases r with
+      | error u => cases u; exact absurd hr (hF_noerr _)
+      | ok b₁ =>
+        refine Or.inr ⟨b₁ + b₂₀, Outcomes.ok_mem_both.mpr ⟨b₁, b₂₀, hr, hr₂₀, rfl⟩, ?_⟩
+        dsimp only
+        rw [Multiset.filter_add, hfil₁ hr, hfil₂ hr₂₀, add_zero]
+        rfl
+
+private theorem perLeftRow_nonempty_const {a b : Schema D} (dk : DepKind)
+    (br : Bag D b) (p : Row D a → Row D b → Outcomes (Option Bool))
+    (hp : ∀ x y, (p x y).Nonempty) (x : Row D a) :
+    (perLeftRow dk (fun _ => Outcomes.pure br) p x).Nonempty := by
+  simp only [perLeftRow, Outcomes.bind_pure]
+  obtain ⟨ys, hys⟩ := Quotient.exists_rep br
+  obtain ⟨r, hr⟩ := evalListMap_nonempty (f := fun y => (p x y).map (y, ·))
+    (fun y => by obtain ⟨v, hv⟩ := hp x y; exact ⟨v.map (y, ·), ⟨v, hv, rfl⟩⟩) ys
+  cases r with
+  | error u => cases u; exact ⟨.error (), ys, hys, Or.inl ⟨rfl, hr⟩⟩
+  | ok ms => exact ⟨_, ys, hys, Or.inr ⟨ms, hr, rfl⟩⟩
+
+private theorem evalPerLeftRow_add_left {a b : Schema D} (dk : DepKind)
+    (bl₁ bl₂ : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool))
+    (hp : ∀ x y, (p x y).Nonempty) :
+    evalPerLeftRow dk (bl₁ + bl₂) (fun _ => Outcomes.pure br) p =
+      Outcomes.both (evalPerLeftRow dk bl₁ (fun _ => Outcomes.pure br) p)
+        (evalPerLeftRow dk bl₂ (fun _ => Outcomes.pure br) p)
+        (fun x y => Outcomes.pure (x + y)) := by
+  rw [evalPerLeftRow_eq, evalPerLeftRow_eq, evalPerLeftRow_eq,
+    evalBagMap_add _ _ (perLeftRow_nonempty_const dk br p hp),
+    Outcomes.map_both, Outcomes.both_map_left, Outcomes.both_map_right]
+  congr 1; funext x y
+  rw [Outcomes.map_pure, Multiset.join_add]
+
+private theorem evalPerLeftRow_nonempty_const {a b : Schema D} (dk : DepKind)
+    (bl : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool))
+    (hp : ∀ x y, (p x y).Nonempty) :
+    (evalPerLeftRow dk bl (fun _ => Outcomes.pure br) p).Nonempty := by
+  rw [evalPerLeftRow_eq]
+  obtain ⟨r, hr⟩ := evalBagMap_nonempty bl (perLeftRow_nonempty_const dk br p hp)
+  exact ⟨r.map Multiset.join, ⟨r, hr, rfl⟩⟩
+
+private theorem evalPerLeftRow_semi_anti_noerr {a b : Schema D} (dk : DepKind)
+    (hdk : dk = .semi ∨ dk = .anti) (bl : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool))
+    (hp_ne : ∀ x y, .error () ∉ p x y) :
+    .error () ∉ evalPerLeftRow dk bl (fun _ => Outcomes.pure br) p := by
+  rw [evalPerLeftRow_eq]
+  intro herr
+  obtain ⟨r, hr, hmap⟩ := herr
+  cases r with
+  | ok _ => cases hmap
+  | error u =>
+    cases u
+    refine (error_not_mem_evalBagMap (b := bl) fun x herr_x => ?_) hr
+    simp only [perLeftRow, Outcomes.bind_pure] at herr_x
+    refine (error_not_mem_overLists fun ys herr_ys => ?_) herr_x
+    rcases herr_ys with ⟨_, herr_l⟩ | ⟨ms, _, herr_ms⟩
+    · refine (error_not_mem_evalListMap (fun y herr_y => ?_) ys) herr_l
+      obtain ⟨r', hr', hmap'⟩ := herr_y
+      cases r' with
+      | ok _ => cases hmap'
+      | error u' => cases u'; exact hp_ne x y hr'
+    · rcases hdk with rfl | rfl <;> exact Outcomes.error_not_mem_pure _ herr_ms
+
+private theorem mem_evalPerLeftRow_semi {a b : Schema D} (bl : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool)) {out : Bag D a}
+    (hout : .ok out ∈ evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) p) :
+    ∀ x ∈ out, x ∈ bl := by
+  rw [evalPerLeftRow_eq] at hout
+  obtain ⟨r, hr, hmap⟩ := hout
+  cases r with
+  | error _ => cases hmap
+  | ok bs =>
+    cases hmap
+    induction bl using Multiset.induction_on generalizing bs with
+    | empty =>
+      rw [evalBagMap_zero] at hr
+      cases Outcomes.ok_mem_pure.mp hr
+      intro x hx; simp at hx
+    | cons z zs ih =>
+      rw [evalBagMap_cons] at hr
+      obtain ⟨b₁, bs₂, hb₁, hbs₂, hEq⟩ := Outcomes.ok_mem_both.mp hr
+      cases Outcomes.ok_mem_pure.mp hEq
+      intro x hx
+      rw [Multiset.join_cons, Multiset.mem_add] at hx
+      rcases hx with hx₁ | hx₂
+      · simp only [perLeftRow, Outcomes.bind_pure] at hb₁
+        obtain ⟨ys, _, hb₁⟩ := hb₁
+        rcases hb₁ with ⟨habs, _⟩ | ⟨ms, _, hb₁⟩
+        · cases habs
+        · simp only [DepKind.joinRows] at hb₁
+          split at hb₁
+          · cases Outcomes.ok_mem_pure.mp hb₁
+            have hxz : x = z := by simpa using hx₁
+            rw [hxz]; exact Multiset.mem_cons_self z zs
+          · cases Outcomes.ok_mem_pure.mp hb₁
+            simp at hx₁
+      · exact Multiset.mem_cons_of_mem (ih bs₂ hbs₂ x hx₂)
+
+private theorem mem_evalPerLeftRow_anti {a b : Schema D} (bl : Bag D a) (br : Bag D b)
+    (p : Row D a → Row D b → Outcomes (Option Bool)) {out : Bag D a}
+    (hout : .ok out ∈ evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) p) :
+    ∀ x ∈ out, x ∈ bl := by
+  rw [evalPerLeftRow_eq] at hout
+  obtain ⟨r, hr, hmap⟩ := hout
+  cases r with
+  | error _ => cases hmap
+  | ok bs =>
+    cases hmap
+    induction bl using Multiset.induction_on generalizing bs with
+    | empty =>
+      rw [evalBagMap_zero] at hr
+      cases Outcomes.ok_mem_pure.mp hr
+      intro x hx; simp at hx
+    | cons z zs ih =>
+      rw [evalBagMap_cons] at hr
+      obtain ⟨b₁, bs₂, hb₁, hbs₂, hEq⟩ := Outcomes.ok_mem_both.mp hr
+      cases Outcomes.ok_mem_pure.mp hEq
+      intro x hx
+      rw [Multiset.join_cons, Multiset.mem_add] at hx
+      rcases hx with hx₁ | hx₂
+      · simp only [perLeftRow, Outcomes.bind_pure] at hb₁
+        obtain ⟨ys, _, hb₁⟩ := hb₁
+        rcases hb₁ with ⟨habs, _⟩ | ⟨ms, _, hb₁⟩
+        · cases habs
+        · simp only [DepKind.joinRows] at hb₁
+          split at hb₁
+          · cases Outcomes.ok_mem_pure.mp hb₁
+            simp at hx₁
+          · cases Outcomes.ok_mem_pure.mp hb₁
+            have hxz : x = z := by simpa using hx₁
+            rw [hxz]; exact Multiset.mem_cons_self z zs
+      · exact Multiset.mem_cons_of_mem (ih bs₂ hbs₂ x hx₂)
+
+/-- Pushing a filter below the left side of a semi-join,
+`σ[e](l ⋉[c] r) → σ[e](l) ⋉[c] r`, is an error-removing refinement
+(`RefinesRemoveErr`) when `e` is semantically error-free. -/
+theorem filter_push_semi_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (e : Expr D (.row a :: Γ) D.boolTy)
+    (he : Expr.ErrorFree C e) :
+    RefinesRemoveErr C (.filter (.join .semi l r c) e) (.join .semi (.filter l e) r c) := by
+  intro M hM ρ
+  have hR : eval M ρ r = (eval M ρ r).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
+  conv_rhs =>
+    change Outcomes.both (eval M ρ (.filter l e)) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+    rw [eval, hR,
+      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+        (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
+        fun _ => ⟨_, rfl⟩]
+  change (Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind
+      (fun bs => evalBagFilter bs fun x => (evalE M (.row x ρ) e).map truthOf) |>
+    fun lhs => Outcomes.Rel .refinesRemoveErr lhs _
+  rw [Outcomes.bind_both]
+  refine Outcomes.Rel.both (Outcomes.Rel.refl .refinesRemoveErr _)
+    (Outcomes.Rel.refl .refinesRemoveErr _) fun bl br => ?_
+  simp only [Outcomes.both_pure_right]
+  exact filter_push_bag_additive_removeErr bl
+    (fun bl' => evalPerLeftRow .semi bl' (fun _ => Outcomes.pure br) fun x y =>
+      (evalE M (.row (Row.append x y) ρ) c).map truthOf)
+    (fun b₁ b₂ => evalPerLeftRow_add_left .semi b₁ b₂ br _
+      fun x y => evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c)
+    (fun bl' => evalPerLeftRow_nonempty_const .semi bl' br _
+      fun x y => evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c)
+    (fun bl' _ hout => mem_evalPerLeftRow_semi bl' br _ hout)
+    (fun x => (evalE M (.row x ρ) e).map truthOf)
+    (fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))
+
+/-- Pushing a filter below the left side of a semi-join,
+`σ[e](l ⋉[c] r) → σ[e](l) ⋉[c] r`, is an equivalence (`Equiv`) when `e` is
+semantically error-free and deterministic and `c` is semantically error-free. -/
+theorem filter_push_semi_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (e : Expr D (.row a :: Γ) D.boolTy)
+    (he : Expr.ErrorFree C e) (he_det : Expr.Deterministic C e) (hc : Expr.ErrorFree C c) :
+    Equiv C (.filter (.join .semi l r c) e) (.join .semi (.filter l e) r c) := by
+  intro M hM ρ
+  obtain ⟨fe, hfe⟩ := exists_det_truthOf M ρ e fun x => he_det M hM (.row x ρ)
+  have hR : eval M ρ r = (eval M ρ r).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
+  conv_rhs =>
+    change Outcomes.both (eval M ρ (.filter l e)) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+    rw [eval, hR,
+      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+        (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
+        fun _ => ⟨_, rfl⟩]
+  change Outcomes.Rel .equiv
+    ((Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind
+      fun bs => evalBagFilter bs fun x => (evalE M (.row x ρ) e).map truthOf) _
+  rw [Outcomes.bind_both]
+  refine Outcomes.Rel.both (Outcomes.Rel.refl .equiv _) (Outcomes.Rel.refl .equiv _) fun bl br => ?_
+  simp only [Outcomes.Rel, Outcomes.both_pure_right, hfe]
+  exact (filter_push_bag_additive_equiv bl
+    (fun bl' => evalPerLeftRow .semi bl' (fun _ => Outcomes.pure br) fun x y =>
+      (evalE M (.row (Row.append x y) ρ) c).map truthOf)
+    (fun b₁ b₂ => evalPerLeftRow_add_left .semi b₁ b₂ br _
+      fun x y => evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c)
+    (fun bl' => evalPerLeftRow_nonempty_const .semi bl' br _
+      fun x y => evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c)
+    (fun bl' => evalPerLeftRow_semi_anti_noerr .semi (.inl rfl) bl' br _
+      fun x y => error_not_mem_map_truthOf (hc M hM (.row (Row.append x y) ρ)))
+    (fun bl' _ hout => mem_evalPerLeftRow_semi bl' br _ hout)
+    fe (det_ne_error hfe fun x => he M hM (.row x ρ))).symm
+
+/-- Pushing a filter below the left side of an anti-join,
+`σ[e](l ▷[c] r) → σ[e](l) ▷[c] r`, is an error-removing refinement
+(`RefinesRemoveErr`) when `e` is semantically error-free. -/
+theorem filter_push_anti_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (e : Expr D (.row a :: Γ) D.boolTy)
+    (he : Expr.ErrorFree C e) :
+    RefinesRemoveErr C (.filter (.join .anti l r c) e) (.join .anti (.filter l e) r c) := by
+  intro M hM ρ
+  have hR : eval M ρ r = (eval M ρ r).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
+  conv_rhs =>
+    change Outcomes.both (eval M ρ (.filter l e)) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+    rw [eval, hR,
+      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+        (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
+        fun _ => ⟨_, rfl⟩]
+  change (Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind
+      (fun bs => evalBagFilter bs fun x => (evalE M (.row x ρ) e).map truthOf) |>
+    fun lhs => Outcomes.Rel .refinesRemoveErr lhs _
+  rw [Outcomes.bind_both]
+  refine Outcomes.Rel.both (Outcomes.Rel.refl .refinesRemoveErr _)
+    (Outcomes.Rel.refl .refinesRemoveErr _) fun bl br => ?_
+  simp only [Outcomes.both_pure_right]
+  exact filter_push_bag_additive_removeErr bl
+    (fun bl' => evalPerLeftRow .anti bl' (fun _ => Outcomes.pure br) fun x y =>
+      (evalE M (.row (Row.append x y) ρ) c).map truthOf)
+    (fun b₁ b₂ => evalPerLeftRow_add_left .anti b₁ b₂ br _
+      fun x y => evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c)
+    (fun bl' => evalPerLeftRow_nonempty_const .anti bl' br _
+      fun x y => evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c)
+    (fun bl' _ hout => mem_evalPerLeftRow_anti bl' br _ hout)
+    (fun x => (evalE M (.row x ρ) e).map truthOf)
+    (fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))
+
+/-- Pushing a filter below the left side of an anti-join,
+`σ[e](l ▷[c] r) → σ[e](l) ▷[c] r`, is an equivalence (`Equiv`) when `e` is
+semantically error-free and deterministic and `c` is semantically error-free. -/
+theorem filter_push_anti_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (e : Expr D (.row a :: Γ) D.boolTy)
+    (he : Expr.ErrorFree C e) (he_det : Expr.Deterministic C e) (hc : Expr.ErrorFree C c) :
+    Equiv C (.filter (.join .anti l r c) e) (.join .anti (.filter l e) r c) := by
+  intro M hM ρ
+  obtain ⟨fe, hfe⟩ := exists_det_truthOf M ρ e fun x => he_det M hM (.row x ρ)
+  have hR : eval M ρ r = (eval M ρ r).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
+  conv_rhs =>
+    change Outcomes.both (eval M ρ (.filter l e)) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf
+    rw [eval, hR,
+      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+        (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
+        fun _ => ⟨_, rfl⟩]
+  change Outcomes.Rel .equiv
+    ((Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind
+      fun bs => evalBagFilter bs fun x => (evalE M (.row x ρ) e).map truthOf) _
+  rw [Outcomes.bind_both]
+  refine Outcomes.Rel.both (Outcomes.Rel.refl .equiv _) (Outcomes.Rel.refl .equiv _) fun bl br => ?_
+  simp only [Outcomes.Rel, Outcomes.both_pure_right, hfe]
+  exact (filter_push_bag_additive_equiv bl
+    (fun bl' => evalPerLeftRow .anti bl' (fun _ => Outcomes.pure br) fun x y =>
+      (evalE M (.row (Row.append x y) ρ) c).map truthOf)
+    (fun b₁ b₂ => evalPerLeftRow_add_left .anti b₁ b₂ br _
+      fun x y => evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c)
+    (fun bl' => evalPerLeftRow_nonempty_const .anti bl' br _
+      fun x y => evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c)
+    (fun bl' => evalPerLeftRow_semi_anti_noerr .anti (.inr rfl) bl' br _
+      fun x y => error_not_mem_map_truthOf (hc M hM (.row (Row.append x y) ρ)))
+    (fun bl' _ hout => mem_evalPerLeftRow_anti bl' br _ hout)
+    fe (det_ne_error hfe fun x => he M hM (.row x ρ))).symm
+
+/-- Soundness of `filterPushSemiAntiLeft`. -/
+theorem filterPushSemiAntiLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : filterPushSemiAntiLeft p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | filter p₀ e =>
+    cases p₀ with
+    | join k l r c =>
+      cases k with
+      | semi =>
+        simp only [filterPushSemiAntiLeft] at h
+        obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        by_cases hc : (c.errorFree && e.deterministic) = true
+        · simp only [hc]
+          simp only [Bool.and_eq_true] at hc
+          exact filter_push_semi_left_equiv l r c e (Expr.errorFree_sound he)
+            (Expr.deterministic_sound hc.2) (Expr.errorFree_sound hc.1)
+        · simp only [hc]
+          exact filter_push_semi_left l r c e (Expr.errorFree_sound he)
+      | anti =>
+        simp only [filterPushSemiAntiLeft] at h
+        obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        by_cases hc : (c.errorFree && e.deterministic) = true
+        · simp only [hc]
+          simp only [Bool.and_eq_true] at hc
+          exact filter_push_anti_left_equiv l r c e (Expr.errorFree_sound he)
+            (Expr.deterministic_sound hc.2) (Expr.errorFree_sound hc.1)
+        · simp only [hc]
+          exact filter_push_anti_left l r c e (Expr.errorFree_sound he)
+      | _ => simp only [filterPushSemiAntiLeft, reduceCtorEq] at h
+    | _ => simp only [filterPushSemiAntiLeft, reduceCtorEq] at h
+  | _ => simp only [filterPushSemiAntiLeft, reduceCtorEq] at h
+
+/-- Concrete example: `filter_push_semi_left_equiv` with literal predicates. -/
+example [LawfulDialect D] (t₁ t₂ : Table D) :
+    Equiv (Γ := []) []
+      (.filter (.join .semi (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true)))) trueIsNull)
+      (.join .semi (.filter (.scan t₁) trueIsNull) (.scan t₂) (.lit (some (D.ofBool true)))) :=
+  filter_push_semi_left_equiv (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true))) trueIsNull
+    (Expr.errorFree_sound rfl) (Expr.deterministic_sound rfl) (Expr.errorFree_sound rfl)
+
+/-- Concrete example: `filter_push_anti_left_equiv` with literal predicates. -/
+example [LawfulDialect D] (t₁ t₂ : Table D) :
+    Equiv (Γ := []) []
+      (.filter (.join .anti (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true)))) trueIsNull)
+      (.join .anti (.filter (.scan t₁) trueIsNull) (.scan t₂) (.lit (some (D.ofBool true)))) :=
+  filter_push_anti_left_equiv (.scan t₁) (.scan t₂) (.lit (some (D.ofBool true))) trueIsNull
+    (Expr.errorFree_sound rfl) (Expr.deterministic_sound rfl) (Expr.errorFree_sound rfl)
+
 end Sqlemma

@@ -487,6 +487,162 @@ theorem projectPullJoinRight_sound {C : List (Constraint D)} {Γ : Ctx D} {s : S
     | _ => cases h
   | _ => cases h
 
+private theorem evalBagMap_post_map {α β γ : Type} (b : Multiset α) (f : α → Outcomes β)
+    (k : β → γ) :
+    (evalBagMap b f).map (Multiset.map k) = evalBagMap b fun x => (f x).map k := by
+  induction b using Multiset.induction_on with
+  | empty =>
+    rw [evalBagMap_zero, evalBagMap_zero, Outcomes.map_pure, Multiset.map_zero]
+  | cons x xs ih =>
+    rw [evalBagMap_cons, evalBagMap_cons, Outcomes.map_both, ← ih, Outcomes.both_map_left,
+      Outcomes.both_map_right]
+    congr 1; funext y ys
+    rw [Outcomes.map_pure, Multiset.map_cons]
+
+/-- Pulling a column-only projection out of the left input of a semi-join is
+unconditionally an equivalence (`Equiv`). -/
+theorem project_pull_semi_left {C : List (Constraint D)} {Γ : Ctx D} {a a' b : Schema D}
+    (l : Plan D Γ a) (cols : Cols a a') (r : Plan D Γ b)
+    (c : Expr D (.row (a' ++ b) :: Γ) D.boolTy) :
+    Equiv C
+      (.join .semi (.project l (Exprs.ofCols cols)) r c)
+      (.project
+        (.join .semi l r (c.rename (Ren.mapHead (Col.selectLeft cols))))
+        (Exprs.ofCols cols)) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel]
+  rw [eval_project_ofCols]
+  symm
+  show Outcomes.both (eval M ρ (.project l (Exprs.ofCols cols))) (eval M ρ r)
+      (fun bl br => evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf) =
+    (Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) (c.rename (Ren.mapHead (Col.selectLeft cols)))).map
+          truthOf).map (Multiset.map fun row => row.select cols)
+  rw [eval_project_ofCols, Outcomes.map_both, Outcomes.both_map_left]
+  congr 1; funext bl br
+  rw [evalPerLeftRow_eq, evalPerLeftRow_eq, evalBagMap_map, Outcomes.map_map]
+  have hjoin : ((Multiset.map fun row : Row D a => row.select cols) ∘ Multiset.join) =
+      (Multiset.join ∘ Multiset.map (Multiset.map fun row : Row D a => row.select cols)) := by
+    funext bs
+    simp only [Function.comp_def, Multiset.map_join]
+  rw [hjoin, ← Outcomes.map_map, evalBagMap_post_map]
+  congr 1
+  apply evalBagMap_congr
+  intro x _
+  simp only [perLeftRow, Outcomes.bind_pure]
+  rw [map_overLists]
+  congr 1; funext ys
+  rw [Outcomes.map_bind]
+  have hpred : (fun y : Row D b =>
+      Outcomes.map (fun t => (y, t))
+        ((evalE M (.row (Row.append (x.select cols) y) ρ) c).map truthOf)) =
+      (fun y : Row D b =>
+        Outcomes.map (fun t => (y, t))
+          ((evalE M (.row (Row.append x y) ρ) (c.rename (Ren.mapHead (Col.selectLeft cols)))).map
+            truthOf)) := by
+    funext y
+    rw [evalE_rename M (RenAgrees.mapHead (Col.selectLeft cols) ρ
+      (get_append_selectLeft cols x y)) c]
+  rw [hpred]
+  congr 1; funext ms
+  simp only [DepKind.joinRows]
+  split <;>
+  · change Outcomes.pure (Multiset.ofList _) =
+      (Outcomes.pure (Multiset.ofList _)).map (Multiset.map fun row : Row D a => row.select cols)
+    rw [Outcomes.map_pure]
+    rfl
+
+/-- Pulling a column-only projection out of the left input of an anti-join is
+unconditionally an equivalence (`Equiv`). -/
+theorem project_pull_anti_left {C : List (Constraint D)} {Γ : Ctx D} {a a' b : Schema D}
+    (l : Plan D Γ a) (cols : Cols a a') (r : Plan D Γ b)
+    (c : Expr D (.row (a' ++ b) :: Γ) D.boolTy) :
+    Equiv C
+      (.join .anti (.project l (Exprs.ofCols cols)) r c)
+      (.project
+        (.join .anti l r (c.rename (Ren.mapHead (Col.selectLeft cols))))
+        (Exprs.ofCols cols)) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel]
+  rw [eval_project_ofCols]
+  symm
+  show Outcomes.both (eval M ρ (.project l (Exprs.ofCols cols))) (eval M ρ r)
+      (fun bl br => evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf) =
+    (Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
+      evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
+        (evalE M (.row (Row.append x y) ρ) (c.rename (Ren.mapHead (Col.selectLeft cols)))).map
+          truthOf).map (Multiset.map fun row => row.select cols)
+  rw [eval_project_ofCols, Outcomes.map_both, Outcomes.both_map_left]
+  congr 1; funext bl br
+  rw [evalPerLeftRow_eq, evalPerLeftRow_eq, evalBagMap_map, Outcomes.map_map]
+  have hjoin : ((Multiset.map fun row : Row D a => row.select cols) ∘ Multiset.join) =
+      (Multiset.join ∘ Multiset.map (Multiset.map fun row : Row D a => row.select cols)) := by
+    funext bs
+    simp only [Function.comp_def, Multiset.map_join]
+  rw [hjoin, ← Outcomes.map_map, evalBagMap_post_map]
+  congr 1
+  apply evalBagMap_congr
+  intro x _
+  simp only [perLeftRow, Outcomes.bind_pure]
+  rw [map_overLists]
+  congr 1; funext ys
+  rw [Outcomes.map_bind]
+  have hpred : (fun y : Row D b =>
+      Outcomes.map (fun t => (y, t))
+        ((evalE M (.row (Row.append (x.select cols) y) ρ) c).map truthOf)) =
+      (fun y : Row D b =>
+        Outcomes.map (fun t => (y, t))
+          ((evalE M (.row (Row.append x y) ρ) (c.rename (Ren.mapHead (Col.selectLeft cols)))).map
+            truthOf)) := by
+    funext y
+    rw [evalE_rename M (RenAgrees.mapHead (Col.selectLeft cols) ρ
+      (get_append_selectLeft cols x y)) c]
+  rw [hpred]
+  congr 1; funext ms
+  simp only [DepKind.joinRows]
+  split <;>
+  · change Outcomes.pure (Multiset.ofList _) =
+      (Outcomes.pure (Multiset.ofList _)).map (Multiset.map fun row : Row D a => row.select cols)
+    rw [Outcomes.map_pure]
+    rfl
+
+/-- Soundness of `projectPullSemiAntiLeft`. -/
+theorem projectPullSemiAntiLeft_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    {p q : Plan D Γ s} {g : Guarantee} (h : projectPullSemiAntiLeft p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | join k l r c =>
+    cases k with
+    | semi =>
+      cases l with
+      | project l' es =>
+        simp only [projectPullSemiAntiLeft] at h
+        cases hcols : es.asCols with
+        | none => simp only [hcols] at h; cases h
+        | some cols =>
+          simp only [hcols, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨rfl, rfl⟩
+          rw [← Exprs.ofCols_of_asCols es hcols]
+          exact project_pull_semi_left l' cols r c
+      | _ => cases h
+    | anti =>
+      cases l with
+      | project l' es =>
+        simp only [projectPullSemiAntiLeft] at h
+        cases hcols : es.asCols with
+        | none => simp only [hcols] at h; cases h
+        | some cols =>
+          simp only [hcols, Option.some.injEq, Prod.mk.injEq] at h
+          rcases h with ⟨rfl, rfl⟩
+          rw [← Exprs.ofCols_of_asCols es hcols]
+          exact project_pull_anti_left l' cols r c
+      | _ => cases h
+    | _ => cases h
+  | _ => cases h
+
 /-! ## Non-vacuity examples -/
 
 open Examples
@@ -557,5 +713,21 @@ example (t₁ t₂ : Table D) (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.
         (.join .inner (.scan t₁) (.scan t₂) (c.rename (Ren.mapHead (Col.selectRightJoin (Cols.id t₂.schema)))))
         (Exprs.ofCols (((Cols.id t₁.schema).map Col.inl).append ((Cols.id t₂.schema).map Col.inr)))) :=
   project_pull_join_right (.scan t₁) (.scan t₂) (Cols.id t₂.schema) c
+
+/-- Concrete example: `project_pull_semi_left` on base tables with identity column selection. -/
+example (t₁ t₂ : Table D) (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    Equiv [] (.join .semi (.project (.scan t₁) (Exprs.ofCols (Cols.id t₁.schema))) (.scan t₂) c)
+      (.project
+        (.join .semi (.scan t₁) (.scan t₂) (c.rename (Ren.mapHead (Col.selectLeft (Cols.id t₁.schema)))))
+        (Exprs.ofCols (Cols.id t₁.schema))) :=
+  project_pull_semi_left (.scan t₁) (Cols.id t₁.schema) (.scan t₂) c
+
+/-- Concrete example: `project_pull_anti_left` on base tables with identity column selection. -/
+example (t₁ t₂ : Table D) (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    Equiv [] (.join .anti (.project (.scan t₁) (Exprs.ofCols (Cols.id t₁.schema))) (.scan t₂) c)
+      (.project
+        (.join .anti (.scan t₁) (.scan t₂) (c.rename (Ren.mapHead (Col.selectLeft (Cols.id t₁.schema)))))
+        (Exprs.ofCols (Cols.id t₁.schema))) :=
+  project_pull_anti_left (.scan t₁) (Cols.id t₁.schema) (.scan t₂) c
 
 end Sqlemma

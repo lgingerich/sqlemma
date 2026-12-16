@@ -141,7 +141,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   -- Filter
   · exact filterSplit_sound
   · exact filterMerge_sound
@@ -157,6 +157,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact filterPushJoinRight_sound
   · exact filterPullJoinLeft_sound
   · exact filterPullJoinRight_sound
+  · exact filterPushSemiAntiLeft_sound
   · exact filterPushDistinct_sound
   · exact filterPushProject_sound
   -- Join & outer join & join elimination
@@ -215,6 +216,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact projectPushUnion_sound
   · exact projectPullJoinLeft_sound
   · exact projectPullJoinRight_sound
+  · exact projectPullSemiAntiLeft_sound
   -- Subqueries, dependent joins & decorrelation
   · exact filterQuantToDepJoin_sound
   · exact subqueryToDepJoin_sound

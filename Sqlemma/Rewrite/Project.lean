@@ -131,4 +131,24 @@ def projectPullJoinRight : Rule D
     | _ => none
   | _, _, _ => none
 
+/-- Pull a column-only projection out of the left input of a semi-join or anti-join:
+`π[cols](l) ⋉[c] r → π[cols](l ⋉[c'] r)` and `π[cols](l) ▷[c] r → π[cols](l ▷[c'] r)`.
+Unconditionally certifies `.equiv` (`projectPullSemiAntiLeft_sound`). -/
+def projectPullSemiAntiLeft : Rule D
+  | _, _, .join .semi (.project l' es) r c =>
+    match es.asCols with
+    | some cols =>
+      some (.project
+        (.join .semi l' r (c.rename (Ren.mapHead (Col.selectLeft cols))))
+        (Exprs.ofCols cols), .equiv)
+    | none => none
+  | _, _, .join .anti (.project l' es) r c =>
+    match es.asCols with
+    | some cols =>
+      some (.project
+        (.join .anti l' r (c.rename (Ren.mapHead (Col.selectLeft cols))))
+        (Exprs.ofCols cols), .equiv)
+    | none => none
+  | _, _, _ => none
+
 end Sqlemma

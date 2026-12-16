@@ -65,6 +65,8 @@ def equivSearchRules : List String :=
   , "joinAssocLeft"
   , "projectPullJoinLeft"
   , "projectPullJoinRight"
+  , "projectPullSemiAntiLeft"
+  , "filterPushSemiAntiLeft"
   , "innerJoinUniqueToSemi"
   , "aggInnerJoinUniqueToSemi"
   , "unionComm"
@@ -179,32 +181,19 @@ def Plan.leafKey {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → String
   | _, .relRef _ => "#rel"
   | _, .opaquePlan op _ => op.name
 
-/-- Whether predicate `e` references only one side of an inner join sitting
-below zero or more filters on `p`. -/
-def Plan.filterIsSingleSide {Γ : Ctx D} :
-    {s : Schema D} → Plan D Γ s → Expr D (.row s :: Γ) D.boolTy → Bool
-  | _, .filter p _, e => p.filterIsSingleSide e
-  | _, .join .inner (a := a) (b := b) _ _ _, e =>
-    (e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b)))).isSome ||
-    (e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b)))).isSome
-  | _, _, _ => false
-
-/-- Whether `p` contains an inner join underneath zero or more filters or projections. -/
-def Plan.hasInnerJoin {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
-  | _, .join .inner _ _ _ => true
-  | _, .filter p _ | _, .project p _ => p.hasInnerJoin
-  | _, _ => false
-
 /-- Catalog rules applied eagerly during canonicalization to flatten inner joins,
-lift column projections out of inner joins, split conjunctions, and eliminate
-redundant/non-canonical transitive equalities. Single-table filter pushdown and
-multi-table filter pullout are handled deterministically in `findCanonReorder`. -/
+lift column projections out of inner/semi/anti joins, push filters below semi/anti
+joins, split conjunctions, and eliminate redundant/non-canonical transitive
+equalities. Filter pullout above inner joins and join-tree leaf sorting are handled
+deterministically in `findCanonReorder`. -/
 def canonFlatRuleNames : List String :=
   [ "constFold"
   , "neToNotEq"
   , "joinCondToFilter"
   , "projectPullJoinLeft"
   , "projectPullJoinRight"
+  , "projectPullSemiAntiLeft"
+  , "filterPushSemiAntiLeft"
   , "filterPushProject"
   , "filterSplit"
   , "projectFuse"
@@ -244,26 +233,9 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
           | _ => none
         orientEq.orElse fun _ =>
           match inner with
-          | .join .inner (a := a) (b := b) l r c =>
-            if c.errorFree then
-              match e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
-              | some e' =>
-                if !l.hasInnerJoin && e'.errorFree && e'.deterministic then
-                  some [([], "filterPushJoinLeft")]
-                else none
-              | none =>
-                match e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b))) with
-                | some e' =>
-                  if !r.hasInnerJoin && e'.errorFree && e'.deterministic then
-                    some [([], "filterPushJoinRight")]
-                  else none
-                | none => none
-            else none
-          | .filter base a =>
+          | .filter _ a =>
             if a.errorFree && e.errorFree then
-              let pa : Nat := if base.filterIsSingleSide a then 0 else 1
-              let pe : Nat := if base.filterIsSingleSide e then 0 else 1
-              if pe < pa || (pe == pa && listNatLt e.sortKey a.sortKey) then
+              if listNatLt e.sortKey a.sortKey then
                 some [([], "filterComm")]
               else none
             else none
@@ -272,8 +244,8 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
         if c.boolLit? == some true then
           let leftAction : Option (List (Path × String)) :=
             match l with
-            | .filter l' e =>
-              if l'.hasInnerJoin && e.errorFree && e.deterministic then
+            | .filter _ e =>
+              if e.errorFree && e.deterministic then
                 some [([], "filterPullJoinLeft")]
               else none
             | .join .inner _ _ c₁ =>
@@ -281,8 +253,8 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
             | _ => none
           leftAction.orElse fun _ =>
             match r with
-            | .filter r' e =>
-              if r'.hasInnerJoin && e.errorFree && e.deterministic then
+            | .filter _ e =>
+              if e.errorFree && e.deterministic then
                 some [([], "filterPullJoinRight")]
               else if r.leafKey < l.leafKey then some [([], "joinComm")] else none
             | .join .inner r₁ _ c₂ =>
@@ -299,6 +271,10 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
         else none
       | .join .semi _ _ (.eq (t := t) e₁ e₂) | .join .anti _ _ (.eq (t := t) e₁ e₂) =>
         if D.eqIsKeyEq t && listNatLt e₂.sortKey e₁.sortKey then some [([], "eqComm")] else none
+      | .join .semi _ _ (.and e₁ e₂) | .join .anti _ _ (.and e₁ e₂) =>
+        if e₁.errorFree && e₂.errorFree && listNatLt e₂.sortKey e₁.sortKey then
+          some [([], "andComm")]
+        else none
       | _ => none
     rootAction.orElse fun _ =>
       match p with
@@ -401,7 +377,7 @@ def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
     let table := catalog C
     let phases := mkNormPhasesFromTable table
     let flatEntries := resolvePhaseRules table canonFlatRuleNames
-    let canonFuel := min (fuel * 24) 480
+    let canonFuel := min (fuel * 48) 1200
     let canonDepth := max fuel 32
     let (p₁, tP₁) := canonicalizeLoop table flatEntries canonDepth canonFuel p₀
     let (q₁, tQ₁) := canonicalizeLoop table flatEntries canonDepth canonFuel q₀

@@ -179,6 +179,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"filterPushJoinRight", .filterPlacement, filterPushJoinRight⟩
   , ⟨"filterPullJoinLeft", .filterPlacement, filterPullJoinLeft⟩
   , ⟨"filterPullJoinRight", .filterPlacement, filterPullJoinRight⟩
+  , ⟨"filterPushSemiAntiLeft", .filterPlacement, filterPushSemiAntiLeft⟩
   , ⟨"filterPushDistinct", .filterPlacement, filterPushDistinct⟩
   , ⟨"filterPushProject", .filterPlacement, filterPushProject⟩
     -- Join & outer join & join elimination
@@ -237,6 +238,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"projectPushUnion", .alwaysWin, projectPushUnion⟩
   , ⟨"projectPullJoinLeft", .joinReorder, projectPullJoinLeft⟩
   , ⟨"projectPullJoinRight", .joinReorder, projectPullJoinRight⟩
+  , ⟨"projectPullSemiAntiLeft", .joinReorder, projectPullSemiAntiLeft⟩
     -- Subqueries, dependent joins & decorrelation
   , ⟨"filterQuantToDepJoin", .decorrelate, filterQuantToDepJoin⟩
   , ⟨"subqueryToDepJoin", .decorrelate, subqueryToDepJoin⟩

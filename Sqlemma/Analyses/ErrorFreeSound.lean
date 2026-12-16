@@ -121,6 +121,31 @@ private theorem error_not_mem_scalarOutcomes_anyRow {t : D.Ty} (b : Bag D [t]) :
   | [.cons _ .nil], h => cases h
   | .cons _ .nil :: _ :: _, h => cases h
 
+/-- Every row produced by `evalEs M ρ es` agrees with `es.asLitOpts`. -/
+private theorem evalEs_matchesLitOpts (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {ts : Schema D} → (es : Exprs D Γ ts) → {xs : Row D ts} →
+    .ok xs ∈ evalEs M ρ es → Row.matchesLitOpts es.asLitOpts xs
+  | _, .nil, .nil, _ => trivial
+  | _, .cons e es, .cons x xs, h => by
+    simp only [evalEs] at h
+    obtain ⟨ra, hra, rb, hrb, hr⟩ := h
+    cases ra with
+    | error u => cases u; cases hr
+    | ok a =>
+      cases rb with
+      | error u => cases u; cases hr
+      | ok b =>
+        simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr
+        cases hr
+        have htail := evalEs_matchesLitOpts M ρ es hrb
+        cases e with
+        | lit v =>
+          simp only [evalE, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hra
+          exact ⟨hra, htail⟩
+        | var _ | call _ _ | and _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _
+        | isNull _ | eq _ _ | notDistinct _ _ | scalar _ _ | quant _ _ _ | opaqueOp _ _ =>
+          exact htail
+
 mutual
 
 /-- If `e.errorFree = true`, then `evalE M ρ e` never contains `.error ()`. -/
@@ -129,10 +154,13 @@ theorem evalE_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valua
   | _, .var _, _ => Outcomes.error_not_mem_pure _
   | _, .lit _, _ => Outcomes.error_not_mem_pure _
   | _, .call f es, h => by
-    simp only [Expr.errorFree, Bool.and_eq_true] at h
-    exact Outcomes.error_not_mem_bind (evalEs_errorFree M ρ es h.2) fun xs _ herr => by
+    simp only [Expr.errorFree, Bool.and_eq_true, Bool.or_eq_true] at h
+    exact Outcomes.error_not_mem_bind (evalEs_errorFree M ρ es h.2) fun xs hxs herr => by
       simp only [Outcomes.ofExcept, Set.mem_singleton_iff] at herr
-      exact LawfulDialect.opErrorFree_spec f h.1 M.env xs herr.symm
+      rcases h.1 with hf | hfa
+      · exact LawfulDialect.opErrorFree_spec f hf M.env xs herr.symm
+      · exact LawfulDialect.opErrorFreeArgs_spec f es.asLitOpts hfa M.env xs
+          (evalEs_matchesLitOpts M ρ es hxs) herr.symm
   | _, .and a b, h => by
     simp only [Expr.errorFree, Bool.and_eq_true] at h
     exact Outcomes.error_not_mem_both (evalE_errorFree M ρ a h.1) (evalE_errorFree M ρ b h.2)

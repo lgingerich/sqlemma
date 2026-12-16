@@ -541,4 +541,21 @@ private def depJoinFallbackPlan : Plan P [] [.int, .int, .int] :=
 
 #guard (depJoinJoin depJoinFallbackPlan).isSome = true
 
+-- Regression: `opErrorFreeArgs` certifies literal-pattern `LIKE` (without trailing `\`)
+-- and literal-length `SUBSTRING` (with non-negative length) as error-free.
+private def txtCol : Expr P [.row [.text]] .text := .var (.here .here)
+private def txtLit (s : String) : Expr P [.row [.text]] .text := .lit (some s)
+private def i4Lit (n : Int) : Expr P [.row [.text]] .int4 := .lit (some (Int32.ofInt n))
+
+#guard (Expr.call Postgres.Op.like (.cons txtCol (.cons (txtLit "B%") .nil))).errorFree = true
+#guard (Expr.call Postgres.Op.like (.cons txtCol (.cons (txtLit "abc\\") .nil))).errorFree = false
+#guard (Expr.call Postgres.Op.like (.cons txtCol (.cons (Expr.lit (D := P) (t := .text) none) .nil))).errorFree = true
+#guard (Expr.call Postgres.Op.like (.cons txtCol (.cons txtCol .nil))).errorFree = false
+#guard (Expr.call Postgres.Op.substringFromFor
+  (.cons txtCol (.cons (i4Lit 1) (.cons (i4Lit 5) .nil)))).errorFree = true
+#guard (Expr.call Postgres.Op.substringFromFor
+  (.cons txtCol (.cons (i4Lit 1) (.cons (i4Lit (-1)) .nil)))).errorFree = false
+#guard (Expr.call Postgres.Op.substringFromFor
+  (.cons txtCol (.cons (i4Lit 1) (.cons (Expr.lit (D := P) (t := .int4) none) .nil)))).errorFree = true
+
 end Sqlemma.Tests.Normalize

@@ -72,6 +72,14 @@ def WinCalls.errorFree {s : Schema D} : {ws : Schema D} → WinCalls D s ws → 
   | _, .nil => true
   | _, .cons c cs => c.errorFree && cs.errorFree
 
+/-- Extract statically known literal values from an expression list (`some v` for
+`.lit v`, `none` for any non-literal expression). -/
+def Exprs.asLitOpts {Γ : Ctx D} :
+    {ts : Schema D} → Exprs D Γ ts → HList (fun t => Option (Option (D.Val t))) ts
+  | _, .nil => .nil
+  | _, .cons (.lit v) es => .cons (some v) es.asLitOpts
+  | _, .cons _ es => .cons none es.asLitOpts
+
 mutual
 
 /-- Whether an expression is guaranteed never to raise a runtime error
@@ -90,7 +98,7 @@ Conservative simplifications (each is sound and can be tightened later):
 def Expr.errorFree {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .var _ => true
   | _, .lit _ => true
-  | _, .call f es => D.opErrorFree f && es.errorFree
+  | _, .call f es => (D.opErrorFree f || D.opErrorFreeArgs f es.asLitOpts) && es.errorFree
   | _, .and a b => a.errorFree && b.errorFree
   | _, .or a b => a.errorFree && b.errorFree
   | _, .not a => a.errorFree

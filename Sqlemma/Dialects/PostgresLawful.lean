@@ -633,6 +633,91 @@ private theorem cmp_eq_iff_gkey_eq (t : Ty) (x y : Val t) :
       | posInf | negInf | nan =>
         simp [cmpNumeric, Numeric.normalize]
 
+private theorem opErrorFreeArgs_spec {args : List Ty} {ret : Ty} (f : Op args ret)
+    (lits : HList (fun t => Option (Option (Val t))) args)
+    (h : opErrorFreeArgs f lits = true) (env : Env) (xs : Args args)
+    (hmatch : Row.matchesLitOpts (D := Postgres) lits xs) :
+    evalOp env f xs ≠ .error () := by
+  cases f with
+  | like | likeBpchar =>
+    cases lits with
+    | cons l₁ rest =>
+      cases rest with
+      | cons l₂ rest' =>
+        cases rest' with
+        | nil =>
+          cases xs with
+          | cons x₁ xs₁ =>
+            cases xs₁ with
+            | cons x₂ xs₂ =>
+              cases xs₂ with
+              | nil =>
+                cases l₂ with
+                | none => cases h
+                | some v₂ =>
+                  have hx₂ : x₂ = v₂ := by
+                    cases l₁ with
+                    | none => exact hmatch.1
+                    | some _ => exact hmatch.2.1
+                  subst hx₂
+                  cases x₂ with
+                  | none =>
+                    cases x₁ <;> (intro herr; cases herr)
+                  | some pat =>
+                    simp only [opErrorFreeArgs, Bool.not_eq_true'] at h
+                    cases x₁ with
+                    | none => intro herr; cases herr
+                    | some s =>
+                      change evalLike s pat ≠ .error ()
+                      unfold evalLike
+                      have ht : (compileLikePattern (some '\\') pat.toList).2 = false := h
+                      simp only [ht, Bool.false_eq_true, ↓reduceIte]
+                      intro herr; cases herr
+  | substringFromFor =>
+    cases lits with
+    | cons l₁ rest₁ =>
+      cases rest₁ with
+      | cons l₂ rest₂ =>
+        cases rest₂ with
+        | cons l₃ rest₃ =>
+          cases rest₃ with
+          | nil =>
+            cases xs with
+            | cons x₁ xs₁ =>
+              cases xs₁ with
+              | cons x₂ xs₂ =>
+                cases xs₂ with
+                | cons x₃ xs₃ =>
+                  cases xs₃ with
+                  | nil =>
+                    cases l₃ with
+                    | none => cases h
+                    | some v₃ =>
+                      have hx₃ : x₃ = v₃ := by
+                        cases l₁ <;> cases l₂
+                        · exact hmatch.1
+                        · exact hmatch.2.1
+                        · exact hmatch.2.1
+                        · exact hmatch.2.2.1
+                      subst hx₃
+                      cases x₃ with
+                      | none =>
+                        cases x₁ <;> cases x₂ <;> (intro herr; cases herr)
+                      | some len =>
+                        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
+                        cases x₁ with
+                        | none => intro herr; cases herr
+                        | some s =>
+                          cases x₂ with
+                          | none => intro herr; cases herr
+                          | some st =>
+                            change evalSubstringFromFor s st len ≠ .error ()
+                            unfold evalSubstringFromFor
+                            have hnl : ¬(len.toInt < 0) := by omega
+                            simp only [hnl, ↓reduceIte]
+                            split <;> (intro herr; cases herr)
+  | _ => cases h
+
 private theorem isNotEqOp_spec {t : Ty} (f : Op [t, t] .bool)
     (hf : isNotEqOp f = true) (env : Env) (x y : Option (Val t)) :
     evalOp env f (.cons x (.cons y .nil)) =
@@ -667,6 +752,7 @@ instance : LawfulDialect Postgres where
   cmp_le_trans := Postgres.cmp_le_trans
   opStrict_spec := Postgres.opStrict_spec
   opErrorFree_spec := Postgres.opErrorFree_spec
+  opErrorFreeArgs_spec := Postgres.opErrorFreeArgs_spec
   constFoldOp_spec := Postgres.constFoldOp_spec
   isNotEqOp_spec := fun {t} f hf env x y => by
     have h := Postgres.isNotEqOp_spec f hf env x y

@@ -244,6 +244,7 @@ structure Dialect where
   evalOp    : Env → Op args ret → Row args → Except Unit (Option (Val ret))
   opStrict    : Op args ret → Bool
   opErrorFree : Op args ret → Bool
+  opErrorFreeArgs : Op args ret → HList (fun t => Option (Option (Val t))) args → Bool := fun _ _ => false
   constFoldOp : Op args ret → Row args → Option (Option (Val ret)) := fun _ _ => none
   isNotEqOp   : Op [t, t] boolTy → Bool := fun _ => false
 
@@ -264,6 +265,7 @@ structure Dialect where
 - `cmp t` is a total preorder for every `t`.
 - Each Boolean flag implies its property: `opStrict f` means a `NULL` argument gives `NULL`; `opErrorFree f` means `evalOp` never returns an error; `eqIsKeyEq t` means `evalEq t a b = ok (some (gkey a == gkey b))`; `keyIsId t` means `gkey t` is injective; and likewise for the aggregate flags.
 - `constFoldOp f xs = some v` implies `evalOp env f xs = ok v` for every `env`.
+- `opErrorFreeArgs f lits = true` implies `evalOp env f xs ≠ error ()` for every `env` and every `xs` agreeing with the known literals in `lits`.
 - `isNotEqOp f = true` implies `evalOp env f [x, y]` is `ok none` when either argument is `NULL` and `(evalEq t a b).map (fun r => ofTruth (r.map (! ·)))` when both are non-`NULL`.
 - `evalAgg env f [] = ok (aggOnEmpty f)`.
 

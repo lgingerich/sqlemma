@@ -23,6 +23,14 @@ This module holds the Core (M1) obligations only; the aggregate obligations of
 
 namespace Sqlemma
 
+/-- Whether a runtime argument row `xs` agrees with every statically known literal
+in `lits` (`some v` constrains that argument to `v`; `none` allows any value). -/
+def Row.matchesLitOpts {D : Dialect} :
+    {args : Schema D} → HList (fun t => Option (Option (D.Val t))) args → Row D args → Prop
+  | [], .nil, .nil => True
+  | _ :: _, .cons none lits, .cons _ xs => Row.matchesLitOpts lits xs
+  | _ :: _, .cons (some v) lits, .cons x xs => x = v ∧ Row.matchesLitOpts lits xs
+
 /-- Semantic lawfulness of a SQL dialect (`SPEC.md` §5), Core obligations.
 
 * `toBool_ofBool` and `ofBool_toBool` state that `D.ofBool` and `D.toBool` form
@@ -50,6 +58,11 @@ class LawfulDialect (D : Dialect) : Prop where
   opErrorFree_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.Op args ret),
     D.opErrorFree f = true → ∀ (env : D.Env) (xs : Row D args),
       D.evalOp env f xs ≠ .error ()
+  opErrorFreeArgs_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.Op args ret)
+    (lits : HList (fun t => Option (Option (D.Val t))) args),
+    D.opErrorFreeArgs f lits = true →
+    ∀ (env : D.Env) (xs : Row D args),
+      Row.matchesLitOpts lits xs → D.evalOp env f xs ≠ .error ()
   constFoldOp_spec : ∀ {args : Schema D} {ret : D.Ty} (f : D.Op args ret)
     (xs : Row D args) (v : Option (D.Val ret)),
     D.constFoldOp f xs = some v → ∀ (env : D.Env), D.evalOp env f xs = .ok v

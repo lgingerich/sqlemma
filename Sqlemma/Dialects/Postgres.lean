@@ -1560,6 +1560,28 @@ def constFoldOp {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Args args) :
     | .error _ => none
   else none
 
+/-- Argument-aware error-freedom for `Postgres` operators whose error condition
+depends only on a statically known literal argument (`LIKE` without a trailing
+unescaped `\`, or `SUBSTRING(s FROM start FOR len)` with non-negative `len`). -/
+def opErrorFreeArgs {args : List Ty} {ret : Ty} :
+    Op args ret → HList (fun t => Option (Option (Val t))) args → Bool
+  | .like, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some pat)) .nil) => !(compileLikePattern (some '\\') pat.toList).2
+    | .cons _ (.cons none .nil) => false
+  | .likeBpchar, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some pat)) .nil) => !(compileLikePattern (some '\\') pat.toList).2
+    | .cons _ (.cons none .nil) => false
+  | .substringFromFor, lits =>
+    match lits with
+    | .cons _ (.cons _ (.cons (some none) .nil)) => true
+    | .cons _ (.cons _ (.cons (some (some len)) .nil)) => decide (0 ≤ len.toInt)
+    | .cons _ (.cons _ (.cons none .nil)) => false
+  | _, _ => false
+
 /-- Whether an operator is `<>` (the Kleene negation of `=`). -/
 def isNotEqOp : {t : Ty} → Op [t, t] .bool → Bool
   | _, .ne _ => true
@@ -1591,6 +1613,7 @@ def Postgres : Dialect where
   evalOp := Postgres.evalOp
   opStrict := Postgres.opStrict
   opErrorFree := Postgres.opErrorFree
+  opErrorFreeArgs := Postgres.opErrorFreeArgs
   constFoldOp := Postgres.constFoldOp
   isNotEqOp := Postgres.isNotEqOp
   AggOp := Postgres.AggOp

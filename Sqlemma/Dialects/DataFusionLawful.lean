@@ -303,6 +303,7 @@ instance : LawfulDialect DataFusion where
   cmp_le_trans := DataFusion.cmp_le_trans
   opStrict_spec := DataFusion.opStrict_spec
   opErrorFree_spec := DataFusion.opErrorFree_spec
+  opErrorFreeArgs_spec _ _ h := nomatch h
   constFoldOp_spec _ _ _ h := nomatch h
   isNotEqOp_spec := fun {t} f hf env x y => by
     have h := DataFusion.isNotEqOp_spec f hf env x y

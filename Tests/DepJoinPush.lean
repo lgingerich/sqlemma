@@ -314,8 +314,12 @@ def computed : List (Σ b', Exprs P [.row [.int, .int], .row [.int]] b') :=
     (.cons (call2 .div (int 1) c0) .nil)) (bool true)) .equiv
 -- A failing right side fails both.
 #guard agrees depJoinProjectExprs (.depJoin .inner L (.project errR (.cons (int 1) .nil)) eqXY) .equiv
--- Near misses: a kind other than `inner`, and a right side that is not a projection.
-#guard misses depJoinProjectExprs (.depJoin .semi L (.project R (.cons (int 1) .nil)) eqXY)
+-- `semi`, `anti`, and `antiNA` fire when the right projection is error-free and deterministic.
+#guard agrees depJoinProjectExprs (.depJoin .semi L (.project R (.cons (int 1) .nil)) eqXY) .equiv
+#guard agrees depJoinProjectExprs (.depJoin .anti L (.project R (.cons (int 1) .nil)) eqXY) .equiv
+#guard agrees depJoinProjectExprs (.depJoin .antiNA L (.project R (.cons (int 1) .nil)) eqXY) .equiv
+-- Near misses: `left` kind, error-prone projection under `semi`, and a right side that is not a projection.
+#guard misses depJoinProjectExprs (.depJoin .semi L (.project R (.cons (call2 .div (int 1) c0) .nil)) eqXY)
 #guard misses depJoinProjectExprs (.depJoin .left L (.project R (.cons (int 1) .nil)) eqXY)
 #guard misses depJoinProjectExprs (.depJoin .inner L R eqXY)
 

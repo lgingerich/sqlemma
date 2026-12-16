@@ -4,6 +4,7 @@ public import Sqlemma.Laws.DepJoinAggregate
 public import Sqlemma.Laws.DepJoinSetOp
 public import Sqlemma.Laws.Filter
 public import Sqlemma.Laws.Join
+public import Sqlemma.Laws.JoinElim
 
 /-!
 # An `inner` dependent join through a computing projection, a join and `VALUES`: laws
@@ -166,7 +167,236 @@ theorem depJoin_project_exprs [LawfulDialect D] (C : List (Constraint D)) {Γ : 
         (Exprs.prependCols ((Cols.id a).map Col.inl) (es.rename Ren.merge))).filterUnlessTrue c) :=
   depJoin_inner_of_true C c (depJoin_project_exprs_true C l r es)
 
-/-- `depJoinProjectExprs` is sound: `Equiv` (`depJoin_project_exprs`). -/
+/-- `Sub.ofDepRightExprs es` agrees with evaluating `es` on `(y, x)`. -/
+private theorem subAgrees_ofDepRightExprs [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    {a b b' : Schema D} (ρ : Valuation D Γ) (x : Row D a) (y : Row D b)
+    (es : Exprs D (.row b :: .row a :: Γ) b') (y' : Row D b')
+    (hes : evalEs M (.row y (.row x ρ)) es = Outcomes.pure y') :
+    SubAgrees M (Sub.ofDepRightExprs es) (.row (Row.append x y') ρ) (.row (Row.append x y) ρ) := by
+  refine ⟨?_, fun r => by cases r; rfl⟩
+  intro t v
+  cases v with
+  | there v' => rfl
+  | here col =>
+    simp only [Sub.ofDepRightExprs, Valuation.lookup]
+    cases hsp : col.split with
+    | inl ca =>
+      have hcol : col = Col.inl ca := by
+        have hsplit_inl : ∀ {a b : Schema D} {t : D.Ty} (c : Col (a ++ b) t)
+            (ca : Col a t), c.split = .inl ca → c = Col.inl ca := by
+          intro a
+          induction a with
+          | nil => intro b t c ca h; cases h
+          | cons _ _ ih =>
+            intro b t c ca h
+            cases c with
+            | here => cases h; rfl
+            | there c' =>
+              simp only [Col.split] at h
+              cases h' : c'.split with
+              | inl ca' => rw [h'] at h; cases h; exact congrArg Col.there (ih c' ca' h')
+              | inr _ => rw [h'] at h; cases h
+        exact hsplit_inl col ca hsp
+      subst hcol
+      simp only [evalE, Valuation.lookup, Row.get_append_inl]
+    | inr cb' =>
+      have hcol : col = Col.inr cb' := by
+        have hsplit_inr : ∀ {a b : Schema D} {t : D.Ty} (c : Col (a ++ b) t)
+            (cb : Col b t), c.split = .inr cb → c = Col.inr cb := by
+          intro a
+          induction a with
+          | nil => intro b t c cb h; cases h; rfl
+          | cons _ _ ih =>
+            intro b t c cb h
+            cases c with
+            | here => cases h
+            | there c' =>
+              simp only [Col.split] at h
+              cases h' : c'.split with
+              | inl _ => rw [h'] at h; cases h
+              | inr cb'' => rw [h'] at h; cases h; exact congrArg Col.there (ih c' cb h')
+        exact hsplit_inr col cb' hsp
+      subst hcol
+      rw [Row.get_append_inr, evalE_rename M (RenAgrees.merge ρ x y) (es.get cb')]
+      exact evalE_get_of_evalEs_pure M (.row y (.row x ρ)) es y' hes cb'
+
+/-- Shared per-left-row core for `depJoinProjectExprs` on `.semi`, `.anti`, and `.antiNA`. -/
+private theorem eval_depJoin_project_exprs_core [LawfulDialect D] {Γ : Ctx D}
+    {a b b' : Schema D} (outFn : Row D a → List (Option Bool) → Bag D a)
+    (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b) (es : Exprs D (.row b :: .row a :: Γ) b')
+    (c : Expr D (.row (a ++ b') :: Γ) D.boolTy)
+    (hef : es.errorFree = true) (hdet : es.deterministic = true)
+    (M : Model D) (ρ : Valuation D Γ) :
+    (eval M ρ l).bind (fun bl =>
+      (evalBagMap bl fun x =>
+        (eval M (.row x ρ) r).bind fun br =>
+          overLists br fun rs =>
+            (evalListMap rs fun y =>
+              ((evalE M (.row (Row.append x y) ρ) (c.subst (Sub.ofDepRightExprs es))).map truthOf).map (y, ·)).bind
+              fun ms => Outcomes.pure (outFn x (ms.map Prod.snd))).map Multiset.join) =
+    (eval M ρ l).bind (fun bl =>
+      (evalBagMap bl fun x =>
+        (eval M (.row x ρ) (.project r es)).bind fun br =>
+          overLists br fun rs =>
+            (evalListMap rs fun y =>
+              ((evalE M (.row (Row.append x y) ρ) c).map truthOf).map (y, ·)).bind
+              fun ms => Outcomes.pure (outFn x (ms.map Prod.snd))).map Multiset.join) := by
+  refine Outcomes.bind_congr_mem fun bl _ => ?_
+  congr 1
+  refine evalBagMap_congr fun x _ => ?_
+  have hproj : eval M (.row x ρ) (.project r es) =
+      (eval M (.row x ρ) r).bind (fun br => evalBagMap br fun y => evalEs M (.row y (.row x ρ)) es) := rfl
+  rw [hproj, Outcomes.bind_assoc]
+  refine Outcomes.bind_congr_mem fun br _ => ?_
+  have hdet_es : ∀ y : Row D b, ∃ y' : Row D b', evalEs M (.row y (.row x ρ)) es = Outcomes.pure y' := by
+    intro y
+    obtain ⟨res, hres⟩ := outcomes_eq_singleton_of_nonempty_subsingleton
+      (evalEs_nonempty M (.row y (.row x ρ)) es)
+      (evalEs_subsingleton_of_deterministic M (.row y (.row x ρ)) es hdet)
+    cases res with
+    | error e =>
+      have : .error e ∈ evalEs M (.row y (.row x ρ)) es := hres ▸ rfl
+      exact absurd this (evalEs_errorFree M (.row y (.row x ρ)) es hef)
+    | ok y' => exact ⟨y', hres⟩
+  obtain ⟨f, hf⟩ := Classical.axiomOfChoice hdet_es
+  have hmap_es : evalBagMap br (fun y => evalEs M (.row y (.row x ρ)) es) = Outcomes.pure (br.map f) := by
+    refine Quotient.inductionOn br fun rs => ?_
+    change evalBagMap (rs : Bag D b) _ = Outcomes.pure ((rs : Bag D b).map f)
+    rw [evalBagMap_ofList]
+    have hlm : ∀ ys : List (Row D b),
+        evalListMap ys (fun y => evalEs M (.row y (.row x ρ)) es) = Outcomes.pure (ys.map f) := by
+      intro ys
+      induction ys with
+      | nil => rfl
+      | cons y ys ih =>
+        simp only [evalListMap, hf y, ih, Outcomes.both_pure_left, Outcomes.bind_pure, List.map_cons]
+    rw [hlm rs, Outcomes.map_pure]; rfl
+  rw [hmap_es, Outcomes.bind_pure]
+  have heq_p : ∀ y : Row D b,
+      (evalE M (.row (Row.append x y) ρ) (c.subst (Sub.ofDepRightExprs es))).map truthOf =
+        (evalE M (.row (Row.append x (f y)) ρ) c).map truthOf := by
+    intro y
+    rw [evalE_subst M (subAgrees_ofDepRightExprs M ρ x y es (f y) (hf y)) c]
+  have hlist_map : ∀ (rs : List (Row D b)),
+      (evalListMap rs fun y =>
+          ((evalE M (.row (Row.append x y) ρ) (c.subst (Sub.ofDepRightExprs es))).map truthOf).map (y, ·)).bind
+          (fun ms => Outcomes.pure (outFn x (ms.map Prod.snd))) =
+        (evalListMap (rs.map f) fun y' =>
+            ((evalE M (.row (Row.append x y') ρ) c).map truthOf).map (y', ·)).bind
+          (fun ms => Outcomes.pure (outFn x (ms.map Prod.snd))) := by
+    intro rs
+    have hmap_ms : ∀ (ys : List (Row D b)),
+        evalListMap (ys.map f) (fun y' =>
+            ((evalE M (.row (Row.append x y') ρ) c).map truthOf).map (y', ·)) =
+          (evalListMap ys fun y =>
+              ((evalE M (.row (Row.append x y) ρ) (c.subst (Sub.ofDepRightExprs es))).map truthOf).map (y, ·)).map
+            (List.map fun (y, v) => (f y, v)) := by
+      intro ys
+      induction ys with
+      | nil => simp only [List.map_nil, evalListMap, Outcomes.map_pure]
+      | cons y ys ih =>
+        simp only [List.map_cons, evalListMap, ih, heq_p y, Outcomes.both_map_right,
+          Outcomes.map_both, Outcomes.map_pure]
+        have hpair : (((evalE M (.row (Row.append x (f y)) ρ) c).map truthOf).map (f y, ·)) =
+            (((evalE M (.row (Row.append x (f y)) ρ) c).map truthOf).map (y, ·)).map
+              (fun (y, v) => (f y, v)) := by
+          simp only [Outcomes.map_map]; rfl
+        rw [hpair, Outcomes.both_map_left]
+    rw [hmap_ms rs, Outcomes.bind_map]
+    refine Outcomes.bind_congr_mem fun ms _ => ?_
+    have hsnd : (ms.map fun (y, v) => (f y, v)).map Prod.snd = ms.map Prod.snd := by
+      rw [List.map_map]; rfl
+    rw [hsnd]
+  ext res
+  simp only [overLists, Set.mem_ofPred_eq]
+  constructor
+  · rintro ⟨rs, hrs, hres⟩
+    refine ⟨rs.map f, ?_, ?_⟩
+    · rw [← hrs]; rfl
+    · exact (hlist_map rs) ▸ hres
+  · rintro ⟨rs', hrs', hres⟩
+    obtain ⟨rs₀, hrs₀⟩ := Quotient.exists_rep br
+    have hperm : (rs₀.map f).Perm rs' := by
+      rw [← Multiset.coe_eq_coe]
+      have hrs₀' : (rs₀ : Bag D b) = br := hrs₀
+      have h1 : ((rs₀.map f : List (Row D b')) : Bag D b') = (rs₀ : Bag D b).map f := rfl
+      rw [h1, hrs₀', hrs']
+    obtain ⟨rs, hprs, rfl⟩ := list_map_perm_lift f rs₀ rs' hperm
+    exact ⟨rs, (Multiset.coe_eq_coe.mpr hprs).trans hrs₀, (hlist_map rs).symm ▸ hres⟩
+
+/-- Pulling a right-side projection into a `.semi` dependent join condition is
+`Equiv` when `es` is statically error-free and deterministic. -/
+theorem depJoin_semi_project_exprs [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
+    {a b b' : Schema D} (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b)
+    (es : Exprs D (.row b :: .row a :: Γ) b') (c : Expr D (.row (a ++ b') :: Γ) D.boolTy)
+    (hef : es.errorFree = true) (hdet : es.deterministic = true) :
+    Equiv C (.depJoin .semi l (.project r es) c)
+      (.depJoin (b := b) .semi l r (c.subst (Sub.ofDepRightExprs es))) := by
+  intro M _ ρ
+  show eval M ρ (.depJoin (b := b) .semi l r (c.subst (Sub.ofDepRightExprs es))) =
+    eval M ρ (.depJoin .semi l (.project r es) c)
+  have h := eval_depJoin_project_exprs_core
+    (fun x vs => if vs.any (· == some true) then ({x} : Bag D a) else 0)
+    l r es c hef hdet M ρ
+  have hj : ∀ {s : Schema D} (x : Row D a) (ms : List (Row D s × Option Bool)),
+      Outcomes.ofExcept (Except.map Multiset.ofList (DepKind.joinRows .semi x ms)) =
+        Outcomes.pure (if (ms.map Prod.snd).any (· == some true) then ({x} : Bag D a) else 0) := by
+    intro s x ms
+    simp only [DepKind.joinRows, List.any_map, Function.comp_def]
+    cases ms.any (fun m => m.2 == some true) <;> rfl
+  simp only [eval, evalPerLeftRow_eq]
+  unfold perLeftRow
+  simpa only [eval, hj] using h
+
+/-- Pulling a right-side projection into an `.anti` dependent join condition is
+`Equiv` when `es` is statically error-free and deterministic. -/
+theorem depJoin_anti_project_exprs [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
+    {a b b' : Schema D} (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b)
+    (es : Exprs D (.row b :: .row a :: Γ) b') (c : Expr D (.row (a ++ b') :: Γ) D.boolTy)
+    (hef : es.errorFree = true) (hdet : es.deterministic = true) :
+    Equiv C (.depJoin .anti l (.project r es) c)
+      (.depJoin (b := b) .anti l r (c.subst (Sub.ofDepRightExprs es))) := by
+  intro M _ ρ
+  show eval M ρ (.depJoin (b := b) .anti l r (c.subst (Sub.ofDepRightExprs es))) =
+    eval M ρ (.depJoin .anti l (.project r es) c)
+  have h := eval_depJoin_project_exprs_core
+    (fun x vs => if vs.any (· == some true) then (0 : Bag D a) else {x})
+    l r es c hef hdet M ρ
+  have hj : ∀ {s : Schema D} (x : Row D a) (ms : List (Row D s × Option Bool)),
+      Outcomes.ofExcept (Except.map Multiset.ofList (DepKind.joinRows .anti x ms)) =
+        Outcomes.pure (if (ms.map Prod.snd).any (· == some true) then (0 : Bag D a) else {x}) := by
+    intro s x ms
+    simp only [DepKind.joinRows, List.any_map, Function.comp_def]
+    cases ms.any (fun m => m.2 == some true) <;> rfl
+  simp only [eval, evalPerLeftRow_eq]
+  unfold perLeftRow
+  simpa only [eval, hj] using h
+
+/-- Pulling a right-side projection into an `.antiNA` dependent join condition is
+`Equiv` when `es` is statically error-free and deterministic. -/
+theorem depJoin_antiNA_project_exprs [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
+    {a b b' : Schema D} (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b)
+    (es : Exprs D (.row b :: .row a :: Γ) b') (c : Expr D (.row (a ++ b') :: Γ) D.boolTy)
+    (hef : es.errorFree = true) (hdet : es.deterministic = true) :
+    Equiv C (.depJoin .antiNA l (.project r es) c)
+      (.depJoin (b := b) .antiNA l r (c.subst (Sub.ofDepRightExprs es))) := by
+  intro M _ ρ
+  show eval M ρ (.depJoin (b := b) .antiNA l r (c.subst (Sub.ofDepRightExprs es))) =
+    eval M ρ (.depJoin .antiNA l (.project r es) c)
+  have h := eval_depJoin_project_exprs_core
+    (fun x vs => if vs.all (· == some false) then ({x} : Bag D a) else 0)
+    l r es c hef hdet M ρ
+  have hj : ∀ {s : Schema D} (x : Row D a) (ms : List (Row D s × Option Bool)),
+      Outcomes.ofExcept (Except.map Multiset.ofList (DepKind.joinRows .antiNA x ms)) =
+        Outcomes.pure (if (ms.map Prod.snd).all (· == some false) then ({x} : Bag D a) else 0) := by
+    intro s x ms
+    simp only [DepKind.joinRows, List.all_map, Function.comp_def]
+    cases ms.all (fun m => m.2 == some false) <;> rfl
+  simp only [eval, evalPerLeftRow_eq]
+  unfold perLeftRow
+  simpa only [eval, hj] using h
+
+/-- `depJoinProjectExprs` is sound: `Equiv`. -/
 theorem depJoinProjectExprs_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
     (h : depJoinProjectExprs p = some (q, g)) : Rel g C p q := by
@@ -180,8 +410,89 @@ theorem depJoinProjectExprs_sound [LawfulDialect D] {C : List (Constraint D)} {�
         obtain ⟨rfl, rfl⟩ := h
         exact depJoin_project_exprs C l r es c
       | _ => cases h
+    | semi =>
+      cases r with
+      | project r es =>
+        simp only [depJoinProjectExprs] at h
+        split at h
+        · rename_i hcond
+          simp only [Bool.and_eq_true] at hcond
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact depJoin_semi_project_exprs C l r es c hcond.1 hcond.2
+        · cases h
+      | _ => cases h
+    | anti =>
+      cases r with
+      | project r es =>
+        simp only [depJoinProjectExprs] at h
+        split at h
+        · rename_i hcond
+          simp only [Bool.and_eq_true] at hcond
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact depJoin_anti_project_exprs C l r es c hcond.1 hcond.2
+        · cases h
+      | _ => cases h
+    | antiNA =>
+      cases r with
+      | project r es =>
+        simp only [depJoinProjectExprs] at h
+        split at h
+        · rename_i hcond
+          simp only [Bool.and_eq_true] at hcond
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact depJoin_antiNA_project_exprs C l r es c hcond.1 hcond.2
+        · cases h
+      | _ => cases h
     | _ => cases h
   | _ => cases h
+
+/-- Concrete non-vacuity example for `depJoin_semi_project_exprs`. -/
+example [LawfulDialect D] {t : D.Ty} :
+    let l : Table D := ⟨"l", [t]⟩
+    let r : Table D := ⟨"r", [t]⟩
+    let es : Exprs D (.row [t] :: .row [t] :: []) [t] := .cons (.var (.here .here)) .nil
+    let c : Expr D (.row ([t] ++ [t]) :: []) D.boolTy :=
+      .eq (.var (.here (Col.inl (b := [t]) .here))) (.var (.here (Col.inr (a := [t]) .here)))
+    Equiv []
+      (.depJoin .semi (.scan l) (.project (.scan r) es) c)
+      (.depJoin .semi (.scan l) (.scan r) (c.subst (Sub.ofDepRightExprs es))) := by
+  intro l r es c
+  exact depJoin_semi_project_exprs [] (.scan l) (.scan r) es c
+    (by simp [es, Exprs.errorFree, Expr.errorFree])
+    (by simp [es, Exprs.deterministic, Expr.deterministic])
+
+/-- Concrete non-vacuity example for `depJoin_anti_project_exprs`. -/
+example [LawfulDialect D] {t : D.Ty} :
+    let l : Table D := ⟨"l", [t]⟩
+    let r : Table D := ⟨"r", [t]⟩
+    let es : Exprs D (.row [t] :: .row [t] :: []) [t] := .cons (.var (.here .here)) .nil
+    let c : Expr D (.row ([t] ++ [t]) :: []) D.boolTy :=
+      .eq (.var (.here (Col.inl (b := [t]) .here))) (.var (.here (Col.inr (a := [t]) .here)))
+    Equiv []
+      (.depJoin .anti (.scan l) (.project (.scan r) es) c)
+      (.depJoin .anti (.scan l) (.scan r) (c.subst (Sub.ofDepRightExprs es))) := by
+  intro l r es c
+  exact depJoin_anti_project_exprs [] (.scan l) (.scan r) es c
+    (by simp [es, Exprs.errorFree, Expr.errorFree])
+    (by simp [es, Exprs.deterministic, Expr.deterministic])
+
+/-- Concrete non-vacuity example for `depJoin_antiNA_project_exprs`. -/
+example [LawfulDialect D] {t : D.Ty} :
+    let l : Table D := ⟨"l", [t]⟩
+    let r : Table D := ⟨"r", [t]⟩
+    let es : Exprs D (.row [t] :: .row [t] :: []) [t] := .cons (.var (.here .here)) .nil
+    let c : Expr D (.row ([t] ++ [t]) :: []) D.boolTy :=
+      .eq (.var (.here (Col.inl (b := [t]) .here))) (.var (.here (Col.inr (a := [t]) .here)))
+    Equiv []
+      (.depJoin .antiNA (.scan l) (.project (.scan r) es) c)
+      (.depJoin .antiNA (.scan l) (.scan r) (c.subst (Sub.ofDepRightExprs es))) := by
+  intro l r es c
+  exact depJoin_antiNA_project_exprs [] (.scan l) (.scan r) es c
+    (by simp [es, Exprs.errorFree, Expr.errorFree])
+    (by simp [es, Exprs.deterministic, Expr.deterministic])
 
 /-! ## A one-row `VALUES` on the right side -/
 

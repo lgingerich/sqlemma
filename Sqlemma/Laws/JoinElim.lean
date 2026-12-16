@@ -2202,7 +2202,7 @@ theorem semiAntiDropDistinct_sound [LawfulDialect D] {C : List (Constraint D)} {
 
 /-- If `evalEs` produces a pure row `ys`, then each component `es.get c` evaluates
 purely to `ys.get c`. -/
-private theorem evalE_get_of_evalEs_pure [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+theorem evalE_get_of_evalEs_pure [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) :
     {ts : Schema D} → (es : Exprs D Γ ts) → (ys : Row D ts) →
     evalEs M ρ es = Outcomes.pure ys → {t : D.Ty} → (c : Col ts t) →
@@ -2327,7 +2327,7 @@ private theorem subAgrees_ofRightExprs [LawfulDialect D] (M : Model D) {Γ : Ctx
     | there r' => rfl
 
 /-- Lift a permutation of a mapped list back to a permutation of the original list. -/
-private theorem list_map_perm_lift {α β : Type} (f : α → β) :
+theorem list_map_perm_lift {α β : Type} (f : α → β) :
     ∀ (l₁ : List α) (l₂ : List β), (l₁.map f).Perm l₂ →
     ∃ l₁' : List α, l₁'.Perm l₁ ∧ l₁'.map f = l₂
   | l₁, [], hp => by

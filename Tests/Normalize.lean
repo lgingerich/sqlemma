@@ -400,4 +400,15 @@ private def aggInnerRight : Plan P [] [.int] :=
 #guard (aggInnerJoinUniqueToSemi [] aggInnerLeft).isNone = true
 #guard (aggInnerJoinUniqueToSemi pkB aggInnerRight).isNone = true
 
+-- `depJoinProjectExprs` on `.semi`/`.anti`/`.antiNA` (e.g. `EXISTS (SELECT 1 FROM ...)`):
+-- fires on error-free deterministic right projection, returns `none` when right projection may error.
+private def depSemiLit : Plan P [] [.int] :=
+  .depJoin .semi scanA (.project (.scan tB) (.cons (intLit 1) .nil)) (boolLit true)
+private def depAntiErr : Plan P [] [.int] :=
+  .depJoin .anti scanA
+    (.project (.scan tB) (.cons (.call .div (.cons (intLit 1) (.cons c0 .nil))) .nil)) (boolLit true)
+
+#guard (depJoinProjectExprs depSemiLit).isSome = true
+#guard (depJoinProjectExprs depAntiErr).isNone = true
+
 end Sqlemma.Tests.Normalize

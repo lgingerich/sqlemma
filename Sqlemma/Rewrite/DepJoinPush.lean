@@ -333,6 +333,18 @@ def depJoinProjectExprs : Rule D
     some ((Plan.project (.depJoin .inner l r .trueLit)
       (Exprs.prependCols ((Cols.id a).map Col.inl) (es.rename Ren.merge))).filterUnlessTrue c,
       .equiv)
+  | _, _, .depJoin .semi l (.project (s := b) r es) c =>
+    if es.errorFree && es.deterministic then
+      some (.depJoin (b := b) .semi l r (c.subst (Sub.ofDepRightExprs es)), .equiv)
+    else none
+  | _, _, .depJoin .anti l (.project (s := b) r es) c =>
+    if es.errorFree && es.deterministic then
+      some (.depJoin (b := b) .anti l r (c.subst (Sub.ofDepRightExprs es)), .equiv)
+    else none
+  | _, _, .depJoin .antiNA l (.project (s := b) r es) c =>
+    if es.errorFree && es.deterministic then
+      some (.depJoin (b := b) .antiNA l r (c.subst (Sub.ofDepRightExprs es)), .equiv)
+    else none
   | _, _, _ => none
 
 /-! ## An `inner` join on the right side -/

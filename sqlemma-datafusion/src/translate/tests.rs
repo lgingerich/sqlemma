@@ -779,3 +779,60 @@ fn lower_cte_worktable_with_pushed_projection_filter_or_fetch_errors() -> TestRe
     ));
     Ok(())
 }
+
+#[test]
+fn case_with_nested_coalesce_null_preserves_decimal_scale() -> TestResult {
+    let t = make_scan_plan(
+        "t",
+        vec![
+            ("flag", DataType::Boolean),
+            ("d", DataType::Decimal128(10, 2)),
+        ],
+    )?;
+    let ctx = TranslationContext::new();
+    let plan_json = PlanJson::new(json!({
+        "project": {
+            "exprs": [{
+                "ite": {
+                    "cond": { "var": { "depth": 0, "col": 0 } },
+                    "then": { "var": { "depth": 0, "col": 1 } },
+                    "else": {
+                        "coalesce": {
+                            "first": { "lit": { "ty": "decimal128", "value": null } },
+                            "second": { "lit": { "ty": "decimal128", "value": null } }
+                        }
+                    }
+                }
+            }],
+            "input": { "scan": { "schema": ["bool", "decimal128"], "name": "t" } }
+        }
+    }));
+    let mut reg_ctx = ctx;
+    let _ = lower_plan(&mut reg_ctx, &t)?;
+    let out_schema = DFSchema::new_with_metadata(
+        vec![(
+            None,
+            Arc::new(Field::new("res", DataType::Decimal128(10, 2), true)),
+        )],
+        HashMap::new(),
+    )?;
+    let rebuilt = reconstruct_plan(&reg_ctx, &plan_json, &out_schema)?;
+    // Unwrap any outer schema-alignment alias Projection.
+    let LogicalPlan::Projection(outer) = &rebuilt else {
+        return Err("expected Projection".into());
+    };
+    let inner_proj = if let LogicalPlan::Projection(inner) = outer.input.as_ref() {
+        inner
+    } else {
+        outer
+    };
+    let Expr::Case(case) = &inner_proj.expr[0] else {
+        return Err(format!("expected Case, got {:?}", inner_proj.expr[0]).into());
+    };
+    let else_expr = case.else_expr.as_ref().ok_or("expected else_expr")?;
+    assert_eq!(
+        else_expr.get_type(inner_proj.input.schema())?,
+        DataType::Decimal128(10, 2)
+    );
+    Ok(())
+}

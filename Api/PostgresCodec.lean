@@ -361,7 +361,7 @@ def decodeOp (j : Json) : DecodeM (Σ ts t, Op ts t) := do
     only ["p", "s"]
     let p ← reqNat j "p"
     let s ← reqNat j "s"
-    if s ≤ p && p ≤ 1000 then pure ⟨_, _, .castNumeric p s⟩
+    if 1 ≤ p && s ≤ p && p ≤ 1000 then pure ⟨_, _, .castNumeric p s⟩
     else throw s!"castNumeric precision/scale ({p}, {s}) is out of range"
   | "dateToTimestamp" => only []; pure ⟨_, _, .dateToTimestamp⟩
   | "timestampToDate" => only []; pure ⟨_, _, .timestampToDate⟩

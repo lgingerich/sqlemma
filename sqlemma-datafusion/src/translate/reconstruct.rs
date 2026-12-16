@@ -206,6 +206,16 @@ fn rewrite_default_null_literal(expr: Expr, wire_ty: &str, target_dt: &DataType)
             .map(|e| Box::new(rewrite_default_null_literal(*e, wire_ty, target_dt)));
         return Expr::Case(Case::new(case.expr, when_then_expr, else_expr));
     }
+    if let Expr::ScalarFunction(mut sf) = expr {
+        if sf.func.name().eq_ignore_ascii_case("coalesce") {
+            sf.args = sf
+                .args
+                .into_iter()
+                .map(|arg| rewrite_default_null_literal(arg, wire_ty, target_dt))
+                .collect();
+        }
+        return Expr::ScalarFunction(sf);
+    }
     expr
 }
 

@@ -866,6 +866,8 @@ private def dfTblDataJson : Json :=
 #guard !(PostgresCodec.decodeVal .interval
   (Json.mkObj [("months", .num 999999999999999), ("days", .num 0), ("usec", .num 0)])).isOk
 #guard !(PostgresCodec.decodeOp
+  (Json.mkObj [("name", .str "castNumeric"), ("p", .num 0), ("s", .num 0)])).isOk
+#guard !(PostgresCodec.decodeOp
   (Json.mkObj [("name", .str "castNumeric"), ("p", .num 5), ("s", .num 6)])).isOk
 #guard !(PostgresCodec.decodeOp
   (Json.mkObj [("name", .str "castNumeric"), ("p", .num 1001), ("s", .num 2)])).isOk

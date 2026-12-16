@@ -361,7 +361,7 @@ def canCoerceUnknown : Ty → Ty → Bool
 
 /-- Resolve a `NUMERIC(p, s)` typmod cast operation. -/
 def castNumeric (p s : Nat) : ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
-  if s ≤ p && p ≤ 1000 then pure ⟨[.numeric], .numeric, .castNumeric p s⟩
+  if 1 ≤ p && s ≤ p && p ≤ 1000 then pure ⟨[.numeric], .numeric, .castNumeric p s⟩
   else throw (.fail s!"invalid castNumeric parameters ({p}, {s})")
 
 /-- Numeric promotion rank (`int2 < int4 < int < numeric < float4 < real`), or `none` for

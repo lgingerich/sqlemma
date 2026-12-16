@@ -942,6 +942,52 @@ fn extract_target_tables(sql: &str) -> Vec<String> {
         return Vec::new();
     };
     let w0 = first.to_ascii_lowercase();
+    if w0 == "with" {
+        let mut tables = Vec::new();
+        for (i, word) in words.iter().enumerate().skip(1) {
+            let kw = word.to_ascii_lowercase();
+            let offset = match kw.as_str() {
+                "insert" | "merge" => words
+                    .get(i + 1)
+                    .is_some_and(|w| w.eq_ignore_ascii_case("into"))
+                    .then(|| {
+                        let mut k = i + 2;
+                        if words.get(k).is_some_and(|w| w.eq_ignore_ascii_case("only")) {
+                            k += 1;
+                        }
+                        k
+                    }),
+                "update" => Some(
+                    if words
+                        .get(i + 1)
+                        .is_some_and(|w| w.eq_ignore_ascii_case("only"))
+                    {
+                        i + 2
+                    } else {
+                        i + 1
+                    },
+                ),
+                "delete" => {
+                    let mut k = i + 1;
+                    if words.get(k).is_some_and(|w| w.eq_ignore_ascii_case("from")) {
+                        k += 1;
+                    }
+                    if words.get(k).is_some_and(|w| w.eq_ignore_ascii_case("only")) {
+                        k += 1;
+                    }
+                    Some(k)
+                }
+                _ => None,
+            };
+            if let Some(idx) = offset
+                && let Some((tbl, _)) = parse_qualified_table_at(&words, idx)
+                && !tables.contains(&tbl)
+            {
+                tables.push(tbl);
+            }
+        }
+        return tables;
+    }
     let multi_table = matches!(w0.as_str(), "drop" | "truncate");
     let Some(idx) = target_table_start_index(&words, &w0) else {
         return Vec::new();
@@ -2268,6 +2314,16 @@ SELECT * FROM t;
         );
         assert_eq!(
             extract_target_tables("TRUNCATE TABLE ONLY t1, ONLY public.t2 RESTART IDENTITY"),
+            vec!["t1".to_owned(), "t2".to_owned()]
+        );
+        assert_eq!(
+            extract_target_tables("WITH c AS (SELECT 1) INSERT INTO public.t SELECT * FROM c"),
+            vec!["t".to_owned()]
+        );
+        assert_eq!(
+            extract_target_tables(
+                "WITH moved AS (DELETE FROM ONLY t1 RETURNING *) INSERT INTO t2 SELECT * FROM moved"
+            ),
             vec!["t1".to_owned(), "t2".to_owned()]
         );
     }

@@ -105,6 +105,10 @@ structure FrontEnd (D : Dialect) where
   cmpCommon : D.Ty → D.Ty → Option D.Ty := fun _ _ => none
   resolveOp : Resolver D
   resolveFn : Resolver D
+  resolveOpaqueFn : String → List (Option D.Ty) → Option D.Ty →
+    Option ((args : List D.Ty) × (ret : D.Ty) × OpaqueOp D args ret) :=
+    fun _ _ _ => none
+  allowOpaqueFns : Bool := false
   resolveAgg : AggResolver D
   render : (t : D.Ty) → D.Val t → Json
   env : D.Env
@@ -557,10 +561,20 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
       | _, _ => es.map typeOf?
     let ⟨ts, ret, op⟩ ← fe.resolveOp name argTys
     return { ty := ret, expr := .call op (← fitArgs Γ args ts es) }
-  | .call fn args, _ => do
+  | .call fn args, expected => do
     let es ← elabArgs Γ args
-    let ⟨ts, ret, op⟩ ← fe.resolveFn fn (es.map typeOf?)
-    return { ty := ret, expr := .call op (← fitArgs Γ args ts es) }
+    let argTys := es.map typeOf?
+    match fe.resolveFn fn argTys with
+    | .ok ⟨ts, ret, op⟩ =>
+      return { ty := ret, expr := .call op (← fitArgs Γ args ts es) }
+    | .error (.unsupported reason) =>
+      if fe.allowOpaqueFns then
+        match fe.resolveOpaqueFn fn argTys expected with
+        | some ⟨ts, ret, op⟩ =>
+          return { ty := ret, expr := .opaqueOp op (← fitArgs Γ args ts es) }
+        | none => throw (.unsupported reason)
+      else throw (.unsupported reason)
+    | .error e => throw e
   | .cast inner tyName, _ => do
     let target ← fe.ty tyName
     match ← typed? (elabExpr Γ inner none) with

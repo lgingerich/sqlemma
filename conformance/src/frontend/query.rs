@@ -18,7 +18,10 @@ use super::expr::{
 use super::scope::{CteBinding, Expanded, Scope};
 use super::win::WinBuilder;
 use super::{Catalog, Name, Result, fail, ident_name, object_name, refuse, unsupported};
-use crate::raw::{DepJoinKind, JoinKind, Literal, RawExpr, RawPlan, RawQuery, SetOpKind, SortKey};
+use crate::raw::{
+    DepJoinKind, JoinKind, Literal, RawExpr, RawFrameBound, RawPlan, RawQuery, RawWinCall,
+    RawWinFn, RawWinFrame, SetOpKind, SortKey,
+};
 use crate::util::variant_name;
 
 /// A translated query expression: its plan and the names of its output columns.
@@ -40,7 +43,7 @@ impl Translated {
             Translated::Select(parts) => {
                 let names = parts.names.clone();
                 Body {
-                    plan: parts.finish(Vec::new()),
+                    plan: parts.finish(Vec::new(), &[]),
                     names,
                 }
             }
@@ -151,7 +154,7 @@ pub(crate) fn root_with_params(
                 order.push(sort_key(parts.sort_column(cat, e, &mut extra)?, options)?);
             }
             let width = parts.exprs.len();
-            (parts.finish(extra), width)
+            (parts.finish(extra, &order), width)
         }
         Translated::Other(body) => {
             for (e, options) in items {
@@ -200,7 +203,7 @@ pub(super) fn subquery(env: &Env<'_>, q: &Query) -> Result<Body> {
             }
             let names = parts.names.clone();
             let has_extra = !extra.is_empty();
-            (parts.finish(extra), names, has_extra)
+            (parts.finish(extra, &order), names, has_extra)
         }
         Translated::Other(body) => {
             for (e, options) in items {
@@ -362,6 +365,13 @@ enum SelectBody {
     Aggregated(AggBuilder),
 }
 
+/// The `DISTINCT` mode of a `SELECT`: none, `SELECT DISTINCT`, or PostgreSQL `DISTINCT ON (...)`.
+enum SelectDistinct {
+    None,
+    All,
+    On(Vec<RawExpr>),
+}
+
 /// A translated `SELECT` before its projection is built, so that the root can add `ORDER BY`
 /// expressions to it.
 pub(super) struct SelectParts {
@@ -370,15 +380,28 @@ pub(super) struct SelectParts {
     /// The select-list expressions over the `SelectBody` (and `WinBuilder`) output.
     exprs: Vec<RawExpr>,
     names: Vec<Option<Name>>,
-    distinct: bool,
+    distinct: SelectDistinct,
 }
 
 impl SelectParts {
-    /// The projection of the select list followed by `extra`, under `distinct` if asked.
-    fn finish(mut self, mut extra: Vec<RawExpr>) -> RawPlan {
+    /// The projection of the select list followed by `extra`, under `DISTINCT` or `DISTINCT ON`
+    /// if asked. `DISTINCT ON (d₁, ..., dₖ)` lowers to
+    /// `π[0..out_width](σ[rn = 1](window[ROW_NUMBER() OVER (PARTITION BY d₁, ..., dₖ ORDER BY order)](...)))`,
+    /// matching PostgreSQL's `DISTINCT ON` semantics (including `NULL`-grouping equality and
+    /// arbitrary-row choice when `ORDER BY` is omitted).
+    fn finish(mut self, mut extra: Vec<RawExpr>, order: &[SortKey]) -> RawPlan {
         let (base_plan, base_width) = match self.body {
             SelectBody::Plain { input, scope } => (input, scope.len()),
             SelectBody::Aggregated(agg) => agg.finish_base(),
+        };
+        let out_width = self.exprs.len() + extra.len();
+        let on_count = match &mut self.distinct {
+            SelectDistinct::On(on_exprs) => {
+                let count = on_exprs.len();
+                extra.append(on_exprs);
+                count
+            }
+            SelectDistinct::None | SelectDistinct::All => 0,
         };
         let input = if self.win.is_empty() {
             base_plan
@@ -392,11 +415,73 @@ impl SelectParts {
             input: Box::new(input),
             exprs,
         };
-        if self.distinct {
-            RawPlan::Distinct(Box::new(project))
-        } else {
-            project
+        match self.distinct {
+            SelectDistinct::None => project,
+            SelectDistinct::All => RawPlan::Distinct(Box::new(project)),
+            SelectDistinct::On(_) => {
+                let total_width = out_width + on_count;
+                let window = RawPlan::Window {
+                    input: Box::new(project),
+                    calls: vec![RawWinCall {
+                        func: RawWinFn::RowNumber,
+                        partition_by: (out_width..total_width).collect(),
+                        order_by: order.to_vec(),
+                        frame: RawWinFrame::Rows {
+                            start_bound: RawFrameBound::UnboundedPreceding,
+                            end_bound: RawFrameBound::CurrentRow,
+                        },
+                    }],
+                };
+                let filtered = RawPlan::Filter {
+                    input: Box::new(window),
+                    pred: RawExpr::Eq(
+                        Box::new(RawExpr::col(total_width)),
+                        Box::new(RawExpr::Lit(Literal::Int(1))),
+                    ),
+                };
+                RawPlan::Project {
+                    input: Box::new(filtered),
+                    exprs: (0..out_width).map(RawExpr::col).collect(),
+                }
+            }
         }
+    }
+
+    /// Translates PostgreSQL `DISTINCT ON (e₁, ..., eₖ)` expressions in the post-SELECT scope
+    /// (allowing output aliases/ordinals, select-list expressions, aggregates, and windows).
+    fn translate_distinct_on(&mut self, cat: &Catalog, on_ast: &[Expr]) -> Result<Vec<RawExpr>> {
+        let mut out = Vec::with_capacity(on_ast.len());
+        for e in on_ast {
+            let same = |i: usize, j: usize| self.exprs.get(i) == self.exprs.get(j);
+            if let Some(col) = output_column(&self.names, same, e)? {
+                let Some(ex) = self.exprs.get(col) else {
+                    return fail("DISTINCT ON column index out of range");
+                };
+                out.push(ex.clone());
+                continue;
+            }
+            let order_aliases: Vec<(Option<Name>, RawExpr)> = self
+                .names
+                .iter()
+                .cloned()
+                .zip(self.exprs.iter().cloned())
+                .collect();
+            let raw = match &mut self.body {
+                SelectBody::Plain { scope, .. } => {
+                    let mut ctx = ExprCtx {
+                        agg: None,
+                        win: Some(&mut self.win),
+                        order_aliases: &order_aliases,
+                    };
+                    expr_in(cat, scope, &mut ctx, e)?
+                }
+                SelectBody::Aggregated(agg) => {
+                    agg.translate_post_expr_with_win(cat, &mut self.win, &order_aliases, e)?
+                }
+            };
+            out.push(raw);
+        }
+        Ok(out)
     }
 
     /// The column of the full schema an `ORDER BY` expression sorts by: an ordinal, an output
@@ -433,7 +518,10 @@ impl SelectParts {
         if let Some(j) = extra.iter().position(|x| *x == raw) {
             return Ok(width + j);
         }
-        refuse(self.distinct, "order by non-output column with distinct")?;
+        refuse(
+            matches!(self.distinct, SelectDistinct::All),
+            "order by non-output column with distinct",
+        )?;
         extra.push(raw);
         Ok(width + extra.len() - 1)
     }
@@ -932,6 +1020,19 @@ fn resolve_grouping_sets(
     Ok((all_exprs, sets))
 }
 
+fn parse_distinct(distinct: Option<&Distinct>) -> Result<(bool, Option<&[Expr]>)> {
+    match distinct {
+        None | Some(Distinct::All) => Ok((false, None)),
+        Some(Distinct::Distinct) => Ok((true, None)),
+        Some(Distinct::On(es)) => {
+            if es.is_empty() {
+                return fail("DISTINCT ON requires at least one expression");
+            }
+            Ok((false, Some(es.as_slice())))
+        }
+    }
+}
+
 fn select_parts(env: &Env<'_>, select: &Select, order_has_agg: bool) -> Result<SelectParts> {
     refuse_select_clauses(select)?;
     let Select {
@@ -943,11 +1044,7 @@ fn select_parts(env: &Env<'_>, select: &Select, order_has_agg: bool) -> Result<S
         having,
         ..
     } = select;
-    let distinct = match distinct {
-        None | Some(Distinct::All) => false,
-        Some(Distinct::Distinct) => true,
-        Some(Distinct::On(_)) => return unsupported("distinct on"),
-    };
+    let (distinct_all, distinct_on_ast) = parse_distinct(distinct.as_ref())?;
     let (mut input, scope) = from_clause(env, from)?;
     if let Some(pred) = selection {
         input = RawPlan::Filter {
@@ -960,9 +1057,11 @@ fn select_parts(env: &Env<'_>, select: &Select, order_has_agg: bool) -> Result<S
         GroupByExpr::Expressions(exprs, _) => exprs.as_slice(),
         GroupByExpr::All(_) => return unsupported("group by all"),
     };
+    let distinct_on_has_agg = distinct_on_ast.is_some_and(|es| es.iter().any(contains_aggregate));
     let has_agg = !group_ast.is_empty()
         || having.is_some()
         || order_has_agg
+        || distinct_on_has_agg
         || items
             .iter()
             .any(|it| matches!(it, ExpandedItem::Expr(e, _, _) if contains_aggregate(e)));
@@ -987,13 +1086,15 @@ fn select_parts(env: &Env<'_>, select: &Select, order_has_agg: bool) -> Result<S
                 }
             }
         }
-        return Ok(SelectParts {
-            body: SelectBody::Plain { input, scope },
+        return finalize_select_parts(
+            env.cat,
+            SelectBody::Plain { input, scope },
             win,
             exprs,
             names,
-            distinct,
-        });
+            distinct_all,
+            distinct_on_ast,
+        );
     }
     let (group_exprs, grouping_sets) = resolve_grouping_sets(env.cat, &scope, &items, group_ast)?;
     let mut agg = AggBuilder::new(input, scope, group_exprs, grouping_sets);
@@ -1020,13 +1121,42 @@ fn select_parts(env: &Env<'_>, select: &Select, order_has_agg: bool) -> Result<S
     if let Some(pred) = having {
         agg.set_having(env.cat, pred)?;
     }
-    Ok(SelectParts {
-        body: SelectBody::Aggregated(agg),
+    finalize_select_parts(
+        env.cat,
+        SelectBody::Aggregated(agg),
         win,
         exprs,
         names,
-        distinct,
-    })
+        distinct_all,
+        distinct_on_ast,
+    )
+}
+
+fn finalize_select_parts(
+    cat: &Catalog,
+    body: SelectBody,
+    win: WinBuilder,
+    exprs: Vec<RawExpr>,
+    names: Vec<Option<Name>>,
+    distinct_all: bool,
+    distinct_on_ast: Option<&[Expr]>,
+) -> Result<SelectParts> {
+    let mut parts = SelectParts {
+        body,
+        win,
+        exprs,
+        names,
+        distinct: if distinct_all {
+            SelectDistinct::All
+        } else {
+            SelectDistinct::None
+        },
+    };
+    if let Some(on_ast) = distinct_on_ast {
+        let on_exprs = parts.translate_distinct_on(cat, on_ast)?;
+        parts.distinct = SelectDistinct::On(on_exprs);
+    }
+    Ok(parts)
 }
 
 /// The name of an unaliased select-list column: the column name of a column reference.

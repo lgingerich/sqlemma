@@ -574,6 +574,43 @@ def resolveFn (fn : String) (args : List (Option Ty)) :
   | "lower", [_] => pure ⟨_, _, .lower⟩
   | _, _ => throw (.unsupported s!"function {fn}/{args.length}")
 
+/-- Opaque scalar function fallback (`Expr.opaqueOp`) for PostgreSQL functions not
+modeled as built-in `Postgres.Op` constructors and for user-defined scalar
+functions. Known pure/strict PostgreSQL scalar functions (such as
+`regexp_replace/3`, `regexp_replace/4`, `replace/3`, `split_part/3`, `md5/1`,
+`btrim`/`ltrim`/`rtrim`, `left`/`right`, `lpad`/`rpad`, `reverse`, `initcap`,
+`translate`, `strpos`, `to_char`, `date_trunc`) receive their PostgreSQL
+signature with `strict := true, deterministic := true, errorFree := false`.
+All other unknown scalar functions receive maximally conservative flags
+(`errorFree := false, strict := false, deterministic := false`) so volatile or
+side-effecting UDFs are never unsoundly duplicated or reordered. -/
+def resolveOpaqueFn (fn : String) (args : List (Option Ty)) (expected : Option Ty) :
+    Option ((ts : List Ty) × (ret : Ty) × OpaqueOp Postgres ts ret) :=
+  let mkPure (ts : List Ty) (ret : Ty) :
+      Option ((ts : List Ty) × (ret : Ty) × OpaqueOp Postgres ts ret) :=
+    some ⟨ts, ret, { name := fn, payload := "", errorFree := false, strict := true, deterministic := true }⟩
+  match fn, args with
+  | "regexp_replace", [_, _, _] => mkPure [.text, .text, .text] .text
+  | "regexp_replace", [_, _, _, _] => mkPure [.text, .text, .text, .text] .text
+  | "replace", [_, _, _] => mkPure [.text, .text, .text] .text
+  | "translate", [_, _, _] => mkPure [.text, .text, .text] .text
+  | "split_part", [_, _, _] => mkPure [.text, .text, .int4] .text
+  | "lpad", [_, _] | "rpad", [_, _] => mkPure [.text, .int4] .text
+  | "lpad", [_, _, _] | "rpad", [_, _, _] => mkPure [.text, .int4, .text] .text
+  | "left", [_, _] | "right", [_, _] => mkPure [.text, .int4] .text
+  | "reverse", [_] | "initcap", [_] | "md5", [_] => mkPure [.text] .text
+  | "btrim", [_] | "ltrim", [_] | "rtrim", [_] => mkPure [.text] .text
+  | "btrim", [_, _] | "ltrim", [_, _] | "rtrim", [_, _] => mkPure [.text, .text] .text
+  | "strpos", [_, _] => mkPure [.text, .text] .int4
+  | "ascii", [_] | "octet_length", [_] | "bit_length", [_] => mkPure [.text] .int4
+  | "date_trunc", [_, some .timestamp] => mkPure [.text, .timestamp] .timestamp
+  | "date_trunc", [_, some .date] => mkPure [.text, .timestamp] .timestamp
+  | "to_char", [some t, _] => mkPure [t, .text] .text
+  | _, _ =>
+    let ts := args.map fun o => o.getD .text
+    let ret := expected.getD .text
+    some ⟨ts, ret, { name := fn, payload := "", errorFree := false, strict := false, deterministic := false }⟩
+
 /-- Map a statistical aggregate wire name to its `StatKind`. -/
 def parseStatKind : String → Option StatKind
   | "stddev_samp" => some .stddevSamp
@@ -658,6 +695,7 @@ def postgres : FrontEnd Sqlemma.Postgres where
   cmpCommon := Postgres.cmpCommon
   resolveOp := Postgres.resolveOp
   resolveFn := Postgres.resolveFn
+  resolveOpaqueFn := Postgres.resolveOpaqueFn
   resolveAgg := Postgres.resolveAgg
   render := Postgres.render
   env := {}

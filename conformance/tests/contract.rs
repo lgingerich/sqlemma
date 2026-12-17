@@ -946,7 +946,7 @@ fn let_rel_and_rel_ref_wire_contract() {
     };
     assert_eq!(
         runner.query(&query(cte_plan, 1)),
-        Ok(result_fallible(&[TypeName::Int], vec![vec![Value::Int(2)]]))
+        Ok(result(&[TypeName::Int], vec![vec![Value::Int(2)]]))
     );
     // Out-of-range `relRef` fails.
     assert_eq!(
@@ -1640,4 +1640,64 @@ fn check_equiv_wire_contract() {
 
     let mismatch = runner.check_equiv(&base, &narrow, &[], 50).unwrap();
     assert!(matches!(mismatch, EquivOutcome::SchemaMismatch(_)));
+}
+
+#[test]
+fn distinct_on_end_to_end() {
+    use conformance::frontend::{parse_statement, query_of};
+
+    let (mut runner, cat) = runner_with_w();
+    let sql = "SELECT DISTINCT ON (grp) grp, ord, val FROM w ORDER BY grp, ord DESC, val DESC";
+    let q = query_of(&cat, &parse_statement(sql).unwrap()).unwrap();
+    assert_eq!(
+        runner.query(&q),
+        Ok(result(
+            &[TypeName::Text, TypeName::Int4, TypeName::Int4],
+            vec![
+                vec![Value::Text("a".into()), Value::Int(2), Value::Int(30)],
+                vec![Value::Text("b".into()), Value::Int(1), Value::Int(5)],
+            ]
+        ))
+    );
+}
+
+#[test]
+fn opaque_scalar_fn_and_regexp_replace_check_equiv() {
+    use conformance::frontend::{parse_statement, query_of};
+
+    let (mut runner, cat) = runner_with_w();
+
+    // `regexp_replace/3` (ClickBench Q29 shape) translates via `Expr.opaqueOp` in `checkEquiv`.
+    let qa = query_of(
+        &cat,
+        &parse_statement(
+            "SELECT REGEXP_REPLACE(grp, '^a', 'z') AS k, COUNT(*) FROM w WHERE grp <> '' GROUP BY k",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let qb = query_of(
+        &cat,
+        &parse_statement(
+            "SELECT REGEXP_REPLACE(grp, '^a', 'z') AS k, COUNT(*) FROM w WHERE NOT (grp = '') GROUP BY k",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let eq = runner.check_equiv(&qa, &qb, &[], 50).unwrap();
+    assert!(matches!(eq, EquivOutcome::Equal { .. }));
+
+    // Arbitrary unknown scalar UDF translates via `Expr.opaqueOp` with conservative flags.
+    let ua = query_of(
+        &cat,
+        &parse_statement("SELECT my_dbt_udf(grp) FROM w WHERE TRUE").unwrap(),
+    )
+    .unwrap();
+    let ub = query_of(
+        &cat,
+        &parse_statement("SELECT my_dbt_udf(grp) FROM w").unwrap(),
+    )
+    .unwrap();
+    let ueq = runner.check_equiv(&ua, &ub, &[], 50).unwrap();
+    assert!(matches!(ueq, EquivOutcome::Equal { .. }));
 }

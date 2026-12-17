@@ -245,8 +245,9 @@ def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
   | .probeNames => pure (st, .probeNames (probes.map (·.name)))
   | .checkEquiv rawA rawB rawConstraints fuel => do
     let cs ← rawConstraints.mapM (resolveConstraint st)
-    let ⟨paramsA, outA, qA⟩ ← elaborate fe st [] rawA
-    let ⟨paramsB, outB, qB⟩ ← elaborate fe st [] rawB
+    let feOpaque := { fe with allowOpaqueFns := true }
+    let ⟨paramsA, outA, qA⟩ ← elaborate feOpaque st [] rawA
+    let ⟨paramsB, outB, qB⟩ ← elaborate feOpaque st [] rawB
     have : DecidableEq D.Ty := D.tyDecEq
     if hP : paramsB = paramsA then
       if hO : outB = outA then

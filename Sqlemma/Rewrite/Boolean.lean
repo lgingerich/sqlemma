@@ -204,6 +204,54 @@ def coalesceSelf : ExprRule D
   | _, _, .coalesce a b => if a = b then some (a, .equiv) else none
   | _, _, _ => none
 
+/-- `CASE WHEN x IS NULL THEN y ELSE x END → COALESCE(x, y)` and
+`CASE WHEN NOT (x IS NULL) THEN x ELSE y END → COALESCE(x, y)` when `x` is
+statically deterministic. Certifies `.equiv` (`iteIsNullToCoalesce_sound`). -/
+def iteIsNullToCoalesce : ExprRule D
+  | _, t, .ite (.isNull (t := tx) x) y z =>
+    if h : tx = t then
+      if (h ▸ x) = z && z.deterministic then some (.coalesce z y, .equiv) else none
+    else none
+  | _, t, .ite (.not (.isNull (t := tx) x)) y z =>
+    if h : tx = t then
+      if (h ▸ x) = y && y.deterministic then some (.coalesce y z, .equiv) else none
+    else none
+  | _, _, _ => none
+
+/-- `NULLIF(x, x)` (`CASE WHEN x = x THEN NULL ELSE x END`) folds to `NULL` when
+`D.eqIsKeyEq t = true` and `x` is statically deterministic. Certifies `.equiv`
+when `x` is statically error-free, and `.refinesRemoveErr` otherwise
+(`iteNullIfSelf_sound`). -/
+def iteNullIfSelf : ExprRule D
+  | _, t, .ite (.eq (t := tx) x₁ x₂) y z =>
+    if h : tx = t then
+      if D.eqIsKeyEq t && y.isNullLit && (h ▸ x₁) = z && (h ▸ x₂) = z && z.deterministic then
+        some (.lit none, if z.errorFree then .equiv else .refinesRemoveErr)
+      else none
+    else none
+  | _, _, _ => none
+
+/-- Collapse redundant nested `CASE` expressions with the same deterministic
+condition:
+* `CASE WHEN c THEN (CASE WHEN c THEN a ELSE b END) ELSE d END → CASE WHEN c THEN a ELSE d END`
+* `CASE WHEN c THEN a ELSE (CASE WHEN c THEN b ELSE d END) END → CASE WHEN c THEN a ELSE d END`
+Certifies `.equiv` (`iteNestedSameCond_sound`). -/
+def iteNestedSameCond : ExprRule D
+  | _, _, .ite c (.ite c' a _) d =>
+    if c = c' && c.deterministic then some (.ite c a d, .equiv) else none
+  | _, _, .ite c a (.ite c' _ d) =>
+    if c = c' && c.deterministic then some (.ite c a d, .equiv) else none
+  | _, _, _ => none
+
+/-- Flip a negated `CASE` condition when `c` is statically never `NULL`:
+`CASE WHEN NOT c THEN a ELSE b END → CASE WHEN c THEN b ELSE a END`.
+Certifies `.equiv` (`iteNotCond_sound`). Without `notNull`, `c = NULL` selects
+`b` on the left and `a` on the right. -/
+def iteNotCond : ExprRule D
+  | _, _, .ite (.not c) a b =>
+    if c.notNull (fun _ => false) then some (.ite c b a, .equiv) else none
+  | _, _, _ => none
+
 /-! ## Constant folding -/
 
 /-- Extract a row of literal values if every expression in `es` is a `.lit`. -/

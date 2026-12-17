@@ -26,7 +26,11 @@ Computable rewrite rules for `Plan.aggregate` (`SPEC.md` §6.5, §8.1, §12):
 * `aggProjectCols`: `γ[grp; aggs](π[cols](p)) → γ[grp'; aggs'](p)` fuses a
   column-selection projection directly into the aggregate's keys and calls.
   Certifies `.equiv`.
-  Certifies `.equiv`.
+* `aggEmptyValues`: `γ[cols; aggs](∅) → ∅` (grouped aggregate over empty
+  `VALUES` is empty). Certifies `.equiv`.
+* `aggDistinctDrop`: `γ[grp; aggs](δ(p)) → γ[grp; aggs](p)` when every
+  aggregate call is duplicate-insensitive (`D.aggDupInsensitive`) with injective
+  argument keys (and injective Boolean keys if filtered). Certifies `.equiv`.
 
 Soundness proofs live in `Laws/Aggregate.lean`.
 -/
@@ -153,6 +157,37 @@ Unconditionally certifies `.equiv` (`aggProjectCols_sound`). -/
 def aggProjectCols : Rule D
   | _, _, .aggregate (.project p es) grp aggs =>
     es.asCols.map fun proj => (.aggregate p (grp.mapCols proj) (aggs.mapCols proj), .equiv)
+  | _, _, _ => none
+
+/-- A grouped aggregate over an empty `VALUES` plan is empty:
+`γ[cols; aggs](∅) → ∅`. Unconditionally certifies `.equiv`
+(`aggEmptyValues_sound`). -/
+def aggEmptyValues : Rule D
+  | _, _, .aggregate (.values .nil) (.keys _) _ => some (.values .nil, .equiv)
+  | _, _, _ => none
+
+/-- Whether an aggregate call is unaffected by removing `DISTINCT` from its input
+plan: the operator is duplicate-insensitive, all argument types have injective
+grouping keys, and any `FILTER` column has injective Boolean keys. -/
+def AggCall.inputDupInsensitive {s : Schema D} {r : D.Ty} (c : AggCall D s r) : Bool :=
+  D.aggDupInsensitive c.op && c.args.all D.keyIsId &&
+    (c.filter.isNone || D.keyIsId D.boolTy)
+
+/-- Whether every call in `aggs` is unaffected by removing `DISTINCT` from its
+input plan. -/
+def AggCalls.allInputDupInsensitive {s : Schema D} : {as : Schema D} → AggCalls D s as → Bool
+  | _, .nil => true
+  | _, .cons c cs => c.inputDupInsensitive && cs.allInputDupInsensitive
+
+/-- Drop `DISTINCT` beneath an `aggregate` when every aggregate call is
+duplicate-insensitive with injective argument (and filter) keys:
+`γ[grp; aggs](δ(p)) → γ[grp; aggs](p)`. Certifies `.equiv`
+(`aggDistinctDrop_sound`). -/
+def aggDistinctDrop : Rule D
+  | _, _, .aggregate (.distinct p) grp aggs =>
+    if aggs.allInputDupInsensitive then
+      some (.aggregate p grp aggs, .equiv)
+    else none
   | _, _, _ => none
 
 end Sqlemma

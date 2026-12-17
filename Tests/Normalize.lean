@@ -90,7 +90,7 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 -- All catalog names are unique (126 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 130
+#guard catNames.length = 138
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -727,5 +727,78 @@ private def fltLeftJoinRightCol : Plan P [] [.int, .int] :=
   .filter (.join .left scanA scanB (.eq c0 c1)) (.eq c1 (intLit 1))
 #guard ((filterPushLeftJoinLeft fltLeftJoinLeftCol).map Prod.snd) = some .equiv
 #guard (filterPushLeftJoinLeft fltLeftJoinRightCol).isNone = true
+
+-- Fire and near-miss tests for `CASE`/`COALESCE`/`NULLIF` rules.
+private def eCol0 : Expr P [.row [.int, .int]] .int := .var (.here .here)
+private def eCol1 : Expr P [.row [.int, .int]] .int := .var (.here (.there .here))
+private def eCond : Expr P [.row [.int, .int]] .bool := .eq eCol0 (intLit 0)
+
+private def checkExprRule (res : Option (Expr P [.row [.int, .int]] .int × Guarantee))
+    (expected : Expr P [.row [.int, .int]] .int) (g : Guarantee := .equiv) : Bool :=
+  match res with
+  | some (e, g') => e.beq expected && g' == g
+  | none => false
+
+#guard checkExprRule (iteIsNullToCoalesce (.ite (.isNull eCol0) eCol1 eCol0)) (.coalesce eCol0 eCol1)
+#guard checkExprRule (iteIsNullToCoalesce (.ite (.not (.isNull eCol0)) eCol0 eCol1)) (.coalesce eCol0 eCol1)
+#guard (iteIsNullToCoalesce (.ite (.isNull eCol0) eCol0 eCol1)).isNone = true
+
+#guard checkExprRule (iteNullIfSelf (.ite (.eq eCol0 eCol0) (.lit none) eCol0)) (.lit none)
+#guard (iteNullIfSelf (.ite (.eq eCol0 eCol1) (.lit none) eCol0)).isNone = true
+
+#guard checkExprRule (iteNestedSameCond (.ite eCond (.ite eCond eCol0 eCol1) (intLit 2)))
+  (.ite eCond eCol0 (intLit 2))
+#guard checkExprRule (iteNestedSameCond (.ite eCond (intLit 2) (.ite eCond eCol0 eCol1)))
+  (.ite eCond (intLit 2) eCol1)
+#guard (iteNestedSameCond (.ite eCond eCol0 eCol1)).isNone = true
+
+private def eCondNN : Expr P [.row [.int, .int]] .bool := .notDistinct eCol0 (intLit 0)
+#guard checkExprRule (iteNotCond (.ite (.not eCondNN) eCol0 eCol1)) (.ite eCondNN eCol1 eCol0)
+#guard (iteNotCond (.ite (.not eCond) eCol0 eCol1)).isNone = true
+#guard (iteNotCond (.ite eCondNN eCol0 eCol1)).isNone = true
+
+-- Fire and near-miss tests for `aggEmptyValues` and `aggDistinctDrop`.
+private def aggEmptyPlan : Plan P [] [.int] :=
+  .aggregate (.values (s := ([.int] : Schema P)) .nil) (.keys (.cons .here .nil)) .nil
+private def aggScalarEmptyPlan : Plan P [] [] :=
+  .aggregate (.values (s := ([.int] : Schema P)) .nil) .scalar .nil
+#guard (aggEmptyValues aggEmptyPlan) == some (.values .nil, .equiv)
+#guard (aggEmptyValues aggScalarEmptyPlan).isNone = true
+
+private def aggDistDropPlan : Plan P [] [.int] :=
+  .aggregate (.distinct scanA) (.keys (.cons .here .nil)) .nil
+private def aggDistCountCall : AggCall P [.int] .int :=
+  ⟨[], .countStar, .nil, false, none, []⟩
+private def aggDistNoDropPlan : Plan P [] [.int, .int] :=
+  .aggregate (.distinct scanA) (.keys (.cons .here .nil)) (.cons aggDistCountCall .nil)
+#guard (aggDistinctDrop aggDistDropPlan) ==
+  some (.aggregate scanA (.keys (.cons .here .nil)) .nil, .equiv)
+#guard (aggDistinctDrop aggDistNoDropPlan).isNone = true
+
+-- Fire and near-miss tests for `windowUniqueDropOrder` and `windowUniqueDropPartition`.
+private def tPair : Table P := ⟨"tp", [.int, .int]⟩
+private def cPairUniq : List (Constraint P) := [.unique tPair (.cons .here .nil) true]
+private def winCallOrder : WinCall P [.int, .int] P.rankTy :=
+  ⟨.rowNumber, [.int], .cons .here .nil, [⟨.int, .there .here, true, false⟩],
+    .rows .unboundedPreceding .currentRow⟩
+private def winCallExtraPart : WinCall P [.int, .int] P.rankTy :=
+  ⟨.rowNumber, [.int, .int], .cons .here (.cons (.there .here) .nil), [],
+    .rows .unboundedPreceding .currentRow⟩
+private def winPlanOrder : Plan P [] [.int, .int, P.rankTy] :=
+  .window (.scan tPair) (.cons winCallOrder .nil)
+private def winPlanNoOrder : Plan P [] [.int, .int, P.rankTy] :=
+  .window (.scan tPair) (.cons { winCallOrder with orderBy := [] } .nil)
+private def winPlanExtraPart : Plan P [] [.int, .int, P.rankTy] :=
+  .window (.scan tPair) (.cons winCallExtraPart .nil)
+#guard ((windowUniqueDropOrder cPairUniq winPlanOrder).map Prod.snd) = some .equiv
+#guard (windowUniqueDropOrder [] winPlanOrder).isNone = true
+#guard ((windowUniqueDropPartition cPairUniq winPlanExtraPart).map Prod.snd) = some .equiv
+#guard (windowUniqueDropPartition [] winPlanExtraPart).isNone = true
+
+-- End-to-end `checkEquivWithTrace` checks exercising the new rules.
+#guard (checkEquivWithTrace [] 20
+  (.project scanA (.cons (.ite (.isNull (.var (.here .here))) (intLit 0) (.var (.here .here))) .nil))
+  (.project scanA (.cons (.coalesce (.var (.here .here)) (intLit 0)) .nil))).result = .equal
+#guard (checkEquivWithTrace cPairUniq 20 winPlanOrder winPlanNoOrder).result = .equal
 
 end Sqlemma.Tests.Normalize

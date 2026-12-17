@@ -910,4 +910,343 @@ theorem neToNotEq_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
         | cons _ _ => cases h
   | _ => cases h
 
+/-! ## `CASE` / `COALESCE` / `NULLIF` algebraic laws -/
+
+/-- Binding the singleton error outcome yields the singleton error outcome. -/
+private theorem bind_err_singleton {α β : Type} (f : α → Outcomes β) :
+    ({Except.error ()} : Outcomes α).bind f = {Except.error ()} := by
+  ext r; constructor
+  · rintro (⟨rfl, _⟩ | ⟨_, h, _⟩); · rfl
+    · cases h
+  · intro hr; exact Or.inl ⟨hr, rfl⟩
+
+/-- For a deterministic expression `e`, `evalE M ρ e` is a singleton `{o}`. -/
+private theorem evalE_eq_singleton_of_det [LawfulDialect D] {C : List (Constraint D)}
+    {Γ : Ctx D} {t : D.Ty} (M : Model D) (hM : M ⊨ C) (ρ : Valuation D Γ)
+    {e : Expr D Γ t} (hdet : Expr.Deterministic C e) :
+    ∃ o, evalE M ρ e = {o} := by
+  obtain ⟨o, ho⟩ := evalE_nonempty M ρ e
+  refine ⟨o, ?_⟩
+  ext r
+  constructor
+  · intro hr; exact hdet M hM ρ hr ho
+  · intro hr; rw [Set.mem_singleton_iff] at hr; exact hr ▸ ho
+
+/-- `CASE WHEN x IS NULL THEN y ELSE x END` is equivalent to `COALESCE(x, y)`
+when `x` is semantically deterministic. -/
+theorem ite_isNull_to_coalesce [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} (x y : Expr D Γ t) (hx : Expr.Deterministic C x) :
+    Expr.Equiv C (.ite (.isNull x) y x) (.coalesce x y) := by
+  intro M hM ρ
+  obtain ⟨o, ho⟩ := evalE_eq_singleton_of_det M hM ρ hx
+  simp only [Outcomes.Rel, evalE, ho]
+  cases o with
+  | error u =>
+    cases u
+    simp only [bind_err_singleton]
+  | ok v =>
+    symm
+    change ((Outcomes.pure v).bind fun a => Outcomes.pure (ofTruth (some a.isNone))).bind
+        (fun b => if truthOf b = some true then evalE M ρ y else {Except.ok v}) =
+      (Outcomes.pure v).bind (fun a => match a with | some w => Outcomes.pure (some w) | none => evalE M ρ y)
+    simp only [Outcomes.bind_pure]
+    cases v with
+    | none =>
+      simp only [Option.isNone_none, truthOf, ofTruth, Option.map_some,
+        LawfulDialect.toBool_ofBool, ↓reduceIte]
+    | some w =>
+      simp only [Option.isNone_some, truthOf, ofTruth, Option.map_some,
+        LawfulDialect.toBool_ofBool, Option.some.injEq, Bool.false_eq_true, ↓reduceIte]
+      rfl
+
+/-- `CASE WHEN NOT (x IS NULL) THEN x ELSE y END` is equivalent to `COALESCE(x, y)`
+when `x` is semantically deterministic. -/
+theorem ite_not_isNull_to_coalesce [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} (x y : Expr D Γ t) (hx : Expr.Deterministic C x) :
+    Expr.Equiv C (.ite (.not (.isNull x)) x y) (.coalesce x y) := by
+  intro M hM ρ
+  obtain ⟨o, ho⟩ := evalE_eq_singleton_of_det M hM ρ hx
+  simp only [Outcomes.Rel, evalE, ho]
+  cases o with
+  | error u =>
+    cases u
+    simp only [bind_err_singleton]
+  | ok v =>
+    symm
+    change (((Outcomes.pure v).bind fun a => Outcomes.pure (ofTruth (some a.isNone))).bind
+        fun b => Outcomes.pure (ofTruth (Option.map (! ·) (truthOf b)))).bind
+        (fun b => if truthOf b = some true then {Except.ok v} else evalE M ρ y) =
+      (Outcomes.pure v).bind (fun a => match a with | some w => Outcomes.pure (some w) | none => evalE M ρ y)
+    simp only [Outcomes.bind_pure]
+    cases v with
+    | none =>
+      simp only [Option.isNone_none, truthOf, ofTruth, Option.map_some, LawfulDialect.toBool_ofBool,
+        Bool.not_true, Option.some.injEq, Bool.false_eq_true, ↓reduceIte]
+    | some w =>
+      simp only [Option.isNone_some, truthOf, ofTruth, Option.map_some, LawfulDialect.toBool_ofBool,
+        Bool.not_false, ↓reduceIte]
+      rfl
+
+/-- Soundness of `iteIsNullToCoalesce`. -/
+theorem iteIsNullToCoalesce_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} {e₁ e₂ : Expr D Γ t} {g : Guarantee}
+    (h : iteIsNullToCoalesce e₁ = some (e₂, g)) :
+    Expr.Rel g C e₁ e₂ := by
+  cases e₁ with
+  | ite c y z =>
+    cases c with
+    | isNull x =>
+      simp only [iteIsNullToCoalesce] at h
+      split at h
+      · rename_i hty; subst hty
+        obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+        obtain ⟨hxz, hdet⟩ := hcond
+        subst hxz
+        exact ite_isNull_to_coalesce x y (Expr.deterministic_sound hdet)
+      · cases h
+    | not c' =>
+      cases c' with
+      | isNull x =>
+        simp only [iteIsNullToCoalesce] at h
+        split at h
+        · rename_i hty; subst hty
+          obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+          obtain ⟨hxy, hdet⟩ := hcond
+          subst hxy
+          exact ite_not_isNull_to_coalesce x z (Expr.deterministic_sound hdet)
+        · cases h
+      | _ => simp only [iteIsNullToCoalesce, reduceCtorEq] at h
+    | _ => simp only [iteIsNullToCoalesce, reduceCtorEq] at h
+  | _ => simp only [iteIsNullToCoalesce, reduceCtorEq] at h
+
+/-- `CASE WHEN x = x THEN NULL ELSE x END` (`NULLIF(x, x)`) evaluates to `NULL`
+when `D.eqIsKeyEq t = true` and `x` is deterministic: `RefinesRemoveErr` in
+general, and `Equiv` when `x` is also error-free. -/
+theorem ite_nullIf_self [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} (ht : D.eqIsKeyEq t = true) (x : Expr D Γ t) (hx : Expr.Deterministic C x) :
+    Expr.RefinesRemoveErr C (.ite (.eq x x) (.lit none) x) (.lit none) := by
+  intro M hM ρ hne r hr
+  obtain ⟨o, ho⟩ := evalE_eq_singleton_of_det M hM ρ hx
+  simp only [evalE, ho] at hne ⊢
+  cases o with
+  | error u =>
+    cases u
+    exfalso; apply hne
+    exact Or.inl ⟨rfl, .error (), rfl, .error (), rfl, rfl⟩
+  | ok v =>
+    change r ∈ Outcomes.pure (none : Option (D.Val t)) at hr
+    rw [Outcomes.pure, Set.mem_singleton_iff] at hr
+    subst hr
+    change Except.ok none ∈ (Outcomes.both (Outcomes.pure v) (Outcomes.pure v) fun a b =>
+        match a, b with
+        | some vx, some vy => Outcomes.ofExcept ((D.evalEq t vx vy).map ofTruth)
+        | _, _ => Outcomes.pure none).bind
+      (fun b => if truthOf b = some true then Outcomes.pure none else Outcomes.pure v)
+    rw [Outcomes.both_pure_left, Outcomes.bind_pure]
+    cases v with
+    | none =>
+      rw [Outcomes.bind_pure]
+      simp only [truthOf, Option.map_none, reduceCtorEq, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff]
+    | some w =>
+      simp only [LawfulDialect.eqIsKeyEq_spec t ht w w, Except.map, Outcomes.ofExcept]
+      change Except.ok none ∈ (Outcomes.pure (ofTruth (some true))).bind _
+      rw [Outcomes.bind_pure]
+      simp only [truthOf, ofTruth, Option.map_some, LawfulDialect.toBool_ofBool, ↓reduceIte,
+        Outcomes.pure, Set.mem_singleton_iff]
+
+/-- `CASE WHEN x = x THEN NULL ELSE x END` is equivalent to `NULL` when
+`D.eqIsKeyEq t = true` and `x` is deterministic and error-free. -/
+theorem ite_nullIf_self_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} (ht : D.eqIsKeyEq t = true) (x : Expr D Γ t)
+    (hx : Expr.Deterministic C x) (hef : Expr.ErrorFree C x) :
+    Expr.Equiv C (.ite (.eq x x) (.lit none) x) (.lit none) := by
+  intro M hM ρ
+  obtain ⟨o, ho⟩ := evalE_eq_singleton_of_det M hM ρ hx
+  have hne : o ≠ .error () := fun h => by
+    subst h; exact hef M hM ρ (by rw [ho]; rfl)
+  cases o with
+  | error u => cases u; exact absurd rfl hne
+  | ok v =>
+    simp only [Outcomes.Rel, evalE, ho]
+    symm
+    change (Outcomes.both (Outcomes.pure v) (Outcomes.pure v) fun a b =>
+        match a, b with
+        | some vx, some vy => Outcomes.ofExcept ((D.evalEq t vx vy).map ofTruth)
+        | _, _ => Outcomes.pure none).bind
+      (fun b => if truthOf b = some true then Outcomes.pure none else Outcomes.pure v) =
+      Outcomes.pure none
+    rw [Outcomes.both_pure_left, Outcomes.bind_pure]
+    cases v with
+    | none =>
+      rw [Outcomes.bind_pure]
+      simp only [truthOf, Option.map_none, reduceCtorEq, ↓reduceIte]
+    | some w =>
+      simp only [LawfulDialect.eqIsKeyEq_spec t ht w w, Except.map, Outcomes.ofExcept]
+      change (Outcomes.pure (ofTruth (some true))).bind _ = Outcomes.pure none
+      rw [Outcomes.bind_pure]
+      simp only [truthOf, ofTruth, Option.map_some, LawfulDialect.toBool_ofBool, ↓reduceIte]
+
+/-- Soundness of `iteNullIfSelf`. -/
+theorem iteNullIfSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} {e₁ e₂ : Expr D Γ t} {g : Guarantee}
+    (h : iteNullIfSelf e₁ = some (e₂, g)) :
+    Expr.Rel g C e₁ e₂ := by
+  cases e₁ with
+  | ite c y z =>
+    cases c with
+    | eq x₁ x₂ =>
+      simp only [iteNullIfSelf] at h
+      split at h
+      · rename_i hty; subst hty
+        obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+        obtain ⟨⟨⟨⟨ht, hnull⟩, hx₁⟩, hx₂⟩, hdet⟩ := hcond
+        have hy : y = .lit none := by
+          cases y with
+          | lit v => cases v with | none => rfl | some _ => cases hnull
+          | _ => cases hnull
+        subst hy; subst hx₁; subst hx₂
+        by_cases hef : x₂.errorFree = true
+        · simp only [hef]
+          exact ite_nullIf_self_equiv ht x₂ (Expr.deterministic_sound hdet) (Expr.errorFree_sound hef)
+        · simp only [hef]
+          exact ite_nullIf_self ht x₂ (Expr.deterministic_sound hdet)
+      · cases h
+    | _ => simp only [iteNullIfSelf, reduceCtorEq] at h
+  | _ => simp only [iteNullIfSelf, reduceCtorEq] at h
+
+/-- `CASE WHEN c THEN (CASE WHEN c THEN a ELSE b END) ELSE d END` is equivalent
+to `CASE WHEN c THEN a ELSE d END` when `c` is deterministic. -/
+theorem ite_nested_then_same_cond [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} (c : Expr D Γ D.boolTy) (a b d : Expr D Γ t) (hc : Expr.Deterministic C c) :
+    Expr.Equiv C (.ite c (.ite c a b) d) (.ite c a d) := by
+  intro M hM ρ
+  obtain ⟨o, ho⟩ := evalE_eq_singleton_of_det M hM ρ hc
+  simp only [Outcomes.Rel, evalE, ho]
+  cases o with
+  | error u => cases u; simp only [bind_err_singleton]
+  | ok v =>
+    symm
+    change (Outcomes.pure v).bind (fun x =>
+        if truthOf x = some true then
+          (Outcomes.pure v).bind (fun y => if truthOf y = some true then evalE M ρ a else evalE M ρ b)
+        else evalE M ρ d) =
+      (Outcomes.pure v).bind (fun x => if truthOf x = some true then evalE M ρ a else evalE M ρ d)
+    simp only [Outcomes.bind_pure]
+    by_cases hv : truthOf v = some true
+    · simp only [hv, ↓reduceIte]
+    · simp only [hv, ↓reduceIte]
+
+/-- `CASE WHEN c THEN a ELSE (CASE WHEN c THEN b ELSE d END) END` is equivalent
+to `CASE WHEN c THEN a ELSE d END` when `c` is deterministic. -/
+theorem ite_nested_else_same_cond [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} (c : Expr D Γ D.boolTy) (a b d : Expr D Γ t) (hc : Expr.Deterministic C c) :
+    Expr.Equiv C (.ite c a (.ite c b d)) (.ite c a d) := by
+  intro M hM ρ
+  obtain ⟨o, ho⟩ := evalE_eq_singleton_of_det M hM ρ hc
+  simp only [Outcomes.Rel, evalE, ho]
+  cases o with
+  | error u => cases u; simp only [bind_err_singleton]
+  | ok v =>
+    symm
+    change (Outcomes.pure v).bind (fun x =>
+        if truthOf x = some true then evalE M ρ a
+        else (Outcomes.pure v).bind (fun y => if truthOf y = some true then evalE M ρ b else evalE M ρ d)) =
+      (Outcomes.pure v).bind (fun x => if truthOf x = some true then evalE M ρ a else evalE M ρ d)
+    simp only [Outcomes.bind_pure]
+    by_cases hv : truthOf v = some true
+    · simp only [hv, ↓reduceIte]
+    · simp only [hv, ↓reduceIte]
+
+/-- Soundness of `iteNestedSameCond`. -/
+theorem iteNestedSameCond_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} {e₁ e₂ : Expr D Γ t} {g : Guarantee}
+    (h : iteNestedSameCond e₁ = some (e₂, g)) :
+    Expr.Rel g C e₁ e₂ := by
+  cases e₁ with
+  | ite c a d =>
+    cases a with
+    | ite c' a' b' =>
+      simp only [iteNestedSameCond] at h
+      obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+      obtain ⟨heq, hdet⟩ := hcond
+      subst heq
+      exact ite_nested_then_same_cond c a' b' d (Expr.deterministic_sound hdet)
+    | var _ | lit _ | call _ _ | and _ _ | or _ _ | not _ | coalesce _ _
+    | isNull _ | eq _ _ | notDistinct _ _ | scalar _ _ | quant _ _ _ | opaqueOp _ _ =>
+      cases d with
+      | ite c' b' d' =>
+        simp only [iteNestedSameCond] at h
+        obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+        obtain ⟨heq, hdet⟩ := hcond
+        subst heq
+        exact ite_nested_else_same_cond c _ b' d' (Expr.deterministic_sound hdet)
+      | _ => simp only [iteNestedSameCond, reduceCtorEq] at h
+  | _ => simp only [iteNestedSameCond, reduceCtorEq] at h
+
+/-- `CASE WHEN NOT c THEN a ELSE b END` is equivalent to
+`CASE WHEN c THEN b ELSE a END` when `c` is never `NULL`. -/
+theorem ite_not_cond [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} (c : Expr D Γ D.boolTy) (a b : Expr D Γ t) (hc : Expr.NotNull C c) :
+    Expr.Equiv C (.ite (.not c) a b) (.ite c b a) := by
+  intro M hM ρ
+  simp only [Outcomes.Rel, evalE, Outcomes.bind_assoc]
+  refine Outcomes.bind_congr_mem fun v hv => ?_
+  rw [Outcomes.bind_pure]
+  cases v with
+  | none => exact absurd hv (hc M hM ρ)
+  | some bv =>
+    cases htb : D.toBool bv <;>
+      simp only [truthOf, ofTruth, Option.map_some, htb, LawfulDialect.toBool_ofBool,
+        Bool.not_true, Bool.not_false, Option.some.injEq, Bool.false_eq_true, ↓reduceIte]
+
+/-- Soundness of `iteNotCond`. -/
+theorem iteNotCond_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {t : D.Ty} {e₁ e₂ : Expr D Γ t} {g : Guarantee}
+    (h : iteNotCond e₁ = some (e₂, g)) :
+    Expr.Rel g C e₁ e₂ := by
+  cases e₁ with
+  | ite c a b =>
+    cases c with
+    | not c' =>
+      simp only [iteNotCond] at h
+      obtain ⟨hnn, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      exact ite_not_cond c' a b (Expr.notNull_sound hnn)
+    | _ => simp only [iteNotCond, reduceCtorEq] at h
+  | _ => simp only [iteNotCond, reduceCtorEq] at h
+
+/-- Concrete non-vacuity examples for `ite_isNull_to_coalesce`, `ite_nullIf_self_equiv`,
+`ite_nested_then_same_cond`, and `ite_not_cond`. -/
+example [LawfulDialect D] {t : D.Ty} (v : D.Val t) :
+    Expr.Equiv (Γ := []) []
+      (.ite (.isNull (.lit (some v))) (.lit none) (.lit (some v)))
+      (.coalesce (.lit (some v)) (.lit none)) :=
+  ite_isNull_to_coalesce (.lit (some v)) (.lit none) (Expr.deterministic_sound rfl)
+
+example [LawfulDialect D] {t : D.Ty} (ht : D.eqIsKeyEq t = true) (v : D.Val t) :
+    Expr.Equiv (Γ := []) []
+      (.ite (.eq (.lit (some v)) (.lit (some v))) (.lit none) (.lit (some v)))
+      (.lit none) :=
+  ite_nullIf_self_equiv ht (.lit (some v)) (Expr.deterministic_sound rfl) (Expr.errorFree_sound rfl)
+
+example [LawfulDialect D] {t : D.Ty} (v w : D.Val t) :
+    Expr.Equiv (Γ := []) []
+      (.ite (.lit (some (D.ofBool true)))
+        (.ite (.lit (some (D.ofBool true))) (.lit (some v)) (.lit (some w)))
+        (.lit (some w)))
+      (.ite (.lit (some (D.ofBool true))) (.lit (some v)) (.lit (some w))) :=
+  ite_nested_then_same_cond (.lit (some (D.ofBool true))) (.lit (some v)) (.lit (some w))
+    (.lit (some w)) (Expr.deterministic_sound rfl)
+
+example [LawfulDialect D] {t : D.Ty} (v w : D.Val t) :
+    Expr.Equiv (Γ := []) []
+      (.ite (.not (.lit (some (D.ofBool true)))) (.lit (some v)) (.lit (some w)))
+      (.ite (.lit (some (D.ofBool true))) (.lit (some w)) (.lit (some v))) :=
+  ite_not_cond (.lit (some (D.ofBool true))) (.lit (some v)) (.lit (some w))
+    (fun _ _ _ h => by cases Outcomes.ok_mem_pure.mp h)
+
 end Sqlemma

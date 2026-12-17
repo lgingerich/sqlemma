@@ -170,6 +170,10 @@ def simplifyRules : List String :=
   , "orSelf"
   , "iteLit"
   , "iteSelf"
+  , "iteIsNullToCoalesce"
+  , "iteNullIfSelf"
+  , "iteNestedSameCond"
+  , "iteNotCond"
   , "coalesceNull"
   , "coalesceNotNull"
   , "coalesceSelf"
@@ -204,6 +208,8 @@ def simplifyRules : List String :=
   , "aggKeysNoCalls"
   , "aggUniqueSimplify"
   , "aggDupInsensitiveDrop"
+  , "aggEmptyValues"
+  , "aggDistinctDrop"
   , "limitZero"
   -- `limitNoneZero` is intentionally excluded from `normalize`: in PostgreSQL,
   -- an inner subquery `ORDER BY` (modeled as `Plan.limit p keys none 0`) is
@@ -216,6 +222,8 @@ def simplifyRules : List String :=
   , "letRelAssoc"
   , "windowNil"
   , "windowEmpty"
+  , "windowUniqueDropOrder"
+  , "windowUniqueDropPartition"
   , "letRecUnused"
   , "letRecEmptyBase"
   , "letRecEmptyStep"

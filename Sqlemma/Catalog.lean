@@ -230,6 +230,8 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"aggUniqueSimplify", .aggregate, aggUniqueSimplify C⟩
   , ⟨"aggDupInsensitiveDrop", .aggregate, aggDupInsensitiveDrop⟩
   , ⟨"aggProjectCols", .aggregate, aggProjectCols⟩
+  , ⟨"aggEmptyValues", .aggregate, aggEmptyValues⟩
+  , ⟨"aggDistinctDrop", .aggregate, aggDistinctDrop⟩
     -- Limit
   , ⟨"limitZero", .limit, limitZero⟩
   , ⟨"limitNoneZero", .limit, limitNoneZero⟩
@@ -281,6 +283,10 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , .expr "orSelf" .alwaysWin orSelf
   , .expr "iteLit" .alwaysWin iteLit
   , .expr "iteSelf" .alwaysWin iteSelf
+  , .expr "iteIsNullToCoalesce" .alwaysWin iteIsNullToCoalesce
+  , .expr "iteNullIfSelf" .alwaysWin iteNullIfSelf
+  , .expr "iteNestedSameCond" .alwaysWin iteNestedSameCond
+  , .expr "iteNotCond" .alwaysWin iteNotCond
   , .expr "coalesceNull" .alwaysWin coalesceNull
   , .expr "coalesceAssoc" .alwaysWin coalesceAssoc
   , .expr "coalesceNotNull" .alwaysWin coalesceNotNull
@@ -299,6 +305,8 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"windowEmpty", .alwaysWin, windowEmpty⟩
   , ⟨"projectDropWindow", .alwaysWin, projectDropWindow⟩
   , ⟨"filterPushWindow", .filterPlacement, filterPushWindow⟩
+  , ⟨"windowUniqueDropOrder", .alwaysWin, windowUniqueDropOrder C⟩
+  , ⟨"windowUniqueDropPartition", .alwaysWin, windowUniqueDropPartition C⟩
   , ⟨"letRecUnused", .alwaysWin, letRecUnused⟩
   , ⟨"letRecEmptyBase", .alwaysWin, letRecEmptyBase⟩
   , ⟨"letRecEmptyStep", .alwaysWin, letRecEmptyStep⟩

@@ -141,7 +141,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   -- Filter
   · exact filterSplit_sound
   · exact filterMerge_sound
@@ -208,6 +208,8 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact aggUniqueSimplify_sound
   · exact aggDupInsensitiveDrop_sound
   · exact aggProjectCols_sound
+  · exact aggEmptyValues_sound
+  · exact aggDistinctDrop_sound
   -- Limit
   · exact limitZero_sound
   · exact limitNoneZero_sound
@@ -259,6 +261,10 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orSelf_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => iteLit_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => iteSelf_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => iteIsNullToCoalesce_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => iteNullIfSelf_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => iteNestedSameCond_sound he) h
+  · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => iteNotCond_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceNull_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceAssoc_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => coalesceNotNull_sound he) h
@@ -277,6 +283,8 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact windowEmpty_sound
   · exact projectDropWindow_sound
   · exact filterPushWindow_sound
+  · exact windowUniqueDropOrder_sound
+  · exact windowUniqueDropPartition_sound
   · exact letRecUnused_sound
   · exact letRecEmptyBase_sound
   · exact letRecEmptyStep_sound

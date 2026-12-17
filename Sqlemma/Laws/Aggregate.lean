@@ -1206,4 +1206,414 @@ example {t : D.Ty} :
   agg_project_cols (D := D) (.scan ⟨"t", [t, t]⟩) (.cons (.there .here) .nil)
     (.keys (.cons .here .nil)) .nil
 
+/-! ## `agg_empty_values` -/
+
+/-- A grouped aggregate over an empty `VALUES` plan is unconditionally `Equiv` to
+empty `VALUES`: `γ[cols; aggs](∅) ≡ ∅`. -/
+theorem agg_empty_values {C : List (Constraint D)} {Γ : Ctx D} {s ks as : Schema D}
+    (cols : Cols s ks) (aggs : AggCalls D s as) :
+    Equiv C (Γ := Γ) (.aggregate (.values .nil) (.keys cols) aggs) (.values .nil) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel, eval, evalRows, Outcomes.bind_pure, evalGroupKeys,
+    Multiset.map_zero]
+  have h0 : ((0 : Bag D ks).map Row.key).Nodup := by simp only [Multiset.map_zero, Multiset.nodup_zero]
+  rw [distinctOutcomes_of_nodup h0, Outcomes.bind_pure, evalBagMap_zero]
+
+/-- Soundness of `aggEmptyValues`. -/
+theorem aggEmptyValues_sound {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : aggEmptyValues p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | aggregate p' grp aggs =>
+    cases p' with
+    | values rows =>
+      cases rows with
+      | nil =>
+        cases grp with
+        | keys cols =>
+          simp only [aggEmptyValues, Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          exact agg_empty_values cols aggs
+        | scalar => cases h
+      | cons _ _ => cases h
+    | _ => cases h
+  | _ => cases h
+
+/-- Concrete non-vacuity example for `agg_empty_values`. -/
+example {t : D.Ty} :
+    Equiv (D := D) (Γ := []) []
+      (.aggregate (.values (s := [t]) .nil) (.keys (.cons .here .nil)) .nil)
+      (.values .nil) :=
+  agg_empty_values (D := D) (.cons .here .nil) .nil
+
+/-! ## `agg_distinct_drop` -/
+
+private theorem row_key_get_of_row_key_eq {s : Schema D} {r₁ r₂ : Row D s}
+    (h : Row.key r₁ = Row.key r₂) :
+    ∀ {t : D.Ty} (c : Col s t),
+      (r₁.get c).map (D.gkey t) = (r₂.get c).map (D.gkey t) := by
+  intro t c
+  induction c with
+  | here =>
+    cases r₁; cases r₂
+    simp only [Row.key, HList.cons.injEq] at h
+    exact h.1
+  | there c ih =>
+    cases r₁; cases r₂
+    simp only [Row.key, HList.cons.injEq] at h
+    exact ih h.2
+
+private theorem row_key_select_of_row_key_eq {s : Schema D} {r₁ r₂ : Row D s}
+    (h : Row.key r₁ = Row.key r₂) :
+    {ts : Schema D} → (cols : Cols s ts) →
+    Row.key (r₁.select cols) = Row.key (r₂.select cols)
+  | [], .nil => rfl
+  | _ :: _, .cons c cs => by
+    simp only [Row.select, Row.key, HList.cons.injEq]
+    exact ⟨row_key_get_of_row_key_eq h c, row_key_select_of_row_key_eq h cs⟩
+
+private theorem row_select_eq_of_row_key_eq [LawfulDialect D] {s : Schema D}
+    {r₁ r₂ : Row D s} (h : Row.key r₁ = Row.key r₂) :
+    {ts : Schema D} → (cols : Cols s ts) → ts.all D.keyIsId = true →
+    r₁.select cols = r₂.select cols
+  | [], .nil, _ => rfl
+  | t :: ts, .cons c cs, hall => by
+    simp only [List.all_cons, Bool.and_eq_true] at hall
+    simp only [Row.select, HList.cons.injEq]
+    refine ⟨?_, row_select_eq_of_row_key_eq h cs hall.2⟩
+    have hget := row_key_get_of_row_key_eq h c
+    cases hx : r₁.get c <;> cases hy : r₂.get c <;>
+      simp only [hx, hy, Option.map_none, Option.map_some, Option.some.injEq] at hget
+    · rfl
+    · cases hget
+    · cases hget
+    · exact congrArg some (LawfulDialect.keyIsId_spec t hall.1 _ _ hget)
+
+private theorem evalAggCall_of_same_keys [LawfulDialect D] (env : D.Env)
+    {s : Schema D} {r : D.Ty} (c : AggCall D s r) (g₁ g₂ : Bag D s)
+    (hc : c.inputDupInsensitive = true)
+    (hkeys : ∀ k, k ∈ g₁.map Row.key ↔ k ∈ g₂.map Row.key) :
+    evalAggCall env c g₁ = evalAggCall env c g₂ := by
+  simp only [AggCall.inputDupInsensitive, Bool.and_eq_true, Bool.or_eq_true] at hc
+  obtain ⟨⟨hdup, hkey⟩, hflt⟩ := hc
+  have hflt_eq : ∀ {r₁ r₂ : Row D s}, Row.key r₁ = Row.key r₂ →
+      (match c.filter with
+       | none => true
+       | some col => truthOf (r₁.get col) == some true) =
+      (match c.filter with
+       | none => true
+       | some col => truthOf (r₂.get col) == some true) := by
+    intro r₁ r₂ hrk
+    cases hf : c.filter with
+    | none => rfl
+    | some col =>
+      simp only [hf, Option.isNone_some, Bool.false_eq_true, false_or] at hflt
+      have hget := row_key_get_of_row_key_eq hrk col
+      have hval : r₁.get col = r₂.get col := by
+        cases hx : r₁.get col <;> cases hy : r₂.get col <;>
+          simp only [hx, hy, Option.map_none, Option.map_some, Option.some.injEq] at hget
+        · rfl
+        · cases hget
+        · cases hget
+        · exact congrArg some (LawfulDialect.keyIsId_spec D.boolTy hflt _ _ hget)
+      dsimp only
+      rw [hval]
+  have hfg_mem : ∀ x : Row D c.args,
+      x ∈ (aggFilterBag c.filter g₁).map (·.select c.argCols) ↔
+      x ∈ (aggFilterBag c.filter g₂).map (·.select c.argCols) := by
+    intro x
+    constructor <;> intro hx
+    · obtain ⟨row, hrow, rfl⟩ := Multiset.mem_map.mp hx
+      have hrow1 : row ∈ g₁ ∧ (match c.filter with | none => true | some col => truthOf (row.get col) == some true) = true := by
+        cases hf : c.filter with
+        | none => simp only [aggFilterBag, hf] at hrow; exact ⟨hrow, rfl⟩
+        | some col => simp only [aggFilterBag, hf, Multiset.mem_filter] at hrow; exact hrow
+      have hk2 : Row.key row ∈ g₂.map Row.key := (hkeys _).mp (Multiset.mem_map_of_mem _ hrow1.1)
+      obtain ⟨row', hrow', hrk⟩ := Multiset.mem_map.mp hk2
+      refine Multiset.mem_map.mpr ⟨row', ?_, row_select_eq_of_row_key_eq hrk c.argCols hkey⟩
+      cases hf : c.filter with
+      | none => simp only [aggFilterBag]; exact hrow'
+      | some col =>
+        simp only [aggFilterBag, Multiset.mem_filter]
+        refine ⟨hrow', ?_⟩
+        have heq := hflt_eq hrk
+        simp only [hf] at heq hrow1
+        exact heq.trans hrow1.2
+    · obtain ⟨row, hrow, rfl⟩ := Multiset.mem_map.mp hx
+      have hrow2 : row ∈ g₂ ∧ (match c.filter with | none => true | some col => truthOf (row.get col) == some true) = true := by
+        cases hf : c.filter with
+        | none => simp only [aggFilterBag, hf] at hrow; exact ⟨hrow, rfl⟩
+        | some col => simp only [aggFilterBag, hf, Multiset.mem_filter] at hrow; exact hrow
+      have hk1 : Row.key row ∈ g₁.map Row.key := (hkeys _).mpr (Multiset.mem_map_of_mem _ hrow2.1)
+      obtain ⟨row', hrow', hrk⟩ := Multiset.mem_map.mp hk1
+      refine Multiset.mem_map.mpr ⟨row', ?_, row_select_eq_of_row_key_eq hrk c.argCols hkey⟩
+      cases hf : c.filter with
+      | none => simp only [aggFilterBag]; exact hrow'
+      | some col =>
+        simp only [aggFilterBag, Multiset.mem_filter]
+        refine ⟨hrow', ?_⟩
+        have heq := hflt_eq hrk
+        simp only [hf] at heq hrow2
+        exact heq.trans hrow2.2
+  have hmem_arg : ∀ (fg : Bag D s) (xs : List (Row D c.args)),
+      xs ∈ aggArgLists c fg →
+      ∀ x : Row D c.args, x ∈ xs ↔ x ∈ fg.map (·.select c.argCols) := by
+    intro fg xs hxs x
+    simp only [aggArgLists] at hxs
+    cases hd : c.distinct with
+    | false =>
+      simp only [hd, Bool.false_eq_true, ↓reduceIte, Set.mem_ofPred_eq] at hxs
+      obtain ⟨l, hbag, _, rfl⟩ := hxs
+      rw [← Multiset.mem_coe, ← Multiset.map_coe, hbag]
+    | true =>
+      simp only [hd, ↓reduceIte, Set.mem_ofPred_eq] at hxs
+      obtain ⟨l, _, _, hrep, rfl⟩ := hxs
+      constructor
+      · intro hx; exact hrep.1 x (Multiset.mem_coe.mpr hx)
+      · intro hx
+        obtain ⟨y, hy, hky⟩ := Multiset.mem_map.mp (hrep.2.2 x hx)
+        have heq := agg_row_key_injective hkey hky
+        subst heq
+        exact Multiset.mem_coe.mp hy
+  obtain ⟨xs₀, hxs₀⟩ := aggArgLists_nonempty c (aggFilterBag c.filter g₁)
+  obtain ⟨ys₀, hys₀⟩ := aggArgLists_nonempty c (aggFilterBag c.filter g₂)
+  ext o
+  simp only [evalAggCall, Set.mem_ofPred_eq]
+  constructor
+  · rintro ⟨xs, hxs, rfl⟩
+    refine ⟨ys₀, hys₀, ?_⟩
+    exact LawfulDialect.aggDupInsensitive_spec c.op hdup env xs ys₀ fun x =>
+      ((hmem_arg _ xs hxs x).trans (hfg_mem x)).trans (hmem_arg _ ys₀ hys₀ x).symm
+  · rintro ⟨ys, hys, rfl⟩
+    refine ⟨xs₀, hxs₀, ?_⟩
+    exact LawfulDialect.aggDupInsensitive_spec c.op hdup env ys xs₀ fun x =>
+      ((hmem_arg _ ys hys x).trans (hfg_mem x).symm).trans (hmem_arg _ xs₀ hxs₀ x).symm
+
+private theorem evalAggCalls_of_same_keys [LawfulDialect D] (env : D.Env) {s : Schema D} :
+    {as : Schema D} → (aggs : AggCalls D s as) → (g₁ g₂ : Bag D s) →
+    aggs.allInputDupInsensitive = true →
+    (∀ k, k ∈ g₁.map Row.key ↔ k ∈ g₂.map Row.key) →
+    evalAggCalls env aggs g₁ = evalAggCalls env aggs g₂
+  | _, .nil, _, _, _, _ => rfl
+  | _, .cons c cs, g₁, g₂, hall, hkeys => by
+    simp only [AggCalls.allInputDupInsensitive, Bool.and_eq_true] at hall
+    simp only [evalAggCalls,
+      evalAggCall_of_same_keys env c g₁ g₂ hall.1 hkeys,
+      evalAggCalls_of_same_keys env cs g₁ g₂ hall.2 hkeys]
+
+private theorem isDistinctRep_same_keys {s : Schema D} {b b' : Bag D s}
+    (hrep : IsDistinctRep b b') :
+    ∀ k, k ∈ b'.map Row.key ↔ k ∈ b.map Row.key := by
+  intro k
+  constructor
+  · intro hk
+    obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+    exact Multiset.mem_map_of_mem _ (hrep.1 r hr)
+  · intro hk
+    obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+    exact hrep.2.2 r hr
+
+private theorem isDistinctRep_filter_same_keys {s ks : Schema D} {b b' : Bag D s}
+    (hrep : IsDistinctRep b b') (cols : Cols s ks) (kv : Row D ks) :
+    ∀ k, k ∈ (b'.filter fun r => Row.key (r.select cols) == Row.key kv).map Row.key ↔
+         k ∈ (b.filter fun r => Row.key (r.select cols) == Row.key kv).map Row.key := by
+  intro k
+  constructor
+  · intro hk
+    obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+    obtain ⟨hr', hpred⟩ := Multiset.mem_filter.mp hr
+    exact Multiset.mem_map_of_mem _ (Multiset.mem_filter.mpr ⟨hrep.1 r hr', hpred⟩)
+  · intro hk
+    obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk
+    obtain ⟨hrb, hpred⟩ := Multiset.mem_filter.mp hr
+    obtain ⟨r', hr', hrk⟩ := Multiset.mem_map.mp (hrep.2.2 r hrb)
+    refine Multiset.mem_map.mpr ⟨r', Multiset.mem_filter.mpr ⟨hr', ?_⟩, hrk⟩
+    rw [row_key_select_of_row_key_eq hrk cols]
+    exact hpred
+
+private theorem distinctOutcomes_bind_map_select {s ks : Schema D} (b : Bag D s)
+    (cols : Cols s ks) :
+    (distinctOutcomes b).bind (fun b' => distinctOutcomes (b'.map (·.select cols))) =
+      distinctOutcomes (b.map (·.select cols)) := by
+  ext o
+  constructor
+  · intro ho
+    cases ho with
+    | inl herr => exact absurd herr.2 (error_not_mem_distinctOutcomes b)
+    | inr hok =>
+      obtain ⟨b', hb', hreps⟩ := hok
+      obtain ⟨r, hr, heq⟩ := hb'
+      cases heq
+      simp only [distinctOutcomes, Set.mem_ofPred_eq] at hreps
+      obtain ⟨reps, hrep2, rfl⟩ := hreps
+      refine ⟨reps, ?_, rfl⟩
+      refine ⟨?_, hrep2.2.1, ?_⟩
+      · intro kv hkv
+        obtain ⟨x, hx, rfl⟩ := Multiset.mem_map.mp (hrep2.1 kv hkv)
+        exact Multiset.mem_map_of_mem _ (hr.1 x hx)
+      · intro kv hkv
+        obtain ⟨x, hx, rfl⟩ := Multiset.mem_map.mp hkv
+        obtain ⟨y, hy, hyk⟩ := Multiset.mem_map.mp (hr.2.2 x hx)
+        rw [← row_key_select_of_row_key_eq hyk cols]
+        exact hrep2.2.2 (y.select cols) (Multiset.mem_map_of_mem _ hy)
+  · intro ho
+    simp only [distinctOutcomes, Set.mem_ofPred_eq] at ho
+    obtain ⟨reps, hreps, rfl⟩ := ho
+    -- Pick one witness row in `b` for each representative key row in `reps`.
+    have hw : ∀ kv : Row D ks, ∃ r : Row D s, kv ∈ reps → r ∈ b ∧ r.select cols = kv := by
+      intro kv
+      by_cases hkv : kv ∈ reps
+      · obtain ⟨r, hr, hsel⟩ := Multiset.mem_map.mp (hreps.1 kv hkv)
+        exact ⟨r, fun _ => ⟨hr, hsel⟩⟩
+      · exact ⟨Row.nulls s, fun h => absurd h hkv⟩
+    choose w hw using hw
+    let ws : Bag D s := reps.map w
+    have hws_sub : ∀ r ∈ ws, r ∈ b := by
+      intro r hr
+      obtain ⟨kv, hkv, rfl⟩ := Multiset.mem_map.mp hr
+      exact (hw kv hkv).1
+    have hws_nodup : (ws.map Row.key).Nodup := by
+      rw [Multiset.map_map]
+      have hinj : ∀ kv₁ ∈ reps, ∀ kv₂ ∈ reps,
+          Row.key (w kv₁) = Row.key (w kv₂) → Row.key kv₁ = Row.key kv₂ := by
+        intro kv₁ h₁ kv₂ h₂ heq
+        have hsel := row_key_select_of_row_key_eq heq cols
+        rw [(hw kv₁ h₁).2, (hw kv₂ h₂).2] at hsel
+        exact hsel
+      obtain ⟨l, rfl⟩ := Quotient.exists_rep reps
+      change (Multiset.map (Row.key ∘ w) (l : Bag D ks)).Nodup
+      have hnd : (l.map Row.key).Nodup := by
+        have h := hreps.2.1
+        change (Multiset.map Row.key (l : Bag D ks)).Nodup at h
+        rwa [Multiset.map_coe, Multiset.coe_nodup] at h
+      have hinj' : ∀ kv₁ ∈ l, ∀ kv₂ ∈ l,
+          Row.key (w kv₁) = Row.key (w kv₂) → Row.key kv₁ = Row.key kv₂ :=
+        fun kv₁ h₁ kv₂ h₂ => hinj kv₁ (Multiset.mem_coe.mpr h₁) kv₂ (Multiset.mem_coe.mpr h₂)
+      rw [Multiset.map_coe, Multiset.coe_nodup]
+      clear hreps hw hws_sub hinj ws
+      induction l with
+      | nil => exact List.nodup_nil
+      | cons a tl ih =>
+        simp only [List.map_cons, List.nodup_cons] at hnd ⊢
+        refine ⟨?_, ih hnd.2 (fun x hx y hy =>
+          hinj' x (List.mem_cons_of_mem _ hx) y (List.mem_cons_of_mem _ hy))⟩
+        intro hmem
+        obtain ⟨y, hy, hyk⟩ := List.mem_map.mp hmem
+        have hkeq := hinj' y (List.mem_cons_of_mem _ hy) a List.mem_cons_self hyk
+        exact hnd.1 (List.mem_map.mpr ⟨y, hy, hkeq⟩)
+    let P : Row D s → Prop := fun r => Row.key r ∉ ws.map Row.key
+    obtain ⟨rest, hrest⟩ := exists_isDistinctRep (b.filter P)
+    let b' : Bag D s := ws + rest
+    have hb'_rep : IsDistinctRep b b' := by
+      refine ⟨?_, ?_, ?_⟩
+      · intro r hr
+        rcases Multiset.mem_add.mp hr with h1 | h2
+        · exact hws_sub r h1
+        · exact (Multiset.mem_filter.mp (hrest.1 r h2)).1
+      · rw [Multiset.map_add, Multiset.nodup_add]
+        refine ⟨hws_nodup, hrest.2.1, Multiset.disjoint_left.mpr ?_⟩
+        intro k hk1 hk2
+        obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hk2
+        exact (Multiset.mem_filter.mp (hrest.1 r hr)).2 hk1
+      · intro r hr
+        by_cases hkr : Row.key r ∈ ws.map Row.key
+        · exact Multiset.mem_add.mpr (Or.inl hkr) |> fun h => by rwa [Multiset.map_add]
+        · have hmem : r ∈ b.filter P := Multiset.mem_filter.mpr ⟨hr, hkr⟩
+          rw [Multiset.map_add]
+          exact Multiset.mem_add.mpr (Or.inr (hrest.2.2 r hmem))
+    have hreps' : IsDistinctRep (b'.map (·.select cols)) reps := by
+      refine ⟨?_, hreps.2.1, ?_⟩
+      · intro kv hkv
+        refine Multiset.mem_map.mpr ⟨w kv, Multiset.mem_add.mpr (Or.inl (Multiset.mem_map_of_mem _ hkv)), (hw kv hkv).2⟩
+      · intro kv hkv
+        obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hkv
+        exact hreps.2.2 (r.select cols) (Multiset.mem_map_of_mem _ (hb'_rep.1 r hr))
+    exact Or.inr ⟨b', ⟨b', hb'_rep, rfl⟩, ⟨reps, hreps', rfl⟩⟩
+
+/-- Dropping `DISTINCT` beneath an `aggregate` when every aggregate call is
+duplicate-insensitive with injective argument (and filter) keys is
+unconditionally `Equiv`: `γ[grp; aggs](δ(p)) ≡ γ[grp; aggs](p)`. -/
+theorem agg_distinct_drop [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s ks as : Schema D} (p : Plan D Γ s) (grp : Group s ks) (aggs : AggCalls D s as)
+    (hall : aggs.allInputDupInsensitive = true) :
+    Equiv C (.aggregate (.distinct p) grp aggs) (.aggregate p grp aggs) := by
+  intro M _ ρ
+  simp only [Outcomes.Rel]
+  cases grp with
+  | scalar =>
+    simp only [eval, Outcomes.bind_assoc]
+    refine Outcomes.bind_congr_mem fun b _ => ?_
+    have hconst : ∀ b', .ok b' ∈ distinctOutcomes b →
+        Outcomes.map (fun av => ({av} : Bag D as)) (evalAggCalls M.env aggs b') =
+        Outcomes.map (fun av => ({av} : Bag D as)) (evalAggCalls M.env aggs b) := by
+      intro b' hb'
+      obtain ⟨_, hrep, heq⟩ := hb'
+      cases heq
+      rw [evalAggCalls_of_same_keys M.env aggs b' b hall (isDistinctRep_same_keys hrep)]
+    symm
+    obtain ⟨b₀, hb₀⟩ := exists_isDistinctRep b
+    exact (Outcomes.bind_congr_mem hconst).trans
+      (Outcomes.bind_const ⟨.ok b₀, ⟨b₀, hb₀, rfl⟩⟩ (error_not_mem_distinctOutcomes b))
+  | keys cols =>
+    simp only [eval, Outcomes.bind_assoc]
+    refine Outcomes.bind_congr_mem fun b _ => ?_
+    symm
+    have hstep : ∀ b', .ok b' ∈ distinctOutcomes b →
+        evalGroupKeys M.env cols aggs b' =
+        (distinctOutcomes (b'.map (·.select cols))).bind
+          (fun reps => evalBagMap reps fun kv =>
+            Outcomes.map (Row.append kv) (evalAggCalls M.env aggs
+              (b.filter fun r => Row.key (r.select cols) == Row.key kv))) := by
+      intro b' hb'
+      obtain ⟨_, hrep, heq⟩ := hb'
+      cases heq
+      simp only [evalGroupKeys]
+      refine Outcomes.bind_congr_mem fun reps _ => ?_
+      refine evalBagMap_congr fun kv _ => ?_
+      congr 1
+      exact evalAggCalls_of_same_keys M.env aggs _ _ hall
+        (isDistinctRep_filter_same_keys hrep cols kv)
+    calc (distinctOutcomes b).bind (evalGroupKeys M.env cols aggs)
+        = (distinctOutcomes b).bind (fun b' =>
+            (distinctOutcomes (b'.map (·.select cols))).bind
+              (fun reps => evalBagMap reps fun kv =>
+                Outcomes.map (Row.append kv) (evalAggCalls M.env aggs
+                  (b.filter fun r => Row.key (r.select cols) == Row.key kv)))) :=
+          Outcomes.bind_congr_mem hstep
+      _ = ((distinctOutcomes b).bind (fun b' => distinctOutcomes (b'.map (·.select cols)))).bind
+            (fun reps => evalBagMap reps fun kv =>
+              Outcomes.map (Row.append kv) (evalAggCalls M.env aggs
+                (b.filter fun r => Row.key (r.select cols) == Row.key kv))) := by
+          rw [Outcomes.bind_assoc]
+      _ = evalGroupKeys M.env cols aggs b := by
+          rw [distinctOutcomes_bind_map_select b cols]; rfl
+
+/-- Soundness of `aggDistinctDrop`. -/
+theorem aggDistinctDrop_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : aggDistinctDrop p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | aggregate p' grp aggs =>
+    cases p' with
+    | distinct p'' =>
+      simp only [aggDistinctDrop] at h
+      cases hall : aggs.allInputDupInsensitive with
+      | false => simp only [hall, Bool.false_eq_true, ↓reduceIte] at h; cases h
+      | true =>
+        simp only [hall, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact agg_distinct_drop p'' grp aggs hall
+    | _ => cases h
+  | _ => cases h
+
+/-- Concrete non-vacuity example for `agg_distinct_drop`. -/
+example [LawfulDialect D] {t : D.Ty} :
+    let tbl : Table D := ⟨"t", [t]⟩
+    Equiv (D := D) (Γ := []) []
+      (.aggregate (.distinct (.scan tbl)) (.keys (.cons .here .nil)) .nil)
+      (.aggregate (.scan tbl) (.keys (.cons .here .nil)) .nil) :=
+  agg_distinct_drop (D := D) (.scan ⟨"t", [t]⟩) (.keys (.cons .here .nil)) .nil rfl
+
 end Sqlemma

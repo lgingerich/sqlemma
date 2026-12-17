@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Analyses.Unique
 public import Sqlemma.Core.Subst
 public import Sqlemma.Rewrite.Rule
 
@@ -18,6 +19,12 @@ Computable rewrite rules for `Plan.window` (`SPEC.md` §6.5, §8.1, §12 M6.2):
   only input columns that belong to every `call.partitionBy` in `calls`,
   respects grouping keys, is deterministic, and `D.keyIsId D.boolTy = true`.
   Certifies `.equiv` when `calls.errorFree`, and `.refinesRemoveErr` otherwise.
+* `windowUniqueDropOrder C`: drops `ORDER BY` from window calls whose
+  `PARTITION BY` is a unique key of `p` under `C` (every partition has size 1).
+  Certifies `.equiv`.
+* `windowUniqueDropPartition C`: shrinks `PARTITION BY` on window calls when a
+  strictly smaller subset of `PARTITION BY` is already a unique key of `p` under
+  `C` (every partition remains a singleton). Certifies `.equiv`.
 
 Soundness proofs live in `Laws/Window.lean`.
 -/
@@ -101,6 +108,104 @@ def filterPushWindow : Rule D
         else none
       | none => none
     | none => none
+  | _, _, _ => none
+
+/-- Concatenate two `Cols` lists from the same input schema. -/
+def Cols.concat {s : Schema D} : {a b : Schema D} → Cols s a → Cols s b → Cols s (a ++ b)
+  | [], _, .nil, bs => bs
+  | _ :: _, _, .cons c cs, bs => .cons c (cs.concat bs)
+
+/-- Whether a window call has a non-empty `ORDER BY` that can be dropped because
+its `PARTITION BY` is a unique key of `p` under `C`. -/
+def WinCall.canDropOrder {Γ : Ctx D} {s : Schema D} {ret : D.Ty}
+    (p : Plan D Γ s) (C : List (Constraint D)) (call : WinCall D s ret) : Bool :=
+  !call.orderBy.isEmpty && p.uniqueKeys C call.partitionBy
+
+/-- Whether any window call in `calls` satisfies `canDropOrder p C`. -/
+def WinCalls.hasDroppableOrder {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (C : List (Constraint D)) : {ws : Schema D} → WinCalls D s ws → Bool
+  | _, .nil => false
+  | _, .cons c cs => c.canDropOrder p C || cs.hasDroppableOrder p C
+
+/-- Drop `orderBy` from every window call in `calls` whose `partitionBy` is a
+unique key of `p` under `C`. -/
+def WinCalls.dropUniqueOrder {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (C : List (Constraint D)) :
+    {ws : Schema D} → WinCalls D s ws → WinCalls D s ws
+  | _, .nil => .nil
+  | _, .cons c cs =>
+    let c' := if c.canDropOrder p C then { c with orderBy := [] } else c
+    .cons c' (cs.dropUniqueOrder p C)
+
+/-- Drop `ORDER BY` from window calls whose `PARTITION BY` is a unique key of
+`p` under `C` (every partition has cardinality at most 1). Unconditionally
+certifies `.equiv` (`windowUniqueDropOrder_sound`). -/
+def windowUniqueDropOrder (C : List (Constraint D)) : Rule D
+  | _, _, .window p calls =>
+    if calls.hasDroppableOrder p C then
+      some (.window p (calls.dropUniqueOrder p C), .equiv)
+    else none
+  | _, _, _ => none
+
+/-- Greedily drop redundant columns from `rest` (given already-kept columns
+`kept`) whenever the remaining columns still form a unique key of `p` under `C`. -/
+def Cols.shrinkUniqueAux {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (C : List (Constraint D)) :
+    {acc : Schema D} → Cols s acc → {rest : Schema D} → Cols s rest →
+    Σ pks' : Schema D, Cols s pks'
+  | acc, kept, [], .nil => ⟨acc, kept⟩
+  | _, kept, _ :: _, .cons c cs =>
+    if p.uniqueKeys C (kept.concat cs) then
+      Cols.shrinkUniqueAux p C kept cs
+    else
+      Cols.shrinkUniqueAux p C (kept.concat (.cons c .nil)) cs
+
+/-- Shrink `cols` to a minimal subset that is still a unique key of `p` under `C`,
+when `p.uniqueKeys C cols = true`. Returns the original `cols` unchanged if not
+unique. -/
+def Cols.shrinkUnique {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (C : List (Constraint D)) {pks : Schema D} (cols : Cols s pks) :
+    Σ pks' : Schema D, Cols s pks' :=
+  if p.uniqueKeys C cols then Cols.shrinkUniqueAux p C .nil cols
+  else ⟨pks, cols⟩
+
+/-- Whether `call.partitionBy` can be strictly shrunk while remaining a unique
+key of `p` under `C`. -/
+def WinCall.canShrinkPartition {Γ : Ctx D} {s : Schema D} {ret : D.Ty}
+    (p : Plan D Γ s) (C : List (Constraint D)) (call : WinCall D s ret) : Bool :=
+  let shrunk := call.partitionBy.shrinkUnique p C
+  p.uniqueKeys C call.partitionBy && p.uniqueKeys C shrunk.2 &&
+    shrunk.1.length < call.partSchema.length
+
+/-- Whether any window call in `calls` satisfies `canShrinkPartition p C`. -/
+def WinCalls.hasShrinkablePartition {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (C : List (Constraint D)) : {ws : Schema D} → WinCalls D s ws → Bool
+  | _, .nil => false
+  | _, .cons c cs => c.canShrinkPartition p C || cs.hasShrinkablePartition p C
+
+/-- Shrink `partitionBy` on every window call in `calls` that satisfies
+`canShrinkPartition p C`. -/
+def WinCalls.shrinkUniquePartition {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (C : List (Constraint D)) :
+    {ws : Schema D} → WinCalls D s ws → WinCalls D s ws
+  | _, .nil => .nil
+  | _, .cons c cs =>
+    let c' :=
+      if c.canShrinkPartition p C then
+        let shrunk := c.partitionBy.shrinkUnique p C
+        { c with partSchema := shrunk.1, partitionBy := shrunk.2 }
+      else c
+    .cons c' (cs.shrinkUniquePartition p C)
+
+/-- Shrink redundant `PARTITION BY` columns from window calls when a strictly
+smaller subset is already a unique key of `p` under `C` (every partition remains
+a singleton). Unconditionally certifies `.equiv`
+(`windowUniqueDropPartition_sound`). -/
+def windowUniqueDropPartition (C : List (Constraint D)) : Rule D
+  | _, _, .window p calls =>
+    if calls.hasShrinkablePartition p C then
+      some (.window p (calls.shrinkUniquePartition p C), .equiv)
+    else none
   | _, _, _ => none
 
 end Sqlemma

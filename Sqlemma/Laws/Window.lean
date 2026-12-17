@@ -2,6 +2,7 @@ module
 
 public import Sqlemma.Analyses.ErrorFreeSound
 public import Sqlemma.Analyses.KeysSound
+public import Sqlemma.Analyses.UniqueSound
 public import Sqlemma.Core.Bag
 public import Sqlemma.Core.BagFilter
 public import Sqlemma.Core.JoinRows
@@ -1788,6 +1789,280 @@ example [LawfulDialect D] (u : D.Ty) (hbool : D.keyIsId D.boolTy = true) :
     (WinCalls.errorFree_sound rfl)
 
 end Examples
+
+/-! ## `window_unique_drop_order` and `window_unique_drop_partition` -/
+
+/-- On a singleton partition `[x]`, `evalWinPart` depends only on `call.fn` and
+`call.frame` (independent of `call.orderBy` and `call.partitionBy`). -/
+private theorem evalWinPart_singleton (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (c₁ c₂ : WinCall D s ret) (hfn : c₁.fn = c₂.fn) (hframe : c₁.frame = c₂.frame)
+    (x : Nat × Row D s) :
+    evalWinPart env c₁ [x] = evalWinPart env c₂ [x] := by
+  have hsorted : ∀ (l : List (Nat × Row D s)),
+      (l : Multiset (Nat × Row D s)) = ([x] : Multiset (Nat × Row D s)) ↔ l = [x] := by
+    intro l
+    constructor
+    · intro h
+      have hlen : l.length = 1 := by
+        simpa only [Multiset.coe_card, List.length_singleton] using congrArg Multiset.card h
+      cases l with
+      | nil => simp only [List.length_nil] at hlen; omega
+      | cons a tl =>
+        cases tl with
+        | nil =>
+          have hmem : a ∈ ([x] : List (Nat × Row D s)) := by
+            rw [← Multiset.mem_coe, ← h, Multiset.mem_coe]; exact List.mem_cons_self
+          simp only [List.mem_singleton] at hmem
+          subst hmem; rfl
+        | cons _ _ => simp only [List.length_cons] at hlen; omega
+    · rintro rfl; rfl
+  ext o
+  simp only [evalWinPart, Set.mem_ofPred_eq, hsorted]
+  constructor
+  · rintro ⟨_, rfl, _, rfl⟩
+    refine ⟨[x], rfl, List.pairwise_singleton _ _, ?_⟩
+    simp only [evalWinPartition, groupPeerRuns, groupPeerRunsAux, List.reverse_singleton,
+      evalWinPartition.evalRuns, evalWinPartition.evalRun, hfn, hframe]
+  · rintro ⟨_, rfl, _, rfl⟩
+    refine ⟨[x], rfl, List.pairwise_singleton _ _, ?_⟩
+    simp only [evalWinPartition, groupPeerRuns, groupPeerRunsAux, List.reverse_singleton,
+      evalWinPartition.evalRuns, evalWinPartition.evalRun, hfn, hframe]
+
+private theorem list_filter_eq_singleton_of_nodup_map {α β : Type} [BEq β] [LawfulBEq β]
+    (f : α → β) :
+    ∀ {xs : List α}, (xs.map f).Nodup → ∀ {a : α}, a ∈ xs →
+      xs.filter (fun x => f x == f a) = [a]
+  | [], _, _, ha => nomatch ha
+  | x :: xs, hnd, a, ha => by
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    rcases List.mem_cons.mp ha with rfl | hmem
+    · rw [List.filter_cons_of_pos (p := fun x => f x == f a) (beq_self_eq_true _)]
+      simp only [List.cons.injEq, true_and]
+      rw [List.filter_eq_nil_iff]
+      intro y hy hfy
+      exact hnd.1 (List.mem_map.mpr ⟨y, hy, eq_of_beq hfy⟩)
+    · have hne : (f x == f a) = false := by
+        simp only [beq_eq_false_iff_ne]
+        intro hfx
+        exact hnd.1 (List.mem_map.mpr ⟨a, hmem, hfx.symm⟩)
+      rw [List.filter_cons_of_neg (p := fun x => f x == f a)
+        (by simp only [hne, Bool.false_eq_true, not_false_eq_true])]
+      exact list_filter_eq_singleton_of_nodup_map f hnd.2 hmem
+
+private theorem eraseDupsBy_loop_of_nodup {α : Type} [BEq α] [LawfulBEq α] :
+    ∀ (xs acc : List α), xs.Nodup → (∀ x ∈ xs, x ∉ acc) →
+      List.eraseDupsBy.loop (fun a b => a == b) xs acc = acc.reverse ++ xs
+  | [], acc, _, _ => by simp only [List.eraseDupsBy.loop, List.append_nil]
+  | x :: xs, acc, hnd, hdisj => by
+    simp only [List.nodup_cons] at hnd
+    have hnot : (acc.any fun b => x == b) = false := by
+      simp only [List.any_eq_false]
+      intro b hb heq
+      exact hdisj x List.mem_cons_self (eq_of_beq heq ▸ hb)
+    simp only [List.eraseDupsBy.loop, hnot]
+    rw [eraseDupsBy_loop_of_nodup xs (x :: acc) hnd.2 fun y hy hmem => by
+      rcases List.mem_cons.mp hmem with rfl | hacc
+      · exact hnd.1 hy
+      · exact hdisj y (List.mem_cons_of_mem _ hy) hacc]
+    simp only [List.reverse_cons, List.append_assoc, List.singleton_append]
+
+private theorem list_eraseDupsBy_eq_self {α : Type} [BEq α] [LawfulBEq α]
+    {xs : List α} (hnd : xs.Nodup) : xs.eraseDups = xs := by
+  simpa only [List.eraseDups, List.eraseDupsBy, List.reverse_nil, List.nil_append] using
+    eraseDupsBy_loop_of_nodup xs [] hnd (fun _ _ h => nomatch h)
+
+private theorem evalListMap_map {α β γ : Type} (f : α → β) (g : β → Outcomes γ) :
+    ∀ xs : List α, evalListMap (xs.map f) g = evalListMap xs (fun x => g (f x))
+  | [] => rfl
+  | x :: xs => by
+    simp only [List.map_cons, evalListMap, evalListMap_map f g xs]
+
+private theorem evalListMap_congr_mem {α β : Type} {f g : α → Outcomes β} :
+    ∀ {xs : List α}, (∀ x ∈ xs, f x = g x) → evalListMap xs f = evalListMap xs g
+  | [], _ => rfl
+  | x :: xs, h => by
+    simp only [evalListMap, h x List.mem_cons_self,
+      evalListMap_congr_mem (fun y hy => h y (List.mem_cons_of_mem _ hy))]
+
+/-- When `call.partitionBy` is a unique key on `b`, `evalWinCall` evaluates
+each row of `indexed` as a singleton partition `[x]`. -/
+private theorem evalWinCall_of_uniqueOn (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) {b : Bag D s} {indexed : List (Nat × Row D s)}
+    (hidx : (indexed.map Prod.snd : Bag D s) = b)
+    (huniq : (b.map fun r => Row.key (r.select call.partitionBy)).Nodup) :
+    evalWinCall env call indexed =
+      (evalListMap indexed fun x => evalWinPart env call [x]).map fun parts =>
+        attachWinCol indexed parts.flatten := by
+  have hnd : (indexed.map fun (_, r) => Row.key (r.select call.partitionBy)).Nodup := by
+    have h1 : (b.map (fun r => Row.key (r.select call.partitionBy))).Nodup := huniq
+    rw [← hidx, Multiset.map_coe, Multiset.coe_nodup, List.map_map] at h1
+    exact h1
+  simp only [evalWinCall]
+  have herase : (indexed.map fun (_, r) => Row.key (r.select call.partitionBy)).eraseDups =
+      indexed.map fun (_, r) => Row.key (r.select call.partitionBy) :=
+    list_eraseDupsBy_eq_self hnd
+  rw [herase, evalListMap_map]
+  congr 1
+  refine evalListMap_congr_mem fun x hx => ?_
+  have hflt := list_filter_eq_singleton_of_nodup_map
+    (fun (p : Nat × Row D s) => Row.key (p.2.select call.partitionBy)) hnd hx
+  rw [hflt]
+
+/-- If both `c₁.partitionBy` and `c₂.partitionBy` are unique keys on `b`, and
+`c₁` and `c₂` have the same `fn` and `frame`, then they have identical
+`evalWinCall` outcomes on any `indexed` presentation of `b`. -/
+private theorem evalWinCall_eq_of_uniqueOn (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (c₁ c₂ : WinCall D s ret) {b : Bag D s} {indexed : List (Nat × Row D s)}
+    (hidx : (indexed.map Prod.snd : Bag D s) = b)
+    (huniq₁ : (b.map fun r => Row.key (r.select c₁.partitionBy)).Nodup)
+    (huniq₂ : (b.map fun r => Row.key (r.select c₂.partitionBy)).Nodup)
+    (hfn : c₁.fn = c₂.fn) (hframe : c₁.frame = c₂.frame) :
+    evalWinCall env c₁ indexed = evalWinCall env c₂ indexed := by
+  rw [evalWinCall_of_uniqueOn env c₁ hidx huniq₁,
+      evalWinCall_of_uniqueOn env c₂ hidx huniq₂]
+  congr 1
+  exact evalListMap_congr_mem fun x _ => evalWinPart_singleton env c₁ c₂ hfn hframe x
+
+private theorem evalWinCalls_dropUniqueOrder [LawfulDialect D] (env : D.Env)
+    {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    {M : Model D} (hM : M ⊨ C) {ρ : Valuation D Γ}
+    (p : Plan D Γ s) {b : Bag D s} (hb : .ok b ∈ eval M ρ p)
+    {indexed : List (Nat × Row D s)} (hidx : (indexed.map Prod.snd : Bag D s) = b) :
+    {ws : Schema D} → (calls : WinCalls D s ws) →
+    evalWinCalls env indexed calls = evalWinCalls env indexed (calls.dropUniqueOrder p C)
+  | _, .nil => rfl
+  | _, .cons c cs => by
+    simp only [WinCalls.dropUniqueOrder, evalWinCalls,
+      evalWinCalls_dropUniqueOrder env hM p hb hidx cs]
+    cases hc : c.canDropOrder p C with
+    | false => simp only [Bool.false_eq_true, ↓reduceIte]
+    | true =>
+      simp only [↓reduceIte]
+      simp only [WinCall.canDropOrder, Bool.and_eq_true] at hc
+      have huniq : (b.map fun r => Row.key (r.select c.partitionBy)).Nodup :=
+        Plan.uniqueKeys_sound hc.2 M hM ρ b hb
+      rw [evalWinCall_eq_of_uniqueOn env c { c with orderBy := [] } hidx huniq huniq rfl rfl]
+
+/-- Dropping `ORDER BY` on window calls whose `PARTITION BY` is a unique key of
+`p` under `C` is unconditionally `Equiv`. -/
+theorem window_unique_drop_order [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s ws : Schema D} (p : Plan D Γ s) (calls : WinCalls D s ws) :
+    Equiv C (.window p calls) (.window p (calls.dropUniqueOrder p C)) := by
+  intro M hM ρ
+  simp only [Outcomes.Rel, eval]
+  refine Outcomes.bind_congr_mem fun b hb => ?_
+  ext o
+  simp only [overLists, Set.mem_ofPred_eq]
+  constructor <;> rintro ⟨xs, hxs, ho⟩ <;> refine ⟨xs, hxs, ?_⟩
+  · have hidx : ((enumRows xs).map Prod.snd : Bag D s) = b := by
+      rw [enumRows_map_snd]; exact hxs
+    rwa [← evalWinCalls_dropUniqueOrder M.env hM p hb hidx calls] at ho
+  · have hidx : ((enumRows xs).map Prod.snd : Bag D s) = b := by
+      rw [enumRows_map_snd]; exact hxs
+    rwa [evalWinCalls_dropUniqueOrder M.env hM p hb hidx calls] at ho
+
+/-- Soundness of `windowUniqueDropOrder`. -/
+theorem windowUniqueDropOrder_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : windowUniqueDropOrder C p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | window p' calls =>
+    simp only [windowUniqueDropOrder] at h
+    cases hd : calls.hasDroppableOrder p' C with
+    | false => simp only [hd, Bool.false_eq_true, ↓reduceIte] at h; cases h
+    | true =>
+      simp only [hd, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact window_unique_drop_order p' calls
+  | _ => cases h
+
+private theorem evalWinCalls_shrinkUniquePartition [LawfulDialect D] (env : D.Env)
+    {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
+    {M : Model D} (hM : M ⊨ C) {ρ : Valuation D Γ}
+    (p : Plan D Γ s) {b : Bag D s} (hb : .ok b ∈ eval M ρ p)
+    {indexed : List (Nat × Row D s)} (hidx : (indexed.map Prod.snd : Bag D s) = b) :
+    {ws : Schema D} → (calls : WinCalls D s ws) →
+    evalWinCalls env indexed calls = evalWinCalls env indexed (calls.shrinkUniquePartition p C)
+  | _, .nil => rfl
+  | _, .cons c cs => by
+    simp only [WinCalls.shrinkUniquePartition, evalWinCalls,
+      evalWinCalls_shrinkUniquePartition env hM p hb hidx cs]
+    cases hc : c.canShrinkPartition p C with
+    | false => simp only [Bool.false_eq_true, ↓reduceIte]
+    | true =>
+      simp only [↓reduceIte]
+      simp only [WinCall.canShrinkPartition, Bool.and_eq_true] at hc
+      have huniq₁ : (b.map fun r => Row.key (r.select c.partitionBy)).Nodup :=
+        Plan.uniqueKeys_sound hc.1.1 M hM ρ b hb
+      have huniq₂ : (b.map fun r => Row.key (r.select (c.partitionBy.shrinkUnique p C).2)).Nodup :=
+        Plan.uniqueKeys_sound hc.1.2 M hM ρ b hb
+      rw [evalWinCall_eq_of_uniqueOn env c
+        { c with partSchema := (c.partitionBy.shrinkUnique p C).1,
+                 partitionBy := (c.partitionBy.shrinkUnique p C).2 }
+        hidx huniq₁ huniq₂ rfl rfl]
+
+/-- Shrinking redundant `PARTITION BY` columns on window calls when a strictly
+smaller subset is already a unique key of `p` under `C` is unconditionally
+`Equiv`. -/
+theorem window_unique_drop_partition [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s ws : Schema D} (p : Plan D Γ s) (calls : WinCalls D s ws) :
+    Equiv C (.window p calls) (.window p (calls.shrinkUniquePartition p C)) := by
+  intro M hM ρ
+  simp only [Outcomes.Rel, eval]
+  refine Outcomes.bind_congr_mem fun b hb => ?_
+  ext o
+  simp only [overLists, Set.mem_ofPred_eq]
+  constructor <;> rintro ⟨xs, hxs, ho⟩ <;> refine ⟨xs, hxs, ?_⟩
+  · have hidx : ((enumRows xs).map Prod.snd : Bag D s) = b := by
+      rw [enumRows_map_snd]; exact hxs
+    rwa [← evalWinCalls_shrinkUniquePartition M.env hM p hb hidx calls] at ho
+  · have hidx : ((enumRows xs).map Prod.snd : Bag D s) = b := by
+      rw [enumRows_map_snd]; exact hxs
+    rwa [evalWinCalls_shrinkUniquePartition M.env hM p hb hidx calls] at ho
+
+/-- Soundness of `windowUniqueDropPartition`. -/
+theorem windowUniqueDropPartition_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : windowUniqueDropPartition C p = some (q, g)) :
+    Rel g C p q := by
+  cases p with
+  | window p' calls =>
+    simp only [windowUniqueDropPartition] at h
+    cases hd : calls.hasShrinkablePartition p' C with
+    | false => simp only [hd, Bool.false_eq_true, ↓reduceIte] at h; cases h
+    | true =>
+      simp only [hd, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact window_unique_drop_partition p' calls
+  | _ => cases h
+
+/-- Concrete non-vacuity example for `window_unique_drop_order`: on a table with
+a unique key on col 0, `ORDER BY col 1` inside `OVER (PARTITION BY col 0 ORDER BY col 1)`
+drops cleanly. -/
+example [LawfulDialect D] (u : D.Ty) :
+    let t : Table D := ⟨"t", [u, u]⟩
+    let C : List (Constraint D) := [.unique t (.cons .here .nil) false]
+    let call : WinCall D [u, u] D.rankTy :=
+      ⟨.rowNumber, [u], .cons .here .nil, [⟨u, .there .here, true, false⟩],
+        .rows .unboundedPreceding .currentRow⟩
+    Equiv (Γ := []) C
+      (.window (.scan t) (.cons call .nil))
+      (.window (.scan t) ((WinCalls.cons call .nil).dropUniqueOrder (Plan.scan (Γ := []) t) C)) :=
+  window_unique_drop_order (.scan ⟨"t", [u, u]⟩) _
+
+/-- Concrete non-vacuity example for `window_unique_drop_partition`: on a table
+with a unique key on col 0, `PARTITION BY col 0, col 1` shrinks to `PARTITION BY col 0`. -/
+example [LawfulDialect D] (u : D.Ty) :
+    let t : Table D := ⟨"t", [u, u]⟩
+    let C : List (Constraint D) := [.unique t (.cons .here .nil) false]
+    let call : WinCall D [u, u] D.rankTy :=
+      ⟨.rowNumber, [u, u], .cons .here (.cons (.there .here) .nil), [],
+        .rows .unboundedPreceding .currentRow⟩
+    Equiv (Γ := []) C
+      (.window (.scan t) (.cons call .nil))
+      (.window (.scan t) ((WinCalls.cons call .nil).shrinkUniquePartition (Plan.scan (Γ := []) t) C)) :=
+  window_unique_drop_partition (.scan ⟨"t", [u, u]⟩) _
 
 end Sqlemma
 

@@ -300,11 +300,14 @@ theorem catalogLookup_sound [LawfulDialect D] {C : List (Constraint D)} {name : 
   catalog_sound e (List.mem_of_find?_eq_some hl) h
 
 private theorem verifyTraceAux_sound [LawfulDialect D] {C : List (Constraint D)}
+    {table : List (CatalogEntry D)}
+    (htable : ∀ e ∈ table, ∀ {Γ : Ctx D} {s : Schema D} {p q : Plan D Γ s} {g : Guarantee},
+      e.rule p = some (q, g) → Rel g C p q)
     {Γ : Ctx D} {s : Schema D} {after : Plan D Γ s} :
     ∀ (steps : List (Path × String)) (idx : Nat) (accG : Guarantee)
       (orig cur : Plan D Γ s) (g : Guarantee),
       Rel accG C orig cur →
-      verifyTraceAux C after idx accG cur steps = .certified g →
+      verifyTraceAux table after idx accG cur steps = .certified g →
       Rel g C orig after
   | [], idx, accG, orig, cur, g, hacc, h => by
     simp only [verifyTraceAux] at h
@@ -316,7 +319,7 @@ private theorem verifyTraceAux_sound [LawfulDialect D] {C : List (Constraint D)}
     · cases h
   | (path, ruleName) :: rest, idx, accG, orig, cur, g, hacc, h => by
     simp only [verifyTraceAux] at h
-    cases hlk : catalogLookup C ruleName with
+    cases hlk : table.find? fun e => e.name == ruleName with
     | none => rw [hlk] at h; cases h
     | some entry =>
       rw [hlk] at h
@@ -325,8 +328,8 @@ private theorem verifyTraceAux_sound [LawfulDialect D] {C : List (Constraint D)}
       | applied next gStep =>
         rw [happ] at h
         have hstep : Rel gStep C cur next :=
-          applyAt_sound (fun hr => catalogLookup_sound hlk hr) path happ
-        exact verifyTraceAux_sound rest (idx + 1) (accG.weaker gStep) orig next g
+          applyAt_sound (fun hr => htable entry (List.mem_of_find?_eq_some hlk) hr) path happ
+        exact verifyTraceAux_sound htable rest (idx + 1) (accG.weaker gStep) orig next g
           (Rel.weaker hacc hstep) h
       | noMatch => rw [happ] at h; cases h
       | badPath => rw [happ] at h; cases h
@@ -338,7 +341,8 @@ theorem verifyTrace_sound [LawfulDialect D] {C : List (Constraint D)}
     {before after : Plan D Γ s} {g : Guarantee}
     (h : verifyTrace C steps before after = .certified g) :
     Rel g C before after :=
-  verifyTraceAux_sound steps 0 .equiv before before g (Rel.refl .equiv C before) h
+  verifyTraceAux_sound (fun e he => catalog_sound e he) steps 0 .equiv before before g
+    (Rel.refl .equiv C before) h
 
 /-- Every 1-step rewrite move returned by `expandAt C groups path p` satisfies
 its certified guarantee under constraints `C`. -/

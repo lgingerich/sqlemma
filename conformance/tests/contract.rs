@@ -1701,3 +1701,339 @@ fn opaque_scalar_fn_and_regexp_replace_check_equiv() {
     let ueq = runner.check_equiv(&ua, &ub, &[], 50).unwrap();
     assert!(matches!(ueq, EquivOutcome::Equal { .. }));
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn equiv_search_differential_fuzz() {
+    use conformance::frontend::{Catalog, Column, Edit, parse_statement, query_of};
+
+    let mut runner = runner_with(None);
+    let mut cat = Catalog::default();
+    let int4 = |n| RawExpr::Lit(Literal::Int4(n));
+    let null_i4 = || RawExpr::Null(());
+
+    let add_table =
+        |runner: &mut Runner, cat: &mut Catalog, name: &str, rows: Vec<Vec<RawExpr>>| {
+            runner
+                .apply(&Change::CreateTable {
+                    name: name.into(),
+                    columns: vec![TypeName::Int4, TypeName::Int4, TypeName::Text],
+                })
+                .unwrap();
+            runner
+                .apply(&Change::Insert {
+                    table: name.into(),
+                    columns: vec![0, 1, 2],
+                    query: query(RawPlan::Values { arity: 3, rows }, 3),
+                })
+                .unwrap();
+            cat.apply(Edit::CreateTable(
+                name.into(),
+                vec![
+                    Column {
+                        name: "id".into(),
+                        ty: TypeName::Int4,
+                        char_limit: None,
+                        numeric_mod: None,
+                    },
+                    Column {
+                        name: "v".into(),
+                        ty: TypeName::Int4,
+                        char_limit: None,
+                        numeric_mod: None,
+                    },
+                    Column {
+                        name: "tag".into(),
+                        ty: TypeName::Text,
+                        char_limit: None,
+                        numeric_mod: None,
+                    },
+                ],
+            ));
+        };
+
+    // Populate with NULLs, duplicates, zeros, and negative numbers.
+    add_table(
+        &mut runner,
+        &mut cat,
+        "a",
+        vec![
+            vec![int4(1), int4(10), text("x")],
+            vec![int4(1), int4(10), text("x")],
+            vec![int4(2), null_i4(), text("y")],
+            vec![null_i4(), int4(0), text("z")],
+            vec![int4(-1), int4(30), text("x")],
+        ],
+    );
+    add_table(
+        &mut runner,
+        &mut cat,
+        "b",
+        vec![
+            vec![int4(1), int4(100), text("x")],
+            vec![int4(2), int4(200), text("y")],
+            vec![int4(3), null_i4(), text("w")],
+        ],
+    );
+    add_table(
+        &mut runner,
+        &mut cat,
+        "c",
+        vec![
+            vec![int4(1), int4(7), text("x")],
+            vec![int4(2), int4(8), text("y")],
+            vec![int4(-1), int4(9), text("x")],
+        ],
+    );
+
+    let uniq_b = vec![RawConstraint::Unique {
+        table: "b".into(),
+        cols: vec![0],
+        nulls_not_distinct: true,
+    }];
+
+    // (name, sql_a, sql_b, constraints, expect_equal)
+    let cases: Vec<(&str, &str, &str, Vec<RawConstraint>, bool)> = vec![
+        (
+            "case_is_null_to_coalesce",
+            "SELECT CASE WHEN v IS NULL THEN 0 ELSE v END FROM a",
+            "SELECT COALESCE(v, 0) FROM a",
+            vec![],
+            true,
+        ),
+        (
+            "case_not_is_null_to_coalesce",
+            "SELECT CASE WHEN NOT (v IS NULL) THEN v ELSE id END FROM a",
+            "SELECT COALESCE(v, id) FROM a",
+            vec![],
+            true,
+        ),
+        (
+            "case_nullif_self",
+            "SELECT CASE WHEN v = v THEN NULL ELSE v END FROM a",
+            "SELECT CAST(NULL AS INT4) FROM a",
+            vec![],
+            true,
+        ),
+        (
+            "case_nested_same_cond",
+            "SELECT CASE WHEN id = 1 THEN CASE WHEN id = 1 THEN v ELSE 99 END ELSE 0 END FROM a",
+            "SELECT CASE WHEN id = 1 THEN v ELSE 0 END FROM a",
+            vec![],
+            true,
+        ),
+        (
+            "case_not_nonnull_cond",
+            "SELECT CASE WHEN NOT (id IS NOT DISTINCT FROM 1) THEN 0 ELSE v END FROM a",
+            "SELECT CASE WHEN id IS NOT DISTINCT FROM 1 THEN v ELSE 0 END FROM a",
+            vec![],
+            true,
+        ),
+        (
+            "agg_distinct_drop_keys_only",
+            "SELECT id FROM (SELECT DISTINCT id, v FROM a) s GROUP BY id",
+            "SELECT id FROM a GROUP BY id",
+            vec![],
+            true,
+        ),
+        (
+            "agg_distinct_drop_min_max",
+            "SELECT id, MIN(v), MAX(v) FROM (SELECT DISTINCT id, v FROM a) s GROUP BY id",
+            "SELECT id, MIN(v), MAX(v) FROM a GROUP BY id",
+            vec![],
+            true,
+        ),
+        (
+            "agg_distinct_count_not_equiv",
+            "SELECT id, COUNT(*) FROM (SELECT DISTINCT id, v FROM a) s GROUP BY id",
+            "SELECT id, COUNT(*) FROM a GROUP BY id",
+            vec![],
+            false,
+        ),
+        (
+            "window_unique_drop_order",
+            "SELECT id, SUM(v) OVER (PARTITION BY id ORDER BY v DESC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM b",
+            "SELECT id, SUM(v) OVER (PARTITION BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM b",
+            uniq_b.clone(),
+            true,
+        ),
+        (
+            "window_nonunique_order_not_equiv",
+            "SELECT id, ROW_NUMBER() OVER (PARTITION BY id ORDER BY v DESC) FROM a",
+            "SELECT id, ROW_NUMBER() OVER (PARTITION BY id) FROM a",
+            vec![],
+            false,
+        ),
+        (
+            "three_way_join_reorder",
+            "SELECT a.id, c.v FROM (a INNER JOIN b ON a.id = b.id) INNER JOIN c ON b.id = c.id WHERE a.v > 0",
+            "SELECT a.id, c.v FROM c INNER JOIN (b INNER JOIN a ON b.id = a.id) ON c.id = b.id WHERE a.v > 0",
+            vec![],
+            true,
+        ),
+        (
+            "left_join_left_filter_push",
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.id WHERE a.id > 0",
+            "SELECT s.id, b.v FROM (SELECT * FROM a WHERE id > 0) s LEFT JOIN b ON s.id = b.id",
+            vec![],
+            true,
+        ),
+        (
+            "left_join_right_filter_not_equiv_to_on",
+            "SELECT a.id, b.v FROM a LEFT JOIN b ON a.id = b.id WHERE b.v > 100",
+            "SELECT a.id, b.v FROM a LEFT JOIN (SELECT * FROM b WHERE v > 100) b ON a.id = b.id",
+            vec![],
+            false,
+        ),
+        (
+            "cte_inline_and_filter_push",
+            "WITH s AS (SELECT id, v FROM a) SELECT id FROM s WHERE v = 10",
+            "SELECT id FROM a WHERE v = 10",
+            vec![],
+            true,
+        ),
+        (
+            "union_comm_and_dedup",
+            "SELECT id FROM a UNION SELECT id FROM b",
+            "SELECT id FROM b UNION SELECT id FROM a",
+            vec![],
+            true,
+        ),
+        (
+            "case_nullable_not_cond_not_equiv",
+            "SELECT CASE WHEN NOT (v = 10) THEN 1 ELSE 2 END FROM a",
+            "SELECT CASE WHEN v = 10 THEN 2 ELSE 1 END FROM a",
+            vec![],
+            false,
+        ),
+    ];
+
+    for (name, sql_a, sql_b, constraints, expect_equal) in cases {
+        let qa = query_of(&cat, &parse_statement(sql_a).unwrap()).unwrap();
+        let qb = query_of(&cat, &parse_statement(sql_b).unwrap()).unwrap();
+        let verdict = runner.check_equiv(&qa, &qb, &constraints, 50).unwrap();
+        let is_equal = matches!(verdict, EquivOutcome::Equal { .. });
+        assert_eq!(
+            is_equal, expect_equal,
+            "case `{name}`: expected equal={expect_equal}, got {verdict:?}"
+        );
+        // Differential oracle: every certified `Equal` pair MUST produce identical bags on `exec`.
+        if is_equal {
+            let mut ra = runner.query(&qa).unwrap();
+            let mut rb = runner.query(&qb).unwrap();
+            ra.rows
+                .sort_by(|x, y| format!("{x:?}").cmp(&format!("{y:?}")));
+            rb.rows
+                .sort_by(|x, y| format!("{x:?}").cmp(&format!("{y:?}")));
+            assert_eq!(
+                ra.rows, rb.rows,
+                "SOUNDNESS VIOLATION on `{name}`: check_equiv certified Equal but exec differed!"
+            );
+        }
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn equiv_search_deep_joins_and_stacked_ctes_perf() {
+    use conformance::frontend::{Catalog, Column, Edit, parse_statement, query_of};
+    use std::time::Instant;
+
+    let mut runner = runner_with(None);
+    let mut cat = Catalog::default();
+    let int4 = |n| RawExpr::Lit(Literal::Int4(n));
+
+    for i in 1..=6 {
+        let name = format!("t{i}");
+        runner
+            .apply(&Change::CreateTable {
+                name: name.clone(),
+                columns: vec![TypeName::Int4, TypeName::Int4],
+            })
+            .unwrap();
+        runner
+            .apply(&Change::Insert {
+                table: name.clone(),
+                columns: vec![0, 1],
+                query: query(
+                    RawPlan::Values {
+                        arity: 2,
+                        rows: vec![vec![int4(1), int4(i * 10)], vec![int4(2), int4(i * 20)]],
+                    },
+                    2,
+                ),
+            })
+            .unwrap();
+        cat.apply(Edit::CreateTable(
+            name,
+            vec![
+                Column {
+                    name: "k".into(),
+                    ty: TypeName::Int4,
+                    char_limit: None,
+                    numeric_mod: None,
+                },
+                Column {
+                    name: "v".into(),
+                    ty: TypeName::Int4,
+                    char_limit: None,
+                    numeric_mod: None,
+                },
+            ],
+        ));
+    }
+
+    let perf_cases = [
+        (
+            "5_way_join_reorder",
+            "SELECT t1.k, t5.v FROM (((t1 INNER JOIN t2 ON t1.k = t2.k) INNER JOIN t3 ON t2.k = t3.k) INNER JOIN t4 ON t3.k = t4.k) INNER JOIN t5 ON t4.k = t5.k WHERE t1.v > 0",
+            "SELECT t1.k, t5.v FROM t5 INNER JOIN (t4 INNER JOIN (t3 INNER JOIN (t2 INNER JOIN t1 ON t2.k = t1.k) ON t3.k = t2.k) ON t4.k = t3.k) ON t5.k = t4.k WHERE t1.v > 0",
+        ),
+        (
+            "6_way_join_reorder",
+            "SELECT t1.k, t6.v FROM ((((t1 INNER JOIN t2 ON t1.k = t2.k) INNER JOIN t3 ON t2.k = t3.k) INNER JOIN t4 ON t3.k = t4.k) INNER JOIN t5 ON t4.k = t5.k) INNER JOIN t6 ON t5.k = t6.k",
+            "SELECT t1.k, t6.v FROM t6 INNER JOIN (t5 INNER JOIN (t4 INNER JOIN (t3 INNER JOIN (t2 INNER JOIN t1 ON t2.k = t1.k) ON t3.k = t2.k) ON t4.k = t3.k) ON t5.k = t4.k) ON t6.k = t5.k",
+        ),
+        (
+            "4_deep_stacked_ctes",
+            "WITH c1 AS (SELECT k, v FROM t1), \
+                  c2 AS (SELECT c1.k, c1.v FROM c1 INNER JOIN t2 ON c1.k = t2.k), \
+                  c3 AS (SELECT c2.k, c2.v FROM c2 INNER JOIN t3 ON c2.k = t3.k), \
+                  c4 AS (SELECT c3.k, c3.v FROM c3 INNER JOIN t4 ON c3.k = t4.k) \
+             SELECT k, v FROM c4 WHERE v > 0",
+            "SELECT t1.k, t1.v FROM t4 INNER JOIN (t3 INNER JOIN (t2 INNER JOIN (SELECT k, v FROM t1 WHERE v > 0) t1 ON t2.k = t1.k) ON t3.k = t2.k) ON t4.k = t3.k",
+        ),
+    ];
+
+    for (name, sql_a, sql_b) in perf_cases {
+        let qa = query_of(&cat, &parse_statement(sql_a).unwrap()).unwrap();
+        let qb = query_of(&cat, &parse_statement(sql_b).unwrap()).unwrap();
+        let t0 = Instant::now();
+        let verdict = runner.check_equiv(&qa, &qb, &[], 50).unwrap();
+        let elapsed = t0.elapsed();
+        let (left_steps, right_steps) = match &verdict {
+            EquivOutcome::Equal { trace_a, trace_b } => (trace_a.len(), trace_b.len()),
+            EquivOutcome::Unknown { .. } | EquivOutcome::SchemaMismatch(_) => (0, 0),
+        };
+        eprintln!(
+            "[perf] {name}: equal={} (trace_a={left_steps}, trace_b={right_steps}) in {} ms",
+            matches!(verdict, EquivOutcome::Equal { .. }),
+            elapsed.as_millis()
+        );
+        assert!(
+            matches!(verdict, EquivOutcome::Equal { .. }),
+            "{name} failed to certify Equal: {verdict:?}"
+        );
+        assert!(
+            elapsed.as_secs() < 5,
+            "{name} exceeded 5s perf budget: {elapsed:?}"
+        );
+        let mut ra = runner.query(&qa).unwrap();
+        let mut rb = runner.query(&qb).unwrap();
+        ra.rows
+            .sort_by(|x, y| format!("{x:?}").cmp(&format!("{y:?}")));
+        rb.rows
+            .sort_by(|x, y| format!("{x:?}").cmp(&format!("{y:?}")));
+        assert_eq!(ra.rows, rb.rows, "{name}: exec mismatch");
+    }
+}

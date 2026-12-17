@@ -330,19 +330,19 @@ inductive VerifyTraceResult where
   deriving DecidableEq, Repr
 
 /-- Helper for `verifyTrace` tracking the 0-based step index, accumulated
-weakest guarantee, and current plan. -/
-def verifyTraceAux (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+weakest guarantee, and current plan against a precomputed catalog table. -/
+def verifyTraceAux (table : List (CatalogEntry D)) {Γ : Ctx D} {s : Schema D}
     (after : Plan D Γ s) :
     Nat → Guarantee → Plan D Γ s → List (Path × String) → VerifyTraceResult
   | idx, accG, cur, [] =>
     if cur == after then .certified accG
     else .failed idx "final plan does not match target"
   | idx, accG, cur, (path, ruleName) :: rest =>
-    match catalogLookup C ruleName with
+    match table.find? fun e => e.name == ruleName with
     | none => .failed idx s!"unknown rule `{ruleName}`"
     | some entry =>
       match applyAt path entry.rule cur with
-      | .applied next g => verifyTraceAux C after (idx + 1) (accG.weaker g) next rest
+      | .applied next g => verifyTraceAux table after (idx + 1) (accG.weaker g) next rest
       | .noMatch => .failed idx s!"rule `{ruleName}` did not match at path"
       | .badPath => .failed idx s!"invalid path for rule `{ruleName}`"
 
@@ -352,7 +352,7 @@ and check that the final plan equals `after`, returning the weakest certified
 `verifyTrace_sound`. -/
 def verifyTrace (C : List (Constraint D)) (steps : List (Path × String))
     {Γ : Ctx D} {s : Schema D} (before after : Plan D Γ s) : VerifyTraceResult :=
-  verifyTraceAux C after 0 .equiv before steps
+  verifyTraceAux (catalog C) after 0 .equiv before steps
 
 /-- One 1-step rewrite move produced by `expandAt`. -/
 structure Move (D : Dialect) (Γ : Ctx D) (s : Schema D) where

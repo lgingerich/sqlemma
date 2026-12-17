@@ -25,8 +25,8 @@ private def litInt {Γ : Ctx P} (n : Int) : Expr P Γ .int := .lit (some (Int64.
 
 /-! ## `catalog` rule groups, `verifyTrace`, and `expandAt` -/
 
--- All 126 catalog entries are present and every `RuleGroup` is populated.
-#guard (catalog (D := P) []).length == 126
+-- All 130 catalog entries are present and every `RuleGroup` is populated.
+#guard (catalog (D := P) []).length == 130
 #guard (catalog (D := P) []).any (·.group == .alwaysWin)
 #guard (catalog (D := P) []).any (·.group == .joinReorder)
 #guard (catalog (D := P) []).any (·.group == .filterPlacement)
@@ -263,7 +263,7 @@ private def scanT2Closed : Plan P [] [.int, .bool] := scanT2
     | .ok h =>
       fieldEq h "apiVersion" (.num 1) &&
       fieldEq h "dialect" (.str "postgres") &&
-      fieldEq h "ruleCount" (.num 126)
+      fieldEq h "ruleCount" (.num 130)
     | .error _ => false
   | none => false
 
@@ -271,7 +271,7 @@ private def scanT2Closed : Plan P [] [.int, .bool] := scanT2
 #guard match parseObj (handleLine postgresCodec "{\"op\":\"catalog\"}") with
   | some j =>
     match j.getObjVal? "catalog" >>= (·.getArr?) with
-    | .ok arr => arr.size == 126 && arr.all fun item =>
+    | .ok arr => arr.size == 130 && arr.all fun item =>
       (item.getObjVal? "name").isOk && (item.getObjVal? "group").isOk
     | .error _ => false
   | none => false
@@ -592,7 +592,7 @@ private def dfRichOpaque : Plan DF [] [.uint64] :=
     | .ok h =>
       fieldEq h "apiVersion" (.num 1) &&
       fieldEq h "dialect" (.str "datafusion") &&
-      fieldEq h "ruleCount" (.num 126)
+      fieldEq h "ruleCount" (.num 130)
     | .error _ => false
   | none => false
 

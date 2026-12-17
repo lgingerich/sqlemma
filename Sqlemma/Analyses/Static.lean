@@ -80,6 +80,32 @@ def Exprs.asLitOpts {Γ : Ctx D} :
   | _, .cons (.lit v) es => .cons (some v) es.asLitOpts
   | _, .cons _ es => .cons none es.asLitOpts
 
+/-- Whether a plan is guaranteed (without schema constraints) to return at most
+one row: scalar aggregates, `LIMIT 0`/`LIMIT 1`, 0- or 1-row `VALUES`, and
+cardinality-preserving wrappers (`filter`, `project`, `distinct`, `window`,
+`letRel`, `letRec`, `limit`). Used by `Expr.errorFree` for `scalar .errorOnMany`
+and by `Plan.errorFree` for `single` joins. -/
+def Plan.atMostOneRowSimple {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
+  | _, .scan _ => false
+  | _, .values .nil => true
+  | _, .values (.cons _ .nil) => true
+  | _, .values (.cons _ (.cons _ _)) => false
+  | _, .filter p _ => p.atMostOneRowSimple
+  | _, .project p _ => p.atMostOneRowSimple
+  | _, .distinct p => p.atMostOneRowSimple
+  | _, .join _ _ _ _ => false
+  | _, .depJoin _ _ _ _ => false
+  | _, .setOp _ _ _ _ => false
+  | _, .limit p _ fetch _ =>
+    (match fetch with | some 0 | some 1 => true | _ => false) || p.atMostOneRowSimple
+  | _, .aggregate _ .scalar _ => true
+  | _, .aggregate p (.keys _) _ => p.atMostOneRowSimple
+  | _, .window p _ => p.atMostOneRowSimple
+  | _, .letRel _ body => body.atMostOneRowSimple
+  | _, .letRec _ _ _ body => body.atMostOneRowSimple
+  | _, .relRef _ => false
+  | _, .opaquePlan _ _ => false
+
 mutual
 
 /-- Whether an expression is guaranteed never to raise a runtime error
@@ -90,10 +116,9 @@ Conservative simplifications (each is sound and can be tightened later):
   ignoring dead branches or checking `notNull` on the first argument of `coalesce`.
 * `eq` requires `D.eqIsKeyEq t = true`, since `LawfulDialect` does not currently
   have a separate error-freedom flag for `evalEq` at non-`eqIsKeyEq` types.
-* `scalar .errorOnMany` is answered `false`: it fails when its subquery returns
-  two rows. The upgrade is to accept it when `Plan.atMostOneRow` holds of the
-  subquery (`Analyses/Unique.lean`), which needs that analysis to take the
-  constraints this one does not.
+* `scalar .errorOnMany q` requires `q.atMostOneRowSimple && q.errorFree`, which
+  covers scalar aggregates, `LIMIT 0`/`LIMIT 1`, and 0/1-row `VALUES` under
+  cardinality-preserving wrappers without needing schema constraints `C`.
 * `scalar .anyRow` and `quant` fail only when their subquery or predicate does. -/
 def Expr.errorFree {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .var _ => true
@@ -107,7 +132,7 @@ def Expr.errorFree {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
   | _, .isNull a => a.errorFree
   | _, .eq (t := t) a b => D.eqIsKeyEq t && a.errorFree && b.errorFree
   | _, .notDistinct a b => a.errorFree && b.errorFree
-  | _, .scalar .errorOnMany _ => false
+  | _, .scalar .errorOnMany q => q.atMostOneRowSimple && q.errorFree
   | _, .scalar .anyRow q => q.errorFree
   | _, .quant _ q e => q.errorFree && e.errorFree
   | _, .opaqueOp op es => op.errorFree && es.errorFree
@@ -118,31 +143,29 @@ def Exprs.errorFree {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
   | _, .cons e es => e.errorFree && es.errorFree
 
 /-- Whether a plan is guaranteed never to raise a runtime error (`SPEC.md` §7):
-every expression in it is error-free, and it has no `single` join, which fails on
-a left row with two matches.
+every expression in it is error-free, and any `single` join has a right side
+statically guaranteed to return at most one row (`Plan.atMostOneRowSimple`).
 
-Deliberately conservative: a `single` join is answered `false` even over a right
-side with at most one row; the upgrade is to accept it when `Plan.atMostOneRow`
-holds of the right side, which needs this analysis to take constraints. An
-expression must be error-free on every row of its
-type, not only on the rows its input can produce. So `π[1 / x](σ[x <> 0](p))`
-and a failing filter over an empty input are both answered `false`, although
-neither can fail. The ceiling is plans whose expressions are each
-`Expr.errorFree`. The upgrade path is to give `Expr.errorFree` facts about the
-current row (the columns `Plan.notNullCols` finds, value ranges implied by
-enclosing filters). -/
+Deliberately conservative: `single` joins check only `Plan.atMostOneRowSimple`
+(not constraint-dependent `Plan.atMostOneRow C`). An expression must be
+error-free on every row of its type, not only on the rows its input can produce.
+So `π[1 / x](σ[x <> 0](p))` and a failing filter over an empty input are both
+answered `false`, although neither can fail. The ceiling is plans whose
+expressions are each `Expr.errorFree`. The upgrade path is to give
+`Expr.errorFree` facts about the current row (the columns `Plan.notNullCols`
+finds, value ranges implied by enclosing filters). -/
 def Plan.errorFree {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .scan _ => true
   | _, .values rs => rs.errorFree
   | _, .filter p e => p.errorFree && e.errorFree
   | _, .project p es => p.errorFree && es.errorFree
   | _, .distinct p => p.errorFree
-  | _, .join k l r c => k != .single && l.errorFree && r.errorFree && c.errorFree
+  | _, .join k l r c => (k != .single || r.atMostOneRowSimple) && l.errorFree && r.errorFree && c.errorFree
   | _, .setOp _ _ l r => l.errorFree && r.errorFree
   | _, .limit p _ _ _ => p.errorFree
   | _, .aggregate p _ aggs => p.errorFree && aggs.errorFree
   | _, .window p calls => p.errorFree && calls.errorFree
-  | _, .depJoin k l r c => k != .single && l.errorFree && r.errorFree && c.errorFree
+  | _, .depJoin k l r c => (k != .single || r.atMostOneRowSimple) && l.errorFree && r.errorFree && c.errorFree
   | _, .letRel b body => b.errorFree && body.errorFree
   | _, .letRec _ _ _ _ => false
   | _, .relRef _ => true

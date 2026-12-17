@@ -198,7 +198,9 @@ private def fJoin21 : Plan DF [] [.float64, .float64] :=
 #guard
   let table := catalog (D := DF) []
   let flat := resolvePhaseRules table canonFlatRuleNames
-  let (canon, steps) := canonicalizeLoop table flat 20 50 fJoin21
+  let lift := resolvePhaseRules table projLiftRuleNames
+  let eq := resolvePhaseRules table canonEqRuleNames
+  let (canon, steps) := canonicalizeLoop table flat lift eq 20 50 fJoin21
   steps.any (fun s => s.rule == "joinComm") &&
     !(steps.any (fun s => s.rule == "eqComm")) &&
     canon != fJoin21

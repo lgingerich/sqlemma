@@ -55,6 +55,38 @@ def filterComm : Rule D
     else none
   | _, _, _ => none
 
+mutual
+
+/-- Whether an expression contains a `scalar` or `quant` subquery. -/
+def Expr.hasSubquery {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
+  | _, .var _ | _, .lit _ => false
+  | _, .call _ es | _, .opaqueOp _ es => Exprs.hasSubquery es
+  | _, .and a b | _, .or a b | _, .coalesce a b | _, .eq a b | _, .notDistinct a b =>
+    a.hasSubquery || b.hasSubquery
+  | _, .not a | _, .isNull a => a.hasSubquery
+  | _, .ite c a b => c.hasSubquery || a.hasSubquery || b.hasSubquery
+  | _, .scalar _ _ | _, .quant _ _ _ => true
+
+/-- Whether any expression in a list contains a `scalar` or `quant` subquery. -/
+def Exprs.hasSubquery {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
+  | _, .nil => false
+  | _, .cons e es => e.hasSubquery || es.hasSubquery
+
+end
+
+/-- Commute a subquery-free filter below a filter that contains a subquery:
+`σ[b](σ[a](p)) → σ[a](σ[b](p))` when `a.hasSubquery`, `!b.hasSubquery`, and both
+`a` and `b` are statically error-free. Certifies `.equiv`
+(`filterCommSubquery_sound`). Runs before `decorrelate` so cheap predicates are
+pushed below correlated subqueries before domain-based decorrelation introduces
+a `letRel`. -/
+def filterCommSubquery : Rule D
+  | _, _, .filter (.filter p a) b =>
+    if a.hasSubquery && !b.hasSubquery && a.errorFree && b.errorFree then
+      some (.filter (.filter p b) a, .equiv)
+    else none
+  | _, _, _ => none
+
 /-! ## Literal predicates -/
 
 /-- Drop a filter whose predicate is the literal `TRUE`: `σ[TRUE](p) → p`.
@@ -148,6 +180,22 @@ def filterPullJoinRight : Rule D
     if e.errorFree && e.deterministic && c.errorFree then
       some (.filter (.join .inner l r c) (e.rename (Ren.mapHead (Col.inr (a := a) (b := b)))), .equiv)
     else none
+  | _, _, _ => none
+
+/-- Push a filter that reads only the left input below a `LEFT OUTER JOIN`:
+`σ[e](l ⟕[c] r) → σ[e'](l) ⟕[c] r`, where `e'` is `e` over the left schema,
+when `e'` is statically error-free. Certifies `.equiv` when `c` is statically
+error-free too and `e'` statically deterministic, and `.refinesRemoveErr`
+otherwise (`filterPushLeftJoinLeft_sound`). -/
+def filterPushLeftJoinLeft : Rule D
+  | _, _, .filter (.join .left (a := a) (b := b) l r c) e =>
+    match e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
+    | some e' =>
+      if e'.errorFree then
+        some (.join .left (.filter l e') r c,
+          if c.errorFree && e'.deterministic then .equiv else .refinesRemoveErr)
+      else none
+    | none => none
   | _, _, _ => none
 
 /-- Push a filter below a semi-join or anti-join on its left input:

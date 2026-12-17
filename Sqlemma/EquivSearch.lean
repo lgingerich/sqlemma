@@ -66,7 +66,10 @@ def equivSearchRules : List String :=
   , "projectPullJoinLeft"
   , "projectPullJoinRight"
   , "projectPullSemiAntiLeft"
+  , "filterPushLeftJoinLeft"
   , "filterPushSemiAntiLeft"
+  , "semiAntiPullJoinLeft"
+  , "semiAntiPullJoinRight"
   , "innerJoinUniqueToSemi"
   , "aggInnerJoinUniqueToSemi"
   , "unionComm"
@@ -193,6 +196,7 @@ def canonFlatRuleNames : List String :=
   , "projectPullJoinLeft"
   , "projectPullJoinRight"
   , "projectPullSemiAntiLeft"
+  , "filterPushLeftJoinLeft"
   , "filterPushSemiAntiLeft"
   , "filterPushProject"
   , "filterSplit"
@@ -203,10 +207,18 @@ def canonFlatRuleNames : List String :=
   , "semiAntiDropDistinct"
   , "semiAntiPullProjectRight"
   , "semiAntiPullFilterRight"
+  , "semiAntiPullJoinLeft"
+  , "semiAntiPullJoinRight"
   , "andAssoc"
   , "andTrue"
   , "filterTrue"
-  , "filterRedundantEq"
+  ]
+
+/-- Transitive equality simplification rules run after join-tree canonicalization
+and unique-leaf extraction so join equalities are not rewritten before matching
+against semi-join conditions. -/
+def canonEqRuleNames : List String :=
+  [ "filterRedundantEq"
   , "filterEqRewrite"
   ]
 
@@ -324,24 +336,313 @@ def applyCanonActions (table : List (CatalogEntry D)) :
 /-- Iteratively flatten inner joins, push single-side filters, bubble-sort
 stacked filters, orient equalities, and canonicalize multi-way `⋈[TRUE]` join
 trees to right-deep leaf-sorted form, recording every `.equiv` trace step. -/
-def canonicalizeLoop (table : List (CatalogEntry D)) (flatEntries : List (CatalogEntry D))
+def colIdx {s : Schema D} {t : D.Ty} : Col s t → Nat
+  | .here => 0
+  | .there c => colIdx c + 1
+
+/-- Whether `c`'s 0-based index lies in `[lo, hi)`. -/
+def colInRange {s : Schema D} {t : D.Ty} (lo hi : Nat) (c : Col s t) : Bool :=
+  let i := colIdx c
+  lo ≤ i && i < hi
+
+/-- Whether any column in `cs` has index in `[lo, hi)`. -/
+def colsTouchRange {s : Schema D} (lo hi : Nat) : {ks : Schema D} → Cols s ks → Bool
+  | _, .nil => false
+  | _, .cons c cs => colInRange lo hi c || colsTouchRange lo hi cs
+
+/-- Whether `Group` or `AggCalls` reads any column in `[lo, hi)`. -/
+def aggTouchesRange {s ks as : Schema D} (lo hi : Nat)
+    (grp : Group s ks) (aggs : AggCalls D s as) : Bool :=
+  let grpHit : Bool :=
+    match grp with
+    | .scalar => false
+    | .keys cs => colsTouchRange lo hi cs
+  let rec callsHit {rs : Schema D} : AggCalls D s rs → Bool
+    | .nil => false
+    | .cons call rest =>
+      colsTouchRange lo hi call.argCols ||
+        (match call.filter with | some f => colInRange lo hi f | none => false) ||
+        call.order.any (fun k => colInRange lo hi k.col) ||
+        callsHit rest
+  grpHit || callsHit aggs
+
+mutual
+
+/-- Whether an expression reads any head-frame column with index in `[lo, hi)` at
+nesting depth `lvl` (where `lvl = 0` is the head frame). -/
+def exprTouchesHeadRange {Γ : Ctx D} (lvl lo hi : Nat) : {t : D.Ty} → Expr D Γ t → Bool
+  | _, .var v => varTouchesHeadRange lvl lo hi v
+  | _, .lit _ => false
+  | _, .call _ es => exprsTouchesHeadRange lvl lo hi es
+  | _, .and a b | _, .or a b | _, .coalesce a b | _, .eq a b | _, .notDistinct a b =>
+    exprTouchesHeadRange lvl lo hi a || exprTouchesHeadRange lvl lo hi b
+  | _, .not a | _, .isNull a => exprTouchesHeadRange lvl lo hi a
+  | _, .ite c a b =>
+    exprTouchesHeadRange lvl lo hi c || exprTouchesHeadRange lvl lo hi a ||
+      exprTouchesHeadRange lvl lo hi b
+  | _, .scalar _ _ | _, .quant _ _ _ => true
+  | _, .opaqueOp _ es => exprsTouchesHeadRange lvl lo hi es
+
+/-- Whether any expression in `es` reads a head-frame column in `[lo, hi)`. -/
+def exprsTouchesHeadRange {Γ : Ctx D} (lvl lo hi : Nat) : {ts : Schema D} → Exprs D Γ ts → Bool
+  | _, .nil => false
+  | _, .cons e es => exprTouchesHeadRange lvl lo hi e || exprsTouchesHeadRange lvl lo hi es
+
+/-- Whether variable `v` refers to a column in `[lo, hi)` of the frame at depth `lvl`. -/
+def varTouchesHeadRange : {Γ : Ctx D} → {t : D.Ty} → Nat → Nat → Nat → Var Γ t → Bool
+  | _, _, 0, lo, hi, .here c => colInRange lo hi c
+  | _, _, 0, _, _, .there _ => false
+  | _, _, _ + 1, _, _, .here _ => false
+  | _, _, lvl + 1, lo, hi, .there v => varTouchesHeadRange lvl lo hi v
+
+end
+
+/-- Collect `(offset, width)` spans for each leaf in a right-deep `⋈[TRUE]` join spine. -/
+def rightDeepLeafSpans {Γ : Ctx D} (offset : Nat) :
+    {s : Schema D} → Plan D Γ s → List (Nat × Nat)
+  | _, .join .inner (a := a) (b := b) _ r c =>
+    if c.boolLit? == some true then
+      (offset, a.length) :: rightDeepLeafSpans (offset + a.length) r
+    else [(offset, a.length + b.length)]
+  | s, _ => [(offset, s.length)]
+
+/-- Count stacked `.filter` wrappers above a right-deep `⋈[TRUE]` spine and return
+`(filterCount, leafSpans)`. -/
+def peelFiltersAndLeaves {Γ : Ctx D} :
+    {s : Schema D} → Plan D Γ s → Nat × List (Nat × Nat)
+  | _, .filter p _ =>
+    let (k, spans) := peelFiltersAndLeaves p
+    (k + 1, spans)
+  | _, p => (0, rightDeepLeafSpans 0 p)
+
+/-- Apply `acts`, then lift any introduced column-reordering projections up to the
+enclosing `project`/`aggregate` using `projLiftEntries`. -/
+def applyStepAndLift (table projLiftEntries : List (CatalogEntry D))
+    (depth liftFuel : Nat) {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (acts : List (Path × String)) :
+    Option (Plan D Γ s × List TraceStep) :=
+  match applyCanonActions table p acts with
+  | none => none
+  | some (next, ts) =>
+    let (lifted, liftTs) := runEntries .equiv projLiftEntries depth liftFuel next
+    some (lifted, ts ++ liftTs)
+
+/-- Bubble leaf `idx` to the rightmost position `n - 1` of a right-deep `⋈[TRUE]`
+spine rooted at `basePath`. -/
+def bubbleLeafRight (table projLiftEntries : List (CatalogEntry D))
+    (depth liftFuel n : Nat) (basePath : Path) :
+    Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s →
+    Option (Plan D Γ s × List TraceStep)
+  | j, _, _, p =>
+    if j + 1 >= n then some (p, [])
+    else
+      let swapPath := basePath ++ List.replicate j Step.right
+      let acts : List (Path × String) :=
+        if j + 2 < n then
+          [ (swapPath, "joinAssocLeft")
+          , (swapPath ++ [.input, .left], "joinComm")
+          , (swapPath ++ [.input], "projectPullJoinLeft")
+          , (swapPath ++ [.input, .input], "joinAssocRight")
+          ]
+        else
+          [(swapPath, "joinComm")]
+      match applyStepAndLift table projLiftEntries depth liftFuel p acts with
+      | none => none
+      | some (next, ts) =>
+        match bubbleLeafRight table projLiftEntries depth liftFuel n basePath (j + 1) next with
+        | none => none
+        | some (fin, rest) => some (fin, ts ++ rest)
+termination_by j => n - j
+
+/-- Left-associate the top `steps` joins of a right-deep spine at `basePath` so the
+rightmost leaf becomes the direct right child of the root join. -/
+def leftAssocSpine (table projLiftEntries : List (CatalogEntry D))
+    (depth liftFuel : Nat) (basePath : Path) :
+    Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s →
+    Option (Plan D Γ s × List TraceStep)
+  | 0, _, _, p => some (p, [])
+  | steps + 1, _, _, p =>
+    match applyStepAndLift table projLiftEntries depth liftFuel p [(basePath, "joinAssocLeft")] with
+    | none => none
+    | some (next, ts) =>
+      match leftAssocSpine table projLiftEntries depth liftFuel basePath steps next with
+      | none => none
+      | some (fin, rest) => some (fin, ts ++ rest)
+
+/-- Push non-right-referencing filters into the left child of the root join and
+fold right-referencing filters into its join condition, from bottom (`d`) up to `1`. -/
+def partitionFiltersAboveJoin (table : List (CatalogEntry D)) :
+    Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s →
+    Option (Plan D Γ s × List TraceStep)
+  | 0, _, _, p => some (p, [])
+  | d + 1, _, _, p =>
+    let fPath := List.replicate (d + 1) Step.input
+    let stepRes :=
+      (applyCanonActions table p [(fPath, "filterPushJoinLeft")]).orElse fun _ =>
+        applyCanonActions table p [(fPath, "filterIntoJoin")]
+    match stepRes with
+    | none => none
+    | some (next, ts) =>
+      match partitionFiltersAboveJoin table d next with
+      | none => none
+      | some (fin, rest) => some (fin, ts ++ rest)
+
+/-- Try to convert leaf `idx` of a multi-way right-deep inner join under `p`
+(`.aggregate` or `.project`) into a `.semi` join. -/
+def tryConvertLeafToSemi (table projLiftEntries : List (CatalogEntry D))
+    (depth filterCount n idx : Nat) (semiRule : String)
+    {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) :
+    Option (Plan D Γ s × List TraceStep) :=
+  let basePath := List.replicate (filterCount + 1) Step.input
+  let liftFuel := n * 6 + filterCount * 3 + 12
+  match bubbleLeafRight table projLiftEntries depth liftFuel n basePath idx p with
+  | none => none
+  | some (p1, t1) =>
+    match leftAssocSpine table projLiftEntries depth liftFuel basePath (n - 2) p1 with
+    | none => none
+    | some (p2, t2) =>
+      match partitionFiltersAboveJoin table filterCount p2 with
+      | none => none
+      | some (p3, t3) =>
+        match applyCanonActions table p3 [([], semiRule)] with
+        | none => none
+        | some (p4, t4) => some (p4, t1 ++ t2 ++ t3 ++ t4)
+
+/-- Try each unused leaf index in `candidates` to convert an unused unique inner-join
+leaf beneath an `aggregate` or `project` into a `.semi` join. -/
+def tryCandidateLeaves (table projLiftEntries : List (CatalogEntry D))
+    (depth filterCount n : Nat) (semiRule : String) :
+    List Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s →
+    Option (Plan D Γ s × List TraceStep)
+  | [], _, _, _ => none
+  | idx :: rest, _, _, p =>
+    (tryConvertLeafToSemi table projLiftEntries depth filterCount n idx semiRule p).orElse fun _ =>
+      tryCandidateLeaves table projLiftEntries depth filterCount n semiRule rest p
+
+/-- Try at the root of `p` to extract an unused unique inner-join leaf into a `.semi`
+join when `p` is an `aggregate` or `project` over stacked filters and a multi-way
+right-deep `⋈[TRUE]` join tree. -/
+def tryExtractUniqueLeafAtRoot (table projLiftEntries : List (CatalogEntry D))
+    (depth : Nat) {Γ : Ctx D} : {s : Schema D} → Plan D Γ s →
+    Option (Plan D Γ s × List TraceStep)
+  | _, .aggregate body grp aggs =>
+    let (filterCount, spans) := peelFiltersAndLeaves body
+    if spans.length >= 2 then
+      let candidates := (spans.zipIdx).filterMap fun ((lo, w), idx) =>
+        if !aggTouchesRange lo (lo + w) grp aggs then some idx else none
+      tryCandidateLeaves table projLiftEntries depth filterCount spans.length
+        "aggInnerJoinUniqueToSemi" candidates (.aggregate body grp aggs)
+    else none
+  | _, .project body es =>
+    let (filterCount, spans) := peelFiltersAndLeaves body
+    if spans.length >= 2 then
+      let candidates := (spans.zipIdx).filterMap fun ((lo, w), idx) =>
+        if !exprsTouchesHeadRange 0 lo (lo + w) es then some idx else none
+      tryCandidateLeaves table projLiftEntries depth filterCount spans.length
+        "innerJoinUniqueToSemi" candidates (.project body es)
+    else none
+  | _, _ => none
+
+/-- Descend into `p` to find the first `aggregate` or `project` where an unused
+unique inner-join leaf can be extracted into a `.semi` join. -/
+def stepExtractUniqueLeaf (table projLiftEntries : List (CatalogEntry D)) :
+    Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s →
+    Option (Plan D Γ s × List TraceStep)
+  | 0, _, _, _ => none
+  | depth + 1, _, _, p =>
+    (tryExtractUniqueLeafAtRoot table projLiftEntries depth p).orElse fun _ =>
+      match p with
+      | .filter p' e =>
+        (stepExtractUniqueLeaf table projLiftEntries depth p').map fun (q, ts) =>
+          (.filter q e, ts.map (·.consStep .input))
+      | .project p' es =>
+        (stepExtractUniqueLeaf table projLiftEntries depth p').map fun (q, ts) =>
+          (.project q es, ts.map (·.consStep .input))
+      | .distinct p' =>
+        (stepExtractUniqueLeaf table projLiftEntries depth p').map fun (q, ts) =>
+          (.distinct q, ts.map (·.consStep .input))
+      | .limit p' ks f o =>
+        (stepExtractUniqueLeaf table projLiftEntries depth p').map fun (q, ts) =>
+          (.limit q ks f o, ts.map (·.consStep .input))
+      | .aggregate p' grp aggs =>
+        (stepExtractUniqueLeaf table projLiftEntries depth p').map fun (q, ts) =>
+          (.aggregate q grp aggs, ts.map (·.consStep .input))
+      | .window p' calls =>
+        (stepExtractUniqueLeaf table projLiftEntries depth p').map fun (q, ts) =>
+          (.window q calls, ts.map (·.consStep .input))
+      | .join k l r c =>
+        ((stepExtractUniqueLeaf table projLiftEntries depth l).map fun (l', ts) =>
+            (.join k l' r c, ts.map (·.consStep .left))).orElse fun _ =>
+          (stepExtractUniqueLeaf table projLiftEntries depth r).map fun (r', ts) =>
+            (.join k l r' c, ts.map (·.consStep .right))
+      | .setOp op all l r =>
+        ((stepExtractUniqueLeaf table projLiftEntries depth l).map fun (l', ts) =>
+            (.setOp op all l' r, ts.map (·.consStep .left))).orElse fun _ =>
+          (stepExtractUniqueLeaf table projLiftEntries depth r).map fun (r', ts) =>
+            (.setOp op all l r', ts.map (·.consStep .right))
+      | .depJoin k l r c =>
+        ((stepExtractUniqueLeaf table projLiftEntries depth l).map fun (l', ts) =>
+            (.depJoin k l' r c, ts.map (·.consStep .left))).orElse fun _ =>
+          (stepExtractUniqueLeaf table projLiftEntries depth r).map fun (r', ts) =>
+            (.depJoin k l r' c, ts.map (·.consStep .right))
+      | .letRel b body =>
+        ((stepExtractUniqueLeaf table projLiftEntries depth b).map fun (b', ts) =>
+            (.letRel b' body, ts.map (·.consStep .bound))).orElse fun _ =>
+          (stepExtractUniqueLeaf table projLiftEntries depth body).map fun (body', ts) =>
+            (.letRel b body', ts.map (·.consStep .body))
+      | .letRec all base step body =>
+        ((stepExtractUniqueLeaf table projLiftEntries depth base).map fun (base', ts) =>
+            (.letRec all base' step body, ts.map (·.consStep .bound))).orElse fun _ =>
+          ((stepExtractUniqueLeaf table projLiftEntries depth step).map fun (step', ts) =>
+              (.letRec all base step' body, ts.map (·.consStep .step))).orElse fun _ =>
+            (stepExtractUniqueLeaf table projLiftEntries depth body).map fun (body', ts) =>
+              (.letRec all base step body', ts.map (·.consStep .body))
+      | .scan _ | .values _ | .relRef _ | .opaquePlan _ _ => none
+
+/-- Projection-lifting rules used after join-tree rotations during unique-leaf
+extraction. -/
+def projLiftRuleNames : List String :=
+  [ "projectPullJoinLeft"
+  , "projectPullJoinRight"
+  , "filterPushProject"
+  , "projectFuse"
+  , "projectId"
+  , "aggProjectCols"
+  ]
+
+/-- Iteratively flatten inner joins, push single-side filters, bubble-sort
+stacked filters, orient equalities, canonicalize multi-way `⋈[TRUE]` join trees
+to right-deep leaf-sorted form, and extract unused unique inner-join leaves into
+`.semi` joins, recording every `.equiv` trace step. -/
+def canonicalizeLoop (table : List (CatalogEntry D))
+    (flatEntries projLiftEntries eqEntries : List (CatalogEntry D))
     (depth : Nat) : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s →
     Plan D Γ s × List TraceStep
   | 0, _, _, p => (p, [])
   | fuel + 1, _, _, p =>
     match stepEntries .equiv flatEntries depth p with
     | some (next, step) =>
-      let (fin, rest) := canonicalizeLoop table flatEntries depth fuel next
+      let (fin, rest) := canonicalizeLoop table flatEntries projLiftEntries eqEntries depth fuel next
       (fin, step :: rest)
     | none =>
       match findCanonReorder depth p with
-      | none => (p, [])
       | some acts =>
         match applyCanonActions table p acts with
         | none => (p, [])
         | some (next, steps) =>
-          let (fin, rest) := canonicalizeLoop table flatEntries depth fuel next
+          let (fin, rest) := canonicalizeLoop table flatEntries projLiftEntries eqEntries depth fuel next
           (fin, steps ++ rest)
+      | none =>
+        match stepExtractUniqueLeaf table projLiftEntries depth p with
+        | some (next, steps) =>
+          let (fin, rest) := canonicalizeLoop table flatEntries projLiftEntries eqEntries depth fuel next
+          (fin, steps ++ rest)
+        | none =>
+          match stepEntries .equiv eqEntries depth p with
+          | none => (p, [])
+          | some (next, step) =>
+            let (fin, rest) := canonicalizeLoop table flatEntries projLiftEntries eqEntries depth fuel next
+            (fin, step :: rest)
 
 /-! ## Certified equivalence checking -/
 
@@ -377,10 +678,12 @@ def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
     let table := catalog C
     let phases := mkNormPhasesFromTable table
     let flatEntries := resolvePhaseRules table canonFlatRuleNames
+    let projLiftEntries := resolvePhaseRules table projLiftRuleNames
+    let eqEntries := resolvePhaseRules table canonEqRuleNames
     let canonFuel := min (fuel * 48) 1200
     let canonDepth := max fuel 32
-    let (p₁, tP₁) := canonicalizeLoop table flatEntries canonDepth canonFuel p₀
-    let (q₁, tQ₁) := canonicalizeLoop table flatEntries canonDepth canonFuel q₀
+    let (p₁, tP₁) := canonicalizeLoop table flatEntries projLiftEntries eqEntries canonDepth canonFuel p₀
+    let (q₁, tQ₁) := canonicalizeLoop table flatEntries projLiftEntries eqEntries canonDepth canonFuel q₀
     let traceP₁ := tP₀ ++ tP₁
     let traceQ₁ := tQ₀ ++ tQ₁
     if p₁ == q₁ then

@@ -141,11 +141,12 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
-    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl
   -- Filter
   · exact filterSplit_sound
   · exact filterMerge_sound
   · exact filterComm_sound
+  · exact filterCommSubquery_sound
   · exact filterTrue_sound
   · exact filterFalse_sound
   · exact filterIsNullNotNull_sound
@@ -157,6 +158,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact filterPushJoinRight_sound
   · exact filterPullJoinLeft_sound
   · exact filterPullJoinRight_sound
+  · exact filterPushLeftJoinLeft_sound
   · exact filterPushSemiAntiLeft_sound
   · exact filterPushDistinct_sound
   · exact filterPushProject_sound
@@ -177,6 +179,8 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact semiAntiDropDistinct_sound
   · exact semiAntiPullProjectRight_sound
   · exact semiAntiPullFilterRight_sound
+  · exact semiAntiPullJoinLeft_sound
+  · exact semiAntiPullJoinRight_sound
   · exact aggInnerJoinUniqueToSemi_sound
   -- Union & set operations
   · exact unionComm_sound

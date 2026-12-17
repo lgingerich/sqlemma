@@ -149,9 +149,10 @@ def anyOf12 {Γ : Ctx P} : Expr P Γ .int := .scalar .anyRow (vals [vi 1, vi 2])
 #guard (Expr.quant .any scanT (bool true) : Expr P [] .bool).deterministic = true
 #guard (Expr.quant .any scanT (.eq c0 anyOf12) : Expr P [] .bool).deterministic = false
 #guard (Plan.filter scanT (.eq c0 anyOf12)).deterministic = false
--- Error-freedom: `errorOnMany` may fail on two rows (ceiling: no row-count analysis),
--- `anyRow` cannot; a quantifier fails only if its plan or predicate can.
-#guard (Expr.scalar .errorOnMany (vals [vi 1]) : Expr P [] .int).errorFree = false
+-- Error-freedom: `errorOnMany` is error-free on a 1-row `VALUES` (`atMostOneRowSimple`),
+-- and `false` on a 2-row `VALUES`; `anyRow` cannot fail; a quantifier fails only if its plan or predicate can.
+#guard (Expr.scalar .errorOnMany (vals [vi 1]) : Expr P [] .int).errorFree = true
+#guard (Expr.scalar .errorOnMany (vals [vi 1, vi 2]) : Expr P [] .int).errorFree = false
 #guard (anyOf12 : Expr P [] .int).errorFree = true
 #guard (Expr.quant .any scanT (bool true) : Expr P [] .bool).errorFree = true
 #guard (Expr.quant .any scanT boomB : Expr P [] .bool).errorFree = false

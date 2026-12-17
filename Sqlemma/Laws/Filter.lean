@@ -226,6 +226,18 @@ theorem filterComm_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
       exact filter_comm p₀ a b (Expr.errorFree_sound hb)
   · cases h
 
+/-- Soundness of `filterCommSubquery`. -/
+theorem filterCommSubquery_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee} (h : filterCommSubquery p = some (q, g)) :
+    Rel g C p q := by
+  unfold filterCommSubquery at h
+  split at h
+  · rename_i p₀ a b
+    obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    simp only [Bool.and_eq_true] at hcond
+    exact filter_comm_equiv p₀ a b (Expr.errorFree_sound hcond.1.2) (Expr.errorFree_sound hcond.2)
+  · cases h
+
 /-- Soundness of `filterTrue`. -/
 theorem filterTrue_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     {p q : Plan D Γ s} {g : Guarantee} (h : filterTrue p = some (q, g)) :

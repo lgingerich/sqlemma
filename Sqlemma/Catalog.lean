@@ -168,6 +168,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
     ⟨"filterSplit", .filterPlacement, filterSplit⟩
   , ⟨"filterMerge", .filterPlacement, filterMerge⟩
   , ⟨"filterComm", .filterPlacement, filterComm⟩
+  , ⟨"filterCommSubquery", .alwaysWin, filterCommSubquery⟩
   , ⟨"filterTrue", .alwaysWin, filterTrue⟩
   , ⟨"filterFalse", .alwaysWin, filterFalse⟩
   , ⟨"filterIsNullNotNull", .alwaysWin, filterIsNullNotNull C⟩
@@ -179,6 +180,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"filterPushJoinRight", .filterPlacement, filterPushJoinRight⟩
   , ⟨"filterPullJoinLeft", .filterPlacement, filterPullJoinLeft⟩
   , ⟨"filterPullJoinRight", .filterPlacement, filterPullJoinRight⟩
+  , ⟨"filterPushLeftJoinLeft", .filterPlacement, filterPushLeftJoinLeft⟩
   , ⟨"filterPushSemiAntiLeft", .filterPlacement, filterPushSemiAntiLeft⟩
   , ⟨"filterPushDistinct", .filterPlacement, filterPushDistinct⟩
   , ⟨"filterPushProject", .filterPlacement, filterPushProject⟩
@@ -199,6 +201,8 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"semiAntiDropDistinct", .decorrelate, semiAntiDropDistinct⟩
   , ⟨"semiAntiPullProjectRight", .decorrelate, semiAntiPullProjectRight⟩
   , ⟨"semiAntiPullFilterRight", .decorrelate, semiAntiPullFilterRight⟩
+  , ⟨"semiAntiPullJoinLeft", .decorrelate, semiAntiPullJoinLeft⟩
+  , ⟨"semiAntiPullJoinRight", .decorrelate, semiAntiPullJoinRight⟩
   , ⟨"aggInnerJoinUniqueToSemi", .decorrelate, aggInnerJoinUniqueToSemi C⟩
     -- Union & set operations
   , ⟨"unionComm", .setOp, unionComm⟩

@@ -362,4 +362,46 @@ def aggInnerJoinUniqueToSemi (C : List (Constraint D)) : Rule D
     | _, _ => none
   | _, _, _ => none
 
+/-- Lift a column of `a ++ d` into `(a ++ b) ++ d`, sending `a` to the outer-left
+`a` and `d` to the right `d`. -/
+def Col.liftLeftAssoc {a b d : Schema D} {t : D.Ty} (col : Col (a ++ d) t) :
+    Col ((a ++ b) ++ d) t :=
+  match col.split with
+  | .inl ca => Col.inl (Col.inl ca)
+  | .inr cd => Col.inr cd
+
+/-- Pull a `SEMI` or `ANTI` join out of the left input of an inner join:
+`(l ⋉[c₁] s) ⋈[c₂] r → (l ⋈[c₂] r) ⋉[c₁'] s` (and similarly for `▷`) when both
+conditions are statically error-free and deterministic. Certifies `.equiv`
+(`semiAntiPullJoinLeft_sound`). -/
+def semiAntiPullJoinLeft : Rule D
+  | _, _, .join .inner (.join .semi (a := a) (b := d) l s c₁) (b := b) r c₂ =>
+    if c₁.errorFree && c₂.errorFree && c₁.deterministic && c₂.deterministic then
+      some (.join .semi (.join .inner l r c₂) s
+        (c₁.rename (Ren.mapHead (Col.liftLeftAssoc (a := a) (b := b) (d := d)))), .equiv)
+    else none
+  | _, _, .join .inner (.join .anti (a := a) (b := d) l s c₁) (b := b) r c₂ =>
+    if c₁.errorFree && c₂.errorFree && c₁.deterministic && c₂.deterministic then
+      some (.join .anti (.join .inner l r c₂) s
+        (c₁.rename (Ren.mapHead (Col.liftLeftAssoc (a := a) (b := b) (d := d)))), .equiv)
+    else none
+  | _, _, _ => none
+
+/-- Pull a `SEMI` or `ANTI` join out of the right input of an inner join:
+`l ⋈[c₂] (r ⋉[c₁] s) → (l ⋈[c₂] r) ⋉[c₁'] s` (and similarly for `▷`) when both
+conditions are statically error-free and deterministic. Certifies `.equiv`
+(`semiAntiPullJoinRight_sound`). -/
+def semiAntiPullJoinRight : Rule D
+  | _, _, .join .inner (a := a) l (.join .semi (a := b) (b := d) r s c₁) c₂ =>
+    if c₁.errorFree && c₂.errorFree && c₁.deterministic && c₂.deterministic then
+      some (.join .semi (.join .inner l r c₂) s
+        (c₁.rename (Ren.mapHead (Col.inrAssoc (a := a) (b := b) (c := d)))), .equiv)
+    else none
+  | _, _, .join .inner (a := a) l (.join .anti (a := b) (b := d) r s c₁) c₂ =>
+    if c₁.errorFree && c₂.errorFree && c₁.deterministic && c₂.deterministic then
+      some (.join .anti (.join .inner l r c₂) s
+        (c₁.rename (Ren.mapHead (Col.inrAssoc (a := a) (b := b) (c := d)))), .equiv)
+    else none
+  | _, _, _ => none
+
 end Sqlemma

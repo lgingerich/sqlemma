@@ -121,6 +121,195 @@ private theorem error_not_mem_scalarOutcomes_anyRow {t : D.Ty} (b : Bag D [t]) :
   | [.cons _ .nil], h => cases h
   | .cons _ .nil :: _ :: _, h => cases h
 
+/-- A scalar subquery in `errorOnMany` mode never fails when its input bag has
+cardinality at most `1`. -/
+private theorem error_not_mem_scalarOutcomes_of_card_le_one {t : D.Ty} {b : Bag D [t]}
+    (hcard : b.card ≤ 1) : .error () ∉ scalarOutcomes .errorOnMany b := by
+  rintro ⟨xs, hxs, heq⟩
+  have hlen : xs.length ≤ 1 := by
+    rw [← Multiset.coe_card, hxs]; exact hcard
+  match xs, hlen, heq with
+  | [], _, h => cases h
+  | [.cons _ .nil], _, h => cases h
+  | _ :: _ :: _, hlen, _ => simp only [List.length_cons] at hlen; omega
+
+/-- `DepKind.single.joinRows` never fails when given at most one matched pair. -/
+private theorem joinRows_single_ne_error {a b : Schema D} (x : Row D a)
+    {ms : List (Row D b × Option Bool)} (hlen : ms.length ≤ 1) :
+    DepKind.single.joinRows x ms ≠ .error () := by
+  have hflt : (ms.filter (·.2 == some true)).length ≤ 1 :=
+    Nat.le_trans (List.length_filter_le _ _) hlen
+  simp only [DepKind.joinRows]
+  cases hm : ms.filter (·.2 == some true) with
+  | nil => simp only [pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+  | cons m rest =>
+    cases rest with
+    | nil => simp only [pure, Except.pure, ne_eq, reduceCtorEq, not_false_eq_true]
+    | cons _ _ => rw [hm] at hflt; simp only [List.length_cons] at hflt; omega
+
+/-- `evalPerLeftRow .single` never fails when the right side never fails, produces
+bags of cardinality at most `1`, and the condition never fails. -/
+private theorem error_not_mem_evalPerLeftRow_single {a b : Schema D} (bl : Bag D a)
+    {right : Row D a → Outcomes (Bag D b)} {p : Row D a → Row D b → Outcomes (Option Bool)}
+    (hr : ∀ x, .error () ∉ right x)
+    (hcard : ∀ x br, .ok br ∈ right x → br.card ≤ 1)
+    (hp : ∀ x y, .error () ∉ p x y) :
+    .error () ∉ evalPerLeftRow .single bl right p := by
+  refine Outcomes.error_not_mem_map (error_not_mem_evalBagMap fun x => ?_)
+  refine Outcomes.error_not_mem_bind (hr x) fun br hbr => ?_
+  rintro ⟨ys, hys, herr⟩
+  refine Outcomes.error_not_mem_bind
+    (error_not_mem_evalListMap (fun y => Outcomes.error_not_mem_map (hp x y)) ys)
+    (fun ms hms herr' => ?_) herr
+  have hlen : ms.length ≤ 1 := by
+    have hm : ms.length = ys.length := by
+      clear hys hbr herr herr'
+      induction ys generalizing ms with
+      | nil =>
+        cases Outcomes.ok_mem_pure.mp hms; rfl
+      | cons y ys ih =>
+        obtain ⟨_, _, _, hrest, hcons⟩ := Outcomes.ok_mem_both.mp hms
+        cases Outcomes.ok_mem_pure.mp hcons
+        simp only [List.length_cons, ih _ hrest]
+    rw [hm, ← Multiset.coe_card, hys]
+    exact hcard x br hbr
+  simp only [Outcomes.ofExcept, Set.mem_singleton_iff] at herr'
+  cases h : DepKind.single.joinRows x ms with
+  | error u => exact joinRows_single_ne_error x hlen (by cases u; exact h)
+  | ok rs => rw [h] at herr'; cases herr'
+
+/-- `evalBagMap` preserves cardinality on every `.ok` outcome. -/
+private theorem card_eq_of_ok_mem_evalBagMap {α β : Type} {f : α → Outcomes β} :
+    ∀ {b : Multiset α} {out : Multiset β}, .ok out ∈ evalBagMap b f → out.card = b.card := by
+  intro b
+  induction b using Multiset.induction_on with
+  | empty =>
+    intro out h
+    rw [evalBagMap_zero] at h
+    cases Outcomes.ok_mem_pure.mp h; rfl
+  | @cons x xs ih =>
+    intro out h
+    rw [evalBagMap_cons] at h
+    obtain ⟨_, rest, _, hrest, hcons⟩ := Outcomes.ok_mem_both.mp h
+    cases Outcomes.ok_mem_pure.mp hcons
+    simp only [Multiset.card_cons, ih hrest]
+
+/-- `evalBagFilter` does not increase cardinality on any `.ok` outcome. -/
+private theorem card_le_of_ok_mem_evalBagFilter {α : Type} {p : α → Outcomes (Option Bool)} :
+    ∀ {b out : Multiset α}, .ok out ∈ evalBagFilter b p → out.card ≤ b.card := by
+  intro b
+  induction b using Multiset.induction_on with
+  | empty =>
+    intro out h
+    rw [evalBagFilter_eq_join, evalBagMap_zero, Outcomes.map_pure] at h
+    cases Outcomes.ok_mem_pure.mp h; exact Nat.le_refl 0
+  | @cons x xs ih =>
+    intro out h
+    rw [evalBagFilter_eq_join, evalBagMap_cons] at h
+    obtain ⟨bs, hboth, rfl⟩ := Outcomes.ok_mem_map.mp h
+    obtain ⟨bx, rest, hbx, hrest, hcons⟩ := Outcomes.ok_mem_both.mp hboth
+    cases Outcomes.ok_mem_pure.mp hcons
+    obtain ⟨t, _, rfl⟩ := Outcomes.ok_mem_map.mp hbx
+    have ih' : rest.join.card ≤ xs.card := ih (by
+      rw [evalBagFilter_eq_join]
+      exact ⟨.ok rest, hrest, rfl⟩)
+    rw [Multiset.join_cons, Multiset.card_add, Multiset.card_cons]
+    by_cases ht : t = some true
+    · simp only [ht, ↓reduceIte, Multiset.card_singleton]; omega
+    · simp only [ht, ↓reduceIte, Multiset.card_zero]; omega
+
+/-- `IsDistinctRep` does not increase cardinality. -/
+private theorem card_le_of_isDistinctRep_ef {s : Schema D} {b out : Bag D s}
+    (hrep : IsDistinctRep b out) : out.card ≤ b.card := by
+  have hnd : out.Nodup := Multiset.Nodup.of_map Row.key hrep.2.1
+  have hsub : ∀ x, out.count x ≤ b.count x := fun x => by
+    by_cases hx : x ∈ out
+    · rw [Multiset.count_eq_one_of_mem hnd hx]
+      exact Multiset.count_pos.mpr (hrep.1 x hx)
+    · rw [Multiset.count_eq_zero_of_notMem hx]; exact Nat.zero_le _
+  exact Multiset.card_le_card (Multiset.le_iff_count.mpr hsub)
+
+/-- Soundness of `Plan.atMostOneRowSimple`: every bag returned by `eval M ρ p` has
+cardinality at most `1`. -/
+private theorem eval_atMostOneRowSimple (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+    {s : Schema D} → (p : Plan D Γ s) → p.atMostOneRowSimple = true →
+    ∀ b, .ok b ∈ eval M ρ p → b.card ≤ 1
+  | _, .values .nil, _, b, hb => by
+    cases Outcomes.ok_mem_pure.mp hb; simp only [Multiset.card_zero, Nat.zero_le]
+  | _, .values (.cons _ .nil), _, b, hb => by
+    obtain ⟨_, b', _, hb', hcons⟩ := Outcomes.ok_mem_both.mp hb
+    cases Outcomes.ok_mem_pure.mp hb'
+    cases Outcomes.ok_mem_pure.mp hcons
+    rw [Multiset.card_cons, Multiset.card_zero]
+  | _, .aggregate p .scalar aggs, _, b, hb => by
+    simp only [eval] at hb
+    obtain ⟨_, _, hmap⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨_, _, rfl⟩ := Outcomes.ok_mem_map.mp hmap
+    simp only [Multiset.card_singleton, Nat.le_refl]
+  | _, .aggregate p (.keys cols) aggs, h, b, hb => by
+    simp only [Plan.atMostOneRowSimple] at h
+    simp only [eval] at hb
+    obtain ⟨b₀, hb₀, hrest⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨reps, hreps, hmap⟩ := Outcomes.ok_mem_bind.mp hrest
+    obtain ⟨out, hrep, hout⟩ := hreps
+    cases hout
+    have hcard0 := eval_atMostOneRowSimple M ρ p h b₀ hb₀
+    have hcard_reps : reps.card ≤ (b₀.map (·.select cols)).card := card_le_of_isDistinctRep_ef hrep
+    rw [card_eq_of_ok_mem_evalBagMap hmap]
+    exact Nat.le_trans hcard_reps (by rw [Multiset.card_map]; exact hcard0)
+  | _, .limit p _ fetch off, h, b, hb => by
+    simp only [Plan.atMostOneRowSimple, Bool.or_eq_true] at h
+    obtain ⟨b₀, hb₀, xs, hxs, _, heq⟩ := Outcomes.ok_mem_bind.mp hb
+    cases heq
+    simp only [Multiset.coe_card, sliceRows]
+    rcases h with hf | hp
+    · cases fetch with
+      | none => cases hf
+      | some n =>
+        cases n with
+        | zero => simp only [List.take_zero, List.length_nil, Nat.zero_le]
+        | succ m =>
+          cases m with
+          | zero => exact List.length_take_le 1 _
+          | succ _ => cases hf
+    · have hcard0 := eval_atMostOneRowSimple M ρ p hp b₀ hb₀
+      have hlen : xs.length ≤ 1 := by rw [← Multiset.coe_card, hxs]; exact hcard0
+      have hdrop : (xs.drop off).length ≤ 1 := Nat.le_trans (by simp only [List.length_drop]; omega) hlen
+      cases fetch with
+      | none => exact hdrop
+      | some n => exact Nat.le_trans (List.length_take_le' n _) hdrop
+  | _, .filter p _, h, b, hb => by
+    simp only [Plan.atMostOneRowSimple] at h
+    obtain ⟨b₀, hb₀, hflt⟩ := Outcomes.ok_mem_bind.mp hb
+    exact Nat.le_trans (card_le_of_ok_mem_evalBagFilter hflt)
+      (eval_atMostOneRowSimple M ρ p h b₀ hb₀)
+  | _, .project p _, h, b, hb => by
+    simp only [Plan.atMostOneRowSimple] at h
+    obtain ⟨b₀, hb₀, hmap⟩ := Outcomes.ok_mem_bind.mp hb
+    rw [card_eq_of_ok_mem_evalBagMap hmap]
+    exact eval_atMostOneRowSimple M ρ p h b₀ hb₀
+  | _, .distinct p, h, b, hb => by
+    simp only [Plan.atMostOneRowSimple] at h
+    obtain ⟨b₀, hb₀, out, hrep, hout⟩ := Outcomes.ok_mem_bind.mp hb
+    cases hout
+    exact Nat.le_trans (card_le_of_isDistinctRep_ef hrep)
+      (eval_atMostOneRowSimple M ρ p h b₀ hb₀)
+  | _, .window p _, h, b, hb => by
+    simp only [Plan.atMostOneRowSimple] at h
+    obtain ⟨b₀, hb₀, xs, hxs, hmap⟩ := Outcomes.ok_mem_bind.mp hb
+    obtain ⟨cols, _, rfl⟩ := Outcomes.ok_mem_map.mp hmap
+    have hcard0 := eval_atMostOneRowSimple M ρ p h b₀ hb₀
+    have hlen : xs.length ≤ 1 := by rw [← Multiset.coe_card, hxs]; exact hcard0
+    simpa only [Multiset.coe_card, List.length_zipWith] using Nat.le_trans (Nat.min_le_left _ _) hlen
+  | _, .letRel _ body, h, b, hb => by
+    simp only [Plan.atMostOneRowSimple] at h
+    obtain ⟨_, _, xs, _, hb'⟩ := Outcomes.ok_mem_bind.mp hb
+    exact eval_atMostOneRowSimple M (.rel xs ρ) body h b hb'
+  | _, .letRec _ _ _ body, h, b, hb => by
+    simp only [Plan.atMostOneRowSimple] at h
+    obtain ⟨_, _, xs, _, hb'⟩ := Outcomes.ok_mem_bind.mp hb
+    exact eval_atMostOneRowSimple M (.rel xs ρ) body h b hb'
+
 /-- Every row produced by `evalEs M ρ es` agrees with `es.asLitOpts`. -/
 private theorem evalEs_matchesLitOpts (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     {ts : Schema D} → (es : Exprs D Γ ts) → {xs : Row D ts} →
@@ -203,6 +392,10 @@ theorem evalE_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valua
     simp only [Expr.errorFree, Bool.and_eq_true] at h
     exact Outcomes.error_not_mem_both (evalE_errorFree M ρ a h.1) (evalE_errorFree M ρ b h.2)
       (fun _ _ _ _ => Outcomes.error_not_mem_pure _)
+  | _, .scalar .errorOnMany q, h => by
+    simp only [Expr.errorFree, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_bind (eval_errorFree M ρ q h.2) fun b hb =>
+      error_not_mem_scalarOutcomes_of_card_le_one (eval_atMostOneRowSimple M ρ q h.1 b hb)
   | _, .scalar .anyRow q, h =>
     Outcomes.error_not_mem_bind (eval_errorFree M ρ q h) fun b _ =>
       error_not_mem_scalarOutcomes_anyRow b
@@ -264,13 +457,31 @@ theorem eval_errorFree [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
       fun bl _ _ _ => error_not_mem_evalPerLeftRow (by decide) bl
         (fun _ => Outcomes.error_not_mem_pure _) fun x y =>
           Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
-  | _, .join .single _ _ _, h => by
-    simp only [Plan.errorFree, bne_self_eq_false, Bool.false_and, Bool.false_eq_true] at h
-  | _, .depJoin k l r c, h => by
-    simp only [Plan.errorFree, Bool.and_eq_true, bne_iff_ne] at h
-    exact Outcomes.error_not_mem_bind (eval_errorFree M ρ l h.1.1.2) fun bl _ =>
-      error_not_mem_evalPerLeftRow h.1.1.1 bl (fun x => eval_errorFree M (.row x ρ) r h.1.2)
+  | _, .join .single l r c, h => by
+    simp only [Plan.errorFree, bne_self_eq_false, Bool.false_or, Bool.and_eq_true] at h
+    exact Outcomes.error_not_mem_both (eval_errorFree M ρ l h.1.1.2) (eval_errorFree M ρ r h.1.2)
+      fun bl br _ hbr => error_not_mem_evalPerLeftRow_single bl
+        (fun _ => Outcomes.error_not_mem_pure _)
+        (fun _ br' hbr' => by
+          cases Outcomes.ok_mem_pure.mp hbr'
+          exact eval_atMostOneRowSimple M ρ r h.1.1.1 br hbr)
         fun x y => Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
+  | _, .depJoin k l r c, h => by
+    simp only [Plan.errorFree, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne] at h
+    rcases h.1.1.1 with hk | hr1
+    · exact Outcomes.error_not_mem_bind (eval_errorFree M ρ l h.1.1.2) fun bl _ =>
+        error_not_mem_evalPerLeftRow hk bl (fun x => eval_errorFree M (.row x ρ) r h.1.2)
+          fun x y => Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
+    · cases k with
+      | single =>
+        exact Outcomes.error_not_mem_bind (eval_errorFree M ρ l h.1.1.2) fun bl _ =>
+          error_not_mem_evalPerLeftRow_single bl (fun x => eval_errorFree M (.row x ρ) r h.1.2)
+            (fun x br hbr => eval_atMostOneRowSimple M (.row x ρ) r hr1 br hbr)
+            fun x y => Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
+      | inner | left | semi | anti | antiNA | mark | mark2 =>
+        exact Outcomes.error_not_mem_bind (eval_errorFree M ρ l h.1.1.2) fun bl _ =>
+          error_not_mem_evalPerLeftRow (by decide) bl (fun x => eval_errorFree M (.row x ρ) r h.1.2)
+            fun x y => Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c h.2)
   | _, .letRel b body, h => by
     simp only [Plan.errorFree, Bool.and_eq_true] at h
     exact Outcomes.error_not_mem_bind (eval_errorFree M ρ b h.1) fun _ _ =>

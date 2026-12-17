@@ -395,7 +395,7 @@ def quantQ (q : String) (p pred : Json) : Json :=
   matches .ok (.query ⟨[], .project _ [.quant .any (.scan "t") (.lit "bool" _)], [], none, 0, 1⟩ false [])
 -- A scalar subquery: `NULL` on no row, its value on one, an error on two.
 #guard answer (query (select [scalarQ (select [int4 7]), scalarQ (filter (select [int 1]) (bool false))]) 2)
-  = r#"{"rows":{"errorFree":false,"rows":[[7,null]],"types":["int4","int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[7,null]],"types":["int4","int"]}}"#
 #guard answer (query (select [scalarQ (values 1 [[int 1], [int 1]])]) 1) = r#"{"error":null}"#
 -- The expected type reaches a `NULL` the subquery selects.
 #guard withT (insert "t" [0] (select [scalarQ (select [nul])]) 1) = ok
@@ -770,7 +770,7 @@ def setupTemporal : List String :=
 #guard withT (query (letRel (project (filter (scan "t") (un "not" (un "isNull" (col 0)))) [col 0])
     (filter (relRef 0)
       (bin "eq" (col 0) (scalarQ (aggregate (relRef 0) none [aggCall "max" [0]]))))) 1)
-  = r#"{"rows":{"errorFree":false,"rows":[[3]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[3]],"types":["int"]}}"#
 -- `WITH` inside a correlated subquery: `relRef 0` resolves to inner CTE while `colAt 1 0`
 -- skips the `.rel` frame to read the outer row of `t`
 #guard withT (query (project (scan "t")
@@ -881,9 +881,12 @@ def defWinFrame : Json := winFrame "range" "unboundedPreceding" "currentRow"
 -- Not error-free: division (`1 / x`), even when no row triggers division by zero.
 #guard withT (query (project (scan "t") [op "div" [int 1, col 0]]) 1)
   = r#"{"rows":{"errorFree":false,"rows":[[1],[null],[0],[1]],"types":["int"]}}"#
--- Not error-free: scalar subquery (`errorOnMany`), even when it returns at most one row.
+-- Error-free: scalar subquery (`errorOnMany`) over a 1-row `VALUES` (`atMostOneRowSimple`);
+-- not error-free when the subquery may return multiple rows (`scan "t"`).
 #guard withT (query (select [scalarQ (select [int 42])]) 1)
-  = r#"{"rows":{"errorFree":false,"rows":[[42]],"types":["int"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[42]],"types":["int"]}}"#
+#guard withT (query (select [scalarQ (filter (project (scan "t") [col 0]) (bin "eq" (col 0) (int 3)))]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[3]],"types":["int"]}}"#
 
 /-! ### Temporal literal bounds, BC parsing, `'epoch'`, `24:00:00`, & `NUMERIC` bounds -/
 

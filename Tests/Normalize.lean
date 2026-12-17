@@ -90,7 +90,7 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 
 -- All catalog names are unique (126 verified rules).
 private def catNames : List String := (catalog (D := P) []).map (·.name)
-#guard catNames.length = 126
+#guard catNames.length = 130
 #guard catNames.eraseDups.length = catNames.length
 #guard (catalogLookup (D := P) [] "filterTrue").isSome = true
 #guard (catalogLookup (D := P) [] "decorrelate").isSome = true
@@ -585,5 +585,147 @@ private def fltSemiCondErrPlan : Plan P [] [.int] :=
 #guard ((filterPushSemiAntiLeft fltAntiPlan).map Prod.snd) = some .equiv
 #guard ((filterPushSemiAntiLeft fltSemiCondErrPlan).map Prod.snd) = some .refinesRemoveErr
 #guard (filterPushSemiAntiLeft fltSemiErrPlan).isNone = true
+
+-- Fire and near-miss tests for `semiAntiPullJoinLeft` and `semiAntiPullJoinRight`.
+private def semiJoinLeftPlan : Plan P [] [.int, .int] :=
+  .join .inner (.join .semi scanA scanB (.eq c0 c1)) scanC (.eq c0 c1)
+private def antiJoinLeftPlan : Plan P [] [.int, .int] :=
+  .join .inner (.join .anti scanA scanB (.eq c0 c1)) scanC (.eq c0 c1)
+private def semiJoinRightPlan : Plan P [] [.int, .int] :=
+  .join .inner scanA (.join .semi scanB scanC (.eq c0 c1)) (.eq c0 c1)
+private def antiJoinRightPlan : Plan P [] [.int, .int] :=
+  .join .inner scanA (.join .anti scanB scanC (.eq c0 c1)) (.eq c0 c1)
+private def semiJoinErrPlan : Plan P [] [.int, .int] :=
+  .join .inner (.join .semi scanA scanB
+    (.eq (.call .div (.cons (intLit 1) (.cons c0 .nil))) c1)) scanC (.eq c0 c1)
+
+#guard ((semiAntiPullJoinLeft semiJoinLeftPlan).map Prod.snd) = some .equiv
+#guard ((semiAntiPullJoinLeft antiJoinLeftPlan).map Prod.snd) = some .equiv
+#guard (semiAntiPullJoinLeft semiJoinErrPlan).isNone = true
+#guard (semiAntiPullJoinLeft (.join .left (.join .semi scanA scanB (.eq c0 c1)) scanC (.eq c0 c1))).isNone = true
+#guard ((semiAntiPullJoinRight semiJoinRightPlan).map Prod.snd) = some .equiv
+#guard ((semiAntiPullJoinRight antiJoinRightPlan).map Prod.snd) = some .equiv
+#guard (semiAntiPullJoinRight (.join .left scanA (.join .semi scanB scanC (.eq c0 c1)) (.eq c0 c1))).isNone = true
+
+-- End-to-end TPC-H Q18-shaped 4-way join:
+-- `agg ((((c ⋈ o) ⋈ big_l) ⋈ l))` ↔ `agg ((c ⋈ o ⋈ l) ⋉ big_l)` where `big_l` is unique on its key.
+private def tOrders : Table P := ⟨"o", [.int, .int]⟩
+private def scanO : Plan P [] [.int, .int] := .scan tOrders
+private def q18BigL : Plan P [] [.int] :=
+  .project
+    (.filter
+      (.aggregate scanC (.keys (.cons .here .nil))
+        (.cons ⟨[], .countStar, .nil, false, none, []⟩ .nil))
+      (.call (.gt .int) (.cons (.var (.here (.there .here))) (.cons (intLit 300) .nil))))
+    (.cons (.var (.here .here)) .nil)
+
+private def q18PlanInner : Plan P [] [.int] :=
+  .aggregate
+    (.join .inner
+      (.join .inner
+        (.join .inner scanA scanO (.eq (.var (.here .here)) (.var (.here (.there .here)))))
+        q18BigL
+        (.eq (.var (.here (.there (.there .here)))) (.var (.here (.there (.there (.there .here)))))))
+      scanC
+      (.eq (.var (.here (.there (.there .here)))) (.var (.here (.there (.there (.there (.there .here))))))))
+    (.keys (.cons .here .nil)) .nil
+
+private def q18PlanSemi : Plan P [] [.int] :=
+  .aggregate
+    (.join .semi
+      (.join .inner
+        (.join .inner scanA scanO (.eq (.var (.here .here)) (.var (.here (.there .here)))))
+        scanC
+        (.eq (.var (.here (.there (.there .here)))) (.var (.here (.there (.there (.there .here)))))))
+      q18BigL
+      (.eq (.var (.here (.there (.there .here)))) (.var (.here (.there (.there (.there (.there .here))))))))
+    (.keys (.cons .here .nil)) .nil
+
+#guard (checkEquivWithTrace [] 20 q18PlanInner q18PlanSemi).result = .equal
+
+-- TPC-DS Q01-shaped multi-reference CTE (`letRel`) + correlated scalar aggregate subquery
+-- + filter/project pushdown: when the scalar aggregate subquery is error-free (e.g. `MAX`),
+-- `Expr.errorFree` recognizes `scalar .errorOnMany` over `.aggregate _ .scalar _` and
+-- `checkEquivWithTrace` certifies `.equal`.
+private def q01CteA : Plan P [] [.int, .int] :=
+  .aggregate
+    (.filter (.join .inner scanO scanA (boolLit true))
+      (.and (.eq (.var (.here .here)) (.var (.here (.there (.there .here)))))
+            (.eq (.var (.here (.there (.there .here)))) (intLit 2000))))
+    (.keys (.cons .here .nil))
+    (.cons ⟨[.int], .max .int, .cons (.there .here) .nil, false, none, []⟩ .nil)
+
+private def q01CteB : Plan P [] [.int, .int] :=
+  .aggregate
+    (.join .inner scanO
+      (.project (.filter scanA (.eq c0 (intLit 2000))) (.cons c0 .nil))
+      (.eq (.var (.here .here)) (.var (.here (.there (.there .here))))))
+    (.keys (.cons .here .nil))
+    (.cons ⟨[.int], .max .int, .cons (.there .here) .nil, false, none, []⟩ .nil)
+
+private def q01CorrSubq : Expr P [.row [.int, .int, .int], .rel [.int, .int]] .int :=
+  .scalar .errorOnMany
+    (.aggregate
+      (.filter (.relRef (.there .here))
+        (.eq (.var (.there (.here .here))) (.var (.here .here))))
+      .scalar
+      (.cons ⟨[.int], .max .int, .cons (.there .here) .nil, false, none, []⟩ .nil))
+
+private def q01PlanA : Plan P [] [.int] :=
+  .letRel q01CteA
+    (.project
+      (.filter (.join .inner (.relRef .here) (.scan tB) (boolLit true))
+        (.and (.call (.gt .int) (.cons (.var (.here (.there .here))) (.cons q01CorrSubq .nil)))
+              (.and (.eq (.var (.here .here)) (.var (.here (.there (.there .here)))))
+                    (.eq (.var (.here (.there (.there .here)))) (intLit 7)))))
+      (.cons (.var (.here .here)) .nil))
+
+private def q01PlanB : Plan P [] [.int] :=
+  .letRel q01CteB
+    (.project
+      (.filter
+        (.join .inner (.relRef .here)
+          (.project (.filter (.scan tB) (.eq c0 (intLit 7))) (.cons c0 .nil))
+          (.eq (.var (.here .here)) (.var (.here (.there (.there .here))))))
+        (.call (.gt .int) (.cons (.var (.here (.there .here))) (.cons q01CorrSubq .nil))))
+      (.cons (.var (.here .here)) .nil))
+
+#guard q01CorrSubq.errorFree = true
+#guard (checkEquivWithTrace [] 20 q01PlanA q01PlanB).result = .equal
+
+-- Counterexample regression tests for `tpch_q01_arith_distribute` (`a * (1 - b) ↔ a - a * b`):
+-- unsound on PostgreSQL `NUMERIC` due to `±Infinity` (`+Inf * (1 - 2) = -Inf ≠ NaN = +Inf - +Inf * 2`)
+-- and `numeric_value_out_of_range` overflow (`10^131071 * (1 - 10)` succeeds, `10^131071 * 10` overflows).
+private def pgEnv : Postgres.Env := { tzOffsetSec := 0 }
+private def evalNumDistLhs (a b : Postgres.Numeric) : Except Unit (Option Postgres.Numeric) :=
+  match Postgres.evalOp pgEnv .subN (.cons (some (.finite 1 0)) (.cons (some b) .nil)) with
+  | .error e => .error e
+  | .ok d => Postgres.evalOp pgEnv .mulN (.cons (some a) (.cons d .nil))
+private def evalNumDistRhs (a b : Postgres.Numeric) : Except Unit (Option Postgres.Numeric) :=
+  match Postgres.evalOp pgEnv .mulN (.cons (some a) (.cons (some b) .nil)) with
+  | .error e => .error e
+  | .ok prod => Postgres.evalOp pgEnv .subN (.cons (some a) (.cons prod .nil))
+
+#guard (match evalNumDistLhs .posInf (.finite 2 0) with | .ok (some .negInf) => true | _ => false)
+#guard (match evalNumDistRhs .posInf (.finite 2 0) with | .ok (some .nan) => true | _ => false)
+#guard (match evalNumDistLhs (.finite (10 ^ 131071) 0) (.finite 10 0) with
+  | .ok (some (.finite c 0)) => c == -9 * (10 ^ 131071)
+  | _ => false)
+#guard (match evalNumDistRhs (.finite (10 ^ 131071) 0) (.finite 10 0) with | .error () => true | _ => false)
+
+-- Counterexample regression test for `tpcds_q01_push_filters` (`avg(numeric) * 1.2` overflow):
+-- `9 * 10^131071` is a valid `NUMERIC`, but `(9 * 10^131071) * 1.2` raises `numeric_value_out_of_range`.
+#guard Postgres.isValidNumeric (.finite (9 * 10 ^ 131071) 0) = true
+#guard (match Postgres.evalOp pgEnv .mulN
+  (.cons (some (.finite (9 * 10 ^ 131071) 0)) (.cons (some (.finite 12 1)) .nil)) with
+  | .error () => true | _ => false)
+
+-- Fire and near-miss tests for `filterPushLeftJoinLeft`.
+private def fltLeftJoinLeftCol : Plan P [] [.int, .int] :=
+  .filter (.join .left scanA scanB (.eq c0 c1)) (.eq c0 (intLit 1))
+private def fltLeftJoinRightCol : Plan P [] [.int, .int] :=
+  .filter (.join .left scanA scanB (.eq c0 c1)) (.eq c1 (intLit 1))
+#guard ((filterPushLeftJoinLeft fltLeftJoinLeftCol).map Prod.snd) = some .equiv
+#guard (filterPushLeftJoinLeft fltLeftJoinRightCol).isNone = true
 
 end Sqlemma.Tests.Normalize

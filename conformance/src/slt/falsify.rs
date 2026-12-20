@@ -169,11 +169,16 @@ pub fn select_probes(patterns: &str, names: &[String]) -> Result<Vec<String>, Pr
         .collect())
 }
 
-/// Whether a falsification run passed: no violation, no fail but timeouts, no file error.
+/// Whether a falsification run passed: no violation, no fail other than timeouts, no file error,
+/// and not a vacuous all-timeout run (if any query timed out, at least one query must have been
+/// falsified).
 pub fn passed(runs: &[FileRun<Falsified>]) -> bool {
     let summary = Summary::of(runs);
+    let queries: u64 = runs.iter().map(|r| r.found.queries).sum();
+    let timeouts = summary.fails_of(FailKind::Timeout);
     summary.errors.is_empty()
         && summary.fails_of(FailKind::Other) == 0
+        && !(timeouts > 0 && queries == 0)
         && runs
             .iter()
             .all(|r| r.found.probes.iter().all(|t| t.violated == 0))
@@ -318,6 +323,12 @@ pub fn render(runs: &[FileRun<Falsified>]) -> String {
     // A fail here is a request the runner did not answer; the record's expected rows say
     // nothing about it.
     summary.write_fails(&mut out, false);
+    if queries == 0 && summary.fails_of(FailKind::Timeout) > 0 {
+        let _ = writeln!(
+            out,
+            "\nall attempted queries timed out; no queries were falsified"
+        );
+    }
     out
 }
 
@@ -490,10 +501,12 @@ where
     report
 }
 
-/// Whether a fuzz falsification run passed: no violation and no non-timeout failure.
+/// Whether a fuzz falsification run passed: no violation, no non-timeout failure, and not a
+/// vacuous all-timeout run (if any case timed out, at least one query must have been falsified).
 pub fn fuzz_passed(report: &FuzzReport) -> bool {
     report.failures.is_empty()
         && report.violations.is_empty()
+        && !(report.timeouts > 0 && report.falsified == 0)
         && report.probes.iter().all(|t| t.violated == 0)
 }
 
@@ -549,6 +562,12 @@ pub fn render_fuzz(report: &FuzzReport) -> String {
                 fail.sql.replace('\n', "\n             ")
             );
         }
+    }
+    if report.falsified == 0 && report.timeouts > 0 {
+        let _ = writeln!(
+            out,
+            "\nall attempted queries timed out; no queries were falsified"
+        );
     }
     out
 }
@@ -827,11 +846,20 @@ mod tests {
         assert!(rendered.contains("violation_case: fires"), "{rendered}");
         assert!(rendered.contains("fail_case:"), "{rendered}");
 
-        // Clean + timeout-only run passes.
+        // Clean run and partial-timeout run pass; an all-timeout vacuous run fails.
         let clean = run_fuzz_cases(&cases[..1], 2, 100, None, Fake::default);
         assert!(fuzz_passed(&clean));
+        let partial_timeout = run_fuzz_cases(
+            &[cases[0].clone(), cases[2].clone()],
+            2,
+            100,
+            None,
+            Fake::default,
+        );
+        assert!(fuzz_passed(&partial_timeout));
         let timeout_only = run_fuzz_cases(&cases[2..3], 1, 100, None, Fake::default);
-        assert!(fuzz_passed(&timeout_only));
+        assert!(!fuzz_passed(&timeout_only));
+        assert!(render_fuzz(&timeout_only).contains("all attempted queries timed out"));
     }
 
     #[test]
@@ -854,14 +882,26 @@ mod tests {
     }
 
     #[test]
-    fn a_timeout_alone_does_not_fail_the_run() {
-        let text = format!("{TABLES}query I nosort\nSELECT a FROM slow\n----\n\n");
-        let results = falsify(&[("a.test", &text)]);
-        assert!(passed(&results));
+    fn partial_timeout_passes_but_all_timeout_vacuous_run_fails() {
+        let partial = format!(
+            "{TABLES}query I nosort\nSELECT a FROM t\n----\n\n\
+             query I nosort\nSELECT a FROM slow\n----\n\n"
+        );
+        let partial_results = falsify(&[("a.test", &partial)]);
+        assert!(passed(&partial_results));
         assert!(
-            render(&results).contains("fail                 1 (timeout: 1, other: 0)\n"),
+            render(&partial_results).contains("fail                 1 (timeout: 1, other: 0)\n"),
             "{}",
-            render(&results)
+            render(&partial_results)
+        );
+
+        let all_timeout = format!("{TABLES}query I nosort\nSELECT a FROM slow\n----\n\n");
+        let timeout_results = falsify(&[("a.test", &all_timeout)]);
+        assert!(!passed(&timeout_results));
+        assert!(
+            render(&timeout_results).contains("all attempted queries timed out"),
+            "{}",
+            render(&timeout_results)
         );
     }
 

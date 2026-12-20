@@ -2037,3 +2037,74 @@ fn equiv_search_deep_joins_and_stacked_ctes_perf() {
         assert_eq!(ra.rows, rb.rows, "{name}: exec mismatch");
     }
 }
+
+#[test]
+fn tpch_populated_fixture_executes_and_normalizes_identically() {
+    use conformance::diff::generator::tpch_smoke_queries;
+    use conformance::frontend::{Action, Catalog, parse_statement, plan_statement, query_of};
+
+    let setup = [
+        "CREATE TABLE region (r_regionkey INT NOT NULL, r_name TEXT NOT NULL)",
+        "CREATE TABLE nation (n_nationkey INT NOT NULL, n_name TEXT NOT NULL, n_regionkey INT NOT NULL)",
+        "CREATE TABLE supplier (s_suppkey INT NOT NULL, s_nationkey INT NOT NULL)",
+        "CREATE TABLE customer (c_custkey INT NOT NULL, c_name TEXT NOT NULL, c_nationkey INT NOT NULL, c_acctbal NUMERIC(12,2) NOT NULL, c_mktsegment TEXT NOT NULL)",
+        "CREATE TABLE orders (o_orderkey INT NOT NULL, o_custkey INT NOT NULL, o_orderdate DATE NOT NULL, o_orderpriority TEXT NOT NULL, o_shippriority INT NOT NULL)",
+        "CREATE TABLE part (p_partkey INT NOT NULL, p_brand TEXT NOT NULL, p_type TEXT NOT NULL, p_size INT NOT NULL, p_container TEXT NOT NULL)",
+        "CREATE TABLE lineitem (l_orderkey INT NOT NULL, l_partkey INT NOT NULL, l_suppkey INT NOT NULL, l_quantity NUMERIC(12,2) NOT NULL, l_extendedprice NUMERIC(12,2) NOT NULL, l_discount NUMERIC(12,2) NOT NULL, l_returnflag TEXT NOT NULL, l_linestatus TEXT NOT NULL, l_shipdate DATE NOT NULL, l_commitdate DATE NOT NULL, l_receiptdate DATE NOT NULL, l_shipinstruct TEXT NOT NULL, l_shipmode TEXT NOT NULL)",
+        "INSERT INTO region VALUES (1, 'ASIA'), (2, 'EUROPE')",
+        "INSERT INTO nation VALUES (10, 'JAPAN', 1), (20, 'FRANCE', 2)",
+        "INSERT INTO supplier VALUES (100, 10), (200, 20)",
+        "INSERT INTO customer VALUES (1, 'Cust1', 10, 500.00, 'BUILDING'), (2, 'Cust2', 20, 250.00, 'AUTOMOBILE')",
+        "INSERT INTO orders VALUES (1001, 1, DATE '1994-06-15', '1-URGENT', 0), (1002, 1, DATE '1993-11-10', '3-MEDIUM', 1), (1003, 2, DATE '1994-03-01', '2-HIGH', 0)",
+        "INSERT INTO part VALUES (501, 'Brand#12', 'PROMO STEEL', 5, 'SM CASE'), (502, 'Brand#23', 'STANDARD TIN', 10, 'MED BAG')",
+        "INSERT INTO lineitem VALUES \
+         (1001, 501, 100, 10.00, 1000.00, 0.06, 'N', 'O', DATE '1995-04-01', DATE '1995-04-10', DATE '1995-04-15', 'DELIVER IN PERSON', 'AIR'), \
+         (1001, 501, 100, 12.00, 2000.00, 0.06, 'A', 'F', DATE '1994-05-01', DATE '1994-05-10', DATE '1994-05-15', 'DELIVER IN PERSON', 'MAIL'), \
+         (1002, 502, 100, 5.00, 500.00, 0.05, 'R', 'F', DATE '1993-12-01', DATE '1993-12-05', DATE '1993-12-10', 'NONE', 'SHIP'), \
+         (1003, 501, 200, 8.00, 800.00, 0.07, 'N', 'O', DATE '1994-04-01', DATE '1994-04-05', DATE '1994-04-12', 'DELIVER IN PERSON', 'MAIL')",
+    ];
+
+    let mut runner = runner_with(None);
+    let mut cat = Catalog::default();
+    for sql in setup {
+        let stmt = parse_statement(sql).unwrap_or_else(|e| panic!("parse `{sql}`: {e:?}"));
+        let Action::Apply { change, edit } = plan_statement(&cat, &stmt).action else {
+            panic!("expected Apply for `{sql}`");
+        };
+        if let Some(ch) = change {
+            runner
+                .apply(&ch)
+                .unwrap_or_else(|e| panic!("apply `{sql}`: {e:?}"));
+        }
+        cat.apply(edit);
+    }
+
+    let queries = tpch_smoke_queries();
+    assert_ne!(queries.len(), 0);
+    for case in &queries {
+        let stmt =
+            parse_statement(&case.query).unwrap_or_else(|e| panic!("{}: parse: {e:?}", case.name));
+        let q = query_of(&cat, &stmt).unwrap_or_else(|e| panic!("{}: plan: {e:?}", case.name));
+        let orig = runner
+            .query_with_args(&q, &[], false)
+            .unwrap_or_else(|e| panic!("{}: exec: {e:?}", case.name));
+        let norm = runner
+            .query_with_args(&q, &[], true)
+            .unwrap_or_else(|e| panic!("{}: normalized exec: {e:?}", case.name));
+        assert!(
+            !orig.rows.is_empty(),
+            "{}: expected non-empty result on populated TPC-H fixture",
+            case.name
+        );
+        assert_eq!(orig.types, norm.types, "{}: type mismatch", case.name);
+        if case.ordered {
+            assert_eq!(orig.rows, norm.rows, "{}: ordered mismatch", case.name);
+        } else {
+            let mut a = orig.rows.clone();
+            let mut b = norm.rows.clone();
+            a.sort();
+            b.sort();
+            assert_eq!(a, b, "{}: bag mismatch", case.name);
+        }
+    }
+}

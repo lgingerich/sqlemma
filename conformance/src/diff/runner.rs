@@ -9,6 +9,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
+use sqlparser::ast::{
+    Delete, FromTable, ObjectName, ObjectNamePart, ObjectType, OrderByKind, Statement, TableFactor,
+    TableObject, TableWithJoins, Truncate, Update,
+};
+use sqlparser::dialect::GenericDialect;
+use sqlparser::parser::Parser;
+
 use super::DiffCase;
 use super::engine::{
     BisectResult, EngineOutcome, GuaranteeLevel, RewriteCheckOutcome, SqlEngine, SqlEngineError,
@@ -18,6 +25,7 @@ use super::generator::{
     boundary_cases, generate_chaos_cases, generate_error_free_cases, generate_fuzz_cases,
     targeted_optimizer_bug_probes, tpch_smoke_queries,
 };
+use crate::frontend::parse_statement;
 use crate::slt::config::list_file;
 use crate::slt::suite::{Condition, RecordKind, SortMode, read_file};
 
@@ -920,22 +928,98 @@ fn skip_if_exists(tokens: &[&str], mut pos: usize) -> usize {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum SltStmtAction {
-    /// Apply DDL/DML to the engine; on failure, poison the target table (if identified).
-    ApplyDdl(Option<String>),
+    /// Apply DDL/DML to the engine; on failure, poison the target table(s) (if identified).
+    ApplyDdl(Vec<String>),
     /// Safe no-op (e.g., `CREATE INDEX` / `DROP INDEX`).
     Skip,
-    /// Unmodeled mutating/DDL statement; poison the target table (if identified).
-    Poison(Option<String>),
+    /// Unmodeled mutating/DDL statement; poison the target table(s) (if identified).
+    Poison(Vec<String>),
 }
 
-fn classify_slt_statement(sql: &str) -> SltStmtAction {
-    let tokens: Vec<&str> = sql.split_whitespace().collect();
+fn object_name_ident(name: &ObjectName) -> Option<String> {
+    name.0.last().and_then(|part| match part {
+        ObjectNamePart::Identifier(ident) => Some(ident.value.to_ascii_lowercase()),
+        ObjectNamePart::Function(_) => None,
+    })
+}
+
+fn table_object_ident(table: &TableObject) -> Option<String> {
+    match table {
+        TableObject::TableName(name) => object_name_ident(name),
+        TableObject::TableFunction(_) | TableObject::TableQuery(_) => None,
+    }
+}
+
+fn table_factor_ident(factor: &TableFactor) -> Option<String> {
+    match factor {
+        TableFactor::Table { name, .. } => object_name_ident(name),
+        TableFactor::Derived { .. }
+        | TableFactor::TableFunction { .. }
+        | TableFactor::Function { .. }
+        | TableFactor::UNNEST { .. }
+        | TableFactor::JsonTable { .. }
+        | TableFactor::OpenJsonTable { .. }
+        | TableFactor::NestedJoin { .. }
+        | TableFactor::Pivot { .. }
+        | TableFactor::Unpivot { .. }
+        | TableFactor::UnpivotExpr { .. }
+        | TableFactor::MatchRecognize { .. }
+        | TableFactor::XmlTable { .. }
+        | TableFactor::SemanticView { .. } => None,
+    }
+}
+
+fn table_with_joins_ident(twj: &TableWithJoins) -> Option<String> {
+    table_factor_ident(&twj.relation)
+}
+
+fn delete_target_idents(from: &FromTable) -> Vec<String> {
+    let tables = match from {
+        FromTable::WithFromKeyword(t) | FromTable::WithoutKeyword(t) => t,
+    };
+    tables.iter().filter_map(table_with_joins_ident).collect()
+}
+
+fn parse_single_statement_any_dialect(sql: &str) -> Option<Statement> {
+    if let Ok(stmt) = parse_statement(sql) {
+        return Some(stmt);
+    }
+    let mut stmts = Parser::parse_sql(&GenericDialect {}, sql).ok()?;
+    if stmts.len() == 1 { stmts.pop() } else { None }
+}
+
+/// Strip leading whitespace and SQL comments (`-- ...` and `/* ... */`) for token fallback.
+fn strip_leading_sql_comments(mut sql: &str) -> &str {
+    loop {
+        sql = sql.trim_start();
+        if let Some(rest) = sql.strip_prefix("--") {
+            sql = rest.find('\n').map_or("", |i| &rest[i + 1..]);
+        } else if let Some(rest) = sql.strip_prefix("/*") {
+            sql = rest.find("*/").map_or("", |i| &rest[i + 2..]);
+        } else {
+            return sql;
+        }
+    }
+}
+
+fn classify_slt_statement_fallback(sql: &str) -> SltStmtAction {
+    let stripped = strip_leading_sql_comments(sql);
+    let tokens: Vec<&str> = stripped.split_whitespace().collect();
     let kw0 = tokens.first().map_or_default(|s| s.to_ascii_uppercase());
     let kw1 = tokens.get(1).map_or_default(|s| s.to_ascii_uppercase());
 
     match kw0.as_str() {
         "CREATE" => {
             let mut pos = 1;
+            if tokens
+                .get(pos)
+                .is_some_and(|t| t.eq_ignore_ascii_case("OR"))
+                && tokens
+                    .get(pos + 1)
+                    .is_some_and(|t| t.eq_ignore_ascii_case("REPLACE"))
+            {
+                pos += 2;
+            }
             if tokens.get(pos).is_some_and(|t| {
                 t.eq_ignore_ascii_case("TEMP") || t.eq_ignore_ascii_case("TEMPORARY")
             }) {
@@ -945,24 +1029,40 @@ fn classify_slt_statement(sql: &str) -> SltStmtAction {
             match obj.as_str() {
                 "TABLE" => {
                     let target_pos = skip_if_exists(&tokens, pos + 1);
-                    SltStmtAction::ApplyDdl(extract_target_ident(&tokens, target_pos))
+                    SltStmtAction::ApplyDdl(
+                        extract_target_ident(&tokens, target_pos)
+                            .into_iter()
+                            .collect(),
+                    )
                 }
                 "INDEX" | "UNIQUE" => SltStmtAction::Skip,
                 _ => {
                     let target_pos = skip_if_exists(&tokens, pos + 1);
-                    SltStmtAction::Poison(extract_target_ident(&tokens, target_pos))
+                    SltStmtAction::Poison(
+                        extract_target_ident(&tokens, target_pos)
+                            .into_iter()
+                            .collect(),
+                    )
                 }
             }
         }
         "DROP" => match kw1.as_str() {
             "TABLE" => {
                 let target_pos = skip_if_exists(&tokens, 2);
-                SltStmtAction::ApplyDdl(extract_target_ident(&tokens, target_pos))
+                SltStmtAction::ApplyDdl(
+                    extract_target_ident(&tokens, target_pos)
+                        .into_iter()
+                        .collect(),
+                )
             }
             "INDEX" => SltStmtAction::Skip,
             _ => {
                 let target_pos = skip_if_exists(&tokens, 2);
-                SltStmtAction::Poison(extract_target_ident(&tokens, target_pos))
+                SltStmtAction::Poison(
+                    extract_target_ident(&tokens, target_pos)
+                        .into_iter()
+                        .collect(),
+                )
             }
         },
         "INSERT" => {
@@ -972,14 +1072,226 @@ fn classify_slt_statement(sql: &str) -> SltStmtAction {
                 .skip(1)
                 .find(|(_, t)| t.eq_ignore_ascii_case("INTO"))
                 .map_or(2, |(idx, _)| idx + 1);
-            SltStmtAction::ApplyDdl(extract_target_ident(&tokens, target_pos))
+            SltStmtAction::ApplyDdl(
+                extract_target_ident(&tokens, target_pos)
+                    .into_iter()
+                    .collect(),
+            )
         }
-        "UPDATE" => SltStmtAction::Poison(extract_target_ident(&tokens, 1)),
+        "UPDATE" => SltStmtAction::Poison(extract_target_ident(&tokens, 1).into_iter().collect()),
         "DELETE" => {
             let pos = if kw1 == "FROM" { 2 } else { 1 };
-            SltStmtAction::Poison(extract_target_ident(&tokens, pos))
+            SltStmtAction::Poison(extract_target_ident(&tokens, pos).into_iter().collect())
         }
-        _ => SltStmtAction::Poison(extract_target_ident(&tokens, 2)),
+        _ => SltStmtAction::Poison(extract_target_ident(&tokens, 2).into_iter().collect()),
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exhaustive match over sqlparser::ast::Statement"
+)]
+fn classify_slt_statement(sql: &str) -> SltStmtAction {
+    let Some(stmt) = parse_single_statement_any_dialect(sql) else {
+        return classify_slt_statement_fallback(sql);
+    };
+    match stmt {
+        Statement::CreateTable(ct) => {
+            SltStmtAction::ApplyDdl(object_name_ident(&ct.name).into_iter().collect())
+        }
+        Statement::CreateIndex(_)
+        | Statement::Drop {
+            object_type: ObjectType::Index,
+            ..
+        } => SltStmtAction::Skip,
+        Statement::Drop {
+            object_type: ObjectType::Table,
+            names,
+            ..
+        } => SltStmtAction::ApplyDdl(names.iter().filter_map(object_name_ident).collect()),
+        Statement::Drop { names, .. } => {
+            SltStmtAction::Poison(names.iter().filter_map(object_name_ident).collect())
+        }
+        Statement::Insert(ins) => {
+            SltStmtAction::ApplyDdl(table_object_ident(&ins.table).into_iter().collect())
+        }
+        Statement::Update(Update { table, .. }) => {
+            SltStmtAction::Poison(table_with_joins_ident(&table).into_iter().collect())
+        }
+        Statement::Delete(Delete { from, .. }) => {
+            SltStmtAction::Poison(delete_target_idents(&from))
+        }
+        Statement::CreateView(cv) => {
+            SltStmtAction::Poison(object_name_ident(&cv.name).into_iter().collect())
+        }
+        Statement::AlterTable(alter) => {
+            SltStmtAction::Poison(object_name_ident(&alter.name).into_iter().collect())
+        }
+        Statement::Truncate(Truncate { table_names, .. }) => SltStmtAction::Poison(
+            table_names
+                .iter()
+                .filter_map(|t| object_name_ident(&t.name))
+                .collect(),
+        ),
+        Statement::Merge(merge) => {
+            SltStmtAction::Poison(table_factor_ident(&merge.table).into_iter().collect())
+        }
+        Statement::Analyze(_)
+        | Statement::Set(_)
+        | Statement::Msck(_)
+        | Statement::Query(_)
+        | Statement::Install { .. }
+        | Statement::Load { .. }
+        | Statement::Directory { .. }
+        | Statement::Case(_)
+        | Statement::If(_)
+        | Statement::While(_)
+        | Statement::Raise(_)
+        | Statement::Call(_)
+        | Statement::Copy { .. }
+        | Statement::CopyIntoSnowflake { .. }
+        | Statement::Open(_)
+        | Statement::Close { .. }
+        | Statement::CreateVirtualTable { .. }
+        | Statement::CreateRole(_)
+        | Statement::CreateSecret { .. }
+        | Statement::CreateServer(_)
+        | Statement::CreateForeignTable(_)
+        | Statement::CreateForeignDataWrapper(_)
+        | Statement::CreateUserMapping(_)
+        | Statement::CreatePolicy(_)
+        | Statement::CreateRule(_)
+        | Statement::CreateConnector(_)
+        | Statement::CreateOperator(_)
+        | Statement::CreateOperatorFamily(_)
+        | Statement::CreateOperatorClass(_)
+        | Statement::CreateTextSearch(_)
+        | Statement::CreateAggregate(_)
+        | Statement::AlterSchema(_)
+        | Statement::AlterIndex { .. }
+        | Statement::AlterView(_)
+        | Statement::AlterFunction(_)
+        | Statement::AlterType(_)
+        | Statement::AlterCollation(_)
+        | Statement::AlterOperator(_)
+        | Statement::AlterOperatorFamily(_)
+        | Statement::AlterOperatorClass(_)
+        | Statement::AlterTextSearch(_)
+        | Statement::AlterRole { .. }
+        | Statement::AlterPolicy(_)
+        | Statement::AlterTrigger(_)
+        | Statement::AlterConnector { .. }
+        | Statement::AlterSession { .. }
+        | Statement::AttachDatabase { .. }
+        | Statement::AttachDuckDBDatabase { .. }
+        | Statement::DetachDuckDBDatabase { .. }
+        | Statement::DropFunction(_)
+        | Statement::DropDomain(_)
+        | Statement::DropProcedure { .. }
+        | Statement::DropSecret { .. }
+        | Statement::DropPolicy(_)
+        | Statement::DropRule(_)
+        | Statement::DropConnector { .. }
+        | Statement::Declare { .. }
+        | Statement::CreateExtension(_)
+        | Statement::CreateCollation(_)
+        | Statement::DropExtension(_)
+        | Statement::DropOperator(_)
+        | Statement::DropOperatorFamily(_)
+        | Statement::DropOperatorClass(_)
+        | Statement::Fetch { .. }
+        | Statement::Flush { .. }
+        | Statement::Discard { .. }
+        | Statement::ShowFunctions { .. }
+        | Statement::ShowVariable { .. }
+        | Statement::ShowStatus { .. }
+        | Statement::ShowVariables { .. }
+        | Statement::ShowCreate { .. }
+        | Statement::ShowColumns { .. }
+        | Statement::ShowCatalogs { .. }
+        | Statement::ShowDatabases { .. }
+        | Statement::ShowProcessList { .. }
+        | Statement::ShowSchemas { .. }
+        | Statement::ShowCharset(_)
+        | Statement::ShowObjects(_)
+        | Statement::ShowTables { .. }
+        | Statement::ShowViews { .. }
+        | Statement::ShowCollation { .. }
+        | Statement::Use(_)
+        | Statement::StartTransaction { .. }
+        | Statement::Comment { .. }
+        | Statement::Commit { .. }
+        | Statement::Rollback { .. }
+        | Statement::CreateSchema { .. }
+        | Statement::CreateDatabase { .. }
+        | Statement::CreateFunction(_)
+        | Statement::CreateTrigger(_)
+        | Statement::DropTrigger(_)
+        | Statement::CreateProcedure { .. }
+        | Statement::CreateMacro { .. }
+        | Statement::CreateStage { .. }
+        | Statement::CreateFileFormat { .. }
+        | Statement::CreateWarehouse(_)
+        | Statement::Assert { .. }
+        | Statement::Grant(_)
+        | Statement::GrantRole(_)
+        | Statement::Deny(_)
+        | Statement::Revoke(_)
+        | Statement::RevokeRole(_)
+        | Statement::AlterDefaultPrivileges(_)
+        | Statement::Deallocate { .. }
+        | Statement::Execute { .. }
+        | Statement::Prepare { .. }
+        | Statement::Kill { .. }
+        | Statement::ExplainTable { .. }
+        | Statement::Explain { .. }
+        | Statement::Savepoint { .. }
+        | Statement::ReleaseSavepoint { .. }
+        | Statement::Cache { .. }
+        | Statement::UNCache { .. }
+        | Statement::CreateSequence { .. }
+        | Statement::CreateDomain(_)
+        | Statement::CreateType { .. }
+        | Statement::Pragma { .. }
+        | Statement::Lock(_)
+        | Statement::LockTables { .. }
+        | Statement::UnlockTables
+        | Statement::Unload { .. }
+        | Statement::OptimizeTable { .. }
+        | Statement::LISTEN { .. }
+        | Statement::UNLISTEN { .. }
+        | Statement::NOTIFY { .. }
+        | Statement::LoadData { .. }
+        | Statement::RenameTable(_)
+        | Statement::List(_)
+        | Statement::Put { .. }
+        | Statement::Remove(_)
+        | Statement::RaisError { .. }
+        | Statement::Throw(_)
+        | Statement::Print(_)
+        | Statement::WaitFor(_)
+        | Statement::Return(_)
+        | Statement::ExportData(_)
+        | Statement::CreateUser(_)
+        | Statement::AlterUser(_)
+        | Statement::Vacuum(_)
+        | Statement::Reset(_)
+        | Statement::RefreshMaterializedView(_) => SltStmtAction::Poison(Vec::new()),
+    }
+}
+
+/// Whether `sql` is a `SELECT`/set-op query carrying a top-level `ORDER BY` clause.
+///
+/// Subquery `ORDER BY` clauses do not establish outer result order in SQL, so only the root
+/// `Query.order_by` counts.
+fn sql_has_top_level_order_by(sql: &str) -> bool {
+    match parse_single_statement_any_dialect(sql) {
+        Some(Statement::Query(q)) => q.order_by.as_ref().is_some_and(|ob| match &ob.kind {
+            OrderByKind::Expressions(exprs) => !exprs.is_empty(),
+            OrderByKind::All(_) => true,
+        }),
+        Some(_) => false,
+        None => sql.to_ascii_uppercase().contains("ORDER BY"),
     }
 }
 
@@ -1049,18 +1361,14 @@ pub fn run_slt_suite<E: SqlEngine>(
                     sql,
                     expect_ok: true,
                 } => match classify_slt_statement(&sql) {
-                    SltStmtAction::ApplyDdl(target) => {
-                        if engine.apply_ddl(&sql).is_err()
-                            && let Some(tbl) = target
-                        {
-                            poisoned.insert(tbl);
+                    SltStmtAction::ApplyDdl(targets) => {
+                        if engine.apply_ddl(&sql).is_err() {
+                            poisoned.extend(targets);
                         }
                     }
                     SltStmtAction::Skip => {}
-                    SltStmtAction::Poison(target) => {
-                        if let Some(tbl) = target {
-                            poisoned.insert(tbl);
-                        }
+                    SltStmtAction::Poison(targets) => {
+                        poisoned.extend(targets);
                     }
                 },
                 RecordKind::Query(q) => {
@@ -1098,7 +1406,8 @@ pub fn run_slt_suite<E: SqlEngine>(
                     file_checked += 1;
                     report.queries_checked += 1;
 
-                    let ordered = matches!(q.sort, SortMode::NoSort);
+                    let ordered =
+                        matches!(q.sort, SortMode::NoSort) && sql_has_top_level_order_by(&q.sql);
 
                     // Check 1: opt-diff (when engine supports unoptimized baseline)
                     if features.supports_unoptimized() {
@@ -1754,24 +2063,63 @@ mod tests {
     fn slt_classifier_extracts_target_idents_across_ddl_forms() {
         assert_eq!(
             classify_slt_statement("CREATE TABLE t1(a INT)"),
-            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+            SltStmtAction::ApplyDdl(vec!["t1".to_owned()])
         );
         assert_eq!(
             classify_slt_statement("CREATE TABLE IF NOT EXISTS t1 (a INT)"),
-            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+            SltStmtAction::ApplyDdl(vec!["t1".to_owned()])
         );
         assert_eq!(
             classify_slt_statement("CREATE TEMP TABLE t1 (a INT)"),
-            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+            SltStmtAction::ApplyDdl(vec!["t1".to_owned()])
         );
         assert_eq!(
-            classify_slt_statement("DROP TABLE IF EXISTS t1"),
-            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+            classify_slt_statement("DROP TABLE IF EXISTS t1, t2"),
+            SltStmtAction::ApplyDdl(vec!["t1".to_owned(), "t2".to_owned()])
         );
         assert_eq!(
             classify_slt_statement("INSERT INTO t1(a,b) VALUES (1,2)"),
-            SltStmtAction::ApplyDdl(Some("t1".to_owned()))
+            SltStmtAction::ApplyDdl(vec!["t1".to_owned()])
         );
+        assert_eq!(
+            classify_slt_statement("-- setup comment\nCREATE TABLE \"T1\" (a INT)"),
+            SltStmtAction::ApplyDdl(vec!["t1".to_owned()])
+        );
+        assert_eq!(
+            classify_slt_statement("/* block */ ALTER TABLE t1 ADD COLUMN b INT"),
+            SltStmtAction::Poison(vec!["t1".to_owned()])
+        );
+        assert_eq!(
+            classify_slt_statement("CREATE OR REPLACE VIEW v1 AS SELECT 1"),
+            SltStmtAction::Poison(vec!["v1".to_owned()])
+        );
+        assert_eq!(
+            classify_slt_statement("UPDATE t1 SET a = 1"),
+            SltStmtAction::Poison(vec!["t1".to_owned()])
+        );
+        assert_eq!(
+            classify_slt_statement("DELETE FROM t1 WHERE a = 1"),
+            SltStmtAction::Poison(vec!["t1".to_owned()])
+        );
+        assert_eq!(
+            classify_slt_statement("CREATE UNIQUE INDEX idx1 ON t1(a)"),
+            SltStmtAction::Skip
+        );
+    }
+
+    #[test]
+    fn sql_has_top_level_order_by_distinguishes_root_from_subquery() {
+        assert!(sql_has_top_level_order_by("SELECT a FROM t ORDER BY a"));
+        assert!(sql_has_top_level_order_by(
+            "SELECT a FROM t UNION ALL SELECT b FROM u ORDER BY 1"
+        ));
+        assert!(!sql_has_top_level_order_by("SELECT a FROM t"));
+        assert!(!sql_has_top_level_order_by(
+            "SELECT * FROM (SELECT a FROM t ORDER BY a) sub"
+        ));
+        assert!(!sql_has_top_level_order_by(
+            "WITH c AS (SELECT a FROM t ORDER BY a) SELECT * FROM c"
+        ));
     }
 
     #[test]

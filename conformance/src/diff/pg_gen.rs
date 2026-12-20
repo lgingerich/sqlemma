@@ -3679,6 +3679,20 @@ pub fn boundary_cases() -> Vec<DiffCase> {
             "SELECT CAST(d AS TIMESTAMPTZ) FROM t",
             false,
         ),
+        case(
+            "timestamptz_interval_calendar_and_cast_coalesce",
+            &[
+                "CREATE TABLE t(id INT, d DATE, tz TIMESTAMPTZ, iv INTERVAL)",
+                "INSERT INTO t VALUES \
+                 (1, DATE '2024-01-10', TIMESTAMPTZ '2024-01-31 12:00:00.5+00', INTERVAL '1 month' - INTERVAL '1 day' + INTERVAL '30 minutes'), \
+                 (2, DATE '2020-02-29', TIMESTAMPTZ '2020-02-29 23:30:00+00', INTERVAL '1 year' + INTERVAL '1 hour'), \
+                 (3, NULL, TIMESTAMPTZ '2024-03-01 00:00:00+00', INTERVAL '-1 month')",
+            ],
+            "SELECT id, tz + iv, tz - iv, d - NULL, CAST(COALESCE(NULL, '2024-01-01') AS DATE), \
+             CAST('12:30:00.0000005' AS TIME), CAST('12:30:00.0000015' AS TIME) \
+             FROM t ORDER BY id",
+            true,
+        ),
         // Statement parameters (`$1`, `$2`, ...) — M5.15
         param_case(
             "params_select_filter_and_null",

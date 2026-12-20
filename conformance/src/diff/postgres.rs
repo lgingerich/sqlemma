@@ -639,9 +639,17 @@ fn normalize_timestamptz(s: &str) -> String {
         Some(b) => (b, " BC"),
         None => (s, ""),
     };
-    let (ts, tz) = match body.strip_suffix("+00") {
-        Some(b) => (b, "+00"),
-        None => (body, ""),
+    let (ts, tz) = if let Some(b) = body
+        .strip_suffix("+00:00")
+        .or_else(|| body.strip_suffix("+00"))
+        .or_else(|| body.strip_suffix("-00:00"))
+        .or_else(|| body.strip_suffix("-00"))
+        .or_else(|| body.strip_suffix('Z'))
+        .or_else(|| body.strip_suffix('z'))
+    {
+        (b, "+00")
+    } else {
+        (body, "")
     };
     format!("{}{tz}{bc}", normalize_timestamp(ts))
 }
@@ -725,27 +733,102 @@ fn rows_match_row(sq: &[Value], types: &[TypeName], pg: &[Option<String>]) -> bo
         .all(|((v, ty), p)| values_match(v, ty, p.as_deref()))
 }
 
-/// Bag equality between two `sqlemma` row multisets (exact `Value` equality).
+/// Canonical key for exact (non-floating-point) columns so unordered bag comparison runs in
+/// `O(N log N)` instead of `O(N^2)`.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ExactKey {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Numeric(String),
+    Text(String),
+    Date(String),
+    Time(String),
+    Timestamp(String),
+    Timestamptz(String),
+    Interval(i64, i64, i64),
+}
+
+fn is_exact_type(ty: TypeName) -> bool {
+    !matches!(ty, TypeName::Float4 | TypeName::Real)
+}
+
+fn canonical_numeric(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.eq_ignore_ascii_case("nan") {
+        "NaN".to_owned()
+    } else if trimmed.eq_ignore_ascii_case("infinity") || trimmed == "inf" {
+        "Infinity".to_owned()
+    } else if trimmed.eq_ignore_ascii_case("-infinity") || trimmed == "-inf" {
+        "-Infinity".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}
+
+fn exact_key_sq(val: &Value, ty: TypeName) -> Option<ExactKey> {
+    match (val, ty) {
+        (Value::Null, _) => Some(ExactKey::Null),
+        (Value::Bool(b), TypeName::Bool) => Some(ExactKey::Bool(*b)),
+        (Value::Int(n), TypeName::Int | TypeName::Int2 | TypeName::Int4) => Some(ExactKey::Int(*n)),
+        (Value::Numeric(n), TypeName::Numeric) => {
+            Some(ExactKey::Numeric(canonical_numeric(&n.numeric)))
+        }
+        (Value::Text(t), TypeName::Text | TypeName::Bpchar) => Some(ExactKey::Text(t.clone())),
+        (Value::Date(d), TypeName::Date) => Some(ExactKey::Date(d.date.clone())),
+        (Value::Time(t), TypeName::Time) => Some(ExactKey::Time(normalize_timestamp(&t.time))),
+        (Value::Timestamp(ts), TypeName::Timestamp) => {
+            Some(ExactKey::Timestamp(normalize_timestamp(&ts.timestamp)))
+        }
+        (Value::Timestamptz(tz), TypeName::Timestamptz) => Some(ExactKey::Timestamptz(
+            normalize_timestamptz(&tz.timestamptz),
+        )),
+        (Value::Interval(iv), TypeName::Interval) => Some(ExactKey::Interval(
+            iv.interval.months,
+            iv.interval.days,
+            iv.interval.usec,
+        )),
+        _ => None,
+    }
+}
+
+fn exact_key_pg(pg: Option<&str>, ty: TypeName) -> Option<ExactKey> {
+    let Some(s) = pg else {
+        return Some(ExactKey::Null);
+    };
+    match ty {
+        TypeName::Bool => match s {
+            "t" | "true" => Some(ExactKey::Bool(true)),
+            "f" | "false" => Some(ExactKey::Bool(false)),
+            _ => None,
+        },
+        TypeName::Int | TypeName::Int2 | TypeName::Int4 => {
+            s.trim().parse::<i64>().ok().map(ExactKey::Int)
+        }
+        TypeName::Numeric => Some(ExactKey::Numeric(canonical_numeric(s))),
+        TypeName::Text | TypeName::Bpchar => Some(ExactKey::Text(s.to_owned())),
+        TypeName::Date => Some(ExactKey::Date(s.trim().to_owned())),
+        TypeName::Time => Some(ExactKey::Time(normalize_timestamp(s.trim()))),
+        TypeName::Timestamp => Some(ExactKey::Timestamp(normalize_timestamp(s.trim()))),
+        TypeName::Timestamptz => Some(ExactKey::Timestamptz(normalize_timestamptz(s.trim()))),
+        TypeName::Interval => {
+            parse_iso8601_interval(s.trim()).map(|(m, d, u)| ExactKey::Interval(m, d, u))
+        }
+        TypeName::Float4 | TypeName::Real => None,
+    }
+}
+
+/// Bag equality between two `sqlemma` row multisets (exact `Value` equality, `O(N log N)`).
 #[must_use]
 pub(super) fn rows_bag_equal(a: &[Vec<Value>], b: &[Vec<Value>]) -> bool {
     if a.len() != b.len() {
         return false;
     }
-    let mut used = vec![false; b.len()];
-    for row_a in a {
-        let mut matched = false;
-        for (row_b, slot) in b.iter().zip(used.iter_mut()) {
-            if !*slot && row_a == row_b {
-                *slot = true;
-                matched = true;
-                break;
-            }
-        }
-        if !matched {
-            return false;
-        }
-    }
-    true
+    let mut sa: Vec<&[Value]> = a.iter().map(Vec::as_slice).collect();
+    let mut sb: Vec<&[Value]> = b.iter().map(Vec::as_slice).collect();
+    sa.sort_unstable();
+    sb.sort_unstable();
+    sa == sb
 }
 
 /// Whether two `sqlemma` outcomes agree under bag semantics (both `Rows` with identical types and
@@ -770,6 +853,38 @@ fn sqlemma_outcomes_bag_equal(a: &SqlemmaOutcome, b: &SqlemmaOutcome) -> bool {
     }
 }
 
+/// Pairwise matching of rows inside a single exact-key bucket (used when float columns require
+/// tolerance comparison).
+fn match_bucket(
+    sq_rows: &[Vec<Value>],
+    sq_indices: &[usize],
+    types: &[TypeName],
+    pg_rows: &[Vec<Option<String>>],
+    pg_indices: &[usize],
+) -> bool {
+    if sq_indices.len() != pg_indices.len() {
+        return false;
+    }
+    let mut used = vec![false; pg_indices.len()];
+    for &si in sq_indices {
+        let Some(s) = sq_rows.get(si) else {
+            return false;
+        };
+        let mut matched = false;
+        for (&pi, slot) in pg_indices.iter().zip(used.iter_mut()) {
+            if !*slot && pg_rows.get(pi).is_some_and(|p| rows_match_row(s, types, p)) {
+                *slot = true;
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            return false;
+        }
+    }
+    true
+}
+
 /// Compare two result sets (ordered if `ordered`, bag equality otherwise).
 #[must_use]
 pub(super) fn result_sets_match(
@@ -787,17 +902,61 @@ pub(super) fn result_sets_match(
             .zip(pg_rows.iter())
             .all(|(s, p)| rows_match_row(s, types, p));
     }
-    let mut used = vec![false; pg_rows.len()];
-    for s in sq_rows {
-        let mut matched = false;
-        for (p, slot) in pg_rows.iter().zip(used.iter_mut()) {
-            if !*slot && rows_match_row(s, types, p) {
-                *slot = true;
-                matched = true;
-                break;
-            }
+    if !sq_rows.iter().all(|r| r.len() == types.len())
+        || !pg_rows.iter().all(|r| r.len() == types.len())
+    {
+        return false;
+    }
+
+    let exact_cols: Vec<(usize, TypeName)> = types
+        .iter()
+        .copied()
+        .enumerate()
+        .filter(|(_, ty)| is_exact_type(*ty))
+        .collect();
+    let has_float = exact_cols.len() < types.len();
+
+    let mut sq_buckets: BTreeMap<Vec<ExactKey>, Vec<usize>> = BTreeMap::new();
+    for (idx, row) in sq_rows.iter().enumerate() {
+        let mut key = Vec::with_capacity(exact_cols.len());
+        for &(col, ty) in &exact_cols {
+            let Some(val) = row.get(col) else {
+                return false;
+            };
+            let Some(k) = exact_key_sq(val, ty) else {
+                // Unexpected value/type mismatch in a synthetic test: fall back to direct scan.
+                let all_sq: Vec<usize> = (0..sq_rows.len()).collect();
+                let all_pg: Vec<usize> = (0..pg_rows.len()).collect();
+                return match_bucket(sq_rows, &all_sq, types, pg_rows, &all_pg);
+            };
+            key.push(k);
         }
-        if !matched {
+        sq_buckets.entry(key).or_default().push(idx);
+    }
+
+    let mut pg_buckets: BTreeMap<Vec<ExactKey>, Vec<usize>> = BTreeMap::new();
+    for (idx, row) in pg_rows.iter().enumerate() {
+        let mut key = Vec::with_capacity(exact_cols.len());
+        for &(col, ty) in &exact_cols {
+            let Some(cell) = row.get(col) else {
+                return false;
+            };
+            let Some(k) = exact_key_pg(cell.as_deref(), ty) else {
+                return false;
+            };
+            key.push(k);
+        }
+        pg_buckets.entry(key).or_default().push(idx);
+    }
+
+    if sq_buckets.len() != pg_buckets.len() {
+        return false;
+    }
+    for ((sq_key, sq_idxs), (pg_key, pg_idxs)) in sq_buckets.iter().zip(pg_buckets.iter()) {
+        if sq_key != pg_key || sq_idxs.len() != pg_idxs.len() {
+            return false;
+        }
+        if has_float && !match_bucket(sq_rows, sq_idxs, types, pg_rows, pg_idxs) {
             return false;
         }
     }
@@ -1405,5 +1564,90 @@ mod tests {
         assert!(!is_internal_runner_fail(
             "a scalar subquery returns 2 columns"
         ));
+    }
+
+    #[test]
+    fn normalize_timestamptz_handles_utc_offset_variants() {
+        assert_eq!(
+            normalize_timestamptz("2024-01-01 00:00:00.500000+00:00"),
+            "2024-01-01 00:00:00.5+00"
+        );
+        assert_eq!(
+            normalize_timestamptz("2024-01-01 00:00:00.000Z"),
+            "2024-01-01 00:00:00+00"
+        );
+        assert_eq!(
+            normalize_timestamptz("2024-01-01 00:00:00-00:00"),
+            "2024-01-01 00:00:00+00"
+        );
+        assert_eq!(
+            normalize_timestamptz("0001-12-22 12:30:00.500+00:00 BC"),
+            "0001-12-22 12:30:00.5+00 BC"
+        );
+        // Non-UTC offsets stay distinct so timezone discrepancies are caught.
+        assert_ne!(
+            normalize_timestamptz("2024-01-01 00:00:00+02"),
+            normalize_timestamptz("2024-01-01 00:00:00+00")
+        );
+    }
+
+    #[test]
+    fn rows_bag_equal_handles_duplicates_permutations_and_mismatches() {
+        let a = vec![
+            vec![Value::Int(1), Value::Null],
+            vec![Value::Int(2), Value::Text("x".into())],
+            vec![Value::Int(1), Value::Null],
+        ];
+        let b = vec![
+            vec![Value::Int(1), Value::Null],
+            vec![Value::Int(1), Value::Null],
+            vec![Value::Int(2), Value::Text("x".into())],
+        ];
+        let c = vec![
+            vec![Value::Int(1), Value::Null],
+            vec![Value::Int(2), Value::Text("x".into())],
+            vec![Value::Int(2), Value::Text("x".into())],
+        ];
+        assert!(rows_bag_equal(&a, &b));
+        assert!(!rows_bag_equal(&a, &c));
+        assert!(!rows_bag_equal(&a, &b[..2]));
+    }
+
+    #[test]
+    fn result_sets_match_unordered_exact_and_float_bucketing() {
+        let types = vec![TypeName::Int4, TypeName::Real, TypeName::Timestamptz];
+        let sq = vec![
+            vec![
+                Value::Int(1),
+                Value::real(1.0),
+                Value::timestamptz("2024-01-01 00:00:00+00"),
+            ],
+            vec![
+                Value::Int(1),
+                Value::real(2.0),
+                Value::timestamptz("2024-01-01 00:00:00+00"),
+            ],
+            vec![Value::Int(2), Value::Null, Value::Null],
+        ];
+        let pg = vec![
+            vec![Some("2".into()), None, None],
+            vec![
+                Some("1".into()),
+                Some("2.0000000000001".into()),
+                Some("2024-01-01 00:00:00.000+00:00".into()),
+            ],
+            vec![
+                Some("1".into()),
+                Some("1.0".into()),
+                Some("2024-01-01 00:00:00Z".into()),
+            ],
+        ];
+        assert!(result_sets_match(&sq, &types, &pg, false));
+        assert!(!result_sets_match(&sq, &types, &pg, true));
+
+        // Perturb float outside tolerance inside the same exact-key bucket.
+        let mut pg_bad = pg.clone();
+        pg_bad[1][1] = Some("2.5".into());
+        assert!(!result_sets_match(&sq, &types, &pg_bad, false));
     }
 }

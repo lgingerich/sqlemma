@@ -114,8 +114,12 @@ fn reject_message(reject: &Reject) -> String {
 /// How one query finished.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum QueryOutcome {
-    /// Parsed, translated, and evaluated over the empty tables.
+    /// Parsed, translated, and evaluated cleanly over the empty tables.
     Representable,
+    /// Parsed, translated, and executed, raising a SQL runtime error on empty tables
+    /// (e.g. `count(*) / count(*)` dividing `0 / 0`). Kept distinct from `Representable`
+    /// so empty-table runtime errors are visible in coverage reports.
+    RuntimeError,
     /// `sqlparser`'s PostgreSQL dialect does not parse it.
     ParseUnsupported(String),
     /// It uses a construct outside `sqlemma`'s current stage, or reads a table that does.
@@ -145,6 +149,10 @@ impl BenchmarkReport {
         self.count(|o| matches!(o, QueryOutcome::Representable))
     }
 
+    fn runtime_errors(&self) -> usize {
+        self.count(|o| matches!(o, QueryOutcome::RuntimeError))
+    }
+
     pub fn fails(&self) -> usize {
         self.count(|o| matches!(o, QueryOutcome::Fail(_)))
     }
@@ -156,7 +164,9 @@ impl BenchmarkReport {
             let reason = match outcome {
                 QueryOutcome::ParseUnsupported(_) => "sqlparser parse error".to_owned(),
                 QueryOutcome::Unsupported(reason) => reason.clone(),
-                QueryOutcome::Representable | QueryOutcome::Fail(_) => continue,
+                QueryOutcome::Representable
+                | QueryOutcome::RuntimeError
+                | QueryOutcome::Fail(_) => continue,
             };
             *out.entry(reason).or_default() += 1;
         }
@@ -166,9 +176,7 @@ impl BenchmarkReport {
 
 fn classify_engine_error(err: EngineError) -> QueryOutcome {
     match err {
-        // A SQL runtime error on empty tables (e.g. `count(*) / count(*)` dividing `0 / 0`)
-        // means the query parsed, elaborated, and executed with the right SQL error semantics.
-        EngineError::RuntimeError => QueryOutcome::Representable,
+        EngineError::RuntimeError => QueryOutcome::RuntimeError,
         EngineError::Unsupported(r) => QueryOutcome::Unsupported(r),
         EngineError::TooLarge
         | EngineError::Fail(_)
@@ -322,6 +330,7 @@ pub fn render(reports: &[BenchmarkReport], source: &str) -> String {
         let _ = writeln!(out, "\n{}", report.name);
         let _ = writeln!(out, "  queries              {total}");
         let _ = writeln!(out, "    representable      {}", report.representable());
+        let _ = writeln!(out, "    runtime error      {}", report.runtime_errors());
         let _ = writeln!(out, "    unsupported        {unsupported}");
         let _ = writeln!(out, "    parse unsupported  {parse}");
         let _ = writeln!(out, "    fail               {}", report.fails());
@@ -356,6 +365,15 @@ pub fn render(reports: &[BenchmarkReport], source: &str) -> String {
             .collect();
         if !representable.is_empty() {
             let _ = writeln!(out, "  representable: {}", representable.join(" "));
+        }
+        let runtime_errors: Vec<&str> = report
+            .queries
+            .iter()
+            .filter(|(_, o)| matches!(o, QueryOutcome::RuntimeError))
+            .map(|(q, _)| q.as_str())
+            .collect();
+        if !runtime_errors.is_empty() {
+            let _ = writeln!(out, "  runtime error: {}", runtime_errors.join(" "));
         }
         for (query, outcome) in &report.queries {
             if let QueryOutcome::Fail(message) = outcome {
@@ -470,10 +488,32 @@ mod tests {
     }
 
     #[test]
-    fn runtime_error_on_empty_tables_counts_as_representable() {
+    fn runtime_error_on_empty_tables_is_reported_separately_from_representable() {
         assert_eq!(
             classify_engine_error(EngineError::RuntimeError),
-            QueryOutcome::Representable
+            QueryOutcome::RuntimeError
         );
+        let report = BenchmarkReport {
+            name: "T".into(),
+            tables: vec![("a".into(), None)],
+            setup_skipped: BTreeMap::new(),
+            queries: vec![
+                ("1".into(), QueryOutcome::Representable),
+                ("2".into(), QueryOutcome::RuntimeError),
+            ],
+        };
+        assert_eq!(report.representable(), 1);
+        assert_eq!(report.runtime_errors(), 1);
+        assert_eq!(report.fails(), 0);
+        let rendered = render(&[report], "test");
+        assert!(
+            rendered.contains("    representable      1\n"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("    runtime error      1\n"),
+            "{rendered}"
+        );
+        assert!(rendered.contains("  runtime error: 2\n"), "{rendered}");
     }
 }

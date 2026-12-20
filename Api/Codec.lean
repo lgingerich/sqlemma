@@ -507,7 +507,10 @@ def decodeGroup {D : Dialect} (s : Schema D) (j : Json) : DecodeM (Σ ks, Group 
     | .null => pure ⟨[], .scalar⟩
     | _ => throw "expected `null` for `scalar` group"
   | "keys" =>
-    let ⟨ks, cols⟩ ← colsOfNats s (← reqNats body)
+    let nats ← reqNats body
+    if nats.isEmpty then
+      throw "empty `keys` group: use `{\"scalar\": null}` for 0 grouping keys"
+    let ⟨ks, cols⟩ ← colsOfNats s nats
     pure ⟨ks, .keys cols⟩
   | _ => throw s!"unknown group kind `{tag}`"
 
@@ -590,16 +593,42 @@ def encodeWinFrame : WinFrame → Json
   | .rows sb eb => Json.mkObj [("rows", Json.mkObj [("start", encodeFrameBound sb), ("end", encodeFrameBound eb)])]
   | .range sb eb => Json.mkObj [("range", Json.mkObj [("start", encodeRangeBound sb), ("end", encodeRangeBound eb)])]
 
+/-- Whether a `ROWS` window frame's `(start, end)` bounds satisfy ISO SQL:2016
+§7.15 Syntax Rule 13 (disallowing `UNBOUNDED FOLLOWING` start, `UNBOUNDED PRECEDING`
+end, `CURRENT ROW`..`PRECEDING`, and `FOLLOWING`..`PRECEDING`/`CURRENT ROW`). -/
+def rowsFrameValid : FrameBound → FrameBound → Bool
+  | .unboundedFollowing, _ => false
+  | _, .unboundedPreceding => false
+  | .currentRow, .preceding _ => false
+  | .following _, .preceding _ => false
+  | .following _, .currentRow => false
+  | _, _ => true
+
+/-- Whether a `RANGE` window frame's `(start, end)` bounds satisfy ISO SQL:2016
+§7.15 Syntax Rule 13. -/
+def rangeFrameValid : RangeBound → RangeBound → Bool
+  | .unboundedFollowing, _ => false
+  | _, .unboundedPreceding => false
+  | _, _ => true
+
 /-- Decode a `WinFrame`. -/
 def decodeWinFrame (j : Json) : DecodeM WinFrame := do
   let (tag, body) ← decodeSingle j
   match tag with
   | "rows" =>
     onlyFields "a `rows` window frame" body ["start", "end"]
-    pure (.rows (← decodeFrameBound (← reqField body "start")) (← decodeFrameBound (← reqField body "end")))
+    let sb ← decodeFrameBound (← reqField body "start")
+    let eb ← decodeFrameBound (← reqField body "end")
+    unless rowsFrameValid sb eb do
+      throw "invalid `rows` window frame bounds"
+    pure (.rows sb eb)
   | "range" =>
     onlyFields "a `range` window frame" body ["start", "end"]
-    pure (.range (← decodeRangeBound (← reqField body "start")) (← decodeRangeBound (← reqField body "end")))
+    let sb ← decodeRangeBound (← reqField body "start")
+    let eb ← decodeRangeBound (← reqField body "end")
+    unless rangeFrameValid sb eb do
+      throw "invalid `range` window frame bounds"
+    pure (.range sb eb)
   | _ => throw s!"unknown window frame kind `{tag}`"
 
 /-- Encode a `WinFn D s ret`. -/

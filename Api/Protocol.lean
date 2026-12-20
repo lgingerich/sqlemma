@@ -128,6 +128,9 @@ def decodeRequest {D : Dialect} (C : DialectCodec D) (fuel : Nat) (j : Json) :
   | "exec" =>
     only ["tables", "plan"]
     let tables ← (← reqElems (← reqField j "tables")).mapM (decodeTableData C)
+    let names := tables.map (·.table.name)
+    if names.eraseDups.length != names.length then
+      throw "duplicate table name in `exec` tables"
     let plan ← decodePlan C fuel [] (← reqField j "plan")
     pure (.exec tables plan)
   | _ => throw s!"unknown op `{op}`"

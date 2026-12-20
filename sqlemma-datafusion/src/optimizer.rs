@@ -6,7 +6,7 @@ use datafusion::common::tree_node::Transformed;
 use datafusion::error::{DataFusionError, Result as DfResult};
 use datafusion::logical_expr::{LogicalPlan, Sort};
 use datafusion::optimizer::{OptimizerConfig, OptimizerRule};
-use sqlemma_client::{Client, Guarantee, NormalizeResult};
+use sqlemma_client::{Client, ClientError, Guarantee, NormalizeResult};
 
 use crate::error::AdapterError;
 use crate::translate::{TranslationContext, lower_plan, reconstruct_plan};
@@ -74,6 +74,12 @@ impl SqlemmaOptimizerRule {
         level: Guarantee,
         fuel: u64,
     ) -> Result<Option<(LogicalPlan, NormalizeResult, bool)>, AdapterError> {
+        if client.hello().dialect != "datafusion" {
+            return Err(AdapterError::Client(ClientError::DialectMismatch {
+                expected: "datafusion".to_owned(),
+                got: client.hello().dialect.clone(),
+            }));
+        }
         // `sqlemma`'s `Plan` IR has bag semantics (so `limitNoneZero` drops `Sort` with
         // `fetch = None`), whereas a root `LogicalPlan::Sort` in DataFusion defines the query's
         // observable output order (`Query.order` in `SPEC.md` §4.2). Preserve a root `Sort`

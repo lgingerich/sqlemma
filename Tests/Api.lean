@@ -880,4 +880,30 @@ private def dfTblDataJson : Json :=
 #guard (DataFusionCodec.decodeVal .decimal128
   (Json.mkObj [("coeff", encodeInt ((10 : Int) ^ 38 - 1)), ("scale", .num 38)])).isOk
 
+-- 10. Wave 1 codec validation: empty `keys` group, illegal window frames, duplicate
+-- `exec` table names, and bounded `padBpchar`.
+#guard !(decodeGroup (D := P) [.int] (Json.mkObj [("keys", .arr #[])])).isOk
+#guard (decodeGroup (D := P) [.int] (Json.mkObj [("scalar", .null)])).isOk
+#guard !(decodeWinFrame (Json.mkObj [("rows", Json.mkObj [
+  ("start", .str "unboundedFollowing"), ("end", .str "unboundedFollowing")])])).isOk
+#guard !(decodeWinFrame (Json.mkObj [("rows", Json.mkObj [
+  ("start", .str "unboundedPreceding"), ("end", .str "unboundedPreceding")])])).isOk
+#guard !(decodeWinFrame (Json.mkObj [("rows", Json.mkObj [
+  ("start", .str "currentRow"), ("end", Json.mkObj [("preceding", .num 1)])])])).isOk
+#guard !(decodeWinFrame (Json.mkObj [("rows", Json.mkObj [
+  ("start", Json.mkObj [("following", .num 1)]), ("end", .str "currentRow")])])).isOk
+#guard !(decodeWinFrame (Json.mkObj [("range", Json.mkObj [
+  ("start", .str "unboundedFollowing"), ("end", .str "currentRow")])])).isOk
+#guard (decodeWinFrame (Json.mkObj [("rows", Json.mkObj [
+  ("start", .str "unboundedPreceding"), ("end", .str "currentRow")])])).isOk
+#guard !(PostgresCodec.decodeOp
+  (Json.mkObj [("name", .str "padBpchar"), ("n", .num 20000000)])).isOk
+#guard (PostgresCodec.decodeOp
+  (Json.mkObj [("name", .str "padBpchar"), ("n", .num 16)])).isOk
+#guard match parseObj (handleLine postgresCodec (execReq postgresCodec [
+    Json.mkObj [("name", .str "t1"), ("schema", .arr #[.str "int", .str "text"]), ("rows", .arr #[])],
+    Json.mkObj [("name", .str "t1"), ("schema", .arr #[.str "int"]), ("rows", .arr #[])]] scanT1Closed)) with
+  | some j => (j.getObjVal? "error").isOk
+  | none => false
+
 end Sqlemma.Tests.Api

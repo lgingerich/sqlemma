@@ -1406,3 +1406,42 @@ async fn e2e_native_materialized_cte_and_recursive_query() {
     assert_eq!(rep_rec.guarantee, Guarantee::Equiv);
     assert_query_equiv(&default_ctx, &opt_ctx, sql_rec).await;
 }
+
+#[tokio::test]
+async fn datafusion_adapter_rejects_postgres_dialect_client() {
+    use sqlemma_client::{Client, ClientError};
+    use sqlemma_datafusion::{AdapterError, SqlemmaOptimizerRule, TranslationValidator};
+
+    let (base_ctx, _, _) = make_contexts(Guarantee::Equiv);
+    let plan = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t1 WHERE TRUE")
+        .await
+        .expect("plan");
+
+    let mut pg_client = Client::spawn(api_bin()).expect("spawn default postgres client");
+    assert_eq!(pg_client.hello().dialect, "postgres");
+
+    let opt_err =
+        SqlemmaOptimizerRule::optimize_with_client(&mut pg_client, &plan, Guarantee::Equiv, 20)
+            .expect_err("optimizer must reject postgres dialect client");
+    assert!(
+        matches!(
+            opt_err,
+            AdapterError::Client(ClientError::DialectMismatch { ref expected, ref got })
+                if expected == "datafusion" && got == "postgres"
+        ),
+        "unexpected optimizer error: {opt_err:?}"
+    );
+
+    let val_err = TranslationValidator::check_equiv_with_client(&mut pg_client, &plan, &plan, 20)
+        .expect_err("validator must reject postgres dialect client");
+    assert!(
+        matches!(
+            val_err,
+            AdapterError::Client(ClientError::DialectMismatch { ref expected, ref got })
+                if expected == "datafusion" && got == "postgres"
+        ),
+        "unexpected validator error: {val_err:?}"
+    );
+}

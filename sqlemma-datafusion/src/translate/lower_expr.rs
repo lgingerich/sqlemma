@@ -812,9 +812,9 @@ pub(crate) fn lower_scalar(scalar: &ScalarValue) -> Result<Option<Value>, Adapte
                 let scale_u = u32::try_from(*scale).ok();
                 match (v, scale_u) {
                     (None, Some(0)) => Some(lit("decimal128", Value::Null)),
-                    (Some(coeff), Some(s)) => i64::try_from(*coeff)
-                        .ok()
-                        .map(|c| lit("decimal128", json!({ "coeff": c, "scale": s }))),
+                    (Some(coeff), Some(s)) if coeff.unsigned_abs() < 10_u128.pow(38) => {
+                        Some(lit("decimal128", json!({ "coeff": coeff, "scale": s })))
+                    }
                     _ => None,
                 }
             }

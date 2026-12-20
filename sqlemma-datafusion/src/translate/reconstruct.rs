@@ -1733,13 +1733,16 @@ fn reconstruct_decimal128_scalar(val: &Value) -> Result<ScalarValue, AdapterErro
         return Ok(ScalarValue::Decimal128(None, 38, 0));
     }
     let dobj = req_obj(val, "decimal128 literal")?;
-    let coeff = req_field(dobj, "coeff")?.as_i64().ok_or_else(|| {
-        AdapterError::Reconstruction("decimal128 coeff must be integer".to_owned())
-    })?;
+    let coeff = req_field(dobj, "coeff")?
+        .as_number()
+        .and_then(|n| n.as_str().parse::<i128>().ok())
+        .ok_or_else(|| {
+            AdapterError::Reconstruction("decimal128 coeff must be a 128-bit integer".to_owned())
+        })?;
     let scale_u = req_usize(dobj, "scale")?;
     let scale = i8::try_from(scale_u)
         .map_err(|_| AdapterError::Reconstruction("decimal128 scale out of range".to_owned()))?;
-    Ok(ScalarValue::Decimal128(Some(i128::from(coeff)), 38, scale))
+    Ok(ScalarValue::Decimal128(Some(coeff), 38, scale))
 }
 
 fn decode_opt_i64(v: &Value) -> Result<Option<i64>, AdapterError> {

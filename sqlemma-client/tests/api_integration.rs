@@ -759,3 +759,47 @@ fn check_equiv_bidirectional_search_certifies_join_and_predicate_reordering() {
         .expect("check_equiv orSwap failed");
     assert_eq!(eq_or.result, EquivResult::Equal);
 }
+
+#[test]
+fn datafusion_decimal128_large_coeff_roundtrips_without_f64_truncation() {
+    use serde_json::json;
+
+    let mut client =
+        Client::spawn_with_dialect(api_bin(), "datafusion").expect("failed to spawn datafusion");
+    let big: i128 = 12_345_678_901_234_567_890_123_456_789_012_345_678;
+    let lit_big = expr::lit("decimal128", json!({ "coeff": big, "scale": 4 }));
+    let plan = PlanJson::filter(
+        PlanJson::new(json!({
+            "values": { "schema": ["decimal128"], "rows": [[lit_big]] }
+        })),
+        expr::lit_bool(Some(true)),
+    );
+
+    let norm = client
+        .normalize(&[], &plan, Guarantee::Equiv, 20)
+        .expect("normalize big decimal128 failed");
+    let rendered = norm.plan.as_value().to_string();
+    assert!(
+        rendered.contains("12345678901234567890123456789012345678"),
+        "expected exact 38-digit decimal128 coeff preserved across JSON round-trip, got: {rendered}"
+    );
+
+    let exec = client
+        .exec(&[], &norm.plan)
+        .expect("exec big decimal128 failed");
+    match exec {
+        ExecOutcome::Ok { rows, .. } => {
+            assert_eq!(rows.len(), 1);
+            let coeff_str = rows[0][0]["coeff"]
+                .as_number()
+                .expect("coeff must be a JSON number")
+                .as_str();
+            assert_eq!(coeff_str, "12345678901234567890123456789012345678");
+        }
+        ExecOutcome::RuntimeError { .. }
+        | ExecOutcome::OutOfFuel { .. }
+        | ExecOutcome::OpaqueOp { .. } => {
+            panic!("expected Ok for big decimal128 exec, got: {exec:?}");
+        }
+    }
+}

@@ -26,6 +26,15 @@ pub enum ClientError {
         got: u64,
     },
 
+    /// The server reported a dialect other than the one required by the caller.
+    #[error("sqlemma-api dialect mismatch: expected `{expected}`, got `{got}`")]
+    DialectMismatch {
+        /// Dialect expected by the client or adapter.
+        expected: String,
+        /// Dialect reported by the server.
+        got: String,
+    },
+
     /// Failed to serialize a request or deserialize a response as JSON.
     #[error("JSON codec error: {0}")]
     Json(#[from] serde_json::Error),

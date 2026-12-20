@@ -8,7 +8,7 @@ clap = { version = "4.6.10", features = ["derive"] }
 datafusion = { version = "56", default-features = false, features = ["datetime_expressions", "math_expressions", "sql", "string_expressions", "unicode_expressions"] }
 md-5 = { version = "0.10", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }
 sqlemma-client = { path = "sqlemma-client" }
 sqlemma-datafusion = { path = "sqlemma-datafusion" }
 sqlparser = { version = "0.64", default-features = false, features = ["std"] }

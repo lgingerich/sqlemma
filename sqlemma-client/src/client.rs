@@ -166,31 +166,50 @@ impl Process {
         let mut buf = serde_json::to_vec(req)?;
         buf.push(b'\n');
 
-        let stdin = self.stdin.as_mut().ok_or_else(|| {
-            ClientError::Io(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "sqlemma-api stdin is closed",
-            ))
-        })?;
-        stdin.write_all(&buf)?;
-        stdin.flush()?;
+        let io_result = (|| -> Result<String, ClientError> {
+            let stdin = self.stdin.as_mut().ok_or_else(|| {
+                ClientError::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "sqlemma-api stdin is closed",
+                ))
+            })?;
+            stdin.write_all(&buf)?;
+            stdin.flush()?;
 
-        let stdout = self.stdout.as_mut().ok_or_else(|| {
-            ClientError::Io(std::io::Error::new(
-                std::io::ErrorKind::BrokenPipe,
-                "sqlemma-api stdout is closed",
-            ))
-        })?;
-        let mut line = String::new();
-        let n = stdout.read_line(&mut line)?;
-        if n == 0 {
-            return Err(ClientError::Io(std::io::Error::new(
-                std::io::ErrorKind::UnexpectedEof,
-                "sqlemma-api closed stdout unexpectedly",
-            )));
-        }
+            let stdout = self.stdout.as_mut().ok_or_else(|| {
+                ClientError::Io(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "sqlemma-api stdout is closed",
+                ))
+            })?;
+            let mut line = String::new();
+            let n = stdout.read_line(&mut line)?;
+            if n == 0 {
+                return Err(ClientError::Io(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "sqlemma-api closed stdout unexpectedly",
+                )));
+            }
+            Ok(line)
+        })();
 
-        let resp: WireResponse = serde_json::from_str(&line)?;
+        let line = match io_result {
+            Ok(line) => line,
+            Err(err) => {
+                // Kill and close pipes so a partial write or broken pipe can never leave
+                // desynchronized JSON-lines framing for subsequent requests.
+                self.kill_and_wait();
+                return Err(err);
+            }
+        };
+
+        let resp: WireResponse = match serde_json::from_str(&line) {
+            Ok(resp) => resp,
+            Err(err) => {
+                self.kill_and_wait();
+                return Err(err.into());
+            }
+        };
         if let WireResponse::Error(msg) = resp {
             return Err(ClientError::ApiError(msg));
         }
@@ -204,10 +223,15 @@ impl Drop for Process {
         // closing stdout prevents a child blocked on writing to a full pipe from hanging wait.
         drop(self.stdin.take());
         drop(self.stdout.take());
-        if self.child.wait().is_err() {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+        for _ in 0..20 {
+            match self.child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(_) => break,
+            }
         }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -221,16 +245,21 @@ impl Client {
     /// Spawn `sqlemma-api` at `bin` using its default dialect (`postgres`), perform
     /// the `hello` handshake, and verify [`API_VERSION`].
     pub fn spawn(bin: impl AsRef<FsPath>) -> Result<Self, ClientError> {
-        Self::spawn_with_args(bin.as_ref(), &[])
+        Self::spawn_with_args(bin.as_ref(), &[], None)
     }
 
     /// Spawn `sqlemma-api` at `bin` with `--dialect <dialect>` (e.g. `"postgres"` or
-    /// `"datafusion"`), perform the `hello` handshake, and verify [`API_VERSION`].
+    /// `"datafusion"`), perform the `hello` handshake, and verify [`API_VERSION`] and
+    /// that the server reports `dialect`.
     pub fn spawn_with_dialect(bin: impl AsRef<FsPath>, dialect: &str) -> Result<Self, ClientError> {
-        Self::spawn_with_args(bin.as_ref(), &["--dialect", dialect])
+        Self::spawn_with_args(bin.as_ref(), &["--dialect", dialect], Some(dialect))
     }
 
-    fn spawn_with_args(bin: &FsPath, args: &[&str]) -> Result<Self, ClientError> {
+    fn spawn_with_args(
+        bin: &FsPath,
+        args: &[&str],
+        expected_dialect: Option<&str>,
+    ) -> Result<Self, ClientError> {
         let mut process = Process::spawn(bin, args)?;
 
         let handshake = (|| -> Result<HelloInfo, ClientError> {
@@ -239,6 +268,14 @@ impl Client {
                 return Err(ClientError::ProtocolVersionMismatch {
                     expected: API_VERSION,
                     got: info.api_version,
+                });
+            }
+            if let Some(expected) = expected_dialect
+                && info.dialect != expected
+            {
+                return Err(ClientError::DialectMismatch {
+                    expected: expected.to_owned(),
+                    got: info.dialect,
                 });
             }
             Ok(info)

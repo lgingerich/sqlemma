@@ -246,6 +246,14 @@ pub mod expr {
         json!({ "var": { "depth": depth, "col": col } })
     }
 
+    /// Dialect-polymorphic typed literal (`Value::Null` encodes SQL `NULL`).
+    pub fn lit(ty: &str, value: Value) -> Value {
+        obj([(
+            "lit",
+            obj([("ty", Value::String(ty.to_owned())), ("value", value)]),
+        )])
+    }
+
     /// Boolean literal (`None` encodes SQL `NULL`).
     pub fn lit_bool(value: Option<bool>) -> Value {
         json!({ "lit": { "ty": "bool", "value": value } })

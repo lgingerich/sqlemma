@@ -343,7 +343,11 @@ def decodeOp (j : Json) : DecodeM (Σ ts t, Op ts t) := do
   | "realToInt" => only []; pure ⟨_, _, .realToInt⟩
   | "bpcharToText" => only []; pure ⟨_, _, .bpcharToText⟩
   | "textToBpchar" => only []; pure ⟨_, _, .textToBpchar⟩
-  | "padBpchar" => only ["n"]; pure ⟨_, _, .padBpchar (← reqNat j "n")⟩
+  | "padBpchar" =>
+    only ["n"]
+    let n ← reqNat j "n"
+    if n ≤ 10485760 then pure ⟨_, _, .padBpchar n⟩
+    else throw s!"padBpchar length {n} exceeds maximum 10485760"
   | "posN" => only []; pure ⟨_, _, .posN⟩
   | "negN" => only []; pure ⟨_, _, .negN⟩
   | "addN" => only []; pure ⟨_, _, .addN⟩

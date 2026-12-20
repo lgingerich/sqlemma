@@ -40,9 +40,6 @@ pub(crate) enum RecBinding {
     LetRecWorkTable {
         scan: LogicalPlan,
     },
-    LetRecBody {
-        plan: LogicalPlan,
-    },
 }
 
 pub(crate) struct RecState {
@@ -215,6 +212,21 @@ fn rewrite_default_null_literal(expr: Expr, wire_ty: &str, target_dt: &DataType)
                 .collect();
         }
         return Expr::ScalarFunction(sf);
+    }
+    expr
+}
+
+fn align_null_literal_to_type(expr: Expr, target_dt: &DataType, schema: &DFSchema) -> Expr {
+    let Some(expr_dt) = expr.get_type(schema).ok() else {
+        return expr;
+    };
+    if expr_dt == *target_dt {
+        return expr;
+    }
+    if let Some(wire_ty) = is_default_parameterized_dt(&expr_dt)
+        && arrow_to_wire_ty(target_dt).ok() == Some(wire_ty)
+    {
+        return rewrite_default_null_literal(expr, wire_ty, target_dt);
     }
     expr
 }
@@ -414,38 +426,40 @@ fn reconstruct_let_rec(
     });
 
     let body_val = req_field(obj, "body")?;
+    // The canonical root `RecursiveQuery` lowered by `lower_recursive_query` has `body = relRef 0`.
+    if body_val
+        .as_object()
+        .is_some_and(|m| m.len() == 1 && m.get("relRef").and_then(Value::as_u64) == Some(0))
+    {
+        return Ok(rq_plan);
+    }
     let ref_count = count_rel_ref_at_depth(body_val, 0);
     if ref_count == 0 {
         return Err(AdapterError::UnrepresentablePlan(
             "0-use letRec cannot safely drop recursive query errors/divergence".to_owned(),
         ));
     }
-    if ref_count >= 2 {
-        let cte_id = MaterializedCteId::next();
-        let cte_idx = state.next_alias_id();
-        let cte_name = format!("__sqlemma_rec_cte_{cte_idx}");
-        state.push_binding(RecBinding::LetRel {
-            id: cte_id,
-            name: cte_name.clone(),
-            schema: rq_schema,
-        });
-        let cont_res = reconstruct_plan_inner(ctx, body_val, state);
-        state.pop();
-        let continuation = cont_res?;
-        return Ok(LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(
-            MaterializedCte {
-                id: cte_id,
-                name: cte_name,
-                cte: Arc::new(rq_plan),
-                continuation: Arc::new(continuation),
-            },
-        )));
-    }
-
-    state.push_binding(RecBinding::LetRecBody { plan: rq_plan });
-    let body_res = reconstruct_plan_inner(ctx, body_val, state);
+    // Always wrap non-trivial `letRec` bodies in `MaterializedCte` so `rq_plan` is evaluated
+    // eagerly once (even if its sole reference sits inside a subquery or non-strict position).
+    let cte_id = MaterializedCteId::next();
+    let cte_idx = state.next_alias_id();
+    let cte_name = format!("__sqlemma_rec_cte_{cte_idx}");
+    state.push_binding(RecBinding::LetRel {
+        id: cte_id,
+        name: cte_name.clone(),
+        schema: rq_schema,
+    });
+    let cont_res = reconstruct_plan_inner(ctx, body_val, state);
     state.pop();
-    body_res
+    let continuation = cont_res?;
+    Ok(LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(
+        MaterializedCte {
+            id: cte_id,
+            name: cte_name,
+            cte: Arc::new(rq_plan),
+            continuation: Arc::new(continuation),
+        },
+    )))
 }
 
 /// Count occurrences of `relRef` pointing to the binding at `target_depth` in plan JSON `v`.
@@ -612,7 +626,6 @@ fn reconstruct_rel_ref(
             }),
         )),
         RecBinding::LetRecWorkTable { scan } => Ok(scan.clone()),
-        RecBinding::LetRecBody { plan } => Ok(plan.clone()),
         RecBinding::Row(_) => Err(AdapterError::Reconstruction(format!(
             "relRef depth {depth} points to a row frame, not a relation"
         ))),
@@ -1850,7 +1863,18 @@ fn reconstruct_quant(
                     "quantified subquery LHS references inner subquery columns".to_owned(),
                 ));
             };
-            let lhs = reconstruct_expr(ctx, outer_schema, &unshifted_left, state)?;
+            let lhs_raw = reconstruct_expr(ctx, outer_schema, &unshifted_left, state)?;
+            if !expr_is_statically_error_free(&lhs_raw, outer_schema) {
+                return Err(AdapterError::UnrepresentablePlan(
+                    "quantified subquery with fallible LHS cannot be reconstructed as eager InSubquery/SetComparison"
+                        .to_owned(),
+                ));
+            }
+            let lhs = if let Some(sub_field) = sub_schema.fields().first() {
+                align_null_literal_to_type(lhs_raw, sub_field.data_type(), outer_schema)
+            } else {
+                lhs_raw
+            };
             if quant_str == "any" && op == Operator::Eq {
                 return Ok(Expr::InSubquery(InSubquery {
                     expr: Box::new(lhs),

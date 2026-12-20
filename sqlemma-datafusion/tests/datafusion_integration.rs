@@ -1504,9 +1504,6 @@ fn register_wave2_extra_tables(ctx: &SessionContext) {
 
 #[tokio::test]
 async fn adversarial_wave2_optimizer_soundness_regressions() {
-    use datafusion::common::tree_node::TreeNode;
-    use datafusion::logical_expr::LogicalPlan;
-
     let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
     register_wave2_extra_tables(&base_ctx);
     register_wave2_extra_tables(&opt_ctx);
@@ -1560,18 +1557,61 @@ async fn adversarial_wave2_optimizer_soundness_regressions() {
         "window FILTER error behavior must match baseline DataFusion"
     );
 
-    // 4. Fallible join equality must NOT be promoted into eager HashJoin `Join::on` keys
-    //    during reconstruction (must stay in `Join::filter`).
-    let join_sql = "SELECT l.y, r.a FROM t_div l LEFT JOIN t_empty r ON (10 / l.y = r.a)";
-    let join_plan = base_ctx
+    // 4. NULLIF(d, d) = d on Decimal128(10, 2) must align NULL literal type cleanly.
+    assert_query_equiv(&base_ctx, &opt_ctx, "SELECT NULLIF(d, d) = d FROM t_dec").await;
+}
+
+#[tokio::test]
+async fn adversarial_wave2_reconstruct_fallible_join_filter_regression() {
+    use datafusion::common::tree_node::TreeNode;
+    use datafusion::logical_expr::LogicalPlan;
+
+    let (base_ctx, _opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+    register_wave2_extra_tables(&base_ctx);
+
+    // Reconstructing a `join` JSON node with a fallible equality predicate must NOT promote
+    // it into eager HashJoin `Join::on` keys (must stay in `Join::filter`).
+    let mut jctx = sqlemma_datafusion::TranslationContext::new();
+    let t_div_plan = base_ctx
         .state()
-        .create_logical_plan(join_sql)
+        .create_logical_plan("SELECT x, y FROM t_div")
         .await
-        .expect("plan join");
-    let mut lctx = sqlemma_datafusion::TranslationContext::new();
-    let (join_json, _) = sqlemma_datafusion::lower_plan(&mut lctx, &join_plan).expect("lower join");
+        .expect("plan t_div");
+    let t_empty_plan = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t_empty")
+        .await
+        .expect("plan t_empty");
+    let _ = sqlemma_datafusion::lower_plan(&mut jctx, &t_div_plan).expect("register t_div");
+    let _ = sqlemma_datafusion::lower_plan(&mut jctx, &t_empty_plan).expect("register t_empty");
+    let join_json = sqlemma_client::PlanJson::new(serde_json::json!({
+        "join": {
+            "kind": "left",
+            "left": { "scan": { "name": "t_div", "schema": ["int32", "int32"] } },
+            "right": { "scan": { "name": "t_empty", "schema": ["int32"] } },
+            "cond": {
+                "eq": {
+                    "left": {
+                        "call": {
+                            "op": { "name": "divInt", "ty": "int32" },
+                            "args": [
+                                { "lit": { "ty": "int32", "value": 10 } },
+                                { "var": { "depth": 0, "col": 1 } }
+                            ]
+                        }
+                    },
+                    "right": { "var": { "depth": 0, "col": 2 } }
+                }
+            }
+        }
+    }));
+    let target_join = base_ctx
+        .state()
+        .create_logical_plan("SELECT l.x, l.y, r.a FROM t_div l LEFT JOIN t_empty r ON l.y = r.a")
+        .await
+        .expect("plan target join");
     let rebuilt_join =
-        sqlemma_datafusion::reconstruct_plan(&lctx, &join_json, join_plan.schema().as_ref())
+        sqlemma_datafusion::reconstruct_plan(&jctx, &join_json, target_join.schema().as_ref())
             .expect("reconstruct join");
     let mut found_join = false;
     rebuilt_join
@@ -1592,9 +1632,6 @@ async fn adversarial_wave2_optimizer_soundness_regressions() {
         })
         .expect("walk rebuilt join");
     assert!(found_join, "expected Join node in reconstructed plan");
-
-    // 5. NULLIF(d, d) = d on Decimal128(10, 2) must align NULL literal type cleanly.
-    assert_query_equiv(&base_ctx, &opt_ctx, "SELECT NULLIF(d, d) = d FROM t_dec").await;
 }
 
 #[tokio::test]
@@ -1708,5 +1745,239 @@ async fn adversarial_wave2_validator_soundness_regressions() {
             .check_equiv(&before_filtered, &forged_after)
             .is_err(),
         "validator must reject conflicting TableScan nullability between before and after"
+    );
+}
+
+#[tokio::test]
+async fn adversarial_wave2b_sort_and_opaque_regressions() {
+    use sqlemma_client::EquivResult;
+    use sqlemma_datafusion::TranslationValidator;
+
+    let (base_ctx, opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+    register_wave2_extra_tables(&base_ctx);
+    register_wave2_extra_tables(&opt_ctx);
+    let mut validator = TranslationValidator::spawn(api_bin(), 20).expect("spawn validator");
+
+    // 1a. Wrapped root ORDER BY must NOT be dropped by SqlemmaOptimizerRule.
+    let ordered_sql = "SELECT a FROM t1 WHERE TRUE ORDER BY b ASC";
+    assert_query_equiv(&base_ctx, &opt_ctx, ordered_sql).await;
+    let opt_ordered = opt_ctx
+        .state()
+        .create_logical_plan(ordered_sql)
+        .await
+        .expect("plan ordered");
+    let opt_ordered = opt_ctx
+        .state()
+        .optimize(&opt_ordered)
+        .expect("optimize ordered");
+    assert!(
+        format!("{}", opt_ordered.display_indent()).contains("Sort:"),
+        "wrapped root ORDER BY must be preserved after optimization:\n{}",
+        opt_ordered.display_indent()
+    );
+
+    // 1b. Interior Sort(fetch = None) under Projection + Limit must NOT be dropped or equated.
+    let t1_scan = base_ctx
+        .state()
+        .create_logical_plan("SELECT a, b FROM t1")
+        .await
+        .expect("plan t1");
+    let sub_asc = datafusion::logical_expr::LogicalPlanBuilder::from(t1_scan.clone())
+        .sort(vec![
+            datafusion::logical_expr::col("t1.b").sort(true, false),
+        ])
+        .expect("sort asc")
+        .project(vec![datafusion::logical_expr::col("t1.a")])
+        .expect("project asc")
+        .limit(0, Some(1))
+        .expect("limit asc")
+        .build()
+        .expect("build sub asc");
+    let sub_desc = datafusion::logical_expr::LogicalPlanBuilder::from(t1_scan)
+        .sort(vec![
+            datafusion::logical_expr::col("t1.b").sort(false, true),
+        ])
+        .expect("sort desc")
+        .project(vec![datafusion::logical_expr::col("t1.a")])
+        .expect("project desc")
+        .limit(0, Some(1))
+        .expect("limit desc")
+        .build()
+        .expect("build sub desc");
+    assert_eq!(
+        validator
+            .check_equiv(&sub_asc, &sub_desc)
+            .expect("validate sub sort")
+            .result,
+        EquivResult::Unknown
+    );
+
+    // 1c. Column-swapped Sort under Projection must NOT falsely certify Equal.
+    let orig_proj_sort = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM (SELECT a, b FROM t1) s ORDER BY a ASC")
+        .await
+        .expect("plan orig proj sort");
+    let swapped_proj_sort = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM (SELECT a AS b, b AS a FROM t1) s ORDER BY a ASC")
+        .await
+        .expect("plan swapped proj sort");
+    assert_eq!(
+        validator
+            .check_equiv(&orig_proj_sort, &swapped_proj_sort)
+            .expect("validate swapped sort")
+            .result,
+        EquivResult::Unknown
+    );
+
+    // 3. OpaquePlan dedup key must distinguish differing input column names (column-swap rename).
+    let lead_orig = base_ctx
+        .state()
+        .create_logical_plan("SELECT LEAD(a) OVER (ORDER BY b) FROM t1")
+        .await
+        .expect("plan lead orig");
+    let lead_swapped = base_ctx
+        .state()
+        .create_logical_plan(
+            "SELECT LEAD(a) OVER (ORDER BY b) FROM (SELECT a AS b, b AS a FROM t1) s",
+        )
+        .await
+        .expect("plan lead swapped");
+    assert_eq!(
+        validator
+            .check_equiv(&lead_orig, &lead_swapped)
+            .expect("validate swapped opaque window")
+            .result,
+        EquivResult::Unknown
+    );
+}
+
+#[tokio::test]
+async fn adversarial_wave2b_fallible_join_on_opaque_regression() {
+    use datafusion::logical_expr::LogicalPlan;
+
+    let (base_ctx, _opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+    register_wave2_extra_tables(&base_ctx);
+
+    // Fallible Join::on key must lower as opaquePlan so eager HashJoin error is preserved.
+    let t_div_scan = base_ctx
+        .state()
+        .create_logical_plan("SELECT x, y FROM t_div")
+        .await
+        .expect("plan t_div");
+    let t_empty_scan = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t_empty")
+        .await
+        .expect("plan t_empty");
+    let join_schema = datafusion::logical_expr::build_join_schema(
+        t_div_scan.schema(),
+        t_empty_scan.schema(),
+        &datafusion::logical_expr::JoinType::Inner,
+    )
+    .expect("join schema");
+    let eager_join = LogicalPlan::Join(datafusion::logical_expr::Join {
+        left: std::sync::Arc::new(t_div_scan),
+        right: std::sync::Arc::new(t_empty_scan),
+        on: vec![(
+            datafusion::logical_expr::lit(10_i32) / datafusion::logical_expr::col("t_div.y"),
+            datafusion::logical_expr::col("t_empty.a"),
+        )],
+        filter: None,
+        join_type: datafusion::logical_expr::JoinType::Inner,
+        join_constraint: datafusion::logical_expr::JoinConstraint::On,
+        schema: std::sync::Arc::new(join_schema),
+        null_equality: datafusion::common::NullEquality::NullEqualsNothing,
+        null_aware: false,
+        null_aware_value_keys: 0,
+    });
+    let mut lctx = sqlemma_datafusion::TranslationContext::new();
+    let (eager_json, _) =
+        sqlemma_datafusion::lower_plan(&mut lctx, &eager_join).expect("lower eager join");
+    assert!(
+        eager_json.as_value().to_string().contains("opaquePlan"),
+        "fallible Join::on key must lower as opaquePlan, got: {}",
+        eager_json.as_value()
+    );
+}
+
+#[tokio::test]
+async fn adversarial_wave2b_letrec_and_quant_regressions() {
+    use datafusion::logical_expr::LogicalPlan;
+
+    let (base_ctx, _opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+    register_wave2_extra_tables(&base_ctx);
+
+    // Reconstructing a 1-use letRec inside a subquery must wrap in MaterializedCte.
+    let mut rctx = sqlemma_datafusion::TranslationContext::new();
+    let t_empty_plan = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t_empty")
+        .await
+        .expect("plan t_empty");
+    let _ = sqlemma_datafusion::lower_plan(&mut rctx, &t_empty_plan).expect("register t_empty");
+    let let_rec_sub = sqlemma_client::PlanJson::new(serde_json::json!({
+        "letRec": {
+            "all": true,
+            "base": { "values": { "schema": ["int32"], "rows": [[{ "lit": { "ty": "int32", "value": 1 } }]] } },
+            "step": { "values": { "schema": ["int32"], "rows": [] } },
+            "body": {
+                "filter": {
+                    "input": { "scan": { "name": "t_empty", "schema": ["int32"] } },
+                    "pred": {
+                        "quant": {
+                            "quant": "any",
+                            "plan": { "relRef": 1 },
+                            "pred": { "lit": { "ty": "bool", "value": true } }
+                        }
+                    }
+                }
+            }
+        }
+    }));
+    let rebuilt_rec =
+        sqlemma_datafusion::reconstruct_plan(&rctx, &let_rec_sub, t_empty_plan.schema().as_ref())
+            .expect("reconstruct 1-use letRec in subquery");
+    assert!(
+        matches!(rebuilt_rec, LogicalPlan::MaterializedCte(_)),
+        "1-use letRec in subquery must wrap in MaterializedCte, got:\n{}",
+        rebuilt_rec.display_indent()
+    );
+
+    // 5. Reconstructing `quant` with a fallible LHS must be refused (never emitted as eager InSubquery).
+    let fallible_quant = sqlemma_client::PlanJson::new(serde_json::json!({
+        "filter": {
+            "input": { "scan": { "name": "t_empty", "schema": ["int32"] } },
+            "pred": {
+                "quant": {
+                    "quant": "any",
+                    "plan": { "values": { "schema": ["int32"], "rows": [] } },
+                    "pred": {
+                        "eq": {
+                            "left": {
+                                "call": {
+                                    "op": { "name": "divInt", "ty": "int32" },
+                                    "args": [
+                                        { "lit": { "ty": "int32", "value": 10 } },
+                                        { "var": { "depth": 1, "col": 0 } }
+                                    ]
+                                }
+                            },
+                            "right": { "var": { "depth": 0, "col": 0 } }
+                        }
+                    }
+                }
+            }
+        }
+    }));
+    assert!(
+        sqlemma_datafusion::reconstruct_plan(
+            &rctx,
+            &fallible_quant,
+            t_empty_plan.schema().as_ref()
+        )
+        .is_err(),
+        "reconstruct_quant must refuse fallible LHS rather than emitting eager InSubquery"
     );
 }

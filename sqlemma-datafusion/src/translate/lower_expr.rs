@@ -1094,6 +1094,50 @@ fn expr_node_count(expr: &Expr) -> usize {
 }
 
 #[allow(clippy::wildcard_enum_match_arm)]
+fn check_no_cte_refs_in_plan(
+    plan: &datafusion::logical_expr::LogicalPlan,
+) -> Result<(), AdapterError> {
+    use datafusion::catalog::cte_worktable::CteWorkTable;
+    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+    use datafusion::datasource::source_as_provider;
+    use datafusion::logical_expr::{LogicalPlan, MaterializedCtePlan};
+
+    let mut err: Option<AdapterError> = None;
+    let _ = plan.apply(|node| {
+        if err.is_some() {
+            return Ok(TreeNodeRecursion::Stop);
+        }
+        match node {
+            LogicalPlan::MaterializedCte(MaterializedCtePlan::Scan(scan)) => {
+                err = Some(AdapterError::UnsupportedExpr(format!(
+                    "CTE scan `{}` inside opaque subquery",
+                    scan.name
+                )));
+                Ok(TreeNodeRecursion::Stop)
+            }
+            LogicalPlan::TableScan(scan)
+                if source_as_provider(&scan.source).is_ok_and(|p| {
+                    (p.as_ref() as &dyn std::any::Any)
+                        .downcast_ref::<CteWorkTable>()
+                        .is_some()
+                }) =>
+            {
+                err = Some(AdapterError::UnsupportedExpr(format!(
+                    "recursive CTE worktable `{}` inside opaque subquery",
+                    scan.table_name
+                )));
+                Ok(TreeNodeRecursion::Stop)
+            }
+            _ => Ok(TreeNodeRecursion::Continue),
+        }
+    });
+    match err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
+#[allow(clippy::wildcard_enum_match_arm)]
 pub(crate) fn check_no_correlated_expr(expr: &Expr) -> Result<(), AdapterError> {
     let mut err: Option<AdapterError> = None;
     let _ = expr.apply(|node| {
@@ -1107,29 +1151,57 @@ pub(crate) fn check_no_correlated_expr(expr: &Expr) -> Result<(), AdapterError> 
                 )));
                 Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
             }
-            Expr::ScalarSubquery(sub) if !sub.outer_ref_columns.is_empty() => {
-                err = Some(AdapterError::UnsupportedExpr(
-                    "correlated scalar subquery".to_owned(),
-                ));
-                Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+            Expr::ScalarSubquery(sub) => {
+                if !sub.outer_ref_columns.is_empty() {
+                    err = Some(AdapterError::UnsupportedExpr(
+                        "correlated scalar subquery".to_owned(),
+                    ));
+                    return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+                }
+                if let Err(e) = check_no_cte_refs_in_plan(sub.subquery.as_ref()) {
+                    err = Some(e);
+                    return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+                }
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
             }
-            Expr::InSubquery(sub) if !sub.subquery.outer_ref_columns.is_empty() => {
-                err = Some(AdapterError::UnsupportedExpr(
-                    "correlated IN subquery".to_owned(),
-                ));
-                Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+            Expr::InSubquery(sub) => {
+                if !sub.subquery.outer_ref_columns.is_empty() {
+                    err = Some(AdapterError::UnsupportedExpr(
+                        "correlated IN subquery".to_owned(),
+                    ));
+                    return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+                }
+                if let Err(e) = check_no_cte_refs_in_plan(sub.subquery.subquery.as_ref()) {
+                    err = Some(e);
+                    return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+                }
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
             }
-            Expr::Exists(ex) if !ex.subquery.outer_ref_columns.is_empty() => {
-                err = Some(AdapterError::UnsupportedExpr(
-                    "correlated EXISTS subquery".to_owned(),
-                ));
-                Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+            Expr::Exists(ex) => {
+                if !ex.subquery.outer_ref_columns.is_empty() {
+                    err = Some(AdapterError::UnsupportedExpr(
+                        "correlated EXISTS subquery".to_owned(),
+                    ));
+                    return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+                }
+                if let Err(e) = check_no_cte_refs_in_plan(ex.subquery.subquery.as_ref()) {
+                    err = Some(e);
+                    return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+                }
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
             }
-            Expr::SetComparison(sc) if !sc.subquery.outer_ref_columns.is_empty() => {
-                err = Some(AdapterError::UnsupportedExpr(
-                    "correlated set comparison subquery".to_owned(),
-                ));
-                Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop)
+            Expr::SetComparison(sc) => {
+                if !sc.subquery.outer_ref_columns.is_empty() {
+                    err = Some(AdapterError::UnsupportedExpr(
+                        "correlated set comparison subquery".to_owned(),
+                    ));
+                    return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+                }
+                if let Err(e) = check_no_cte_refs_in_plan(sc.subquery.subquery.as_ref()) {
+                    err = Some(e);
+                    return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+                }
+                Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
             }
             _ => Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue),
         }

@@ -369,7 +369,12 @@ fn lower_join(
             scope.pop();
             return Err(e);
         }
-        if l_dt != r_dt {
+        if l_dt != r_dt
+            || !expr_is_statically_error_free(l_expr, left_schema)
+            || !expr_is_deterministic(l_expr)
+            || !expr_is_statically_error_free(r_expr, right_schema)
+            || !expr_is_deterministic(r_expr)
+        {
             scope.pop();
             return lower_opaque_plan(ctx, full_plan, scope, constraints);
         }
@@ -578,6 +583,7 @@ fn lower_limit(
 
     if let LogicalPlan::Sort(sort) = limit.input.as_ref()
         && sort.fetch.is_none()
+        && (fetch_opt.is_some() || offset > 0)
     {
         return lower_sort_with_bounds(ctx, sort, fetch_opt, offset, scope, constraints);
     }
@@ -589,10 +595,17 @@ fn lower_limit(
 fn lower_sort(
     ctx: &mut TranslationContext,
     sort: &Sort,
-    _full_plan: &LogicalPlan,
+    full_plan: &LogicalPlan,
     scope: &mut LoweringScope,
     constraints: &mut Vec<Constraint>,
 ) -> Result<PlanJson, AdapterError> {
+    // An unfused `Sort(fetch = None)` carries observable order (at the query root, under
+    // `Projection`/`Filter`/`SubqueryAlias`, or below a non-adjacent `Limit`). Lowering it to
+    // `Plan.limit(fetch = None, offset = 0)` would let `limitNoneZero` delete it; keep it as an
+    // `opaquePlan` barrier so ordering is preserved while child plans are still optimized.
+    if sort.fetch.is_none() {
+        return lower_opaque_plan(ctx, full_plan, scope, constraints);
+    }
     lower_sort_with_bounds(ctx, sort, sort.fetch, 0, scope, constraints)
 }
 
@@ -1307,10 +1320,20 @@ fn lower_opaque_plan_with_flags(
     let out_schema = df_schema_to_wire(plan.schema().as_ref())?;
 
     let variant_name = plan_variant_name(plan);
+    let child_df_schemas: Vec<&DFSchema> = children.iter().map(|c| c.schema().as_ref()).collect();
+    let join_extra = if let LogicalPlan::Join(j) = plan {
+        format!(
+            "|join({},{:?},{})",
+            j.null_aware, j.null_equality, j.null_aware_value_keys
+        )
+    } else {
+        String::new()
+    };
     let dedup_key = format!(
-        "{variant_name}|{}|{:?}|{in_schemas:?}|{out_schema:?}|{error_free}|{deterministic}",
+        "{variant_name}|{}|{:?}|{child_df_schemas:?}|{:?}|{in_schemas:?}|{out_schema:?}|{error_free}|{deterministic}{join_extra}",
         plan.display(),
-        plan.expressions()
+        plan.expressions(),
+        plan.schema()
     );
     let id = ctx.register_opaque_plan(dedup_key, plan.clone());
 

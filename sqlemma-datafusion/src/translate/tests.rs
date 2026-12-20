@@ -837,3 +837,47 @@ fn case_with_nested_coalesce_null_preserves_decimal_scale() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn opaque_expr_rejects_hidden_materialized_cte_scan_in_subquery() -> TestResult {
+    use datafusion::logical_expr::{
+        Like, MaterializedCte, MaterializedCteId, MaterializedCtePlan, MaterializedCteScan,
+    };
+
+    let s = make_scan_plan("s", vec![("pat", DataType::Utf8)])?;
+    let t = make_scan_plan("t", vec![("x", DataType::Utf8)])?;
+    let cte_id = MaterializedCteId::next();
+    let cte_scan = LogicalPlan::MaterializedCte(MaterializedCtePlan::Scan(MaterializedCteScan {
+        id: cte_id,
+        name: "c".to_owned(),
+        schema: Arc::clone(s.schema()),
+    }));
+    let like_with_cte_subquery = Expr::Like(Like::new(
+        false,
+        Box::new(col("t.x")),
+        Box::new(Expr::ScalarSubquery(Subquery {
+            subquery: Arc::new(cte_scan),
+            outer_ref_columns: Vec::new(),
+            spans: Spans::new(),
+        })),
+        None,
+        false,
+    ));
+    let cont = LogicalPlan::Filter(Filter::try_new(like_with_cte_subquery, Arc::new(t))?);
+    let plan = LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(MaterializedCte {
+        id: cte_id,
+        name: "c".to_owned(),
+        cte: Arc::new(s),
+        continuation: Arc::new(cont),
+    }));
+
+    let mut ctx = TranslationContext::new();
+    assert!(
+        matches!(
+            lower_plan(&mut ctx, &plan),
+            Err(AdapterError::UnsupportedExpr(_))
+        ),
+        "opaqueOp containing a MaterializedCteScan subquery must be rejected"
+    );
+    Ok(())
+}

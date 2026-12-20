@@ -74,34 +74,37 @@ private theorem eval_depJoin_weaken (M : Model D) {Γ : Ctx D} (ρ : Valuation D
   simp only [eval, eval_weaken]
 
 /-- A dependent join whose right side does not read the left row is refined by
-the `join` of the same kind, when the right side cannot fail. -/
+the `join` of the same kind, when the right side neither fails nor diverges. -/
 theorem depJoin_to_join [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} (k : DepKind)
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
-    (hr : Plan.ErrorFree C r) :
+    (hr : Plan.ErrorFree C r) (ht : Plan.Terminates C r) :
     Refines C (.depJoin k l (r.rename (Ren.weaken Γ (.row a))) c) (.join k.toJoin l r c) := by
   intro M hM ρ
   change eval M ρ (.join _ l r c) ⊆ eval M ρ (.depJoin _ l _ c)
-  rw [eval_join_toJoin, Outcomes.both_eq_bind_bind _ _ (eval_nonempty M ρ r) (hr M hM ρ),
+  rw [eval_join_toJoin, Outcomes.both_eq_bind_bind _ _ (eval_nonempty M ρ r) (hr M hM ρ) (ht M hM ρ),
     eval_depJoin_weaken]
   refine Outcomes.Rel.bind (g := .refines) (Outcomes.Rel.refl _ _) fun bl => ?_
-  rintro z (⟨rfl, he⟩ | ⟨br, hbr, hz⟩)
+  rintro z (⟨rfl, he⟩ | ⟨rfl, hd⟩ | ⟨br, hbr, hz⟩)
   · exact absurd he (hr M hM ρ)
+  · exact absurd hd (ht M hM ρ)
   · exact Outcomes.Rel.evalPerLeftRow (g := .refines) k bl
       (fun _ => Set.singleton_subset_iff.mpr hbr) (fun _ _ => Outcomes.Rel.refl _ _) hz
 
 /-- A dependent join whose right side does not read the left row equals the
-`join` of the same kind, when the right side cannot fail and is deterministic. -/
+`join` of the same kind, when the right side neither fails nor diverges and is
+deterministic. -/
 theorem depJoin_to_join_equiv [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
     (k : DepKind) {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
     (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (hr : Plan.ErrorFree C r)
-    (hd : Plan.Deterministic C r) :
+    (ht : Plan.Terminates C r) (hd : Plan.Deterministic C r) :
     Equiv C (.depJoin k l (r.rename (Ren.weaken Γ (.row a))) c) (.join k.toJoin l r c) := by
   intro M hM ρ
   change eval M ρ (.join _ l r c) = eval M ρ (.depJoin _ l _ c)
   obtain ⟨r₀, hr₀⟩ := outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M ρ r)
     (hd M hM ρ)
   cases r₀ with
-  | error u => exact absurd (hr₀ ▸ rfl : Except.error u ∈ eval M ρ r) (hr M hM ρ)
+  | err => exact absurd (hr₀ ▸ rfl : .err ∈ eval M ρ r) (hr M hM ρ)
+  | diverge => exact absurd (hr₀ ▸ rfl : .diverge ∈ eval M ρ r) (ht M hM ρ)
   | ok br =>
     have hpure : eval M ρ r = Outcomes.pure br := hr₀
     rw [eval_join_toJoin, eval_depJoin_weaken, hpure, Outcomes.both_pure_right]
@@ -120,11 +123,12 @@ theorem depJoinToJoin_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
       split at h
       · rename_i hef
         cases h
+        have hterm := Plan.terminates_sound (C := C) (r'.errorFree_terminates hef)
         split
         · rename_i hdet
-          exact depJoin_to_join_equiv C k l r' c (Plan.errorFree_sound hef)
+          exact depJoin_to_join_equiv C k l r' c (Plan.errorFree_sound hef) hterm
             (Plan.deterministic_sound hdet)
-        · exact depJoin_to_join C k l r' c (Plan.errorFree_sound hef)
+        · exact depJoin_to_join C k l r' c (Plan.errorFree_sound hef) hterm
       · cases h
     · cases h
   | _ => cases h
@@ -438,13 +442,15 @@ private theorem evalE_ite_true_false_truth [LawfulDialect D] (M : Model D) {Γ :
   simp only [hite]
   ext r
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨v, hv, hr⟩)
-    · exact ⟨.error (), herr, rfl⟩
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨v, hv, hr⟩)
+    · exact ⟨.err, herr, rfl⟩
+    · exact ⟨.diverge, hdiv, rfl⟩
     · exact ⟨.ok v, hv, hr⟩
   · rintro ⟨w, hw, rfl⟩
     cases w with
-    | error u => cases u; exact Or.inl ⟨rfl, hw⟩
-    | ok v => exact Or.inr ⟨v, hw, rfl⟩
+    | err => exact Or.inl ⟨rfl, hw⟩
+    | diverge => exact Or.inr (Or.inl ⟨rfl, hw⟩)
+    | ok v => exact Or.inr (Or.inr ⟨v, hw, rfl⟩)
 
 private theorem normFalse_eq_some_true (t : Option Bool) :
     (normFalse t = some true) ↔ (t = some true) := by
@@ -637,7 +643,7 @@ example [LawfulDialect D] (t₁ t₂ : Table D)
       (.depJoin .antiNA (.scan t₁) ((Plan.scan t₂).rename (Ren.weaken [] (.row t₁.schema))) c)
       (.join .antiNA (.scan t₁) (.scan t₂) c) :=
   depJoin_to_join_equiv [] .antiNA (.scan t₁) (.scan t₂) c (Plan.errorFree_sound rfl)
-    (Plan.deterministic_sound rfl)
+    (Plan.terminates_sound rfl) (Plan.deterministic_sound rfl)
 
 /-- `depJoin_to_join` on a base table as the uncorrelated right side. -/
 example [LawfulDialect D] (t₁ t₂ : Table D)
@@ -646,6 +652,7 @@ example [LawfulDialect D] (t₁ t₂ : Table D)
       (.depJoin .inner (.scan t₁) ((Plan.scan t₂).rename (Ren.weaken [] (.row t₁.schema))) c)
       (.join .inner (.scan t₁) (.scan t₂) c) :=
   depJoin_to_join [] .inner (.scan t₁) (.scan t₂) c (Plan.errorFree_sound rfl)
+    (Plan.terminates_sound rfl)
 
 /-- `depJoin_single_left` and `join_single_left` on any right side and condition. -/
 example [LawfulDialect D] (t₁ t₂ : Table D)

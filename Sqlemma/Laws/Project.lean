@@ -32,27 +32,34 @@ variable {D : Dialect}
 
 /-- An expression list fails only where one of its expressions fails. -/
 private theorem exists_error_mem_get (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
-    {ts : Schema D} → (es : Exprs D Γ ts) → .error () ∈ evalEs M ρ es →
-      ∃ (t : D.Ty) (c : Col ts t), .error () ∈ evalE M ρ (es.get c)
+    {ts : Schema D} → (es : Exprs D Γ ts) → .err ∈ evalEs M ρ es →
+      ∃ (t : D.Ty) (c : Col ts t), .err ∈ evalE M ρ (es.get c)
   | _, .nil, h => by cases h
   | _, .cons _ es, h => by
     obtain ⟨rx, hrx, ry, hry, hm⟩ := h
     cases rx with
-    | error u => cases u; exact ⟨_, .here, hrx⟩
-    | ok _ =>
+    | err => exact ⟨_, .here, hrx⟩
+    | diverge =>
       cases ry with
-      | error u =>
-        cases u
+      | err =>
         obtain ⟨t, c, hc⟩ := exists_error_mem_get M ρ es hry
         exact ⟨t, .there c, hc⟩
+      | diverge => cases hm
+      | ok _ => cases hm
+    | ok _ =>
+      cases ry with
+      | err =>
+        obtain ⟨t, c, hc⟩ := exists_error_mem_get M ρ es hry
+        exact ⟨t, .there c, hc⟩
+      | diverge => cases hm
       | ok _ => cases hm
 
 /-- A selection from an expression list fails wherever a selected expression fails. -/
 private theorem error_mem_evalEs_select [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ)
     {ts : Schema D} (es : Exprs D Γ ts) {t : D.Ty} {c : Col ts t}
-    (he : .error () ∈ evalE M ρ (es.get c)) :
+    (he : .err ∈ evalE M ρ (es.get c)) :
     {us : Schema D} → (cs : Cols ts us) → cs.contains c = true →
-      .error () ∈ evalEs M ρ (es.select cs)
+      .err ∈ evalEs M ρ (es.select cs)
   | [], .nil, h => by cases h
   | _ :: _, .cons d ds, h => by
     simp only [Cols.contains, Bool.or_eq_true] at h
@@ -60,69 +67,102 @@ private theorem error_mem_evalEs_select [LawfulDialect D] (M : Model D) {Γ : Ct
     · obtain rfl := Col.ty_eq_of_sameAs d c hd
       obtain rfl := Col.eq_of_sameAs d c hd
       obtain ⟨ry, hry⟩ := evalEs_nonempty M ρ (es.select ds)
-      exact ⟨.error (), he, ry, hry, by cases ry <;> rfl⟩
+      exact ⟨.err, he, ry, hry, by cases ry <;> rfl⟩
     · obtain ⟨rx, hrx⟩ := evalE_nonempty M ρ (es.get d)
-      exact ⟨rx, hrx, .error (), error_mem_evalEs_select M ρ es he ds hds, by cases rx <;> rfl⟩
+      exact ⟨rx, hrx, .err, error_mem_evalEs_select M ρ es he ds hds, by cases rx <;> rfl⟩
 
-/-- If every column of `es` has a successful outcome, `es` has a successful row outcome. -/
-private theorem exists_ok_evalEs_of_forall_ok (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
+/-- If every column of `es` has a non-error outcome, `es` has a non-error outcome
+(either `.diverge` or `.ok`). -/
+private theorem exists_nonErr_evalEs (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ) :
     {ts : Schema D} → (es : Exprs D Γ ts) →
-    (∀ {t : D.Ty} (c : Col ts t), ∃ v, .ok v ∈ evalE M ρ (es.get c)) →
-      ∃ r', .ok r' ∈ evalEs M ρ es
-  | _, .nil, _ => ⟨.nil, rfl⟩
+    (∀ {t : D.Ty} (c : Col ts t), ∃ x ∈ evalE M ρ (es.get c), x ≠ .err) →
+      ∃ r' ∈ evalEs M ρ es, r' ≠ .err
+  | _, .nil, _ => ⟨.ok .nil, rfl, by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
   | _, .cons _ es, h => by
-    obtain ⟨v, hv⟩ := h .here
-    obtain ⟨r', hr'⟩ := exists_ok_evalEs_of_forall_ok M ρ es fun c => h (.there c)
-    exact ⟨.cons v r', Outcomes.ok_mem_both.mpr ⟨v, r', hv, hr', rfl⟩⟩
+    obtain ⟨rx, hrx, hne_x⟩ := h .here
+    obtain ⟨ry, hry, hne_y⟩ := exists_nonErr_evalEs M ρ es fun c => h (.there c)
+    cases rx with
+    | err => exact absurd rfl hne_x
+    | diverge =>
+      cases ry with
+      | err => exact absurd rfl hne_y
+      | diverge =>
+        exact ⟨.diverge, ⟨.diverge, hrx, .diverge, hry, rfl⟩,
+          by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
+      | ok _ =>
+        exact ⟨.diverge, ⟨.diverge, hrx, .ok _, hry, rfl⟩,
+          by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
+    | ok v =>
+      cases ry with
+      | err => exact absurd rfl hne_y
+      | diverge =>
+        exact ⟨.diverge, ⟨.ok v, hrx, .diverge, hry, rfl⟩,
+          by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
+      | ok rs =>
+        exact ⟨.ok (.cons v rs), Outcomes.ok_mem_both.mpr ⟨v, rs, hrx, hry, rfl⟩,
+          by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
 
-/-- If a selection from `es` succeeds, every selected column of `es` has a
-successful outcome. -/
-private theorem exists_ok_get_of_ok_mem_select (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ)
+/-- If a selection from `es` has a non-error outcome, every selected column of
+`es` has a non-error outcome. -/
+private theorem exists_nonErr_get_of_nonErr_mem_select (M : Model D) {Γ : Ctx D} (ρ : Valuation D Γ)
     {ts : Schema D} (es : Exprs D Γ ts) {t : D.Ty} {c : Col ts t} :
-    {us : Schema D} → (cs : Cols ts us) → {r' : Row D us} →
-    .ok r' ∈ evalEs M ρ (es.select cs) → cs.contains c = true →
-      ∃ v, .ok v ∈ evalE M ρ (es.get c)
-  | [], .nil, _, _, h => by cases h
-  | _ :: _, .cons d ds, _, hr', h => by
-    obtain ⟨v, rs, hv, hrs, _⟩ := Outcomes.ok_mem_both.mp hr'
+    {us : Schema D} → (cs : Cols ts us) → {y : Outcome (Row D us)} →
+    y ∈ evalEs M ρ (es.select cs) → y ≠ .err → cs.contains c = true →
+      ∃ x ∈ evalE M ρ (es.get c), x ≠ .err
+  | [], .nil, _, _, _, h => by cases h
+  | _ :: _, .cons d ds, y, hy, hne, h => by
+    obtain ⟨rx, hrx, ry, hry, hm⟩ := hy
+    have hne_x : rx ≠ .err := by
+      rintro rfl
+      have : y = .err := by cases ry <;> exact hm
+      exact hne this
+    have hne_y : ry ≠ .err := by
+      rintro rfl
+      have : y = .err := by cases rx <;> exact hm
+      exact hne this
     simp only [Cols.contains, Bool.or_eq_true] at h
     rcases h with hd | hds
     · obtain rfl := Col.ty_eq_of_sameAs d c hd
       obtain rfl := Col.eq_of_sameAs d c hd
-      exact ⟨v, hv⟩
-    · exact exists_ok_get_of_ok_mem_select M ρ es ds hrs hds
+      exact ⟨rx, hrx, hne_x⟩
+    · exact exists_nonErr_get_of_nonErr_mem_select M ρ es ds hry hne_y hds
 
 /-! ## Fusion and pruning -/
 
 /-- Both sides of `project_fuse`, related by `g` when `es₁` is deterministic and
-either `g` removes errors or the fused list only fails wherever `es₁` fails. -/
+terminating and either `g` removes errors or the fused list only fails wherever
+`es₁` fails. -/
 private theorem project_fuse_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {s s' s'' : Schema D}
     {ρ : Valuation D Γ} (p : Plan D Γ s) (es₁ : Exprs D (.row s :: Γ) s')
     (es₂ : Exprs D (.row s' :: Γ) s'')
-    (hes₁_det : ∀ r, (evalEs M (.row r ρ) es₁).Subsingleton) {g : Guarantee}
-    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ r, .error () ∈ evalEs M (.row r ρ) es₁ →
+    (hes₁_det : ∀ r, (evalEs M (.row r ρ) es₁).Subsingleton)
+    (hes₁_term : ∀ r, .diverge ∉ evalEs M (.row r ρ) es₁) {g : Guarantee}
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ r, .err ∈ evalEs M (.row r ρ) es₁ →
       evalEs M (.row r ρ) (es₂.subst (Sub.ofExprs es₁)) = Outcomes.err)) :
     Outcomes.Rel g (eval M ρ (.project (.project p es₁) es₂))
       (eval M ρ (.project p (es₂.subst (Sub.ofExprs es₁)))) := by
   obtain ⟨G₁, k₁, hG₁, hk₁⟩ := exists_det_evalEs M ρ es₁ hes₁_det
+  have hG₁_nd : ∀ x, G₁ x ≠ .diverge := fun x hd => hes₁_term x (by rw [hG₁ x, hd]; rfl)
   simp only [eval, Outcomes.bind_assoc, hG₁]
   refine Outcomes.Rel.bind (Outcomes.Rel.refl g _) fun b => ?_
-  have herr : (∃ x ∈ b, G₁ x = .error ()) →
+  have hnd : ¬ ∃ x ∈ b, G₁ x = .diverge := fun ⟨x, _, hd⟩ => hG₁_nd x hd
+  have herr : (∃ x ∈ b, G₁ x = .err) →
       ((evalBagMap b fun x => {G₁ x}).bind fun b' =>
         evalBagMap b' fun y => evalEs M (.row y ρ) es₂) = Outcomes.err := fun h => by
     rw [evalBagMap_singleton b G₁ k₁ hk₁]
     simp only [h, ↓reduceIte, Outcomes.bind_err]
   refine Outcomes.Rel.of_eq_of_err
-    (F := (∃ x ∈ b, G₁ x = .error ()) ∧
+    (F := (∃ x ∈ b, G₁ x = .err) ∧
       evalBagMap b (fun x => evalEs M (.row x ρ) (es₂.subst (Sub.ofExprs es₁))) ≠ Outcomes.err)
     (fun hF => ?_) (fun hF => by rw [herr hF.1]; rfl) ?_
-  · by_cases hGb : ∃ x ∈ b, G₁ x = .error ()
+  · by_cases hGb : ∃ x ∈ b, G₁ x = .err
     · rw [herr hGb, not_and_not_right.mp hF hGb]
     · rw [evalBagMap_singleton b G₁ k₁ hk₁]
-      simp only [hGb, ↓reduceIte, Outcomes.bind_pure, evalBagMap_map]
+      simp only [hGb, hnd, ↓reduceIte, Outcomes.bind_pure, evalBagMap_map]
       refine evalBagMap_congr fun x hx => ?_
-      have hne : G₁ x ≠ .error () := fun he => hGb ⟨x, hx, he⟩
-      have hmem : .ok (k₁ x) ∈ evalEs M (.row x ρ) es₁ := by rw [hG₁ x, hk₁ x hne]; rfl
+      have hne : G₁ x ≠ .err := fun he => hGb ⟨x, hx, he⟩
+      have hmem : .ok (k₁ x) ∈ evalEs M (.row x ρ) es₁ := by
+        rw [hG₁ x, hk₁ x hne (hG₁_nd x)]; rfl
       exact evalEs_subst M (SubAgrees.ofExprs M hmem (hes₁_det x)) es₂
   · refine hg.imp_right (And.imp_right fun hes ⟨⟨x, hx, hGx⟩, hne⟩ => hne ?_)
     have hxe : evalEs M (.row x ρ) (es₂.subst (Sub.ofExprs es₁)) = Outcomes.err :=
@@ -132,60 +172,64 @@ private theorem project_fuse_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {s
 
 /-- Fusing stacked projections, `π[es₂](π[es₁](p)) → π[es₂[es₁]](p)`, where
 `es₂[es₁]` is `es₂.subst (Sub.ofExprs es₁)`, is an error-removing refinement
-(`RefinesRemoveErr`) when `es₁` is deterministic: if the original cannot fail,
-`es₁` succeeds on every row of `p`, where `es₂[es₁]` returns what `es₂` returns
-on the projected row. The rewrite no longer evaluates an inner expression that
-`es₂` does not read, or reads only where `CASE` or `COALESCE` does not evaluate
-it, so an error of the original can disappear (`SPEC.md` §6.5). Determinism of
-`es₁` is needed because the rewrite copies inner expressions into `es₂`. -/
+(`RefinesRemoveErr`) when `es₁` is deterministic and terminating: if the original
+cannot fail, `es₁` succeeds on every row of `p`, where `es₂[es₁]` returns what
+`es₂` returns on the projected row. The rewrite no longer evaluates an inner
+expression that `es₂` does not read, or reads only where `CASE` or `COALESCE`
+does not evaluate it, so an error of the original can disappear (`SPEC.md` §6.5).
+Determinism of `es₁` is needed because the rewrite copies inner expressions into
+`es₂`, and termination prevents dropping a diverging inner expression. -/
 theorem project_fuse [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s s' s'' : Schema D}
     (p : Plan D Γ s) (es₁ : Exprs D (.row s :: Γ) s') (es₂ : Exprs D (.row s' :: Γ) s'')
-    (hes₁_det : Exprs.Deterministic C es₁) :
+    (hes₁_det : Exprs.Deterministic C es₁) (hes₁_term : Exprs.Terminates C es₁) :
     RefinesRemoveErr C (.project (.project p es₁) es₂)
       (.project p (es₂.subst (Sub.ofExprs es₁))) :=
-  fun M hM ρ => project_fuse_rel p es₁ es₂ (fun r => hes₁_det M hM (.row r ρ)) (Or.inl rfl)
+  fun M hM ρ => project_fuse_rel p es₁ es₂ (fun r => hes₁_det M hM (.row r ρ))
+    (fun r => hes₁_term M hM (.row r ρ)) (Or.inl rfl)
 
 /-- Fusing stacked projections, `π[es₂](π[es₁](p)) → π[es₂[es₁]](p)`, is an
-equivalence (`Equiv`) when the inner list `es₁` is semantically error-free and
-deterministic (`SPEC.md` §6.5). Without error-freedom this is not an
-equivalence: an inner expression that fails on a row and that `es₂` does not
-read makes the original fail and not the rewrite (`Tests/Project.lean`). -/
+equivalence (`Equiv`) when the inner list `es₁` is semantically error-free,
+deterministic, and terminating (`SPEC.md` §6.5). Without error-freedom this is
+not an equivalence: an inner expression that fails on a row and that `es₂` does
+not read makes the original fail and not the rewrite (`Tests/Project.lean`). -/
 theorem project_fuse_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s s' s'' : Schema D}
     (p : Plan D Γ s) (es₁ : Exprs D (.row s :: Γ) s') (es₂ : Exprs D (.row s' :: Γ) s'')
-    (hes : Exprs.ErrorFree C es₁) (hes₁_det : Exprs.Deterministic C es₁) :
+    (hes : Exprs.ErrorFree C es₁) (hes₁_det : Exprs.Deterministic C es₁)
+    (hes₁_term : Exprs.Terminates C es₁) :
     Equiv C (.project (.project p es₁) es₂) (.project p (es₂.subst (Sub.ofExprs es₁))) :=
   fun M hM ρ => project_fuse_rel p es₁ es₂ (fun r => hes₁_det M hM (.row r ρ))
+    (fun r => hes₁_term M hM (.row r ρ))
     (Or.inr ⟨rfl, fun r he => absurd he (hes M hM (.row r ρ))⟩)
 
 /-- Pruning an inner projection to the columns an outer column list selects,
 `π[cs](π[es](p)) → π[es.select cs](p)`, is an error-removing refinement
-(`RefinesRemoveErr`) when `es` is deterministic: it is `project_fuse` on a
-column list (`Exprs.ofCols_subst_ofExprs`). An expression of `es` that `cs` does
-not select is no longer evaluated (`SPEC.md` §6.5). -/
+(`RefinesRemoveErr`) when `es` is deterministic and terminating: it is
+`project_fuse` on a column list (`Exprs.ofCols_subst_ofExprs`). An expression of
+`es` that `cs` does not select is no longer evaluated (`SPEC.md` §6.5). -/
 theorem project_prune [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s ts us : Schema D}
     (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) ts) (cs : Cols ts us)
-    (hes_det : Exprs.Deterministic C es) :
+    (hes_det : Exprs.Deterministic C es) (hes_term : Exprs.Terminates C es) :
     RefinesRemoveErr C (.project (.project p es) (Exprs.ofCols cs)) (.project p (es.select cs)) := by
   rw [← Exprs.ofCols_subst_ofExprs es cs]
-  exact project_fuse p es _ hes_det
+  exact project_fuse p es _ hes_det hes_term
 
 /-- Pruning an inner projection to the columns an outer column list selects,
 `π[cs](π[es](p)) → π[es.select cs](p)`, is an equivalence (`Equiv`) when `es` is
-deterministic and every expression of `es` that `cs` does not select is
-semantically error-free (`SPEC.md` §6.5). Selected expressions may fail: they
-fail on both sides. This is finer than `project_fuse_equiv`, which asks it of
-every expression of `es`. Without it this is not an equivalence: a dropped
-expression that fails makes the original fail and not the rewrite
+deterministic and terminating, and every expression of `es` that `cs` does not
+select is semantically error-free (`SPEC.md` §6.5). Selected expressions may
+fail: they fail on both sides. This is finer than `project_fuse_equiv`, which
+asks it of every expression of `es`. Without it this is not an equivalence: a
+dropped expression that fails makes the original fail and not the rewrite
 (`Tests/Project.lean`). -/
 theorem project_prune_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s ts us : Schema D}
     (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) ts) (cs : Cols ts us)
     (hdrop : ∀ {t : D.Ty} (c : Col ts t), cs.contains c = false → Expr.ErrorFree C (es.get c))
-    (hes_det : Exprs.Deterministic C es) :
+    (hes_det : Exprs.Deterministic C es) (hes_term : Exprs.Terminates C es) :
     Equiv C (.project (.project p es) (Exprs.ofCols cs)) (.project p (es.select cs)) := by
   intro M hM ρ
   -- Where `es` fails, its determinism forces it to only fail, and since no dropped
   -- column can fail, the selected columns can only fail as well.
-  have hes : ∀ r, .error () ∈ evalEs M (.row r ρ) es →
+  have hes : ∀ r, .err ∈ evalEs M (.row r ρ) es →
       evalEs M (.row r ρ) ((Exprs.ofCols cs).subst (Sub.ofExprs es)) = Outcomes.err := by
     intro r he
     rw [Exprs.ofCols_subst_ofExprs]
@@ -193,27 +237,23 @@ theorem project_prune_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
     simp only [Outcomes.err, Set.mem_singleton_iff]
     constructor
     · intro hy
-      cases y with
-      | error u => cases u; rfl
-      | ok r' =>
-        have hall : ∀ {t : D.Ty} (c : Col ts t), ∃ v, .ok v ∈ evalE M (.row r ρ) (es.get c) := by
-          intro t c
-          cases hcs : cs.contains c with
-          | true => exact exists_ok_get_of_ok_mem_select M (.row r ρ) es cs hy hcs
-          | false =>
-            obtain ⟨x, hx⟩ := evalE_nonempty M (.row r ρ) (es.get c)
-            cases x with
-            | error u => cases u; exact absurd hx (hdrop c hcs M hM (.row r ρ))
-            | ok v => exact ⟨v, hx⟩
-        obtain ⟨r₀, hr₀⟩ := exists_ok_evalEs_of_forall_ok M (.row r ρ) es hall
-        cases hes_det M hM (.row r ρ) hr₀ he
+      by_contra hne
+      have hall : ∀ {t : D.Ty} (c : Col ts t), ∃ x ∈ evalE M (.row r ρ) (es.get c), x ≠ .err := by
+        intro t c
+        cases hcs : cs.contains c with
+        | true => exact exists_nonErr_get_of_nonErr_mem_select M (.row r ρ) es cs hy hne hcs
+        | false =>
+          obtain ⟨x, hx⟩ := evalE_nonempty M (.row r ρ) (es.get c)
+          exact ⟨x, hx, fun heq => hdrop c hcs M hM (.row r ρ) (heq ▸ hx)⟩
+      obtain ⟨r₀, hr₀, hr₀_ne⟩ := exists_nonErr_evalEs M (.row r ρ) es hall
+      exact hr₀_ne (hes_det M hM (.row r ρ) hr₀ he)
     · rintro rfl
       obtain ⟨t, c, hc⟩ := exists_error_mem_get M (.row r ρ) es he
       cases hcs : cs.contains c with
       | false => exact absurd hc (hdrop c hcs M hM (.row r ρ))
       | true => exact error_mem_evalEs_select M (.row r ρ) es hc cs hcs
   have h := project_fuse_rel (M := M) (ρ := ρ) p es (Exprs.ofCols cs)
-    (fun r => hes_det M hM (.row r ρ)) (Or.inr ⟨rfl, hes⟩)
+    (fun r => hes_det M hM (.row r ρ)) (fun r => hes_term M hM (.row r ρ)) (Or.inr ⟨rfl, hes⟩)
   rwa [Exprs.ofCols_subst_ofExprs] at h
 
 /-! ## Identity and `UNION ALL` -/
@@ -232,22 +272,35 @@ theorem project_id {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D} (p : Pl
   constructor
   · intro hr
     refine ⟨r, hr, ?_⟩
-    cases r <;> simp only [Except.map, Multiset.map_id']
+    cases r <;> simp only [Outcome.map, Multiset.map_id']
   · rintro ⟨x, hx, rfl⟩
-    cases x <;> simpa only [Except.map, Multiset.map_id'] using hx
+    cases x <;> simpa only [Outcome.map, Multiset.map_id'] using hx
 
 /-- Pushing a projection into both inputs of a `UNION ALL`,
-`π[es](l ∪ r) → π[es](l) ∪ π[es](r)`, is unconditionally an equivalence (`Equiv`):
-both sides evaluate `es` on every row of both inputs (`SPEC.md` §6.5). -/
+`π[es](l ∪ r) → π[es](l) ∪ π[es](r)`, is an equivalence (`Equiv`) when `es` is
+error-free or both inputs terminate (`SPEC.md` §6.5). -/
 theorem project_push_union [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s s' : Schema D}
-    (l r : Plan D Γ s) (es : Exprs D (.row s :: Γ) s') :
+    (l r : Plan D Γ s) (es : Exprs D (.row s :: Γ) s')
+    (hcond : Exprs.ErrorFree C es ∨ (Plan.Terminates C l ∧ Plan.Terminates C r)) :
     Equiv C (.project (.setOp .union true l r) es)
       (.setOp .union true (.project l es) (.project r es)) := by
-  intro M _ ρ
-  have hM : ∀ b : Bag D s, (evalBagMap b fun x => evalEs M (.row x ρ) es).Nonempty :=
+  intro M hM ρ
+  have hM' : ∀ b : Bag D s, (evalBagMap b fun x => evalEs M (.row x ρ) es).Nonempty :=
     fun b => evalBagMap_nonempty b fun x => evalEs_nonempty M (.row x ρ) es
+  have hL : .diverge ∈ eval M ρ l → ∀ br, .ok br ∈ eval M ρ r →
+      .err ∉ evalBagMap br fun x => evalEs M (.row x ρ) es := by
+    intro hdl _ _
+    rcases hcond with hef | ⟨htl, _⟩
+    · exact error_not_mem_evalBagMap fun x => hef M hM (.row x ρ)
+    · exact absurd hdl (htl M hM ρ)
+  have hR : .diverge ∈ eval M ρ r → ∀ bl, .ok bl ∈ eval M ρ l →
+      .err ∉ evalBagMap bl fun x => evalEs M (.row x ρ) es := by
+    intro hdr _ _
+    rcases hcond with hef | ⟨_, htr⟩
+    · exact error_not_mem_evalBagMap fun x => hef M hM (.row x ρ)
+    · exact absurd hdr (htr M hM ρ)
   simp only [Outcomes.Rel, eval, ↓reduceIte, Outcomes.bind_both, Outcomes.bind_pure,
-    Outcomes.both_bind_bind _ (eval_nonempty M ρ r) hM hM]
+    Outcomes.both_bind_bind _ (eval_nonempty M ρ r) hM' hM' hL hR]
   congr 1; funext bl br
   exact (evalBagMap_add bl br fun x => evalEs_nonempty M (.row x ρ) es).symm
 
@@ -280,11 +333,12 @@ theorem projectFuse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
   · rename_i p₀ es₁ es₂
     obtain ⟨hdet, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
     have hd := Exprs.deterministic_sound (C := C) hdet
+    have ht := Exprs.terminates_sound (C := C) (es₁.deterministic_terminates hdet)
     by_cases hes : es₁.errorFree = true
     · simp only [hes]
-      exact project_fuse_equiv p₀ es₁ es₂ (Exprs.errorFree_sound hes) hd
+      exact project_fuse_equiv p₀ es₁ es₂ (Exprs.errorFree_sound hes) hd ht
     · simp only [hes]
-      exact project_fuse p₀ es₁ es₂ hd
+      exact project_fuse p₀ es₁ es₂ hd ht
   · cases h
 
 /-- Soundness of `projectPrune`. -/
@@ -298,12 +352,13 @@ theorem projectPrune_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
     · rename_i cs hcs
       obtain ⟨hdet, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
       have hd := Exprs.deterministic_sound (C := C) hdet
+      have ht := Exprs.terminates_sound (C := C) (es.deterministic_terminates hdet)
       rw [← Exprs.ofCols_of_asCols _ hcs]
       by_cases hef : (es.errorFreeExcept fun c => cs.contains c) = true
       · simp only [hef]
-        exact project_prune_equiv p₀ es cs (fun c hc => Exprs.errorFreeExcept_sound hef c hc) hd
+        exact project_prune_equiv p₀ es cs (fun c hc => Exprs.errorFreeExcept_sound hef c hc) hd ht
       · simp only [hef]
-        exact project_prune p₀ es cs hd
+        exact project_prune p₀ es cs hd ht
     · cases h
   · cases h
 
@@ -313,7 +368,11 @@ theorem projectPushUnion_sound [LawfulDialect D] {C : List (Constraint D)} {Γ :
     Rel g C p q := by
   unfold projectPushUnion at h
   split at h
-  · cases h; exact project_push_union _ _ _
+  · rename_i l r es
+    obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    simp only [Bool.or_eq_true, Bool.and_eq_true] at hcond
+    exact project_push_union l r es (hcond.imp Exprs.errorFree_sound
+      (fun ⟨hl, hr⟩ => ⟨Plan.terminates_sound hl, Plan.terminates_sound hr⟩))
   · cases h
 
 /-! ## Pulling a column projection out of an inner join -/
@@ -657,7 +716,7 @@ analysis finds deterministic, under any outer projection. -/
 example [LawfulDialect D] (t : Table D) {s'' : Schema D} (es₂ : Exprs D [.row [D.boolTy]] s'') :
     RefinesRemoveErr [] (.project (.project (.scan t) (.cons (.not trueIsNull) .nil)) es₂)
       (.project (.scan t) (es₂.subst (Sub.ofExprs (.cons (.not trueIsNull) .nil)))) :=
-  project_fuse (.scan t) _ es₂ (Exprs.deterministic_sound rfl)
+  project_fuse (.scan t) _ es₂ (Exprs.deterministic_sound rfl) (Exprs.terminates_sound rfl)
 
 /-- Concrete example: `project_fuse_equiv` under an inner `TRUE IS NULL`, which
 cannot fail. -/
@@ -665,7 +724,7 @@ example [LawfulDialect D] (t : Table D) {s'' : Schema D} (es₂ : Exprs D [.row 
     Equiv [] (.project (.project (.scan t) (.cons trueIsNull .nil)) es₂)
       (.project (.scan t) (es₂.subst (Sub.ofExprs (.cons trueIsNull .nil)))) :=
   project_fuse_equiv (.scan t) (.cons trueIsNull .nil) es₂
-    (Exprs.errorFree_sound rfl) (Exprs.deterministic_sound rfl)
+    (Exprs.errorFree_sound rfl) (Exprs.deterministic_sound rfl) (Exprs.terminates_sound rfl)
 
 /-- Concrete example: `project_prune` keeping the first of two projected columns. -/
 example [LawfulDialect D] (t : Table D) :
@@ -673,6 +732,7 @@ example [LawfulDialect D] (t : Table D) :
     RefinesRemoveErr [] (.project (.project (.scan t) es) (Exprs.ofCols (.cons .here .nil)))
       (.project (.scan t) (es.select (.cons .here .nil))) :=
   project_prune (.scan t) _ (.cons .here .nil) (Exprs.deterministic_sound rfl)
+    (Exprs.terminates_sound rfl)
 
 /-- Concrete example: `project_prune_equiv` keeping a first column `e` that the
 analysis finds deterministic and dropping a second `TRUE IS NULL`, which cannot
@@ -690,13 +750,16 @@ example [LawfulDialect D] (t : Table D) {a : D.Ty} (e : Expr D [.row t.schema] a
       | here => exact Expr.errorFree_sound rfl
       | there c => cases c)
     (Exprs.deterministic_sound (by simp [Exprs.deterministic, Expr.deterministic, he]))
+    (Exprs.terminates_sound ((Exprs.cons e (.cons trueIsNull .nil)).deterministic_terminates
+      (by simp [Exprs.deterministic, Expr.deterministic, he])))
 
 /-- Concrete example: `project_push_union` on a base table and a filter of it. -/
-example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) {s' : Schema D}
+example [LawfulDialect D] (t : Table D) {s' : Schema D}
     (es : Exprs D [.row t.schema] s') :
-    Equiv [] (.project (.setOp .union true (.scan t) (.filter (.scan t) e)) es)
-      (.setOp .union true (.project (.scan t) es) (.project (.filter (.scan t) e) es)) :=
-  project_push_union (.scan t) (.filter (.scan t) e) es
+    Equiv [] (.project (.setOp .union true (.scan t) (.filter (.scan t) trueIsNull)) es)
+      (.setOp .union true (.project (.scan t) es) (.project (.filter (.scan t) trueIsNull) es)) :=
+  project_push_union (.scan t) (.filter (.scan t) trueIsNull) es
+    (Or.inr ⟨Plan.terminates_sound rfl, Plan.terminates_sound rfl⟩)
 
 /-- Concrete example: `project_pull_join_left` on a base table with identity column selection. -/
 example (t₁ t₂ : Table D) (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :

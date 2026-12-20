@@ -419,9 +419,10 @@ private theorem evalListMap_row_count_le_one {α β : Type} {f : α → β}
       have hy : .ok (some true) ∈ p y := by
         obtain ⟨v, hv, hvm⟩ := hm
         cases v with
-        | error _ => cases hvm
+        | err => cases hvm
+        | diverge => cases hvm
         | ok ov =>
-          simp only [Except.map, Except.ok.injEq] at hvm
+          simp only [Outcome.map, Outcome.ok.injEq] at hvm
           have hvm' : ov = some true := beq_iff_eq.mp hvm.symm
           subst hvm'
           exact hv
@@ -439,9 +440,10 @@ private theorem evalListMap_row_count_le_one {α β : Type} {f : α → β}
             rcases List.mem_cons.mp hmemT with rfl | hmem'
             · obtain ⟨v', hv', hv'm⟩ := hm'
               cases v' with
-              | error _ => cases hv'm
+              | err => cases hv'm
+              | diverge => cases hv'm
               | ok ov' =>
-                simp only [Except.map, Except.ok.injEq] at hv'm
+                simp only [Outcome.map, Outcome.ok.injEq] at hv'm
                 have hv'm' : ov' = some true := beq_iff_eq.mp hv'm.symm
                 subst hv'm'
                 exact ⟨y', List.mem_cons_self, hv'⟩
@@ -476,12 +478,13 @@ private theorem evalOuterJoin_false_bind_map_left [LawfulDialect D] (M : Model D
     (ρ : Valuation D Γ) {a b ts : Schema D}
     (bl : Bag D a) (br : Bag D b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (es' : Exprs D (.row a :: Γ) ts)
-    (hnd : (br.map fun y => Row.key (y.select (extractEquiRightCols c).2)).Nodup) :
+    (hnd : (br.map fun y => Row.key (y.select (extractEquiRightCols c).2)).Nodup)
+    (hcd : ∀ x y, .diverge ∉ (evalE M (.row (Row.append x y) ρ) c).map truthOf) :
     let oj := evalOuterJoin false bl br fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf
     Outcomes.Rel .refinesRemoveErr
       (oj.bind fun j => evalBagMap j fun xy => evalEs M (.row xy ρ) (es'.rename (Ren.mapHead Col.inl)))
       (evalBagMap bl fun x => evalEs M (.row x ρ) es') ∧
-    ((∀ x y, .error () ∉ (evalE M (.row (Row.append x y) ρ) c).map truthOf) →
+    ((∀ x y, .err ∉ (evalE M (.row (Row.append x y) ρ) c).map truthOf) →
       (oj.bind fun j => evalBagMap j fun xy => evalEs M (.row xy ρ) (es'.rename (Ren.mapHead Col.inl))) =
       evalBagMap bl fun x => evalEs M (.row x ρ) es') := by
   dsimp only
@@ -496,31 +499,15 @@ private theorem evalOuterJoin_false_bind_map_left [LawfulDialect D] (M : Model D
       have hne_row : ∀ x, (evalListMap rs fun y =>
           ((evalE M (.row (Row.append x y) ρ) c).map truthOf).map (· == some true)).Nonempty := by
         intro x
-        clear hnd hndList
-        induction rs with
-        | nil => exact ⟨.ok [], rfl⟩
-        | cons y ys ih =>
+        exact evalListMap_nonempty (fun y => by
           obtain ⟨r1, hr1⟩ := evalE_map_truthOf_nonempty M (.row (Row.append x y) ρ) c
-          obtain ⟨r2, hr2⟩ := ih
-          cases r1 with
-          | error u => cases u; exact ⟨.error (), .error (), ⟨.error (), hr1, rfl⟩, r2, hr2, rfl⟩
-          | ok v =>
-            cases r2 with
-            | error u => cases u; exact ⟨.error (), .ok (v == some true), ⟨.ok v, hr1, rfl⟩, .error (), hr2, rfl⟩
-            | ok bs => exact ⟨.ok ((v == some true) :: bs), .ok (v == some true), ⟨.ok v, hr1, rfl⟩, .ok bs, hr2, rfl⟩
-      induction ls with
-      | nil => exact ⟨.ok [], rfl⟩
-      | cons x xs ih =>
-        obtain ⟨r1, hr1⟩ := hne_row x
-        obtain ⟨r2, hr2⟩ := ih
-        cases r1 with
-        | error u => cases u; exact ⟨.error (), .error (), hr1, r2, hr2, rfl⟩
-        | ok row =>
-          cases r2 with
-          | error u => cases u; exact ⟨.error (), .ok row, hr1, .error (), hr2, rfl⟩
-          | ok g => exact ⟨.ok (row :: g), .ok row, hr1, .ok g, hr2, rfl⟩
+          exact ⟨r1.map (· == some true), r1, hr1, rfl⟩) rs
+      exact evalListMap_nonempty hne_row ls
     obtain ⟨g, hg⟩ := hpm
     exact ⟨g.map _, g, hg, rfl⟩
+  have hoj_nodiv : .diverge ∉ evalOuterJoin false (ls : Bag D a) (rs : Bag D b)
+      (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) :=
+    diverge_not_mem_evalOuterJoin false _ _ hcd
   have hmap_eq : ∀ j,
       .ok j ∈ evalOuterJoin false (ls : Bag D a) (rs : Bag D b)
         (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) →
@@ -530,9 +517,10 @@ private theorem evalOuterJoin_false_bind_map_left [LawfulDialect D] (M : Model D
     rw [evalOuterJoin_ofList] at hj
     obtain ⟨g, hg, hgj⟩ := hj
     cases g with
-    | error _ => cases hgj
+    | err => cases hgj
+    | diverge => cases hgj
     | ok grid =>
-      simp only [Except.map, Except.ok.injEq] at hgj
+      simp only [Outcome.map, Outcome.ok.injEq] at hgj
       subst hgj
       have hspec := evalPairMatrix_rows_spec
         (fun x y₁ y₂ h₁ h₂ => extractEquiRightCols_spec M ρ x y₁ y₂ c h₁ h₂) hndList hg
@@ -541,32 +529,35 @@ private theorem evalOuterJoin_false_bind_map_left [LawfulDialect D] (M : Model D
         ← evalBagMap_map _ rowTakeLeft (fun x => evalEs M (.row x ρ) es'), htl]
   constructor
   · intro hnoerr r hr
-    have hoj_noerr : .error () ∉ evalOuterJoin false (ls : Bag D a) (rs : Bag D b)
+    have hoj_noerr : .err ∉ evalOuterJoin false (ls : Bag D a) (rs : Bag D b)
         (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) := fun herr =>
       hnoerr (Or.inl ⟨rfl, herr⟩)
     obtain ⟨o, ho⟩ := hoj_ne
     cases o with
-    | error u => cases u; exact absurd ho hoj_noerr
+    | err => exact absurd ho hoj_noerr
+    | diverge => exact absurd ho hoj_nodiv
     | ok j =>
-      refine Or.inr ⟨j, ho, ?_⟩
+      refine Or.inr (Or.inr ⟨j, ho, ?_⟩)
       dsimp only
       rw [hmap_eq j ho]
       exact hr
   · intro hce
-    have hoj_noerr : .error () ∉ evalOuterJoin false (ls : Bag D a) (rs : Bag D b)
+    have hoj_noerr : .err ∉ evalOuterJoin false (ls : Bag D a) (rs : Bag D b)
         (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) :=
       error_not_mem_evalOuterJoin false _ _ hce
     ext r
     constructor
-    · rintro (⟨rfl, herr⟩ | ⟨j, hj, hr⟩)
+    · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨j, hj, hr⟩)
       · exact absurd herr hoj_noerr
+      · exact absurd hdiv hoj_nodiv
       · dsimp only at hr; rw [hmap_eq j hj] at hr; exact hr
     · intro hr
       obtain ⟨o, ho⟩ := hoj_ne
       cases o with
-      | error u => cases u; exact absurd ho hoj_noerr
+      | err => exact absurd ho hoj_noerr
+      | diverge => exact absurd ho hoj_nodiv
       | ok j =>
-        refine Or.inr ⟨j, ho, ?_⟩
+        refine Or.inr (Or.inr ⟨j, ho, ?_⟩)
         dsimp only
         rw [hmap_eq j ho]
         exact hr
@@ -574,82 +565,93 @@ private theorem evalOuterJoin_false_bind_map_left [LawfulDialect D] (M : Model D
 /-! ## `LEFT JOIN` elimination laws -/
 
 /-- Eliminating a `LEFT OUTER JOIN` under a projection reading only left columns
-when the join condition equates a unique key of `r` to left columns is
-unconditionally `RefinesRemoveErr`. -/
+when the join condition equates a unique key of `r` to left columns and both `r`
+and `c` terminate is `RefinesRemoveErr`. -/
 theorem left_join_elim_unique [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b ts : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
     (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (es' : Exprs D (.row a :: Γ) ts)
-    (huniq : Plan.UniqueKeys C r (extractEquiRightCols c).2) :
+    (huniq : Plan.UniqueKeys C r (extractEquiRightCols c).2)
+    (hr_term : Plan.Terminates C r) (hc_term : Expr.Terminates C c) :
     RefinesRemoveErr C
       (.project (.join .left l r c) (es'.rename (Ren.mapHead Col.inl)))
       (.project l es') := by
   intro M hM ρ hnoerr out hout
   simp only [eval] at hnoerr hout ⊢
   rw [Outcomes.bind_both] at hnoerr ⊢
-  have hl_noerr : .error () ∉ eval M ρ l := fun herr =>
+  have hl_noerr : .err ∉ eval M ρ l := fun herr =>
     hnoerr (Outcomes.error_mem_both_left (eval_nonempty M ρ r) herr)
-  have hr_noerr : .error () ∉ eval M ρ r := fun herr =>
+  have hr_noerr : .err ∉ eval M ρ r := fun herr =>
     hnoerr (Outcomes.error_mem_both_right (eval_nonempty M ρ l) herr)
-  rcases hout with ⟨rfl, herr⟩ | ⟨bl, hbl, hout⟩
-  · exact absurd herr hl_noerr
-  · obtain ⟨or_, hor⟩ := eval_nonempty M ρ r
-    cases or_ with
-    | error u => cases u; exact absurd hor hr_noerr
-    | ok br =>
-      have hnd := huniq M hM ρ br hor
-      have hpair_noerr : .error () ∉ (evalOuterJoin false bl br fun x y =>
+  have hcd : ∀ x y, .diverge ∉ (evalE M (.row (Row.append x y) ρ) c).map truthOf :=
+    fun x y => Outcomes.diverge_not_mem_map (hc_term M hM (.row (Row.append x y) ρ))
+  obtain ⟨or_, hor⟩ := eval_nonempty M ρ r
+  cases or_ with
+  | err => exact absurd hor hr_noerr
+  | diverge => exact absurd hor (hr_term M hM ρ)
+  | ok br =>
+    rcases hout with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨bl, hbl, hout⟩
+    · exact absurd herr hl_noerr
+    · exact ⟨.diverge, hdiv, .ok br, hor, rfl⟩
+    · have hnd := huniq M hM ρ br hor
+      have hpair_noerr : .err ∉ (evalOuterJoin false bl br fun x y =>
           (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind
           (fun j => evalBagMap j fun xy => evalEs M (.row xy ρ) (es'.rename (Ren.mapHead Col.inl))) :=
         fun herr => hnoerr ⟨.ok bl, hbl, .ok br, hor, herr⟩
-      have hrel := (evalOuterJoin_false_bind_map_left M ρ bl br c es' hnd).1 hpair_noerr
+      have hrel := (evalOuterJoin_false_bind_map_left M ρ bl br c es' hnd hcd).1 hpair_noerr
       exact ⟨.ok bl, hbl, .ok br, hor, hrel hout⟩
 
-/-- When `r` and `c` are `ErrorFree`, `left_join_elim_unique` upgrades to `Equiv`. -/
+/-- When `r` and `c` are `ErrorFree` and terminate, `left_join_elim_unique`
+upgrades to `Equiv`. -/
 theorem left_join_elim_unique_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b ts : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
     (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (es' : Exprs D (.row a :: Γ) ts)
     (huniq : Plan.UniqueKeys C r (extractEquiRightCols c).2)
-    (hr_ef : Plan.ErrorFree C r) (hc_ef : Expr.ErrorFree C c) :
+    (hr_ef : Plan.ErrorFree C r) (hc_ef : Expr.ErrorFree C c)
+    (hr_term : Plan.Terminates C r) (hc_term : Expr.Terminates C c) :
     Equiv C
       (.project (.join .left l r c) (es'.rename (Ren.mapHead Col.inl)))
       (.project l es') := by
   intro M hM ρ
   simp only [Outcomes.Rel, eval]
   rw [Outcomes.bind_both]
-  have hce : ∀ x y, .error () ∉ (evalE M (.row (Row.append x y) ρ) c).map truthOf := by
-    intro x y herr
-    rcases herr with ⟨v, hv, hve⟩
-    cases v with
-    | error u => cases u; exact hc_ef M hM (.row (Row.append x y) ρ) hv
-    | ok _ => cases hve
+  have hce : ∀ x y, .err ∉ (evalE M (.row (Row.append x y) ρ) c).map truthOf :=
+    fun x y => Outcomes.error_not_mem_map (hc_ef M hM (.row (Row.append x y) ρ))
+  have hcd : ∀ x y, .diverge ∉ (evalE M (.row (Row.append x y) ρ) c).map truthOf :=
+    fun x y => Outcomes.diverge_not_mem_map (hc_term M hM (.row (Row.append x y) ρ))
   ext out
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨bl, hbl, hout⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨bl, hbl, hout⟩)
     · exact Outcomes.error_mem_both_left (eval_nonempty M ρ r) herr
     · obtain ⟨or_, hor⟩ := eval_nonempty M ρ r
       cases or_ with
-      | error u => cases u; exact absurd hor (hr_ef M hM ρ)
+      | err => exact absurd hor (hr_ef M hM ρ)
+      | diverge => exact absurd hor (hr_term M hM ρ)
+      | ok br => exact ⟨.diverge, hdiv, .ok br, hor, rfl⟩
+    · obtain ⟨or_, hor⟩ := eval_nonempty M ρ r
+      cases or_ with
+      | err => exact absurd hor (hr_ef M hM ρ)
+      | diverge => exact absurd hor (hr_term M hM ρ)
       | ok br =>
         have hnd := huniq M hM ρ br hor
         refine ⟨.ok bl, hbl, .ok br, hor, ?_⟩
         dsimp only
-        rw [(evalOuterJoin_false_bind_map_left M ρ bl br c es' hnd).2 hce]
+        rw [(evalOuterJoin_false_bind_map_left M ρ bl br c es' hnd hcd).2 hce]
         exact hout
   · rintro ⟨ol, hol, or_, hor, hout⟩
-    cases ol with
-    | error u =>
-      cases u
-      simp only at hout
-      subst hout
-      exact Or.inl ⟨rfl, hol⟩
-    | ok bl =>
-      cases or_ with
-      | error u => cases u; exact absurd hor (hr_ef M hM ρ)
-      | ok br =>
+    cases or_ with
+    | err => exact absurd hor (hr_ef M hM ρ)
+    | diverge => exact absurd hor (hr_term M hM ρ)
+    | ok br =>
+      cases ol with
+      | err =>
+        simp only at hout; subst hout; exact Or.inl ⟨rfl, hol⟩
+      | diverge =>
+        simp only at hout; subst hout; exact Or.inr (Or.inl ⟨rfl, hol⟩)
+      | ok bl =>
         have hnd := huniq M hM ρ br hor
         dsimp only at hout
-        rw [(evalOuterJoin_false_bind_map_left M ρ bl br c es' hnd).2 hce] at hout
-        exact Or.inr ⟨bl, hol, hout⟩
+        rw [(evalOuterJoin_false_bind_map_left M ρ bl br c es' hnd hcd).2 hce] at hout
+        exact Or.inr (Or.inr ⟨bl, hol, hout⟩)
 
 /-- Soundness of `leftJoinElimUnique`. -/
 theorem leftJoinElimUnique_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -670,25 +672,25 @@ theorem leftJoinElimUnique_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
           cases hu : r.uniqueKeys C (extractEquiRightCols c).2 with
           | false => simp only [hu, Bool.false_eq_true, ↓reduceIte] at h; cases h
           | true =>
-            simp only [hu, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h
+            simp only [hu, ↓reduceIte] at h
             have hes : es'.rename (Ren.mapHead Col.inl) = es :=
               Exprs.rename_renameOpt pren_dropRight_rightInv es hren
-            rw [← hes]
             have huniq := Plan.uniqueKeys_sound hu
-            cases href : r.errorFree with
-            | true =>
-              cases hcef : c.errorFree with
-              | true =>
-                simp only [Bool.and_true, ↓reduceIte]
-                exact left_join_elim_unique_equiv l r c es' huniq
-                  (Plan.errorFree_sound href) (Expr.errorFree_sound hcef)
-              | false =>
-                simp only [Bool.and_false, Bool.false_eq_true, ↓reduceIte]
-                exact left_join_elim_unique l r c es' huniq
-            | false =>
-              simp only [Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+            split at h
+            · rename_i hef
+              simp only [Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl⟩ := h
+              simp only [Bool.and_eq_true] at hef
+              rw [← hes]
+              exact left_join_elim_unique_equiv l r c es' huniq
+                (Plan.errorFree_sound hef.1) (Expr.errorFree_sound hef.2)
+                (Plan.terminates_sound (r.errorFree_terminates hef.1))
+                (Expr.terminates_sound (c.errorFree_terminates hef.2))
+            · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+              simp only [Bool.and_eq_true] at ht
+              rw [← hes]
               exact left_join_elim_unique l r c es' huniq
+                (Plan.terminates_sound ht.1) (Expr.terminates_sound ht.2)
       | inner | full | semi | anti | antiNA | mark | mark2 | single => cases h
     | _ => cases h
   | _ => cases h
@@ -908,20 +910,22 @@ private theorem evalBagFilter_row_unique_match {a b : Schema D} {β : Type}
           have hmem : r.map Multiset.ofList ∈ Outcomes.pure (0 : Bag D (a ++ b)) :=
             hsub ▸ ⟨r, hr, rfl⟩
           cases r with
-          | error _ => cases hmem
+          | err => cases hmem
+          | diverge => cases hmem
           | ok l =>
-            simp only [Except.map, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hmem
+            simp only [Outcome.map, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hmem
             have : l = [] := by simpa using hmem
             subst this; rfl
         · rintro rfl
-          have hmem : (.ok 0 : Except Unit (Bag D (a ++ b))) ∈
+          have hmem : (.ok 0 : Outcome (Bag D (a ++ b))) ∈
               (evalListFilter (ys.map (Row.append x ·)) pc).map Multiset.ofList := by
             rw [hsub]; rfl
           obtain ⟨r', hr', hr'eq⟩ := hmem
           cases r' with
-          | error _ => cases hr'eq
+          | err => cases hr'eq
+          | diverge => cases hr'eq
           | ok l =>
-            simp only [Except.map, Except.ok.injEq] at hr'eq
+            simp only [Outcome.map, Outcome.ok.injEq] at hr'eq
             have : l = [] := by simpa using hr'eq.symm
             subst this; exact hr'
       rw [hlist, Outcomes.bind_pure]
@@ -942,20 +946,22 @@ private theorem evalBagFilter_row_unique_match {a b : Schema D} {β : Type}
       have hmem : r.map Multiset.ofList ∈ Outcomes.pure (0 : Bag D (a ++ b)) :=
         hsub ▸ ⟨r, hr, rfl⟩
       cases r with
-      | error _ => cases hmem
+      | err => cases hmem
+      | diverge => cases hmem
       | ok l =>
-        simp only [Except.map, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hmem
+        simp only [Outcome.map, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hmem
         have : l = [] := by simpa using hmem
         subst this; rfl
     · rintro rfl
-      have hmem : (.ok 0 : Except Unit (Bag D (a ++ b))) ∈
+      have hmem : (.ok 0 : Outcome (Bag D (a ++ b))) ∈
           (evalListFilter (ys.map (Row.append x ·)) pc).map Multiset.ofList := by
         rw [hsub]; rfl
       obtain ⟨r', hr', hr'eq⟩ := hmem
       cases r' with
-      | error _ => cases hr'eq
+      | err => cases hr'eq
+      | diverge => cases hr'eq
       | ok l =>
-        simp only [Except.map, Except.ok.injEq] at hr'eq
+        simp only [Outcome.map, Outcome.ok.injEq] at hr'eq
         have : l = [] := by simpa using hr'eq.symm
         subst this; exact hr'
   rw [hlist, Outcomes.bind_pure, Outcomes.map_pure]
@@ -987,14 +993,15 @@ theorem Plan.subsetOfScan_mem {Γ : Ctx D} :
     simp only [Plan.subsetOfScan, Option.some.injEq, Subtype.mk.injEq] at h
     subst h
     intro M ρ b hb x hx
-    simp only [eval, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hb
+    simp only [eval, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hb
     subst hb
     exact hx
   | _, .filter p' e, t, hsch, h => by
     intro M ρ b hb x hx
     simp only [Plan.subsetOfScan] at h
     simp only [eval, Outcomes.bind, Set.mem_ofPred_eq] at hb
-    rcases hb with ⟨hbad, _⟩ | ⟨b', hb', hflt⟩
+    rcases hb with ⟨hbad, _⟩ | ⟨hbad, _⟩ | ⟨b', hb', hflt⟩
+    · cases hbad
     · cases hbad
     · have hmem : x ∈ b' := by
         obtain ⟨xs, rfl, hxs⟩ := hflt
@@ -1003,18 +1010,20 @@ theorem Plan.subsetOfScan_mem {Γ : Ctx D} :
           clear hxs hyeq hx hb' h
           induction xs generalizing ys with
           | nil =>
-            simp only [evalListFilter, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hys
+            simp only [evalListFilter, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hys
             subst hys; intro _ hz; cases hz
           | cons a as iha =>
             simp only [evalListFilter] at hys
             obtain ⟨ra, _, rb, hrb, hr⟩ := hys
             cases ra with
-            | error u => cases u; cases hr
+            | err => cases rb <;> cases hr
+            | diverge => cases rb <;> cases hr
             | ok va =>
               cases rb with
-              | error u => cases u; cases hr
+              | err => cases hr
+              | diverge => cases hr
               | ok ys' =>
-                simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr
+                simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
                 subst hr
                 intro z hz
                 split at hz
@@ -1029,7 +1038,8 @@ theorem Plan.subsetOfScan_mem {Γ : Ctx D} :
     intro M ρ b hb x hx
     simp only [Plan.subsetOfScan] at h
     simp only [eval, Outcomes.bind, Set.mem_ofPred_eq] at hb
-    rcases hb with ⟨hbad, _⟩ | ⟨b', hb', hd⟩
+    rcases hb with ⟨hbad, _⟩ | ⟨hbad, _⟩ | ⟨b', hb', hd⟩
+    · cases hbad
     · cases hbad
     · obtain ⟨out, hout, houteq⟩ := hd
       cases houteq
@@ -1192,12 +1202,14 @@ private theorem mem_evalListMap_pair_of_pure {a b : Schema D}
     simp only [evalListMap] at hms
     obtain ⟨ra, hra, rb, hrb, hr⟩ := hms
     cases ra with
-    | error u => cases u; cases hr
+    | err => cases rb <;> cases hr
+    | diverge => cases rb <;> cases hr
     | ok pr =>
       cases rb with
-      | error u => cases u; cases hr
+      | err => cases hr
+      | diverge => cases hr
       | ok ms' =>
-        simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr
+        simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
         subst hr
         rcases List.mem_cons.mp hy with rfl | hrest
         · rw [hy_true, Outcomes.map_pure] at hra
@@ -1356,19 +1368,21 @@ private theorem evalListMap_pair_spec {a b : Schema D}
       .ok ms ∈ evalListMap rs (fun y => (p x y).map (y, ·)) →
       ms.map Prod.fst = rs ∧ ∀ m ∈ ms, .ok m.2 ∈ p x m.1
   | [], _, hms => by
-    simp only [evalListMap, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hms
+    simp only [evalListMap, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hms
     subst hms
     exact ⟨rfl, fun _ h => nomatch h⟩
   | r :: rs, ms, hms => by
     simp only [evalListMap] at hms
     obtain ⟨ra, hra, rb, hrb, hr⟩ := hms
     cases ra with
-    | error u => cases u; cases hr
+    | err => cases rb <;> cases hr
+    | diverge => cases rb <;> cases hr
     | ok pr =>
       cases rb with
-      | error u => cases u; cases hr
+      | err => cases hr
+      | diverge => cases hr
       | ok ms' =>
-        simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr
+        simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
         subst hr
         obtain ⟨v, hv, hpr⟩ := Outcomes.ok_mem_map.mp hra
         subst hpr
@@ -1810,9 +1824,9 @@ example [LawfulDialect D] {t : D.Ty} :
 
 /-! ## Semi/anti-join simplification and aggregate-over-unique-inner-join -/
 
-/-- `evalListMap` on a deterministic function `fun y => {f y}` is `{.error ()}` if
-any element fails, and `{.ok (rs.map ...)}` otherwise. -/
-private theorem evalListMap_singleton_eq {α β : Type} (f : α → Except Unit β) :
+/-- `evalListMap` on a deterministic function `fun y => {f y}` is `{.ok (rs.map ...)}`
+when every element maps to `.ok`. -/
+private theorem evalListMap_singleton_eq {α β : Type} (f : α → Outcome β) :
     (rs : List α) →
     (∀ y ∈ rs, ∃ v, f y = .ok v) →
     ∃ ms : List (α × β),
@@ -1829,31 +1843,31 @@ private theorem evalListMap_singleton_eq {α β : Type} (f : α → Except Unit 
       | inl heq => subst heq; exact hv
       | inr hmem => exact hms m hmem
     · simp only [evalListMap, hv, heval]
-      have h1 : (({Except.ok v} : Outcomes β).map (y, ·)) = Outcomes.pure (y, v) := by
+      have h1 : (({Outcome.ok v} : Outcomes β).map (y, ·)) = Outcomes.pure (y, v) := by
         ext r; simp only [Outcomes.map, Outcomes.pure, Set.mem_ofPred_eq, Set.mem_singleton_iff]
         constructor
         · rintro ⟨w, rfl, rfl⟩; rfl
         · rintro rfl; exact ⟨.ok v, rfl, rfl⟩
       rw [h1, Outcomes.both_pure_left, Outcomes.bind_pure]
 
-/-- `evalListMap` on a deterministic function `fun y => {f y}` equals `{.error ()}`
-whenever some element in `rs` maps to `.error ()`. -/
-private theorem evalListMap_singleton_error {α β : Type} (f : α → Except Unit β) :
+/-- `evalListMap` on a deterministic function `fun y => {f y}` equals `{.err}`
+whenever some element in `rs` maps to `.err`. -/
+private theorem evalListMap_singleton_error {α β : Type} (f : α → Outcome β) :
     (rs : List α) →
-    (∃ y ∈ rs, f y = .error ()) →
-    evalListMap rs (fun y => ({f y} : Outcomes β).map (y, ·)) = {.error ()}
+    (∃ y ∈ rs, f y = .err) →
+    evalListMap rs (fun y => ({f y} : Outcomes β).map (y, ·)) = {.err}
   | [], ⟨_, h, _⟩ => by cases h
   | y :: rs, ⟨z, hz, hfz⟩ => by
     simp only [evalListMap]
     cases hfy : f y with
-    | error e =>
-      have h1 : (({Except.error ()} : Outcomes β).map (y, ·)) = {.error ()} := by
+    | err =>
+      have h1 : (({Outcome.err} : Outcomes β).map (y, ·)) = {.err} := by
         ext r; simp only [Outcomes.map, Set.mem_ofPred_eq, Set.mem_singleton_iff]
         constructor
         · rintro ⟨w, rfl, rfl⟩; rfl
-        · rintro rfl; exact ⟨.error (), rfl, rfl⟩
+        · rintro rfl; exact ⟨.err, rfl, rfl⟩
       have hne : (evalListMap rs (fun y => ({f y} : Outcomes β).map (y, ·))).Nonempty := by
-        clear hfy hfz hz z e h1
+        clear hfy hfz hz z h1
         induction rs with
         | nil => exact ⟨.ok [], rfl⟩
         | cons a as ih =>
@@ -1869,15 +1883,32 @@ private theorem evalListMap_singleton_error {α β : Type} (f : α → Except Un
         cases b <;> exact hr
       · rintro rfl
         obtain ⟨b, hb⟩ := hne
-        refine ⟨.error (), rfl, b, hb, ?_⟩
+        refine ⟨.err, rfl, b, hb, ?_⟩
         cases b <;> rfl
+    | diverge =>
+      have hz' : z ∈ rs := by
+        cases List.mem_cons.mp hz with
+        | inl heq => subst heq; rw [hfy] at hfz; cases hfz
+        | inr hmem => exact hmem
+      have ih := evalListMap_singleton_error f rs ⟨z, hz', hfz⟩
+      have h1 : (({Outcome.diverge} : Outcomes β).map (y, ·)) = {.diverge} := by
+        ext r; simp only [Outcomes.map, Set.mem_ofPred_eq, Set.mem_singleton_iff]
+        constructor
+        · rintro ⟨w, rfl, rfl⟩; rfl
+        · rintro rfl; exact ⟨.diverge, rfl, rfl⟩
+      rw [h1, ih]
+      ext r
+      simp only [Outcomes.both, Set.mem_ofPred_eq, Set.mem_singleton_iff]
+      constructor
+      · rintro ⟨a, ha, b, hb, hr⟩; rw [ha, hb] at hr; exact hr
+      · rintro rfl; exact ⟨.diverge, rfl, .err, rfl, rfl⟩
     | ok v =>
       have hz' : z ∈ rs := by
         cases List.mem_cons.mp hz with
         | inl heq => subst heq; rw [hfy] at hfz; cases hfz
         | inr hmem => exact hmem
       have ih := evalListMap_singleton_error f rs ⟨z, hz', hfz⟩
-      have h1 : (({Except.ok v} : Outcomes β).map (y, ·)) = Outcomes.pure (y, v) := by
+      have h1 : (({Outcome.ok v} : Outcomes β).map (y, ·)) = Outcomes.pure (y, v) := by
         ext r; simp only [Outcomes.map, Outcomes.pure, Set.mem_ofPred_eq, Set.mem_singleton_iff]
         constructor
         · rintro ⟨w, rfl, rfl⟩; rfl
@@ -1886,20 +1917,21 @@ private theorem evalListMap_singleton_error {α β : Type} (f : α → Except Un
       ext r
       simp only [Outcomes.bind, Set.mem_ofPred_eq, Set.mem_singleton_iff]
       constructor
-      · rintro (⟨rfl, _⟩ | ⟨_, h, _⟩)
+      · rintro (⟨rfl, _⟩ | ⟨rfl, h⟩ | ⟨_, h, _⟩)
         · rfl
+        · cases h
         · cases h
       · rintro rfl; exact .inl ⟨rfl, trivial⟩
 
-/-- `perLeftRow` for `.semi` or `.anti` on a deterministic predicate `p x y = {f y}`
-depends only on whether any element of `br` errors and whether any element of `br`
-matches `some true`. -/
+/-- `perLeftRow` for `.semi` or `.anti` on a deterministic terminating predicate
+`p x y = {f y}` depends only on whether any element of `br` errors and whether
+any element of `br` matches `some true`. -/
 private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
     (hk : k = .semi ∨ k = .anti) (x : Row D a) (br : Bag D b)
-    (p : Row D a → Row D b → Outcomes (Option Bool)) (f : Row D b → Except Unit (Option Bool))
-    (hf : ∀ y, p x y = {f y}) :
+    (p : Row D a → Row D b → Outcomes (Option Bool)) (f : Row D b → Outcome (Option Bool))
+    (hf : ∀ y, p x y = {f y}) (hnd : ∀ y, f y ≠ .diverge) :
     perLeftRow k (fun _ => Outcomes.pure br) p x =
-      if ∃ y ∈ br, f y = .error () then {.error ()}
+      if ∃ y ∈ br, f y = .err then {.err}
       else if ∃ y ∈ br, f y = .ok (some true) then
         match k with
         | .semi => Outcomes.pure ({x} : Bag D a)
@@ -1934,8 +1966,9 @@ private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
       have hyrs : y ∈ rs := Multiset.mem_coe.mp (by rw [hrs]; exact hy)
       rw [evalListMap_singleton_error f rs ⟨y, hyrs, hfy⟩] at hr
       simp only [Outcomes.bind, Set.mem_ofPred_eq, Set.mem_singleton_iff] at hr
-      rcases hr with ⟨rfl, _⟩ | ⟨_, h, _⟩
+      rcases hr with ⟨rfl, _⟩ | ⟨_, h⟩ | ⟨_, h, _⟩
       · rfl
+      · cases h
       · cases h
     · rintro rfl
       obtain ⟨rs, hrs⟩ := Quotient.exists_rep br
@@ -1950,7 +1983,8 @@ private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
   · have hok : ∀ y ∈ br, ∃ v, f y = .ok v := by
       intro y hy
       cases hfy : f y with
-      | error e => exact absurd ⟨y, hy, hfy⟩ herr
+      | err => exact absurd ⟨y, hy, hfy⟩ herr
+      | diverge => exact absurd hfy (hnd y)
       | ok v => exact ⟨v, rfl⟩
     ext r
     constructor
@@ -1965,11 +1999,12 @@ private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
         have hyrs : y ∈ rs := Multiset.mem_coe.mp (by rw [hrs]; exact hy)
         rw [← hmap] at hyrs
         obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hyrs
-        have hmt : m.2 = some true := Except.ok.inj ((hms m hm).symm.trans hfy)
+        have hmt : m.2 = some true := Outcome.ok.inj ((hms m hm).symm.trans hfy)
         exact List.any_eq_true.mpr ⟨m, hm, beq_iff_eq.mpr hmt⟩
       rcases hk with rfl | rfl <;>
         simpa only [DepKind.joinRows, hany, ↓reduceIte, pure, Except.pure, Except.map,
-          Outcomes.ofExcept, Outcomes.pure, Multiset.coe_singleton, Multiset.coe_nil] using hr
+          Outcomes.ofExcept, Outcome.ofExcept, Outcomes.pure, Multiset.coe_singleton,
+          Multiset.coe_nil] using hr
     · intro hr
       obtain ⟨rs, hrs⟩ := Quotient.exists_rep br
       have hrs' : (rs : Bag D b) = br := hrs
@@ -1984,15 +2019,17 @@ private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
         have hyrs : y ∈ rs := Multiset.mem_coe.mp (by rw [hrs']; exact hy)
         rw [← hmap] at hyrs
         obtain ⟨m, hm, rfl⟩ := List.mem_map.mp hyrs
-        have hmt : m.2 = some true := Except.ok.inj ((hms m hm).symm.trans hfy)
+        have hmt : m.2 = some true := Outcome.ok.inj ((hms m hm).symm.trans hfy)
         exact List.any_eq_true.mpr ⟨m, hm, beq_iff_eq.mpr hmt⟩
       rcases hk with rfl | rfl <;>
         simpa only [DepKind.joinRows, hany, ↓reduceIte, pure, Except.pure, Except.map,
-          Outcomes.ofExcept, Outcomes.pure, Multiset.coe_singleton, Multiset.coe_nil] using hr
+          Outcomes.ofExcept, Outcome.ofExcept, Outcomes.pure, Multiset.coe_singleton,
+          Multiset.coe_nil] using hr
   · have hok : ∀ y ∈ br, ∃ v, f y = .ok v := by
       intro y hy
       cases hfy : f y with
-      | error e => exact absurd ⟨y, hy, hfy⟩ herr
+      | err => exact absurd ⟨y, hy, hfy⟩ herr
+      | diverge => exact absurd hfy (hnd y)
       | ok v => exact ⟨v, rfl⟩
     ext r
     constructor
@@ -2013,7 +2050,8 @@ private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
           exact absurd ⟨m.1, hrs ▸ Multiset.mem_coe.mpr hmrs, hfm⟩ hhit
       rcases hk with rfl | rfl <;>
         simpa only [DepKind.joinRows, hany, Bool.false_eq_true, ↓reduceIte, pure, Except.pure,
-          Except.map, Outcomes.ofExcept, Outcomes.pure, Multiset.coe_singleton, Multiset.coe_nil] using hr
+          Except.map, Outcomes.ofExcept, Outcome.ofExcept, Outcomes.pure, Multiset.coe_singleton,
+          Multiset.coe_nil] using hr
     · intro hr
       obtain ⟨rs, hrs⟩ := Quotient.exists_rep br
       have hrs' : (rs : Bag D b) = br := hrs
@@ -2034,7 +2072,60 @@ private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
           exact absurd ⟨m.1, hrs' ▸ Multiset.mem_coe.mpr hmrs, hfm⟩ hhit
       rcases hk with rfl | rfl <;>
         simpa only [DepKind.joinRows, hany, Bool.false_eq_true, ↓reduceIte, pure, Except.pure,
-          Except.map, Outcomes.ofExcept, Outcomes.pure, Multiset.coe_singleton, Multiset.coe_nil] using hr
+          Except.map, Outcomes.ofExcept, Outcome.ofExcept, Outcomes.pure, Multiset.coe_singleton,
+          Multiset.coe_nil] using hr
+
+/-- Collapse a right `Outcomes.bind` inside `Outcomes.both` when each `f b` is
+nonempty, error-free, and non-diverging. -/
+private theorem both_bind_right_eq {α β γ δ : Type} {rx : Outcomes α} {ry : Outcomes β}
+    {f : β → Outcomes γ} {g : α → γ → Outcomes δ}
+    (hf : ∀ b, (f b).Nonempty)
+    (herr : ∀ b, .err ∉ f b)
+    (hdiv : ∀ b, .diverge ∉ f b) :
+    Outcomes.both rx (ry.bind f) g =
+      Outcomes.both rx ry fun a b => (f b).bind fun b' => g a b' := by
+  ext r
+  constructor
+  · rintro ⟨ra, hra, rb', hrb', hr⟩
+    rcases hrb' with ⟨rfl, hyerr⟩ | ⟨rfl, hydiv⟩ | ⟨b, hb, hb'⟩
+    · exact ⟨ra, hra, .err, hyerr, by cases ra <;> exact hr⟩
+    · exact ⟨ra, hra, .diverge, hydiv, by cases ra <;> exact hr⟩
+    · refine ⟨ra, hra, .ok b, hb, ?_⟩
+      cases ra with
+      | err => cases rb' <;> exact hr
+      | diverge =>
+        cases rb' with
+        | err => exact absurd hb' (herr b)
+        | diverge => exact absurd hb' (hdiv b)
+        | ok _ => exact hr
+      | ok a =>
+        cases rb' with
+        | err => exact absurd hb' (herr b)
+        | diverge => exact absurd hb' (hdiv b)
+        | ok b' => exact Or.inr (Or.inr ⟨b', hb', hr⟩)
+  · rintro ⟨ra, hra, rb, hrb, hr⟩
+    cases rb with
+    | err => exact ⟨ra, hra, .err, Or.inl ⟨rfl, hrb⟩, by cases ra <;> exact hr⟩
+    | diverge => exact ⟨ra, hra, .diverge, Or.inr (Or.inl ⟨rfl, hrb⟩), by cases ra <;> exact hr⟩
+    | ok b =>
+      cases ra with
+      | err =>
+        obtain ⟨rb', hrb'⟩ := hf b
+        cases rb' with
+        | err => exact absurd hrb' (herr b)
+        | diverge => exact absurd hrb' (hdiv b)
+        | ok b' => exact ⟨.err, hra, .ok b', Or.inr (Or.inr ⟨b, hrb, hrb'⟩), hr⟩
+      | diverge =>
+        obtain ⟨rb', hrb'⟩ := hf b
+        cases rb' with
+        | err => exact absurd hrb' (herr b)
+        | diverge => exact absurd hrb' (hdiv b)
+        | ok b' => exact ⟨.diverge, hra, .ok b', Or.inr (Or.inr ⟨b, hrb, hrb'⟩), hr⟩
+      | ok a =>
+        rcases hr with ⟨rfl, hferr⟩ | ⟨rfl, hfdiv⟩ | ⟨b', hb', hr'⟩
+        · exact absurd hferr (herr b)
+        · exact absurd hfdiv (hdiv b)
+        · exact ⟨.ok a, hra, .ok b', Or.inr (Or.inr ⟨b, hrb, hb'⟩), hr'⟩
 
 /-- Key-equal right rows yield key-equal appended rows. -/
 private theorem row_key_append_right {a b : Schema D} (x : Row D a) {y₁ y₂ : Row D b}
@@ -2061,16 +2152,16 @@ private theorem eval_semi_anti_drop_distinct [LawfulDialect D] {Γ : Ctx D}
       (fun bl br => evalPerLeftRow dk bl (fun _ => Outcomes.pure br)
         fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) := by
   have hdist : eval M ρ (.distinct r) = (eval M ρ r).bind distinctOutcomes := rfl
-  rw [hdist, Outcomes.both_bind_right _ _ _ (eval_nonempty M ρ l)]
-  conv_lhs => rw [← Outcomes.bind_pure_self (eval M ρ r)]
-  rw [Outcomes.both_bind_right _ _ _ (eval_nonempty M ρ l)]
-  refine Outcomes.bind_congr_mem fun br _ => ?_
-  have hconst : ∀ bl br', IsDistinctRep br br' →
+  have hdist_ne : ∀ br : Bag D b, (distinctOutcomes br).Nonempty := fun br => by
+    obtain ⟨br', hrep⟩ := exists_isDistinctRep br; exact ⟨.ok br', br', hrep, rfl⟩
+  rw [hdist, both_bind_right_eq hdist_ne error_not_mem_distinctOutcomes diverge_not_mem_distinctOutcomes]
+  refine Outcomes.both_congr_mem fun bl br _ _ => ?_
+  have hconst : ∀ br', IsDistinctRep br br' →
       evalPerLeftRow dk bl (fun _ => Outcomes.pure br')
           (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) =
         evalPerLeftRow dk bl (fun _ => Outcomes.pure br)
           (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) := by
-    intro bl br' hrep
+    intro br' hrep
     simp only [evalPerLeftRow_eq]
     congr 1
     refine evalBagMap_congr fun x _ => ?_
@@ -2080,6 +2171,10 @@ private theorem eval_semi_anti_drop_distinct [LawfulDialect D] {Γ : Ctx D}
         rcases h₁ with ⟨w₁, hw₁, rfl⟩
         rcases h₂ with ⟨w₂, hw₂, rfl⟩
         rw [evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c hdet hw₁ hw₂])
+    have hnd_f : ∀ y, f y ≠ .diverge := fun y hd => by
+      have hterm := Expr.terminates_sound (C := ([] : List (Constraint D)))
+        (c.deterministic_terminates hdet) M (fun _ h => nomatch h) (.row (Row.append x y) ρ)
+      exact Outcomes.diverge_not_mem_map hterm (by rw [hf y, hd]; rfl)
     have hf_key : ∀ y₁ y₂, Row.key y₁ = Row.key y₂ → f y₁ = f y₂ := by
       intro y₁ y₂ hky
       have hρ : Valuation.KeyEq (.row (Row.append x y₁) ρ) (.row (Row.append x y₂) ρ) :=
@@ -2092,16 +2187,17 @@ private theorem eval_semi_anti_drop_distinct [LawfulDialect D] {Γ : Ctx D}
         rw [hf y₁, Set.mem_singleton_iff] at hmem
         exact hmem.symm
       cases r₁ with
-      | error e =>
-        have hr₂ : .error () ∈ evalE M (.row (Row.append x y₂) ρ) c := hag.1 hr₁
-        have h2 : f y₂ = .error () := by
-          have hmem : (.error () : Except Unit (Option Bool)) ∈
-              (evalE M (.row (Row.append x y₂) ρ) c).map truthOf := ⟨.error (), hr₂, rfl⟩
+      | err =>
+        have hr₂ : .err ∈ evalE M (.row (Row.append x y₂) ρ) c := hag.1 hr₁
+        have h2 : f y₂ = .err := by
+          have hmem : (.err : Outcome (Option Bool)) ∈
+              (evalE M (.row (Row.append x y₂) ρ) c).map truthOf := ⟨.err, hr₂, rfl⟩
           rw [hf y₂, Set.mem_singleton_iff] at hmem
           exact hmem.symm
         rw [h1, h2]; rfl
+      | diverge => exact absurd h1 (hnd_f y₁)
       | ok v₁ =>
-        obtain ⟨v₂, hr₂, hvkey⟩ := hag.2 v₁ hr₁
+        obtain ⟨v₂, hr₂, hvkey⟩ := hag.2.2 v₁ hr₁
         have hveq : v₁ = v₂ := by
           cases v₁ with
           | none =>
@@ -2115,13 +2211,14 @@ private theorem eval_semi_anti_drop_distinct [LawfulDialect D] {Γ : Ctx D}
               simp only [Option.map_some, Option.some.injEq] at hvkey
               exact congrArg some (LawfulDialect.keyIsId_spec D.boolTy hbool b₁ b₂ hvkey)
         have h2 : f y₂ = .ok (truthOf v₂) := by
-          have hmem : (.ok (truthOf v₂) : Except Unit (Option Bool)) ∈
+          have hmem : (.ok (truthOf v₂) : Outcome (Option Bool)) ∈
               (evalE M (.row (Row.append x y₂) ρ) c).map truthOf := ⟨.ok v₂, hr₂, rfl⟩
           rw [hf y₂, Set.mem_singleton_iff] at hmem
           exact hmem.symm
         rw [h1, h2, hveq]; rfl
-    rw [perLeftRow_semi_anti_det dk hdk x br' _ f hf, perLeftRow_semi_anti_det dk hdk x br _ f hf]
-    have herr_iff : (∃ y ∈ br', f y = .error ()) ↔ (∃ y ∈ br, f y = .error ()) := by
+    rw [perLeftRow_semi_anti_det dk hdk x br' _ f hf hnd_f,
+      perLeftRow_semi_anti_det dk hdk x br _ f hf hnd_f]
+    have herr_iff : (∃ y ∈ br', f y = .err) ↔ (∃ y ∈ br, f y = .err) := by
       constructor
       · rintro ⟨y, hy, hfy⟩; exact ⟨y, hrep.1 y hy, hfy⟩
       · rintro ⟨y, hy, hfy⟩
@@ -2134,19 +2231,11 @@ private theorem eval_semi_anti_drop_distinct [LawfulDialect D] {Γ : Ctx D}
         obtain ⟨y', hy', hky⟩ := Multiset.mem_map.mp (hrep.2.2 y hy)
         exact ⟨y', hy', (hf_key y' y hky).trans hfy⟩
     simp only [herr_iff, hhit_iff]
-  rw [Outcomes.both_pure_right]
-  ext res
-  simp only [Outcomes.both, distinctOutcomes, Set.mem_ofPred_eq]
-  constructor
-  · rintro (⟨rfl, hl_err⟩ | ⟨bl, hbl, hres⟩)
-    · obtain ⟨br', hrep⟩ := exists_isDistinctRep br
-      exact ⟨.error (), hl_err, .ok br', ⟨br', hrep, rfl⟩, rfl⟩
-    · obtain ⟨br', hrep⟩ := exists_isDistinctRep br
-      exact ⟨.ok bl, hbl, .ok br', ⟨br', hrep, rfl⟩, by dsimp only; rw [hconst bl br' hrep]; exact hres⟩
-  · rintro ⟨rl, hrl, rr, ⟨br', hrep, rfl⟩, hres⟩
-    cases rl with
-    | error _ => exact .inl ⟨hres, hrl⟩
-    | ok bl => exact .inr ⟨bl, hrl, by dsimp only at hres ⊢; rw [← hconst bl br' hrep]; exact hres⟩
+  symm
+  rw [Outcomes.bind_congr_mem (fun br' hbr' => by
+    obtain ⟨_, hrep, h1⟩ := hbr'; cases h1; exact hconst br' hrep)]
+  exact Outcomes.bind_const (hdist_ne br) (error_not_mem_distinctOutcomes br)
+    (diverge_not_mem_distinctOutcomes br)
 
 /-- Dropping `DISTINCT` on the right of a `SEMI` join is `Equiv` when the join
 condition respects keys, is deterministic, and Boolean keys are injective. -/
@@ -2215,38 +2304,57 @@ theorem evalE_get_of_evalEs_pure [LawfulDialect D] (M : Model D) {Γ : Ctx D}
       obtain ⟨r', hr'⟩ := evalEs_nonempty M ρ es
       have hmem : ∀ z, (match r, r' with
           | .ok a, .ok b => z ∈ Outcomes.pure (HList.cons a b)
-          | _, _ => z = .error ()) → z ∈ Outcomes.pure (HList.cons v vs) := by
+          | .err, _ | _, .err => z = .err
+          | .diverge, _ | _, .diverge => z = .diverge) → z ∈ Outcomes.pure (HList.cons v vs) := by
         intro z hz; rw [← h]; exact ⟨r, hr, r', hr', by cases r <;> cases r' <;> exact hz⟩
       cases r with
-      | error _ =>
-        have := hmem (.error ()) (by cases r' <;> rfl)
+      | err =>
+        have := hmem .err (by cases r' <;> rfl)
         simp only [Outcomes.pure, Set.mem_singleton_iff] at this; cases this
+      | diverge =>
+        cases r' with
+        | err =>
+          have := hmem .err rfl
+          simp only [Outcomes.pure, Set.mem_singleton_iff] at this; cases this
+        | diverge =>
+          have := hmem .diverge rfl
+          simp only [Outcomes.pure, Set.mem_singleton_iff] at this; cases this
+        | ok _ =>
+          have := hmem .diverge rfl
+          simp only [Outcomes.pure, Set.mem_singleton_iff] at this; cases this
       | ok a =>
         cases r' with
-        | error _ =>
-          have := hmem (.error ()) rfl
+        | err =>
+          have := hmem .err rfl
+          simp only [Outcomes.pure, Set.mem_singleton_iff] at this; cases this
+        | diverge =>
+          have := hmem .diverge rfl
           simp only [Outcomes.pure, Set.mem_singleton_iff] at this; cases this
         | ok b =>
           have := hmem (.ok (HList.cons a b)) rfl
-          simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq, HList.cons.injEq] at this
-          exact congrArg Except.ok this.1
+          simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq, HList.cons.injEq] at this
+          exact congrArg Outcome.ok this.1
     have hes_ok : ∀ r' ∈ evalEs M ρ es, r' = .ok vs := by
       intro r' hr'
       obtain ⟨r, hr⟩ := evalE_nonempty M ρ e
       have hr_eq := he_ok r hr
       subst hr_eq
-      have hmem : ∀ z, (match (Except.ok v : Except Unit _), r' with
+      have hmem : ∀ z, (match (Outcome.ok v : Outcome _), r' with
           | .ok a, .ok b => z ∈ Outcomes.pure (HList.cons a b)
-          | _, _ => z = .error ()) → z ∈ Outcomes.pure (HList.cons v vs) := by
+          | .err, _ | _, .err => z = .err
+          | .diverge, _ | _, .diverge => z = .diverge) → z ∈ Outcomes.pure (HList.cons v vs) := by
         intro z hz; rw [← h]; exact ⟨.ok v, hr, r', hr', by cases r' <;> exact hz⟩
       cases r' with
-      | error _ =>
-        have := hmem (.error ()) rfl
+      | err =>
+        have := hmem .err rfl
+        simp only [Outcomes.pure, Set.mem_singleton_iff] at this; cases this
+      | diverge =>
+        have := hmem .diverge rfl
         simp only [Outcomes.pure, Set.mem_singleton_iff] at this; cases this
       | ok b =>
         have := hmem (.ok (HList.cons v b)) rfl
-        simp only [Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq, HList.cons.injEq] at this
-        exact congrArg Except.ok this.2
+        simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq, HList.cons.injEq] at this
+        exact congrArg Outcome.ok this.2
     have he_eq : evalE M ρ e = Outcomes.pure v := by
       ext r; simp only [Outcomes.pure, Set.mem_singleton_iff]
       refine ⟨he_ok r, fun hr => ?_⟩
@@ -2367,21 +2475,22 @@ private theorem eval_pull_project_right_core [LawfulDialect D] {Γ : Ctx D}
               fun ms => Outcomes.pure (outFn x (ms.any fun m => m.2 == some true))).map Multiset.join) := by
   have hproj : eval M ρ (.project r es) =
       (eval M ρ r).bind (fun br => evalBagMap br fun y => evalEs M (.row y ρ) es) := rfl
-  rw [hproj, Outcomes.both_bind_right _ _ _ (eval_nonempty M ρ l)]
-  conv_lhs => rw [← Outcomes.bind_pure_self (eval M ρ r)]
-  rw [Outcomes.both_bind_right _ _ _ (eval_nonempty M ρ l)]
-  refine Outcomes.bind_congr_mem fun br _ => ?_
   have hdet_es : ∀ y : Row D b, ∃ y' : Row D b', evalEs M (.row y ρ) es = Outcomes.pure y' := by
     intro y
     obtain ⟨res, hres⟩ := outcomes_eq_singleton_of_nonempty_subsingleton
       (evalEs_nonempty M (.row y ρ) es) (evalEs_subsingleton_of_deterministic M (.row y ρ) es hdet)
     cases res with
-    | error e =>
-      have : .error e ∈ evalEs M (.row y ρ) es := hres ▸ rfl
+    | err =>
+      have : .err ∈ evalEs M (.row y ρ) es := hres ▸ rfl
       exact absurd this (evalEs_errorFree M (.row y ρ) es hef)
+    | diverge =>
+      have : .diverge ∈ evalEs M (.row y ρ) es := hres ▸ rfl
+      exact absurd this (Exprs.terminates_sound (C := ([] : List (Constraint D)))
+        (es.errorFree_terminates hef) M (fun _ h => nomatch h) (.row y ρ))
     | ok y' => exact ⟨y', hres⟩
   obtain ⟨f, hf⟩ := Classical.axiomOfChoice hdet_es
-  have hmap_es : evalBagMap br (fun y => evalEs M (.row y ρ) es) = Outcomes.pure (br.map f) := by
+  have hmap_es : ∀ br : Bag D b, evalBagMap br (fun y => evalEs M (.row y ρ) es) = Outcomes.pure (br.map f) := by
+    intro br
     refine Quotient.inductionOn br fun rs => ?_
     change evalBagMap (rs : Bag D b) _ = Outcomes.pure ((rs : Bag D b).map f)
     rw [evalBagMap_ofList]
@@ -2393,8 +2502,12 @@ private theorem eval_pull_project_right_core [LawfulDialect D] {Γ : Ctx D}
       | cons y ys ih =>
         simp only [evalListMap, hf y, ih, Outcomes.both_pure_left, Outcomes.bind_pure, List.map_cons]
     rw [hlm rs, Outcomes.map_pure]; rfl
-  rw [hmap_es, Outcomes.both_pure_right, Outcomes.both_pure_right]
-  refine Outcomes.bind_congr_mem fun bl _ => ?_
+  rw [hproj, both_bind_right_eq
+    (fun br => by rw [hmap_es br]; exact ⟨_, rfl⟩)
+    (fun br => by rw [hmap_es br]; exact Outcomes.error_not_mem_pure _)
+    (fun br => by rw [hmap_es br]; exact Outcomes.diverge_not_mem_pure _)]
+  refine Outcomes.both_congr_mem fun bl br _ _ => ?_
+  rw [hmap_es br, Outcomes.bind_pure]
   congr 1
   refine evalBagMap_congr fun x _ => ?_
   have heq_p : ∀ y : Row D b,
@@ -2542,22 +2655,23 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
         fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) := by
   have hflt_r : eval M ρ (.filter r p) =
       (eval M ρ r).bind (fun br => evalBagFilter br fun y => (evalE M (.row y ρ) p).map truthOf) := rfl
-  rw [hflt_r, Outcomes.both_bind_right _ _ _ (eval_nonempty M ρ l)]
-  conv_lhs => rw [← Outcomes.bind_pure_self (eval M ρ r)]
-  rw [Outcomes.both_bind_right _ _ _ (eval_nonempty M ρ l)]
-  refine Outcomes.bind_congr_mem fun br _ => ?_
   have hdet_p : ∀ y : Row D b, ∃ v : Option (D.Val D.boolTy), evalE M (.row y ρ) p = Outcomes.pure v := by
     intro y
     obtain ⟨res, hres⟩ := outcomes_eq_singleton_of_nonempty_subsingleton
       (evalE_nonempty M (.row y ρ) p) (evalE_subsingleton_of_deterministic M (.row y ρ) p hpdet)
     cases res with
-    | error e =>
-      have : .error e ∈ evalE M (.row y ρ) p := hres ▸ rfl
+    | err =>
+      have : .err ∈ evalE M (.row y ρ) p := hres ▸ rfl
       exact absurd this (evalE_errorFree M (.row y ρ) p hpef)
+    | diverge =>
+      have : .diverge ∈ evalE M (.row y ρ) p := hres ▸ rfl
+      exact absurd this (Expr.terminates_sound (C := ([] : List (Constraint D)))
+        (p.errorFree_terminates hpef) M (fun _ h => nomatch h) (.row y ρ))
     | ok v => exact ⟨v, hres⟩
   obtain ⟨fp, hfp⟩ := Classical.axiomOfChoice hdet_p
-  have hflt : evalBagFilter br (fun y => (evalE M (.row y ρ) p).map truthOf) =
+  have hflt : ∀ br : Bag D b, evalBagFilter br (fun y => (evalE M (.row y ρ) p).map truthOf) =
       Outcomes.pure (br.filter fun y => truthOf (fp y) == some true) := by
+    intro br
     refine Quotient.inductionOn br fun rs => ?_
     change evalBagFilter (rs : Bag D b) _ = Outcomes.pure ((rs : Bag D b).filter _)
     rw [evalBagFilter_ofList]
@@ -2574,8 +2688,12 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
         | none => simp
         | some b => cases b <;> simp
     rw [hlf rs, Outcomes.map_pure]; rfl
-  rw [hflt, Outcomes.both_pure_right, Outcomes.both_pure_right]
-  refine Outcomes.bind_congr_mem fun bl _ => ?_
+  rw [hflt_r, both_bind_right_eq
+    (fun br => by rw [hflt br]; exact ⟨_, rfl⟩)
+    (fun br => by rw [hflt br]; exact Outcomes.error_not_mem_pure _)
+    (fun br => by rw [hflt br]; exact Outcomes.diverge_not_mem_pure _)]
+  refine Outcomes.both_congr_mem fun bl br _ _ => ?_
+  rw [hflt br, Outcomes.bind_pure]
   simp only [evalPerLeftRow_eq]
   congr 1
   refine evalBagMap_congr fun x _ => ?_
@@ -2594,6 +2712,9 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
     rfl
   ext res
   simp only [perLeftRow, Outcomes.bind_pure, overLists]
+  have hc_term : ∀ y : Row D b, .diverge ∉ evalE M (.row (Row.append x y) ρ) c := fun y =>
+    Expr.terminates_sound (C := ([] : List (Constraint D))) (c.errorFree_terminates hcef)
+      M (fun _ h => nomatch h) (.row (Row.append x y) ρ)
   have hlist_flt : ∀ (rs : List (Row D b)),
       (evalListMap rs fun y =>
           ((evalE M (.row (Row.append x y) ρ) (.and c (p.rename (Ren.mapHead Col.inr)))).map truthOf).map
@@ -2608,7 +2729,8 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
       intro y
       obtain ⟨r₀, hr₀⟩ := evalE_nonempty M (.row (Row.append x y) ρ) c
       cases r₀ with
-      | error e => exact absurd hr₀ (evalE_errorFree M (.row (Row.append x y) ρ) c hcef)
+      | err => exact absurd hr₀ (evalE_errorFree M (.row (Row.append x y) ρ) c hcef)
+      | diverge => exact absurd hr₀ (hc_term y)
       | ok v => exact ⟨truthOf v, .ok v, hr₀, rfl⟩
     have hok_list : ∀ (ys : List (Row D b)),
         ∀ r ∈ evalListMap ys (fun y =>
@@ -2626,11 +2748,8 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
         rw [hand_eq y] at hr₁
         obtain ⟨w, ⟨w', hw', rfl⟩, rfl⟩ := hr₁
         cases w' with
-        | error e => exact absurd hw' (by
-            rintro ⟨z, hz, hz'⟩
-            cases z with
-            | error e' => exact evalE_errorFree M (.row (Row.append x y) ρ) c hcef hz
-            | ok _ => cases hz')
+        | err => exact absurd hw' (Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c hcef))
+        | diverge => exact absurd hw' (Outcomes.diverge_not_mem_map (hc_term y))
         | ok t => exact ⟨(y, kleeneAnd t (truthOf (fp y))) :: ms, hr_eq⟩
     have hok_flt : ∀ (ys : List (Row D b)),
         ∀ r ∈ evalListMap ys (fun y =>
@@ -2646,11 +2765,8 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
         obtain ⟨ms, rfl⟩ := ih r₂ hr₂
         obtain ⟨w, hw, rfl⟩ := hr₁
         cases w with
-        | error e => exact absurd hw (by
-            rintro ⟨z, hz, hz'⟩
-            cases z with
-            | error e' => exact evalE_errorFree M (.row (Row.append x y) ρ) c hcef hz
-            | ok _ => cases hz')
+        | err => exact absurd hw (Outcomes.error_not_mem_map (evalE_errorFree M (.row (Row.append x y) ρ) c hcef))
+        | diverge => exact absurd hw (Outcomes.diverge_not_mem_map (hc_term y))
         | ok t => exact ⟨(y, t) :: ms, hr_eq⟩
     have hbool_eq : ∀ (ys : List (Row D b)) (hit : Bool),
         (∃ ms, .ok ms ∈ evalListMap ys (fun y =>
@@ -2665,7 +2781,7 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
       | nil =>
         intro hit
         simp only [List.filter_nil, evalListMap, Outcomes.pure, Set.mem_singleton_iff,
-          Except.ok.injEq, exists_eq_left, List.any_nil]
+          Outcome.ok.injEq, exists_eq_left, List.any_nil]
       | cons y ys ih =>
         intro hit
         simp only [List.filter_cons]
@@ -2689,9 +2805,10 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
             rw [hand_eq y] at hr₁
             obtain ⟨w, ⟨w', hw', rfl⟩, rfl⟩ := hr₁
             cases w' with
-            | error _ => simp only [Except.map] at hr_eq; cases hr_eq
+            | err => simp only [Outcome.map] at hr_eq; cases hr_eq
+            | diverge => simp only [Outcome.map] at hr_eq; cases hr_eq
             | ok t =>
-              simp only [Except.map, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr_eq
+              simp only [Outcome.map, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr_eq
               subst hr_eq
               simp only [List.any_cons, hka_false t, Bool.false_or] at hhit
               exact ⟨ms₂, hr₂, hhit⟩
@@ -2719,9 +2836,10 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
             rw [hand_eq y] at hr₁
             obtain ⟨w, ⟨w', hw', rfl⟩, rfl⟩ := hr₁
             cases w' with
-            | error _ => simp only [Except.map] at hr_eq; cases hr_eq
+            | err => simp only [Outcome.map] at hr_eq; cases hr_eq
+            | diverge => simp only [Outcome.map] at hr_eq; cases hr_eq
             | ok t =>
-              simp only [Except.map, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr_eq
+              simp only [Outcome.map, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr_eq
               subst hr_eq
               rw [hka_true t] at hhit
               obtain ⟨ms₂', hms₂', hhit₂'⟩ := (ih (ms₂.any fun m => m.2 == some true)).mp ⟨ms₂, hr₂, rfl⟩
@@ -2735,9 +2853,10 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
             obtain ⟨ms₂, rfl⟩ := hok_flt (ys.filter fun y => truthOf (fp y) == some true) r₂ hr₂
             obtain ⟨w', hw', rfl⟩ := hr₁
             cases w' with
-            | error _ => simp only [Except.map] at hr_eq; cases hr_eq
+            | err => simp only [Outcome.map] at hr_eq; cases hr_eq
+            | diverge => simp only [Outcome.map] at hr_eq; cases hr_eq
             | ok t =>
-              simp only [Except.map, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq] at hr_eq
+              simp only [Outcome.map, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr_eq
               subst hr_eq
               obtain ⟨ms₂', hms₂', hhit₂'⟩ := (ih (ms₂.any fun m => m.2 == some true)).mpr ⟨ms₂, hr₂, rfl⟩
               refine ⟨(y, kleeneAnd t (truthOf (fp y))) :: ms₂', ?_, ?_⟩
@@ -2749,16 +2868,19 @@ private theorem eval_semi_anti_pull_filter_right [LawfulDialect D] {Γ : Ctx D}
     ext z
     simp only [Outcomes.bind, Set.mem_ofPred_eq]
     constructor
-    · rintro (⟨rfl, herr⟩ | ⟨ms, hr, hz⟩)
-      · obtain ⟨ms, hms⟩ := hok_list rs (.error ()) herr; cases hms
+    · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨ms, hr, hz⟩)
+      · obtain ⟨ms, hms⟩ := hok_list rs .err herr; cases hms
+      · obtain ⟨ms, hms⟩ := hok_list rs .diverge hdiv; cases hms
       · obtain ⟨ms', hms', hhit'⟩ := (hbool_eq rs (ms.any fun m => m.2 == some true)).mp ⟨ms, hr, rfl⟩
-        refine .inr ⟨ms', hms', ?_⟩
+        refine .inr (.inr ⟨ms', hms', ?_⟩)
         rcases hdk with rfl | rfl <;> simpa only [DepKind.joinRows, hhit'] using hz
-    · rintro (⟨rfl, herr⟩ | ⟨ms', hr, hz⟩)
-      · obtain ⟨ms', hms'⟩ := hok_flt (rs.filter fun y => truthOf (fp y) == some true) (.error ()) herr
+    · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨ms', hr, hz⟩)
+      · obtain ⟨ms', hms'⟩ := hok_flt (rs.filter fun y => truthOf (fp y) == some true) .err herr
+        cases hms'
+      · obtain ⟨ms', hms'⟩ := hok_flt (rs.filter fun y => truthOf (fp y) == some true) .diverge hdiv
         cases hms'
       · obtain ⟨ms, hms, hhit⟩ := (hbool_eq rs (ms'.any fun m => m.2 == some true)).mpr ⟨ms', hr, rfl⟩
-        refine .inr ⟨ms, hms, ?_⟩
+        refine .inr (.inr ⟨ms, hms, ?_⟩)
         rcases hdk with rfl | rfl <;> simpa only [DepKind.joinRows, hhit] using hz
   constructor
   · rintro ⟨rs, hrs, hres⟩
@@ -3293,54 +3415,72 @@ private theorem both_pure_reassoc {α β γ δ ε ζ : Type}
   constructor
   · rintro ⟨rxy, ⟨rx, hrx, ry, hry, h1⟩, rz, hrz, h2⟩
     cases rx with
-    | error u =>
-      cases u
+    | err =>
       cases ry <;> cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-        exact ⟨.error (), ⟨.error (), hrx, _, hrz, rfl⟩, _, hry, h2⟩
+        exact ⟨.err, ⟨.err, hrx, _, hrz, rfl⟩, _, hry, h2⟩
+    | diverge =>
+      cases ry with
+      | err => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨_, ⟨.diverge, hrx, _, hrz, rfl⟩, .err, hry, h2⟩
+      | diverge => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨_, ⟨.diverge, hrx, _, hrz, rfl⟩, .diverge, hry, h2⟩
+      | ok b => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨_, ⟨.diverge, hrx, _, hrz, rfl⟩, .ok b, hry, h2⟩
     | ok a =>
       cases ry with
-      | error u =>
-        cases u; simp only at h1; subst h1
+      | err =>
+        simp only at h1; subst h1
         cases rz with
-        | error u =>
-          cases u; simp only at h2
-          exact ⟨.error (), ⟨.ok a, hrx, .error (), hrz, rfl⟩, .error (), hry, h2⟩
-        | ok c =>
-          simp only at h2
-          exact ⟨.ok (f₂ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, .error (), hry, h2⟩
+        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hrz, rfl⟩, .err, hry, h2⟩
+        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, .err, hry, h2⟩
+        | ok c => simp only at h2; exact ⟨.ok (f₂ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, .err, hry, h2⟩
+      | diverge =>
+        simp only at h1; subst h1
+        cases rz with
+        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hrz, rfl⟩, .diverge, hry, h2⟩
+        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, .diverge, hry, h2⟩
+        | ok c => simp only at h2; exact ⟨.ok (f₂ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, .diverge, hry, h2⟩
       | ok b =>
         simp only at h1; subst h1
         cases rz with
-        | error u =>
-          cases u; simp only at h2
-          exact ⟨.error (), ⟨.ok a, hrx, .error (), hrz, rfl⟩, .ok b, hry, h2⟩
+        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hrz, rfl⟩, .ok b, hry, h2⟩
+        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, .ok b, hry, h2⟩
         | ok c =>
           simp only at h2
           refine ⟨.ok (f₂ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, .ok b, hry, ?_⟩
           simp only [← heq a b c]; exact h2
   · rintro ⟨rxz, ⟨rx, hrx, rz, hrz, h1⟩, ry, hry, h2⟩
     cases rx with
-    | error u =>
-      cases u
+    | err =>
       cases rz <;> cases ry <;> simp only at h1 h2 <;> subst h1 <;>
-        exact ⟨.error (), ⟨.error (), hrx, _, hry, rfl⟩, _, hrz, h2⟩
+        exact ⟨.err, ⟨.err, hrx, _, hry, rfl⟩, _, hrz, h2⟩
+    | diverge =>
+      cases rz with
+      | err => cases ry <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨_, ⟨.diverge, hrx, _, hry, rfl⟩, .err, hrz, h2⟩
+      | diverge => cases ry <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨_, ⟨.diverge, hrx, _, hry, rfl⟩, .diverge, hrz, h2⟩
+      | ok c => cases ry <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨_, ⟨.diverge, hrx, _, hry, rfl⟩, .ok c, hrz, h2⟩
     | ok a =>
       cases rz with
-      | error u =>
-        cases u; simp only at h1; subst h1
+      | err =>
+        simp only at h1; subst h1
         cases ry with
-        | error u =>
-          cases u; simp only at h2
-          exact ⟨.error (), ⟨.ok a, hrx, .error (), hry, rfl⟩, .error (), hrz, h2⟩
-        | ok b =>
-          simp only at h2
-          exact ⟨.ok (f₁ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .error (), hrz, h2⟩
+        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hry, rfl⟩, .err, hrz, h2⟩
+        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hry, rfl⟩, .err, hrz, h2⟩
+        | ok b => simp only at h2; exact ⟨.ok (f₁ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .err, hrz, h2⟩
+      | diverge =>
+        simp only at h1; subst h1
+        cases ry with
+        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hry, rfl⟩, .diverge, hrz, h2⟩
+        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hry, rfl⟩, .diverge, hrz, h2⟩
+        | ok b => simp only at h2; exact ⟨.ok (f₁ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .diverge, hrz, h2⟩
       | ok c =>
         simp only at h1; subst h1
         cases ry with
-        | error u =>
-          cases u; simp only at h2
-          exact ⟨.error (), ⟨.ok a, hrx, .error (), hry, rfl⟩, .ok c, hrz, h2⟩
+        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hry, rfl⟩, .ok c, hrz, h2⟩
+        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hry, rfl⟩, .ok c, hrz, h2⟩
         | ok b =>
           simp only at h2
           refine ⟨.ok (f₁ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .ok c, hrz, ?_⟩
@@ -3359,60 +3499,59 @@ private theorem both_pure_assoc_rl {α β γ δ ε ζ : Type}
   constructor
   · rintro ⟨rx, hrx, ryz, ⟨ry, hry, rz, hrz, h1⟩, h2⟩
     cases rx with
-    | error u =>
-      cases u
+    | err =>
       cases ry <;> cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-        exact ⟨.error (), ⟨.error (), hrx, _, hry, rfl⟩, _, hrz, h2⟩
+        exact ⟨.err, ⟨.err, hrx, _, hry, rfl⟩, _, hrz, h2⟩
+    | diverge =>
+      cases ry <;> cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+        exact ⟨_, ⟨.diverge, hrx, _, hry, rfl⟩, _, hrz, h2⟩
     | ok a =>
       cases ry with
-      | error u =>
-        cases u; simp only at h1; subst h1
-        cases rz with
-        | error u =>
-          cases u; simp only at h2
-          exact ⟨.error (), ⟨.ok a, hrx, .error (), hry, rfl⟩, .error (), hrz, h2⟩
-        | ok c =>
-          simp only at h2
-          exact ⟨.error (), ⟨.ok a, hrx, .error (), hry, rfl⟩, .ok c, hrz, h2⟩
+      | err =>
+        cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.err, ⟨.ok a, hrx, .err, hry, rfl⟩, _, hrz, h2⟩
+      | diverge =>
+        cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hry, rfl⟩, _, hrz, h2⟩
       | ok b =>
         cases rz with
-        | error u =>
-          cases u; simp only at h1; subst h1; simp only at h2
-          exact ⟨.ok (f₂ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .error (), hrz, h2⟩
+        | err => simp only at h1; subst h1; simp only at h2
+                 exact ⟨.ok (f₂ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .err, hrz, h2⟩
+        | diverge => simp only at h1; subst h1; simp only at h2
+                     exact ⟨.ok (f₂ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .diverge, hrz, h2⟩
         | ok c =>
           simp only at h1; subst h1; simp only at h2
           refine ⟨.ok (f₂ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .ok c, hrz, ?_⟩
           simp only [← heq a b c]; exact h2
   · rintro ⟨rxy, ⟨rx, hrx, ry, hry, h1⟩, rz, hrz, h2⟩
     cases rx with
-    | error u =>
-      cases u
+    | err =>
       cases ry with
-      | error u =>
-        cases u; simp only at h1; subst h1
-        cases rz <;> simp only at h2 <;>
-          exact ⟨.error (), hrx, .error (), ⟨.error (), hry, _, hrz, rfl⟩, h2⟩
-      | ok b =>
-        simp only at h1; subst h1
-        cases rz with
-        | error u =>
-          cases u; simp only at h2
-          exact ⟨.error (), hrx, .error (), ⟨.ok b, hry, .error (), hrz, rfl⟩, h2⟩
-        | ok c =>
-          simp only at h2
-          exact ⟨.error (), hrx, .ok (f₁ b c), ⟨.ok b, hry, .ok c, hrz, rfl⟩, h2⟩
+      | err => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.err, hrx, _, ⟨.err, hry, _, hrz, rfl⟩, h2⟩
+      | diverge => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.err, hrx, _, ⟨.diverge, hry, _, hrz, rfl⟩, h2⟩
+      | ok b => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.err, hrx, _, ⟨.ok b, hry, _, hrz, rfl⟩, h2⟩
+    | diverge =>
+      cases ry with
+      | err => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.diverge, hrx, _, ⟨.err, hry, _, hrz, rfl⟩, h2⟩
+      | diverge => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.diverge, hrx, _, ⟨.diverge, hry, _, hrz, rfl⟩, h2⟩
+      | ok b => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.diverge, hrx, _, ⟨.ok b, hry, _, hrz, rfl⟩, h2⟩
     | ok a =>
       cases ry with
-      | error u =>
-        cases u; simp only at h1; subst h1
-        cases rz <;> simp only at h2 <;>
-          exact ⟨.ok a, hrx, .error (), ⟨.error (), hry, _, hrz, rfl⟩, h2⟩
+      | err => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.ok a, hrx, _, ⟨.err, hry, _, hrz, rfl⟩, h2⟩
+      | diverge => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
+          exact ⟨.ok a, hrx, _, ⟨.diverge, hry, _, hrz, rfl⟩, h2⟩
       | ok b =>
         simp only at h1; subst h1
         cases rz with
-        | error u =>
-          cases u; simp only at h2
-          exact ⟨.ok a, hrx, .error (), ⟨.ok b, hry, .error (), hrz, rfl⟩, h2⟩
+        | err => simp only at h2; exact ⟨.ok a, hrx, .err, ⟨.ok b, hry, .err, hrz, rfl⟩, h2⟩
+        | diverge => simp only at h2; exact ⟨.ok a, hrx, .diverge, ⟨.ok b, hry, .diverge, hrz, rfl⟩, h2⟩
         | ok c =>
           simp only at h2
           refine ⟨.ok a, hrx, .ok (f₁ b c), ⟨.ok b, hry, .ok c, hrz, rfl⟩, ?_⟩
@@ -3480,21 +3619,22 @@ private theorem row_get_inrAssoc {a b d : Schema D} {t : D.Ty}
           simp only [Col.split, hsp, Row.get_append_inr] at hrec ⊢
           exact hrec
 
-/-- Extracting a pure truth function from an error-free, deterministic Boolean expression. -/
+/-- Extracting a pure truth function from an error-free, deterministic,
+terminating Boolean expression. -/
 private theorem exists_pure_truthOf [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} (M : Model D) (hM : M ⊨ C) (ρ : Valuation D Γ)
     (e : Expr D (.row s :: Γ) D.boolTy)
-    (hef : Expr.ErrorFree C e) (hdet : Expr.Deterministic C e) :
+    (hef : Expr.ErrorFree C e) (hdet : Expr.Deterministic C e)
+    (hterm : Expr.Terminates C e) :
     ∃ f : Row D s → Option Bool, ∀ x,
       (evalE M (.row x ρ) e).map truthOf = Outcomes.pure (f x) := by
   have h1 : ∀ x, ∃ v : Option Bool,
       (evalE M (.row x ρ) e).map truthOf = Outcomes.pure v := by
     intro x
     obtain ⟨o, ho⟩ := evalE_nonempty M (.row x ρ) e
-    have hne : o ≠ .error () := fun h => by
-      subst h; exact hef M hM (.row x ρ) ho
     cases o with
-    | error u => cases u; exact absurd rfl hne
+    | err => exact absurd ho (hef M hM (.row x ρ))
+    | diverge => exact absurd ho (hterm M hM (.row x ρ))
     | ok v =>
       refine ⟨truthOf v, ?_⟩
       ext r
@@ -3564,20 +3704,21 @@ private theorem filter_right_inner_bags {a b : Schema D} (bl : Bag D a) (br : Ba
     · simp only [hq, ↓reduceIte, Multiset.zero_bind]
 
 /-- Pulling a `SEMI` join out of the left input of an inner join is `Equiv`
-when both conditions are semantically error-free and deterministic. -/
+when both conditions are semantically error-free, deterministic, and terminating. -/
 theorem semi_pull_join_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b d : Schema D} (l : Plan D Γ a) (s : Plan D Γ d) (r : Plan D Γ b)
     (c₁ : Expr D (.row (a ++ d) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (hc₁_ef : Expr.ErrorFree C c₁) (hc₂_ef : Expr.ErrorFree C c₂)
-    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂) :
+    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂)
+    (hc₁_term : Expr.Terminates C c₁) (hc₂_term : Expr.Terminates C c₂) :
     Equiv C
       (.join .inner (.join .semi l s c₁) r c₂)
       (.join .semi (.join .inner l r c₂) s
         (c₁.rename (Ren.mapHead (Col.liftLeftAssoc (a := a) (b := b) (d := d))))) := by
   intro M hM ρ
-  obtain ⟨f₁, hf₁⟩ := exists_pure_truthOf M hM ρ c₁ hc₁_ef hc₁_det
-  obtain ⟨f₂, hf₂⟩ := exists_pure_truthOf M hM ρ c₂ hc₂_ef hc₂_det
+  obtain ⟨f₁, hf₁⟩ := exists_pure_truthOf M hM ρ c₁ hc₁_ef hc₁_det hc₁_term
+  obtain ⟨f₂, hf₂⟩ := exists_pure_truthOf M hM ρ c₂ hc₂_ef hc₂_det hc₂_term
   have hf₁' : ∀ (xy : Row D (a ++ b)) (z : Row D d),
       (evalE M (.row (Row.append xy z) ρ)
         (c₁.rename (Ren.mapHead (Col.liftLeftAssoc (a := a) (b := b) (d := d))))).map truthOf =
@@ -3614,20 +3755,21 @@ theorem semi_pull_join_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
       (fun x y => by simp only [Row.split_append])).symm
 
 /-- Pulling an `ANTI` join out of the left input of an inner join is `Equiv`
-when both conditions are semantically error-free and deterministic. -/
+when both conditions are semantically error-free, deterministic, and terminating. -/
 theorem anti_pull_join_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b d : Schema D} (l : Plan D Γ a) (s : Plan D Γ d) (r : Plan D Γ b)
     (c₁ : Expr D (.row (a ++ d) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (hc₁_ef : Expr.ErrorFree C c₁) (hc₂_ef : Expr.ErrorFree C c₂)
-    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂) :
+    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂)
+    (hc₁_term : Expr.Terminates C c₁) (hc₂_term : Expr.Terminates C c₂) :
     Equiv C
       (.join .inner (.join .anti l s c₁) r c₂)
       (.join .anti (.join .inner l r c₂) s
         (c₁.rename (Ren.mapHead (Col.liftLeftAssoc (a := a) (b := b) (d := d))))) := by
   intro M hM ρ
-  obtain ⟨f₁, hf₁⟩ := exists_pure_truthOf M hM ρ c₁ hc₁_ef hc₁_det
-  obtain ⟨f₂, hf₂⟩ := exists_pure_truthOf M hM ρ c₂ hc₂_ef hc₂_det
+  obtain ⟨f₁, hf₁⟩ := exists_pure_truthOf M hM ρ c₁ hc₁_ef hc₁_det hc₁_term
+  obtain ⟨f₂, hf₂⟩ := exists_pure_truthOf M hM ρ c₂ hc₂_ef hc₂_det hc₂_term
   have hf₁' : ∀ (xy : Row D (a ++ b)) (z : Row D d),
       (evalE M (.row (Row.append xy z) ρ)
         (c₁.rename (Ren.mapHead (Col.liftLeftAssoc (a := a) (b := b) (d := d))))).map truthOf =
@@ -3664,20 +3806,21 @@ theorem anti_pull_join_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
       (fun x y => by simp only [Row.split_append])).symm
 
 /-- Pulling a `SEMI` join out of the right input of an inner join is `Equiv`
-when both conditions are semantically error-free and deterministic. -/
+when both conditions are semantically error-free, deterministic, and terminating. -/
 theorem semi_pull_join_right [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b d : Schema D} (l : Plan D Γ a) (r : Plan D Γ b) (s : Plan D Γ d)
     (c₁ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (hc₁_ef : Expr.ErrorFree C c₁) (hc₂_ef : Expr.ErrorFree C c₂)
-    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂) :
+    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂)
+    (hc₁_term : Expr.Terminates C c₁) (hc₂_term : Expr.Terminates C c₂) :
     Equiv C
       (.join .inner l (.join .semi r s c₁) c₂)
       (.join .semi (.join .inner l r c₂) s
         (c₁.rename (Ren.mapHead (Col.inrAssoc (a := a) (b := b) (c := d))))) := by
   intro M hM ρ
-  obtain ⟨f₁, hf₁⟩ := exists_pure_truthOf M hM ρ c₁ hc₁_ef hc₁_det
-  obtain ⟨f₂, hf₂⟩ := exists_pure_truthOf M hM ρ c₂ hc₂_ef hc₂_det
+  obtain ⟨f₁, hf₁⟩ := exists_pure_truthOf M hM ρ c₁ hc₁_ef hc₁_det hc₁_term
+  obtain ⟨f₂, hf₂⟩ := exists_pure_truthOf M hM ρ c₂ hc₂_ef hc₂_det hc₂_term
   have hf₁' : ∀ (xy : Row D (a ++ b)) (z : Row D d),
       (evalE M (.row (Row.append xy z) ρ)
         (c₁.rename (Ren.mapHead (Col.inrAssoc (a := a) (b := b) (c := d))))).map truthOf =
@@ -3713,20 +3856,21 @@ theorem semi_pull_join_right [LawfulDialect D] {C : List (Constraint D)} {Γ : C
       (fun x y => by simp only [Row.split_append])).symm
 
 /-- Pulling an `ANTI` join out of the right input of an inner join is `Equiv`
-when both conditions are semantically error-free and deterministic. -/
+when both conditions are semantically error-free, deterministic, and terminating. -/
 theorem anti_pull_join_right [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b d : Schema D} (l : Plan D Γ a) (r : Plan D Γ b) (s : Plan D Γ d)
     (c₁ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (hc₁_ef : Expr.ErrorFree C c₁) (hc₂_ef : Expr.ErrorFree C c₂)
-    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂) :
+    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂)
+    (hc₁_term : Expr.Terminates C c₁) (hc₂_term : Expr.Terminates C c₂) :
     Equiv C
       (.join .inner l (.join .anti r s c₁) c₂)
       (.join .anti (.join .inner l r c₂) s
         (c₁.rename (Ren.mapHead (Col.inrAssoc (a := a) (b := b) (c := d))))) := by
   intro M hM ρ
-  obtain ⟨f₁, hf₁⟩ := exists_pure_truthOf M hM ρ c₁ hc₁_ef hc₁_det
-  obtain ⟨f₂, hf₂⟩ := exists_pure_truthOf M hM ρ c₂ hc₂_ef hc₂_det
+  obtain ⟨f₁, hf₁⟩ := exists_pure_truthOf M hM ρ c₁ hc₁_ef hc₁_det hc₁_term
+  obtain ⟨f₂, hf₂⟩ := exists_pure_truthOf M hM ρ c₂ hc₂_ef hc₂_det hc₂_term
   have hf₁' : ∀ (xy : Row D (a ++ b)) (z : Row D d),
       (evalE M (.row (Row.append xy z) ρ)
         (c₁.rename (Ren.mapHead (Col.inrAssoc (a := a) (b := b) (c := d))))).map truthOf =
@@ -3780,6 +3924,8 @@ theorem semiAntiPullJoinLeft_sound [LawfulDialect D] {C : List (Constraint D)} {
           exact semi_pull_join_left l₀ s₀ r c₁ c₂
             (Expr.errorFree_sound hcond.1.1.1) (Expr.errorFree_sound hcond.1.1.2)
             (Expr.deterministic_sound hcond.1.2) (Expr.deterministic_sound hcond.2)
+            (Expr.terminates_sound (c₁.errorFree_terminates hcond.1.1.1))
+            (Expr.terminates_sound (c₂.errorFree_terminates hcond.1.1.2))
         | anti =>
           simp only [semiAntiPullJoinLeft] at h
           obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
@@ -3787,6 +3933,8 @@ theorem semiAntiPullJoinLeft_sound [LawfulDialect D] {C : List (Constraint D)} {
           exact anti_pull_join_left l₀ s₀ r c₁ c₂
             (Expr.errorFree_sound hcond.1.1.1) (Expr.errorFree_sound hcond.1.1.2)
             (Expr.deterministic_sound hcond.1.2) (Expr.deterministic_sound hcond.2)
+            (Expr.terminates_sound (c₁.errorFree_terminates hcond.1.1.1))
+            (Expr.terminates_sound (c₂.errorFree_terminates hcond.1.1.2))
         | _ => simp only [semiAntiPullJoinLeft, reduceCtorEq] at h
       | _ => simp only [semiAntiPullJoinLeft, reduceCtorEq] at h
     | _ => simp only [semiAntiPullJoinLeft, reduceCtorEq] at h
@@ -3811,6 +3959,8 @@ theorem semiAntiPullJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} 
           exact semi_pull_join_right l r₀ s₀ c₁ c₂
             (Expr.errorFree_sound hcond.1.1.1) (Expr.errorFree_sound hcond.1.1.2)
             (Expr.deterministic_sound hcond.1.2) (Expr.deterministic_sound hcond.2)
+            (Expr.terminates_sound (c₁.errorFree_terminates hcond.1.1.1))
+            (Expr.terminates_sound (c₂.errorFree_terminates hcond.1.1.2))
         | anti =>
           simp only [semiAntiPullJoinRight] at h
           obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
@@ -3818,6 +3968,8 @@ theorem semiAntiPullJoinRight_sound [LawfulDialect D] {C : List (Constraint D)} 
           exact anti_pull_join_right l r₀ s₀ c₁ c₂
             (Expr.errorFree_sound hcond.1.1.1) (Expr.errorFree_sound hcond.1.1.2)
             (Expr.deterministic_sound hcond.1.2) (Expr.deterministic_sound hcond.2)
+            (Expr.terminates_sound (c₁.errorFree_terminates hcond.1.1.1))
+            (Expr.terminates_sound (c₂.errorFree_terminates hcond.1.1.2))
         | _ => simp only [semiAntiPullJoinRight, reduceCtorEq] at h
       | _ => simp only [semiAntiPullJoinRight, reduceCtorEq] at h
     | _ => simp only [semiAntiPullJoinRight, reduceCtorEq] at h
@@ -3842,6 +3994,8 @@ example [LawfulDialect D] {t : D.Ty} (heq : D.eqIsKeyEq t = true) :
     (Expr.errorFree_sound (by simp [c₂, Expr.errorFree, heq]))
     (Expr.deterministic_sound (by simp [c₁, Expr.deterministic]))
     (Expr.deterministic_sound (by simp [c₂, Expr.deterministic]))
+    (Expr.terminates_sound (by simp [c₁, Expr.terminates]))
+    (Expr.terminates_sound (by simp [c₂, Expr.terminates]))
 
 /-- Concrete non-vacuity example for `semi_pull_join_right`. -/
 example [LawfulDialect D] {t : D.Ty} (heq : D.eqIsKeyEq t = true) :
@@ -3862,5 +4016,7 @@ example [LawfulDialect D] {t : D.Ty} (heq : D.eqIsKeyEq t = true) :
     (Expr.errorFree_sound (by simp [c₂, Expr.errorFree, heq]))
     (Expr.deterministic_sound (by simp [c₁, Expr.deterministic]))
     (Expr.deterministic_sound (by simp [c₂, Expr.deterministic]))
+    (Expr.terminates_sound (by simp [c₁, Expr.terminates]))
+    (Expr.terminates_sound (by simp [c₂, Expr.terminates]))
 
 end Sqlemma

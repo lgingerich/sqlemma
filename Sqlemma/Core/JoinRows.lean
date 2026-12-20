@@ -164,8 +164,13 @@ end Outcomes.Rel
 
 /-- `overLists` of a function that cannot fail cannot fail. -/
 theorem error_not_mem_overLists {α β : Type} {b : Multiset α} {f : List α → Outcomes β}
-    (hf : ∀ xs, .error () ∉ f xs) : .error () ∉ overLists b f :=
+    (hf : ∀ xs, .err ∉ f xs) : .err ∉ overLists b f :=
   fun ⟨xs, _, herr⟩ => hf xs herr
+
+/-- `overLists` of a function that cannot diverge cannot diverge. -/
+theorem diverge_not_mem_overLists {α β : Type} {b : Multiset α} {f : List α → Outcomes β}
+    (hf : ∀ xs, .diverge ∉ f xs) : .diverge ∉ overLists b f :=
+  fun ⟨xs, _, hdiv⟩ => hf xs hdiv
 
 /-- Only a `single` join fails on its own: on a left row with two matches. -/
 theorem DepKind.joinRows_ne_error {a b : Schema D} {k : DepKind} (hk : k ≠ .single)
@@ -182,8 +187,8 @@ fail, cannot fail. -/
 theorem error_not_mem_evalPerLeftRow {a b : Schema D} {k : DepKind} (hk : k ≠ .single)
     (bl : Bag D a) {right : Row D a → Outcomes (Bag D b)}
     {p : Row D a → Row D b → Outcomes (Option Bool)}
-    (hr : ∀ x, .error () ∉ right x) (hp : ∀ x y, .error () ∉ p x y) :
-    .error () ∉ evalPerLeftRow k bl right p :=
+    (hr : ∀ x, .err ∉ right x) (hp : ∀ x y, .err ∉ p x y) :
+    .err ∉ evalPerLeftRow k bl right p :=
   Outcomes.error_not_mem_map (error_not_mem_evalBagMap fun x =>
     Outcomes.error_not_mem_bind (hr x) fun _ _ => error_not_mem_overLists fun ys =>
       Outcomes.error_not_mem_bind
@@ -193,6 +198,19 @@ theorem error_not_mem_evalPerLeftRow {a b : Schema D} {k : DepKind} (hk : k ≠ 
           cases hj : k.joinRows x ms with
           | error u => exact DepKind.joinRows_ne_error hk x ms hj
           | ok _ => rw [hj] at herr; cases herr)
+
+/-- A per-left-row join (any kind, including `single`) whose right side and
+condition cannot diverge cannot diverge. -/
+theorem diverge_not_mem_evalPerLeftRow {a b : Schema D} (k : DepKind)
+    (bl : Bag D a) {right : Row D a → Outcomes (Bag D b)}
+    {p : Row D a → Row D b → Outcomes (Option Bool)}
+    (hr : ∀ x, .diverge ∉ right x) (hp : ∀ x y, .diverge ∉ p x y) :
+    .diverge ∉ evalPerLeftRow k bl right p :=
+  Outcomes.diverge_not_mem_map (diverge_not_mem_evalBagMap fun x =>
+    Outcomes.diverge_not_mem_bind (hr x) fun _ _ => diverge_not_mem_overLists fun ys =>
+      Outcomes.diverge_not_mem_bind
+        (diverge_not_mem_evalListMap (fun y => Outcomes.diverge_not_mem_map (hp x y)) ys)
+        fun _ms _ => Outcomes.diverge_not_mem_ofExcept _)
 
 /-! ## The rows of a result -/
 
@@ -211,7 +229,7 @@ theorem exists_of_ok_mem_perLeftRow {a b : Schema D} {k : DepKind}
   | error u => rw [hj] at hout; cases hout
   | ok out =>
     rw [hj] at hout
-    exact ⟨out, rfl, Except.ok.inj hout⟩
+    exact ⟨out, rfl, Outcome.ok.inj hout⟩
 
 /-- Every output row of a per-left-row join is `joinRows` output for some left
 row. -/
@@ -332,12 +350,14 @@ theorem bind_overLists {α β γ : Type} (b : Multiset α) (f : List α → Outc
     (overLists b f).bind g = overLists b fun xs => (f xs).bind g := by
   ext r
   constructor
-  · rintro (⟨rfl, xs, hxs, herr⟩ | ⟨y, ⟨xs, hxs, hy⟩, hr⟩)
+  · rintro (⟨rfl, xs, hxs, herr⟩ | ⟨rfl, xs, hxs, hdiv⟩ | ⟨y, ⟨xs, hxs, hy⟩, hr⟩)
     · exact ⟨xs, hxs, Or.inl ⟨rfl, herr⟩⟩
-    · exact ⟨xs, hxs, Or.inr ⟨y, hy, hr⟩⟩
-  · rintro ⟨xs, hxs, ⟨rfl, herr⟩ | ⟨y, hy, hr⟩⟩
+    · exact ⟨xs, hxs, Or.inr (Or.inl ⟨rfl, hdiv⟩)⟩
+    · exact ⟨xs, hxs, Or.inr (Or.inr ⟨y, hy, hr⟩)⟩
+  · rintro ⟨xs, hxs, ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨y, hy, hr⟩⟩
     · exact Or.inl ⟨rfl, xs, hxs, herr⟩
-    · exact Or.inr ⟨y, ⟨xs, hxs, hy⟩, hr⟩
+    · exact Or.inr (Or.inl ⟨rfl, xs, hxs, hdiv⟩)
+    · exact Or.inr (Or.inr ⟨y, ⟨xs, hxs, hy⟩, hr⟩)
 
 /-- A quantifier combines the list of its predicate's truth values over the
 subquery's rows. -/

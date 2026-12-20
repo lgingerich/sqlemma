@@ -203,18 +203,20 @@ private theorem evalPairMatrix_outerJoinRows_perm_left {a b : Schema D} (include
     · rintro ⟨x, hx, rfl⟩
       refine ⟨x.map (leftState rs ls), ⟨x, hx, rfl⟩, ?_⟩
       cases x with
-      | error _ => rfl
+      | err => rfl
+      | diverge => rfl
       | ok grid =>
-        simp only [Except.map]
-        exact congrArg Except.ok (outerJoinRows_eq_finishLeftState includeRight rs ls grid
+        simp only [Outcome.map]
+        exact congrArg Outcome.ok (outerJoinRows_eq_finishLeftState includeRight rs ls grid
           (length_of_ok_mem_evalListMap hx))
     · rintro ⟨_, ⟨x, hx, rfl⟩, rfl⟩
       refine ⟨x, hx, ?_⟩
       cases x with
-      | error _ => rfl
+      | err => rfl
+      | diverge => rfl
       | ok grid =>
-        simp only [Except.map]
-        exact congrArg Except.ok (outerJoinRows_eq_finishLeftState includeRight rs ls grid
+        simp only [Outcome.map]
+        exact congrArg Outcome.ok (outerJoinRows_eq_finishLeftState includeRight rs ls grid
           (length_of_ok_mem_evalListMap hx)).symm
   rw [hconv ls₁, hconv ls₂, evalPairMatrix_perm_left rs p h]
 
@@ -281,26 +283,14 @@ private theorem evalListMap_both {α β γ δ : Type} (f : α → Outcomes β) (
         subst hm₁
         subst hm₂
       all_goals
-        first
-        | exact ⟨.error (), ⟨.error (), hrf, _, hrfs, rfl⟩, _, ⟨_, hrg, _, hrgs, rfl⟩, hm⟩
-        | exact ⟨.error (), ⟨.ok _, hrf, .error (), hrfs, rfl⟩, _, ⟨_, hrg, _, hrgs, rfl⟩, hm⟩
-        | exact ⟨.ok _, ⟨.ok _, hrf, .ok _, hrfs, rfl⟩, .error (), ⟨.error (), hrg, _, hrgs, rfl⟩, hm⟩
-        | exact ⟨.ok _, ⟨.ok _, hrf, .ok _, hrfs, rfl⟩, .error (), ⟨.ok _, hrg, .error (), hrgs, rfl⟩, hm⟩
-        | exact ⟨.ok _, ⟨.ok _, hrf, .ok _, hrfs, rfl⟩, .ok _, ⟨.ok _, hrg, .ok _, hrgs, rfl⟩, by
-            simpa only [List.zipWith_cons_cons] using hm⟩
+        exact ⟨_, ⟨_, hrf, _, hrfs, rfl⟩, _, ⟨_, hrg, _, hrgs, rfl⟩, hm⟩
     · rintro ⟨r₁, ⟨rf, hrf, rfs, hrfs, hm₁⟩, r₂, ⟨rg, hrg, rgs, hrgs, hm₂⟩, hm⟩
       cases rf <;> cases rfs <;> cases rg <;> cases rgs
       all_goals
         subst hm₁
         subst hm₂
       all_goals
-        first
-        | exact ⟨.error (), ⟨.error (), hrf, _, hrg, rfl⟩, _, ⟨_, hrfs, _, hrgs, rfl⟩, hm⟩
-        | exact ⟨.error (), ⟨.ok _, hrf, .error (), hrg, rfl⟩, _, ⟨_, hrfs, _, hrgs, rfl⟩, hm⟩
-        | exact ⟨.ok _, ⟨.ok _, hrf, .ok _, hrg, rfl⟩, .error (), ⟨.error (), hrfs, _, hrgs, rfl⟩, hm⟩
-        | exact ⟨.ok _, ⟨.ok _, hrf, .ok _, hrg, rfl⟩, .error (), ⟨.ok _, hrfs, .error (), hrgs, rfl⟩, hm⟩
-        | exact ⟨.ok _, ⟨.ok _, hrf, .ok _, hrg, rfl⟩, .ok _, ⟨.ok _, hrfs, .ok _, hrgs, rfl⟩, by
-            simpa only [List.zipWith_cons_cons] using hm⟩
+        exact ⟨_, ⟨_, hrf, _, hrg, rfl⟩, _, ⟨_, hrfs, _, hrgs, rfl⟩, hm⟩
 
 private theorem evalPairMatrix_transpose {α β : Type} (ls : List α)
     (p : α → β → Outcomes (Option Bool)) : ∀ rs : List β,
@@ -320,28 +310,32 @@ private theorem evalPairMatrix_transpose {α β : Type} (ls : List α)
     · rintro ⟨rx, hrx, rgrid, hrgrid, hm⟩
       refine ⟨rx, hrx, rgrid, hrgrid, ?_⟩
       cases rx with
-      | error _ => exact hm
+      | err => cases rgrid <;> exact hm
+      | diverge => cases rgrid <;> exact hm
       | ok col =>
         cases rgrid with
-        | error _ => exact hm
+        | err => exact hm
+        | diverge => exact hm
         | ok grid =>
           obtain ⟨_, rfl, rfl⟩ := hm
           have hlen : col.length = grid.length := by
             rw [length_of_ok_mem_evalListMap hrx, length_of_ok_mem_evalListMap hrgrid]
-          simp only [Except.map, transpose_zipWith_cons rs.length col grid hlen]
+          simp only [Outcome.map, transpose_zipWith_cons rs.length col grid hlen]
     · rintro ⟨rx, hrx, rgrid, hrgrid, hm⟩
       refine ⟨rx, hrx, rgrid, hrgrid, ?_⟩
       cases rx with
-      | error _ => exact hm
+      | err => cases rgrid <;> exact hm
+      | diverge => cases rgrid <;> exact hm
       | ok col =>
         cases rgrid with
-        | error _ => exact hm
+        | err => exact hm
+        | diverge => exact hm
         | ok grid =>
           subst hm
           have hlen : col.length = grid.length := by
             rw [length_of_ok_mem_evalListMap hrx, length_of_ok_mem_evalListMap hrgrid]
           exact ⟨.ok (List.zipWith List.cons col grid), rfl, by
-            simp only [Except.map, transpose_zipWith_cons rs.length col grid hlen]⟩
+            simp only [Outcome.map, transpose_zipWith_cons rs.length col grid hlen]⟩
 
 /-- Contribution of one right row `y` and its column vector `col` against `ls`. -/
 private def colContrib {a b : Schema D} (includeRight : Bool) (ls : List (Row D a))
@@ -679,18 +673,20 @@ private theorem evalPairMatrix_outerJoinRows_perm_right {a b : Schema D} (includ
       refine ⟨(x.map (transpose rs.length)).map (rightState includeRight ls rs),
         ⟨x.map (transpose rs.length), ⟨x, hx, rfl⟩, rfl⟩, ?_⟩
       cases x with
-      | error _ => rfl
+      | err => rfl
+      | diverge => rfl
       | ok grid =>
-        simp only [Except.map]
-        exact congrArg Except.ok (outerJoinRows_eq_finishRightState includeRight ls rs grid
+        simp only [Outcome.map]
+        exact congrArg Outcome.ok (outerJoinRows_eq_finishRightState includeRight ls rs grid
           (length_of_ok_mem_evalListMap hx) (evalPairMatrix_row_lengths hx))
     · rintro ⟨_, ⟨_, ⟨x, hx, rfl⟩, rfl⟩, rfl⟩
       refine ⟨x, hx, ?_⟩
       cases x with
-      | error _ => rfl
+      | err => rfl
+      | diverge => rfl
       | ok grid =>
-        simp only [Except.map]
-        exact congrArg Except.ok (outerJoinRows_eq_finishRightState includeRight ls rs grid
+        simp only [Outcome.map]
+        exact congrArg Outcome.ok (outerJoinRows_eq_finishRightState includeRight ls rs grid
           (length_of_ok_mem_evalListMap hx) (evalPairMatrix_row_lengths hx)).symm
   rw [hconv rs₁, hconv rs₂, evalPairMatrix_perm_rightState includeRight ls p h]
 
@@ -729,12 +725,22 @@ theorem Outcomes.Rel.evalOuterJoin {g : Guarantee} {a b : Schema D} (includeRigh
 /-- An outer join with an error-free condition cannot fail. -/
 theorem error_not_mem_evalOuterJoin {a b : Schema D} (includeRight : Bool)
     (bl : Bag D a) (br : Bag D b) {p : Row D a → Row D b → Outcomes (Option Bool)}
-    (hp : ∀ x y, .error () ∉ p x y) :
-    .error () ∉ evalOuterJoin includeRight bl br p := by
+    (hp : ∀ x y, .err ∉ p x y) :
+    .err ∉ evalOuterJoin includeRight bl br p := by
   rintro ⟨ls, rs, _, _, h⟩
   exact Outcomes.error_not_mem_map
     (error_not_mem_evalListMap (fun x => error_not_mem_evalListMap
       (fun y => Outcomes.error_not_mem_map (hp x y)) rs) ls) h
+
+/-- An outer join with a terminating condition cannot diverge. -/
+theorem diverge_not_mem_evalOuterJoin {a b : Schema D} (includeRight : Bool)
+    (bl : Bag D a) (br : Bag D b) {p : Row D a → Row D b → Outcomes (Option Bool)}
+    (hp : ∀ x y, .diverge ∉ p x y) :
+    .diverge ∉ evalOuterJoin includeRight bl br p := by
+  rintro ⟨ls, rs, _, _, h⟩
+  exact Outcomes.diverge_not_mem_map
+    (diverge_not_mem_evalListMap (fun x => diverge_not_mem_evalListMap
+      (fun y => Outcomes.diverge_not_mem_map (hp x y)) rs) ls) h
 
 /-- An outer join with a deterministic condition has at most one outcome. -/
 theorem evalOuterJoin_subsingleton {a b : Schema D} (includeRight : Bool)

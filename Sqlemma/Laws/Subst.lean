@@ -177,15 +177,18 @@ private theorem evalEs_subsingleton_get (M : Model D) {Γ : Ctx D} (ρ : Valuati
       constructor
       · intro hx
         cases x with
-        | error u =>
-          cases u
-          have herr : .error () ∈ evalEs M ρ (.cons e es) :=
+        | err =>
+          have herr : .err ∈ evalEs M ρ (.cons e es) :=
             Outcomes.error_mem_both_left ⟨_, hrs⟩ hx
           cases hsub herr h
+        | diverge =>
+          have hdiv : .diverge ∈ evalEs M ρ (.cons e es) :=
+            ⟨.diverge, hx, .ok rs, hrs, rfl⟩
+          cases hsub hdiv h
         | ok v' =>
           have hmem : .ok (.cons v' rs) ∈ evalEs M ρ (.cons e es) :=
             Outcomes.ok_mem_both.mpr ⟨v', rs, hx, hrs, rfl⟩
-          have heq := Except.ok.inj (hsub hmem h)
+          have heq := Outcome.ok.inj (hsub hmem h)
           cases heq
           rfl
       · rintro rfl; exact hv
@@ -196,15 +199,18 @@ private theorem evalEs_subsingleton_get (M : Model D) {Γ : Ctx D} (ρ : Valuati
         constructor
         · intro hy
           cases y with
-          | error u =>
-            cases u
-            have herr : .error () ∈ evalEs M ρ (.cons e es) :=
+          | err =>
+            have herr : .err ∈ evalEs M ρ (.cons e es) :=
               Outcomes.error_mem_both_right ⟨_, hv⟩ hy
             cases hsub herr h
+          | diverge =>
+            have hdiv : .diverge ∈ evalEs M ρ (.cons e es) :=
+              ⟨.ok v, hv, .diverge, hy, rfl⟩
+            cases hsub hdiv h
           | ok rs' =>
             have hmem : .ok (.cons v rs') ∈ evalEs M ρ (.cons e es) :=
               Outcomes.ok_mem_both.mpr ⟨v, rs', hv, hy, rfl⟩
-            have heq := Except.ok.inj (hsub hmem h)
+            have heq := Outcome.ok.inj (hsub hmem h)
             cases heq
             rfl
         · rintro rfl; exact hrs
@@ -286,15 +292,18 @@ the row, with `k` its value wherever it succeeds: a projection, and so each copy
 theorem exists_det_evalEs [LawfulDialect D] (M : Model D) {Γ : Ctx D} {s s' : Schema D} (ρ : Valuation D Γ)
     (es : Exprs D (.row s :: Γ) s')
     (hdet : ∀ r, (evalEs M (.row r ρ) es).Subsingleton) :
-    ∃ (G : Row D s → Except Unit (Row D s')) (k : Row D s → Row D s'),
-      (∀ r, evalEs M (.row r ρ) es = {G r}) ∧ ∀ r, G r ≠ .error () → G r = .ok (k r) := by
-  obtain ⟨G, hG⟩ : ∃ G : Row D s → Except Unit (Row D s'),
+    ∃ (G : Row D s → Outcome (Row D s')) (k : Row D s → Row D s'),
+      (∀ r, evalEs M (.row r ρ) es = {G r}) ∧
+      ∀ r, G r ≠ .err → G r ≠ .diverge → G r = .ok (k r) := by
+  obtain ⟨G, hG⟩ : ∃ G : Row D s → Outcome (Row D s'),
       ∀ r, evalEs M (.row r ρ) es = {G r} :=
     Classical.axiomOfChoice fun r => outcomes_eq_singleton_of_nonempty_subsingleton
       (evalEs_nonempty M (.row r ρ) es) (hdet r)
-  refine ⟨G, fun r => match G r with | .ok r' => r' | .error _ => nullRow s', hG, fun r hr => ?_⟩
+  refine ⟨G, fun r => match G r with | .ok r' => r' | .err | .diverge => nullRow s',
+    hG, fun r herr hdiv => ?_⟩
   cases hGr : G r with
-  | error u => cases u; exact absurd hGr hr
+  | err => exact absurd hGr herr
+  | diverge => exact absurd hGr hdiv
   | ok r' => simp only [hGr]
 
 mutual

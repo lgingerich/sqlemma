@@ -96,8 +96,9 @@ private theorem distinctOutcomes_bind_add_left {s : Schema D} (ba bb bc : Bag D 
       distinctOutcomes (ba + bb + bc) := by
   ext r
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨ab, ⟨ab', hab, h1⟩, out, hout, rfl⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨ab, ⟨ab', hab, h1⟩, out, hout, rfl⟩)
     · exact absurd herr (error_not_mem_distinctOutcomes _)
+    · exact absurd hdiv (diverge_not_mem_distinctOutcomes _)
     · cases h1
       refine ⟨out, ⟨fun x hx => ?_, hout.2.1, fun x hx => ?_⟩, rfl⟩
       · rcases Multiset.mem_add.mp (hout.1 x hx) with hxab | hxbc
@@ -138,7 +139,7 @@ private theorem distinctOutcomes_bind_add_left {s : Schema D} (ba bb bc : Bag D 
       · rcases Multiset.mem_add.mp hx with hxab | hxbc
         · exact hout.2.2 x (Multiset.mem_add.mpr (Or.inl (hab.1 x hxab)))
         · exact hout.2.2 x (Multiset.mem_add.mpr (Or.inr hxbc))
-    exact Or.inr ⟨ab, ⟨ab, hab, rfl⟩, out, hout', rfl⟩
+    exact Or.inr (Or.inr ⟨ab, ⟨ab, hab, rfl⟩, out, hout', rfl⟩)
 
 /-- Every `DISTINCT` representative is a sub-bag of its input bag. -/
 theorem isDistinctRep_le {s : Schema D} {b out : Bag D s} (h : IsDistinctRep b out) :
@@ -260,8 +261,9 @@ private theorem intersectOutcomes_bind_left {s : Schema D} (all : Bool) (ba bb b
       { r | ∃ out, IsIntersectRep3 all ba bb bc out ∧ r = .ok out } := by
   ext r
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨ab, ⟨ab', hab, h1⟩, out, hout, rfl⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨ab, ⟨ab', hab, h1⟩, out, hout, rfl⟩)
     · obtain ⟨_, _, hbad⟩ := herr; cases hbad
+    · obtain ⟨_, _, hbad⟩ := hdiv; cases hbad
     · cases h1
       refine ⟨out, ⟨le_trans hout.1 (add_le_add hab.1 le_rfl), fun k => ?_⟩, rfl⟩
       rw [hout.2 k, hab.2 k]
@@ -344,7 +346,7 @@ private theorem intersectOutcomes_bind_left {s : Schema D} (all : Bool) (ba bb b
         by_cases hb : (bb.map Row.key).count k > 0 <;>
         by_cases hc : (bc.map Row.key).count k > 0 <;>
           simp [ha, hb, hc]
-    exact Or.inr ⟨ab, ⟨ab, hab, rfl⟩, out, hout', rfl⟩
+    exact Or.inr (Or.inr ⟨ab, ⟨ab, hab, rfl⟩, out, hout', rfl⟩)
 
 /-- `intersectOutcomes all b 0 = Outcomes.pure 0`. -/
 private theorem intersectOutcomes_zero_right {s : Schema D} (all : Bool) (b : Bag D s) :
@@ -516,7 +518,9 @@ theorem union_distinct_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : C
   simp only [eval, Bool.false_eq_true, ↓reduceIte]
   refine Outcomes.Rel.both_assoc (eval_nonempty M ρ a) (eval_nonempty M ρ b) (eval_nonempty M ρ c)
     (fun x y => distinctOutcomes_nonempty (x + y))
-    (fun y z => distinctOutcomes_nonempty (y + z)) fun ba bb bc => ?_
+    (fun y z => distinctOutcomes_nonempty (y + z))
+    (fun _ _ _ _ _ => error_not_mem_distinctOutcomes _)
+    (fun _ _ _ _ _ => error_not_mem_distinctOutcomes _) fun ba bb bc => ?_
   simp only [Outcomes.Rel]
   rw [distinctOutcomes_bind_add_left]
   have hr : (distinctOutcomes (bb + bc)).bind (fun bc' => distinctOutcomes (ba + bc')) =
@@ -547,8 +551,9 @@ theorem union_distinct_self {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D
     Refines C (.setOp .union false p p) (.distinct p) := by
   intro M _ ρ r hr
   simp only [eval, Bool.false_eq_true, ↓reduceIte] at hr ⊢
-  rcases hr with ⟨rfl, herr⟩ | ⟨b, hb, out, hout, rfl⟩
-  · exact ⟨.error (), herr, .error (), herr, rfl⟩
+  rcases hr with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, hb, out, hout, rfl⟩
+  · exact ⟨.err, herr, .err, herr, rfl⟩
+  · exact ⟨.diverge, hdiv, .diverge, hdiv, rfl⟩
   · exact ⟨.ok b, hb, .ok b, hb, out, isDistinctRep_add_self.mpr hout, rfl⟩
 
 /-- When `p` is deterministic, `p ∪_d p → δ(p)` is `Equiv`. -/
@@ -560,10 +565,16 @@ theorem union_distinct_self_equiv [LawfulDialect D] {C : List (Constraint D)} {�
     (eval_nonempty M ρ p) (hdet M hM ρ)
   simp only [Outcomes.Rel, eval, Bool.false_eq_true, ↓reduceIte, hr₀]
   cases r₀ with
-  | error u =>
-    cases u
+  | err =>
     change Outcomes.err.bind distinctOutcomes = Outcomes.both Outcomes.err Outcomes.err _
-    rw [Outcomes.bind_err, Outcomes.both_err_left ⟨.error (), rfl⟩]
+    rw [Outcomes.bind_err, Outcomes.both_err_left ⟨.err, rfl⟩]
+  | diverge =>
+    change Outcomes.diverge.bind distinctOutcomes = Outcomes.both Outcomes.diverge Outcomes.diverge _
+    rw [Outcomes.bind_diverge]
+    ext r
+    constructor
+    · rintro rfl; exact ⟨.diverge, rfl, .diverge, rfl, rfl⟩
+    · rintro ⟨_, rfl, _, rfl, hm⟩; exact hm
   | ok b =>
     change (Outcomes.pure b).bind distinctOutcomes =
       Outcomes.both (Outcomes.pure b) (Outcomes.pure b) _
@@ -593,7 +604,9 @@ theorem intersect_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
   simp only [eval]
   refine Outcomes.Rel.both_assoc (eval_nonempty M ρ a) (eval_nonempty M ρ b) (eval_nonempty M ρ c)
     (fun x y => intersectOutcomes_nonempty all x y)
-    (fun y z => intersectOutcomes_nonempty all y z) fun ba bb bc => ?_
+    (fun y z => intersectOutcomes_nonempty all y z)
+    (fun _ _ _ _ _ ⟨_, _, h⟩ => by cases h)
+    (fun _ _ _ _ _ ⟨_, _, h⟩ => by cases h) fun ba bb bc => ?_
   simp only [Outcomes.Rel]
   rw [intersectOutcomes_bind_left]
   have hr : (intersectOutcomes all bb bc).bind (fun bc' => intersectOutcomes all ba bc') =
@@ -627,40 +640,41 @@ theorem intersect_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
           simp [ha, hb, hc]
   exact hr
 
-/-- `p ∩ ∅ → ∅` is `RefinesRemoveErr` unconditionally. -/
+/-- `p ∩ ∅ → ∅` is `RefinesRemoveErr` when `p` terminates. -/
 theorem intersect_empty_right [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} (all : Bool) (p : Plan D Γ s) :
+    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hterm : p.Terminates C) :
     RefinesRemoveErr C (.setOp .intersect all p (.values .nil)) (.values .nil) := by
-  intro M _ ρ hnoerr r hr
+  intro M hM ρ hnoerr r hr
   simp only [eval, evalRows, Outcomes.both_pure_right] at hnoerr ⊢
-  have hpnoerr : .error () ∉ eval M ρ p := fun herr =>
+  have hpnoerr : .err ∉ eval M ρ p := fun herr =>
     hnoerr (Or.inl ⟨rfl, herr⟩)
   have hfn : (fun (bl : Bag D s) => intersectOutcomes all bl 0) = fun _ => Outcomes.pure 0 := by
     funext bl; exact intersectOutcomes_zero_right all bl
-  rw [hfn, Outcomes.bind_const (eval_nonempty M ρ p) hpnoerr]
+  rw [hfn, Outcomes.bind_const (eval_nonempty M ρ p) hpnoerr (hterm M hM ρ)]
   exact hr
 
-/-- `p ∩ ∅ → ∅` is `Equiv` when `p` is error-free. -/
+/-- `p ∩ ∅ → ∅` is `Equiv` when `p` is error-free and terminates. -/
 theorem intersect_empty_right_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hef : p.ErrorFree C) :
+    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hef : p.ErrorFree C) (hterm : p.Terminates C) :
     Equiv C (.setOp .intersect all p (.values .nil)) (.values .nil) := by
   intro M hM ρ
   simp only [Outcomes.Rel, eval, evalRows, Outcomes.both_pure_right]
   have hfn : (fun (bl : Bag D s) => intersectOutcomes all bl 0) = fun _ => Outcomes.pure 0 := by
     funext bl; exact intersectOutcomes_zero_right all bl
-  rw [hfn, Outcomes.bind_const (eval_nonempty M ρ p) (hef M hM ρ)]
+  rw [hfn, Outcomes.bind_const (eval_nonempty M ρ p) (hef M hM ρ) (hterm M hM ρ)]
 
-/-- `∅ ∩ p → ∅` is `RefinesRemoveErr` unconditionally. -/
+/-- `∅ ∩ p → ∅` is `RefinesRemoveErr` when `p` terminates. -/
 theorem intersect_empty_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} (all : Bool) (p : Plan D Γ s) :
+    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hterm : p.Terminates C) :
     RefinesRemoveErr C (.setOp .intersect all (.values .nil) p) (.values .nil) :=
-  Rel.trans (Rel.of_equiv .refinesRemoveErr (intersect_comm all _ p)) (intersect_empty_right all p)
+  Rel.trans (Rel.of_equiv .refinesRemoveErr (intersect_comm all _ p))
+    (intersect_empty_right all p hterm)
 
-/-- `∅ ∩ p → ∅` is `Equiv` when `p` is error-free. -/
+/-- `∅ ∩ p → ∅` is `Equiv` when `p` is error-free and terminates. -/
 theorem intersect_empty_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hef : p.ErrorFree C) :
+    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hef : p.ErrorFree C) (hterm : p.Terminates C) :
     Equiv C (.setOp .intersect all (.values .nil) p) (.values .nil) :=
-  Rel.trans (intersect_comm all _ p) (intersect_empty_right_equiv all p hef)
+  Rel.trans (intersect_comm all _ p) (intersect_empty_right_equiv all p hef hterm)
 
 /-- `p ∩_d p → δ(p)` is unconditionally `Refines`. -/
 theorem intersect_distinct_self {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
@@ -668,8 +682,9 @@ theorem intersect_distinct_self {C : List (Constraint D)} {Γ : Ctx D} {s : Sche
     Refines C (.setOp .intersect false p p) (.distinct p) := by
   intro M _ ρ r hr
   simp only [eval] at hr ⊢
-  rcases hr with ⟨rfl, herr⟩ | ⟨b, hb, out, hout, rfl⟩
-  · exact ⟨.error (), herr, .error (), herr, rfl⟩
+  rcases hr with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, hb, out, hout, rfl⟩
+  · exact ⟨.err, herr, .err, herr, rfl⟩
+  · exact ⟨.diverge, hdiv, .diverge, hdiv, rfl⟩
   · exact ⟨.ok b, hb, .ok b, hb, out, isIntersectRep_distinct_self.mpr hout, rfl⟩
 
 /-- When `p` is deterministic, `p ∩_d p → δ(p)` is `Equiv`. -/
@@ -681,10 +696,16 @@ theorem intersect_distinct_self_equiv [LawfulDialect D] {C : List (Constraint D)
     (eval_nonempty M ρ p) (hdet M hM ρ)
   simp only [Outcomes.Rel, eval, hr₀]
   cases r₀ with
-  | error u =>
-    cases u
+  | err =>
     change Outcomes.err.bind distinctOutcomes = Outcomes.both Outcomes.err Outcomes.err _
-    rw [Outcomes.bind_err, Outcomes.both_err_left ⟨.error (), rfl⟩]
+    rw [Outcomes.bind_err, Outcomes.both_err_left ⟨.err, rfl⟩]
+  | diverge =>
+    change Outcomes.diverge.bind distinctOutcomes = Outcomes.both Outcomes.diverge Outcomes.diverge _
+    rw [Outcomes.bind_diverge]
+    ext r
+    constructor
+    · rintro rfl; exact ⟨.diverge, rfl, .diverge, rfl, rfl⟩
+    · rintro ⟨_, rfl, _, rfl, hm⟩; exact hm
   | ok b =>
     change (Outcomes.pure b).bind distinctOutcomes =
       Outcomes.both (Outcomes.pure b) (Outcomes.pure b) _
@@ -701,8 +722,9 @@ theorem except_empty_right_all_refines {C : List (Constraint D)} {Γ : Ctx D} {s
   intro M _ ρ r hr
   simp only [eval, evalRows, Outcomes.both_pure_right]
   cases r with
-  | error u => cases u; exact Or.inl ⟨rfl, hr⟩
-  | ok b => exact Or.inr ⟨b, hr, b, isExceptRep_all_zero_right_self b, rfl⟩
+  | err => exact Or.inl ⟨rfl, hr⟩
+  | diverge => exact Or.inr (Or.inl ⟨rfl, hr⟩)
+  | ok b => exact Or.inr (Or.inr ⟨b, hr, b, isExceptRep_all_zero_right_self b, rfl⟩)
 
 /-- When every column of `s` has injective grouping keys (`s.all D.keyIsId = true`),
 `p \ ∅ → p` (`EXCEPT ALL`) is `Equiv`. -/
@@ -725,57 +747,58 @@ theorem except_empty_right_distinct {C : List (Constraint D)} {Γ : Ctx D} {s : 
     funext bl; exact exceptOutcomes_distinct_zero_right bl
   rw [hfn]
 
-/-- `∅ \ p → ∅` is `RefinesRemoveErr` unconditionally. -/
+/-- `∅ \ p → ∅` is `RefinesRemoveErr` when `p` terminates. -/
 theorem except_empty_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} (all : Bool) (p : Plan D Γ s) :
+    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hterm : p.Terminates C) :
     RefinesRemoveErr C (.setOp .except all (.values .nil) p) (.values .nil) := by
-  intro M _ ρ hnoerr r hr
+  intro M hM ρ hnoerr r hr
   simp only [eval, evalRows, Outcomes.both_pure_left] at hnoerr ⊢
-  have hpnoerr : .error () ∉ eval M ρ p := fun herr =>
+  have hpnoerr : .err ∉ eval M ρ p := fun herr =>
     hnoerr (Or.inl ⟨rfl, herr⟩)
   have hfn : (fun (br : Bag D s) => exceptOutcomes all 0 br) = fun _ => Outcomes.pure 0 := by
     funext br; exact exceptOutcomes_zero_left all br
-  rw [hfn, Outcomes.bind_const (eval_nonempty M ρ p) hpnoerr]
+  rw [hfn, Outcomes.bind_const (eval_nonempty M ρ p) hpnoerr (hterm M hM ρ)]
   exact hr
 
-/-- `∅ \ p → ∅` is `Equiv` when `p` is error-free. -/
+/-- `∅ \ p → ∅` is `Equiv` when `p` is error-free and terminates. -/
 theorem except_empty_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hef : p.ErrorFree C) :
+    {s : Schema D} (all : Bool) (p : Plan D Γ s) (hef : p.ErrorFree C) (hterm : p.Terminates C) :
     Equiv C (.setOp .except all (.values .nil) p) (.values .nil) := by
   intro M hM ρ
   simp only [Outcomes.Rel, eval, evalRows, Outcomes.both_pure_left]
   have hfn : (fun (br : Bag D s) => exceptOutcomes all 0 br) = fun _ => Outcomes.pure 0 := by
     funext br; exact exceptOutcomes_zero_left all br
-  rw [hfn, Outcomes.bind_const (eval_nonempty M ρ p) (hef M hM ρ)]
+  rw [hfn, Outcomes.bind_const (eval_nonempty M ρ p) (hef M hM ρ) (hterm M hM ρ)]
 
-/-- `p \ p → ∅` (`ALL` or `DISTINCT`) is unconditionally `RefinesRemoveErr`. -/
+/-- `p \ p → ∅` (`ALL` or `DISTINCT`) is `RefinesRemoveErr` when `p` terminates. -/
 theorem except_self [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    (all : Bool) (p : Plan D Γ s) :
+    (all : Bool) (p : Plan D Γ s) (hterm : p.Terminates C) :
     RefinesRemoveErr C (.setOp .except all p p) (.values .nil) := by
-  intro M _ ρ hnoerr r hr
+  intro M hM ρ hnoerr r hr
   simp only [eval, evalRows] at hnoerr hr ⊢
-  have hpnoerr : .error () ∉ eval M ρ p := fun herr =>
+  have hpnoerr : .err ∉ eval M ρ p := fun herr =>
     hnoerr (Outcomes.error_mem_both_left (eval_nonempty M ρ p) herr)
   obtain ⟨o, ho⟩ := eval_nonempty M ρ p
   cases o with
-  | error u => cases u; exact absurd ho hpnoerr
+  | err => exact absurd ho hpnoerr
+  | diverge => exact absurd ho (hterm M hM ρ)
   | ok b =>
     refine ⟨.ok b, ho, .ok b, ho, ?_⟩
     dsimp only
     rw [exceptOutcomes_self]
     exact hr
 
-/-- When `p` is error-free and deterministic, `p \ p → ∅` is `Equiv`. -/
+/-- When `p` is error-free, deterministic, and terminating, `p \ p → ∅` is `Equiv`. -/
 theorem except_self_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    (all : Bool) (p : Plan D Γ s) (hef : p.ErrorFree C) (hdet : p.Deterministic C) :
+    (all : Bool) (p : Plan D Γ s) (hef : p.ErrorFree C) (hdet : p.Deterministic C)
+    (hterm : p.Terminates C) :
     Equiv C (.setOp .except all p p) (.values .nil) := by
   intro M hM ρ
   obtain ⟨r₀, hr₀⟩ := outcomes_eq_singleton_of_nonempty_subsingleton
     (eval_nonempty M ρ p) (hdet M hM ρ)
   cases r₀ with
-  | error u =>
-    cases u
-    exact absurd (hr₀ ▸ rfl : .error () ∈ eval M ρ p) (hef M hM ρ)
+  | err => exact absurd (hr₀ ▸ rfl : .err ∈ eval M ρ p) (hef M hM ρ)
+  | diverge => exact absurd (hr₀ ▸ rfl : .diverge ∈ eval M ρ p) (hterm M hM ρ)
   | ok b =>
     simp only [Outcomes.Rel, eval, evalRows, hr₀]
     change Outcomes.pure 0 = Outcomes.both (Outcomes.pure b) (Outcomes.pure b) (exceptOutcomes all)
@@ -845,23 +868,19 @@ theorem intersectEmpty_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
   unfold intersectEmpty at h
   split at h
   · rename_i all p'
-    cases h
-    cases hef : p'.errorFree with
-    | true =>
-      simp only [↓reduceIte]
+    split at h
+    · rename_i hef; cases h
       exact intersect_empty_right_equiv all p' (Plan.errorFree_sound hef)
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      exact intersect_empty_right all p'
+        (Plan.terminates_sound (p'.errorFree_terminates hef))
+    · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      exact intersect_empty_right all p' (Plan.terminates_sound ht)
   · rename_i all p' _
-    cases h
-    cases hef : p'.errorFree with
-    | true =>
-      simp only [↓reduceIte]
+    split at h
+    · rename_i hef; cases h
       exact intersect_empty_left_equiv all p' (Plan.errorFree_sound hef)
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      exact intersect_empty_left all p'
+        (Plan.terminates_sound (p'.errorFree_terminates hef))
+    · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      exact intersect_empty_left all p' (Plan.terminates_sound ht)
   · cases h
 
 /-- Soundness of `exceptEmptyRight`. -/
@@ -891,14 +910,12 @@ theorem exceptEmptyLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
   unfold exceptEmptyLeft at h
   split at h
   · rename_i all p'
-    cases h
-    cases hef : p'.errorFree with
-    | true =>
-      simp only [↓reduceIte]
+    split at h
+    · rename_i hef; cases h
       exact except_empty_left_equiv all p' (Plan.errorFree_sound hef)
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      exact except_empty_left all p'
+        (Plan.terminates_sound (p'.errorFree_terminates hef))
+    · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      exact except_empty_left all p' (Plan.terminates_sound ht)
   · cases h
 
 /-- Soundness of `unionDistinctSelf`. -/
@@ -947,16 +964,18 @@ theorem exceptSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
   unfold exceptSelf at h
   split at h
   · rename_i all l r
-    obtain ⟨hlr, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    subst hlr
-    cases hboth : (l.errorFree && l.deterministic) with
-    | true =>
-      simp only [↓reduceIte]
-      obtain ⟨hef, hdet⟩ := Bool.and_eq_true_iff.mp hboth
-      exact except_self_equiv all l (Plan.errorFree_sound hef) (Plan.deterministic_sound hdet)
-    | false =>
-      simp only [Bool.false_eq_true, ↓reduceIte]
-      exact except_self all l
+    split at h
+    · rename_i hlr
+      subst hlr
+      split at h
+      · rename_i hboth
+        cases h
+        obtain ⟨hef, hdet⟩ := Bool.and_eq_true_iff.mp hboth
+        exact except_self_equiv all l (Plan.errorFree_sound hef) (Plan.deterministic_sound hdet)
+          (Plan.terminates_sound (l.errorFree_terminates hef))
+      · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        exact except_self all l (Plan.terminates_sound ht)
+    · cases h
   · cases h
 
 /-! ## `DISTINCT` absorption into `DISTINCT` set operations -/
@@ -976,8 +995,9 @@ private theorem distinctOutcomes_bind_intersect_left {s : Schema D} (bl br : Bag
       intersectOutcomes false bl br := by
   ext r
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨dl, ⟨dl', hdl, h1⟩, out, hout, rfl⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨dl, ⟨dl', hdl, h1⟩, out, hout, rfl⟩)
     · exact absurd herr (error_not_mem_distinctOutcomes _)
+    · exact absurd hdiv (diverge_not_mem_distinctOutcomes _)
     · cases h1
       refine ⟨out, ⟨le_trans hout.1 (add_le_add (isDistinctRep_le hdl) le_rfl), fun k => ?_⟩, rfl⟩
       rw [hout.2 k]
@@ -1019,15 +1039,16 @@ private theorem distinctOutcomes_bind_intersect_left {s : Schema D} (bl br : Bag
         fun k => ?_⟩
       rw [hout.2 k]
       simp only [Bool.false_eq_true, ↓reduceIte, isDistinctRep_count_pos_iff hdl]
-    exact Or.inr ⟨dl, ⟨dl, hdl, rfl⟩, out, hout', rfl⟩
+    exact Or.inr (Or.inr ⟨dl, ⟨dl, hdl, rfl⟩, out, hout', rfl⟩)
 
 private theorem distinctOutcomes_bind_except_left {s : Schema D} (bl br : Bag D s) :
     (distinctOutcomes bl).bind (fun dl => exceptOutcomes false dl br) =
       exceptOutcomes false bl br := by
   ext r
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨dl, ⟨dl', hdl, h1⟩, out, hout, rfl⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨dl, ⟨dl', hdl, h1⟩, out, hout, rfl⟩)
     · exact absurd herr (error_not_mem_distinctOutcomes _)
+    · exact absurd hdiv (diverge_not_mem_distinctOutcomes _)
     · cases h1
       refine ⟨out, ⟨le_trans hout.1 (isDistinctRep_le hdl), fun k => ?_⟩, rfl⟩
       rw [hout.2 k]
@@ -1059,15 +1080,16 @@ private theorem distinctOutcomes_bind_except_left {s : Schema D} (bl br : Bag D 
       refine ⟨Multiset.le_add_right out extra, fun k => ?_⟩
       rw [hout.2 k]
       simp only [Bool.false_eq_true, ↓reduceIte, isDistinctRep_count_pos_iff hdl]
-    exact Or.inr ⟨dl, ⟨dl, hdl, rfl⟩, out, hout', rfl⟩
+    exact Or.inr (Or.inr ⟨dl, ⟨dl, hdl, rfl⟩, out, hout', rfl⟩)
 
 private theorem distinctOutcomes_bind_except_right {s : Schema D} (bl br : Bag D s) :
     (distinctOutcomes br).bind (fun dr => exceptOutcomes false bl dr) =
       exceptOutcomes false bl br := by
   ext r
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨dr, ⟨dr', hdr, h1⟩, out, hout, rfl⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨dr, ⟨dr', hdr, h1⟩, out, hout, rfl⟩)
     · exact absurd herr (error_not_mem_distinctOutcomes _)
+    · exact absurd hdiv (diverge_not_mem_distinctOutcomes _)
     · cases h1
       refine ⟨out, ⟨hout.1, fun k => ?_⟩, rfl⟩
       rw [hout.2 k]
@@ -1086,45 +1108,61 @@ private theorem distinctOutcomes_bind_except_right {s : Schema D} (bl br : Bag D
       have hzero : (dr.map Row.key).count k = 0 ↔ (br.map Row.key).count k = 0 := by
         constructor <;> intro h <;> omega
       simp only [hzero]
-    exact Or.inr ⟨dr, ⟨dr, hdr, rfl⟩, out, hout', rfl⟩
+    exact Or.inr (Or.inr ⟨dr, ⟨dr, hdr, rfl⟩, out, hout', rfl⟩)
 
 /-- Collapse a left `Outcomes.bind` inside `Outcomes.both` when each `f a` is
-nonempty and error-free (always true for `distinctOutcomes`). -/
+nonempty, error-free, and non-diverging (always true for `distinctOutcomes`). -/
 private theorem both_bind_left_eq {α β γ δ : Type} {rx : Outcomes α} {ry : Outcomes β}
     {f : α → Outcomes γ} {g : γ → β → Outcomes δ}
     (hf : ∀ a, (f a).Nonempty)
-    (herr : ∀ a, .error () ∉ f a) :
+    (herr : ∀ a, .err ∉ f a)
+    (hdiv : ∀ a, .diverge ∉ f a) :
     Outcomes.both (rx.bind f) ry g =
       Outcomes.both rx ry fun a b => (f a).bind fun a' => g a' b := by
   ext r
   constructor
   · rintro ⟨ra', hra', rb, hrb, hr⟩
-    rcases hra' with ⟨rfl, hxerr⟩ | ⟨a, ha, ha'⟩
-    · exact ⟨.error (), hxerr, rb, hrb, hr⟩
+    rcases hra' with ⟨rfl, hxerr⟩ | ⟨rfl, hxdiv⟩ | ⟨a, ha, ha'⟩
+    · exact ⟨.err, hxerr, rb, hrb, hr⟩
+    · exact ⟨.diverge, hxdiv, rb, hrb, by cases rb <;> exact hr⟩
     · refine ⟨.ok a, ha, rb, hrb, ?_⟩
       cases rb with
-      | error u => cases u; cases ra' <;> exact hr
+      | err => cases ra' <;> exact hr
+      | diverge =>
+        cases ra' with
+        | err => exact absurd ha' (herr a)
+        | diverge => exact absurd ha' (hdiv a)
+        | ok _ => exact hr
       | ok b =>
         cases ra' with
-        | error u => cases u; exact absurd ha' (herr a)
-        | ok a' => exact Or.inr ⟨a', ha', hr⟩
+        | err => exact absurd ha' (herr a)
+        | diverge => exact absurd ha' (hdiv a)
+        | ok a' => exact Or.inr (Or.inr ⟨a', ha', hr⟩)
   · rintro ⟨ra, hra, rb, hrb, hr⟩
     cases ra with
-    | error u =>
-      cases u
-      exact ⟨.error (), Or.inl ⟨rfl, hra⟩, rb, hrb, hr⟩
+    | err =>
+      exact ⟨.err, Or.inl ⟨rfl, hra⟩, rb, hrb, hr⟩
+    | diverge =>
+      exact ⟨.diverge, Or.inr (Or.inl ⟨rfl, hra⟩), rb, hrb, by cases rb <;> exact hr⟩
     | ok a =>
       cases rb with
-      | error u =>
-        cases u
+      | err =>
         obtain ⟨ra', hra'⟩ := hf a
         cases ra' with
-        | error u => cases u; exact absurd hra' (herr a)
-        | ok a' => exact ⟨.ok a', Or.inr ⟨a, hra, hra'⟩, .error (), hrb, hr⟩
+        | err => exact absurd hra' (herr a)
+        | diverge => exact absurd hra' (hdiv a)
+        | ok a' => exact ⟨.ok a', Or.inr (Or.inr ⟨a, hra, hra'⟩), .err, hrb, hr⟩
+      | diverge =>
+        obtain ⟨ra', hra'⟩ := hf a
+        cases ra' with
+        | err => exact absurd hra' (herr a)
+        | diverge => exact absurd hra' (hdiv a)
+        | ok a' => exact ⟨.ok a', Or.inr (Or.inr ⟨a, hra, hra'⟩), .diverge, hrb, hr⟩
       | ok b =>
-        rcases hr with ⟨rfl, hferr⟩ | ⟨a', ha', hr'⟩
+        rcases hr with ⟨rfl, hferr⟩ | ⟨rfl, hfdiv⟩ | ⟨a', ha', hr'⟩
         · exact absurd hferr (herr a)
-        · exact ⟨.ok a', Or.inr ⟨a, hra, ha'⟩, .ok b, hrb, hr'⟩
+        · exact absurd hfdiv (hdiv a)
+        · exact ⟨.ok a', Or.inr (Or.inr ⟨a, hra, ha'⟩), .ok b, hrb, hr'⟩
 
 /-- `DISTINCT` on the left input of a `DISTINCT` set operation (`UNION DISTINCT`,
 `INTERSECT DISTINCT`, `EXCEPT DISTINCT`) is redundant: `δ(l) op_d r ≡ l op_d r`. -/
@@ -1135,18 +1173,21 @@ theorem distinct_setOp_absorb_left {C : List (Constraint D)} {Γ : Ctx D}
   cases op with
   | union =>
     simp only [Outcomes.Rel, eval, Bool.false_eq_true, ↓reduceIte]
-    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes
+      diverge_not_mem_distinctOutcomes]
     congr 1; funext bl br
     have h := distinctOutcomes_bind_add_left bl 0 br
     simpa only [add_zero] using h.symm
   | intersect =>
     simp only [Outcomes.Rel, eval]
-    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes
+      diverge_not_mem_distinctOutcomes]
     congr 1; funext bl br
     exact (distinctOutcomes_bind_intersect_left bl br).symm
   | except =>
     simp only [Outcomes.Rel, eval]
-    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes
+      diverge_not_mem_distinctOutcomes]
     congr 1; funext bl br
     exact (distinctOutcomes_bind_except_left bl br).symm
 
@@ -1160,14 +1201,16 @@ theorem distinct_setOp_absorb_right {C : List (Constraint D)} {Γ : Ctx D}
   | union =>
     simp only [Outcomes.Rel, eval, Bool.false_eq_true, ↓reduceIte]
     rw [Outcomes.both_comm (eval M ρ l), Outcomes.both_comm (eval M ρ l)]
-    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes
+      diverge_not_mem_distinctOutcomes]
     congr 1; funext br bl
     have h := distinctOutcomes_bind_add_left br 0 bl
     simpa only [add_zero, add_comm] using h.symm
   | intersect =>
     simp only [Outcomes.Rel, eval]
     rw [Outcomes.both_comm (eval M ρ l), Outcomes.both_comm (eval M ρ l)]
-    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes
+      diverge_not_mem_distinctOutcomes]
     congr 1; funext br bl
     rw [show (fun dr => intersectOutcomes false bl dr) = (fun dr => intersectOutcomes false dr bl)
       from funext fun dr => intersectOutcomes_comm false bl dr]
@@ -1175,7 +1218,8 @@ theorem distinct_setOp_absorb_right {C : List (Constraint D)} {Γ : Ctx D}
   | except =>
     simp only [Outcomes.Rel, eval]
     rw [Outcomes.both_comm (eval M ρ l), Outcomes.both_comm (eval M ρ l)]
-    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes]
+    rw [both_bind_left_eq distinctOutcomes_nonempty error_not_mem_distinctOutcomes
+      diverge_not_mem_distinctOutcomes]
     congr 1; funext br bl
     exact (distinctOutcomes_bind_except_right bl br).symm
 

@@ -89,17 +89,22 @@ is removed. -/
 def joinFalse : Rule D
   | _, _, .join .inner l r c =>
     if c.isRejectLit then
-      some (.values .nil, if l.errorFree && r.errorFree then .equiv else .refinesRemoveErr)
+      if l.errorFree && r.errorFree then some (.values .nil, .equiv)
+      else if l.terminates && r.terminates then some (.values .nil, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 
 /-- Move the second conjunct of an inner join's condition into a filter above the
 join: `l ⋈[c ∧ e] r → σ[e](l ⋈[c] r)`. Certifies `.equiv` when `e` is statically
-error-free (reversing `filterIntoJoin`), and `.refinesRemoveErr` otherwise
-(`joinCondSplit_sound`): `e` is no longer evaluated on the pairs `c` rejects. -/
+error-free (reversing `filterIntoJoin`), `.refinesRemoveErr` when `e` is
+statically terminating, and returns `none` otherwise (`joinCondSplit_sound`):
+`e` is no longer evaluated on the pairs `c` rejects. -/
 def joinCondSplit : Rule D
   | _, _, .join .inner l r (.and c e) =>
-    some (.filter (.join .inner l r c) e, if e.errorFree then .equiv else .refinesRemoveErr)
+    if e.errorFree then some (.filter (.join .inner l r c) e, .equiv)
+    else if e.terminates then some (.filter (.join .inner l r c) e, .refinesRemoveErr)
+    else none
   | _, _, _ => none
 
 /-- Lift a non-`TRUE` inner join condition into a filter above a Cartesian

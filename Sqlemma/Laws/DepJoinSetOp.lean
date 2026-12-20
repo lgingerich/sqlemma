@@ -126,8 +126,8 @@ theorem repOutcomes_zero {left : Bool} {φ : Nat → Nat → Nat} (hφ : CountRu
   constructor
   · rintro ⟨out, ⟨hmem, -⟩, rfl⟩
     cases left <;> simp only [Bool.false_eq_true, ↓reduceIte, add_zero] at hmem
-    · exact congrArg Except.ok (Multiset.le_zero.mp hmem)
-    · exact congrArg Except.ok (Multiset.le_zero.mp hmem)
+    · exact congrArg Outcome.ok (Multiset.le_zero.mp hmem)
+    · exact congrArg Outcome.ok (Multiset.le_zero.mp hmem)
   · rintro rfl
     refine ⟨0, ⟨Multiset.zero_le _, fun k => ?_⟩, rfl⟩
     simp only [Multiset.map_zero, Multiset.count_zero, hφ.zero]
@@ -284,7 +284,7 @@ theorem repOutcomes_map {left : Bool} {φ : Nat → Nat → Nat} (hφ : CountRul
       rw [← hout, Multiset.count_map_eq_count' _ _ hinj, Multiset.count_map_eq_count' _ _ hinj] at h1
       exact h1
     · rw [← count_key_map_append x, hout, hcnt, count_key_map_append, count_key_map_append]
-    · exact congrArg Except.ok hout.symm
+    · exact congrArg Outcome.ok hout.symm
   · rintro ⟨_, ⟨o, ⟨hmem, hcnt⟩, rfl⟩, rfl⟩
     refine ⟨o.map (Row.append x), ⟨?_, fun k => hcount o o k hcnt⟩, rfl⟩
     rw [hsrc]
@@ -422,16 +422,30 @@ theorem setOpOutcomes_add {s : Schema D} (op : SetOp) (all : Bool) {u v w z : Ba
     rw [heq, heq, heq]
     exact repOutcomes_add hφ hd
 
+/-- A set operation never raises an error. -/
+private theorem setOpOutcomes_noerr {s : Schema D} (op : SetOp) (all : Bool) (u v : Bag D s) :
+    .err ∉ setOpOutcomes op all u v := by
+  by_cases h : op = .union ∧ all = true
+  · obtain ⟨rfl, rfl⟩ := h
+    exact Outcomes.error_not_mem_pure _
+  · obtain ⟨left, φ, _, heq⟩ := setOpOutcomes_eq_rep (D := D) h
+    rw [heq]
+    rintro ⟨_, _, h⟩; cases h
+
 /-! ## Four outcome sets, paired two ways -/
 
-/-- Two outcomes paired: their values, or an error if either is one. -/
-def Outcomes.pairEx {α β : Type} : Except Unit α → Except Unit β → Except Unit (α × β)
+/-- Two outcomes paired: their values, an error if either fails, or divergence if
+neither fails and either diverges. -/
+def Outcomes.pairEx {α β : Type} : Outcome α → Outcome β → Outcome (α × β)
   | .ok a, .ok b => .ok (a, b)
-  | _, _ => .error ()
+  | .err, _ => .err
+  | _, .err => .err
+  | .diverge, _ => .diverge
+  | _, .diverge => .diverge
 
 /-- The outcomes of pairing two outcome sets are the pairs of their outcomes. -/
 theorem Outcomes.mem_both_pair {α β : Type} {ox : Outcomes α} {oy : Outcomes β}
-    {r : Except Unit (α × β)} :
+    {r : Outcome (α × β)} :
     r ∈ Outcomes.both ox oy (fun a b => Outcomes.pure (a, b)) ↔
       ∃ rx ∈ ox, ∃ ry ∈ oy, r = Outcomes.pairEx rx ry := by
   constructor
@@ -451,12 +465,21 @@ theorem Outcomes.both_eq_bind_pair {α β γ : Type} (ox : Outcomes α) (oy : Ou
   constructor
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     cases rx with
-    | error u => exact Or.inl ⟨hm, .error u, hrx, ry, hry, by cases ry <;> rfl⟩
+    | err => exact Or.inl ⟨by cases ry <;> exact hm, .err, hrx, ry, hry, by cases ry <;> rfl⟩
+    | diverge =>
+      cases ry with
+      | err => exact Or.inl ⟨hm, .diverge, hrx, .err, hry, rfl⟩
+      | diverge => exact Or.inr (Or.inl ⟨hm, .diverge, hrx, .diverge, hry, rfl⟩)
+      | ok b => exact Or.inr (Or.inl ⟨hm, .diverge, hrx, .ok b, hry, rfl⟩)
     | ok a =>
       cases ry with
-      | error u => exact Or.inl ⟨hm, .ok a, hrx, .error u, hry, rfl⟩
-      | ok b => exact Or.inr ⟨(a, b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, hm⟩
-  · rintro (⟨rfl, hp⟩ | ⟨p, hp, hr⟩)
+      | err => exact Or.inl ⟨hm, .ok a, hrx, .err, hry, rfl⟩
+      | diverge => exact Or.inr (Or.inl ⟨hm, .ok a, hrx, .diverge, hry, rfl⟩)
+      | ok b => exact Or.inr (Or.inr ⟨(a, b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, hm⟩)
+  · rintro (⟨rfl, hp⟩ | ⟨rfl, hp⟩ | ⟨p, hp, hr⟩)
+    · obtain ⟨rx, hrx, ry, hry, he⟩ := Outcomes.mem_both_pair.mp hp
+      refine ⟨rx, hrx, ry, hry, ?_⟩
+      cases rx <;> cases ry <;> first | rfl | cases he
     · obtain ⟨rx, hrx, ry, hry, he⟩ := Outcomes.mem_both_pair.mp hp
       refine ⟨rx, hrx, ry, hry, ?_⟩
       cases rx <;> cases ry <;> first | rfl | cases he
@@ -487,11 +510,12 @@ theorem Outcomes.both_pair_shuffle {α β γ δ ε : Type} (oa : Outcomes α) (o
       Outcomes.mem_both_pair.mpr ⟨rc, hrc, rd, hrd, rfl⟩, ?_⟩
     cases ra <;> cases rb <;> cases rc <;> cases rd <;> exact hm
 
-/-- An operation `S` that splits over sums (`hadd`) can be applied to the sums of
-four outcome sets taken two ways: `S` of `a`'s and `b`'s outcomes plus `S` of
-`c`'s and `d`'s, or `S` of `a + c` and `b + d`. -/
+/-- An error-free operation `S` that splits over sums (`hadd`) can be applied to
+the sums of four outcome sets taken two ways: `S` of `a`'s and `b`'s outcomes
+plus `S` of `c`'s and `d`'s, or `S` of `a + c` and `b + d`. -/
 theorem Outcomes.both_interchange {α : Type} [Add α] {oa ob oc od : Outcomes α}
     (S : α → α → Outcomes α) (hc : oc.Nonempty) (hd : od.Nonempty) (hS : ∀ u v, (S u v).Nonempty)
+    (hS_noerr : ∀ u v, .err ∉ S u v)
     (hadd : ∀ u v w z, .ok u ∈ oa → .ok v ∈ ob → .ok w ∈ oc → .ok z ∈ od →
       S (u + w) (v + z) = Outcomes.both (S u v) (S w z) fun o₁ o₂ => Outcomes.pure (o₁ + o₂)) :
     Outcomes.both (Outcomes.both oa ob S) (Outcomes.both oc od S)
@@ -506,7 +530,8 @@ theorem Outcomes.both_interchange {α : Type} [Add α] {oa ob oc od : Outcomes �
     Outcomes.both_nonempty hc hd fun _ _ => ⟨_, rfl⟩
   rw [Outcomes.both_eq_bind_pair oa ob S, Outcomes.both_eq_bind_pair oc od S,
     Outcomes.both_bind_bind (f := fun p : α × α => S p.1 p.2) (g := fun p : α × α => S p.1 p.2)
-      _ hcd (fun p => hS p.1 p.2) (fun p => hS p.1 p.2),
+      _ hcd (fun p => hS p.1 p.2) (fun p => hS p.1 p.2)
+      (fun _ p _ => hS_noerr p.1 p.2) (fun _ p _ => hS_noerr p.1 p.2),
     Outcomes.both_pair_shuffle, hmap oa oc, hmap ob od, Outcomes.both_map_left,
     Outcomes.both_map_right]
   refine Outcomes.both_congr_mem fun p q hp hq => ?_
@@ -591,7 +616,8 @@ theorem evalListMap_both_join {a b : Schema D} (op : SetOp) (all : Bool)
       exact ⟨_, r, hr, rfl⟩
     rw [hcons, hcons, hcons, evalListMap_both_join op all hn₁ hn₂ hr₁ hr₂ xs hnd.2]
     refine Outcomes.both_interchange _ (hne G₁ hn₁) (hne G₂ hn₂)
-      (fun u v => setOpOutcomes_nonempty op all u v) fun u v w z hu hv hw hz => ?_
+      (fun u v => setOpOutcomes_nonempty op all u v) (fun u v => setOpOutcomes_noerr op all u v)
+      fun u v w z hu hv hw hz => ?_
     obtain ⟨bw, hbw, rfl⟩ := Outcomes.ok_mem_map.mp hw
     obtain ⟨bz, hbz, rfl⟩ := Outcomes.ok_mem_map.mp hz
     refine setOpOutcomes_add op all (keysDisjoint_of_rows hnd.1 (fun r hr => ?_) fun r hr => ?_)
@@ -639,11 +665,18 @@ theorem depJoin_setOp [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} {
   obtain ⟨o, ho⟩ := outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M ρ l) (hd M hM ρ)
   rw [ho]
   cases o with
-  | error u =>
-    cases u
-    have herr : ({.error ()} : Outcomes (Bag D a)) = Outcomes.err := rfl
+  | err =>
+    have herr : ({.err} : Outcomes (Bag D a)) = Outcomes.err := rfl
     rw [herr, Outcomes.bind_err, Outcomes.bind_err, Outcomes.bind_err,
       Outcomes.both_err_left ⟨_, rfl⟩]
+  | diverge =>
+    have hdiv : ({.diverge} : Outcomes (Bag D a)) = Outcomes.diverge := rfl
+    rw [hdiv, Outcomes.bind_diverge, Outcomes.bind_diverge, Outcomes.bind_diverge]
+    ext r
+    simp only [Outcomes.both, Outcomes.diverge, Set.mem_ofPred_eq, Set.mem_singleton_iff]
+    constructor
+    · rintro ⟨_, rfl, _, rfl, h⟩; exact h
+    · rintro rfl; exact ⟨.diverge, rfl, .diverge, rfl, rfl⟩
   | ok bl =>
     have hok : ({.ok bl} : Outcomes (Bag D a)) = Outcomes.pure bl := rfl
     rw [hok, Outcomes.bind_pure, Outcomes.bind_pure, Outcomes.bind_pure]

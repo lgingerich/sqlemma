@@ -40,17 +40,22 @@ erroring `e` could fail on the padded row in the `LEFT JOIN`. -/
 def leftJoinToInner : Rule D
   | _, _, .filter (.join .left (a := a) (b := b) l r c) e =>
     if (Cols.id b).anyP (fun cb => e.nullRejects (Col.inr (a := a) cb)) then
-      some (.filter (.join .inner l r c) e, if e.errorFree then .equiv else .refinesRemoveErr)
+      if e.errorFree then some (.filter (.join .inner l r c) e, .equiv)
+      else if e.terminates then some (.filter (.join .inner l r c) e, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 
 /-- Narrow `σ[e](l ⟗[c] r)` to `σ[e](l ⟕[c] r)` when `e` rejects a `NULL` in
 some left column (`Col.inl ca`). Certifies `.equiv` when `e` is statically
-error-free, and `.refinesRemoveErr` otherwise (`fullJoinToLeft_sound`). -/
+error-free, `.refinesRemoveErr` when `e` is statically terminating, and returns
+`none` otherwise (`fullJoinToLeft_sound`). -/
 def fullJoinToLeft : Rule D
   | _, _, .filter (.join .full (a := a) (b := b) l r c) e =>
     if (Cols.id a).anyP (fun ca => e.nullRejects (Col.inl (b := b) ca)) then
-      some (.filter (.join .left l r c) e, if e.errorFree then .equiv else .refinesRemoveErr)
+      if e.errorFree then some (.filter (.join .left l r c) e, .equiv)
+      else if e.terminates then some (.filter (.join .left l r c) e, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 

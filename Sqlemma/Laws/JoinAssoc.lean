@@ -148,12 +148,14 @@ columns reassociated. -/
 private theorem join_assoc_bags_eq {M : Model D} {Γ : Ctx D} {a b d : Schema D}
     {ρ : Valuation D Γ} (bp : Bag D a) (bq : Bag D b) (br : Bag D d)
     {c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy} {c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy}
-    {f₁ : Row D (a ++ b) → Except Unit (Option Bool)}
-    {f₂ : Row D (b ++ d) → Except Unit (Option Bool)}
+    {f₁ : Row D (a ++ b) → Outcome (Option Bool)}
+    {f₂ : Row D (b ++ d) → Outcome (Option Bool)}
     (hf₁ : ∀ xy, (evalE M (.row xy ρ) c₁).map truthOf = {f₁ xy})
     (hf₂ : ∀ yz, (evalE M (.row yz ρ) c₂).map truthOf = {f₂ yz})
-    (hno₁ : ¬ ∃ xy ∈ (bp.product bq).map (fun xy => Row.append xy.1 xy.2), f₁ xy = .error ())
-    (hno₂ : ¬ ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .error ()) :
+    (hno₁ : ¬ ∃ xy ∈ (bp.product bq).map (fun xy => Row.append xy.1 xy.2), f₁ xy = .err)
+    (hno₂ : ¬ ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .err)
+    (hnd₁ : ¬ ∃ xy ∈ (bp.product bq).map (fun xy => Row.append xy.1 xy.2), f₁ xy = .diverge)
+    (hnd₂ : ¬ ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .diverge) :
     ((evalBagFilter ((bp.product bq).map fun xy => Row.append xy.1 xy.2) fun xy =>
         (evalE M (.row xy ρ) c₁).map truthOf).bind fun bpq =>
       evalBagFilter ((bpq.product br).map fun xyz => Row.append xyz.1 xyz.2) fun xyz =>
@@ -166,38 +168,56 @@ private theorem join_assoc_bags_eq {M : Model D} {Γ : Ctx D} {a b d : Schema D}
   -- A pair of a nested join reads each condition on a pair of two input rows.
   have hno₂' : ¬ ∃ xyz ∈ ((((bp.product bq).map fun xy => Row.append xy.1 xy.2).filter
         fun xy => isOkTrue (f₁ xy) = true).product br).map (fun xyz => Row.append xyz.1 xyz.2),
-      f₂ (Row.append xyz.split.1.split.2 xyz.split.2) = .error () := by
+      f₂ (Row.append xyz.split.1.split.2 xyz.split.2) = .err := by
     rintro ⟨_, hxyz, he⟩
     obtain ⟨_, hxy, z, hz, rfl⟩ := mem_pairs.mp hxyz
     obtain ⟨x, _, y, hy, rfl⟩ := mem_pairs.mp (Multiset.mem_filter.mp hxy).1
     rw [Row.split_append, Row.split_append] at he
     exact hno₂ ⟨_, mem_pairs.mpr ⟨y, hy, z, hz, rfl⟩, he⟩
+  have hnd₂' : ¬ ∃ xyz ∈ ((((bp.product bq).map fun xy => Row.append xy.1 xy.2).filter
+        fun xy => isOkTrue (f₁ xy) = true).product br).map (fun xyz => Row.append xyz.1 xyz.2),
+      f₂ (Row.append xyz.split.1.split.2 xyz.split.2) = .diverge := by
+    rintro ⟨_, hxyz, he⟩
+    obtain ⟨_, hxy, z, hz, rfl⟩ := mem_pairs.mp hxyz
+    obtain ⟨x, _, y, hy, rfl⟩ := mem_pairs.mp (Multiset.mem_filter.mp hxy).1
+    rw [Row.split_append, Row.split_append] at he
+    exact hnd₂ ⟨_, mem_pairs.mpr ⟨y, hy, z, hz, rfl⟩, he⟩
   have hno₁' : ¬ ∃ xyz ∈ (bp.product (((bq.product br).map fun yz => Row.append yz.1 yz.2).filter
         fun yz => isOkTrue (f₂ yz) = true)).map (fun xyz => Row.append xyz.1 xyz.2),
-      f₁ (Row.append xyz.split.1 xyz.split.2.split.1) = .error () := by
+      f₁ (Row.append xyz.split.1 xyz.split.2.split.1) = .err := by
     rintro ⟨_, hxyz, he⟩
     obtain ⟨x, hx, _, hyz, rfl⟩ := mem_pairs.mp hxyz
     obtain ⟨y, hy, z, _, rfl⟩ := mem_pairs.mp (Multiset.mem_filter.mp hyz).1
     rw [Row.split_append, Row.split_append] at he
     exact hno₁ ⟨_, mem_pairs.mpr ⟨x, hx, y, hy, rfl⟩, he⟩
+  have hnd₁' : ¬ ∃ xyz ∈ (bp.product (((bq.product br).map fun yz => Row.append yz.1 yz.2).filter
+        fun yz => isOkTrue (f₂ yz) = true)).map (fun xyz => Row.append xyz.1 xyz.2),
+      f₁ (Row.append xyz.split.1 xyz.split.2.split.1) = .diverge := by
+    rintro ⟨_, hxyz, he⟩
+    obtain ⟨x, hx, _, hyz, rfl⟩ := mem_pairs.mp hxyz
+    obtain ⟨y, hy, z, _, rfl⟩ := mem_pairs.mp (Multiset.mem_filter.mp hyz).1
+    rw [Row.split_append, Row.split_append] at he
+    exact hnd₁ ⟨_, mem_pairs.mpr ⟨x, hx, y, hy, rfl⟩, he⟩
   simp only [evalE_inlAssoc_row, evalE_inrAssoc_row, hf₁, hf₂, evalBagFilter_singleton, hno₁,
-    hno₂, hno₁', hno₂', ↓reduceIte, Outcomes.bind_pure, Outcomes.map_pure]
+    hno₂, hno₁', hno₂', hnd₁, hnd₂, hnd₁', hnd₂', ↓reduceIte, Outcomes.bind_pure, Outcomes.map_pure]
   exact congrArg Outcomes.pure (assoc_right_bags bp bq br _ _ _ _
     (fun x y z => by simp only [Row.split_append]) (fun x y z => by simp only [Row.split_append]))
 
 /-! ## Laws -/
 
 /-- Both sides of `join_assoc_right`, related by `g` when both conditions are
-deterministic, `c₂` cannot fail, and either `g` removes errors or `c₁` cannot fail
-either: on each three bags the sides agree unless `c₁` fails on a pair of the
-inner join, which makes the original fail. -/
+deterministic and terminating, `c₂` cannot fail, and either `g` removes errors
+or `c₁` cannot fail either: on each three bags the sides agree unless `c₁` fails
+on a pair of the inner join, which makes the original fail. -/
 private theorem join_assoc_right_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {a b d : Schema D}
     {ρ : Valuation D Γ} (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy) (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
-    (hc₂ : ∀ yz, .error () ∉ evalE M (.row yz ρ) c₂)
+    (hc₂ : ∀ yz, .err ∉ evalE M (.row yz ρ) c₂)
     (hc₁_det : ∀ xy, (evalE M (.row xy ρ) c₁).Subsingleton)
-    (hc₂_det : ∀ yz, (evalE M (.row yz ρ) c₂).Subsingleton) {g : Guarantee}
-    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ xy, .error () ∉ evalE M (.row xy ρ) c₁)) :
+    (hc₂_det : ∀ yz, (evalE M (.row yz ρ) c₂).Subsingleton)
+    (hc₁_term : ∀ xy, .diverge ∉ evalE M (.row xy ρ) c₁)
+    (hc₂_term : ∀ yz, .diverge ∉ evalE M (.row yz ρ) c₂) {g : Guarantee}
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ xy, .err ∉ evalE M (.row xy ρ) c₁)) :
     Outcomes.Rel g
       (eval M ρ (.join .inner (.join .inner p q c₁) r (c₂.rename (Ren.mapHead Col.inrAssoc))))
       (eval M ρ (.project
@@ -211,27 +231,58 @@ private theorem join_assoc_right_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D
     (fun yz => evalE_map_truthOf_subsingleton M (.row yz ρ) (hc₂_det yz))
   rw [eval_project_ofCols, eval_join_inner, eval_join_inner, eval_join_inner, eval_join_inner,
     Outcomes.map_both]
-  exact Outcomes.Rel.both_assoc
-    (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
-    (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
-    (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
-    fun bp bq br => Outcomes.Rel.of_eq_of_err
-      (fun hno₁ => (join_assoc_bags_eq bp bq br hf₁ hf₂ hno₁
-        fun ⟨yz, _, he⟩ => det_ne_error hf₂ hc₂ yz he).symm)
-      (fun ⟨_, hxy, he⟩ => Or.inl ⟨rfl, error_mem_evalBagFilter_of_mem
-        (fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁) hxy (by rw [hf₁, he]; rfl)⟩)
-      (hg.imp_right (And.imp_right fun hc₁ ⟨xy, _, he⟩ => det_ne_error hf₁ hc₁ xy he))
+  have hnd₁ : ∀ (bp : Bag D a) (bq : Bag D b), ¬ ∃ xy ∈ (bp.product bq).map (fun xy => Row.append xy.1 xy.2), f₁ xy = .diverge :=
+    fun _ _ ⟨xy, _, hd⟩ => det_ne_diverge hf₁ hc₁_term xy hd
+  have hnd₂ : ∀ (bq : Bag D b) (br : Bag D d), ¬ ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .diverge :=
+    fun _ _ ⟨yz, _, hd⟩ => det_ne_diverge hf₂ hc₂_term yz hd
+  have hg₁_noerr : .diverge ∈ eval M ρ p → ∀ bq br, .ok bq ∈ eval M ρ q → .ok br ∈ eval M ρ r →
+      .err ∉ evalBagFilter ((bq.product br).map fun yz => Row.append yz.1 yz.2) fun yz =>
+        (evalE M (.row yz ρ) c₂).map truthOf :=
+    fun _ _ _ _ _ => error_not_mem_evalBagFilter fun yz => error_not_mem_map_truthOf (hc₂ yz)
+  rcases hg with rfl | ⟨rfl, hc₁⟩
+  · intro hnoerr
+    have hf₁_noerr : .diverge ∈ eval M ρ r → ∀ bp bq, .ok bp ∈ eval M ρ p → .ok bq ∈ eval M ρ q →
+        .err ∉ evalBagFilter ((bp.product bq).map fun xy => Row.append xy.1 xy.2) fun xy =>
+          (evalE M (.row xy ρ) c₁).map truthOf :=
+      fun hdr bp bq hbp hbq herr => hnoerr ⟨.err, ⟨.ok bp, hbp, .ok bq, hbq, herr⟩, .diverge, hdr, rfl⟩
+    exact Outcomes.Rel.both_assoc (g := .refinesRemoveErr)
+      (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
+      (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
+      (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
+      hf₁_noerr hg₁_noerr
+      (fun bp bq br => Outcomes.Rel.of_eq_of_err
+        (fun hno₁ => (join_assoc_bags_eq bp bq br hf₁ hf₂ hno₁
+          (fun ⟨yz, _, he⟩ => det_ne_error hf₂ hc₂ yz he) (hnd₁ bp bq) (hnd₂ bq br)).symm)
+        (fun ⟨_, hxy, he⟩ => Or.inl ⟨rfl, error_mem_evalBagFilter_of_mem
+          (fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁) hxy (by rw [hf₁, he]; rfl)⟩)
+        (Or.inl rfl))
+      hnoerr
+  · have hf₁_noerr : .diverge ∈ eval M ρ r → ∀ bp bq, .ok bp ∈ eval M ρ p → .ok bq ∈ eval M ρ q →
+        .err ∉ evalBagFilter ((bp.product bq).map fun xy => Row.append xy.1 xy.2) fun xy =>
+          (evalE M (.row xy ρ) c₁).map truthOf :=
+      fun _ _ _ _ _ => error_not_mem_evalBagFilter fun xy => error_not_mem_map_truthOf (hc₁ xy)
+    exact Outcomes.Rel.both_assoc (g := .equiv)
+      (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
+      (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
+      (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
+      hf₁_noerr hg₁_noerr
+      fun bp bq br => (join_assoc_bags_eq bp bq br hf₁ hf₂
+        (fun ⟨xy, _, he⟩ => det_ne_error hf₁ hc₁ xy he)
+        (fun ⟨yz, _, he⟩ => det_ne_error hf₂ hc₂ yz he) (hnd₁ bp bq) (hnd₂ bq br)).symm
 
 /-- Both sides of `join_assoc_left`, related by `g` when both conditions are
-deterministic, `c₁` cannot fail, and either `g` removes errors or `c₂` cannot fail
-either: `join_assoc_bags_eq` read back through `Cols.assocLeft`. -/
+deterministic and terminating, `c₁` cannot fail, and either `g` removes errors
+or `c₂` cannot fail either: `join_assoc_bags_eq` read back through
+`Cols.assocLeft`. -/
 private theorem join_assoc_left_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {a b d : Schema D}
     {ρ : Valuation D Γ} (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy) (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
-    (hc₁ : ∀ xy, .error () ∉ evalE M (.row xy ρ) c₁)
+    (hc₁ : ∀ xy, .err ∉ evalE M (.row xy ρ) c₁)
     (hc₁_det : ∀ xy, (evalE M (.row xy ρ) c₁).Subsingleton)
-    (hc₂_det : ∀ yz, (evalE M (.row yz ρ) c₂).Subsingleton) {g : Guarantee}
-    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ yz, .error () ∉ evalE M (.row yz ρ) c₂)) :
+    (hc₂_det : ∀ yz, (evalE M (.row yz ρ) c₂).Subsingleton)
+    (hc₁_term : ∀ xy, .diverge ∉ evalE M (.row xy ρ) c₁)
+    (hc₂_term : ∀ yz, .diverge ∉ evalE M (.row yz ρ) c₂) {g : Guarantee}
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ ∀ yz, .err ∉ evalE M (.row yz ρ) c₂)) :
     Outcomes.Rel g
       (eval M ρ (.join .inner p (.join .inner q r c₂) (c₁.rename (Ren.mapHead Col.inlAssoc))))
       (eval M ρ (.project
@@ -245,30 +296,69 @@ private theorem join_assoc_left_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D}
     (fun yz => evalE_map_truthOf_subsingleton M (.row yz ρ) (hc₂_det yz))
   rw [eval_project_ofCols, eval_join_inner, eval_join_inner, eval_join_inner, eval_join_inner,
     Outcomes.map_both]
-  refine Outcomes.Rel.both_assoc_left
-    (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
-    (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
-    (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
-    fun bp bq br => Outcomes.Rel.of_eq_of_err
-      (F := ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .error ())
-      (fun hno₂ => ?_)
-      (fun ⟨_, hyz, he⟩ => Or.inl ⟨rfl, error_mem_evalBagFilter_of_mem
-        (fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂) hyz (by rw [hf₂, he]; rfl)⟩)
-      (hg.imp_right (And.imp_right fun hc₂ ⟨yz, _, he⟩ => det_ne_error hf₂ hc₂ yz he))
-  have h := congrArg (Outcomes.map (Multiset.map fun row => row.select (Cols.assocLeft a b d)))
-    (join_assoc_bags_eq bp bq br hf₁ hf₂ (fun ⟨xy, _, he⟩ => det_ne_error hf₁ hc₁ xy he) hno₂)
-  simpa only [Outcomes.map_bind, Outcomes.map_map, map_select_assocLeft_assocRight,
-    Outcomes.map_id] using h
+  have hnd₁ : ∀ (bp : Bag D a) (bq : Bag D b), ¬ ∃ xy ∈ (bp.product bq).map (fun xy => Row.append xy.1 xy.2), f₁ xy = .diverge :=
+    fun _ _ ⟨xy, _, hd⟩ => det_ne_diverge hf₁ hc₁_term xy hd
+  have hnd₂ : ∀ (bq : Bag D b) (br : Bag D d), ¬ ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .diverge :=
+    fun _ _ ⟨yz, _, hd⟩ => det_ne_diverge hf₂ hc₂_term yz hd
+  have hf₁_noerr : .diverge ∈ eval M ρ r → ∀ bp bq, .ok bp ∈ eval M ρ p → .ok bq ∈ eval M ρ q →
+      .err ∉ evalBagFilter ((bp.product bq).map fun xy => Row.append xy.1 xy.2) fun xy =>
+        (evalE M (.row xy ρ) c₁).map truthOf :=
+    fun _ _ _ _ _ => error_not_mem_evalBagFilter fun xy => error_not_mem_map_truthOf (hc₁ xy)
+  have hbagEq : ∀ (bp : Bag D a) (bq : Bag D b) (br : Bag D d),
+      (¬ ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .err) →
+      ((evalBagFilter ((bp.product bq).map fun xy => Row.append xy.1 xy.2) fun xy =>
+          (evalE M (.row xy ρ) c₁).map truthOf).bind fun bpq =>
+        (evalBagFilter ((bpq.product br).map fun xyz => Row.append xyz.1 xyz.2) fun xyz =>
+          (evalE M (.row xyz ρ) (c₂.rename (Ren.mapHead Col.inrAssoc))).map truthOf).map
+          (Multiset.map fun row => row.select (Cols.assocLeft a b d))) =
+      ((evalBagFilter ((bq.product br).map fun yz => Row.append yz.1 yz.2) fun yz =>
+          (evalE M (.row yz ρ) c₂).map truthOf).bind fun bqr =>
+        evalBagFilter ((bp.product bqr).map fun xyz => Row.append xyz.1 xyz.2) fun xyz =>
+          (evalE M (.row xyz ρ) (c₁.rename (Ren.mapHead Col.inlAssoc))).map truthOf) := fun bp bq br hno₂ => by
+    have h := congrArg (Outcomes.map (Multiset.map fun row => row.select (Cols.assocLeft a b d)))
+      (join_assoc_bags_eq bp bq br hf₁ hf₂ (fun ⟨xy, _, he⟩ => det_ne_error hf₁ hc₁ xy he) hno₂
+        (hnd₁ bp bq) (hnd₂ bq br))
+    simpa only [Outcomes.map_bind, Outcomes.map_map, map_select_assocLeft_assocRight,
+      Outcomes.map_id] using h
+  rcases hg with rfl | ⟨rfl, hc₂⟩
+  · intro hnoerr
+    have hg₁_noerr : .diverge ∈ eval M ρ p → ∀ bq br, .ok bq ∈ eval M ρ q → .ok br ∈ eval M ρ r →
+        .err ∉ evalBagFilter ((bq.product br).map fun yz => Row.append yz.1 yz.2) fun yz =>
+          (evalE M (.row yz ρ) c₂).map truthOf :=
+      fun hdp bq br hbq hbr herr => hnoerr ⟨.diverge, hdp, .err, ⟨.ok bq, hbq, .ok br, hbr, herr⟩, rfl⟩
+    exact Outcomes.Rel.both_assoc_left (g := .refinesRemoveErr)
+      (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
+      (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
+      (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
+      hg₁_noerr hf₁_noerr
+      (fun bp bq br => Outcomes.Rel.of_eq_of_err
+        (F := ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .err)
+        (hbagEq bp bq br)
+        (fun ⟨_, hyz, he⟩ => Or.inl ⟨rfl, error_mem_evalBagFilter_of_mem
+          (fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂) hyz (by rw [hf₂, he]; rfl)⟩)
+        (Or.inl rfl))
+      hnoerr
+  · have hg₁_noerr : .diverge ∈ eval M ρ p → ∀ bq br, .ok bq ∈ eval M ρ q → .ok br ∈ eval M ρ r →
+        .err ∉ evalBagFilter ((bq.product br).map fun yz => Row.append yz.1 yz.2) fun yz =>
+          (evalE M (.row yz ρ) c₂).map truthOf :=
+      fun _ _ _ _ _ => error_not_mem_evalBagFilter fun yz => error_not_mem_map_truthOf (hc₂ yz)
+    exact Outcomes.Rel.both_assoc_left (g := .equiv)
+      (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
+      (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
+      (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
+      hg₁_noerr hf₁_noerr
+      fun bp bq br => hbagEq bp bq br (fun ⟨yz, _, he⟩ => det_ne_error hf₂ hc₂ yz he)
 
 /-- Right-associating `(p ⋈[c₁] q) ⋈[c₂] r` into `π[assocRight](p ⋈[c₁'] (q ⋈[c₂] r))`
-is an equivalence (`Equiv`) when both join conditions are deterministic and
-error-free (`SPEC.md` §6.5). -/
+is an equivalence (`Equiv`) when both join conditions are deterministic,
+terminating, and error-free (`SPEC.md` §6.5). -/
 theorem join_assoc_right_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
     (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
     (hc₁_err : Expr.ErrorFree C c₁) (hc₂_err : Expr.ErrorFree C c₂)
-    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂) :
+    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂)
+    (hc₁_term : Expr.Terminates C c₁) (hc₂_term : Expr.Terminates C c₂) :
     Equiv C
       (.join .inner (.join .inner p q c₁) r (c₂.rename (Ren.mapHead Col.inrAssoc)))
       (.project
@@ -276,35 +366,39 @@ theorem join_assoc_right_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ :
         (Exprs.ofCols (Cols.assocRight a b d))) :=
   fun M hM ρ => join_assoc_right_rel p q r c₁ c₂ (fun yz => hc₂_err M hM (.row yz ρ))
     (fun xy => hc₁_det M hM (.row xy ρ)) (fun yz => hc₂_det M hM (.row yz ρ))
+    (fun xy => hc₁_term M hM (.row xy ρ)) (fun yz => hc₂_term M hM (.row yz ρ))
     (Or.inr ⟨rfl, fun xy => hc₁_err M hM (.row xy ρ)⟩)
 
 /-- Right-associating `(p ⋈[c₁] q) ⋈[c₂] r` into `π[assocRight](p ⋈[c₁'] (q ⋈[c₂] r))`
 is an error-removing refinement (`RefinesRemoveErr`) when both join conditions
-are deterministic and `c₂` (the condition moving inward) is error-free
-(`SPEC.md` §6.5). -/
+are deterministic and terminating, and `c₂` (the condition moving inward) is
+error-free (`SPEC.md` §6.5). -/
 theorem join_assoc_right [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
     (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
     (hc₂_err : Expr.ErrorFree C c₂)
-    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂) :
+    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂)
+    (hc₁_term : Expr.Terminates C c₁) (hc₂_term : Expr.Terminates C c₂) :
     RefinesRemoveErr C
       (.join .inner (.join .inner p q c₁) r (c₂.rename (Ren.mapHead Col.inrAssoc)))
       (.project
         (.join .inner p (.join .inner q r c₂) (c₁.rename (Ren.mapHead Col.inlAssoc)))
         (Exprs.ofCols (Cols.assocRight a b d))) :=
   fun M hM ρ => join_assoc_right_rel p q r c₁ c₂ (fun yz => hc₂_err M hM (.row yz ρ))
-    (fun xy => hc₁_det M hM (.row xy ρ)) (fun yz => hc₂_det M hM (.row yz ρ)) (Or.inl rfl)
+    (fun xy => hc₁_det M hM (.row xy ρ)) (fun yz => hc₂_det M hM (.row yz ρ))
+    (fun xy => hc₁_term M hM (.row xy ρ)) (fun yz => hc₂_term M hM (.row yz ρ)) (Or.inl rfl)
 
 /-- Left-associating `p ⋈[c₁] (q ⋈[c₂] r)` into `π[assocLeft]((p ⋈[c₁] q) ⋈[c₂'] r)`
-is an equivalence (`Equiv`) when both join conditions are deterministic and
-error-free (`SPEC.md` §6.5). -/
+is an equivalence (`Equiv`) when both join conditions are deterministic,
+terminating, and error-free (`SPEC.md` §6.5). -/
 theorem join_assoc_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
     (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
     (hc₁_err : Expr.ErrorFree C c₁) (hc₂_err : Expr.ErrorFree C c₂)
-    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂) :
+    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂)
+    (hc₁_term : Expr.Terminates C c₁) (hc₂_term : Expr.Terminates C c₂) :
     Equiv C
       (.join .inner p (.join .inner q r c₂) (c₁.rename (Ren.mapHead Col.inlAssoc)))
       (.project
@@ -312,25 +406,28 @@ theorem join_assoc_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : 
         (Exprs.ofCols (Cols.assocLeft a b d))) :=
   fun M hM ρ => join_assoc_left_rel p q r c₁ c₂ (fun xy => hc₁_err M hM (.row xy ρ))
     (fun xy => hc₁_det M hM (.row xy ρ)) (fun yz => hc₂_det M hM (.row yz ρ))
+    (fun xy => hc₁_term M hM (.row xy ρ)) (fun yz => hc₂_term M hM (.row yz ρ))
     (Or.inr ⟨rfl, fun yz => hc₂_err M hM (.row yz ρ)⟩)
 
 /-- Left-associating `p ⋈[c₁] (q ⋈[c₂] r)` into `π[assocLeft]((p ⋈[c₁] q) ⋈[c₂'] r)`
 is an error-removing refinement (`RefinesRemoveErr`) when both join conditions
-are deterministic and `c₁` (the condition moving inward) is error-free
-(`SPEC.md` §6.5). -/
+are deterministic and terminating, and `c₁` (the condition moving inward) is
+error-free (`SPEC.md` §6.5). -/
 theorem join_assoc_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b d : Schema D}
     (p : Plan D Γ a) (q : Plan D Γ b) (r : Plan D Γ d)
     (c₁ : Expr D (.row (a ++ b) :: Γ) D.boolTy)
     (c₂ : Expr D (.row (b ++ d) :: Γ) D.boolTy)
     (hc₁_err : Expr.ErrorFree C c₁)
-    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂) :
+    (hc₁_det : Expr.Deterministic C c₁) (hc₂_det : Expr.Deterministic C c₂)
+    (hc₁_term : Expr.Terminates C c₁) (hc₂_term : Expr.Terminates C c₂) :
     RefinesRemoveErr C
       (.join .inner p (.join .inner q r c₂) (c₁.rename (Ren.mapHead Col.inlAssoc)))
       (.project
         (.join .inner (.join .inner p q c₁) r (c₂.rename (Ren.mapHead Col.inrAssoc)))
         (Exprs.ofCols (Cols.assocLeft a b d))) :=
   fun M hM ρ => join_assoc_left_rel p q r c₁ c₂ (fun xy => hc₁_err M hM (.row xy ρ))
-    (fun xy => hc₁_det M hM (.row xy ρ)) (fun yz => hc₂_det M hM (.row yz ρ)) (Or.inl rfl)
+    (fun xy => hc₁_det M hM (.row xy ρ)) (fun yz => hc₂_det M hM (.row yz ρ))
+    (fun xy => hc₁_term M hM (.row xy ρ)) (fun yz => hc₂_term M hM (.row yz ρ)) (Or.inl rfl)
 
 /-! ## Rule soundness
 
@@ -365,9 +462,13 @@ theorem joinAssocRight_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
               exact join_assoc_right_equiv p₀ q₀ r c₁ c₂' (Expr.errorFree_sound hc₁)
                 (Expr.errorFree_sound herr) (Expr.deterministic_sound hd₁)
                 (Expr.deterministic_sound hd₂)
+                (Expr.terminates_sound (c₁.deterministic_terminates hd₁))
+                (Expr.terminates_sound (c₂'.deterministic_terminates hd₂))
             · simp only [hc₁]
               exact join_assoc_right p₀ q₀ r c₁ c₂' (Expr.errorFree_sound herr)
                 (Expr.deterministic_sound hd₁) (Expr.deterministic_sound hd₂)
+                (Expr.terminates_sound (c₁.deterministic_terminates hd₁))
+                (Expr.terminates_sound (c₂'.deterministic_terminates hd₂))
         | _ => simp only [joinAssocRight, reduceCtorEq] at h
       | _ => simp only [joinAssocRight, reduceCtorEq] at h
     | _ => simp only [joinAssocRight, reduceCtorEq] at h
@@ -400,9 +501,13 @@ theorem joinAssocLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
               exact join_assoc_left_equiv l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr)
                 (Expr.errorFree_sound hc₂) (Expr.deterministic_sound hd₁)
                 (Expr.deterministic_sound hd₂)
+                (Expr.terminates_sound (c₁'.deterministic_terminates hd₁))
+                (Expr.terminates_sound (c₂.deterministic_terminates hd₂))
             · simp only [hc₂]
               exact join_assoc_left l q₀ r₀ c₁' c₂ (Expr.errorFree_sound herr)
                 (Expr.deterministic_sound hd₁) (Expr.deterministic_sound hd₂)
+                (Expr.terminates_sound (c₁'.deterministic_terminates hd₁))
+                (Expr.terminates_sound (c₂.deterministic_terminates hd₂))
         | _ => simp only [joinAssocLeft, reduceCtorEq] at h
       | _ => simp only [joinAssocLeft, reduceCtorEq] at h
     | _ => simp only [joinAssocLeft, reduceCtorEq] at h
@@ -428,6 +533,7 @@ example [LawfulDialect D] (t₁ t₂ t₃ : Table D) :
     (.lit (some (D.ofBool true))) (.lit (some (D.ofBool true)))
     (Expr.errorFree_sound rfl) (Expr.errorFree_sound rfl)
     (Expr.deterministic_sound rfl) (Expr.deterministic_sound rfl)
+    (Expr.terminates_sound rfl) (Expr.terminates_sound rfl)
 
 /-- Concrete example: `join_assoc_right` applies at `RefinesRemoveErr` with any
 `c₁` the analysis finds deterministic, which may fail. -/
@@ -446,6 +552,7 @@ example [LawfulDialect D] (t₁ t₂ t₃ : Table D)
     c₁ (.lit (some (D.ofBool true)))
     (Expr.errorFree_sound rfl)
     (Expr.deterministic_sound hc₁) (Expr.deterministic_sound rfl)
+    (Expr.terminates_sound (c₁.deterministic_terminates hc₁)) (Expr.terminates_sound rfl)
 
 /-- Concrete example: `join_assoc_left_equiv` on three base tables with literal conditions. -/
 example [LawfulDialect D] (t₁ t₂ t₃ : Table D) :
@@ -465,6 +572,7 @@ example [LawfulDialect D] (t₁ t₂ t₃ : Table D) :
     (.lit (some (D.ofBool true))) (.lit (some (D.ofBool true)))
     (Expr.errorFree_sound rfl) (Expr.errorFree_sound rfl)
     (Expr.deterministic_sound rfl) (Expr.deterministic_sound rfl)
+    (Expr.terminates_sound rfl) (Expr.terminates_sound rfl)
 
 /-- Concrete example: `join_assoc_left` applies at `RefinesRemoveErr` with any
 `c₂` the analysis finds deterministic, which may fail. -/
@@ -484,5 +592,6 @@ example [LawfulDialect D] (t₁ t₂ t₃ : Table D)
     (.lit (some (D.ofBool true))) c₂
     (Expr.errorFree_sound rfl)
     (Expr.deterministic_sound rfl) (Expr.deterministic_sound hc₂)
+    (Expr.terminates_sound rfl) (Expr.terminates_sound (c₂.deterministic_terminates hc₂))
 
 end Sqlemma

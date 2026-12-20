@@ -112,26 +112,34 @@ def orFalse : ExprRule D
   | _, _, _ => none
 
 /-- `a AND FALSE → FALSE`, on either side. Certifies `.equiv` when the dropped
-operand is statically error-free, and `.refinesRemoveErr` otherwise
-(`andFalse_sound`). -/
+operand is statically error-free, `.refinesRemoveErr` when it is statically
+terminating, and returns `none` otherwise (`andFalse_sound`). -/
 def andFalse : ExprRule D
   | _, _, .and a b =>
     if b.boolLit? = some false then
-      some (b, if a.errorFree then .equiv else .refinesRemoveErr)
+      if a.errorFree then some (b, .equiv)
+      else if a.terminates then some (b, .refinesRemoveErr)
+      else none
     else if a.boolLit? = some false then
-      some (a, if b.errorFree then .equiv else .refinesRemoveErr)
+      if b.errorFree then some (a, .equiv)
+      else if b.terminates then some (a, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 
 /-- `a OR TRUE → TRUE`, on either side. Certifies `.equiv` when the dropped
-operand is statically error-free, and `.refinesRemoveErr` otherwise
-(`orTrue_sound`). -/
+operand is statically error-free, `.refinesRemoveErr` when it is statically
+terminating, and returns `none` otherwise (`orTrue_sound`). -/
 def orTrue : ExprRule D
   | _, _, .or a b =>
     if b.boolLit? = some true then
-      some (b, if a.errorFree then .equiv else .refinesRemoveErr)
+      if a.errorFree then some (b, .equiv)
+      else if a.terminates then some (b, .refinesRemoveErr)
+      else none
     else if a.boolLit? = some true then
-      some (a, if b.errorFree then .equiv else .refinesRemoveErr)
+      if b.errorFree then some (a, .equiv)
+      else if b.terminates then some (a, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 
@@ -169,14 +177,16 @@ def coalesceNotNull : ExprRule D
   | _, _, _ => none
 
 /-- `a IS NULL → FALSE` when `a` is statically never `NULL`. Certifies `.equiv`
-when `a` is statically error-free, and `.refinesRemoveErr` otherwise
-(`isNullNotNull_sound`).
+when `a` is statically error-free, `.refinesRemoveErr` when `a` is statically
+terminating, and returns `none` otherwise (`isNullNotNull_sound`).
 
 Ceiling and upgrade path as `coalesceNotNull`. -/
 def isNullNotNull : ExprRule D
   | _, _, .isNull a =>
     if a.notNull (fun _ => false) then
-      some (.lit (some (D.ofBool false)), if a.errorFree then .equiv else .refinesRemoveErr)
+      if a.errorFree then some (.lit (some (D.ofBool false)), .equiv)
+      else if a.terminates then some (.lit (some (D.ofBool false)), .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 
@@ -198,10 +208,15 @@ def orSelf : ExprRule D
   | _, _, _ => none
 
 /-- `CASE WHEN c THEN a ELSE a END → a`. Certifies `.equiv` when `c` is
-statically error-free, and `.refinesRemoveErr` otherwise (`iteSelf_sound`). -/
+statically error-free, `.refinesRemoveErr` when `c` is statically terminating,
+and returns `none` otherwise (`iteSelf_sound`). -/
 def iteSelf : ExprRule D
   | _, _, .ite c a b =>
-    if a = b then some (a, if c.errorFree then .equiv else .refinesRemoveErr) else none
+    if a = b then
+      if c.errorFree then some (a, .equiv)
+      else if c.terminates then some (a, .refinesRemoveErr)
+      else none
+    else none
   | _, _, _ => none
 
 /-- `COALESCE(a, a) → a` when `a` is statically deterministic. Certifies `.equiv`

@@ -136,7 +136,7 @@ private theorem evalE_truthSet [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ 
       simp only [Bool.and_eq_true] at h
       have hnull := evalEs_anyNull M hτ hρ es xs hxs h.2
       simp only [Outcomes.ofExcept, Set.mem_singleton_iff,
-        LawfulDialect.opStrict_spec f h.1 M.env xs hnull, Except.ok.injEq] at hfx
+        LawfulDialect.opStrict_spec f h.1 M.env xs hnull, Outcome.ofExcept, Outcome.ok.injEq] at hfx
       subst hfx
       rfl
     · exact TruthSet.has_any _
@@ -206,6 +206,7 @@ private theorem evalE_truthSet [LawfulDialect D] (M : Model D) {Γ : Ctx D} {ρ 
         | error _ => rw [hz] at hx; cases hx
         | ok z =>
           rw [hz] at hx
+          simp only [Except.map, Outcome.ofExcept, Outcome.ok.injEq] at hx
           cases hx
           rw [hτ, truthOf_ofTruth]
           refine TruthSet.has_eq_some iha ihb fun htotal hnone => ?_

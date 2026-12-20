@@ -61,9 +61,13 @@ def intersectAssoc : Rule D
 error-free, and `.refinesRemoveErr` otherwise (`intersectEmpty_sound`). -/
 def intersectEmpty : Rule D
   | _, _, .setOp .intersect _ p (.values .nil) =>
-    some (.values .nil, if p.errorFree then .equiv else .refinesRemoveErr)
+    if p.errorFree then some (.values .nil, .equiv)
+    else if p.terminates then some (.values .nil, .refinesRemoveErr)
+    else none
   | _, _, .setOp .intersect _ (.values .nil) p =>
-    some (.values .nil, if p.errorFree then .equiv else .refinesRemoveErr)
+    if p.errorFree then some (.values .nil, .equiv)
+    else if p.terminates then some (.values .nil, .refinesRemoveErr)
+    else none
   | _, _, _ => none
 
 /-- Empty right identity for `EXCEPT`:
@@ -85,7 +89,9 @@ Certifies `.equiv` when `p` is statically error-free, and `.refinesRemoveErr`
 otherwise (`exceptEmptyLeft_sound`). -/
 def exceptEmptyLeft : Rule D
   | _, _, .setOp .except _ (.values .nil) p =>
-    some (.values .nil, if p.errorFree then .equiv else .refinesRemoveErr)
+    if p.errorFree then some (.values .nil, .equiv)
+    else if p.terminates then some (.values .nil, .refinesRemoveErr)
+    else none
   | _, _, _ => none
 
 /-- `UNION DISTINCT` self-idempotence: `p ∪_d p → δ(p)`. Certifies `.equiv` when
@@ -110,7 +116,9 @@ def intersectDistinctSelf : Rule D
 def exceptSelf : Rule D
   | _, _, .setOp .except _ l r =>
     if l = r then
-      some (.values .nil, if l.errorFree && l.deterministic then .equiv else .refinesRemoveErr)
+      if l.errorFree && l.deterministic then some (.values .nil, .equiv)
+      else if l.terminates then some (.values .nil, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 

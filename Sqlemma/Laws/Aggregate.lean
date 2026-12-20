@@ -168,7 +168,22 @@ private theorem aggArgLists_nonempty [LawfulDialect D] {s : Schema D} {r : D.Ty}
 theorem evalAggCall_nonempty [LawfulDialect D] (env : D.Env) {s : Schema D} {r : D.Ty}
     (c : AggCall D s r) (grp : Bag D s) : (evalAggCall env c grp).Nonempty := by
   obtain ⟨xs, hxs⟩ := aggArgLists_nonempty c (aggFilterBag c.filter grp)
-  exact ⟨D.evalAgg env c.op xs, xs, hxs, rfl⟩
+  exact ⟨Outcome.ofExcept (D.evalAgg env c.op xs), xs, hxs, rfl⟩
+
+/-- `evalAggCall` never diverges. -/
+private theorem diverge_not_mem_evalAggCall (env : D.Env) {s : Schema D} {r : D.Ty}
+    (c : AggCall D s r) (grp : Bag D s) : .diverge ∉ evalAggCall env c grp := by
+  rintro ⟨xs, _, h⟩
+  cases h1 : D.evalAgg env c.op xs <;> simp only [Outcome.ofExcept, h1, reduceCtorEq] at h
+
+/-- `evalAggCalls` never diverges. -/
+private theorem diverge_not_mem_evalAggCalls (env : D.Env) {s : Schema D} :
+    {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
+    .diverge ∉ evalAggCalls env aggs grp
+  | _, .nil, _ => Outcomes.diverge_not_mem_pure _
+  | _, .cons c cs, grp =>
+    Outcomes.diverge_not_mem_both (diverge_not_mem_evalAggCall env c grp)
+      (diverge_not_mem_evalAggCalls env cs grp) (fun _ _ _ _ => Outcomes.diverge_not_mem_pure _)
 
 /-- `evalAggCalls` is nonempty on every group bag. -/
 theorem evalAggCalls_nonempty [LawfulDialect D] (env : D.Env) {s : Schema D} :
@@ -242,12 +257,12 @@ private theorem evalAggCall_dropDupInsensitive [LawfulDialect D] (env : D.Env)
   constructor
   · rintro ⟨xs, hxs, rfl⟩
     refine ⟨ys₀, hys₀, ?_⟩
-    exact LawfulDialect.aggDupInsensitive_spec c.op hdup env xs ys₀ fun x =>
-      (hmem_eq xs hxs x).trans (hmem_eq' ys₀ hys₀ x).symm
+    exact congrArg Outcome.ofExcept (LawfulDialect.aggDupInsensitive_spec c.op hdup env xs ys₀ fun x =>
+      (hmem_eq xs hxs x).trans (hmem_eq' ys₀ hys₀ x).symm)
   · rintro ⟨ys, hys, rfl⟩
     refine ⟨xs₀, hxs₀, ?_⟩
-    exact LawfulDialect.aggDupInsensitive_spec c.op hdup env ys xs₀ fun x =>
-      (hmem_eq' ys hys x).trans (hmem_eq xs₀ hxs₀ x).symm
+    exact congrArg Outcome.ofExcept (LawfulDialect.aggDupInsensitive_spec c.op hdup env ys xs₀ fun x =>
+      (hmem_eq' ys hys x).trans (hmem_eq xs₀ hxs₀ x).symm)
 
 private theorem evalAggCalls_dropDupInsensitive [LawfulDialect D] (env : D.Env) {s : Schema D} :
     {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
@@ -444,10 +459,11 @@ theorem agg_unique_simplify {C : List (Constraint D)} {Γ : Ctx D}
   simp only [Outcomes.Rel, eval]
   ext r
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨b, hb, hr⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, hb, hr⟩)
     · exact Or.inl ⟨rfl, herr⟩
+    · exact Or.inr (Or.inl ⟨rfl, hdiv⟩)
     · have hnd := huniq M hM ρ b hb
-      refine Or.inr ⟨b, hb, ?_⟩
+      refine Or.inr (Or.inr ⟨b, hb, ?_⟩)
       simp only [evalGroupKeys] at hr ⊢
       have heq : (fun kv => Outcomes.map (Row.append kv) (evalAggCalls M.env aggs.dropDistinctOrder
             (b.filter fun r => Row.key (r.select cols) == Row.key kv))) =
@@ -457,10 +473,11 @@ theorem agg_unique_simplify {C : List (Constraint D)} {Γ : Ctx D}
         rw [evalAggCalls_dropDistinctOrder_of_card_le_one M.env aggs (group_card_le_one_of_nodup hnd kv)]
       rw [heq] at hr
       exact hr
-  · rintro (⟨rfl, herr⟩ | ⟨b, hb, hr⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, hb, hr⟩)
     · exact Or.inl ⟨rfl, herr⟩
+    · exact Or.inr (Or.inl ⟨rfl, hdiv⟩)
     · have hnd := huniq M hM ρ b hb
-      refine Or.inr ⟨b, hb, ?_⟩
+      refine Or.inr (Or.inr ⟨b, hb, ?_⟩)
       simp only [evalGroupKeys] at hr ⊢
       have heq : (fun kv => Outcomes.map (Row.append kv) (evalAggCalls M.env aggs.dropDistinctOrder
             (b.filter fun r => Row.key (r.select cols) == Row.key kv))) =
@@ -517,15 +534,17 @@ theorem agg_keys_no_calls {C : List (Constraint D)} {Γ : Ctx D}
     rw [hcongr, evalBagMap_pure]
     rfl
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨b, hb, hr⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, hb, hr⟩)
     · exact Or.inl ⟨rfl, herr⟩
-    · refine Or.inr ⟨b, hb, ?_⟩
+    · exact Or.inr (Or.inl ⟨rfl, hdiv⟩)
+    · refine Or.inr (Or.inr ⟨b, hb, ?_⟩)
       dsimp only at hr ⊢
       rw [hbag b (huniq M hM ρ b hb)]
       exact hr
-  · rintro (⟨rfl, herr⟩ | ⟨b, hb, hr⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, hb, hr⟩)
     · exact Or.inl ⟨rfl, herr⟩
-    · refine Or.inr ⟨b, hb, ?_⟩
+    · exact Or.inr (Or.inl ⟨rfl, hdiv⟩)
+    · refine Or.inr (Or.inr ⟨b, hb, ?_⟩)
       dsimp only at hr ⊢
       rw [← hbag b (huniq M hM ρ b hb)]
       exact hr
@@ -609,9 +628,10 @@ private theorem evalE_eKeys_map_truthOf_eq_of_key_eq [LawfulDialect D] {C : List
     rw [hu_eq, hv_eq] at hag
     rcases ho with ⟨w, hw, rfl⟩
     cases w with
-    | error u' => cases u'; exact ⟨.error (), hag.1 hw, rfl⟩
+    | err => exact ⟨.err, hag.1 hw, rfl⟩
+    | diverge => exact ⟨.diverge, hag.2.1 hw, rfl⟩
     | ok x =>
-      obtain ⟨y, hy, hxy⟩ := hag.2 x hw
+      obtain ⟨y, hy, hxy⟩ := hag.2.2 x hw
       have heq : x = y := by
         cases x with
         | none => cases y with | none => rfl | some _ => cases hxy
@@ -624,12 +644,12 @@ private theorem evalE_eKeys_map_truthOf_eq_of_key_eq [LawfulDialect D] {C : List
       exact ⟨.ok x, hy, rfl⟩
   exact Set.Subset.antisymm (hsub hkv) (hsub hkv.symm)
 
-/-- On one bag `b` and a deterministic predicate `f : Row D ks → Except Unit (Option Bool)`
+/-- On one bag `b` and a deterministic predicate `f : Row D ks → Outcome (Option Bool)`
 that depends only on `Row.key`, pushing the filter into `evalGroupKeys` satisfies
 `RefinesRemoveErr` unconditionally, and `Equiv` when `aggs` is error-free. -/
 private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
     {s ks as : Schema D} (cols : Cols s ks) (aggs : AggCalls D s as) (b : Bag D s)
-    (f : Row D ks → Except Unit (Option Bool))
+    (f : Row D ks → Outcome (Option Bool))
     (hf_key : ∀ kv₁ kv₂, Row.key kv₁ = Row.key kv₂ → f kv₁ = f kv₂) :
     let lhs := (evalGroupKeys env cols aggs b).bind fun out =>
       evalBagFilter out fun row => {f (aggRowLeft row)}
@@ -638,8 +658,44 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
     Outcomes.Rel .refinesRemoveErr lhs rhs ∧
     (aggs.ErrorFree → lhs = rhs) := by
   dsimp only
+  have hne_agg : ∀ kv, (Outcomes.map (Row.append kv)
+      (evalAggCalls env aggs (b.filter fun r => Row.key (r.select cols) == Row.key kv))).Nonempty := by
+    intro kv
+    obtain ⟨o, ho⟩ := evalAggCalls_nonempty env aggs _
+    exact ⟨o.map (Row.append kv), o, ho, rfl⟩
+  have hnd_agg : ∀ kv, .diverge ∉ Outcomes.map (Row.append kv)
+      (evalAggCalls env aggs (b.filter fun r => Row.key (r.select cols) == Row.key kv)) := fun kv =>
+    Outcomes.diverge_not_mem_map (diverge_not_mem_evalAggCalls env aggs _)
+  have hne_gk : (evalGroupKeys env cols aggs b).Nonempty := by
+    obtain ⟨reps, hreps⟩ := exists_isDistinctRep (b.map (·.select cols))
+    obtain ⟨o, ho⟩ := evalBagMap_nonempty reps hne_agg
+    exact ⟨o, Or.inr (Or.inr ⟨reps, ⟨reps, hreps, rfl⟩, ho⟩)⟩
+  have hnd_gk : .diverge ∉ evalGroupKeys env cols aggs b := by
+    rintro (⟨hbad, _⟩ | ⟨_, hdiv⟩ | ⟨reps, _, hmap⟩)
+    · cases hbad
+    · exact diverge_not_mem_distinctOutcomes _ hdiv
+    · exact diverge_not_mem_evalBagMap hnd_agg hmap
+  have hmem_row_of : ∀ r₀ ∈ b, ∀ out, .ok out ∈ evalGroupKeys env cols aggs b →
+      ∃ row ∈ out, f (aggRowLeft row) = f (r₀.select cols) := by
+    intro r₀ hr₀ out hout
+    obtain ⟨reps, hreps_mem, hmap⟩ := Outcomes.ok_mem_bind.mp hout
+    obtain ⟨reps', hrep, hreps_eq⟩ := hreps_mem
+    cases hreps_eq
+    have hcov : Row.key (r₀.select cols) ∈ reps.map Row.key :=
+      hrep.2.2 (r₀.select cols) (Multiset.mem_map.mpr ⟨r₀, hr₀, rfl⟩)
+    obtain ⟨kv, hkv_mem, hkv_key⟩ := Multiset.mem_map.mp hcov
+    obtain ⟨row, hrow_mem, hrow_ok⟩ := exists_target_of_ok_mem_evalBagMap hmap kv hkv_mem
+    obtain ⟨av, _, hrow_eq⟩ := hrow_ok
+    cases av with
+    | err => cases hrow_eq
+    | diverge => cases hrow_eq
+    | ok av' =>
+      simp only [Outcome.map, Outcome.ok.injEq] at hrow_eq
+      subst hrow_eq
+      refine ⟨Row.append kv av', hrow_mem, ?_⟩
+      rw [aggRowLeft_append, hf_key kv (r₀.select cols) hkv_key]
   -- Case 1: some row of `b` errors under `f`.
-  by_cases herr : ∃ r ∈ b, f (r.select cols) = .error ()
+  by_cases herr : ∃ r ∈ b, f (r.select cols) = .err
   · have hrhs : (evalBagFilter b fun r => {f (r.select cols)}).bind
         (evalGroupKeys env cols aggs) = Outcomes.err := by
       rw [evalBagFilter_singleton]
@@ -647,38 +703,16 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
     have hlhs : (evalGroupKeys env cols aggs b).bind
         (fun out => evalBagFilter out fun row => {f (aggRowLeft row)}) = Outcomes.err := by
       obtain ⟨r₀, hr₀, hfr₀⟩ := herr
-      have hne_agg : ∀ kv, (Outcomes.map (Row.append kv)
-          (evalAggCalls env aggs (b.filter fun r => Row.key (r.select cols) == Row.key kv))).Nonempty := by
-        intro kv
-        obtain ⟨o, ho⟩ := evalAggCalls_nonempty env aggs _
-        exact ⟨o.map (Row.append kv), o, ho, rfl⟩
-      have hne_gk : (evalGroupKeys env cols aggs b).Nonempty := by
-        obtain ⟨reps, hreps⟩ := exists_isDistinctRep (b.map (·.select cols))
-        obtain ⟨o, ho⟩ := evalBagMap_nonempty reps hne_agg
-        exact ⟨o, Or.inr ⟨reps, ⟨reps, hreps, rfl⟩, ho⟩⟩
       have hexOut_of : ∀ out, .ok out ∈ evalGroupKeys env cols aggs b →
-          ∃ row ∈ out, f (aggRowLeft row) = .error () := by
-        intro out hout
-        obtain ⟨reps, hreps_mem, hmap⟩ := Outcomes.ok_mem_bind.mp hout
-        obtain ⟨reps', hrep, hreps_eq⟩ := hreps_mem
-        cases hreps_eq
-        have hcov : Row.key (r₀.select cols) ∈ reps.map Row.key :=
-          hrep.2.2 (r₀.select cols) (Multiset.mem_map.mpr ⟨r₀, hr₀, rfl⟩)
-        obtain ⟨kv, hkv_mem, hkv_key⟩ := Multiset.mem_map.mp hcov
-        obtain ⟨row, hrow_mem, hrow_ok⟩ := exists_target_of_ok_mem_evalBagMap hmap kv hkv_mem
-        obtain ⟨av, _, hrow_eq⟩ := hrow_ok
-        cases av with
-        | error _ => cases hrow_eq
-        | ok av' =>
-          simp only [Except.map, Except.ok.injEq] at hrow_eq
-          subst hrow_eq
-          refine ⟨Row.append kv av', hrow_mem, ?_⟩
-          rw [aggRowLeft_append, hf_key kv (r₀.select cols) hkv_key, hfr₀]
+          ∃ row ∈ out, f (aggRowLeft row) = .err := fun out hout => by
+        obtain ⟨row, hrow, heq⟩ := hmem_row_of r₀ hr₀ out hout
+        exact ⟨row, hrow, heq.trans hfr₀⟩
       ext o
       simp only [Outcomes.err, Set.mem_singleton_iff]
       constructor
-      · rintro (⟨rfl, _⟩ | ⟨out, hout, hflt⟩)
+      · rintro (⟨rfl, _⟩ | ⟨rfl, hdiv⟩ | ⟨out, hout, hflt⟩)
         · rfl
+        · exact absurd hdiv hnd_gk
         · dsimp only at hflt
           rw [evalBagFilter_singleton] at hflt
           have hex := hexOut_of out hout
@@ -687,9 +721,10 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
       · rintro rfl
         obtain ⟨x, hx⟩ := hne_gk
         cases x with
-        | error u => cases u; exact Or.inl ⟨rfl, hx⟩
+        | err => exact Or.inl ⟨rfl, hx⟩
+        | diverge => exact absurd hx hnd_gk
         | ok out =>
-          refine Or.inr ⟨out, hx, ?_⟩
+          refine Or.inr (Or.inr ⟨out, hx, ?_⟩)
           dsimp only
           rw [evalBagFilter_singleton]
           have hex := hexOut_of out hx
@@ -697,257 +732,269 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
           rfl
     rw [hlhs, hrhs]
     exact ⟨fun h => absurd rfl h, fun _ => rfl⟩
-  -- Case 2: `f` never errors on any row of `b`.
-  · let keep : Row D ks → Bool := fun kv => isOkTrue (f kv)
-    have hkeep_key : ∀ kv₁ kv₂, Row.key kv₁ = Row.key kv₂ → keep kv₁ = keep kv₂ :=
-      fun kv₁ kv₂ hk => congrArg isOkTrue (hf_key kv₁ kv₂ hk)
-    let b' : Bag D s := b.filter fun r => keep (r.select cols) = true
-    have hflt_b : evalBagFilter b (fun r => {f (r.select cols)}) = Outcomes.pure b' := by
-      rw [evalBagFilter_singleton]
-      simp only [herr, ↓reduceIte]
-      rfl
-    rw [hflt_b, Outcomes.bind_pure]
-    have hgrp_eq : ∀ kv, keep kv = true →
-        (b'.filter fun r => Row.key (r.select cols) == Row.key kv) =
-        (b.filter fun r => Row.key (r.select cols) == Row.key kv) := by
-      intro kv hkv
-      ext r
-      simp only [b', Multiset.count_filter]
-      by_cases hkey : (Row.key (r.select cols) == Row.key kv) = true
-      · have hk' : keep (r.select cols) = true := by
-          rw [hkeep_key (r.select cols) kv (beq_iff_eq.mp hkey), hkv]
-        simp only [hkey, hk', ↓reduceIte]
-      · simp only [hkey, Bool.false_eq_true, ↓reduceIte]
-    let F : Row D ks → Outcomes (Row D (ks ++ as)) := fun kv =>
-      Outcomes.map (Row.append kv) (evalAggCalls env aggs
-        (b.filter fun r => Row.key (r.select cols) == Row.key kv))
-    let F' : Row D ks → Outcomes (Row D (ks ++ as)) := fun kv =>
-      Outcomes.map (Row.append kv) (evalAggCalls env aggs
-        (b'.filter fun r => Row.key (r.select cols) == Row.key kv))
-    have hF_ne : ∀ kv, (F kv).Nonempty := fun kv => by
-      obtain ⟨o, ho⟩ := evalAggCalls_nonempty env aggs _
-      exact ⟨o.map (Row.append kv), o, ho, rfl⟩
-    have hF_left : ∀ kv row, .ok row ∈ F kv → aggRowLeft row = kv := by
-      intro kv row hrow
-      obtain ⟨o, _, hoeq⟩ := hrow
-      cases o with
-      | error _ => cases hoeq
-      | ok av =>
-        simp only [Except.map, Except.ok.injEq] at hoeq
-        subst hoeq
-        exact aggRowLeft_append kv av
-    have hF_eq_F' : ∀ kv, keep kv = true → F' kv = F kv := fun kv hkv => by
-      simp only [F, F', hgrp_eq kv hkv]
-    -- For any `reps` covering `b`, filtering `evalBagMap reps F` by `f ∘ aggRowLeft`
-    -- yields `Outcomes.both (evalBagMap repsKeep F) (evalBagMap repsDrop F) (fun ok _ => pure ok)`.
-    have hrep_split : ∀ reps : Bag D ks,
-        IsDistinctRep (b.map (·.select cols)) reps →
-        let repsKeep := reps.filter fun kv => keep kv = true
-        let repsDrop := reps.filter fun kv => keep kv ≠ true
-        IsDistinctRep (b'.map (·.select cols)) repsKeep ∧
-        (evalBagMap reps F).bind (fun out => evalBagFilter out fun row => {f (aggRowLeft row)}) =
-          Outcomes.both (evalBagMap repsKeep F) (evalBagMap repsDrop F) fun outKeep _ =>
-            Outcomes.pure outKeep := by
-      intro reps hrep
-      dsimp only
-      set repsKeep := reps.filter fun kv => keep kv = true
-      set repsDrop := reps.filter fun kv => keep kv ≠ true
-      have hsplit : reps = repsKeep + repsDrop := (Multiset.filter_add_not _ reps).symm
-      have hnoerr_reps : ∀ kv ∈ reps, f kv ≠ .error () := fun kv hkv => by
-        obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep.1 kv hkv)
-        exact fun hfe => herr ⟨r, hr, hfe⟩
-      have hfilt_pair : ∀ outKeep outDrop,
-          .ok outKeep ∈ evalBagMap repsKeep F →
-          .ok outDrop ∈ evalBagMap repsDrop F →
-          evalBagFilter (outKeep + outDrop) (fun row => {f (aggRowLeft row)}) =
-            Outcomes.pure outKeep := by
-        intro outKeep outDrop hokK hokD
-        have hkeep_rows : ∀ row ∈ outKeep, f (aggRowLeft row) ≠ .error () ∧ keep (aggRowLeft row) = true := by
-          intro row hrow
-          obtain ⟨kv, hkv, hFkv⟩ := exists_of_ok_mem_evalBagMap hokK row hrow
-          have hl := hF_left kv row hFkv
-          rw [hl]
-          obtain ⟨hkv_reps, hkv_keep⟩ := Multiset.mem_filter.mp hkv
-          exact ⟨hnoerr_reps kv hkv_reps, hkv_keep⟩
-        have hdrop_rows : ∀ row ∈ outDrop, f (aggRowLeft row) ≠ .error () ∧ keep (aggRowLeft row) ≠ true := by
-          intro row hrow
-          obtain ⟨kv, hkv, hFkv⟩ := exists_of_ok_mem_evalBagMap hokD row hrow
-          have hl := hF_left kv row hFkv
-          rw [hl]
-          obtain ⟨hkv_reps, hkv_drop⟩ := Multiset.mem_filter.mp hkv
-          exact ⟨hnoerr_reps kv hkv_reps, hkv_drop⟩
+  -- Case 2: no row errors under `f`, but some row diverges under `f`.
+  · by_cases hdiv : ∃ r ∈ b, f (r.select cols) = .diverge
+    · have hrhs : (evalBagFilter b fun r => {f (r.select cols)}).bind
+          (evalGroupKeys env cols aggs) = Outcomes.diverge := by
         rw [evalBagFilter_singleton]
-        have hno : ¬ ∃ row ∈ outKeep + outDrop, f (aggRowLeft row) = .error () := by
+        simp only [herr, hdiv, ↓reduceIte, Outcomes.bind_diverge]
+      obtain ⟨r₀, hr₀, hfr₀⟩ := hdiv
+      have hflt_div : ∀ out, .ok out ∈ evalGroupKeys env cols aggs b →
+          evalBagFilter out (fun row => {f (aggRowLeft row)}) = Outcomes.diverge := by
+        intro out hout
+        obtain ⟨reps, hreps_mem, hmap⟩ := Outcomes.ok_mem_bind.mp hout
+        obtain ⟨reps', hrep, hreps_eq⟩ := hreps_mem
+        cases hreps_eq
+        have hno : ¬ ∃ row ∈ out, f (aggRowLeft row) = .err := by
           rintro ⟨row, hrow, hfe⟩
-          rcases Multiset.mem_add.mp hrow with h1 | h2
-          · exact (hkeep_rows row h1).1 hfe
-          · exact (hdrop_rows row h2).1 hfe
-        simp only [hno, ↓reduceIte]
-        congr 1
-        rw [Multiset.filter_add]
-        have hfK : outKeep.filter (fun row => isOkTrue (f (aggRowLeft row)) = true) = outKeep :=
-          Multiset.filter_eq_self.mpr fun row hrow => (hkeep_rows row hrow).2
-        have hfD : outDrop.filter (fun row => isOkTrue (f (aggRowLeft row)) = true) = 0 :=
-          Multiset.eq_zero_iff_forall_notMem.mpr fun row hrow =>
-            (hdrop_rows row (Multiset.mem_filter.mp hrow).1).2 (Multiset.mem_filter.mp hrow).2
-        rw [hfK, hfD, add_zero]
+          obtain ⟨kv, hkv, hFkv⟩ := exists_of_ok_mem_evalBagMap hmap row hrow
+          obtain ⟨av, _, hav⟩ := hFkv
+          cases av with
+          | err => cases hav
+          | diverge => cases hav
+          | ok av' =>
+            simp only [Outcome.map, Outcome.ok.injEq] at hav
+            subst hav
+            rw [aggRowLeft_append] at hfe
+            obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep.1 kv hkv)
+            exact herr ⟨r, hr, hfe⟩
+        have hd_out : ∃ row ∈ out, f (aggRowLeft row) = .diverge := by
+          obtain ⟨row, hrow, heq⟩ := hmem_row_of r₀ hr₀ out hout
+          exact ⟨row, hrow, heq.trans hfr₀⟩
+        rw [evalBagFilter_singleton]
+        simp only [hno, hd_out, ↓reduceIte]
+      rw [hrhs]
       constructor
-      · refine ⟨fun kv hkv => ?_, ?_, fun kv hkv => ?_⟩
-        · obtain ⟨hkv_reps, hkv_keep⟩ := Multiset.mem_filter.mp hkv
-          obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep.1 kv hkv_reps)
-          exact Multiset.mem_map.mpr ⟨r, Multiset.mem_filter.mpr ⟨hr, hkv_keep⟩, rfl⟩
-        · exact Multiset.nodup_of_le (Multiset.map_le_map (Multiset.filter_le _ reps)) hrep.2.1
-        · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hkv
-          obtain ⟨hrb, hrk⟩ := Multiset.mem_filter.mp hr
-          obtain ⟨kv', hkv', hkey⟩ :=
-            Multiset.mem_map.mp (hrep.2.2 (r.select cols) (Multiset.mem_map.mpr ⟨r, hrb, rfl⟩))
-          have hkv'_keep : keep kv' = true := by
-            rw [hkeep_key kv' (r.select cols) hkey, hrk]
-          exact Multiset.mem_map.mpr ⟨kv', Multiset.mem_filter.mpr ⟨hkv', hkv'_keep⟩, hkey⟩
-      · rw [hsplit, evalBagMap_add repsKeep repsDrop hF_ne, Outcomes.bind_both]
+      · intro hnoerr o ho
+        rw [Outcomes.diverge, Set.mem_singleton_iff] at ho; subst ho
+        obtain ⟨x, hx⟩ := hne_gk
+        cases x with
+        | err => exact absurd (Or.inl ⟨rfl, hx⟩) hnoerr
+        | diverge => exact absurd hx hnd_gk
+        | ok out =>
+          refine Or.inr (Or.inr ⟨out, hx, ?_⟩)
+          dsimp only; rw [hflt_div out hx]; rfl
+      · intro haggs_ef
+        have hgk_noerr : .err ∉ evalGroupKeys env cols aggs b := by
+          rintro (⟨_, he⟩ | ⟨hbad, _⟩ | ⟨reps, _, hmap⟩)
+          · exact error_not_mem_distinctOutcomes _ he
+          · cases hbad
+          · exact error_not_mem_evalBagMap (fun kv => Outcomes.error_not_mem_map (haggs_ef env _)) hmap
         ext o
+        simp only [Outcomes.diverge, Set.mem_singleton_iff]
         constructor
-        · rintro ⟨oK, hoK, oD, hoD, ho⟩
-          cases oK with
-          | error u => cases u; exact ⟨.error (), hoK, oD, hoD, ho⟩
-          | ok outK =>
-            cases oD with
-            | error u => cases u; exact ⟨.ok outK, hoK, .error (), hoD, ho⟩
-            | ok outD =>
-              dsimp only at ho ⊢
-              rw [Outcomes.bind_pure, hfilt_pair outK outD hoK hoD] at ho
-              exact ⟨.ok outK, hoK, .ok outD, hoD, ho⟩
-        · rintro ⟨oK, hoK, oD, hoD, ho⟩
-          cases oK with
-          | error u => cases u; exact ⟨.error (), hoK, oD, hoD, ho⟩
-          | ok outK =>
-            cases oD with
-            | error u => cases u; exact ⟨.ok outK, hoK, .error (), hoD, ho⟩
-            | ok outD =>
-              refine ⟨.ok outK, hoK, .ok outD, hoD, ?_⟩
-              dsimp only at ho ⊢
-              rw [Outcomes.bind_pure, hfilt_pair outK outD hoK hoD]
-              exact ho
-    -- Conversely, every `reps'` of `b'` extends to a `reps = reps' + repsDrop` of `b`.
-    have hrep_extend : ∀ reps' : Bag D ks,
-        IsDistinctRep (b'.map (·.select cols)) reps' →
-        ∃ repsDrop : Bag D ks,
-          IsDistinctRep (b.map (·.select cols)) (reps' + repsDrop) ∧
-          (reps' + repsDrop).filter (fun kv => keep kv = true) = reps' ∧
-          (reps' + repsDrop).filter (fun kv => keep kv ≠ true) = repsDrop := by
-      intro reps' hrep'
-      let bDrop : Bag D s := b.filter fun r => keep (r.select cols) ≠ true
-      obtain ⟨repsDrop, hrepDrop⟩ := exists_isDistinctRep (bDrop.map (·.select cols))
-      have hK_all : ∀ kv ∈ reps', keep kv = true := fun kv hkv => by
-        obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep'.1 kv hkv)
-        exact (Multiset.mem_filter.mp hr).2
-      have hD_all : ∀ kv ∈ repsDrop, keep kv ≠ true := fun kv hkv => by
-        obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrepDrop.1 kv hkv)
-        exact (Multiset.mem_filter.mp hr).2
-      have hrep_sum : IsDistinctRep (b.map (·.select cols)) (reps' + repsDrop) := by
-        refine ⟨fun kv hkv => ?_, ?_, fun kv hkv => ?_⟩
-        · rcases Multiset.mem_add.mp hkv with h1 | h2
-          · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep'.1 kv h1)
-            exact Multiset.mem_map.mpr ⟨r, (Multiset.mem_filter.mp hr).1, rfl⟩
-          · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrepDrop.1 kv h2)
-            exact Multiset.mem_map.mpr ⟨r, (Multiset.mem_filter.mp hr).1, rfl⟩
-        · rw [Multiset.map_add, Multiset.nodup_add]
-          refine ⟨hrep'.2.1, hrepDrop.2.1, Multiset.disjoint_left.mpr fun {k} hk1 hk2 => ?_⟩
-          obtain ⟨kv1, hkv1, rfl⟩ := Multiset.mem_map.mp hk1
-          obtain ⟨kv2, hkv2, hkey⟩ := Multiset.mem_map.mp hk2
-          have h1 := hK_all kv1 hkv1
-          have h2 := hD_all kv2 hkv2
-          rw [hkeep_key kv2 kv1 hkey, h1] at h2
-          exact h2 rfl
-        · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hkv
-          rw [Multiset.map_add, Multiset.mem_add]
-          by_cases hk : keep (r.select cols) = true
-          · exact Or.inl (hrep'.2.2 (r.select cols)
-              (Multiset.mem_map.mpr ⟨r, Multiset.mem_filter.mpr ⟨hr, hk⟩, rfl⟩))
-          · exact Or.inr (hrepDrop.2.2 (r.select cols)
-              (Multiset.mem_map.mpr ⟨r, Multiset.mem_filter.mpr ⟨hr, hk⟩, rfl⟩))
-      refine ⟨repsDrop, hrep_sum, ?_, ?_⟩
-      · have hD0 : repsDrop.filter (fun kv => keep kv = true) = 0 :=
-          Multiset.eq_zero_iff_forall_notMem.mpr fun kv hkv =>
-            hD_all kv (Multiset.mem_filter.mp hkv).1 (Multiset.mem_filter.mp hkv).2
-        rw [Multiset.filter_add, Multiset.filter_eq_self.mpr hK_all, hD0, add_zero]
-      · have hK0 : reps'.filter (fun kv => keep kv ≠ true) = 0 :=
-          Multiset.eq_zero_iff_forall_notMem.mpr fun kv hkv =>
-            (Multiset.mem_filter.mp hkv).2 (hK_all kv (Multiset.mem_filter.mp hkv).1)
-        rw [Multiset.filter_add, hK0, Multiset.filter_eq_self.mpr hD_all, zero_add]
-    -- Now prove both `RefinesRemoveErr` and `aggs.ErrorFree → Equiv`!
-    constructor
-    · intro hnoerr o ho
-      simp only [evalGroupKeys] at hnoerr ho ⊢
-      rw [Outcomes.bind_assoc] at hnoerr ⊢
-      rcases ho with ⟨rfl, herr'⟩ | ⟨reps', hreps'_mem, hmap'⟩
-      · exact absurd herr' (error_not_mem_distinctOutcomes _)
-      · obtain ⟨reps'', hrep', hreps'_eq⟩ := hreps'_mem
-        cases hreps'_eq
-        obtain ⟨repsDrop, hrep_sum, hfiltK, hfiltD⟩ := hrep_extend reps' hrep'
-        have hsp := (hrep_split (reps' + repsDrop) hrep_sum).2
-        rw [hfiltK, hfiltD] at hsp
-        have hF'_eq : evalBagMap reps' F' = evalBagMap reps' F :=
-          evalBagMap_congr fun kv hkv => by
-            obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep'.1 kv hkv)
-            exact hF_eq_F' _ (Multiset.mem_filter.mp hr).2
-        have hmap_ok : o ∈ evalBagMap reps' F := hF'_eq ▸ hmap'
-        have hdrop_noerr : .error () ∉ evalBagMap repsDrop F := fun hde => by
-          apply hnoerr
-          refine Or.inr ⟨reps' + repsDrop, ⟨reps' + repsDrop, hrep_sum, rfl⟩, ?_⟩
-          dsimp only
-          change .error () ∈ (evalBagMap (reps' + repsDrop) F).bind
-            (fun out => evalBagFilter out fun row => {f (aggRowLeft row)})
-          rw [hsp]
-          exact Outcomes.error_mem_both_right (evalBagMap_nonempty reps' hF_ne) hde
-        obtain ⟨od, hod⟩ := evalBagMap_nonempty repsDrop hF_ne
-        cases od with
-        | error u => cases u; exact absurd hod hdrop_noerr
-        | ok outD =>
-          refine Or.inr ⟨reps' + repsDrop, ⟨reps' + repsDrop, hrep_sum, rfl⟩, ?_⟩
-          dsimp only
-          change o ∈ (evalBagMap (reps' + repsDrop) F).bind
-            (fun out => evalBagFilter out fun row => {f (aggRowLeft row)})
-          rw [hsp]
-          cases o with
-          | error u => cases u; exact ⟨.error (), hmap_ok, .ok outD, hod, rfl⟩
-          | ok outK => exact ⟨.ok outK, hmap_ok, .ok outD, hod, rfl⟩
-    · intro haggs_ef
-      have hF_noerr : ∀ kv, .error () ∉ F kv := fun kv =>
-        Outcomes.error_not_mem_map (haggs_ef env _)
-      simp only [evalGroupKeys]
-      rw [Outcomes.bind_assoc]
-      ext o
-      constructor
-      · rintro (⟨rfl, herr'⟩ | ⟨reps, hreps_mem, ho⟩)
-        · exact absurd herr' (error_not_mem_distinctOutcomes _)
-        · obtain ⟨reps'', hrep, hreps_eq⟩ := hreps_mem
-          cases hreps_eq
-          obtain ⟨hrepK, hsp⟩ := hrep_split reps hrep
-          set repsKeep := reps.filter fun kv => keep kv = true
-          set repsDrop := reps.filter fun kv => keep kv ≠ true
-          dsimp only at ho
-          change o ∈ (evalBagMap reps F).bind
-            (fun out => evalBagFilter out fun row => {f (aggRowLeft row)}) at ho
-          rw [hsp] at ho
-          obtain ⟨oK, hoK, oD, hoD, hoo⟩ := ho
-          cases oD with
-          | error u => cases u; exact absurd hoD (error_not_mem_evalBagMap hF_noerr)
-          | ok outD =>
+        · rintro (⟨rfl, he⟩ | ⟨rfl, hd⟩ | ⟨out, hout, hflt⟩)
+          · exact absurd he hgk_noerr
+          · exact absurd hd hnd_gk
+          · dsimp only at hflt; rw [hflt_div out hout] at hflt; exact hflt
+        · rintro rfl
+          obtain ⟨x, hx⟩ := hne_gk
+          cases x with
+          | err => exact absurd hx hgk_noerr
+          | diverge => exact absurd hx hnd_gk
+          | ok out =>
+            refine Or.inr (Or.inr ⟨out, hx, ?_⟩)
+            dsimp only; rw [hflt_div out hx]; rfl
+    -- Case 3: `f` never errors and never diverges on any row of `b`.
+    · let keep : Row D ks → Bool := fun kv => isOkTrue (f kv)
+      have hkeep_key : ∀ kv₁ kv₂, Row.key kv₁ = Row.key kv₂ → keep kv₁ = keep kv₂ :=
+        fun kv₁ kv₂ hk => congrArg isOkTrue (hf_key kv₁ kv₂ hk)
+      let b' : Bag D s := b.filter fun r => keep (r.select cols) = true
+      have hflt_b : evalBagFilter b (fun r => {f (r.select cols)}) = Outcomes.pure b' := by
+        rw [evalBagFilter_singleton]
+        simp only [herr, hdiv, ↓reduceIte]
+        rfl
+      rw [hflt_b, Outcomes.bind_pure]
+      have hgrp_eq : ∀ kv, keep kv = true →
+          (b'.filter fun r => Row.key (r.select cols) == Row.key kv) =
+          (b.filter fun r => Row.key (r.select cols) == Row.key kv) := by
+        intro kv hkv
+        ext r
+        simp only [b', Multiset.count_filter]
+        by_cases hkey : (Row.key (r.select cols) == Row.key kv) = true
+        · have hk' : keep (r.select cols) = true := by
+            rw [hkeep_key (r.select cols) kv (beq_iff_eq.mp hkey), hkv]
+          simp only [hkey, hk', ↓reduceIte]
+        · simp only [hkey, Bool.false_eq_true, ↓reduceIte]
+      let F : Row D ks → Outcomes (Row D (ks ++ as)) := fun kv =>
+        Outcomes.map (Row.append kv) (evalAggCalls env aggs
+          (b.filter fun r => Row.key (r.select cols) == Row.key kv))
+      let F' : Row D ks → Outcomes (Row D (ks ++ as)) := fun kv =>
+        Outcomes.map (Row.append kv) (evalAggCalls env aggs
+          (b'.filter fun r => Row.key (r.select cols) == Row.key kv))
+      have hF_ne : ∀ kv, (F kv).Nonempty := hne_agg
+      have hF_nd : ∀ kv, .diverge ∉ F kv := hnd_agg
+      have hF_left : ∀ kv row, .ok row ∈ F kv → aggRowLeft row = kv := by
+        intro kv row hrow
+        obtain ⟨o, _, hoeq⟩ := hrow
+        cases o with
+        | err => cases hoeq
+        | diverge => cases hoeq
+        | ok av =>
+          simp only [Outcome.map, Outcome.ok.injEq] at hoeq
+          subst hoeq
+          exact aggRowLeft_append kv av
+      have hF_eq_F' : ∀ kv, keep kv = true → F' kv = F kv := fun kv hkv => by
+        simp only [F, F', hgrp_eq kv hkv]
+      -- For any `reps` covering `b`, filtering `evalBagMap reps F` by `f ∘ aggRowLeft`
+      -- yields `Outcomes.both (evalBagMap repsKeep F) (evalBagMap repsDrop F) (fun ok _ => pure ok)`.
+      have hrep_split : ∀ reps : Bag D ks,
+          IsDistinctRep (b.map (·.select cols)) reps →
+          let repsKeep := reps.filter fun kv => keep kv = true
+          let repsDrop := reps.filter fun kv => keep kv ≠ true
+          IsDistinctRep (b'.map (·.select cols)) repsKeep ∧
+          (evalBagMap reps F).bind (fun out => evalBagFilter out fun row => {f (aggRowLeft row)}) =
+            Outcomes.both (evalBagMap repsKeep F) (evalBagMap repsDrop F) fun outKeep _ =>
+              Outcomes.pure outKeep := by
+        intro reps hrep
+        dsimp only
+        set repsKeep := reps.filter fun kv => keep kv = true
+        set repsDrop := reps.filter fun kv => keep kv ≠ true
+        have hsplit : reps = repsKeep + repsDrop := (Multiset.filter_add_not _ reps).symm
+        have hnoerr_reps : ∀ kv ∈ reps, f kv ≠ .err := fun kv hkv => by
+          obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep.1 kv hkv)
+          exact fun hfe => herr ⟨r, hr, hfe⟩
+        have hnodiv_reps : ∀ kv ∈ reps, f kv ≠ .diverge := fun kv hkv => by
+          obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep.1 kv hkv)
+          exact fun hfd => hdiv ⟨r, hr, hfd⟩
+        have hfilt_pair : ∀ outKeep outDrop,
+            .ok outKeep ∈ evalBagMap repsKeep F →
+            .ok outDrop ∈ evalBagMap repsDrop F →
+            evalBagFilter (outKeep + outDrop) (fun row => {f (aggRowLeft row)}) =
+              Outcomes.pure outKeep := by
+          intro outKeep outDrop hokK hokD
+          have hkeep_rows : ∀ row ∈ outKeep,
+              f (aggRowLeft row) ≠ .err ∧ f (aggRowLeft row) ≠ .diverge ∧ keep (aggRowLeft row) = true := by
+            intro row hrow
+            obtain ⟨kv, hkv, hFkv⟩ := exists_of_ok_mem_evalBagMap hokK row hrow
+            have hl := hF_left kv row hFkv
+            rw [hl]
+            obtain ⟨hkv_reps, hkv_keep⟩ := Multiset.mem_filter.mp hkv
+            exact ⟨hnoerr_reps kv hkv_reps, hnodiv_reps kv hkv_reps, hkv_keep⟩
+          have hdrop_rows : ∀ row ∈ outDrop,
+              f (aggRowLeft row) ≠ .err ∧ f (aggRowLeft row) ≠ .diverge ∧ keep (aggRowLeft row) ≠ true := by
+            intro row hrow
+            obtain ⟨kv, hkv, hFkv⟩ := exists_of_ok_mem_evalBagMap hokD row hrow
+            have hl := hF_left kv row hFkv
+            rw [hl]
+            obtain ⟨hkv_reps, hkv_drop⟩ := Multiset.mem_filter.mp hkv
+            exact ⟨hnoerr_reps kv hkv_reps, hnodiv_reps kv hkv_reps, hkv_drop⟩
+          rw [evalBagFilter_singleton]
+          have hno : ¬ ∃ row ∈ outKeep + outDrop, f (aggRowLeft row) = .err := by
+            rintro ⟨row, hrow, hfe⟩
+            rcases Multiset.mem_add.mp hrow with h1 | h2
+            · exact (hkeep_rows row h1).1 hfe
+            · exact (hdrop_rows row h2).1 hfe
+          have hnd : ¬ ∃ row ∈ outKeep + outDrop, f (aggRowLeft row) = .diverge := by
+            rintro ⟨row, hrow, hfd⟩
+            rcases Multiset.mem_add.mp hrow with h1 | h2
+            · exact (hkeep_rows row h1).2.1 hfd
+            · exact (hdrop_rows row h2).2.1 hfd
+          simp only [hno, hnd, ↓reduceIte]
+          congr 1
+          rw [Multiset.filter_add]
+          have hfK : outKeep.filter (fun row => isOkTrue (f (aggRowLeft row)) = true) = outKeep :=
+            Multiset.filter_eq_self.mpr fun row hrow => (hkeep_rows row hrow).2.2
+          have hfD : outDrop.filter (fun row => isOkTrue (f (aggRowLeft row)) = true) = 0 :=
+            Multiset.eq_zero_iff_forall_notMem.mpr fun row hrow =>
+              (hdrop_rows row (Multiset.mem_filter.mp hrow).1).2.2 (Multiset.mem_filter.mp hrow).2
+          rw [hfK, hfD, add_zero]
+        constructor
+        · refine ⟨fun kv hkv => ?_, ?_, fun kv hkv => ?_⟩
+          · obtain ⟨hkv_reps, hkv_keep⟩ := Multiset.mem_filter.mp hkv
+            obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep.1 kv hkv_reps)
+            exact Multiset.mem_map.mpr ⟨r, Multiset.mem_filter.mpr ⟨hr, hkv_keep⟩, rfl⟩
+          · exact Multiset.nodup_of_le (Multiset.map_le_map (Multiset.filter_le _ reps)) hrep.2.1
+          · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hkv
+            obtain ⟨hrb, hrk⟩ := Multiset.mem_filter.mp hr
+            obtain ⟨kv', hkv', hkey⟩ :=
+              Multiset.mem_map.mp (hrep.2.2 (r.select cols) (Multiset.mem_map.mpr ⟨r, hrb, rfl⟩))
+            have hkv'_keep : keep kv' = true := by
+              rw [hkeep_key kv' (r.select cols) hkey, hrk]
+            exact Multiset.mem_map.mpr ⟨kv', Multiset.mem_filter.mpr ⟨hkv', hkv'_keep⟩, hkey⟩
+        · rw [hsplit, evalBagMap_add repsKeep repsDrop hF_ne, Outcomes.bind_both]
+          ext o
+          constructor
+          · rintro ⟨oK, hoK, oD, hoD, ho⟩
             cases oK with
-            | error u => cases u; exact absurd hoK (error_not_mem_evalBagMap hF_noerr)
+            | err => exact ⟨.err, hoK, oD, hoD, ho⟩
+            | diverge => exact absurd hoK (diverge_not_mem_evalBagMap hF_nd)
             | ok outK =>
-              dsimp only at hoo
-              cases hoo
-              have hF'_eq : evalBagMap repsKeep F' = evalBagMap repsKeep F :=
-                evalBagMap_congr fun kv hkv => hF_eq_F' kv (Multiset.mem_filter.mp hkv).2
-              refine Or.inr ⟨repsKeep, ⟨repsKeep, hrepK, rfl⟩, ?_⟩
-              dsimp only
-              change .ok outK ∈ evalBagMap repsKeep F'
-              rw [hF'_eq]
-              exact hoK
-      · rintro (⟨rfl, herr'⟩ | ⟨reps', hreps'_mem, hmap'⟩)
+              cases oD with
+              | err => exact ⟨.ok outK, hoK, .err, hoD, ho⟩
+              | diverge => exact absurd hoD (diverge_not_mem_evalBagMap hF_nd)
+              | ok outD =>
+                dsimp only at ho ⊢
+                rw [Outcomes.bind_pure, hfilt_pair outK outD hoK hoD] at ho
+                exact ⟨.ok outK, hoK, .ok outD, hoD, ho⟩
+          · rintro ⟨oK, hoK, oD, hoD, ho⟩
+            cases oK with
+            | err => exact ⟨.err, hoK, oD, hoD, ho⟩
+            | diverge => exact absurd hoK (diverge_not_mem_evalBagMap hF_nd)
+            | ok outK =>
+              cases oD with
+              | err => exact ⟨.ok outK, hoK, .err, hoD, ho⟩
+              | diverge => exact absurd hoD (diverge_not_mem_evalBagMap hF_nd)
+              | ok outD =>
+                refine ⟨.ok outK, hoK, .ok outD, hoD, ?_⟩
+                dsimp only at ho ⊢
+                rw [Outcomes.bind_pure, hfilt_pair outK outD hoK hoD]
+                exact ho
+      -- Conversely, every `reps'` of `b'` extends to a `reps = reps' + repsDrop` of `b`.
+      have hrep_extend : ∀ reps' : Bag D ks,
+          IsDistinctRep (b'.map (·.select cols)) reps' →
+          ∃ repsDrop : Bag D ks,
+            IsDistinctRep (b.map (·.select cols)) (reps' + repsDrop) ∧
+            (reps' + repsDrop).filter (fun kv => keep kv = true) = reps' ∧
+            (reps' + repsDrop).filter (fun kv => keep kv ≠ true) = repsDrop := by
+        intro reps' hrep'
+        let bDrop : Bag D s := b.filter fun r => keep (r.select cols) ≠ true
+        obtain ⟨repsDrop, hrepDrop⟩ := exists_isDistinctRep (bDrop.map (·.select cols))
+        have hK_all : ∀ kv ∈ reps', keep kv = true := fun kv hkv => by
+          obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep'.1 kv hkv)
+          exact (Multiset.mem_filter.mp hr).2
+        have hD_all : ∀ kv ∈ repsDrop, keep kv ≠ true := fun kv hkv => by
+          obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrepDrop.1 kv hkv)
+          exact (Multiset.mem_filter.mp hr).2
+        have hrep_sum : IsDistinctRep (b.map (·.select cols)) (reps' + repsDrop) := by
+          refine ⟨fun kv hkv => ?_, ?_, fun kv hkv => ?_⟩
+          · rcases Multiset.mem_add.mp hkv with h1 | h2
+            · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep'.1 kv h1)
+              exact Multiset.mem_map.mpr ⟨r, (Multiset.mem_filter.mp hr).1, rfl⟩
+            · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrepDrop.1 kv h2)
+              exact Multiset.mem_map.mpr ⟨r, (Multiset.mem_filter.mp hr).1, rfl⟩
+          · rw [Multiset.map_add, Multiset.nodup_add]
+            refine ⟨hrep'.2.1, hrepDrop.2.1, Multiset.disjoint_left.mpr fun {k} hk1 hk2 => ?_⟩
+            obtain ⟨kv1, hkv1, rfl⟩ := Multiset.mem_map.mp hk1
+            obtain ⟨kv2, hkv2, hkey⟩ := Multiset.mem_map.mp hk2
+            have h1 := hK_all kv1 hkv1
+            have h2 := hD_all kv2 hkv2
+            rw [hkeep_key kv2 kv1 hkey, h1] at h2
+            exact h2 rfl
+          · obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hkv
+            rw [Multiset.map_add, Multiset.mem_add]
+            by_cases hk : keep (r.select cols) = true
+            · exact Or.inl (hrep'.2.2 (r.select cols)
+                (Multiset.mem_map.mpr ⟨r, Multiset.mem_filter.mpr ⟨hr, hk⟩, rfl⟩))
+            · exact Or.inr (hrepDrop.2.2 (r.select cols)
+                (Multiset.mem_map.mpr ⟨r, Multiset.mem_filter.mpr ⟨hr, hk⟩, rfl⟩))
+        refine ⟨repsDrop, hrep_sum, ?_, ?_⟩
+        · have hD0 : repsDrop.filter (fun kv => keep kv = true) = 0 :=
+            Multiset.eq_zero_iff_forall_notMem.mpr fun kv hkv =>
+              hD_all kv (Multiset.mem_filter.mp hkv).1 (Multiset.mem_filter.mp hkv).2
+          rw [Multiset.filter_add, Multiset.filter_eq_self.mpr hK_all, hD0, add_zero]
+        · have hK0 : reps'.filter (fun kv => keep kv ≠ true) = 0 :=
+            Multiset.eq_zero_iff_forall_notMem.mpr fun kv hkv =>
+              (Multiset.mem_filter.mp hkv).2 (hK_all kv (Multiset.mem_filter.mp hkv).1)
+          rw [Multiset.filter_add, hK0, Multiset.filter_eq_self.mpr hD_all, zero_add]
+      -- Now prove both `RefinesRemoveErr` and `aggs.ErrorFree → Equiv`!
+      constructor
+      · intro hnoerr o ho
+        simp only [evalGroupKeys] at hnoerr ho ⊢
+        rw [Outcomes.bind_assoc] at hnoerr ⊢
+        rcases ho with ⟨rfl, herr'⟩ | ⟨rfl, hdiv'⟩ | ⟨reps', hreps'_mem, hmap'⟩
         · exact absurd herr' (error_not_mem_distinctOutcomes _)
+        · exact absurd hdiv' (diverge_not_mem_distinctOutcomes _)
         · obtain ⟨reps'', hrep', hreps'_eq⟩ := hreps'_mem
           cases hreps'_eq
           obtain ⟨repsDrop, hrep_sum, hfiltK, hfiltD⟩ := hrep_extend reps' hrep'
@@ -958,18 +1005,92 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
               obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep'.1 kv hkv)
               exact hF_eq_F' _ (Multiset.mem_filter.mp hr).2
           have hmap_ok : o ∈ evalBagMap reps' F := hF'_eq ▸ hmap'
+          have hdrop_noerr : .err ∉ evalBagMap repsDrop F := fun hde => by
+            apply hnoerr
+            refine Or.inr (Or.inr ⟨reps' + repsDrop, ⟨reps' + repsDrop, hrep_sum, rfl⟩, ?_⟩)
+            dsimp only
+            change .err ∈ (evalBagMap (reps' + repsDrop) F).bind
+              (fun out => evalBagFilter out fun row => {f (aggRowLeft row)})
+            rw [hsp]
+            exact Outcomes.error_mem_both_right (evalBagMap_nonempty reps' hF_ne) hde
           obtain ⟨od, hod⟩ := evalBagMap_nonempty repsDrop hF_ne
           cases od with
-          | error u => cases u; exact absurd hod (error_not_mem_evalBagMap hF_noerr)
+          | err => exact absurd hod hdrop_noerr
+          | diverge => exact absurd hod (diverge_not_mem_evalBagMap hF_nd)
           | ok outD =>
-            refine Or.inr ⟨reps' + repsDrop, ⟨reps' + repsDrop, hrep_sum, rfl⟩, ?_⟩
+            refine Or.inr (Or.inr ⟨reps' + repsDrop, ⟨reps' + repsDrop, hrep_sum, rfl⟩, ?_⟩)
             dsimp only
             change o ∈ (evalBagMap (reps' + repsDrop) F).bind
               (fun out => evalBagFilter out fun row => {f (aggRowLeft row)})
             rw [hsp]
             cases o with
-            | error u => cases u; exact ⟨.error (), hmap_ok, .ok outD, hod, rfl⟩
+            | err => exact ⟨.err, hmap_ok, .ok outD, hod, rfl⟩
+            | diverge => exact absurd hmap_ok (diverge_not_mem_evalBagMap hF_nd)
             | ok outK => exact ⟨.ok outK, hmap_ok, .ok outD, hod, rfl⟩
+      · intro haggs_ef
+        have hF_noerr : ∀ kv, .err ∉ F kv := fun kv =>
+          Outcomes.error_not_mem_map (haggs_ef env _)
+        simp only [evalGroupKeys]
+        rw [Outcomes.bind_assoc]
+        ext o
+        constructor
+        · rintro (⟨rfl, herr'⟩ | ⟨rfl, hdiv'⟩ | ⟨reps, hreps_mem, ho⟩)
+          · exact absurd herr' (error_not_mem_distinctOutcomes _)
+          · exact absurd hdiv' (diverge_not_mem_distinctOutcomes _)
+          · obtain ⟨reps'', hrep, hreps_eq⟩ := hreps_mem
+            cases hreps_eq
+            obtain ⟨hrepK, hsp⟩ := hrep_split reps hrep
+            set repsKeep := reps.filter fun kv => keep kv = true
+            set repsDrop := reps.filter fun kv => keep kv ≠ true
+            dsimp only at ho
+            change o ∈ (evalBagMap reps F).bind
+              (fun out => evalBagFilter out fun row => {f (aggRowLeft row)}) at ho
+            rw [hsp] at ho
+            obtain ⟨oK, hoK, oD, hoD, hoo⟩ := ho
+            cases oD with
+            | err => exact absurd hoD (error_not_mem_evalBagMap hF_noerr)
+            | diverge => exact absurd hoD (diverge_not_mem_evalBagMap hF_nd)
+            | ok outD =>
+              cases oK with
+              | err => exact absurd hoK (error_not_mem_evalBagMap hF_noerr)
+              | diverge => exact absurd hoK (diverge_not_mem_evalBagMap hF_nd)
+              | ok outK =>
+                dsimp only at hoo
+                cases hoo
+                have hF'_eq : evalBagMap repsKeep F' = evalBagMap repsKeep F :=
+                  evalBagMap_congr fun kv hkv => hF_eq_F' kv (Multiset.mem_filter.mp hkv).2
+                refine Or.inr (Or.inr ⟨repsKeep, ⟨repsKeep, hrepK, rfl⟩, ?_⟩)
+                dsimp only
+                change .ok outK ∈ evalBagMap repsKeep F'
+                rw [hF'_eq]
+                exact hoK
+        · rintro (⟨rfl, herr'⟩ | ⟨rfl, hdiv'⟩ | ⟨reps', hreps'_mem, hmap'⟩)
+          · exact absurd herr' (error_not_mem_distinctOutcomes _)
+          · exact absurd hdiv' (diverge_not_mem_distinctOutcomes _)
+          · obtain ⟨reps'', hrep', hreps'_eq⟩ := hreps'_mem
+            cases hreps'_eq
+            obtain ⟨repsDrop, hrep_sum, hfiltK, hfiltD⟩ := hrep_extend reps' hrep'
+            have hsp := (hrep_split (reps' + repsDrop) hrep_sum).2
+            rw [hfiltK, hfiltD] at hsp
+            have hF'_eq : evalBagMap reps' F' = evalBagMap reps' F :=
+              evalBagMap_congr fun kv hkv => by
+                obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep'.1 kv hkv)
+                exact hF_eq_F' _ (Multiset.mem_filter.mp hr).2
+            have hmap_ok : o ∈ evalBagMap reps' F := hF'_eq ▸ hmap'
+            obtain ⟨od, hod⟩ := evalBagMap_nonempty repsDrop hF_ne
+            cases od with
+            | err => exact absurd hod (error_not_mem_evalBagMap hF_noerr)
+            | diverge => exact absurd hod (diverge_not_mem_evalBagMap hF_nd)
+            | ok outD =>
+              refine Or.inr (Or.inr ⟨reps' + repsDrop, ⟨reps' + repsDrop, hrep_sum, rfl⟩, ?_⟩)
+              dsimp only
+              change o ∈ (evalBagMap (reps' + repsDrop) F).bind
+                (fun out => evalBagFilter out fun row => {f (aggRowLeft row)})
+              rw [hsp]
+              cases o with
+              | err => exact ⟨.err, hmap_ok, .ok outD, hod, rfl⟩
+              | diverge => exact absurd hmap_ok (diverge_not_mem_evalBagMap hF_nd)
+              | ok outK => exact ⟨.ok outK, hmap_ok, .ok outD, hod, rfl⟩
 
 /-- Pushing a filter on grouping keys below `Plan.aggregate` is unconditionally
 `RefinesRemoveErr` when the filter respects keys and is deterministic, and
@@ -988,7 +1109,7 @@ theorem filter_push_aggregate [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       (.aggregate (.filter p (eKeys.rename (Ren.mapHead fun c => cols.get c))) (.keys cols) aggs) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_assoc]
-  obtain ⟨f, hf⟩ : ∃ f : Row D ks → Except Unit (Option Bool),
+  obtain ⟨f, hf⟩ : ∃ f : Row D ks → Outcome (Option Bool),
       ∀ kv, (evalE M (.row kv ρ) eKeys).map truthOf = {f kv} :=
     Classical.axiomOfChoice fun kv => outcomes_eq_singleton_of_nonempty_subsingleton
       (evalE_map_truthOf_nonempty M (.row kv ρ) eKeys)
@@ -1021,7 +1142,7 @@ theorem filter_push_aggregate_equiv [LawfulDialect D] {C : List (Constraint D)} 
       (.aggregate (.filter p (eKeys.rename (Ren.mapHead fun c => cols.get c))) (.keys cols) aggs) := by
   intro M hM ρ
   simp only [Outcomes.Rel, eval, Outcomes.bind_assoc]
-  obtain ⟨f, hf⟩ : ∃ f : Row D ks → Except Unit (Option Bool),
+  obtain ⟨f, hf⟩ : ∃ f : Row D ks → Outcome (Option Bool),
       ∀ kv, (evalE M (.row kv ρ) eKeys).map truthOf = {f kv} :=
     Classical.axiomOfChoice fun kv => outcomes_eq_singleton_of_nonempty_subsingleton
       (evalE_map_truthOf_nonempty M (.row kv ρ) eKeys)
@@ -1383,12 +1504,12 @@ private theorem evalAggCall_of_same_keys [LawfulDialect D] (env : D.Env)
   constructor
   · rintro ⟨xs, hxs, rfl⟩
     refine ⟨ys₀, hys₀, ?_⟩
-    exact LawfulDialect.aggDupInsensitive_spec c.op hdup env xs ys₀ fun x =>
-      ((hmem_arg _ xs hxs x).trans (hfg_mem x)).trans (hmem_arg _ ys₀ hys₀ x).symm
+    exact congrArg Outcome.ofExcept (LawfulDialect.aggDupInsensitive_spec c.op hdup env xs ys₀ fun x =>
+      ((hmem_arg _ xs hxs x).trans (hfg_mem x)).trans (hmem_arg _ ys₀ hys₀ x).symm)
   · rintro ⟨ys, hys, rfl⟩
     refine ⟨xs₀, hxs₀, ?_⟩
-    exact LawfulDialect.aggDupInsensitive_spec c.op hdup env ys xs₀ fun x =>
-      ((hmem_arg _ ys hys x).trans (hfg_mem x).symm).trans (hmem_arg _ xs₀ hxs₀ x).symm
+    exact congrArg Outcome.ofExcept (LawfulDialect.aggDupInsensitive_spec c.op hdup env ys xs₀ fun x =>
+      ((hmem_arg _ ys hys x).trans (hfg_mem x).symm).trans (hmem_arg _ xs₀ hxs₀ x).symm)
 
 private theorem evalAggCalls_of_same_keys [LawfulDialect D] (env : D.Env) {s : Schema D} :
     {as : Schema D} → (aggs : AggCalls D s as) → (g₁ g₂ : Bag D s) →
@@ -1439,11 +1560,10 @@ private theorem distinctOutcomes_bind_map_select {s ks : Schema D} (b : Bag D s)
   ext o
   constructor
   · intro ho
-    cases ho with
-    | inl herr => exact absurd herr.2 (error_not_mem_distinctOutcomes b)
-    | inr hok =>
-      obtain ⟨b', hb', hreps⟩ := hok
-      obtain ⟨r, hr, heq⟩ := hb'
+    rcases ho with ⟨_, herr⟩ | ⟨_, hdiv⟩ | ⟨b', hb', hreps⟩
+    · exact absurd herr (error_not_mem_distinctOutcomes b)
+    · exact absurd hdiv (diverge_not_mem_distinctOutcomes b)
+    · obtain ⟨r, hr, heq⟩ := hb'
       cases heq
       simp only [distinctOutcomes, Set.mem_ofPred_eq] at hreps
       obtain ⟨reps, hrep2, rfl⟩ := hreps
@@ -1529,7 +1649,7 @@ private theorem distinctOutcomes_bind_map_select {s ks : Schema D} (b : Bag D s)
       · intro kv hkv
         obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp hkv
         exact hreps.2.2 (r.select cols) (Multiset.mem_map_of_mem _ (hb'_rep.1 r hr))
-    exact Or.inr ⟨b', ⟨b', hb'_rep, rfl⟩, ⟨reps, hreps', rfl⟩⟩
+    exact Or.inr (Or.inr ⟨b', ⟨b', hb'_rep, rfl⟩, ⟨reps, hreps', rfl⟩⟩)
 
 /-- Dropping `DISTINCT` beneath an `aggregate` when every aggregate call is
 duplicate-insensitive with injective argument (and filter) keys is
@@ -1554,7 +1674,8 @@ theorem agg_distinct_drop [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
     symm
     obtain ⟨b₀, hb₀⟩ := exists_isDistinctRep b
     exact (Outcomes.bind_congr_mem hconst).trans
-      (Outcomes.bind_const ⟨.ok b₀, ⟨b₀, hb₀, rfl⟩⟩ (error_not_mem_distinctOutcomes b))
+      (Outcomes.bind_const ⟨.ok b₀, ⟨b₀, hb₀, rfl⟩⟩ (error_not_mem_distinctOutcomes b)
+        (diverge_not_mem_distinctOutcomes b))
   | keys cols =>
     simp only [eval, Outcomes.bind_assoc]
     refine Outcomes.bind_congr_mem fun b _ => ?_

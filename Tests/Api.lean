@@ -44,13 +44,23 @@ private def vtBefore : Plan P [] [.int, .text] :=
   [([.input], "filterTrue"), ([], "notNot"), ([], "filterTrue")]
   vtBefore scanT1 == .certified .equiv
 
--- `verifyTrace` tracks weakest guarantee: `letRecUnused` certifies `.refinesRemoveErr`.
+-- `verifyTrace` tracks weakest guarantee: `letRecUnused` on a failing base with empty step
+-- certifies `.refinesRemoveErr`, and refuses a potentially diverging recursive CTE.
 private def vtRecBefore : Plan P [] [.int, .text] :=
-  .letRec true scanT1 (.relRef .here) scanT1
+  .letRec true
+    (.filter scanT1 (.eq (.call .div (.cons (.lit (some (1 : Int64))) (.cons (.lit (some (0 : Int64))) .nil))) (.lit (some (1 : Int64)))))
+    (.values .nil) scanT1
 
 #guard verifyTrace []
   [([], "letRecUnused")]
   vtRecBefore scanT1 == .certified .refinesRemoveErr
+
+private def vtRecDiverge : Plan P [] [.int, .text] :=
+  .letRec true scanT1 (.relRef .here) scanT1
+
+#guard match verifyTrace [] [([], "letRecUnused")] vtRecDiverge scanT1 with
+  | .failed 0 _ => true
+  | _ => false
 
 -- `verifyTrace` failure cases: unknown rule, noMatch, badPath, final mismatch.
 #guard match verifyTrace [] [([], "noSuchRule")] vtBefore scanT1 with

@@ -305,10 +305,14 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
   · refine probeSound_ofLaw fun p a b h => ?_
     cases p with
     | filter p₀ e =>
-      simp only [partitionPairs, Bool.false_and, Bool.or_self, Bool.false_eq_true, ↓reduceIte,
-        List.mem_singleton] at h
-      cases h
-      exact filter_partition p₀ e
+      simp only [partitionPairs, Bool.false_and, Bool.or_false] at h
+      split at h
+      · cases h
+      · rename_i hne
+        simp only [Bool.not_eq_true', Bool.eq_false_iff, ne_eq, not_not] at hne
+        simp only [List.mem_singleton] at h
+        cases h
+        exact filter_partition p₀ e (Expr.terminates_sound hne)
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _
       | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
@@ -318,10 +322,12 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
       split at h
       · cases h
       · rename_i hne
-        simp only [Bool.not_eq_true', Bool.eq_false_iff, ne_eq, not_not] at hne
+        simp only [Bool.or_eq_true, Bool.not_eq_true', not_or, Bool.eq_false_iff, ne_eq,
+          not_not] at hne
         simp only [List.mem_singleton] at h
         cases h
-        exact filter_partition_refines p₀ e (Expr.errorFree_sound hne)
+        exact filter_partition_refines p₀ e (Expr.errorFree_sound hne.2)
+          (Expr.terminates_sound hne.1)
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _
       | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
   · refine probeSound_ofLaw fun p a b h => ?_
@@ -335,8 +341,9 @@ theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :
           not_not, Bool.and_eq_true] at hne
         simp only [List.mem_singleton] at h
         cases h
-        exact filter_partition_equiv p₀ e (Expr.errorFree_sound hne.1)
-          (Expr.deterministic_sound hne.2.1) (Plan.deterministic_sound hne.2.2)
+        exact filter_partition_equiv p₀ e (Expr.errorFree_sound hne.1.2)
+          (Expr.terminates_sound hne.1.1) (Expr.deterministic_sound hne.2.1)
+          (Plan.deterministic_sound hne.2.2)
     | scan _ | values _ | project _ _ | distinct _ | join _ _ _ _ | setOp _ _ _ _ | limit _ _ _ _ | aggregate _ _ _
       | window _ _ | depJoin _ _ _ _ | letRel _ _ | letRec _ _ _ _ | relRef _ | opaquePlan _ _ => cases h
 

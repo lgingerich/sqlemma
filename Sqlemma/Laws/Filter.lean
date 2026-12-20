@@ -39,10 +39,10 @@ theorem evalE_and_map_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D}
   rw [Outcomes.map_pure, truthOf_ofTruth]
 
 /-- Splitting `σ[a ∧ b](p)` into `σ[b](σ[a](p))` is an equivalence (`Equiv`)
-when `b` is semantically error-free (`SPEC.md` §6.5). -/
+when `b` is semantically error-free and terminating (`SPEC.md` §6.5). -/
 theorem filter_split_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (a b : Expr D (.row s :: Γ) D.boolTy)
-    (hb : Expr.ErrorFree C b) :
+    (hb : Expr.ErrorFree C b) (hbt : Expr.Terminates C b) :
     Equiv C (.filter p (.and a b)) (.filter (.filter p a) b) := by
   intro M hM ρ
   simp only [Outcomes.Rel, eval, Outcomes.bind_assoc]
@@ -55,74 +55,76 @@ theorem filter_split_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
   rw [hfn, evalBagFilter_and bag
     (fun r => evalE_map_truthOf_nonempty M (.row r ρ) a)
     (fun r => evalE_map_truthOf_nonempty M (.row r ρ) b)
-    (fun r _ herr => by
-      rcases herr with ⟨x, hx, hxe⟩
-      cases x with
-      | error u => cases u; exact hb M hM (.row r ρ) hx
-      | ok _ => cases hxe)]
+    (fun r _ => error_not_mem_map_truthOf (hb M hM (.row r ρ)))
+    (fun r _ => diverge_not_mem_map_truthOf (hbt M hM (.row r ρ)))]
 
 /-- Filtering a bag by a Kleene conjunction, and filtering it by the two conjuncts
-in turn, are related by `RefinesRemoveErr`: the second filter evaluates `p₂` only
-on the elements `p₁` keeps, and where the first form cannot fail, `p₂` cannot
-fail on any element, so `evalBagFilter_and` applies. -/
+in turn, are related by `RefinesRemoveErr` when `p₂` never diverges: the second
+filter evaluates `p₂` only on the elements `p₁` keeps, and where the first form
+cannot fail, `p₂` cannot fail on any element, so `evalBagFilter_and` applies. -/
 theorem evalBagFilter_and_removeErr {α : Type} (b : Multiset α)
     {p₁ p₂ : α → Outcomes (Option Bool)}
-    (hp₁ : ∀ x, (p₁ x).Nonempty) (hp₂ : ∀ x, (p₂ x).Nonempty) :
+    (hp₁ : ∀ x, (p₁ x).Nonempty) (hp₂ : ∀ x, (p₂ x).Nonempty)
+    (hnd₂ : ∀ x ∈ b, .diverge ∉ p₂ x) :
     Outcomes.Rel .refinesRemoveErr
       (evalBagFilter b fun x => Outcomes.both (p₁ x) (p₂ x) fun v₁ v₂ =>
         Outcomes.pure (kleeneAnd v₁ v₂))
       ((evalBagFilter b p₁).bind fun b' => evalBagFilter b' p₂) := by
   intro hne
-  have hne₂ : ∀ x ∈ b, .error () ∉ p₂ x := fun x hx herr => hne <|
+  have hne₂ : ∀ x ∈ b, .err ∉ p₂ x := fun x hx herr => hne <|
     error_mem_evalBagFilter_of_mem
       (fun y => Outcomes.both_nonempty (hp₁ y) (hp₂ y) fun _ _ => ⟨_, rfl⟩) hx
-      (let ⟨r₁, hr₁⟩ := hp₁ x; ⟨r₁, hr₁, .error (), herr, by cases r₁ <;> rfl⟩)
-  rw [evalBagFilter_and b hp₁ hp₂ hne₂]
+      (let ⟨r₁, hr₁⟩ := hp₁ x; ⟨r₁, hr₁, .err, herr, by cases r₁ <;> rfl⟩)
+  rw [evalBagFilter_and b hp₁ hp₂ hne₂ hnd₂]
 
-/-- Splitting `σ[a ∧ b](p)` into `σ[b](σ[a](p))` is unconditionally an
-error-removing refinement (`RefinesRemoveErr`): rows rejected by `a` no longer
+/-- Splitting `σ[a ∧ b](p)` into `σ[b](σ[a](p))` is an error-removing refinement
+(`RefinesRemoveErr`) when `b` terminates: rows rejected by `a` no longer
 evaluate `b` (`SPEC.md` §6.5). -/
 theorem filter_split [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    (p : Plan D Γ s) (a b : Expr D (.row s :: Γ) D.boolTy) :
+    (p : Plan D Γ s) (a b : Expr D (.row s :: Γ) D.boolTy)
+    (hbt : Expr.Terminates C b) :
     RefinesRemoveErr C (.filter p (.and a b)) (.filter (.filter p a) b) := by
-  intro M _ ρ
+  intro M hM ρ
   simp only [eval, Outcomes.bind_assoc, evalE_and_map_truthOf]
   exact Outcomes.Rel.bind (Outcomes.Rel.refl _ _) fun bag =>
     evalBagFilter_and_removeErr bag (fun r => evalE_map_truthOf_nonempty M (.row r ρ) a)
       (fun r => evalE_map_truthOf_nonempty M (.row r ρ) b)
+      (fun r _ => diverge_not_mem_map_truthOf (hbt M hM (.row r ρ)))
 
 /-- Merging stacked filters `σ[b](σ[a](p))` into `σ[a ∧ b](p)` is an equivalence
-(`Equiv`) when the outer predicate `b` is semantically error-free (`SPEC.md` §6.5). -/
+(`Equiv`) when the outer predicate `b` is semantically error-free and terminating
+(`SPEC.md` §6.5). -/
 theorem filter_merge [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (a b : Expr D (.row s :: Γ) D.boolTy)
-    (hb : Expr.ErrorFree C b) :
+    (hb : Expr.ErrorFree C b) (hbt : Expr.Terminates C b) :
     Equiv C (.filter (.filter p a) b) (.filter p (.and a b)) :=
-  Rel.symm (filter_split_equiv p a b hb)
+  Rel.symm (filter_split_equiv p a b hb hbt)
 
 /-! ## Commuting stacked filters -/
 
 /-- Commuting stacked filters `σ[b](σ[a](p))` into `σ[a](σ[b](p))` is an
-equivalence (`Equiv`) when both predicates are semantically error-free
-(`SPEC.md` §6.5). Merge, commute the conjunction, split. -/
+equivalence (`Equiv`) when both predicates are semantically error-free and
+terminating (`SPEC.md` §6.5). Merge, commute the conjunction, split. -/
 theorem filter_comm_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (a b : Expr D (.row s :: Γ) D.boolTy)
-    (ha : Expr.ErrorFree C a) (hb : Expr.ErrorFree C b) :
+    (ha : Expr.ErrorFree C a) (hat : Expr.Terminates C a)
+    (hb : Expr.ErrorFree C b) (hbt : Expr.Terminates C b) :
     Equiv C (.filter (.filter p a) b) (.filter (.filter p b) a) :=
-  Rel.trans (filter_merge p a b hb)
-    (Rel.trans (filter_congr (Rel.refl _ C p) (Expr.and_comm a b)) (filter_split_equiv p b a ha))
+  Rel.trans (filter_merge p a b hb hbt)
+    (Rel.trans (filter_congr (Rel.refl _ C p) (Expr.and_comm a b))
+      (filter_split_equiv p b a ha hat))
 
 /-- Commuting stacked filters `σ[b](σ[a](p))` into `σ[a](σ[b](p))` is an
-error-removing refinement (`RefinesRemoveErr`) when `b`, the predicate that moves
-inward and is then evaluated on every row of `p`, is semantically error-free:
-`a` is evaluated only on the rows `b` keeps (`SPEC.md` §6.5). Without it the
-commuted plan can fail on a row `a` rejected (`Tests/Filter.lean`). -/
+error-removing refinement (`RefinesRemoveErr`) when `b` is semantically
+error-free and terminating, and `a` is terminating (`SPEC.md` §6.5). -/
 theorem filter_comm [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    (p : Plan D Γ s) (a b : Expr D (.row s :: Γ) D.boolTy) (hb : Expr.ErrorFree C b) :
+    (p : Plan D Γ s) (a b : Expr D (.row s :: Γ) D.boolTy)
+    (hat : Expr.Terminates C a) (hb : Expr.ErrorFree C b) (hbt : Expr.Terminates C b) :
     RefinesRemoveErr C (.filter (.filter p a) b) (.filter (.filter p b) a) :=
   Rel.trans
-    (Rel.of_equiv _ (Rel.trans (filter_merge p a b hb)
+    (Rel.of_equiv _ (Rel.trans (filter_merge p a b hb hbt)
       (filter_congr (Rel.refl _ C p) (Expr.and_comm a b))))
-    (filter_split p b a)
+    (filter_split p b a hat)
 
 /-! ## Literal predicates -/
 
@@ -142,47 +144,62 @@ theorem filter_true [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s 
   simp only [Outcomes.Rel, eval_filter_lit, truthOf_ofBool, ↓reduceIte]
   exact (Outcomes.bind_pure_self _).symm
 
-/-- Both sides of `filter_false`, related by `g` when either `g` removes errors or
-`p` cannot fail: the filter is empty unless `p` fails, and then it fails too. -/
+/-- Both sides of `filter_false`, related by `g` when `p` terminates and either
+`g` removes errors or `p` cannot fail. -/
 private theorem filter_false_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D Γ}
-    (p : Plan D Γ s) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true) {g : Guarantee}
-    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ .error () ∉ eval M ρ p)) :
+    (p : Plan D Γ s) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
+    (hdiv : .diverge ∉ eval M ρ p) {g : Guarantee}
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ .err ∉ eval M ρ p)) :
     Outcomes.Rel g (eval M ρ (.filter p (.lit v))) (eval M ρ (.values .nil)) := by
   rw [eval_filter_lit]
   refine Outcomes.Rel.of_eq_of_err (fun hp => ?_) (fun hp => Or.inl ⟨rfl, hp⟩) hg
-  simp only [hv, ↓reduceIte, Outcomes.bind_const (eval_nonempty M ρ p) hp]
+  simp only [hv, ↓reduceIte, Outcomes.bind_const (eval_nonempty M ρ p) hp hdiv]
   rfl
 
 /-- Replacing a filter on a literal that is not `TRUE` (`FALSE` or `NULL`) by the
 empty `values`, `σ[FALSE](p) → ∅`, is an equivalence (`Equiv`) when `p` is
-semantically error-free (`SPEC.md` §6.5). -/
+semantically error-free and terminating (`SPEC.md` §6.5). -/
 theorem filter_false_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
-    (hp : Plan.ErrorFree C p) :
+    (hp : Plan.ErrorFree C p) (hpt : Plan.Terminates C p) :
     Equiv C (.filter p (.lit v)) (.values .nil) :=
-  fun M hM ρ => filter_false_rel p v hv (Or.inr ⟨rfl, hp M hM ρ⟩)
+  fun M hM ρ => filter_false_rel p v hv (hpt M hM ρ) (Or.inr ⟨rfl, hp M hM ρ⟩)
 
 /-- Replacing a filter on a literal that is not `TRUE` (`FALSE` or `NULL`) by the
-empty `values`, `σ[FALSE](p) → ∅`, is unconditionally an error-removing
-refinement (`RefinesRemoveErr`): `p` is no longer evaluated (`SPEC.md` §6.5). -/
+empty `values`, `σ[FALSE](p) → ∅`, is an error-removing refinement
+(`RefinesRemoveErr`) when `p` terminates (`SPEC.md` §6.5). -/
 theorem filter_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    (p : Plan D Γ s) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true) :
+    (p : Plan D Γ s) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
+    (hpt : Plan.Terminates C p) :
     RefinesRemoveErr C (.filter p (.lit v)) (.values .nil) :=
-  fun _ _ _ => filter_false_rel p v hv (Or.inl rfl)
+  fun M hM ρ => filter_false_rel p v hv (hpt M hM ρ) (Or.inl rfl)
 
 /-! ## Through `UNION ALL` -/
 
 /-- Pushing a filter into both inputs of a `UNION ALL`,
-`σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)`, is unconditionally an equivalence (`Equiv`):
-both sides evaluate `e` on every row of both inputs (`SPEC.md` §6.5). -/
+`σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)`, is an equivalence (`Equiv`) when `e` is
+error-free or both branches terminate (`SPEC.md` §6.5). -/
 theorem filter_push_union [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    (l r : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy) :
+    (l r : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy)
+    (hcond : Expr.ErrorFree C e ∨ (Plan.Terminates C l ∧ Plan.Terminates C r)) :
     Equiv C (.filter (.setOp .union true l r) e) (.setOp .union true (.filter l e) (.filter r e)) := by
-  intro M _ ρ
+  intro M hM ρ
   have hF : ∀ b : Bag D s, (evalBagFilter b fun x => (evalE M (.row x ρ) e).map truthOf).Nonempty :=
     fun b => evalBagFilter_nonempty b fun x => evalE_map_truthOf_nonempty M (.row x ρ) e
+  have hL : .diverge ∈ eval M ρ l → ∀ br, .ok br ∈ eval M ρ r →
+      .err ∉ evalBagFilter br fun x => (evalE M (.row x ρ) e).map truthOf := by
+    intro hdl _ _
+    rcases hcond with hef | ⟨htl, _⟩
+    · exact error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (hef M hM (.row x ρ))
+    · exact absurd hdl (htl M hM ρ)
+  have hR : .diverge ∈ eval M ρ r → ∀ bl, .ok bl ∈ eval M ρ l →
+      .err ∉ evalBagFilter bl fun x => (evalE M (.row x ρ) e).map truthOf := by
+    intro hdr _ _
+    rcases hcond with hef | ⟨_, htr⟩
+    · exact error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (hef M hM (.row x ρ))
+    · exact absurd hdr (htr M hM ρ)
   simp only [Outcomes.Rel, eval, ↓reduceIte, Outcomes.bind_both, Outcomes.bind_pure,
-    Outcomes.both_bind_bind _ (eval_nonempty M ρ r) hF hF]
+    Outcomes.both_bind_bind _ (eval_nonempty M ρ r) hF hF hL hR]
   congr 1; funext bl br
   exact (evalBagFilter_add bl br fun x => evalE_map_truthOf_nonempty M (.row x ρ) e).symm
 
@@ -195,10 +212,12 @@ theorem filterSplit_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
   unfold filterSplit at h
   split at h
   · rename_i p₀ a b
-    cases h
-    by_cases hb : b.errorFree = true
-    · simp only [hb]; exact filter_split_equiv p₀ a b (Expr.errorFree_sound hb)
-    · simp only [hb]; exact filter_split p₀ a b
+    split at h
+    · rename_i hb; cases h
+      exact filter_split_equiv p₀ a b (Expr.errorFree_sound hb)
+        (Expr.terminates_sound (b.errorFree_terminates hb))
+    · obtain ⟨hbt, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      exact filter_split p₀ a b (Expr.terminates_sound hbt)
   · cases h
 
 /-- Soundness of `filterMerge`. -/
@@ -207,8 +226,10 @@ theorem filterMerge_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
     Rel g C p q := by
   unfold filterMerge at h
   split at h
-  · obtain ⟨hb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    exact filter_merge _ _ _ (Expr.errorFree_sound hb)
+  · rename_i p₀ a b
+    obtain ⟨hb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    exact filter_merge p₀ a b (Expr.errorFree_sound hb)
+      (Expr.terminates_sound (b.errorFree_terminates hb))
   · cases h
 
 /-- Soundness of `filterComm`. -/
@@ -218,12 +239,17 @@ theorem filterComm_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
   unfold filterComm at h
   split at h
   · rename_i p₀ a b
-    obtain ⟨hb, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    by_cases ha : a.errorFree = true
-    · simp only [ha]
-      exact filter_comm_equiv p₀ a b (Expr.errorFree_sound ha) (Expr.errorFree_sound hb)
-    · simp only [ha]
-      exact filter_comm p₀ a b (Expr.errorFree_sound hb)
+    split at h
+    · rename_i hb
+      split at h
+      · rename_i ha; cases h
+        exact filter_comm_equiv p₀ a b
+          (Expr.errorFree_sound ha) (Expr.terminates_sound (a.errorFree_terminates ha))
+          (Expr.errorFree_sound hb) (Expr.terminates_sound (b.errorFree_terminates hb))
+      · obtain ⟨hat, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        exact filter_comm p₀ a b (Expr.terminates_sound hat)
+          (Expr.errorFree_sound hb) (Expr.terminates_sound (b.errorFree_terminates hb))
+    · cases h
   · cases h
 
 /-- Soundness of `filterCommSubquery`. -/
@@ -235,7 +261,9 @@ theorem filterCommSubquery_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
   · rename_i p₀ a b
     obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
     simp only [Bool.and_eq_true] at hcond
-    exact filter_comm_equiv p₀ a b (Expr.errorFree_sound hcond.1.2) (Expr.errorFree_sound hcond.2)
+    exact filter_comm_equiv p₀ a b
+      (Expr.errorFree_sound hcond.1.2) (Expr.terminates_sound (a.errorFree_terminates hcond.1.2))
+      (Expr.errorFree_sound hcond.2) (Expr.terminates_sound (b.errorFree_terminates hcond.2))
   · cases h
 
 /-- Soundness of `filterTrue`. -/
@@ -256,11 +284,16 @@ theorem filterFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
   unfold filterFalse at h
   split at h
   · rename_i p₀ e
-    obtain ⟨he, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit he
-    by_cases hp : p₀.errorFree = true
-    · simp only [hp]; exact filter_false_equiv p₀ v hv (Plan.errorFree_sound hp)
-    · simp only [hp]; exact filter_false p₀ v hv
+    split at h
+    · rename_i he
+      obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit he
+      split at h
+      · rename_i hp; cases h
+        exact filter_false_equiv p₀ v hv (Plan.errorFree_sound hp)
+          (Plan.terminates_sound (p₀.errorFree_terminates hp))
+      · obtain ⟨hpt, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+        exact filter_false p₀ v hv (Plan.terminates_sound hpt)
+    · cases h
   · cases h
 
 /-- Soundness of `filterPushUnion`. -/
@@ -269,7 +302,11 @@ theorem filterPushUnion_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
     Rel g C p q := by
   unfold filterPushUnion at h
   split at h
-  · cases h; exact filter_push_union _ _ _
+  · rename_i l r e
+    obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    simp only [Bool.or_eq_true, Bool.and_eq_true] at hcond
+    exact filter_push_union l r e (hcond.imp Expr.errorFree_sound fun ⟨hl, hr⟩ =>
+      ⟨Plan.terminates_sound hl, Plan.terminates_sound hr⟩)
   · cases h
 
 /-! ## Non-vacuity examples -/
@@ -279,21 +316,23 @@ example [LawfulDialect D] (t : Table D) (a : Expr D [.row t.schema] D.boolTy) :
     Equiv []
       (.filter (.scan t) (.and a (.lit (some (D.ofBool true)))))
       (.filter (.filter (.scan t) a) (.lit (some (D.ofBool true)))) :=
-  filter_split_equiv (.scan t) a (.lit (some (D.ofBool true))) (Expr.errorFree_sound rfl)
+  filter_split_equiv (.scan t) a (.lit (some (D.ofBool true)))
+    (Expr.errorFree_sound rfl) (Expr.terminates_sound rfl)
 
-/-- Concrete example: `filter_split` applies unconditionally at `RefinesRemoveErr`. -/
-example [LawfulDialect D] (t : Table D) (a b : Expr D [.row t.schema] D.boolTy) :
+/-- Concrete example: `filter_split` applies at `RefinesRemoveErr` when the second predicate terminates. -/
+example [LawfulDialect D] (t : Table D) (a : Expr D [.row t.schema] D.boolTy) :
     RefinesRemoveErr []
-      (.filter (.scan t) (.and a b))
-      (.filter (.filter (.scan t) a) b) :=
-  filter_split (.scan t) a b
+      (.filter (.scan t) (.and a (.lit (some (D.ofBool true)))))
+      (.filter (.filter (.scan t) a) (.lit (some (D.ofBool true)))) :=
+  filter_split (.scan t) a (.lit (some (D.ofBool true))) (Expr.terminates_sound rfl)
 
 /-- Concrete example: `filter_merge` on a base table with a literal outer predicate. -/
 example [LawfulDialect D] (t : Table D) (a : Expr D [.row t.schema] D.boolTy) :
     Equiv []
       (.filter (.filter (.scan t) a) (.lit (some (D.ofBool true))))
       (.filter (.scan t) (.and a (.lit (some (D.ofBool true))))) :=
-  filter_merge (.scan t) a (.lit (some (D.ofBool true))) (Expr.errorFree_sound rfl)
+  filter_merge (.scan t) a (.lit (some (D.ofBool true)))
+    (Expr.errorFree_sound rfl) (Expr.terminates_sound rfl)
 
 open Examples
 
@@ -304,36 +343,41 @@ example [LawfulDialect D] (t : Table D) :
       (.filter (.filter (.scan t) trueIsNull) (.lit (some (D.ofBool false))))
       (.filter (.filter (.scan t) (.lit (some (D.ofBool false)))) trueIsNull) :=
   filter_comm_equiv (.scan t) trueIsNull (.lit (some (D.ofBool false)))
-    (Expr.errorFree_sound rfl) (Expr.errorFree_sound rfl)
+    (Expr.errorFree_sound rfl) (Expr.terminates_sound rfl)
+    (Expr.errorFree_sound rfl) (Expr.terminates_sound rfl)
 
-/-- Concrete example: `filter_comm` applies with an arbitrary inner predicate. -/
-example [LawfulDialect D] (t : Table D) (a : Expr D [.row t.schema] D.boolTy) :
-    RefinesRemoveErr []
-      (.filter (.filter (.scan t) a) trueIsNull)
-      (.filter (.filter (.scan t) trueIsNull) a) :=
-  filter_comm (.scan t) a trueIsNull (Expr.errorFree_sound rfl)
+/-- Concrete example: `filter_comm` applies with a terminating inner predicate. -/
+example [LawfulDialect D] (t : Table D) :
+    RefinesRemoveErr (Γ := []) []
+      (.filter (.filter (.scan t) (.lit (some (D.ofBool false)))) trueIsNull)
+      (.filter (.filter (.scan t) trueIsNull) (.lit (some (D.ofBool false)))) :=
+  filter_comm (.scan t) (.lit (some (D.ofBool false))) trueIsNull
+    (Expr.terminates_sound rfl) (Expr.errorFree_sound rfl) (Expr.terminates_sound rfl)
 
 /-- Concrete example: `filter_true` on a base table. -/
 example [LawfulDialect D] (t : Table D) :
     Equiv (Γ := []) [] (.filter (.scan t) (.lit (some (D.ofBool true)))) (.scan t) :=
   filter_true (.scan t)
 
-/-- Concrete example: `filter_false_equiv` on a base table, which cannot fail. -/
+/-- Concrete example: `filter_false_equiv` on a base table, which cannot fail or diverge. -/
 example [LawfulDialect D] (t : Table D) :
     Equiv (Γ := []) [] (.filter (.scan t) (.lit none)) (.values .nil) :=
-  filter_false_equiv (.scan t) none nofun (Plan.errorFree_sound rfl)
+  filter_false_equiv (.scan t) none nofun (Plan.errorFree_sound rfl) (Plan.terminates_sound rfl)
 
-/-- Concrete example: `filter_false` applies to any input. -/
-example [LawfulDialect D] {s : Schema D} (p : Plan D [] s) :
-    RefinesRemoveErr [] (.filter p (.lit (some (D.ofBool false)))) (.values .nil) :=
-  filter_false p (some (D.ofBool false)) (by rw [truthOf_ofBool]; exact nofun)
+/-- Concrete example: `filter_false` applies to any terminating input. -/
+example [LawfulDialect D] (t : Table D) :
+    RefinesRemoveErr (Γ := []) [] (.filter (.scan t) (.lit (some (D.ofBool false)))) (.values .nil) :=
+  filter_false (.scan t) (some (D.ofBool false)) (by rw [truthOf_ofBool]; exact nofun)
+    (Plan.terminates_sound rfl)
 
 /-- Concrete example: `filter_push_union` on a base table and a filter of it. -/
-example [LawfulDialect D] (t : Table D) (e : Expr D [.row t.schema] D.boolTy) :
-    Equiv []
-      (.filter (.setOp .union true (.scan t) (.filter (.scan t) (.not e))) e)
-      (.setOp .union true (.filter (.scan t) e) (.filter (.filter (.scan t) (.not e)) e)) :=
-  filter_push_union (.scan t) (.filter (.scan t) (.not e)) e
+example [LawfulDialect D] (t : Table D) :
+    Equiv (Γ := []) []
+      (.filter (.setOp .union true (.scan t) (.filter (.scan t) (.not trueIsNull))) trueIsNull)
+      (.setOp .union true (.filter (.scan t) trueIsNull)
+        (.filter (.filter (.scan t) (.not trueIsNull)) trueIsNull)) :=
+  filter_push_union (.scan t) (.filter (.scan t) (.not trueIsNull)) trueIsNull
+    (Or.inl (Expr.errorFree_sound rfl))
 
 /-- Concrete example (M7.1): `filter_split_equiv` on an error-free opaque UDF predicate. -/
 example [LawfulDialect D] (u : D.Ty) (a : Expr D [.row [u]] D.boolTy) :
@@ -342,7 +386,7 @@ example [LawfulDialect D] (u : D.Ty) (a : Expr D [.row [u]] D.boolTy) :
       { name := "ef_udf", errorFree := true, strict := false, deterministic := true }
     let b : Expr D [.row [u]] D.boolTy := .opaqueOp op (.cons (.var (.here Col.here)) .nil)
     Equiv (Γ := []) [] (.filter (.scan t) (.and a b)) (.filter (.filter (.scan t) a) b) :=
-  filter_split_equiv (.scan ⟨"t", [u]⟩) a _ (Expr.errorFree_sound rfl)
+  filter_split_equiv (.scan ⟨"t", [u]⟩) a _ (Expr.errorFree_sound rfl) (Expr.terminates_sound rfl)
 
 /-! ## `NOT NULL` column `IS NULL` / `IS NOT NULL` elimination -/
 
@@ -438,17 +482,20 @@ private theorem evalE_pure_of_errorFree_det [LawfulDialect D] (M : Model D) {Γ 
     ∃ v : Option (D.Val t), evalE M ρ e = Outcomes.pure v := by
   have hne := evalE_nonempty M ρ e
   have hnf := Expr.errorFree_sound (C := []) hef M (fun _ h => nomatch h) ρ
+  have hnd := Expr.terminates_sound (C := []) (e.errorFree_terminates hef) M (fun _ h => nomatch h) ρ
   have hdt := Expr.deterministic_sound (C := []) hdet M (fun _ h => nomatch h) ρ
   obtain ⟨r, hr⟩ := hne
   cases r with
-  | error u => cases u; exact absurd hr hnf
+  | err => exact absurd hr hnf
+  | diverge => exact absurd hr hnd
   | ok v =>
     refine ⟨v, ?_⟩
     ext x
     constructor
     · intro hx
       cases x with
-      | error u => cases u; exact absurd hx hnf
+      | err => exact absurd hx hnf
+      | diverge => exact absurd hx hnd
       | ok v' => exact hdt hx hr
     · intro hx
       change x = .ok v at hx
@@ -467,7 +514,8 @@ private theorem filterEqEdges_holds [LawfulDialect D] (M : Model D) {Γ : Ctx D}
         D.gkey t va = D.gkey t vb
   | .filter p' e, b, hb, r, hr, ab, hab => by
     simp only [eval] at hb
-    rcases hb with ⟨h, _⟩ | ⟨b₀, hb₀, hflt⟩
+    rcases hb with ⟨h, _⟩ | ⟨h, _⟩ | ⟨b₀, hb₀, hflt⟩
+    · cases h
     · cases h
     · obtain ⟨hr₀, htrue⟩ := mem_of_ok_mem_evalBagFilter hflt r hr
       cases e with
@@ -489,22 +537,22 @@ private theorem filterEqEdges_holds [LawfulDialect D] (M : Model D) {Γ : Ctx D}
               cases va? with
               | none =>
                 simp only [Outcomes.map_pure, truthOf, Option.map_none] at htrue
-                change Except.ok (some true) = Except.ok none at htrue
+                change Outcome.ok (some true) = Outcome.ok none at htrue
                 cases htrue
               | some va =>
                 cases vb? with
                 | none =>
                   simp only [Outcomes.map_pure, truthOf, Option.map_none] at htrue
-                  change Except.ok (some true) = Except.ok none at htrue
+                  change Outcome.ok (some true) = Outcome.ok none at htrue
                   cases htrue
                 | some vb =>
                   simp only [LawfulDialect.eqIsKeyEq_spec t ht va vb, Except.map,
-                    Outcomes.ofExcept] at htrue
-                  change Except.ok (some true) ∈
+                    Outcomes.ofExcept, Outcome.ofExcept] at htrue
+                  change Outcome.ok (some true) ∈
                     (Outcomes.pure (ofTruth (some (decide (D.gkey t va = D.gkey t vb))))).map truthOf at htrue
                   simp only [Outcomes.map_pure, truthOf, ofTruth, Option.map_some,
                     LawfulDialect.toBool_ofBool] at htrue
-                  change Except.ok (some true) = Except.ok (some (decide (D.gkey t va = D.gkey t vb))) at htrue
+                  change Outcome.ok (some true) = Outcome.ok (some (decide (D.gkey t va = D.gkey t vb))) at htrue
                   have hd : decide (D.gkey t va = D.gkey t vb) = true := by
                     injection htrue with h1; injection h1 with h2; exact h2.symm
                   exact ⟨va, vb, hva, hvb, of_decide_eq_true hd⟩
@@ -641,9 +689,9 @@ private theorem eqReachable_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D}
   have hTrans : ∀ e₁ e₂ e₃, P e₁ e₂ → P e₂ e₃ → P e₁ e₃ := by
     rintro e₁ e₂ e₃ ⟨v₁, v₂, h₁, h₂, hk₁⟩ ⟨v₂', v₃, h₂', h₃, hk₂⟩
     have hv : v₂ = v₂' := by
-      have hmem : Except.ok (some v₂) ∈ Outcomes.pure (some v₂') := by
+      have hmem : Outcome.ok (some v₂) ∈ Outcomes.pure (some v₂') := by
         rw [← h₂', h₂]; rfl
-      change Except.ok (some v₂) = Except.ok (some v₂') at hmem
+      change Outcome.ok (some v₂) = Outcome.ok (some v₂') at hmem
       injection hmem with hopt; injection hopt
     subst hv
     exact ⟨v₁, v₃, h₁, h₃, hk₁.trans hk₂⟩
@@ -680,7 +728,7 @@ theorem filterRedundantEq_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
             obtain ⟨vx, vy, hvx, hvy, hk⟩ := eqReachable_eval M ρ ht q hb hr x y hy
             simp only [evalE, hvx, hvy, Outcomes.both_pure_left, Outcomes.bind_pure,
               LawfulDialect.eqIsKeyEq_spec t ht vx vy, hk, decide_true, Except.map,
-              Outcomes.ofExcept]
+              Outcomes.ofExcept, Outcome.ofExcept]
             change (Outcomes.pure (ofTruth (some true))).map truthOf = Outcomes.pure (some true)
             simp only [Outcomes.map_pure, truthOf, ofTruth, Option.map_some,
               LawfulDialect.toBool_ofBool]

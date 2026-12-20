@@ -63,57 +63,62 @@ private theorem ok_eq_zero_of_evalBagFilter_rejects {α : Type} {b out : Multise
   exact Multiset.eq_zero_iff_forall_notMem.mpr fun x hx =>
     hrej x (mem_of_ok_mem_evalBagFilter hout x hx).1 (hpos x hx)
 
-/-- If predicate `p` is total, cannot fail on `b`, and never returns `.ok (some true)`
-on `b`, then `evalBagFilter b p = Outcomes.pure 0`. -/
+/-- If predicate `p` is total, cannot fail or diverge on `b`, and never returns
+`.ok (some true)` on `b`, then `evalBagFilter b p = Outcomes.pure 0`. -/
 private theorem evalBagFilter_eq_pure_zero {α : Type} {b : Multiset α}
     {p : α → Outcomes (Option Bool)}
     (hne : ∀ x, (p x).Nonempty)
-    (hef : ∀ x ∈ b, .error () ∉ p x)
+    (hef : ∀ x ∈ b, .err ∉ p x)
+    (hnd : ∀ x, .diverge ∉ p x)
     (hrej : ∀ x ∈ b, .ok (some true) ∉ p x) :
     evalBagFilter b p = Outcomes.pure 0 := by
-  have hnoerr : .error () ∉ evalBagFilter b p := by
+  have hnoerr : .err ∉ evalBagFilter b p := by
     intro herr
     obtain ⟨x, hx, hxe⟩ := (error_mem_evalBagFilter_iff hne).mp herr
     exact hef x hx hxe
+  have hnodiv : .diverge ∉ evalBagFilter b p := diverge_not_mem_evalBagFilter hnd
   obtain ⟨r, hr⟩ := evalBagFilter_nonempty b hne
   ext o
   simp only [Outcomes.pure, Set.mem_singleton_iff]
   constructor
   · intro ho
     cases o with
-    | error u => cases u; exact absurd ho hnoerr
-    | ok out => exact congrArg Except.ok (ok_eq_zero_of_evalBagFilter_rejects hrej ho)
+    | err => exact absurd ho hnoerr
+    | diverge => exact absurd ho hnodiv
+    | ok out => exact congrArg Outcome.ok (ok_eq_zero_of_evalBagFilter_rejects hrej ho)
   · rintro rfl
     cases r with
-    | error u => cases u; exact absurd hr hnoerr
+    | err => exact absurd hr hnoerr
+    | diverge => exact absurd hr hnodiv
     | ok out =>
       rw [ok_eq_zero_of_evalBagFilter_rejects hrej hr] at hr
       exact hr
 
-/-- Adding a bag `pad` on which `pe` never returns `some true` to `evalBagFilter`
-is unchanged when `pe` is error-free on `pad`, and satisfies `RefinesRemoveErr`
-unconditionally. -/
+/-- Adding a bag `pad` on which `pe` terminates and never returns `some true` to
+`evalBagFilter` is unchanged when `pe` is error-free on `pad`, and satisfies
+`RefinesRemoveErr` unconditionally. -/
 private theorem evalBagFilter_add_reject {α : Type} (main pad : Multiset α)
     {pe : α → Outcomes (Option Bool)}
     (hne : ∀ x, (pe x).Nonempty)
+    (hnd : ∀ x, .diverge ∉ pe x)
     (hrej : ∀ x ∈ pad, .ok (some true) ∉ pe x) :
     Outcomes.Rel .refinesRemoveErr (evalBagFilter (main + pad) pe) (evalBagFilter main pe) ∧
-    ((∀ x ∈ pad, .error () ∉ pe x) → evalBagFilter (main + pad) pe = evalBagFilter main pe) := by
+    ((∀ x ∈ pad, .err ∉ pe x) → evalBagFilter (main + pad) pe = evalBagFilter main pe) := by
   have hadd := evalBagFilter_add main pad hne
   constructor
   · intro hnoerr r hr
     rw [hadd] at hnoerr ⊢
-    have hpad_noerr : .error () ∉ evalBagFilter pad pe := fun herr =>
+    have hpad_noerr : .err ∉ evalBagFilter pad pe := fun herr =>
       hnoerr (Outcomes.error_mem_both_right (evalBagFilter_nonempty main hne) herr)
     have hpad_pure : evalBagFilter pad pe = Outcomes.pure 0 := by
-      have hef : ∀ x ∈ pad, .error () ∉ pe x := fun x hx hxe =>
+      have hef : ∀ x ∈ pad, .err ∉ pe x := fun x hx hxe =>
         hpad_noerr ((error_mem_evalBagFilter_iff hne).mpr ⟨x, hx, hxe⟩)
-      exact evalBagFilter_eq_pure_zero hne hef hrej
+      exact evalBagFilter_eq_pure_zero hne hef hnd hrej
     rw [hpad_pure, Outcomes.both_pure_right]
     simp only [add_zero, Outcomes.bind_pure_self]
     exact hr
   · intro hef
-    rw [hadd, evalBagFilter_eq_pure_zero hne hef hrej, Outcomes.both_pure_right]
+    rw [hadd, evalBagFilter_eq_pure_zero hne hef hnd hrej, Outcomes.both_pure_right]
     simp only [add_zero, Outcomes.bind_pure_self]
 
 /-- Matched rows of one left row `x` against `rs` and its Boolean match row. -/
@@ -256,15 +261,15 @@ private theorem evalPairMatrix_allMatched {a b : Schema D}
 
 /-! ## Laws -/
 
-/-- Narrowing `σ[e](l ⟕[c] r)` to `σ[e](l ⋈[c] r)` when `e` rejects `NULL` on
-some right column (`Col.inr cb`) is an error-removing refinement
-(`RefinesRemoveErr`): unmatched left rows padded with right `NULL`s cannot
-satisfy `e`, though an erroring `e` may fail on a padded row in the `LEFT JOIN`
-(`SPEC.md` §6.5). -/
+/-- Narrowing `σ[e](l ⟕[c] r)` to `σ[e](l ⋈[c] r)` when `e` terminates and
+rejects `NULL` on some right column (`Col.inr cb`) is an error-removing
+refinement (`RefinesRemoveErr`): unmatched left rows padded with right `NULL`s
+cannot satisfy `e`, though an erroring `e` may fail on a padded row in the
+`LEFT JOIN` (`SPEC.md` §6.5). -/
 theorem left_join_to_inner [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
     (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy) {t : D.Ty} (cb : Col b t)
-    (hrej : e.NullRejects C (Col.inr cb)) :
+    (hrej : e.NullRejects C (Col.inr cb)) (hterm : e.Terminates C) :
     RefinesRemoveErr C (.filter (.join .left l r c) e) (.filter (.join .inner l r c) e) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_both]
@@ -288,17 +293,19 @@ theorem left_join_to_inner [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
   refine Outcomes.Rel.bind (Outcomes.Rel.refl _ _) fun grid => ?_
   rw [outerJoinRows_left_split]
   refine (evalBagFilter_add_reject (allMatched ls rs grid : Bag D (a ++ b))
-    (leftPadded b ls grid : Bag D (a ++ b)) hpe_ne fun row hrow htrue => ?_).1
+    (leftPadded b ls grid : Bag D (a ++ b)) hpe_ne
+    (fun row => Outcomes.diverge_not_mem_map (hterm M hM (.row row ρ)))
+    fun row hrow htrue => ?_).1
   obtain ⟨x, rfl⟩ := mem_leftPadded hrow
   obtain ⟨v, hv, htv⟩ := Outcomes.ok_mem_map.mp htrue
   exact hrej M hM ρ (Row.append x (Row.nulls b)) (row_get_append_nulls_inr x cb) v hv htv.symm
 
-/-- When `e` is also error-free, narrowing `σ[e](l ⟕[c] r)` to `σ[e](l ⋈[c] r)`
-is an equivalence (`Equiv`) (`SPEC.md` §6.5). -/
+/-- When `e` is also error-free and terminates, narrowing `σ[e](l ⟕[c] r)` to
+`σ[e](l ⋈[c] r)` is an equivalence (`Equiv`) (`SPEC.md` §6.5). -/
 theorem left_join_to_inner_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
     (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy) {t : D.Ty} (cb : Col b t)
-    (hrej : e.NullRejects C (Col.inr cb)) (hef : e.ErrorFree C) :
+    (hrej : e.NullRejects C (Col.inr cb)) (hef : e.ErrorFree C) (hterm : e.Terminates C) :
     Equiv C (.filter (.join .left l r c) e) (.filter (.join .inner l r c) e) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_both]
@@ -322,19 +329,21 @@ theorem left_join_to_inner_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ
   refine Outcomes.Rel.bind (Outcomes.Rel.refl _ _) fun grid => ?_
   rw [outerJoinRows_left_split]
   exact ((evalBagFilter_add_reject (allMatched ls rs grid : Bag D (a ++ b))
-    (leftPadded b ls grid : Bag D (a ++ b)) hpe_ne fun row hrow htrue => by
+    (leftPadded b ls grid : Bag D (a ++ b)) hpe_ne
+    (fun row => Outcomes.diverge_not_mem_map (hterm M hM (.row row ρ)))
+    fun row hrow htrue => by
       obtain ⟨x, rfl⟩ := mem_leftPadded hrow
       obtain ⟨v, hv, htv⟩ := Outcomes.ok_mem_map.mp htrue
       exact hrej M hM ρ (Row.append x (Row.nulls b)) (row_get_append_nulls_inr x cb) v hv htv.symm
     ).2 fun row _ => Outcomes.error_not_mem_map (hef M hM (.row row ρ))).symm
 
-/-- Narrowing `σ[e](l ⟗[c] r)` to `σ[e](l ⟕[c] r)` when `e` rejects `NULL` on
-some left column (`Col.inl ca`) is an error-removing refinement
-(`RefinesRemoveErr`) (`SPEC.md` §6.5). -/
+/-- Narrowing `σ[e](l ⟗[c] r)` to `σ[e](l ⟕[c] r)` when `e` terminates and
+rejects `NULL` on some left column (`Col.inl ca`) is an error-removing
+refinement (`RefinesRemoveErr`) (`SPEC.md` §6.5). -/
 theorem full_join_to_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
     (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy) {t : D.Ty} (ca : Col a t)
-    (hrej : e.NullRejects C (Col.inl ca)) :
+    (hrej : e.NullRejects C (Col.inl ca)) (hterm : e.Terminates C) :
     RefinesRemoveErr C (.filter (.join .full l r c) e) (.filter (.join .left l r c) e) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_both]
@@ -353,17 +362,19 @@ theorem full_join_to_left [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
   refine Outcomes.Rel.bind (Outcomes.Rel.refl _ _) fun grid => ?_
   rw [outerJoinRows_full_split]
   refine (evalBagFilter_add_reject (outerJoinRows false ls rs grid : Bag D (a ++ b))
-    (rightPadded a rs grid : Bag D (a ++ b)) hpe_ne fun row hrow htrue => ?_).1
+    (rightPadded a rs grid : Bag D (a ++ b)) hpe_ne
+    (fun row => Outcomes.diverge_not_mem_map (hterm M hM (.row row ρ)))
+    fun row hrow htrue => ?_).1
   obtain ⟨y, rfl⟩ := mem_rightPadded hrow
   obtain ⟨v, hv, htv⟩ := Outcomes.ok_mem_map.mp htrue
   exact hrej M hM ρ (Row.append (Row.nulls a) y) (row_get_append_nulls_inl y ca) v hv htv.symm
 
-/-- When `e` is also error-free, narrowing `σ[e](l ⟗[c] r)` to `σ[e](l ⟕[c] r)`
-is an equivalence (`Equiv`) (`SPEC.md` §6.5). -/
+/-- When `e` is also error-free and terminates, narrowing `σ[e](l ⟗[c] r)` to
+`σ[e](l ⟕[c] r)` is an equivalence (`Equiv`) (`SPEC.md` §6.5). -/
 theorem full_join_to_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b)
     (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy) {t : D.Ty} (ca : Col a t)
-    (hrej : e.NullRejects C (Col.inl ca)) (hef : e.ErrorFree C) :
+    (hrej : e.NullRejects C (Col.inl ca)) (hef : e.ErrorFree C) (hterm : e.Terminates C) :
     Equiv C (.filter (.join .full l r c) e) (.filter (.join .left l r c) e) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_both]
@@ -382,7 +393,9 @@ theorem full_join_to_left_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ 
   refine Outcomes.Rel.bind (Outcomes.Rel.refl _ _) fun grid => ?_
   rw [outerJoinRows_full_split]
   exact ((evalBagFilter_add_reject (outerJoinRows false ls rs grid : Bag D (a ++ b))
-    (rightPadded a rs grid : Bag D (a ++ b)) hpe_ne fun row hrow htrue => by
+    (rightPadded a rs grid : Bag D (a ++ b)) hpe_ne
+    (fun row => Outcomes.diverge_not_mem_map (hterm M hM (.row row ρ)))
+    fun row hrow htrue => by
       obtain ⟨y, rfl⟩ := mem_rightPadded hrow
       obtain ⟨v, hv, htv⟩ := Outcomes.ok_mem_map.mp htrue
       exact hrej M hM ρ (Row.append (Row.nulls a) y) (row_get_append_nulls_inl y ca) v hv htv.symm
@@ -405,15 +418,13 @@ theorem leftJoinToInner_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
         split at h
         · rename_i hrej
           obtain ⟨_, cb, hcb⟩ := exists_of_cols_anyP hrej
-          cases h
-          cases hef : e.errorFree with
-          | true =>
-            simp only [↓reduceIte]
+          split at h
+          · rename_i hef; cases h
             exact left_join_to_inner_equiv l r c e cb (Expr.nullRejects_sound hcb)
-              (Expr.errorFree_sound hef)
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
+              (Expr.errorFree_sound hef) (Expr.terminates_sound (e.errorFree_terminates hef))
+          · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
             exact left_join_to_inner l r c e cb (Expr.nullRejects_sound hcb)
+              (Expr.terminates_sound ht)
         · cases h
       | inner | full | semi | anti | antiNA | mark | mark2 | single => cases h
     | scan _ | values _ | filter _ _ | project _ _ | distinct _ | setOp _ _ _ _
@@ -438,15 +449,13 @@ theorem fullJoinToLeft_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : C
         split at h
         · rename_i hrej
           obtain ⟨_, ca, hca⟩ := exists_of_cols_anyP hrej
-          cases h
-          cases hef : e.errorFree with
-          | true =>
-            simp only [↓reduceIte]
+          split at h
+          · rename_i hef; cases h
             exact full_join_to_left_equiv l r c e ca (Expr.nullRejects_sound hca)
-              (Expr.errorFree_sound hef)
-          | false =>
-            simp only [Bool.false_eq_true, ↓reduceIte]
+              (Expr.errorFree_sound hef) (Expr.terminates_sound (e.errorFree_terminates hef))
+          · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
             exact full_join_to_left l r c e ca (Expr.nullRejects_sound hca)
+              (Expr.terminates_sound ht)
         · cases h
       | inner | left | semi | anti | antiNA | mark | mark2 | single => cases h
     | scan _ | values _ | filter _ _ | project _ _ | distinct _ | setOp _ _ _ _
@@ -469,5 +478,6 @@ example [LawfulDialect D] (t : D.Ty) :
       (.filter (.join .left (.scan l) (.scan r) (.lit (some (D.ofBool true)))) e)
       (.filter (.join .inner (.scan l) (.scan r) (.lit (some (D.ofBool true)))) e) :=
   left_join_to_inner_equiv _ _ _ _ .here (Expr.nullRejects_sound rfl) (Expr.errorFree_sound rfl)
+    (Expr.terminates_sound rfl)
 
 end Sqlemma

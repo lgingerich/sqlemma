@@ -1,5 +1,6 @@
 module
 
+public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.Subst
 public import Sqlemma.Rewrite.Rule
 
@@ -155,14 +156,18 @@ def subqueryToDepJoin : Rule D
   | _, _, .project p es =>
     match Exprs.extractSub es with
     | some ⟨_, sub, es'⟩ =>
-      (p.withSubColumn sub).map fun p' => (.project p' (es'.rename Ren.merge), .equiv)
+      if sub.terminates then
+        (p.withSubColumn sub).map fun p' => (.project p' (es'.rename Ren.merge), .equiv)
+      else none
     | none => none
   | _, _, .filter (s := s) p e =>
     match Expr.extractSub e with
     | some ⟨u, sub, e'⟩ =>
-      (p.withSubColumn sub).map fun p' =>
-        (.project (.filter p' (e'.rename Ren.merge))
-          (Exprs.ofCols ((Cols.id s).map (Col.inl (b := [u])))), .equiv)
+      if sub.terminates then
+        (p.withSubColumn sub).map fun p' =>
+          (.project (.filter p' (e'.rename Ren.merge))
+            (Exprs.ofCols ((Cols.id s).map (Col.inl (b := [u])))), .equiv)
+      else none
     | none => none
   | _, _, _ => none
 

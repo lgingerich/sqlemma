@@ -1,5 +1,6 @@
 module
 
+public import Sqlemma.Analyses.Static
 public import Sqlemma.Core.Subst
 public import Sqlemma.Rewrite.Rule
 
@@ -10,8 +11,10 @@ Computable rewrite rules for recursive relation bindings (`Plan.letRec`,
 `SPEC.md` §12 M6.3). Soundness proofs live in `Laws/LetRec.lean`.
 
 * `letRecUnused`: `letRec all base step body → body'` when
-  `body.strengthen = some body'` (`.refinesRemoveErr`; never `.equiv`, because
-  the recursive fixpoint may diverge even when `base` and `step` are error-free).
+  `body.strengthen = some body'` and the binding is statically terminating
+  (empty `VALUES` base or empty `VALUES` step with terminating base; `.equiv`
+  when error-free, `.refinesRemoveErr` when terminating; refuses potentially
+  diverging bindings).
 * `letRecEmptyBase`: `letRec all (values .nil) step body → letRel (values .nil) body`
   (`.equiv`).
 * `letRecEmptyStep`: `letRec all base (values .nil) body → letRel (if all then base else distinct base) body`
@@ -29,14 +32,22 @@ namespace Sqlemma
 variable {D : Dialect}
 
 /-- Eliminate a dead recursive binding `letRec all base step body → body'` when
-`body` does not mention the bound relation (`body.strengthen = some body'`).
-Always certifies `.refinesRemoveErr`, never `.equiv`, because the recursive
-fixpoint may diverge even when `base` and `step` are error-free
-(`letRecUnused_sound`). -/
+`body` does not mention the bound relation (`body.strengthen = some body'`) and
+the recursive binding is statically guaranteed to terminate (empty `VALUES` base
+or empty `VALUES` step with terminating base). Certifies `.equiv` when error-free
+and `.refinesRemoveErr` when terminating; returns `none` when the recursive
+fixpoint may diverge (`letRecUnused_sound`). -/
 def letRecUnused : Rule D
-  | _, _, .letRec _ _ _ body =>
+  | _, _, .letRec _ base step body =>
     match body.strengthen with
-    | some body' => some (body', .refinesRemoveErr)
+    | some body' =>
+      match base, step with
+      | .values .nil, _ => some (body', .equiv)
+      | _, .values .nil =>
+        if base.errorFree then some (body', .equiv)
+        else if base.terminates then some (body', .refinesRemoveErr)
+        else none
+      | _, _ => none
     | none => none
   | _, _, _ => none
 

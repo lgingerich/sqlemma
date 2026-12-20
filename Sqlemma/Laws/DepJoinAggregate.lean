@@ -64,8 +64,8 @@ theorem evalAggCall_zero [LawfulDialect D] (env : D.Env) {s : Schema D} {r : D.T
       · rintro rfl
         exact ⟨[], rfl, List.Pairwise.nil, rfl⟩
   ext o
-  simp only [evalAggCall, hf, hargs, exists_eq_left, LawfulDialect.evalAgg_nil, Outcomes.pure,
-    Set.mem_ofPred_eq, Set.mem_singleton_iff]
+  simp only [evalAggCall, hf, hargs, exists_eq_left, LawfulDialect.evalAgg_nil, Outcome.ofExcept,
+    Outcomes.pure, Set.mem_ofPred_eq, Set.mem_singleton_iff]
 
 /-- Aggregate calls on no rows have one outcome, their values on no rows. -/
 theorem evalAggCalls_zero [LawfulDialect D] (env : D.Env) {s : Schema D} :
@@ -258,8 +258,8 @@ theorem evalPerLeftRow_inner_trueCond {a b : Schema D} (bl : Bag D a)
     Outcomes.pure (Multiset.map _ (↑ys : Multiset (Row D b)))
   rw [Multiset.map_coe, Multiset.map_coe]
   change Outcomes.ofExcept _ = _
-  simp [DepKind.joinRows, Outcomes.ofExcept, Outcomes.pure, Except.map, pure, Except.pure,
-    List.filter_map, Function.comp_def, List.map_map]
+  simp [DepKind.joinRows, Outcomes.ofExcept, Outcome.ofExcept, Outcomes.pure, Except.map, pure,
+    Except.pure, List.filter_map, Function.comp_def, List.map_map]
 
 /-! ## Grouping a dependent join by its left row -/
 
@@ -509,11 +509,13 @@ private def perRow [LawfulDialect D] (M : Model D) {Γ : Ctx D} {a b as : Schema
   (eval M (.row x ρ) p).bind fun B => (evalAggCalls M.env aggs B).map (Row.append x)
 
 /-- The body of `aggregateOverDomain`, with the left input bound to rows `xs` without
-repeated keys, gives each left row its own evaluation (`perRow`). -/
+repeated keys, gives each left row its own evaluation (`perRow`), when `p` does not
+diverge while `aggs` errors. -/
 private theorem eval_aggregateBody [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     {a b as : Schema D} (ρ : Valuation D Γ) (p : Plan D (.row a :: Γ) b) (aggs : AggCalls D b as)
     (xs : List (Row D a))
-    (hnd : ((xs : Bag D a).map Row.key).Nodup) :
+    (hnd : ((xs : Bag D a).map Row.key).Nodup)
+    (hcond : (∃ x, .diverge ∈ eval M (.row x ρ) p) → ∀ B, .err ∉ evalAggCalls M.env aggs B) :
     eval M (.rel xs ρ) (.project (.join .left (.relRef .here) (aggregateOverDomain.grouped p aggs)
         aggregateOverDomain.rejoinCond)
       (Exprs.prependCols ((Cols.id a).map Col.inl)
@@ -591,7 +593,13 @@ private theorem eval_aggregateBody [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     rw [← hQfst, evalPerLeftRow_rejoin M (.rel xs ρ) hQnd, Outcomes.bind_pure, evalBagMap_map,
       evalBagMap_congr fun w _ => evalEs_rejoinOut M (.rel xs ρ) aggs w.1 w.2, evalBagMap_pure]
   -- One evaluation per left row: its bag of `p`, then the calls on it.
-  · rw [← Outcomes.map_bind, evalBagMap_bind Dom hf hh, map_evalBagMap]
+  · rw [← Outcomes.map_bind, evalBagMap_bind Dom hf hh (fun ⟨x, hx⟩ z => by
+        simp only [h]
+        split
+        · exact Outcomes.error_not_mem_pure _
+        · exact Outcomes.error_not_mem_map (hcond ⟨x, by
+            obtain ⟨r, hr, hrm⟩ := hx; cases r <;> cases hrm; exact hr⟩ z.2)),
+      map_evalBagMap]
     refine evalBagMap_congr fun x _ => ?_
     simp only [f, perRow, Outcomes.bind_map, Outcomes.map_bind]
     congr 1; funext B
@@ -613,10 +621,16 @@ grouping key (a left row with a duplicate would share its group, and be counted
 twice in it); no two left rows then share a group, so no `keyIsId` is needed. -/
 theorem depJoin_aggregate [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
     {a b as : Schema D} (l : Plan D Γ a) (p : Plan D (.row a :: Γ) b) (aggs : AggCalls D b as)
-    (hu : Plan.UniqueKeys C l (Cols.id a)) :
+    (hu : Plan.UniqueKeys C l (Cols.id a))
+    (hcond : Plan.Terminates C p ∨ AggCalls.ErrorFree aggs) :
     Equiv C (.depJoin .inner l (.aggregate p .scalar aggs) .trueLit)
       (aggregateOverDomain l p aggs) := by
   intro M hM ρ
+  have hcond' : (∃ x, .diverge ∈ eval M (.row x ρ) p) → ∀ B, .err ∉ evalAggCalls M.env aggs B := by
+    rintro ⟨x, hx⟩ B
+    rcases hcond with ht | hef
+    · exact absurd hx (ht M hM (.row x ρ))
+    · exact hef M.env B
   show ((eval M ρ l).bind fun bl => overLists bl fun xs => eval M (.rel xs ρ)
       (.project (.join .left (.relRef .here) (aggregateOverDomain.grouped p aggs)
         aggregateOverDomain.rejoinCond)
@@ -639,11 +653,11 @@ theorem depJoin_aggregate [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx 
     ext r
     simp only [overLists, Set.mem_ofPred_eq]
     constructor <;> rintro ⟨xs, hxs, hr⟩ <;> refine ⟨xs, hxs, ?_⟩
-    · rwa [eval_aggregateBody M ρ p aggs xs (hxs ▸ hnd), hxs] at hr
-    · rwa [eval_aggregateBody M ρ p aggs xs (hxs ▸ hnd), hxs]
+    · rwa [eval_aggregateBody M ρ p aggs xs (hxs ▸ hnd) hcond', hxs] at hr
+    · rwa [eval_aggregateBody M ρ p aggs xs (hxs ▸ hnd) hcond', hxs]
   rw [hover, overLists_eq bl fun _ => evalBagMap bl (perRow M ρ p aggs)]
   -- The original: the same evaluation per left row, each as a one-row bag.
-  have hcond : (fun (x : Row D a) (y : Row D ([] ++ as)) =>
+  have hcond_true : (fun (x : Row D a) (y : Row D ([] ++ as)) =>
       (evalE M (.row (Row.append x y) ρ) (Expr.trueLit : Expr D _ D.boolTy)).map truthOf) =
       fun _ _ => Outcomes.pure (some true) := by
     funext x y
@@ -653,7 +667,7 @@ theorem depJoin_aggregate [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx 
     fun x => by
       simp only [eval, perRow, Outcomes.map_bind, Outcomes.map_map]
       rfl
-  rw [hcond, evalPerLeftRow_inner_trueCond]
+  rw [hcond_true, evalPerLeftRow_inner_trueCond]
   simp only [hx]
   rw [← map_evalBagMap, Outcomes.map_map]
   refine ((Outcomes.map_congr_mem fun m _ => ?_).trans (Outcomes.map_id _)).symm
@@ -676,8 +690,12 @@ theorem depJoinAggregate_sound [LawfulDialect D] {C : List (Constraint D)} {Γ :
           · rename_i hc
             cases h
             simp only [Bool.and_eq_true] at hc
-            obtain rfl := Expr.eq_lit_of_boolLit? (of_decide_eq_true hc.1)
-            exact depJoin_aggregate C l p aggs (Plan.uniqueKeys_sound hc.2)
+            obtain rfl := Expr.eq_lit_of_boolLit? (of_decide_eq_true hc.1.1)
+            rcases Bool.or_eq_true_iff.mp hc.2 with ht | hef
+            · exact depJoin_aggregate C l p aggs (Plan.uniqueKeys_sound hc.1.2)
+                (Or.inl (Plan.terminates_sound ht))
+            · exact depJoin_aggregate C l p aggs (Plan.uniqueKeys_sound hc.1.2)
+                (Or.inr (AggCalls.errorFree_sound hef))
           · cases h
         | keys cols => simp only [depJoinAggregate, depJoinAggregate.ofGroup, reduceCtorEq] at h
       | _ => cases h
@@ -696,6 +714,6 @@ example [LawfulDialect D] (u : D.Ty) (t₂ : Table D) {as : Schema D}
     Equiv (Γ := []) []
       (.depJoin .inner (.distinct (.scan ⟨"t₁", [u]⟩)) (.aggregate (.scan t₂) .scalar aggs) .trueLit)
       (aggregateOverDomain (.distinct (.scan ⟨"t₁", [u]⟩)) (.scan t₂) aggs) :=
-  depJoin_aggregate [] _ _ aggs (Plan.uniqueKeys_sound rfl)
+  depJoin_aggregate [] _ _ aggs (Plan.uniqueKeys_sound rfl) (Or.inl (Plan.terminates_sound rfl))
 
 end Sqlemma

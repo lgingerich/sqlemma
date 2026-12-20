@@ -192,7 +192,7 @@ def rules : List (RuleEntry D) :=
   , .plan "windowEmpty" [.equiv] windowEmpty [emptyWindows]
   , .plan "projectDropWindow" [.equiv, .refinesRemoveErr] projectDropWindow [projectedWindows]
   , .plan "filterPushWindow" [.equiv, .refinesRemoveErr] filterPushWindow [filteredWindows]
-  , .plan "letRecUnused" [.refinesRemoveErr] letRecUnused [letRecUnuseds]
+  , .plan "letRecUnused" [.equiv, .refinesRemoveErr] letRecUnused [letRecUnuseds]
   , .plan "letRecEmptyBase" [.equiv] letRecEmptyBase [letRecEmptyBases]
   , .plan "letRecEmptyStep" [.equiv] letRecEmptyStep [letRecEmptySteps]
   , .plan "filterPushLetRec" [.equiv] filterPushLetRec [filteredLetRecs]

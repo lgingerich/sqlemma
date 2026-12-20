@@ -372,7 +372,8 @@ structure Model (D : Dialect) where
   -- all with default values so existing `Model` constructions need not supply them.
 
 abbrev Bag (s : Schema D) := Multiset (Row D s)
-abbrev Outcomes (α : Type) := Set (Except Unit α)
+inductive Outcome (α : Type) where | ok (val : α) | err | diverge
+abbrev Outcomes (α : Type) := Set (Outcome α)
 
 noncomputable def eval  (M : Model D) : Plan D Γ s → Valuation Γ → Outcomes (Bag s)
 noncomputable def evalE (M : Model D) : Expr D Γ t → Valuation Γ → Outcomes (Option (D.Val t))
@@ -381,10 +382,10 @@ noncomputable def evalQ (M : Model D) : Query D params out → Row D params → 
 
 - `Valuation Γ` assigns a row to each row frame and a bag to each relation variable. Both `DB` and the relation frames of `Valuation` hold lists, read as bags (a `Multiset` is a quotient of `List`), so `exec` and `eval` share one database and one valuation type.
 - `M ⊨ C` says the database satisfies a list of constraints (not-null, unique, primary key, foreign key).
-- Each outcome is either `error ()` or a result. A set with more than one element means implementation-defined choice.
+- Each outcome is `Outcome.ok val` (a successful result), `Outcome.err` (a SQL runtime error such as division by zero or cardinality violation), or `Outcome.diverge` (non-termination of a recursive `letRec` fixpoint). Separating `diverge` from `err` ensures that `RefinesRemoveErr` (§6.5) permits removing SQL runtime errors without licensing the replacement of a non-terminating query by an arbitrary terminating one. A set with more than one element means implementation-defined choice.
 - `eval` is set-valued from M1 so its type never changes, although every Core plan has exactly one outcome when `gkey` is injective. A Core query can have several: ties in its ordering.
 - **Totality** is a theorem: `eval` is never empty.
-- `Model` is a structure with default-valued `interpOp` and `interpPlan` fields (M7.1), so interpretations of uninterpreted pure (side-effect-free) scalar and relational operators extend `Model` without changing any law signature. Every `Model` satisfies totality (`interpOp_nonempty`, `interpPlan_nonempty`) and the declared flags on `OpaqueOp`/`OpaquePlan` (`errorFree` → `.error () ∉ ...`; `strict` → `Row.hasNull xs = true → interpOp op xs = Outcomes.pure none`; `deterministic` → `∃ r, ... = {r}`). Because `Outcomes` models pure non-deterministic choice rather than mutable state or probability distributions, callers with stateful/side-effectful operators must either keep them outside `sqlemma` or declare `errorFree = false, deterministic = false` and run only at `Guarantee.equiv` (and `andSelf`/`orSelf`/`coalesceSelf` additionally require `a.deterministic` so volatile expressions like `random() > 0.5 AND random() > 0.5` are never collapsed). In `exec`, encountering an opaque operator returns `.error .opaqueOp` (mapped to `unsupported "opaque operator"` in `Runner/Handler.lean` and skipped by the falsifier).
+- `Model` is a structure with default-valued `interpOp` and `interpPlan` fields (M7.1), so interpretations of uninterpreted pure (side-effect-free) scalar and relational operators extend `Model` without changing any law signature. Every `Model` satisfies totality (`interpOp_nonempty`, `interpPlan_nonempty`), termination (`interpOp_terminates`, `interpPlan_terminates` — opaque operators are total terminating SQL operators, never diverging recursive queries), and the declared flags on `OpaqueOp`/`OpaquePlan` (`errorFree` → `.err ∉ ...`; `strict` → `Row.hasNull xs = true → interpOp op xs = Outcomes.pure none`; `deterministic` → `∃ r, ... = {r}`). Because `Outcomes` models pure non-deterministic choice rather than mutable state or probability distributions, callers with stateful/side-effectful operators must either keep them outside `sqlemma` or declare `errorFree = false, deterministic = false` and run only at `Guarantee.equiv` (and `andSelf`/`orSelf`/`coalesceSelf` additionally require `a.deterministic` so volatile expressions like `random() > 0.5 AND random() > 0.5` are never collapsed). In `exec`, encountering an opaque operator returns `.error .opaqueOp` (mapped to `unsupported "opaque operator"` in `Runner/Handler.lean` and skipped by the falsifier).
 
 ### 6.2 Sources of choice
 
@@ -396,21 +397,21 @@ Expressions are deterministic except through the subqueries they contain. Choice
 - window functions (`window`) when a partition's `orderBy` keys do not totally order the partition
 - `scalar` in `anyRow` mode
 
-### 6.3 Errors
+### 6.3 Errors and divergence
 
-There is one error value.
+There is one SQL runtime error value (`Outcome.err`) and one non-termination value (`Outcome.diverge`).
 
-- **Operators absorb errors.** A plan operator evaluates all its children and all its expressions on all the rows they apply to, and yields `error ()` if any evaluation does.
-- **`and`, `or` evaluate both operands**; the result is an error if either is, and otherwise the Kleene value. Operand order is irrelevant.
+- **Operators absorb errors and divergence.** A plan operator evaluates all its children and all its expressions on all the rows they apply to: in sequential composition (`Outcomes.bind`), `.err` yields `.err` and `.diverge` yields `.diverge`; in simultaneous binary composition (`Outcomes.both`), `.err` takes precedence over `.diverge` (so `both {.err} {.diverge} = {.err}`), and `.diverge` paired with `.ok` or `.diverge` yields `.diverge`.
+- **`and`, `or` evaluate both operands**; the result is `.err` if either is, else `.diverge` if either is, and otherwise the Kleene value. Operand order is irrelevant.
 - **`ite c a b`** evaluates `c`, then `a` if `c` is true and `b` otherwise (including `NULL`).
 - **`coalesce a b`** evaluates `a`, and `b` only if `a` is `NULL`.
 - **`call`** evaluates every argument.
 - **`quant`** evaluates its predicate on every row of the subquery.
-- **A subquery expression** (`scalar`, `quant`) evaluates its plan every time the expression is evaluated: once per row of the operator that holds it, so not at all over an empty input, and the error of its plan is the expression's. (`execQ` computes a subquery that does not read its row once, which gives the same result; §12.)
+- **A subquery expression** (`scalar`, `quant`) evaluates its plan every time the expression is evaluated: once per row of the operator that holds it, so not at all over an empty input, and any error or divergence of its plan is the expression's. (`execQ` computes a subquery that does not read its row once, which gives the same result; §12.)
 - **Joins** evaluate the condition on every pair, including for `semi` and `anti`.
 - **A `depJoin`** evaluates its right side once per left row, so not at all when the left is empty. A `join` of any kind evaluates its right side once, even when the left is empty.
-- **`letRel b body`** evaluates `b` once, even when `body` never reads it, and its error is the plan's.
-- **`letRec all base step body`** evaluates `base` (deduplicating when `all = false`), iterates `step` over the working table until empty (with `exec` returning `.outOfFuel` → `tooLarge` if recursion fuel is exhausted), and evaluates `body` with the accumulated bag; any error in `base`, a reached `step` iteration, or `body` is the plan's.
+- **`letRel b body`** evaluates `b` once, even when `body` never reads it, and any error or divergence of `b` is the plan's.
+- **`letRec all base step body`** evaluates `base` (deduplicating when `all = false`), iterates `step` over the working table until empty (yielding `Outcome.diverge` whenever an infinite non-empty working-table trace `Diverges` exists, with `exec` returning `.outOfFuel` → `tooLarge` if recursion fuel is exhausted), and evaluates `body` with the accumulated bag; any error or divergence in `base`, a reached `step` iteration, or `body` is the plan's.
 
 This is the most error-prone reading SQL permits at run time. An engine that short-circuits `AND`, stops a semi-join at the first match, or skips dead rows is an error-removing refinement of it. A query that needs a guaranteed guard uses `CASE`.
 
@@ -459,11 +460,11 @@ All three are stated for plans of the same context and schema, under constraints
 |---|---|---|
 | `Equiv` | `O₂ = O₁` | Indistinguishable |
 | `Refines` | `O₂ ⊆ O₁` | The rewrite may narrow implementation-defined choice |
-| `RefinesRemoveErr` | `error ∉ O₁ → O₂ ⊆ O₁` | If the original cannot fail, the rewrite cannot fail and returns one of its results. If the original can fail, the rewrite is unconstrained |
+| `RefinesRemoveErr` | `.err ∉ O₁ → O₂ ⊆ O₁` | If the original cannot raise a SQL runtime error, the rewrite cannot error and returns one of its outcomes (preserving `.diverge` — a diverging query without `.err` cannot be replaced by a terminating one). If the original can raise `.err`, the rewrite is unconstrained |
 
 Each relation implies the next, each is reflexive and transitive, and each is a congruence for every constructor (`Laws/Congruence.lean`). A chain of rules therefore satisfies the weakest relation used in it.
 
-**Every law is stated at the strongest relation that holds.** A law that is `Equiv` only under a side condition is stated twice: once with the condition at `Equiv`, once without it at the weaker relation. Every law that relies on expression determinism states `Expr.Deterministic` or `Exprs.Deterministic` explicitly, and its rule discharges it with the `deterministic` analysis on expressions (§7): since M3.1 an expression can hold a subquery, and `scalar .anyRow` over two rows has two outcomes.
+**Every law is stated at the strongest relation that holds.** A law that is `Equiv` only under a side condition is stated twice: once with the condition at `Equiv`, once without it at the weaker relation. Laws that drop an operand or subplan (such as `filter_false`, `limit_zero`, `join_false`, `and_false`, `or_true`, `ite_self`, `isNull_notNull`, `letRel_unused`, `letRec_unused`, `except_self`, `intersect_empty`, `except_empty_left`), or that move a potentially diverging computation past a potentially erroring one, require `Terminates` on the dropped/reordered operand even at `RefinesRemoveErr` so non-terminating `letRec` queries are never silently discarded or turned into different outcomes (counterexample `divergingPlan_not_refinesRemoveErr_empty` in `Tests/M6Rewrite.lean`). Every law that relies on expression determinism states `Expr.Deterministic` or `Exprs.Deterministic` explicitly, and its rule discharges it with the `deterministic` analysis on expressions (§7): since M3.1 an expression can hold a subquery, and `scalar .anyRow` over two rows has two outcomes.
 
 **Expected classification of common rewrites.** These are predictions to be confirmed or corrected by proof. `ErrorFree` is the analysis of §7.
 
@@ -543,11 +544,12 @@ Each analysis is a computable function with a soundness theorem against `eval`. 
 
 | Analysis | Soundness statement | Stage |
 |---|---|---|
-| `errorFree e` / `errorFree p` | No evaluation yields `error ()` | M1 |
+| `errorFree e` / `errorFree p` | No evaluation yields `.err` (and implies `terminates`) | M1 |
+| `terminates e` / `terminates p` | No evaluation yields `.diverge` (every non-recursive plan terminates; `letRec` terminates statically when `base = values .nil` or `step = values .nil` with terminating `base` and `body`) | M6.3 |
 | `notNull p i` | Column `i` is never `NULL` | M1 |
 | `nullRejects e i` | `e` is not `TRUE` when column `i` is `NULL` | M1 |
 | `respectsKeys e` | `e` gives key-equal results on key-equal inputs | M1 |
-| `deterministic e` / `deterministic p` | The outcome set is a singleton | M1 (extended in M2; on expressions in M3.1) |
+| `deterministic e` / `deterministic p` | The outcome set is a singleton (and implies `terminates`) | M1 (extended in M2; on expressions in M3.1) |
 | `uniqueKeys p ks` | No two rows of `p` agree on `ks` by key equality | M2 |
 | `funcDeps p lhs rhs` | Rows agreeing on `lhs` agree on `rhs` | M2 |
 | `atMostOneRow p` | `p` returns zero or one row | M2 |
@@ -595,7 +597,7 @@ abbrev Rule (D : Dialect) := ∀ {Γ : Ctx D} {s : Schema D}, Plan D Γ s → Op
 - A catalog entry is a name and a `Rule` (which itself emits its certified `Guarantee`). `applyAt : Path → Rule D → Plan D Γ s → Applied q g | NoMatch | BadPath` applies a rule at one node; soundness follows from congruence. One theorem, `catalog_sound`, states that every entry satisfies the `Guarantee` it emits.
 - `normalize (level : Guarantee) (fuel : Nat)` applies catalog rules whose emitted guarantee is at or above `level`, in phases: simplify; decorrelate; split and push filters; merge and prune projections; simplify. It returns the plan and a trace of rules applied.
 - **Theorem (`normalize_sound`):** the output is related to the input by the chosen relation.
-- `checkEquiv p q` normalizes both and compares; `checkEquivWithTrace` (`Sqlemma/EquivSearch.lean`, `Sqlemma/EquivSearchSound.lean`) extends it with a bounded bidirectional (meet-in-the-middle) search over the `.equiv` reordering and algebraic rules (`filterComm`, `filterIntoJoin`, `joinComm`, `joinAssocRight`, `joinAssocLeft`, `projectPullJoinLeft`, `projectPullJoinRight`, `unionComm`, `unionDistinctComm`, `intersectComm`, `andComm`, `orComm`, `andSwap`, `orSwap`, `eqComm`, `notDistinctComm`, `limitNoneZero`, `limitPushUnionAll`), certifying the discovered meeting plan by replaying both traces through `verifyTrace` (`checkEquivWithTrace_sound`). Both answer `Equal` or `Unknown`, never `Different`.
+- `checkEquiv p q` normalizes both and compares; `checkEquivWithTrace` (`Sqlemma/EquivSearch.lean`, `Sqlemma/EquivSearchSound.lean`) extends it with a bounded bidirectional (meet-in-the-middle) search over the `.equiv` reordering and algebraic rules (`filterComm`, `filterIntoJoin`, `joinComm`, `joinAssocRight`, `joinAssocLeft`, `projectPullJoinLeft`, `projectPullJoinRight`, `unionComm`, `unionDistinctComm`, `intersectComm`, `andComm`, `orComm`, `andSwap`, `orSwap`, `eqComm`, `notDistinctComm`, `limitPushUnionAll` — intentionally excluding `limitNoneZero` to match `normalize` and preserve top-level `ORDER BY` without `LIMIT`), certifying the discovered meeting plan by replaying both traces through `verifyTrace` (`checkEquivWithTrace_sound`). Both answer `Equal` or `Unknown`, never `Different`.
 
 ---
 

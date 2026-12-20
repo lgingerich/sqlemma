@@ -69,15 +69,17 @@ theorem eval_project_ofCols (M : Model D) {Γ : Ctx D} {s ts : Schema D}
   rw [hfun]
   ext res
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨b, hb, hr⟩)
-    · exact ⟨.error (), herr, rfl⟩
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, hb, hr⟩)
+    · exact ⟨.err, herr, rfl⟩
+    · exact ⟨.diverge, hdiv, rfl⟩
     · simp only [Outcomes.pure, Set.mem_singleton_iff] at hr
       subst hr
       exact ⟨.ok b, hb, rfl⟩
   · rintro ⟨x, hx, rfl⟩
     cases x with
-    | error u => cases u; exact Or.inl ⟨rfl, hx⟩
-    | ok b => exact Or.inr ⟨b, hx, rfl⟩
+    | err => exact Or.inl ⟨rfl, hx⟩
+    | diverge => exact Or.inr (Or.inl ⟨rfl, hx⟩)
+    | ok b => exact Or.inr (Or.inr ⟨b, hx, rfl⟩)
 
 /-! ## Truth values of a predicate over a row frame -/
 
@@ -115,29 +117,51 @@ theorem evalE_map_truthOf_subsingleton (M : Model D) {Γ : Ctx D}
 
 /-- The truth values of a predicate that cannot fail do not include a failure. -/
 theorem error_not_mem_map_truthOf {M : Model D} {Γ : Ctx D} {ρ : Valuation D Γ}
-    {e : Expr D Γ D.boolTy} (he : .error () ∉ evalE M ρ e) :
-    .error () ∉ (evalE M ρ e).map truthOf :=
+    {e : Expr D Γ D.boolTy} (he : .err ∉ evalE M ρ e) :
+    .err ∉ (evalE M ρ e).map truthOf :=
   Outcomes.error_not_mem_map he
+
+/-- The truth values of a predicate that terminates do not include divergence. -/
+theorem diverge_not_mem_map_truthOf {M : Model D} {Γ : Ctx D} {ρ : Valuation D Γ}
+    {e : Expr D Γ D.boolTy} (he : .diverge ∉ evalE M ρ e) :
+    .diverge ∉ (evalE M ρ e).map truthOf :=
+  Outcomes.diverge_not_mem_map he
 
 /-- A deterministic reading `f` of a predicate that cannot fail on some row never
 fails there. -/
 theorem det_ne_error {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D Γ}
-    {c : Expr D (.row s :: Γ) D.boolTy} {f : Row D s → Except Unit (Option Bool)}
+    {c : Expr D (.row s :: Γ) D.boolTy} {f : Row D s → Outcome (Option Bool)}
     (hf : ∀ r, (evalE M (.row r ρ) c).map truthOf = {f r})
-    (herr : ∀ r, .error () ∉ evalE M (.row r ρ) c) (r : Row D s) :
-    f r ≠ .error () := by
+    (herr : ∀ r, .err ∉ evalE M (.row r ρ) c) (r : Row D s) :
+    f r ≠ .err := by
   intro he
-  have hmem : .error () ∈ (evalE M (.row r ρ) c).map truthOf := by rw [hf r, he]; rfl
+  have hmem : .err ∈ (evalE M (.row r ρ) c).map truthOf := by rw [hf r, he]; rfl
   rcases hmem with ⟨x, hx, hxe⟩
   cases x with
-  | error u => cases u; exact herr r hx
+  | err => exact herr r hx
+  | diverge => cases hxe
   | ok _ => cases hxe
+
+/-- A deterministic reading `f` of a predicate that terminates on some row never
+diverges there. -/
+theorem det_ne_diverge {M : Model D} {Γ : Ctx D} {s : Schema D} {ρ : Valuation D Γ}
+    {c : Expr D (.row s :: Γ) D.boolTy} {f : Row D s → Outcome (Option Bool)}
+    (hf : ∀ r, (evalE M (.row r ρ) c).map truthOf = {f r})
+    (hdiv : ∀ r, .diverge ∉ evalE M (.row r ρ) c) (r : Row D s) :
+    f r ≠ .diverge := by
+  intro hd
+  have hmem : .diverge ∈ (evalE M (.row r ρ) c).map truthOf := by rw [hf r, hd]; rfl
+  rcases hmem with ⟨x, hx, hxd⟩
+  cases x with
+  | err => cases hxd
+  | diverge => exact hdiv r hx
+  | ok _ => cases hxd
 
 /-- A deterministic predicate over a row frame reads as a function of the row. -/
 theorem exists_det_truthOf [LawfulDialect D] (M : Model D) {Γ : Ctx D} {s : Schema D} (ρ : Valuation D Γ)
     (e : Expr D (.row s :: Γ) D.boolTy)
     (hdet : ∀ r, (evalE M (.row r ρ) e).Subsingleton) :
-    ∃ f : Row D s → Except Unit (Option Bool),
+    ∃ f : Row D s → Outcome (Option Bool),
       ∀ r, (evalE M (.row r ρ) e).map truthOf = {f r} :=
   exists_det_of_nonempty_subsingleton (fun r => evalE_map_truthOf_nonempty M (.row r ρ) e)
     (fun r => evalE_map_truthOf_subsingleton M (.row r ρ) (hdet r))

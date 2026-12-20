@@ -242,12 +242,31 @@ private def emptyStepRec : Plan P [] [.int] :=
 #guard (normalize [] .equiv 20 emptyStepRec).1 = scanA
 #guard checkEquiv [] 20 emptyStepRec scanA = .equal
 
--- Dead `letRec` stays at `.equiv` (fixpoint may diverge) and drops at `.refinesRemoveErr`.
+-- Potentially diverging dead `letRec` stays at both `.equiv` and `.refinesRemoveErr`
+-- (dropping a diverging CTE is not even `.refinesRemoveErr` now that `.diverge` is distinct from `.err`).
 private def deadRec : Plan P [] [.int] :=
   .letRec true scanA (.relRef .here) (scanB.rename (Ren.weaken (D := P) [] (.rel [.int])))
 
 #guard (normalize [] .equiv 20 deadRec).1 = deadRec
-#guard (normalize [] .refinesRemoveErr 20 deadRec).1 = scanB
+#guard (normalize [] .refinesRemoveErr 20 deadRec).1 = deadRec
+
+-- Terminating dead `letRec` with a failing base collapses to `letRel` at `.equiv`
+-- (keeping the failing base) and drops to `scanB` at `.refinesRemoveErr`.
+private def deadRecFailing : Plan P [] [.int] :=
+  .letRec true
+    (.filter scanA (.eq (.call .div (.cons (intLit 1) (.cons (intLit 0) .nil))) (intLit 1)))
+    (.values .nil)
+    (scanB.rename (Ren.weaken (D := P) [] (.rel [.int])))
+
+#guard (normalize [] .equiv 20 deadRecFailing).1 != scanB
+#guard (normalize [] .refinesRemoveErr 20 deadRecFailing).1 = scanB
+
+-- `checkEquivWithTrace` does not apply `limitNoneZero` (`LIMIT ALL OFFSET 0` is not in `equivSearchRules`,
+-- so a plan with `ORDER BY` + `LIMIT ALL OFFSET 0` is not collapsed into the bare input by search).
+private def orderedLimitNoneZero : Plan P [] [.int] :=
+  .limit scanA [⟨.int, .here, false, false⟩] none 0
+
+#guard (checkEquivWithTrace [] 20 orderedLimitNoneZero scanA).result = .unknown
 
 /-! ## Bidirectional equivalence search (`checkEquivWithTrace`) -/
 

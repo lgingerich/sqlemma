@@ -348,7 +348,8 @@ is a full `Equiv` (whereas in `Postgres` it is only `RefinesRemoveErr`). -/
 example : Equiv (Γ := []) []
     (.filter (.scan floatTable) (.and xPos invGtTwo))
     (.filter (.filter (.scan floatTable) xPos) invGtTwo) :=
-  filter_split_equiv (.scan floatTable) xPos invGtTwo (Expr.errorFree_sound rfl)
+  filter_split_equiv (.scan floatTable) xPos invGtTwo
+    (Expr.errorFree_sound rfl) (Expr.terminates_sound rfl)
 
 /-- Concrete example of `normalize_sound` on `DataFusion` at `.equiv` guarantee level. -/
 example : Rel .equiv (Γ := []) []

@@ -82,40 +82,49 @@ theorem Row.eq_of_key_eq [LawfulDialect D] : {s : Schema D} →
 
 private theorem agree_refl {α κ : Type} (key : α → κ) (o : Outcomes α) :
     Outcomes.AgreeUpTo (fun a a' => key a = key a') o o :=
-  ⟨id, fun a ha => ⟨a, ha, rfl⟩⟩
+  ⟨id, id, fun a ha => ⟨a, ha, rfl⟩⟩
 
 private theorem agree_pure {α : Type} {R : α → α → Prop} {a a' : α} (h : R a a') :
     Outcomes.AgreeUpTo R (Outcomes.pure a) (Outcomes.pure a') :=
-  ⟨fun herr => absurd herr (Outcomes.error_not_mem_pure a), fun b hb =>
-    ⟨a', rfl, by cases Outcomes.ok_mem_pure.mp hb; exact h⟩⟩
+  ⟨fun herr => absurd herr (Outcomes.error_not_mem_pure a),
+   fun hdiv => absurd hdiv (Outcomes.diverge_not_mem_pure a),
+   fun b hb => ⟨a', rfl, by cases Outcomes.ok_mem_pure.mp hb; exact h⟩⟩
 
 private theorem agree_bind {α β : Type} {R : α → α → Prop} {S : β → β → Prop}
     {o o' : Outcomes α} {f f' : α → Outcomes β} (ho : Outcomes.AgreeUpTo R o o')
     (hf : ∀ a a', R a a' → Outcomes.AgreeUpTo S (f a) (f' a')) :
     Outcomes.AgreeUpTo S (o.bind f) (o'.bind f') := by
-  constructor
-  · rintro (⟨_, herr⟩ | ⟨a, ha, herr⟩)
+  refine ⟨?_, ?_, ?_⟩
+  · rintro (⟨_, herr⟩ | ⟨hdiv, _⟩ | ⟨a, ha, herr⟩)
     · exact Or.inl ⟨rfl, ho.1 herr⟩
-    · obtain ⟨a', ha', hR⟩ := ho.2 a ha
-      exact Or.inr ⟨a', ha', (hf a a' hR).1 herr⟩
+    · cases hdiv
+    · obtain ⟨a', ha', hR⟩ := ho.2.2 a ha
+      exact Or.inr (Or.inr ⟨a', ha', (hf a a' hR).1 herr⟩)
+  · rintro (⟨herr, _⟩ | ⟨_, hdiv⟩ | ⟨a, ha, hdiv⟩)
+    · cases herr
+    · exact Or.inr (Or.inl ⟨rfl, ho.2.1 hdiv⟩)
+    · obtain ⟨a', ha', hR⟩ := ho.2.2 a ha
+      exact Or.inr (Or.inr ⟨a', ha', (hf a a' hR).2.1 hdiv⟩)
   · intro b hb
     obtain ⟨a, ha, hb⟩ := Outcomes.ok_mem_bind.mp hb
-    obtain ⟨a', ha', hR⟩ := ho.2 a ha
-    obtain ⟨b', hb', hS⟩ := (hf a a' hR).2 b hb
+    obtain ⟨a', ha', hR⟩ := ho.2.2 a ha
+    obtain ⟨b', hb', hS⟩ := (hf a a' hR).2.2 b hb
     exact ⟨b', Outcomes.ok_mem_bind.mpr ⟨a', ha', hb'⟩, hS⟩
 
 /-- An outcome set that matches a nonempty one is nonempty, with an error for
-an error and a related value for a value. -/
+an error, divergence for divergence, and a related value for a value. -/
 private theorem agree_exists {α : Type} {R : α → α → Prop} {o o' : Outcomes α}
-    (ho : Outcomes.AgreeUpTo R o o') {r : Except Unit α} (hr : r ∈ o) :
+    (ho : Outcomes.AgreeUpTo R o o') {r : Outcome α} (hr : r ∈ o) :
     ∃ r' ∈ o', match r, r' with
       | .ok a, .ok a' => R a a'
-      | .error _, .error _ => True
+      | .err, .err => True
+      | .diverge, .diverge => True
       | _, _ => False := by
   cases r with
-  | error u => cases u; exact ⟨.error (), ho.1 hr, trivial⟩
+  | err => exact ⟨.err, ho.1 hr, trivial⟩
+  | diverge => exact ⟨.diverge, ho.2.1 hr, trivial⟩
   | ok a =>
-    obtain ⟨a', ha', hR⟩ := ho.2 a hr
+    obtain ⟨a', ha', hR⟩ := ho.2.2 a hr
     exact ⟨.ok a', ha', hR⟩
 
 private theorem agree_both {α β γ : Type} {R₁ : α → α → Prop} {R₂ : β → β → Prop}
@@ -124,18 +133,24 @@ private theorem agree_both {α β γ : Type} {R₁ : α → α → Prop} {R₂ :
     (hy : Outcomes.AgreeUpTo R₂ oy oy')
     (hg : ∀ a a' b b', R₁ a a' → R₂ b b' → Outcomes.AgreeUpTo S (g a b) (g' a' b')) :
     Outcomes.AgreeUpTo S (Outcomes.both ox oy g) (Outcomes.both ox' oy' g') := by
-  constructor
+  refine ⟨?_, ?_, ?_⟩
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     obtain ⟨rx', hrx', hRx⟩ := agree_exists hx hrx
     obtain ⟨ry', hry', hRy⟩ := agree_exists hy hry
     refine ⟨rx', hrx', ry', hry', ?_⟩
     cases rx <;> cases rx' <;> cases ry <;> cases ry' <;>
-      first | exact absurd hRx id | exact absurd hRy id | rfl | exact (hg _ _ _ _ hRx hRy).1 hm
+      first | exact absurd hRx id | exact absurd hRy id | rfl | exact (hg _ _ _ _ hRx hRy).1 hm | cases hm
+  · rintro ⟨rx, hrx, ry, hry, hm⟩
+    obtain ⟨rx', hrx', hRx⟩ := agree_exists hx hrx
+    obtain ⟨ry', hry', hRy⟩ := agree_exists hy hry
+    refine ⟨rx', hrx', ry', hry', ?_⟩
+    cases rx <;> cases rx' <;> cases ry <;> cases ry' <;>
+      first | exact absurd hRx id | exact absurd hRy id | rfl | exact (hg _ _ _ _ hRx hRy).2.1 hm | cases hm
   · intro c hc
     obtain ⟨a, b, ha, hb, hc⟩ := Outcomes.ok_mem_both.mp hc
-    obtain ⟨a', ha', hRa⟩ := hx.2 a ha
-    obtain ⟨b', hb', hRb⟩ := hy.2 b hb
-    obtain ⟨c', hc', hS⟩ := (hg a a' b b' hRa hRb).2 c hc
+    obtain ⟨a', ha', hRa⟩ := hx.2.2 a ha
+    obtain ⟨b', hb', hRb⟩ := hy.2.2 b hb
+    obtain ⟨c', hc', hS⟩ := (hg a a' b b' hRa hRb).2.2 c hc
     exact ⟨c', Outcomes.ok_mem_both.mpr ⟨a', b', ha', hb', hc'⟩, hS⟩
 
 /-! ## Soundness of `respectsKeys` -/
@@ -354,17 +369,17 @@ private theorem evalAggCall_subsingleton [LawfulDialect D] (env : D.Env) {s : Sc
     obtain ⟨l₁, hl₁, _, rfl⟩ := hxs₁
     obtain ⟨l₂, hl₂, _, rfl⟩ := hxs₂
     have hperm : l₁.Perm l₂ := Multiset.coe_eq_coe.mp (hl₁.trans hl₂.symm)
-    exact LawfulDialect.aggPermInvariant_spec c.op h.1 env _ _ (hperm.map _)
+    exact congrArg Outcome.ofExcept (LawfulDialect.aggPermInvariant_spec c.op h.1 env _ _ (hperm.map _))
   | true =>
     simp only [hd, ↓reduceIte, Set.mem_ofPred_eq] at hxs₁ hxs₂
     have hkey : c.args.all D.keyIsId = true := h.2.resolve_left (by rw [hd]; decide)
     obtain ⟨l₁, _, _, hrep₁, rfl⟩ := hxs₁
     obtain ⟨l₂, _, _, hrep₂, rfl⟩ := hxs₂
     have hsub := distinctOutcomes_subsingleton hkey ((aggFilterBag c.filter grp).map (·.select c.argCols))
-    have heq := Except.ok.inj (hsub ⟨_, hrep₁, rfl⟩ ⟨_, hrep₂, rfl⟩)
+    have heq := Outcome.ok.inj (hsub ⟨_, hrep₁, rfl⟩ ⟨_, hrep₂, rfl⟩)
     have hperm : (l₁.map (·.select c.argCols)).Perm (l₂.map (·.select c.argCols)) :=
       Multiset.coe_eq_coe.mp heq
-    exact LawfulDialect.aggPermInvariant_spec c.op h.1 env _ _ hperm
+    exact congrArg Outcome.ofExcept (LawfulDialect.aggPermInvariant_spec c.op h.1 env _ _ hperm)
 
 private theorem evalAggCalls_subsingleton [LawfulDialect D] (env : D.Env) {s : Schema D} :
     {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →

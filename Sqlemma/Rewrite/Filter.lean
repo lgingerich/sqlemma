@@ -25,11 +25,14 @@ namespace Sqlemma
 variable {D : Dialect}
 
 /-- Split a conjunctive filter `σ[a ∧ b](p)` into `σ[b](σ[a](p))`. Certifies
-`.equiv` when `b` is statically error-free, and `.refinesRemoveErr` otherwise
-(`filterSplit_sound`), since rows rejected by `a` no longer evaluate `b`. -/
+`.equiv` when `b` is statically error-free, `.refinesRemoveErr` when `b` is
+statically terminating, and returns `none` otherwise (`filterSplit_sound`),
+since rows rejected by `a` no longer evaluate `b`. -/
 def filterSplit : Rule D
   | _, _, .filter p (.and a b) =>
-    some (.filter (.filter p a) b, if b.errorFree then .equiv else .refinesRemoveErr)
+    if b.errorFree then some (.filter (.filter p a) b, .equiv)
+    else if b.terminates then some (.filter (.filter p a) b, .refinesRemoveErr)
+    else none
   | _, _, _ => none
 
 /-- Merge stacked filters `σ[b](σ[a](p))` into `σ[a ∧ b](p)` when the outer
@@ -46,12 +49,14 @@ def filterMerge : Rule D
 /-- Commute stacked filters `σ[b](σ[a](p))` into `σ[a](σ[b](p))` when `b`, the
 predicate that moves inward and is then evaluated on every row of `p`, is
 statically error-free. Certifies `.equiv` when `a` is statically error-free too,
-and `.refinesRemoveErr` otherwise (`filterComm_sound`): `a` is now evaluated
-only on the rows `b` keeps. -/
+`.refinesRemoveErr` when `a` is statically terminating, and returns `none`
+otherwise (`filterComm_sound`): `a` is now evaluated only on the rows `b` keeps. -/
 def filterComm : Rule D
   | _, _, .filter (.filter p a) b =>
     if b.errorFree then
-      some (.filter (.filter p b) a, if a.errorFree then .equiv else .refinesRemoveErr)
+      if a.errorFree then some (.filter (.filter p b) a, .equiv)
+      else if a.terminates then some (.filter (.filter p b) a, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 
@@ -97,23 +102,28 @@ def filterTrue : Rule D
 
 /-- Replace a filter whose predicate is the literal `FALSE` or `NULL` by the empty
 `values`: `σ[FALSE](p) → ∅`. Certifies `.equiv` when `p` is statically
-error-free, and `.refinesRemoveErr` otherwise (`filterFalse_sound`): `p` is no
-longer evaluated, so an error in `p` is removed. -/
+error-free, `.refinesRemoveErr` when `p` is statically terminating, and returns
+`none` otherwise (`filterFalse_sound`): `p` is no longer evaluated. -/
 def filterFalse : Rule D
   | _, _, .filter p e =>
     if e.isRejectLit then
-      some (.values .nil, if p.errorFree then .equiv else .refinesRemoveErr)
+      if p.errorFree then some (.values .nil, .equiv)
+      else if p.terminates then some (.values .nil, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 
 /-! ## Through `UNION ALL` -/
 
 /-- Push a filter into both inputs of a `UNION ALL`:
-`σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)`. Certifies `.equiv` (`filterPushUnion_sound`).
+`σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)` when `e` is statically error-free or both
+branches statically terminate. Certifies `.equiv` (`filterPushUnion_sound`).
 `UNION` without `ALL` is out of stage (`SPEC.md` §2) and does not match. -/
 def filterPushUnion : Rule D
   | _, _, .filter (.setOp .union true l r) e =>
-    some (.setOp .union true (.filter l e) (.filter r e), .equiv)
+    if e.errorFree || (l.terminates && r.terminates) then
+      some (.setOp .union true (.filter l e) (.filter r e), .equiv)
+    else none
   | _, _, _ => none
 
 /-! ## Into and through an inner join -/
@@ -138,8 +148,11 @@ def filterPushJoinLeft : Rule D
     match e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
     | some e' =>
       if e'.errorFree then
-        some (.join .inner (.filter l e') r c,
-          if c.errorFree && e'.deterministic then .equiv else .refinesRemoveErr)
+        if c.errorFree && e'.deterministic then
+          some (.join .inner (.filter l e') r c, .equiv)
+        else if c.terminates then
+          some (.join .inner (.filter l e') r c, .refinesRemoveErr)
+        else none
       else none
     | none => none
   | _, _, _ => none
@@ -147,15 +160,18 @@ def filterPushJoinLeft : Rule D
 /-- Push a filter that reads only the right input below an inner join:
 `σ[e](l ⋈[c] r) → l ⋈[c] σ[e'](r)`, where `e'` is `e` over the right schema,
 when `e'` is statically error-free. Certifies `.equiv` when `c` is statically
-error-free too and `e'` statically deterministic, and `.refinesRemoveErr`
-otherwise (`filterPushJoinRight_sound`). -/
+error-free too and `e'` statically deterministic, `.refinesRemoveErr` when `c`
+is statically terminating, and returns `none` otherwise (`filterPushJoinRight_sound`). -/
 def filterPushJoinRight : Rule D
   | _, _, .filter (.join .inner (a := a) (b := b) l r c) e =>
     match e.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b))) with
     | some e' =>
       if e'.errorFree then
-        some (.join .inner l (.filter r e') c,
-          if c.errorFree && e'.deterministic then .equiv else .refinesRemoveErr)
+        if c.errorFree && e'.deterministic then
+          some (.join .inner l (.filter r e') c, .equiv)
+        else if c.terminates then
+          some (.join .inner l (.filter r e') c, .refinesRemoveErr)
+        else none
       else none
     | none => none
   | _, _, _ => none
@@ -192,8 +208,11 @@ def filterPushLeftJoinLeft : Rule D
     match e.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b))) with
     | some e' =>
       if e'.errorFree then
-        some (.join .left (.filter l e') r c,
-          if c.errorFree && e'.deterministic then .equiv else .refinesRemoveErr)
+        if c.errorFree && e'.deterministic then
+          some (.join .left (.filter l e') r c, .equiv)
+        else if c.terminates then
+          some (.join .left (.filter l e') r c, .refinesRemoveErr)
+        else none
       else none
     | none => none
   | _, _, _ => none
@@ -201,18 +220,24 @@ def filterPushLeftJoinLeft : Rule D
 /-- Push a filter below a semi-join or anti-join on its left input:
 `σ[e](l ⋉[c] r) → σ[e](l) ⋉[c] r` and `σ[e](l ▷[c] r) → σ[e](l) ▷[c] r`,
 when `e` is statically error-free. Certifies `.equiv` when `c` is statically
-error-free too and `e` statically deterministic, and `.refinesRemoveErr`
-otherwise (`filterPushSemiAntiLeft_sound`). -/
+error-free too and `e` statically deterministic, `.refinesRemoveErr` when `c`
+is statically terminating, and returns `none` otherwise (`filterPushSemiAntiLeft_sound`). -/
 def filterPushSemiAntiLeft : Rule D
   | _, _, .filter (.join .semi l r c) e =>
     if e.errorFree then
-      some (.join .semi (.filter l e) r c,
-        if c.errorFree && e.deterministic then .equiv else .refinesRemoveErr)
+      if c.errorFree && e.deterministic then
+        some (.join .semi (.filter l e) r c, .equiv)
+      else if c.terminates then
+        some (.join .semi (.filter l e) r c, .refinesRemoveErr)
+      else none
     else none
   | _, _, .filter (.join .anti l r c) e =>
     if e.errorFree then
-      some (.join .anti (.filter l e) r c,
-        if c.errorFree && e.deterministic then .equiv else .refinesRemoveErr)
+      if c.errorFree && e.deterministic then
+        some (.join .anti (.filter l e) r c, .equiv)
+      else if c.terminates then
+        some (.join .anti (.filter l e) r c, .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 

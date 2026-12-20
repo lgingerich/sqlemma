@@ -162,7 +162,7 @@ private theorem evalWinPart_nonempty [LawfulDialect D] (env : D.Env) {s : Schema
     (evalWinPart env call part).Nonempty := by
   let le : Nat × Row D s → Nat × Row D s → Bool :=
     fun a b => cmpRows call.orderBy a.2 b.2 != .gt
-  refine ⟨evalWinPartition env call (part.mergeSort le), part.mergeSort le, ?_, ?_, rfl⟩
+  refine ⟨Outcome.ofExcept (evalWinPartition env call (part.mergeSort le)), part.mergeSort le, ?_, ?_, rfl⟩
   · exact Multiset.coe_eq_coe.mpr (List.mergeSort_perm part le)
   · have hpw : (part.mergeSort le).Pairwise (fun a b => le a b = true) :=
       List.pairwise_mergeSort (le := le)
@@ -174,6 +174,27 @@ private theorem evalWinPart_nonempty [LawfulDialect D] (env : D.Env) {s : Schema
     exact hpw.imp fun h => by
       simp only [le, bne_iff_ne, ne_eq] at h
       exact h
+
+private theorem diverge_not_mem_evalWinPart (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (part : List (Nat × Row D s)) :
+    .diverge ∉ evalWinPart env call part := by
+  rintro ⟨sorted, _, _, h⟩
+  cases h1 : evalWinPartition env call sorted <;>
+    simp only [Outcome.ofExcept, h1, reduceCtorEq] at h
+
+private theorem diverge_not_mem_evalWinCall (env : D.Env) {s : Schema D} {ret : D.Ty}
+    (call : WinCall D s ret) (indexed : List (Nat × Row D s)) :
+    .diverge ∉ evalWinCall env call indexed :=
+  Outcomes.diverge_not_mem_map
+    (diverge_not_mem_evalListMap (fun _ => diverge_not_mem_evalWinPart env call _) _)
+
+private theorem diverge_not_mem_evalWinCalls (env : D.Env) {s : Schema D}
+    (indexed : List (Nat × Row D s)) :
+    {ws : Schema D} → (calls : WinCalls D s ws) → .diverge ∉ evalWinCalls env indexed calls
+  | _, .nil => Outcomes.diverge_not_mem_pure _
+  | _, .cons c cs =>
+    Outcomes.diverge_not_mem_both (diverge_not_mem_evalWinCall env c indexed)
+      (diverge_not_mem_evalWinCalls env indexed cs) (fun _ _ _ _ => Outcomes.diverge_not_mem_pure _)
 
 private theorem evalWinCall_nonempty [LawfulDialect D] (env : D.Env) {s : Schema D} {ret : D.Ty}
     (call : WinCall D s ret) (indexed : List (Nat × Row D s)) :
@@ -409,17 +430,19 @@ private theorem project_drop_window_rel [LawfulDialect D] {C : List (Constraint 
     ext o
     simp only [Outcomes.bind, Set.mem_ofPred_eq]
     constructor
-    · rintro (⟨rfl, herr⟩ | ⟨wrows, hwrows, ho⟩)
+    · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨wrows, hwrows, ho⟩)
       · exact Or.inl ⟨rfl, herr⟩
+      · exact Or.inr (Or.inl ⟨rfl, hdiv⟩)
       · have hlen := length_of_ok_mem_evalWinCalls hwrows
         rw [enumRows_length] at hlen
         rw [hbag xs wrows hxs hlen] at ho
-        exact Or.inr ⟨wrows, hwrows, ho⟩
-    · rintro (⟨rfl, herr⟩ | ⟨wrows, hwrows, ho⟩)
+        exact Or.inr (Or.inr ⟨wrows, hwrows, ho⟩)
+    · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨wrows, hwrows, ho⟩)
       · exact Or.inl ⟨rfl, herr⟩
+      · exact Or.inr (Or.inl ⟨rfl, hdiv⟩)
       · have hlen := length_of_ok_mem_evalWinCalls hwrows
         rw [enumRows_length] at hlen
-        refine Or.inr ⟨wrows, hwrows, ?_⟩
+        refine Or.inr (Or.inr ⟨wrows, hwrows, ?_⟩)
         rw [hbag xs wrows hxs hlen]
         exact ho
   have hlhs : (overLists b fun xs =>
@@ -438,10 +461,12 @@ private theorem project_drop_window_rel [LawfulDialect D] {C : List (Constraint 
   have hne : (overLists b fun xs => evalWinCalls M.env (enumRows xs) calls).Nonempty := by
     obtain ⟨r, hr⟩ := evalWinCalls_nonempty M.env (enumRows b.toList) calls
     exact ⟨r, b.toList, Multiset.coe_toList b, hr⟩
+  have hnd : .diverge ∉ overLists b fun xs => evalWinCalls M.env (enumRows xs) calls :=
+    diverge_not_mem_overLists fun xs => diverge_not_mem_evalWinCalls M.env (enumRows xs) calls
   refine Outcomes.Rel.of_eq_of_err
-    (F := .error () ∈ overLists b fun xs => evalWinCalls M.env (enumRows xs) calls) ?_ ?_ ?_
+    (F := .err ∈ overLists b fun xs => evalWinCalls M.env (enumRows xs) calls) ?_ ?_ ?_
   · intro hnoerr
-    exact (Outcomes.bind_const hne hnoerr).symm
+    exact (Outcomes.bind_const hne hnoerr hnd).symm
   · intro herr
     exact Or.inl ⟨rfl, herr⟩
   · rcases hg with rfl | ⟨rfl, hcalls⟩
@@ -550,7 +575,7 @@ private theorem ok_mem_evalListMap_iff {α β : Type} {f : α → Outcomes β} :
     ∀ {xs : List α} {ys : List β},
       .ok ys ∈ evalListMap xs f ↔ List.Forall₂ (fun x y => .ok y ∈ f x) xs ys
   | [], ys => by
-    simp only [evalListMap, Outcomes.pure, Set.mem_singleton_iff, Except.ok.injEq,
+    simp only [evalListMap, Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq,
       List.forall₂_nil_left_iff]
   | x :: xs, ys => by
     simp only [evalListMap]
@@ -566,7 +591,7 @@ private theorem ok_mem_evalListMap_iff {α β : Type} {f : α → Outcomes β} :
 
 private theorem error_mem_evalListMap_iff {α β : Type} {f : α → Outcomes β} :
     ∀ {xs : List α}, (∀ x ∈ xs, (f x).Nonempty) →
-      (.error () ∈ evalListMap xs f ↔ ∃ x ∈ xs, .error () ∈ f x)
+      (.err ∈ evalListMap xs f ↔ ∃ x ∈ xs, .err ∈ f x)
   | [], _ => by
     simp only [evalListMap, Outcomes.pure, Set.mem_singleton_iff, reduceCtorEq, List.not_mem_nil,
       false_and, exists_false]
@@ -585,14 +610,22 @@ private theorem error_mem_evalListMap_iff {α β : Type} {f : α → Outcomes β
     · intro herr
       obtain ⟨o₁, ho₁, o₂, ho₂, hm⟩ := herr
       cases o₁ with
-      | error u => cases u; exact ⟨x, List.mem_cons_self, ho₁⟩
-      | ok _ =>
+      | err => exact ⟨x, List.mem_cons_self, ho₁⟩
+      | diverge =>
         cases o₂ with
-        | error u =>
-          cases u
+        | err =>
           obtain ⟨z, hz, hze⟩ := (error_mem_evalListMap_iff fun w hw =>
             hne w (List.mem_cons_of_mem _ hw)).mp ho₂
           exact ⟨z, List.mem_cons_of_mem _ hz, hze⟩
+        | diverge => cases hm
+        | ok _ => cases hm
+      | ok _ =>
+        cases o₂ with
+        | err =>
+          obtain ⟨z, hz, hze⟩ := (error_mem_evalListMap_iff fun w hw =>
+            hne w (List.mem_cons_of_mem _ hw)).mp ho₂
+          exact ⟨z, List.mem_cons_of_mem _ hz, hze⟩
+        | diverge => cases hm
         | ok _ => cases hm
     · rintro ⟨z, hz, hze⟩
       rcases List.mem_cons.mp hz with rfl | hz'
@@ -764,7 +797,11 @@ private theorem fst_mem_of_ok_mem_evalWinPart {env : D.Env} {s : Schema D} {ret 
     {out : List (Nat × Option (D.Val ret))} (h : .ok out ∈ evalWinPart env call part) :
     ∀ p ∈ out, p.1 ∈ part.map Prod.fst := by
   obtain ⟨sorted, hperm, _, heq⟩ := h
-  have hfst := evalWinPartition_evalRuns_fst_mem env call sorted 0 0 _ out heq.symm
+  have hok : evalWinPartition env call sorted = .ok out := by
+    cases hx : evalWinPartition env call sorted with
+    | error _ => rw [hx] at heq; cases heq
+    | ok v => rw [hx] at heq; simp only [Outcome.ofExcept, Outcome.ok.injEq] at heq; rw [heq]
+  have hfst := evalWinPartition_evalRuns_fst_mem env call sorted 0 0 _ out hok
   rw [groupPeerRuns_flatten] at hfst
   intro p hp
   have hp1 : p.1 ∈ sorted.map Prod.fst := by
@@ -784,16 +821,20 @@ private theorem evalWinPart_map_fst (env : D.Env) {s : Schema D} {ret : D.Ty}
     obtain ⟨orig, rfl, horig_perm⟩ :=
       (congrFun (congrFun (List.eq_map_comp_perm (Prod.map φ id)) sorted) part).mpr
         (Multiset.coe_eq_coe.mp hperm)
-    refine ⟨evalWinPartition env call orig, ⟨orig, Multiset.coe_eq_coe.mpr horig_perm, ?_, rfl⟩, ?_⟩
+    refine ⟨Outcome.ofExcept (evalWinPartition env call orig),
+      ⟨orig, Multiset.coe_eq_coe.mpr horig_perm, ?_, rfl⟩, ?_⟩
     · have hpw' : (orig.map (Prod.map φ id)).Pairwise (fun a b => cmpRows call.orderBy a.2 b.2 ≠ .gt) := hpw
       rw [List.pairwise_map] at hpw'
       exact hpw'
-    · exact evalWinPartition_map_fst env call orig φ
+    · rw [evalWinPartition_map_fst]
+      cases evalWinPartition env call orig <;> rfl
   · rintro ⟨o', ⟨orig, horig_perm, hpw, rfl⟩, rfl⟩
-    refine ⟨orig.map (Prod.map φ id), ?_, ?_, (evalWinPartition_map_fst env call orig φ).symm⟩
+    refine ⟨orig.map (Prod.map φ id), ?_, ?_, ?_⟩
     · exact Multiset.coe_eq_coe.mpr ((Multiset.coe_eq_coe.mp horig_perm).map _)
     · rw [List.pairwise_map]
       exact hpw
+    · rw [evalWinPartition_map_fst]
+      cases evalWinPartition env call orig <;> rfl
 
 private theorem find?_map_fst_of_inj {β : Type} (φ : Nat → Nat) (idx : Nat) :
     ∀ (vals : List (Nat × β)),
@@ -1077,9 +1118,10 @@ private theorem forall₂_filterWith_fwd {κ α β : Type} (keepKey : κ → Boo
 private theorem forall₂_filterWith_bwd {κ α β : Type} (keepKey : κ → Bool) (f : α → β)
     {Ffull : κ → Outcomes β} {Fkeep : κ → Outcomes α}
     (hF_keep : ∀ k, keepKey k = true → Ffull k = (Fkeep k).map f)
-    (hne_full : ∀ k, (Ffull k).Nonempty) :
+    (hne_full : ∀ k, (Ffull k).Nonempty)
+    (hnd_full : ∀ k, .diverge ∉ Ffull k) :
     ∀ {ks : List κ} {psKeep : List α},
-      (∀ k ∈ ks, .error () ∉ Ffull k) →
+      (∀ k ∈ ks, .err ∉ Ffull k) →
       List.Forall₂ (fun k p => .ok p ∈ Fkeep k) (ks.filter keepKey) psKeep →
       ∃ psFull, List.Forall₂ (fun k p => .ok p ∈ Ffull k) ks psFull ∧
         filterWith keepKey ks psFull = psKeep.map f
@@ -1089,11 +1131,12 @@ private theorem forall₂_filterWith_bwd {κ α β : Type} (keepKey : κ → Boo
     cases hk : keepKey k with
     | false =>
       simp only [hk] at hfa
-      obtain ⟨psFull', hFull', hmatch'⟩ := forall₂_filterWith_bwd keepKey f hF_keep hne_full
+      obtain ⟨psFull', hFull', hmatch'⟩ := forall₂_filterWith_bwd keepKey f hF_keep hne_full hnd_full
         (fun k' hk' => hne k' (List.mem_cons_of_mem _ hk')) hfa
       obtain ⟨okp, hokp⟩ := hne_full k
       cases okp with
-      | error u => cases u; exact absurd hokp (hne k List.mem_cons_self)
+      | err => exact absurd hokp (hne k List.mem_cons_self)
+      | diverge => exact absurd hokp (hnd_full k)
       | ok p =>
         exact ⟨p :: psFull', .cons hokp hFull', by
           simp only [filterWith, hk, Bool.false_eq_true, ↓reduceIte, hmatch']⟩
@@ -1101,7 +1144,7 @@ private theorem forall₂_filterWith_bwd {κ α β : Type} (keepKey : κ → Boo
       simp only [hk, ↓reduceIte] at hfa
       cases hfa with
       | @cons _ pKeep _ psKeep' hpKeep hfa' =>
-        obtain ⟨psFull', hFull', hmatch'⟩ := forall₂_filterWith_bwd keepKey f hF_keep hne_full
+        obtain ⟨psFull', hFull', hmatch'⟩ := forall₂_filterWith_bwd keepKey f hF_keep hne_full hnd_full
           (fun k' hk' => hne k' (List.mem_cons_of_mem _ hk')) hfa'
         have hpFull : .ok (f pKeep) ∈ Ffull k := by
           rw [hF_keep k hk]
@@ -1117,11 +1160,11 @@ private theorem evalWinCall_filter_rel [LawfulDialect D] (env : D.Env) {s : Sche
     (xs : List (Row D s)) :
     (∀ col, .ok col ∈ evalWinCall env call (enumRows xs) →
       .ok (filterWith keep xs col) ∈ evalWinCall env call (enumRows (xs.filter keep))) ∧
-    (.error () ∉ evalWinCall env call (enumRows xs) →
+    (.err ∉ evalWinCall env call (enumRows xs) →
       ∀ colKeep, .ok colKeep ∈ evalWinCall env call (enumRows (xs.filter keep)) →
         ∃ col, .ok col ∈ evalWinCall env call (enumRows xs) ∧ filterWith keep xs col = colKeep) ∧
-    (.error () ∈ evalWinCall env call (enumRows (xs.filter keep)) →
-      .error () ∈ evalWinCall env call (enumRows xs)) := by
+    (.err ∈ evalWinCall env call (enumRows (xs.filter keep)) →
+      .err ∈ evalWinCall env call (enumRows xs)) := by
   let indexed := enumRows xs
   let xsKeep := xs.filter keep
   let indexedKeep := enumRows xsKeep
@@ -1196,16 +1239,17 @@ private theorem evalWinCall_filter_rel [LawfulDialect D] (env : D.Env) {s : Sche
     intro hnoerr colKeep hcolKeep
     obtain ⟨partsKeep, hpartsKeep, rfl⟩ := Outcomes.ok_mem_map.mp hcolKeep
     have hKeep := ok_mem_evalListMap_iff.mp hpartsKeep
-    have hnoerr_list : .error () ∉ evalListMap pkeys Ffull := fun herr =>
-      hnoerr ⟨.error (), herr, rfl⟩
-    have hnoerr_k : ∀ k ∈ pkeys, .error () ∉ Ffull k := fun k hk herr =>
+    have hnoerr_list : .err ∉ evalListMap pkeys Ffull := fun herr =>
+      hnoerr ⟨.err, herr, rfl⟩
+    have hnoerr_k : ∀ k ∈ pkeys, .err ∉ Ffull k := fun k hk herr =>
       hnoerr_list ((error_mem_evalListMap_iff (fun k' _ => evalWinPart_nonempty env call _)).mpr
         ⟨k, hk, herr⟩)
     change List.Forall₂ (fun k p => .ok p ∈ Fkeep k) pkeysKeep partsKeep at hKeep
     rw [hpkeysKeep_eq] at hKeep
     obtain ⟨partsFull, hFull, hmatch⟩ :=
       forall₂_filterWith_bwd keepKey (List.map (Prod.map φ id)) hF_keep
-        (fun k => evalWinPart_nonempty env call _) hnoerr_k hKeep
+        (fun k => evalWinPart_nonempty env call _)
+        (fun k => diverge_not_mem_evalWinPart env call _) hnoerr_k hKeep
     rw [← hpkeysKeep_eq] at hKeep
     refine ⟨attachWinCol indexed partsFull.flatten,
       Outcomes.ok_mem_map.mpr ⟨partsFull, ok_mem_evalListMap_iff.mpr hFull, rfl⟩, ?_⟩
@@ -1215,19 +1259,19 @@ private theorem evalWinCall_filter_rel [LawfulDialect D] (env : D.Env) {s : Sche
     obtain ⟨r, hr, heq⟩ := herrKeep
     cases r with
     | ok _ => cases heq
-    | error u =>
-      cases u
+    | diverge => cases heq
+    | err =>
       have hne_keep : ∀ k ∈ pkeysKeep, (Fkeep k).Nonempty := fun _ _ =>
         evalWinPart_nonempty env call _
       obtain ⟨k, hk_mem, hk_err⟩ := (error_mem_evalListMap_iff hne_keep).mp hr
       rw [hpkeysKeep_eq] at hk_mem
       obtain ⟨hk_pkeys, hk_true⟩ := List.mem_filter.mp hk_mem
-      have hk_full_err : .error () ∈ Ffull k := by
+      have hk_full_err : .err ∈ Ffull k := by
         rw [hF_keep k hk_true]
-        exact ⟨.error (), hk_err, rfl⟩
+        exact ⟨.err, hk_err, rfl⟩
       have hne_full : ∀ k' ∈ pkeys, (Ffull k').Nonempty := fun _ _ =>
         evalWinPart_nonempty env call _
-      exact ⟨.error (), (error_mem_evalListMap_iff hne_full).mpr ⟨k, hk_pkeys, hk_full_err⟩, rfl⟩
+      exact ⟨.err, (error_mem_evalListMap_iff hne_full).mpr ⟨k, hk_pkeys, hk_full_err⟩, rfl⟩
 
 private theorem filterWith_enumRows_nil {s : Schema D} (keep : Row D s → Bool) (xs : List (Row D s)) :
     filterWith keep xs ((enumRows xs).map fun _ => (Row.nil : Row D [])) =
@@ -1256,12 +1300,12 @@ private theorem evalWinCalls_filter_rel [LawfulDialect D] (env : D.Env) {s : Sch
         keep r₁ = keep r₂) →
       (∀ wrows, .ok wrows ∈ evalWinCalls env (enumRows xs) calls →
         .ok (filterWith keep xs wrows) ∈ evalWinCalls env (enumRows (xs.filter keep)) calls) ∧
-      (.error () ∉ evalWinCalls env (enumRows xs) calls →
+      (.err ∉ evalWinCalls env (enumRows xs) calls →
         ∀ wrowsKeep, .ok wrowsKeep ∈ evalWinCalls env (enumRows (xs.filter keep)) calls →
           ∃ wrows, .ok wrows ∈ evalWinCalls env (enumRows xs) calls ∧
             filterWith keep xs wrows = wrowsKeep) ∧
-      (.error () ∈ evalWinCalls env (enumRows (xs.filter keep)) calls →
-        .error () ∈ evalWinCalls env (enumRows xs) calls))
+      (.err ∈ evalWinCalls env (enumRows (xs.filter keep)) calls →
+        .err ∈ evalWinCalls env (enumRows xs) calls))
   | _, .nil, _, _, _, _ => by
     refine ⟨?_, ?_, ?_⟩
     · intro wrows hw
@@ -1295,9 +1339,9 @@ private theorem evalWinCalls_filter_rel [LawfulDialect D] (env : D.Env) {s : Sch
     · intro hnoerr wrowsKeep hw
       obtain ⟨colKeep, restKeep, hcolKeep, hrestKeep, heq⟩ := Outcomes.ok_mem_both.mp hw
       cases Outcomes.ok_mem_pure.mp heq
-      have hnoerr_c : .error () ∉ evalWinCall env c (enumRows xs) := fun herr =>
+      have hnoerr_c : .err ∉ evalWinCall env c (enumRows xs) := fun herr =>
         hnoerr (Outcomes.error_mem_both_left (evalWinCalls_nonempty env (enumRows xs) cs) herr)
-      have hnoerr_cs : .error () ∉ evalWinCalls env (enumRows xs) cs := fun herr =>
+      have hnoerr_cs : .err ∉ evalWinCalls env (enumRows xs) cs := fun herr =>
         hnoerr (Outcomes.error_mem_both_right (evalWinCall_nonempty env c (enumRows xs)) herr)
       obtain ⟨col, hcol, hcol_eq⟩ := hc_bwd hnoerr_c colKeep hcolKeep
       obtain ⟨rest, hrest, hrest_eq⟩ := hcs_bwd hnoerr_cs restKeep hrestKeep
@@ -1307,16 +1351,17 @@ private theorem evalWinCalls_filter_rel [LawfulDialect D] (env : D.Env) {s : Sch
     · intro herr
       obtain ⟨o₁, ho₁, o₂, ho₂, hm⟩ := herr
       cases o₁ with
-      | error u =>
-        cases u
+      | err =>
         exact Outcomes.error_mem_both_left
           (evalWinCalls_nonempty env (enumRows xs) cs) (hc_err ho₁)
+      | diverge =>
+        exact absurd ho₁ (diverge_not_mem_evalWinCall env c (enumRows (xs.filter keep)))
       | ok _ =>
         cases o₂ with
-        | error u =>
-          cases u
+        | err =>
           exact Outcomes.error_mem_both_right (evalWinCall_nonempty env c (enumRows xs))
             (hcs_err ho₂)
+        | diverge => cases hm
         | ok _ => cases hm
 
 /-! ## `filter_push_window` -/
@@ -1362,7 +1407,7 @@ private theorem det_truth_respectsKeys [LawfulDialect D] {C : List (Constraint D
     {M : Model D} (hM : M ⊨ C) {Γ : Ctx D} {pks : Schema D} (ρ : Valuation D Γ)
     (ePart : Expr D (.row pks :: Γ) D.boolTy)
     (hrk : ePart.RespectsKeys C) (hbool : D.keyIsId D.boolTy = true)
-    (f : Row D pks → Except Unit (Option Bool))
+    (f : Row D pks → Outcome (Option Bool))
     (hf : ∀ kv, (evalE M (.row kv ρ) ePart).map truthOf = {f kv}) :
     ∀ kv₁ kv₂ : Row D pks, Row.key kv₁ = Row.key kv₂ → f kv₁ = f kv₂ := by
   intro kv₁ kv₂ hkey
@@ -1373,14 +1418,18 @@ private theorem det_truth_respectsKeys [LawfulDialect D] {C : List (Constraint D
     .row hkey (Valuation.KeyEq.refl ρ)
   have hag := hrk M hM (.row kv₁ ρ) (.row kv₂ ρ) hkeq
   cases r₁ with
-  | error u =>
-    cases u
-    have herr₂ : .error () ∈ evalE M (.row kv₂ ρ) ePart := hag.1 hr₁
-    have hmem₂ : .error () ∈ (evalE M (.row kv₂ ρ) ePart).map truthOf := ⟨.error (), herr₂, rfl⟩
+  | err =>
+    have herr₂ : .err ∈ evalE M (.row kv₂ ρ) ePart := hag.1 hr₁
+    have hmem₂ : .err ∈ (evalE M (.row kv₂ ρ) ePart).map truthOf := ⟨.err, herr₂, rfl⟩
+    rw [hf kv₂, Set.mem_singleton_iff] at hmem₂
+    exact hfr₁.trans hmem₂
+  | diverge =>
+    have hdiv₂ : .diverge ∈ evalE M (.row kv₂ ρ) ePart := hag.2.1 hr₁
+    have hmem₂ : .diverge ∈ (evalE M (.row kv₂ ρ) ePart).map truthOf := ⟨.diverge, hdiv₂, rfl⟩
     rw [hf kv₂, Set.mem_singleton_iff] at hmem₂
     exact hfr₁.trans hmem₂
   | ok x₁ =>
-    obtain ⟨x₂, hx₂, hxk⟩ := hag.2 x₁ hr₁
+    obtain ⟨x₂, hx₂, hxk⟩ := hag.2.2 x₁ hr₁
     have hx_eq : x₁ = x₂ := by
       cases x₁ with
       | none =>
@@ -1415,8 +1464,8 @@ private theorem exists_zipWith_append_iff {s ws : Schema D} {xs : List (Row D s)
 
 private theorem filter_push_window_bag_err [LawfulDialect D] (env : D.Env) {s ws pks : Schema D}
     (calls : WinCalls D s ws) (pcols : Cols s pks)
-    (f : Row D pks → Except Unit (Option Bool)) (b : Bag D s)
-    (herr : ∃ r ∈ b, f (r.select pcols) = .error ()) :
+    (f : Row D pks → Outcome (Option Bool)) (b : Bag D s)
+    (herr : ∃ r ∈ b, f (r.select pcols) = .err) :
     ((overLists b fun xs =>
       (evalWinCalls env (enumRows xs) calls).map fun wrows =>
         (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
@@ -1424,12 +1473,13 @@ private theorem filter_push_window_bag_err [LawfulDialect D] (env : D.Env) {s ws
   ext o
   simp only [Outcomes.err, Set.mem_singleton_iff]
   constructor
-  · rintro (⟨rfl, _⟩ | ⟨b', ⟨xs, hxs, hb'⟩, ho⟩)
+  · rintro (⟨rfl, _⟩ | ⟨rfl, xs, _, hdiv⟩ | ⟨b', ⟨xs, hxs, hb'⟩, ho⟩)
     · rfl
+    · exact absurd hdiv (Outcomes.diverge_not_mem_map (diverge_not_mem_evalWinCalls env (enumRows xs) calls))
     · obtain ⟨wrows, hwrows, rfl⟩ := Outcomes.ok_mem_map.mp hb'
       have hlen := length_of_ok_mem_evalWinCalls hwrows
       rw [enumRows_length] at hlen
-      have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .error ())).mpr
+      have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err)).mpr
         (hxs.symm ▸ herr)
       dsimp only at ho
       rw [evalBagFilter_singleton] at ho
@@ -1438,24 +1488,93 @@ private theorem filter_push_window_bag_err [LawfulDialect D] (env : D.Env) {s ws
   · rintro rfl
     obtain ⟨res, hres⟩ := evalWinCalls_nonempty env (enumRows b.toList) calls
     cases res with
-    | error u =>
-      cases u
-      exact Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, ⟨.error (), hres, rfl⟩⟩
+    | err =>
+      exact Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, ⟨.err, hres, rfl⟩⟩
+    | diverge =>
+      exact absurd hres (diverge_not_mem_evalWinCalls env (enumRows b.toList) calls)
     | ok wrows =>
-      refine Or.inr ⟨(List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
-        ⟨b.toList, Multiset.coe_toList b, Outcomes.ok_mem_map.mpr ⟨wrows, hres, rfl⟩⟩, ?_⟩
+      refine Or.inr (Or.inr ⟨(List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
+        ⟨b.toList, Multiset.coe_toList b, Outcomes.ok_mem_map.mpr ⟨wrows, hres, rfl⟩⟩, ?_⟩)
       have hlen := length_of_ok_mem_evalWinCalls hres
       rw [enumRows_length] at hlen
-      have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .error ())).mpr
+      have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err)).mpr
         ((Multiset.coe_toList b).symm ▸ herr)
       dsimp only
       rw [evalBagFilter_singleton]
       simp only [herr', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff]
 
+private theorem filter_push_window_bag_div [LawfulDialect D] (env : D.Env) {s ws pks : Schema D}
+    (calls : WinCalls D s ws) (pcols : Cols s pks)
+    (f : Row D pks → Outcome (Option Bool)) (b : Bag D s)
+    (hnoerr : ¬ ∃ r ∈ b, f (r.select pcols) = .err)
+    (hdiv : ∃ r ∈ b, f (r.select pcols) = .diverge) {g : Guarantee}
+    (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ calls.ErrorFree)) :
+    Outcomes.Rel g
+      ((overLists b fun xs =>
+        (evalWinCalls env (enumRows xs) calls).map fun wrows =>
+          (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
+        evalBagFilter b' fun row => {f ((Row.split row).1.select pcols)})
+      Outcomes.diverge := by
+  have hflt : ∀ xs : List (Row D s), (xs : Bag D s) = b → ∀ wrows : List (Row D ws),
+      wrows.length = xs.length →
+      evalBagFilter (List.zipWith Row.append xs wrows : Bag D (s ++ ws))
+        (fun row => {f ((Row.split row).1.select pcols)}) = Outcomes.diverge := by
+    intro xs hxs wrows hlen
+    rw [evalBagFilter_singleton]
+    have h1 : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
+        f ((Row.split row).1.select pcols) = .err := by
+      rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err), hxs]
+      exact hnoerr
+    have h2 : ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
+        f ((Row.split row).1.select pcols) = .diverge := by
+      rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .diverge), hxs]
+      exact hdiv
+    simp only [h1, h2, ↓reduceIte]
+  rcases hg with rfl | ⟨rfl, hcalls⟩
+  · intro hne o ho
+    rw [Outcomes.diverge, Set.mem_singleton_iff] at ho; subst ho
+    obtain ⟨res, hres⟩ := evalWinCalls_nonempty env (enumRows b.toList) calls
+    cases res with
+    | err => exact absurd (Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, ⟨.err, hres, rfl⟩⟩) hne
+    | diverge => exact absurd hres (diverge_not_mem_evalWinCalls env (enumRows b.toList) calls)
+    | ok wrows =>
+      refine Or.inr (Or.inr ⟨(List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
+        ⟨b.toList, Multiset.coe_toList b, Outcomes.ok_mem_map.mpr ⟨wrows, hres, rfl⟩⟩, ?_⟩)
+      have hlen := length_of_ok_mem_evalWinCalls hres
+      rw [enumRows_length] at hlen
+      dsimp only
+      rw [hflt b.toList (Multiset.coe_toList b) wrows hlen]; rfl
+  · change Outcomes.diverge = _
+    ext o
+    simp only [Outcomes.diverge, Set.mem_singleton_iff]
+    constructor
+    · rintro rfl
+      obtain ⟨res, hres⟩ := evalWinCalls_nonempty env (enumRows b.toList) calls
+      cases res with
+      | err => exact absurd hres (hcalls env (enumRows b.toList))
+      | diverge => exact absurd hres (diverge_not_mem_evalWinCalls env (enumRows b.toList) calls)
+      | ok wrows =>
+        refine Or.inr (Or.inr ⟨(List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
+          ⟨b.toList, Multiset.coe_toList b, Outcomes.ok_mem_map.mpr ⟨wrows, hres, rfl⟩⟩, ?_⟩)
+        have hlen := length_of_ok_mem_evalWinCalls hres
+        rw [enumRows_length] at hlen
+        dsimp only
+        rw [hflt b.toList (Multiset.coe_toList b) wrows hlen]; rfl
+    · rintro (⟨rfl, xs, _, herr⟩ | ⟨rfl, _⟩ | ⟨b', ⟨xs, hxs, hb'⟩, ho⟩)
+      · exact absurd herr (Outcomes.error_not_mem_map (hcalls env (enumRows xs)))
+      · rfl
+      · obtain ⟨wrows, hwrows, rfl⟩ := Outcomes.ok_mem_map.mp hb'
+        have hlen := length_of_ok_mem_evalWinCalls hwrows
+        rw [enumRows_length] at hlen
+        dsimp only at ho
+        rw [hflt xs hxs wrows hlen, Outcomes.diverge, Set.mem_singleton_iff] at ho
+        exact ho
+
 private theorem filter_push_window_bag_lhs_noerr (env : D.Env) {s ws pks : Schema D}
     (calls : WinCalls D s ws) (pcols : Cols s pks)
-    (f : Row D pks → Except Unit (Option Bool)) (b : Bag D s)
-    (herr : ¬ ∃ r ∈ b, f (r.select pcols) = .error ()) :
+    (f : Row D pks → Outcome (Option Bool)) (b : Bag D s)
+    (herr : ¬ ∃ r ∈ b, f (r.select pcols) = .err)
+    (hdiv : ¬ ∃ r ∈ b, f (r.select pcols) = .diverge) :
     ((overLists b fun xs =>
       (evalWinCalls env (enumRows xs) calls).map fun wrows =>
         (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
@@ -1478,17 +1597,22 @@ private theorem filter_push_window_bag_lhs_noerr (env : D.Env) {s ws pks : Schem
     rw [Outcomes.bind_map]
     ext r
     constructor
-    · rintro (⟨rfl, h1⟩ | ⟨wrows, hwrows, hr⟩)
-      · exact ⟨.error (), h1, rfl⟩
+    · rintro (⟨rfl, h1⟩ | ⟨rfl, h1⟩ | ⟨wrows, hwrows, hr⟩)
+      · exact ⟨.err, h1, rfl⟩
+      · exact ⟨.diverge, h1, rfl⟩
       · have hlen := length_of_ok_mem_evalWinCalls hwrows
         rw [enumRows_length] at hlen
         have hno : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
-            f ((Row.split row).1.select pcols) = .error () := by
-          rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .error ()), hxs]
+            f ((Row.split row).1.select pcols) = .err := by
+          rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err), hxs]
           exact herr
+        have hnd : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
+            f ((Row.split row).1.select pcols) = .diverge := by
+          rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .diverge), hxs]
+          exact hdiv
         dsimp only at hr
         rw [evalBagFilter_singleton] at hr
-        simp only [hno, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff] at hr
+        simp only [hno, hnd, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff] at hr
         subst hr
         refine Outcomes.ok_mem_map.mpr ⟨wrows, hwrows, ?_⟩
         change (Multiset.filter (fun row => keep (Row.split row).1 = true)
@@ -1497,19 +1621,24 @@ private theorem filter_push_window_bag_lhs_noerr (env : D.Env) {s ws pks : Schem
         exact congrArg Multiset.ofList (zipWith_append_filter keep xs wrows)
     · rintro ⟨res, hres, rfl⟩
       cases res with
-      | error u => cases u; exact Or.inl ⟨rfl, hres⟩
+      | err => exact Or.inl ⟨rfl, hres⟩
+      | diverge => exact Or.inr (Or.inl ⟨rfl, hres⟩)
       | ok wrows =>
         have hlen := length_of_ok_mem_evalWinCalls hres
         rw [enumRows_length] at hlen
         have hno : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
-            f ((Row.split row).1.select pcols) = .error () := by
-          rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .error ()), hxs]
+            f ((Row.split row).1.select pcols) = .err := by
+          rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err), hxs]
           exact herr
-        refine Or.inr ⟨wrows, hres, ?_⟩
+        have hnd : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
+            f ((Row.split row).1.select pcols) = .diverge := by
+          rw [exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .diverge), hxs]
+          exact hdiv
+        refine Or.inr (Or.inr ⟨wrows, hres, ?_⟩)
         dsimp only
         rw [evalBagFilter_singleton]
-        simp only [hno, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff, Except.map,
-          Except.ok.injEq]
+        simp only [hno, hnd, ↓reduceIte, Outcomes.pure, Set.mem_singleton_iff, Outcome.map,
+          Outcome.ok.injEq]
         change _ = (Multiset.filter (fun row => keep (Row.split row).1 = true)
           (List.zipWith Row.append xs wrows : Bag D (s ++ ws)))
         rw [Multiset.filter_coe]
@@ -1525,7 +1654,7 @@ private theorem filter_push_window_bag_subset [LawfulDialect D] (env : D.Env)
     (hconst : ∀ r₁ r₂ : Row D s,
       Row.key (r₁.select pcols) = Row.key (r₂.select pcols) → keep r₁ = keep r₂)
     (b : Bag D s)
-    (hnoerr : .error () ∉ (overLists b fun xs =>
+    (hnoerr : .err ∉ (overLists b fun xs =>
       (evalWinCalls env (enumRows xs) calls).map fun wrows =>
         (List.zipWith Row.append (xs.filter keep) (filterWith keep xs wrows) : Bag D (s ++ ws)))) :
     (overLists (b.filter fun r => keep r = true) fun xsKeep =>
@@ -1552,13 +1681,12 @@ private theorem filter_push_window_bag_subset [LawfulDialect D] (env : D.Env)
     rw [hK, hD, List.append_nil]
   obtain ⟨_, hbwd, herr_bwd⟩ := evalWinCalls_filter_rel env keep xs calls pcols hp hconst
   rw [hxs_filt] at hbwd herr_bwd
-  have hnoerr_xs : .error () ∉ evalWinCalls env (enumRows xs) calls := fun h =>
-    hnoerr ⟨xs, hxs, ⟨.error (), h, rfl⟩⟩
+  have hnoerr_xs : .err ∉ evalWinCalls env (enumRows xs) calls := fun h =>
+    hnoerr ⟨xs, hxs, ⟨.err, h, rfl⟩⟩
   obtain ⟨r, hr, rfl⟩ := ho'
   cases r with
-  | error u =>
-    cases u
-    exact absurd (herr_bwd hr) hnoerr_xs
+  | err => exact absurd (herr_bwd hr) hnoerr_xs
+  | diverge => exact absurd hr (diverge_not_mem_evalWinCalls env (enumRows xsKeep) calls)
   | ok wrowsKeep =>
     obtain ⟨wrows, hwrows, hfilt_w⟩ := hbwd hnoerr_xs wrowsKeep hr
     refine ⟨xs, hxs, Outcomes.ok_mem_map.mpr ⟨wrows, hwrows, ?_⟩⟩
@@ -1569,7 +1697,7 @@ fixed input bag `b`. -/
 private theorem filter_push_window_bag [LawfulDialect D] (env : D.Env) {s ws pks : Schema D}
     (calls : WinCalls D s ws) (pcols : Cols s pks)
     (hp : ∀ {t : D.Ty} (i : Col pks t), calls.allPartitionsContain (pcols.get i) = true)
-    (f : Row D pks → Except Unit (Option Bool))
+    (f : Row D pks → Outcome (Option Bool))
     (hf_key : ∀ kv₁ kv₂ : Row D pks, Row.key kv₁ = Row.key kv₂ → f kv₁ = f kv₂)
     (b : Bag D s) {g : Guarantee}
     (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ calls.ErrorFree)) :
@@ -1582,35 +1710,38 @@ private theorem filter_push_window_bag [LawfulDialect D] (env : D.Env) {s ws pks
         overLists bKeep fun xsKeep =>
           (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
             (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws))) := by
-  by_cases herr : ∃ r ∈ b, f (r.select pcols) = .error ()
+  by_cases herr : ∃ r ∈ b, f (r.select pcols) = .err
   · rw [filter_push_window_bag_err env calls pcols f b herr, evalBagFilter_singleton]
     simp only [herr, ↓reduceIte, Outcomes.bind_err]
     exact Outcomes.Rel.refl g _
-  · let keep : Row D s → Bool := fun r => isOkTrue (f (r.select pcols))
-    have hconst : ∀ r₁ r₂ : Row D s,
-        Row.key (r₁.select pcols) = Row.key (r₂.select pcols) → keep r₁ = keep r₂ :=
-      fun r₁ r₂ hk => congrArg isOkTrue (hf_key _ _ hk)
-    rw [filter_push_window_bag_lhs_noerr env calls pcols f b herr, evalBagFilter_singleton]
-    simp only [herr, ↓reduceIte, Outcomes.bind_pure]
-    rcases hg with rfl | ⟨rfl, hcalls⟩
-    · exact fun hnoerr => filter_push_window_bag_subset env calls pcols hp keep hconst b hnoerr
-    · apply Set.Subset.antisymm
-      · exact filter_push_window_bag_subset env calls pcols hp keep hconst b
-          (error_not_mem_overLists fun xs =>
-            Outcomes.error_not_mem_map (hcalls env (enumRows xs)))
-      · intro o ho
-        obtain ⟨xs, hxs, r, hr, rfl⟩ := ho
-        cases r with
-        | error u =>
-          cases u
-          exact absurd hr (hcalls env (enumRows xs))
-        | ok wrows =>
-          have hxsKeep : (xs.filter keep : Bag D s) = b.filter fun r => keep r = true := by
-            rw [← hxs, Multiset.filter_coe]
-            simp only [Bool.decide_eq_true]
-          obtain ⟨hfwd, _, _⟩ := evalWinCalls_filter_rel env keep xs calls pcols hp hconst
-          exact ⟨xs.filter keep, hxsKeep,
-            Outcomes.ok_mem_map.mpr ⟨filterWith keep xs wrows, hfwd wrows hr, rfl⟩⟩
+  · by_cases hdiv : ∃ r ∈ b, f (r.select pcols) = .diverge
+    · rw [evalBagFilter_singleton]
+      simp only [herr, hdiv, ↓reduceIte, Outcomes.bind_diverge]
+      exact filter_push_window_bag_div env calls pcols f b herr hdiv hg
+    · let keep : Row D s → Bool := fun r => isOkTrue (f (r.select pcols))
+      have hconst : ∀ r₁ r₂ : Row D s,
+          Row.key (r₁.select pcols) = Row.key (r₂.select pcols) → keep r₁ = keep r₂ :=
+        fun r₁ r₂ hk => congrArg isOkTrue (hf_key _ _ hk)
+      rw [filter_push_window_bag_lhs_noerr env calls pcols f b herr hdiv, evalBagFilter_singleton]
+      simp only [herr, hdiv, ↓reduceIte, Outcomes.bind_pure]
+      rcases hg with rfl | ⟨rfl, hcalls⟩
+      · exact fun hnoerr => filter_push_window_bag_subset env calls pcols hp keep hconst b hnoerr
+      · apply Set.Subset.antisymm
+        · exact filter_push_window_bag_subset env calls pcols hp keep hconst b
+            (error_not_mem_overLists fun xs =>
+              Outcomes.error_not_mem_map (hcalls env (enumRows xs)))
+        · intro o ho
+          obtain ⟨xs, hxs, r, hr, rfl⟩ := ho
+          cases r with
+          | err => exact absurd hr (hcalls env (enumRows xs))
+          | diverge => exact absurd hr (diverge_not_mem_evalWinCalls env (enumRows xs) calls)
+          | ok wrows =>
+            have hxsKeep : (xs.filter keep : Bag D s) = b.filter fun r => keep r = true := by
+              rw [← hxs, Multiset.filter_coe]
+              simp only [Bool.decide_eq_true]
+            obtain ⟨hfwd, _, _⟩ := evalWinCalls_filter_rel env keep xs calls pcols hp hconst
+            exact ⟨xs.filter keep, hxsKeep,
+              Outcomes.ok_mem_map.mpr ⟨filterWith keep xs wrows, hfwd wrows hr, rfl⟩⟩
 
 /-- Shared proof for `filter_push_window` and `filter_push_window_equiv`. -/
 private theorem filter_push_window_rel [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}

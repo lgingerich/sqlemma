@@ -357,28 +357,29 @@ theorem exceptDistinct_isExceptRep {s : Schema D} (ls rs : List (Row D s)) :
 private theorem except_both_mem_outcomes_both {α β γ : Type}
     {rx : Except Unit α} {ox : Outcomes α} {ry : Except Unit β} {oy : Outcomes β}
     {g : α → β → Except Unit γ} {G : α → β → Outcomes γ}
-    (hx : rx ∈ ox) (hy : ry ∈ oy) (hg : ∀ a b, g a b ∈ G a b) :
-    (do let a ← rx; let b ← ry; g a b) ∈ Outcomes.both ox oy G := by
+    (hx : Outcome.ofExcept rx ∈ ox) (hy : Outcome.ofExcept ry ∈ oy)
+    (hg : ∀ a b, Outcome.ofExcept (g a b) ∈ G a b) :
+    Outcome.ofExcept (do let a ← rx; let b ← ry; g a b) ∈ Outcomes.both ox oy G := by
   cases rx with
   | error u =>
     cases u
-    exact ⟨.error (), hx, ry, hy, rfl⟩
+    exact ⟨.err, hx, Outcome.ofExcept ry, hy, by cases ry <;> rfl⟩
   | ok a =>
     cases ry with
     | error u =>
       cases u
-      exact ⟨.ok a, hx, .error (), hy, rfl⟩
+      exact ⟨.ok a, hx, .err, hy, rfl⟩
     | ok b =>
       exact ⟨.ok a, hx, .ok b, hy, hg a b⟩
 
 /-- Agreement between an `exec` outcome (which may exhaust fuel or hit an
 uninterpreted opaque operator) and an `eval` outcome set: `.ok a` is in `ox`
-(after mapping `a` by `f`), `.error .sql` means `.error () ∈ ox`, and
+(after mapping `a` by `f`), `.error .sql` means `.err ∈ ox`, and
 `.error .outOfFuel` / `.error .opaqueOp` are vacuously sound. -/
 def ExecMem {α β : Type} (f : α → β) (r : Except ExecErr α) (ox : Outcomes β) : Prop :=
   match r with
   | .ok a => .ok (f a) ∈ ox
-  | .error .sql => .error () ∈ ox
+  | .error .sql => .err ∈ ox
   | .error .outOfFuel => True
   | .error .opaqueOp => True
 
@@ -386,7 +387,7 @@ private theorem execMem_pure {α β : Type} {f : α → β} {a : α} {ox : Outco
     (h : .ok (f a) ∈ ox) : ExecMem f (pure a) ox := h
 
 private theorem execMem_ofSql {α β : Type} {f : α → β} {x : Except Unit α} {ox : Outcomes β}
-    (h : x.map f ∈ ox) : ExecMem f (ExecErr.ofSql x) ox := by
+    (h : Outcome.ofExcept (x.map f) ∈ ox) : ExecMem f (ExecErr.ofSql x) ox := by
   cases x with
   | error u => cases u; exact h
   | ok a => exact h
@@ -420,11 +421,11 @@ private theorem execMem_bind {α α' β β' : Type} {x : Except ExecErr α} {rx 
     | error e =>
       rw [h] at hka
       cases e with
-      | sql => exact Or.inr ⟨rx a, hx, hka⟩
+      | sql => exact Or.inr (Or.inr ⟨rx a, hx, hka⟩)
       | outOfFuel | opaqueOp => trivial
     | ok b =>
       rw [h] at hka
-      exact Or.inr ⟨rx a, hx, hka⟩
+      exact Or.inr (Or.inr ⟨rx a, hx, hka⟩)
 
 private theorem execMem_both {α α' β β' γ γ' : Type} {x : Except ExecErr α} {y : Except ExecErr β}
     {rx : α → α'} {ry : β → β'} {rz : γ → γ'} {ox : Outcomes α'} {oy : Outcomes β'}
@@ -437,13 +438,13 @@ private theorem execMem_both {α α' β β' γ γ' : Type} {x : Except ExecErr �
     cases e with
     | sql =>
       obtain ⟨r, hr⟩ := hoy
-      exact ⟨.error (), hx, r, hr, rfl⟩
+      exact ⟨.err, hx, r, hr, by cases r <;> rfl⟩
     | outOfFuel | opaqueOp => trivial
   | ok a =>
     cases y with
     | error e =>
       cases e with
-      | sql => exact ⟨.ok (rx a), hx, .error (), hy, rfl⟩
+      | sql => exact ⟨.ok (rx a), hx, .err, hy, rfl⟩
       | outOfFuel | opaqueOp => trivial
     | ok b =>
       have hkab := hk a b
@@ -464,10 +465,10 @@ private theorem execMem_map {α β γ : Type} {x : Except ExecErr α} {rx : α �
   cases x with
   | error e =>
     cases e with
-    | sql => exact ⟨.error (), hx, rfl⟩
+    | sql => exact ⟨.err, hx, rfl⟩
     | outOfFuel | opaqueOp => trivial
   | ok a =>
-    exact ⟨.ok (rx a), hx, by simp only [Except.map, hg a, id]⟩
+    exact ⟨.ok (rx a), hx, by simp only [Outcome.map, hg a, id]⟩
 
 private theorem execMem_mapM {α β β' : Type} (f : α → Except ExecErr β) (rb : β → β')
     (F : α → Outcomes β') (hf : ∀ x, ExecMem rb (f x) (F x)) (hne : ∀ x, (F x).Nonempty) :
@@ -484,7 +485,7 @@ private theorem execMem_mapM {α β β' : Type} (f : α → Except ExecErr β) (
       cases e with
       | sql =>
         obtain ⟨rys, hrys⟩ := hne_xs
-        exact ⟨.error (), hfx, rys, hrys, rfl⟩
+        exact ⟨.err, hfx, rys, hrys, by cases rys <;> rfl⟩
       | outOfFuel | opaqueOp => trivial
     | ok y =>
       rw [h1] at hfx
@@ -492,7 +493,7 @@ private theorem execMem_mapM {α β β' : Type} (f : α → Except ExecErr β) (
       | error e =>
         rw [h2] at hrec
         cases e with
-        | sql => exact ⟨.ok (rb y), hfx, .error (), hrec, rfl⟩
+        | sql => exact ⟨.ok (rb y), hfx, .err, hrec, rfl⟩
         | outOfFuel | opaqueOp => trivial
       | ok ys =>
         rw [h2] at hrec
@@ -529,15 +530,7 @@ private theorem execMem_filterMapM {α : Type} (p : α → Except ExecErr (Optio
       induction xs with
       | nil => exact ⟨.ok [], rfl⟩
       | cons y ys ih =>
-        obtain ⟨ry, hry⟩ := hne y
-        obtain ⟨rys, hrys⟩ := ih
-        cases ry with
-        | error u => cases u; exact ⟨.error (), .error (), hry, rys, hrys, rfl⟩
-        | ok vy =>
-          cases rys with
-          | error u => cases u; exact ⟨.error (), .ok vy, hry, .error (), hrys, rfl⟩
-          | ok vys =>
-            exact ⟨.ok (if vy = some true then y :: vys else vys), .ok vy, hry, .ok vys, hrys, rfl⟩
+        exact Outcomes.both_nonempty (hne y) ih fun _ _ => ⟨_, rfl⟩
     have hpx := hp x
     rw [List.filterMapM_cons]
     cases h1 : p x with
@@ -546,7 +539,7 @@ private theorem execMem_filterMapM {α : Type} (p : α → Except ExecErr (Optio
       cases e with
       | sql =>
         obtain ⟨rys, hrys⟩ := hne_xs
-        exact ⟨.error (), hpx, rys, hrys, rfl⟩
+        exact ⟨.err, hpx, rys, hrys, by cases rys <;> rfl⟩
       | outOfFuel | opaqueOp => trivial
     | ok v =>
       rw [h1] at hpx
@@ -557,11 +550,11 @@ private theorem execMem_filterMapM {α : Type} (p : α → Except ExecErr (Optio
         cases e with
         | sql =>
           cases v with
-          | none => exact ⟨.ok none, hpx, .error (), hrec, rfl⟩
+          | none => exact ⟨.ok none, hpx, .err, hrec, rfl⟩
           | some b =>
             cases b with
-            | false => exact ⟨.ok (some false), hpx, .error (), hrec, rfl⟩
-            | true => exact ⟨.ok (some true), hpx, .error (), hrec, rfl⟩
+            | false => exact ⟨.ok (some false), hpx, .err, hrec, rfl⟩
+            | true => exact ⟨.ok (some true), hpx, .err, hrec, rfl⟩
         | outOfFuel | opaqueOp =>
           cases v with
           | none => trivial
@@ -606,7 +599,7 @@ private theorem exec_filter_mem {α : Type} (p : α → Except ExecErr (Option (
   | error e =>
     rw [h] at hfm
     cases e with
-    | sql => exact ⟨xs, rfl, .error (), hfm, rfl⟩
+    | sql => exact ⟨xs, rfl, .err, hfm, rfl⟩
     | outOfFuel | opaqueOp => trivial
   | ok ys =>
     rw [h] at hfm
@@ -630,8 +623,8 @@ private theorem product_map_append {a b : Schema D} (ls : List (Row D a)) (rs : 
     rfl
 
 private theorem list_mapM_mem_evalListMap {α β : Type} (f : α → Except Unit β)
-    (F : α → Outcomes β) (hf : ∀ x, f x ∈ F x) :
-    ∀ xs : List α, xs.mapM f ∈ evalListMap xs F
+    (F : α → Outcomes β) (hf : ∀ x, Outcome.ofExcept (f x) ∈ F x) :
+    ∀ xs : List α, Outcome.ofExcept (xs.mapM f) ∈ evalListMap xs F
   | [] => rfl
   | x :: xs => by
     have hrec := list_mapM_mem_evalListMap f F hf xs
@@ -640,13 +633,13 @@ private theorem list_mapM_mem_evalListMap {α β : Type} (f : α → Except Unit
     cases h1 : f x with
     | error u =>
       cases u; rw [h1] at hfx
-      exact ⟨.error (), hfx, xs.mapM f, hrec, rfl⟩
+      exact ⟨.err, hfx, Outcome.ofExcept (xs.mapM f), hrec, by cases xs.mapM f <;> rfl⟩
     | ok y =>
       rw [h1] at hfx
       cases h2 : xs.mapM f with
       | error u =>
         cases u; rw [h2] at hrec
-        exact ⟨.ok y, hfx, .error (), hrec, rfl⟩
+        exact ⟨.ok y, hfx, .err, hrec, rfl⟩
       | ok ys =>
         rw [h2] at hrec
         exact ⟨.ok y, hfx, .ok ys, hrec, rfl⟩
@@ -683,31 +676,27 @@ private theorem execPerLeftRow_mem {a b : Schema D} (k : DepKind) (ls : List (Ro
       fun ms => execMem_ofSql rfl
   have hgne : ∀ x, (G x).Nonempty := by
     intro x
-    obtain ⟨r, hr⟩ := hrne x
-    cases r with
-    | error u => cases u; exact ⟨.error (), Or.inl ⟨rfl, hr⟩⟩
-    | ok br =>
+    exact Outcomes.bind_nonempty (hrne x) fun br => by
       obtain ⟨ys, hys⟩ := Quotient.exists_rep br
-      have hlm : (evalListMap ys fun y => (P x y).map ((y, ·))).Nonempty :=
-        evalListMap_nonempty (f := fun y => (P x y).map ((y, ·)))
-          (fun y => by obtain ⟨ry, hry⟩ := hpne x y; exact ⟨ry.map ((y, ·)), ry, hry, rfl⟩) ys
-      obtain ⟨rms, hrms⟩ := hlm
-      cases rms with
-      | error u => cases u; exact ⟨.error (), Or.inr ⟨br, hr, ys, hys, Or.inl ⟨rfl, hrms⟩⟩⟩
-      | ok ms => exact ⟨_, Or.inr ⟨br, hr, ys, hys, Or.inr ⟨ms, hrms, rfl⟩⟩⟩
+      obtain ⟨r, hr⟩ := Outcomes.bind_nonempty
+        (f := fun ms => Outcomes.ofExcept ((k.joinRows x ms).map Multiset.ofList))
+        (evalListMap_nonempty (f := fun y => (P x y).map ((y, ·)))
+          (fun y => by obtain ⟨ry, hry⟩ := hpne x y; exact ⟨ry.map ((y, ·)), ry, hry, rfl⟩) ys)
+        fun ms => ⟨Outcome.ofExcept ((k.joinRows x ms).map Multiset.ofList), rfl⟩
+      exact ⟨r, ys, hys, hr⟩
   have hall := execMem_mapM g Multiset.ofList G hg hgne ls
   simp only [execPerLeftRow, evalPerLeftRow, evalBagMap_ofList]
   cases h : ls.mapM g with
   | error e =>
     rw [h] at hall
     cases e with
-    | sql => exact ⟨.error (), ⟨.error (), hall, rfl⟩, rfl⟩
+    | sql => exact ⟨.err, ⟨.err, hall, rfl⟩, rfl⟩
     | outOfFuel | opaqueOp => trivial
   | ok outs =>
     rw [h] at hall
     refine ⟨.ok (Multiset.ofList (outs.map Multiset.ofList)), ⟨.ok (outs.map Multiset.ofList), hall, rfl⟩, ?_⟩
-    show Except.ok (Multiset.ofList outs.flatten) =
-      Except.ok (Multiset.join (Multiset.ofList (outs.map Multiset.ofList)))
+    show Outcome.ok (Multiset.ofList outs.flatten) =
+      Outcome.ok (Multiset.join (Multiset.ofList (outs.map Multiset.ofList)))
     rw [Multiset.coe_join]
 
 private theorem execRecLoop_mem (all : Bool) {s : Schema D}
@@ -743,7 +732,7 @@ private theorem execRecLoop_mem (all : Bool) {s : Schema D}
       have ih' : ExecMem Multiset.ofList (execRecLoop false step fuel (acc ++ fresh) fresh)
           (evalRecSteps false Step fuel ((acc : Bag D s) + (fresh : Bag D s)) (fresh : Bag D s)) := by
         simpa only [Multiset.coe_add] using ih
-      exact execMem_mono ih' fun x hx => Or.inr ⟨(fresh : Bag D s), hfresh, hx⟩
+      exact execMem_mono ih' fun x hx => Or.inr (Or.inr ⟨(fresh : Bag D s), hfresh, hx⟩)
 
 /-! ## Row ordering, agreement, and totality
 
@@ -898,26 +887,12 @@ private theorem exec_outerJoin_mem {a b : Schema D} (includeRight : Bool)
         let v ← p x y
         pure (truthOf v == some true))
       (evalPairMatrix ls rs (fun x y => (P x y).map truthOf)) := by
-    have hne_row : ∀ x, (evalListMap rs fun y => ((P x y).map truthOf).map (· == some true)).Nonempty := by
-      intro x
-      induction rs with
-      | nil => exact ⟨.ok [], rfl⟩
-      | cons y ys ih =>
-        obtain ⟨ry, hry⟩ := hpne x y
-        obtain ⟨rys, hrys⟩ := ih
-        cases ry with
-        | error u =>
-          cases u
-          exact ⟨.error (), .error (), ⟨.error (), ⟨.error (), hry, rfl⟩, rfl⟩, rys, hrys, rfl⟩
-        | ok vy =>
-          cases rys with
-          | error u =>
-            cases u
-            exact ⟨.error (), .ok (truthOf vy == some true),
-              ⟨.ok (truthOf vy), ⟨.ok vy, hry, rfl⟩, rfl⟩, .error (), hrys, rfl⟩
-          | ok vys =>
-            exact ⟨.ok ((truthOf vy == some true) :: vys), .ok (truthOf vy == some true),
-              ⟨.ok (truthOf vy), ⟨.ok vy, hry, rfl⟩, rfl⟩, .ok vys, hrys, rfl⟩
+    have hne_row : ∀ x, (evalListMap rs fun y => ((P x y).map truthOf).map (· == some true)).Nonempty :=
+      fun x => evalListMap_nonempty
+        (f := fun y => ((P x y).map truthOf).map (· == some true))
+        (fun y => by
+          obtain ⟨r, hr⟩ := hpne x y
+          exact ⟨(r.map truthOf).map (· == some true), r.map truthOf, ⟨r, hr, rfl⟩, rfl⟩) rs
     exact execMem_mapM_id
       (fun x => rs.mapM fun y => do let v ← p x y; pure (truthOf v == some true))
       (fun x => evalListMap rs fun y => ((P x y).map truthOf).map (· == some true))
@@ -931,7 +906,7 @@ private theorem exec_outerJoin_mem {a b : Schema D} (includeRight : Bool)
             | error e =>
               rw [h] at hpy
               cases e with
-              | sql => exact ⟨.error (), ⟨.error (), hpy, rfl⟩, rfl⟩
+              | sql => exact ⟨.err, ⟨.err, hpy, rfl⟩, rfl⟩
               | outOfFuel | opaqueOp => trivial
             | ok vy =>
               rw [h] at hpy
@@ -943,7 +918,7 @@ private theorem exec_outerJoin_mem {a b : Schema D} (includeRight : Bool)
   | error e =>
     rw [h] at hgrid
     cases e with
-    | sql => exact ⟨.error (), hgrid, rfl⟩
+    | sql => exact ⟨.err, hgrid, rfl⟩
     | outOfFuel | opaqueOp => trivial
   | ok grid =>
     rw [h] at hgrid
@@ -988,7 +963,7 @@ private theorem aggFilter_coe {s : Schema D} (f : Option (Col s D.boolTy))
 
 private theorem execAggCall_mem_evalAggCall (env : D.Env) {s : Schema D} {r : D.Ty}
     (c : AggCall D s r) (rows : List (Row D s)) :
-    execAggCall env c rows ∈ evalAggCall env c (rows : Bag D s) := by
+    Outcome.ofExcept (execAggCall env c rows) ∈ evalAggCall env c (rows : Bag D s) := by
   let filt := aggFilter c.filter rows
   let le : Row D s → Row D s → Bool := fun x y => cmpRows c.order x y != .gt
   let sorted := filt.mergeSort le
@@ -1029,7 +1004,7 @@ private theorem execAggCall_mem_evalAggCall (env : D.Env) {s : Schema D} {r : D.
 
 private theorem execAggCalls_mem_evalAggCalls (env : D.Env) {s : Schema D} :
     {as : Schema D} → (aggs : AggCalls D s as) → (rows : List (Row D s)) →
-    execAggCalls env aggs rows ∈ evalAggCalls env aggs (rows : Bag D s)
+    Outcome.ofExcept (execAggCalls env aggs rows) ∈ evalAggCalls env aggs (rows : Bag D s)
   | _, .nil, _ => rfl
   | _, .cons c cs, rows => by
     simp only [execAggCalls, evalAggCalls]
@@ -1040,24 +1015,33 @@ private theorem execAggCalls_mem_evalAggCalls (env : D.Env) {s : Schema D} :
 
 private theorem execGroupKeys_mem_evalGroupKeys (env : D.Env) {s ks as : Schema D}
     (cols : Cols s ks) (aggs : AggCalls D s as) (rows : List (Row D s)) :
-    (execGroupKeys env cols aggs rows).map Multiset.ofList ∈
+    Outcome.ofExcept ((execGroupKeys env cols aggs rows).map Multiset.ofList) ∈
       evalGroupKeys env cols aggs (rows : Bag D s) := by
   simp only [execGroupKeys, evalGroupKeys]
   let reps := dedupKey (rows.map fun r => r.select cols)
   have hreps : .ok (reps : Bag D ks) ∈ distinctOutcomes ((rows : Bag D s).map (·.select cols)) := by
     refine ⟨(reps : Bag D ks), ?_, rfl⟩
     simpa only [Multiset.map_coe] using dedupKey_isDistinctRep (rows.map fun r => r.select cols)
-  refine Or.inr ⟨(reps : Bag D ks), hreps, ?_⟩
+  refine Or.inr (Or.inr ⟨(reps : Bag D ks), hreps, ?_⟩)
   refine ⟨reps, rfl, ?_⟩
-  refine ⟨_, list_mapM_mem_evalListMap _ _ (fun kv => ?_) reps, rfl⟩
-  have hgrp : ((rows.filter fun r => Row.key (r.select cols) == Row.key kv) : Bag D s) =
-      (rows : Bag D s).filter fun r => Row.key (r.select cols) == Row.key kv := by
-    simp only [Multiset.filter_coe, Bool.decide_eq_true]
-  have hcalls := execAggCalls_mem_evalAggCalls env aggs
-    (rows.filter fun r => Row.key (r.select cols) == Row.key kv)
-  rw [hgrp] at hcalls
-  refine ⟨_, hcalls, ?_⟩
-  cases execAggCalls env aggs (rows.filter fun r => Row.key (r.select cols) == Row.key kv) <;> rfl
+  let step : Row D ks → Except Unit (Row D (ks ++ as)) := fun kv => do
+    let av ← execAggCalls env aggs (rows.filter fun r => Row.key (r.select cols) == Row.key kv)
+    pure (Row.append kv av)
+  refine ⟨Outcome.ofExcept (reps.mapM step),
+    list_mapM_mem_evalListMap step
+      (fun kv => (evalAggCalls env aggs
+        ((rows : Bag D s).filter fun r => Row.key (r.select cols) == Row.key kv)).map (Row.append kv))
+      (fun kv => ?_) reps, ?_⟩
+  · have hgrp : ((rows.filter fun r => Row.key (r.select cols) == Row.key kv) : Bag D s) =
+        (rows : Bag D s).filter fun r => Row.key (r.select cols) == Row.key kv := by
+      simp only [Multiset.filter_coe, Bool.decide_eq_true]
+    have hcalls := execAggCalls_mem_evalAggCalls env aggs
+      (rows.filter fun r => Row.key (r.select cols) == Row.key kv)
+    rw [hgrp] at hcalls
+    refine ⟨_, hcalls, ?_⟩
+    dsimp only [step]
+    cases execAggCalls env aggs (rows.filter fun r => Row.key (r.select cols) == Row.key kv) <;> rfl
+  · cases reps.mapM step <;> rfl
 
 end QueryOrder
 
@@ -1069,28 +1053,14 @@ private theorem outcomes_map_nonempty {α β : Type} {f : α → β} {ox : Outco
   exact ⟨r.map f, r, hr, rfl⟩
 
 private theorem outcomes_bind_nonempty {α β : Type} {ox : Outcomes α} {f : α → Outcomes β}
-    (hx : ox.Nonempty) (hf : ∀ a, (f a).Nonempty) : (ox.bind f).Nonempty := by
-  obtain ⟨r, hr⟩ := hx
-  cases r with
-  | error u => cases u; exact ⟨.error (), Or.inl ⟨rfl, hr⟩⟩
-  | ok a =>
-    obtain ⟨rb, hrb⟩ := hf a
-    exact ⟨rb, Or.inr ⟨a, hr, hrb⟩⟩
+    (hx : ox.Nonempty) (hf : ∀ a, (f a).Nonempty) : (ox.bind f).Nonempty :=
+  Outcomes.bind_nonempty hx hf
 
 private theorem outcomes_both_nonempty {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β}
     {g : α → β → Outcomes γ}
     (hx : ox.Nonempty) (hy : oy.Nonempty) (hg : ∀ a b, (g a b).Nonempty) :
-    (Outcomes.both ox oy g).Nonempty := by
-  obtain ⟨rx, hrx⟩ := hx
-  obtain ⟨ry, hry⟩ := hy
-  cases rx with
-  | error u => cases u; exact ⟨.error (), .error (), hrx, ry, hry, rfl⟩
-  | ok a =>
-    cases ry with
-    | error u => cases u; exact ⟨.error (), .ok a, hrx, .error (), hry, rfl⟩
-    | ok b =>
-      obtain ⟨rc, hrc⟩ := hg a b
-      exact ⟨rc, .ok a, hrx, .ok b, hry, hrc⟩
+    (Outcomes.both ox oy g).Nonempty :=
+  Outcomes.both_nonempty hx hy hg
 
 private theorem evalListFilter_nonempty {α : Type} (P : α → Outcomes (Option Bool))
     (hP : ∀ x, (P x).Nonempty) : ∀ xs : List α, (evalListFilter xs P).Nonempty
@@ -1140,7 +1110,7 @@ private theorem evalRec_nonempty (all : Bool) {s : Schema D}
       simp only [Set.mem_empty_iff_false, iff_false]
       intro hr
       exact hterm ⟨r, n, hr⟩
-    refine ⟨.error (), Or.inr ⟨rfl, ?_⟩⟩
+    refine ⟨.diverge, Or.inr ⟨rfl, ?_⟩⟩
     let Inv (p : Bag D s × Bag D s) : Prop := ∀ n, evalRecSteps all step n p.1 p.2 = ∅
     have hnext : ∀ p : { p : Bag D s × Bag D s // Inv p },
         ∃ q : { q : Bag D s × Bag D s // Inv q },
@@ -1158,12 +1128,18 @@ private theorem evalRec_nonempty (all : Bool) {s : Schema D}
         exact hmem
       obtain ⟨r, hr⟩ := hstep work
       cases r with
-      | error u =>
-        cases u
+      | err =>
         have h1 := hinv 1
-        have hmem : .error () ∈ evalRecSteps all step 1 acc work := by
+        have hmem : .err ∈ evalRecSteps all step 1 acc work := by
           simp only [evalRecSteps, hwork, ↓reduceIte]
           exact Or.inl ⟨rfl, hr⟩
+        rw [h1] at hmem
+        exact hmem.elim
+      | diverge =>
+        have h1 := hinv 1
+        have hmem : .diverge ∈ evalRecSteps all step 1 acc work := by
+          simp only [evalRecSteps, hwork, ↓reduceIte]
+          exact Or.inr (Or.inl ⟨rfl, hr⟩)
         rw [h1] at hmem
         exact hmem.elim
       | ok next =>
@@ -1176,7 +1152,7 @@ private theorem evalRec_nonempty (all : Bool) {s : Schema D}
             intro hx
             have hmem : x ∈ evalRecSteps true step (n + 1) acc work := by
               simp only [evalRecSteps, hwork, ↓reduceIte]
-              exact Or.inr ⟨next, hr, hx⟩
+              exact Or.inr (Or.inr ⟨next, hr, hx⟩)
             rw [hinv (n + 1)] at hmem
             exact hmem
           exact ⟨⟨(acc + next, next), hinv'⟩, hwork, next, hr, rfl, rfl⟩
@@ -1190,7 +1166,7 @@ private theorem evalRec_nonempty (all : Bool) {s : Schema D}
             intro hx
             have hmem : x ∈ evalRecSteps false step (n + 1) acc work := by
               simp only [evalRecSteps, hwork, ↓reduceIte]
-              exact Or.inr ⟨next, hr, Or.inr ⟨fresh, ⟨fresh, hfresh, rfl⟩, hx⟩⟩
+              exact Or.inr (Or.inr ⟨next, hr, Or.inr (Or.inr ⟨fresh, ⟨fresh, hfresh, rfl⟩, hx⟩)⟩)
             rw [hinv (n + 1)] at hmem
             exact hmem
           exact ⟨⟨(acc + fresh, fresh), hinv'⟩, hwork, next, hr, fresh, hfresh, rfl, rfl⟩
@@ -1224,10 +1200,11 @@ private theorem limitOutcomes_nonempty [LawfulDialect D] {s : Schema D}
 private theorem execWinCalls_mem_evalWinCalls [LawfulDialect D] (env : D.Env) {s : Schema D}
     (rows : List (Row D s)) :
     {ws : Schema D} → (cs : WinCalls D s ws) →
-      execWinCalls env (enumRows rows) cs ∈ evalWinCalls env (enumRows rows) cs
+      Outcome.ofExcept (execWinCalls env (enumRows rows) cs) ∈ evalWinCalls env (enumRows rows) cs
   | _, .nil => Set.mem_singleton _
   | _, .cons c cs => by
-    have hc : execWinCall env c (enumRows rows) ∈ evalWinCall env c (enumRows rows) := by
+    have hc : Outcome.ofExcept (execWinCall env c (enumRows rows)) ∈
+        evalWinCall env c (enumRows rows) := by
       let indexed := enumRows rows
       let pkeys := (indexed.map fun (_, r) => Row.key (r.select c.partitionBy)).eraseDups
       let f := fun k =>
@@ -1237,7 +1214,7 @@ private theorem execWinCalls_mem_evalWinCalls [LawfulDialect D] (env : D.Env) {s
       let F := fun k =>
         let part := indexed.filter fun (_, r) => Row.key (r.select c.partitionBy) == k
         evalWinPart env c part
-      have hf : ∀ k, f k ∈ F k := by
+      have hf : ∀ k, Outcome.ofExcept (f k) ∈ F k := by
         intro k
         let part := indexed.filter fun (_, r) => Row.key (r.select c.partitionBy) == k
         let le : Nat × Row D _ → Nat × Row D _ → Bool :=
@@ -1256,12 +1233,13 @@ private theorem execWinCalls_mem_evalWinCalls [LawfulDialect D] (env : D.Env) {s
             simp only [le, bne_iff_ne, ne_eq] at h
             exact h
       have hmap := list_mapM_mem_evalListMap f F hf pkeys
-      refine ⟨pkeys.mapM f, hmap, ?_⟩
-      show (pkeys.mapM f >>= fun parts => pure (attachWinCol indexed parts.flatten)) =
-        (pkeys.mapM f).map fun parts => attachWinCol indexed parts.flatten
+      refine ⟨Outcome.ofExcept (pkeys.mapM f), hmap, ?_⟩
+      show Outcome.ofExcept (pkeys.mapM f >>= fun parts => pure (attachWinCol indexed parts.flatten)) =
+        (Outcome.ofExcept (pkeys.mapM f)).map fun parts => attachWinCol indexed parts.flatten
       cases pkeys.mapM f <;> rfl
-    refine ⟨execWinCall env c (enumRows rows), hc,
-      execWinCalls env (enumRows rows) cs, execWinCalls_mem_evalWinCalls env rows cs, ?_⟩
+    refine ⟨Outcome.ofExcept (execWinCall env c (enumRows rows)), hc,
+      Outcome.ofExcept (execWinCalls env (enumRows rows) cs),
+      execWinCalls_mem_evalWinCalls env rows cs, ?_⟩
     simp only [execWinCalls]
     cases execWinCall env c (enumRows rows) <;>
       cases execWinCalls env (enumRows rows) cs <;> rfl
@@ -1311,7 +1289,7 @@ theorem evalE_nonempty [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuat
   | _, .scalar m q =>
     outcomes_bind_nonempty (eval_nonempty M ρ q) fun b => by
       obtain ⟨xs, hxs⟩ := Quotient.exists_rep b
-      exact ⟨m.ofRows xs, xs, hxs, rfl⟩
+      exact ⟨Outcome.ofExcept (m.ofRows xs), xs, hxs, rfl⟩
   | _, .quant k q e =>
     outcomes_bind_nonempty (eval_nonempty M ρ q) fun b =>
       outcomes_map_nonempty <| by
@@ -1411,7 +1389,8 @@ theorem eval_nonempty [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
     outcomes_bind_nonempty (eval_nonempty M ρ p) fun b => by
       obtain ⟨rows, hrows⟩ := Quotient.exists_rep b
       rw [← hrows]
-      exact outcomes_map_nonempty ⟨execAggCalls M.env aggs rows, execAggCalls_mem_evalAggCalls M.env aggs rows⟩
+      exact outcomes_map_nonempty ⟨Outcome.ofExcept (execAggCalls M.env aggs rows),
+        execAggCalls_mem_evalAggCalls M.env aggs rows⟩
   | _, .aggregate p (.keys cols) aggs => by
     simp only [eval]
     refine outcomes_bind_nonempty (eval_nonempty M ρ p) fun b => ?_
@@ -1422,7 +1401,7 @@ theorem eval_nonempty [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
     outcomes_bind_nonempty (eval_nonempty M ρ p) fun b =>
       overLists_nonempty b _ fun xs =>
         outcomes_map_nonempty (f := fun wrows => Multiset.ofList (List.zipWith Row.append xs wrows))
-          ⟨execWinCalls M.env (enumRows xs) calls,
+          ⟨Outcome.ofExcept (execWinCalls M.env (enumRows xs) calls),
             execWinCalls_mem_evalWinCalls M.env xs calls⟩
   | _, .opaquePlan op ps =>
     outcomes_bind_nonempty (evalPlans_nonempty M ρ ps) fun bs => M.interpPlan_nonempty op bs
@@ -1483,10 +1462,11 @@ theorem execE_mem_evalE [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valua
         cases h : D.evalEq t vx vy with
         | error u =>
           cases u
-          simp only [ExecErr.ofSql, bind, Except.bind, ExecMem, Except.map, Set.mem_singleton_iff]
+          simp only [ExecErr.ofSql, bind, Except.bind, ExecMem, Except.map, Outcome.ofExcept,
+            Set.mem_singleton_iff]
         | ok v =>
           simp only [ExecErr.ofSql, bind, Except.bind, pure, Except.pure, ExecMem,
-            Except.map, Set.mem_singleton_iff, id]
+            Except.map, Outcome.ofExcept, Set.mem_singleton_iff, id]
   | _, .notDistinct a b =>
     execMem_both (execE_mem_evalE M ρ fuel a) (execE_mem_evalE M ρ fuel b)
       (evalE_nonempty M ρ b) fun _ _ => rfl
@@ -1506,7 +1486,7 @@ theorem execE_mem_evalE [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valua
     | error err =>
       rw [h] at hts
       cases err with
-      | sql => exact ⟨.error (), ⟨rows, rfl, .error (), hts, rfl⟩, rfl⟩
+      | sql => exact ⟨.err, ⟨rows, rfl, .err, hts, rfl⟩, rfl⟩
       | outOfFuel | opaqueOp => trivial
     | ok ts =>
       rw [h] at hts
@@ -1558,7 +1538,7 @@ theorem exec_mem_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
     | error err =>
       rw [h] at hm
       cases err with
-      | sql => exact ⟨rows, rfl, .error (), hm, rfl⟩
+      | sql => exact ⟨rows, rfl, .err, hm, rfl⟩
       | outOfFuel | opaqueOp => trivial
     | ok out =>
       rw [h] at hm
@@ -1662,7 +1642,7 @@ theorem exec_mem_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
         (fun w => execMem_overLists (exec_mem_eval M (.rel w ρ) fuel step))
         fuel r₀ r₀
       refine execMem_mono hloop fun x hx => ?_
-      exact Or.inr ⟨Multiset.ofList r₀, hr₀, Or.inl ⟨fuel, hx⟩⟩
+      exact Or.inr (Or.inr ⟨Multiset.ofList r₀, hr₀, Or.inl ⟨fuel, hx⟩⟩)
     have hbind : (do
         let b₀ ← exec M.env M.db ρ base fuel
         let r₀ := if all then b₀ else dedupKey b₀
@@ -1683,11 +1663,11 @@ theorem exec_mem_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
       (eval_nonempty M ρ r) fun ls rs => ?_
     cases all with
     | true =>
-      change Except.ok (Multiset.ofList (ls ++ rs)) ∈
+      change Outcome.ok (Multiset.ofList (ls ++ rs)) ∈
         Outcomes.pure (Multiset.ofList ls + Multiset.ofList rs)
       rw [Outcomes.pure, Set.mem_singleton_iff, Multiset.coe_add]
     | false =>
-      change Except.ok (Multiset.ofList (dedupKey (ls ++ rs))) ∈
+      change Outcome.ok (Multiset.ofList (dedupKey (ls ++ rs))) ∈
         distinctOutcomes (Multiset.ofList ls + Multiset.ofList rs)
       refine ⟨Multiset.ofList (dedupKey (ls ++ rs)), ?_, rfl⟩
       rw [Multiset.coe_add]
@@ -1738,7 +1718,7 @@ theorem exec_mem_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
       cases u
       rw [h] at hcalls
       show ExecMem Multiset.ofList (ExecErr.ofSql (Except.error ()) >>= fun av => pure [av]) _
-      exact ⟨.error (), hcalls, rfl⟩
+      exact ⟨.err, hcalls, rfl⟩
     | ok av =>
       rw [h] at hcalls
       show ExecMem Multiset.ofList (ExecErr.ofSql (Except.ok av) >>= fun av => pure [av]) _
@@ -1757,7 +1737,7 @@ theorem exec_mem_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D} (ρ : Valuati
       rw [h] at hcalls
       show ExecMem Multiset.ofList
         (ExecErr.ofSql (Except.error ()) >>= fun wrows => pure (List.zipWith Row.append rows wrows)) _
-      exact ⟨rows, rfl, .error (), hcalls, rfl⟩
+      exact ⟨rows, rfl, .err, hcalls, rfl⟩
     | ok wrows =>
       rw [h] at hcalls
       show ExecMem Multiset.ofList

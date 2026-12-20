@@ -17,6 +17,9 @@ The Core (M1) analyses:
 * `Expr.errorFree`, `Exprs.errorFree`, `Plan.errorFree`: no evaluation fails.
   `Exprs.errorFreeExcept` asks it only of the expressions at the columns a
   projection drops.
+* `Expr.terminates`, `Exprs.terminates`, `Plan.terminates`: no evaluation
+  diverges (a SQL runtime error is still allowed). `Exprs.terminatesExcept`
+  asks it only of the expressions at the columns a projection drops.
 * `Plan.notNull p i`: column `i` of `p` is never `NULL`. `Plan.notNullCols`
   answers for every column in one pass.
 * `Expr.nullRejects e i`: `e` is not `TRUE` when column `i` is `NULL`.
@@ -192,6 +195,81 @@ def Exprs.errorFreeExcept {Γ : Ctx D} :
   | _, .nil, _ => true
   | _, .cons e es, keep =>
     (keep .here || e.errorFree) && es.errorFreeExcept fun c => keep (.there c)
+
+/-! ## Termination -/
+
+mutual
+
+/-- Whether an expression is guaranteed never to diverge (`.diverge ∉ evalE`).
+Only `Plan.letRec` can diverge; all other operators terminate (though they may
+raise a SQL runtime error `.err`). -/
+def Expr.terminates {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
+  | _, .var _ => true
+  | _, .lit _ => true
+  | _, .call _ es => es.terminates
+  | _, .and a b => a.terminates && b.terminates
+  | _, .or a b => a.terminates && b.terminates
+  | _, .not a => a.terminates
+  | _, .ite c a b => c.terminates && a.terminates && b.terminates
+  | _, .coalesce a b => a.terminates && b.terminates
+  | _, .isNull a => a.terminates
+  | _, .eq a b => a.terminates && b.terminates
+  | _, .notDistinct a b => a.terminates && b.terminates
+  | _, .scalar _ q => q.terminates
+  | _, .quant _ q e => q.terminates && e.terminates
+  | _, .opaqueOp _ es => es.terminates
+
+/-- Whether every expression in a list is guaranteed never to diverge. -/
+def Exprs.terminates {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
+  | _, .nil => true
+  | _, .cons e es => e.terminates && es.terminates
+
+/-- Whether a plan is guaranteed never to diverge (`.diverge ∉ eval`).
+Deliberately conservative on `letRec`: only trivially terminating base/step
+cases (`.values .nil` base or `.values .nil` step) are accepted; all other
+recursive CTEs return `false`. The upgrade path is a termination check on the
+recursive step (e.g. `UNION` over a finite domain or bounded counter). -/
+def Plan.terminates {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
+  | _, .scan _ => true
+  | _, .values rs => rs.terminates
+  | _, .filter p e => p.terminates && e.terminates
+  | _, .project p es => p.terminates && es.terminates
+  | _, .distinct p => p.terminates
+  | _, .join _ l r c => l.terminates && r.terminates && c.terminates
+  | _, .setOp _ _ l r => l.terminates && r.terminates
+  | _, .limit p _ _ _ => p.terminates
+  | _, .aggregate p _ _ => p.terminates
+  | _, .window p _ => p.terminates
+  | _, .depJoin _ l r c => l.terminates && r.terminates && c.terminates
+  | _, .letRel b body => b.terminates && body.terminates
+  | _, .letRec _ base step body =>
+    match base, step with
+    | .values .nil, _ => body.terminates
+    | _, .values .nil => base.terminates && body.terminates
+    | _, _ => false
+  | _, .relRef _ => true
+  | _, .opaquePlan _ ps => ps.terminates
+
+/-- Whether every plan in a list is guaranteed never to diverge. -/
+def Plans.terminates {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → Bool
+  | _, .nil => true
+  | _, .cons p ps => p.terminates && ps.terminates
+
+/-- Whether every row of a `values` plan is guaranteed never to diverge. -/
+def Rows.terminates {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
+  | _, .nil => true
+  | _, .cons es rs => es.terminates && rs.terminates
+
+end
+
+/-- Whether every expression of `es` at a column that `keep` rejects is
+statically terminating: the condition for dropping those expressions at
+`refinesRemoveErr` without dropping divergence. -/
+def Exprs.terminatesExcept {Γ : Ctx D} :
+    {ts : Schema D} → Exprs D Γ ts → ({t : D.Ty} → Col ts t → Bool) → Bool
+  | _, .nil, _ => true
+  | _, .cons e es, keep =>
+    (keep .here || e.terminates) && es.terminatesExcept fun c => keep (.there c)
 
 /-! ## Truth sets -/
 

@@ -53,7 +53,9 @@ Certifies `.equiv` when `p` is statically error-free, and `.refinesRemoveErr`
 otherwise (`limitZero_sound`). -/
 def limitZero : Rule D
   | _, _, .limit p _ (some 0) _ =>
-    some (.values .nil, if p.errorFree then .equiv else .refinesRemoveErr)
+    if p.errorFree then some (.values .nil, .equiv)
+    else if p.terminates then some (.values .nil, .refinesRemoveErr)
+    else none
   | _, _, _ => none
 
 /-- Drop a vacuous inner `limit` (`fetch = none`, `offset = 0`):
@@ -71,8 +73,9 @@ def limitProject : Rule D
   | _, _, .limit (.project p es) keys fetch offset =>
     match pullSortKeys es keys with
     | some keys' =>
-      some (.project (.limit p keys' fetch offset) es,
-        if es.errorFree then .equiv else .refinesRemoveErr)
+      if es.errorFree then some (.project (.limit p keys' fetch offset) es, .equiv)
+      else if es.terminates then some (.project (.limit p keys' fetch offset) es, .refinesRemoveErr)
+      else none
     | none => none
   | _, _, _ => none
 

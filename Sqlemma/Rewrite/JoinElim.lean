@@ -128,7 +128,9 @@ def leftJoinElimUnique (C : List (Constraint D)) : Rule D
     | some es' =>
       let rCols := extractEquiRightCols c
       if r.uniqueKeys C rCols.2 then
-        some (.project l es', if r.errorFree && c.errorFree then .equiv else .refinesRemoveErr)
+        if r.errorFree && c.errorFree then some (.project l es', .equiv)
+        else if r.terminates && c.terminates then some (.project l es', .refinesRemoveErr)
+        else none
       else none
   | _, _, _ => none
 

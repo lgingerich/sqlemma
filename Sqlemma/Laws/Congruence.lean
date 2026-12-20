@@ -460,11 +460,11 @@ theorem evalRec_rel {g : Guarantee} (all : Bool) {s : Schema D}
     · exact Or.inr ⟨rfl, diverges_mono all hstep hd⟩
   | refinesRemoveErr =>
     intro hnoerr
-    have hbase_noerr : .error () ∉ base₁ := fun herr =>
+    have hbase_noerr : .err ∉ base₁ := fun herr =>
       hnoerr (Or.inl ⟨rfl, herr⟩)
     have hbase_sub : base₂ ⊆ base₁ := hbase hbase_noerr
     have hsteps_sub : ∀ (n : Nat) (acc work : Bag D s),
-        (∀ m, .error () ∉ evalRecSteps all step₁ m acc work) →
+        (∀ m, .err ∉ evalRecSteps all step₁ m acc work) →
         evalRecSteps all step₂ n acc work ⊆ evalRecSteps all step₁ n acc work := by
       intro n
       induction n with
@@ -474,48 +474,52 @@ theorem evalRec_rel {g : Guarantee} (all : Bool) {s : Schema D}
         by_cases hw : work = 0
         · simpa only [evalRecSteps, hw, ↓reduceIte] using hx
         · simp only [evalRecSteps, hw, ↓reduceIte] at hx ⊢
-          have hstep_noerr : .error () ∉ step₁ work := fun herr =>
+          have hstep_noerr : .err ∉ step₁ work := fun herr =>
             hne_err 1 (by simp only [evalRecSteps, hw, ↓reduceIte]; exact Or.inl ⟨rfl, herr⟩)
           have hstep_sub : step₂ work ⊆ step₁ work := hstep work hstep_noerr
-          rcases hx with ⟨rfl, herr⟩ | ⟨next, hnext, hx⟩
+          rcases hx with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨next, hnext, hx⟩
           · exact Or.inl ⟨rfl, hstep_sub herr⟩
+          · exact Or.inr (Or.inl ⟨rfl, hstep_sub hdiv⟩)
           · have hnext₁ : .ok next ∈ step₁ work := hstep_sub hnext
-            refine Or.inr ⟨next, hnext₁, ?_⟩
+            refine Or.inr (Or.inr ⟨next, hnext₁, ?_⟩)
             cases all with
             | true =>
               simp only [↓reduceIte] at hx ⊢
               refine ih (acc + next) next (fun m herr => ?_) hx
               exact hne_err (m + 1) (by
                 simp only [evalRecSteps, hw, ↓reduceIte]
-                exact Or.inr ⟨next, hnext₁, herr⟩)
+                exact Or.inr (Or.inr ⟨next, hnext₁, herr⟩))
             | false =>
               simp only [Bool.false_eq_true, ↓reduceIte] at hx ⊢
-              rcases hx with ⟨rfl, herr⟩ | ⟨fresh, hfresh, hx⟩
+              rcases hx with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨fresh, hfresh, hx⟩
               · exact Or.inl ⟨rfl, herr⟩
-              · refine Or.inr ⟨fresh, hfresh, ih (acc + fresh) fresh (fun m herr => ?_) hx⟩
+              · exact Or.inr (Or.inl ⟨rfl, hdiv⟩)
+              · refine Or.inr (Or.inr ⟨fresh, hfresh, ih (acc + fresh) fresh (fun m herr => ?_) hx⟩)
                 exact hne_err (m + 1) (by
                   simp only [evalRecSteps, hw, ↓reduceIte]
-                  exact Or.inr ⟨next, hnext₁, Or.inr ⟨fresh, hfresh, herr⟩⟩)
+                  exact Or.inr (Or.inr ⟨next, hnext₁, Or.inr (Or.inr ⟨fresh, hfresh, herr⟩)⟩))
     intro x hx
-    rcases hx with ⟨rfl, herr⟩ | ⟨b₀, hb₀, hx⟩
+    rcases hx with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b₀, hb₀, hx⟩
     · exact Or.inl ⟨rfl, hbase_sub herr⟩
+    · exact Or.inr (Or.inl ⟨rfl, hbase_sub hdiv⟩)
     · have hb₀₁ : .ok b₀ ∈ base₁ := hbase_sub hb₀
-      refine Or.inr ⟨b₀, hb₀₁, ?_⟩
-      rcases hx with ⟨rfl, herr⟩ | ⟨r₀, hr₀, hx⟩
+      refine Or.inr (Or.inr ⟨b₀, hb₀₁, ?_⟩)
+      rcases hx with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨r₀, hr₀, hx⟩
       · exact Or.inl ⟨rfl, herr⟩
-      · refine Or.inr ⟨r₀, hr₀, ?_⟩
-        have hr₀_noerr : ∀ m, .error () ∉ evalRecSteps all step₁ m r₀ r₀ := fun m herr =>
-          hnoerr (Or.inr ⟨b₀, hb₀₁, Or.inr ⟨r₀, hr₀, Or.inl ⟨m, herr⟩⟩⟩)
+      · exact Or.inr (Or.inl ⟨rfl, hdiv⟩)
+      · refine Or.inr (Or.inr ⟨r₀, hr₀, ?_⟩)
+        have hr₀_noerr : ∀ m, .err ∉ evalRecSteps all step₁ m r₀ r₀ := fun m herr =>
+          hnoerr (Or.inr (Or.inr ⟨b₀, hb₀₁, Or.inr (Or.inr ⟨r₀, hr₀, Or.inl ⟨m, herr⟩⟩)⟩))
         rcases hx with ⟨n, hn⟩ | ⟨rfl, hd⟩
         · exact Or.inl ⟨n, hsteps_sub n r₀ r₀ hr₀_noerr hn⟩
         · obtain ⟨acc, work, hacc0, hwork0, htr⟩ := hd
-          have hinv : ∀ k, (∀ m, .error () ∉ evalRecSteps all step₁ m (acc k) (work k)) := by
+          have hinv : ∀ k, (∀ m, .err ∉ evalRecSteps all step₁ m (acc k) (work k)) := by
             intro k
             induction k with
             | zero => simpa only [hacc0, hwork0] using hr₀_noerr
             | succ k ih =>
               obtain ⟨hwk, next, hnext, hrest⟩ := htr k
-              have hstep_noerr : .error () ∉ step₁ (work k) := fun herr =>
+              have hstep_noerr : .err ∉ step₁ (work k) := fun herr =>
                 ih 1 (by simp only [evalRecSteps, hwk, ↓reduceIte]; exact Or.inl ⟨rfl, herr⟩)
               have hnext₁ : .ok next ∈ step₁ (work k) := hstep (work k) hstep_noerr hnext
               intro m herr
@@ -525,17 +529,18 @@ theorem evalRec_rel {g : Guarantee} (all : Bool) {s : Schema D}
                 rw [hrest.1, hrest.2] at herr
                 exact ih (m + 1) (by
                   simp only [evalRecSteps, hwk, ↓reduceIte]
-                  exact Or.inr ⟨next, hnext₁, herr⟩)
+                  exact Or.inr (Or.inr ⟨next, hnext₁, herr⟩))
               | false =>
                 simp only [Bool.false_eq_true, ↓reduceIte] at hrest
                 obtain ⟨fresh, hfresh, hacc', hwork'⟩ := hrest
                 rw [hacc', hwork'] at herr
                 exact ih (m + 1) (by
                   simp only [evalRecSteps, hwk, ↓reduceIte]
-                  exact Or.inr ⟨next, hnext₁, Or.inr ⟨fresh, ⟨fresh, hfresh, rfl⟩, herr⟩⟩)
+                  exact Or.inr (Or.inr ⟨next, hnext₁,
+                    Or.inr (Or.inr ⟨fresh, ⟨fresh, hfresh, rfl⟩, herr⟩)⟩))
           refine Or.inr ⟨rfl, acc, work, hacc0, hwork0, fun n => ?_⟩
           obtain ⟨hwn, next, hnext, hrest⟩ := htr n
-          have hstep_noerr : .error () ∉ step₁ (work n) := fun herr =>
+          have hstep_noerr : .err ∉ step₁ (work n) := fun herr =>
             hinv n 1 (by simp only [evalRecSteps, hwn, ↓reduceIte]; exact Or.inl ⟨rfl, herr⟩)
           exact ⟨hwn, next, hstep (work n) hstep_noerr hnext, hrest⟩
 

@@ -1,5 +1,13 @@
-import Sqlemma.Rewrite.LetRel
+import Sqlemma.Core.JoinRows
+import Sqlemma.Core.Outcomes
+import Sqlemma.Core.Semantics
+import Sqlemma.Rewrite.Boolean
+import Sqlemma.Rewrite.Filter
+import Sqlemma.Rewrite.Join
 import Sqlemma.Rewrite.LetRec
+import Sqlemma.Rewrite.LetRel
+import Sqlemma.Rewrite.Limit
+import Sqlemma.Rewrite.SetOp
 import Sqlemma.Rewrite.Window
 import Tests.Support
 
@@ -299,20 +307,22 @@ private def recCount3 (all : Bool) : Plan P [] I1 :=
 
 /-! ### `letRecUnused` -/
 
-#guard agrees letRecUnused (.letRec true nums (.values .nil) unusedBody) .refinesRemoveErr
-#guard agrees letRecUnused (.letRec false (vals [some 1]) recStepInc3 unusedBody) .refinesRemoveErr
+#guard agrees letRecUnused (.letRec true nums (.values .nil) unusedBody) .equiv
+#guard agrees letRecUnused (.letRec true none0 (.relRef .here) unusedBody) .equiv
+#guard misses letRecUnused (.letRec false (vals [some 1]) recStepInc3 unusedBody)
 #guard (letRecUnused (.letRec true boomP (.values .nil) unusedBody)).map (·.2) ==
   some .refinesRemoveErr
 
--- Counterexample regression: `letRecUnused` is only `.refinesRemoveErr` even when
--- `base` and `step` are both error-free, because the fixpoint can diverge (`outOfFuel`).
+-- Counterexample regression: `letRecUnused` refuses a potentially diverging recursive CTE
+-- even when `base` and `step` are both error-free, because dropping divergence is not
+-- even `RefinesRemoveErr`.
 private def recDivergeUnused : Plan P [] I1 :=
   .letRec true (vals [some 1]) (.relRef .here)
     ((vals [some 42]).rename (Ren.weaken [] (.rel I1)))
 
 #guard (vals [some 1]).errorFree == true
 #guard (Plan.relRef .here : Plan P [.rel I1] I1).errorFree == true
-#guard (letRecUnused recDivergeUnused).map (·.2) == some .refinesRemoveErr
+#guard misses letRecUnused recDivergeUnused
 #guard exec ({} : Postgres.Env) db .nil recDivergeUnused 5 matches .error .outOfFuel
 #guard run (vals [some 42]) == some [["42"]]
 
@@ -394,5 +404,75 @@ private def nonRecStepDiverge : Plan P [] I1 :=
 #guard misses projectPushLetRec (.project (.letRel nums (.relRef .here)) addOne)
 #guard misses projectPushLetRec (.project nums addOne)
 #guard misses projectPushLetRec (recCount3 true)
+
+/-! ## Wave 3B: `Outcome.diverge` vs `Outcome.err` regressions -/
+
+/-- A concrete diverging recursive CTE:
+`WITH RECURSIVE r AS (VALUES (1) UNION ALL SELECT * FROM r) SELECT * FROM r`. -/
+private def divergingPlan : Plan P [] I1 :=
+  .letRec true (vals [some 1]) (.relRef .here) (.relRef .here)
+
+/-- A diverging boolean expression (`EXISTS (divergingPlan)`). -/
+private def divergingBool : Expr P [.row I1] P.boolTy :=
+  .quant .any (divergingPlan.rename (Ren.weaken [] (.row I1))) (bool true)
+
+-- Rules that drop an operand or subplan must refuse a diverging `letRec`.
+#guard misses letRecUnused recDivergeUnused
+#guard misses filterFalse (.filter divergingPlan (bool false))
+#guard misses limitZero (.limit divergingPlan [] (some 0) 0)
+#guard misses joinFalse (.join .inner divergingPlan nums (bool false))
+#guard misses joinFalse (.join .inner nums divergingPlan (bool false))
+#guard (andFalse (.and divergingBool (bool false))).isNone
+#guard (orTrue (.or divergingBool (bool true))).isNone
+#guard (iteSelf (.ite divergingBool (int 1) (int 1))).isNone
+#guard (isNullNotNull (.isNull (.ite divergingBool (int 1) (int 2)))).isNone
+#guard misses letRelUnused (.letRel divergingPlan unusedBody)
+#guard misses exceptSelf (.setOp .except true divergingPlan divergingPlan)
+#guard misses intersectEmpty (.setOp .intersect true divergingPlan none0)
+#guard misses intersectEmpty (.setOp .intersect true none0 divergingPlan)
+#guard misses exceptEmptyLeft (.setOp .except true none0 divergingPlan)
+
+private theorem evalRecSteps_id_eq_empty {s : Schema P} :
+    ∀ (n : Nat) (acc work : Bag P s), work ≠ 0 →
+      evalRecSteps true (fun w => Outcomes.pure w) n acc work = ∅
+  | 0, _, _, hne => by simp only [evalRecSteps, hne, ↓reduceIte]
+  | n + 1, acc, work, hne => by
+    simp only [evalRecSteps, hne, ↓reduceIte, Outcomes.bind_pure]
+    exact evalRecSteps_id_eq_empty n (acc + work) work hne
+
+/-- Separating `Outcome.diverge` from `Outcome.err` ensures that a diverging
+`letRec` cannot be refined (even under `RefinesRemoveErr`) to an empty table. -/
+theorem divergingPlan_not_refinesRemoveErr_empty :
+    ¬ RefinesRemoveErr ([] : List (Constraint P)) divergingPlan (.values .nil) := by
+  intro href
+  let M : Model P := { db := ⟨fun _ => []⟩, env := {} }
+  have hrel := href M (fun _ hc => nomatch hc) .nil
+  let r₁ : Row P I1 := .cons (some (1 : Int64)) .nil
+  have hbase : eval M .nil (vals [some 1]) = Outcomes.pure ({r₁} : Bag P I1) := by
+    simp only [vals, List.foldr, eval, evalRows, evalEs, evalE, Outcomes.both_pure_right,
+      Outcomes.bind_pure]
+    rfl
+  have hstep : (fun w : Bag P I1 => overLists w fun xs =>
+      eval M (.rel xs .nil) (.relRef .here)) = fun w => Outcomes.pure w := by
+    funext w
+    simp only [eval, Valuation.lookupRel, overLists_eq]
+  have hsub : eval M .nil divergingPlan ⊆ {.diverge} := by
+    have heval : eval M .nil divergingPlan =
+        evalRec true (Outcomes.pure ({r₁} : Bag P I1)) (fun w => Outcomes.pure w) := by
+      change (evalRec true (eval M .nil (vals [some 1]))
+          (fun w => overLists w fun xs => eval M (.rel xs .nil) (.relRef .here))).bind
+          (fun res => overLists res fun xs => eval M (.rel xs .nil) (.relRef .here)) = _
+      rw [hbase, hstep, Outcomes.bind_pure_self]
+    rw [heval]
+    rintro r hr
+    simp only [evalRec, Outcomes.bind_pure, ↓reduceIte, Set.mem_union, Set.mem_ofPred_eq] at hr
+    rcases hr with ⟨n, hn⟩ | ⟨rfl, _⟩
+    · have hne : ({r₁} : Bag P I1) ≠ 0 := Multiset.singleton_ne_zero r₁
+      rw [evalRecSteps_id_eq_empty n {r₁} {r₁} hne] at hn
+      exact False.elim hn
+    · rfl
+  have hnoerr : .err ∉ eval M .nil divergingPlan := fun herr => by cases hsub herr
+  have hok : .ok (0 : Bag P I1) ∈ eval M .nil divergingPlan := hrel hnoerr rfl
+  cases hsub hok
 
 end Sqlemma.Tests.M6Rewrite

@@ -59,6 +59,7 @@ theorem letRelId_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
 /-- Shared proof for `letRel_unused` and `letRel_unused_equiv`. -/
 private theorem letRel_unused_rel [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a s : Schema D} {g : Guarantee} (b : Plan D Γ a) (body : Plan D Γ s)
+    (ht : Plan.Terminates C b)
     (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ Plan.ErrorFree C b)) :
     Rel g C (.letRel b (body.rename (Ren.weaken Γ (.rel a)))) body := by
   intro M hM ρ
@@ -73,28 +74,29 @@ private theorem letRel_unused_rel [LawfulDialect D] {C : List (Constraint D)} {�
     rw [hfun]
     exact overLists_eq bb fun _ => eval M ρ body
   rw [heval]
-  refine Outcomes.Rel.of_eq_of_err (F := .error () ∈ eval M ρ b) ?_ ?_ ?_
+  refine Outcomes.Rel.of_eq_of_err (F := .err ∈ eval M ρ b) ?_ ?_ ?_
   · intro hne
-    exact (Outcomes.bind_const (eval_nonempty M ρ b) hne).symm
+    exact (Outcomes.bind_const (eval_nonempty M ρ b) hne (ht M hM ρ)).symm
   · intro herr
     exact Or.inl ⟨rfl, herr⟩
   · rcases hg with rfl | ⟨rfl, hb⟩
     · exact Or.inl rfl
     · exact Or.inr ⟨rfl, hb M hM ρ⟩
 
-/-- Dropping a `letRel` binding that the body does not mention refines the
-original up to error removal (the bound plan is no longer evaluated). -/
+/-- Dropping a terminating `letRel` binding that the body does not mention refines
+the original up to error removal (the bound plan is no longer evaluated). -/
 theorem letRel_unused [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} {a s : Schema D}
-    (b : Plan D Γ a) (body : Plan D Γ s) :
+    (b : Plan D Γ a) (body : Plan D Γ s) (ht : Plan.Terminates C b) :
     RefinesRemoveErr C (.letRel b (body.rename (Ren.weaken Γ (.rel a)))) body :=
-  letRel_unused_rel b body (Or.inl rfl)
+  letRel_unused_rel b body ht (Or.inl rfl)
 
-/-- Dropping a `letRel` binding that the body does not mention is equivalent to
-the original when the bound plan cannot fail. -/
+/-- Dropping a terminating `letRel` binding that the body does not mention is
+equivalent to the original when the bound plan cannot fail. -/
 theorem letRel_unused_equiv [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
-    {a s : Schema D} (b : Plan D Γ a) (body : Plan D Γ s) (hb : Plan.ErrorFree C b) :
+    {a s : Schema D} (b : Plan D Γ a) (body : Plan D Γ s)
+    (hb : Plan.ErrorFree C b) (ht : Plan.Terminates C b) :
     Equiv C (.letRel b (body.rename (Ren.weaken Γ (.rel a)))) body :=
-  letRel_unused_rel b body (Or.inr ⟨rfl, hb⟩)
+  letRel_unused_rel b body ht (Or.inr ⟨rfl, hb⟩)
 
 /-- `letRelUnused` is sound (`letRel_unused`, `letRel_unused_equiv`). -/
 theorem letRelUnused_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -105,13 +107,20 @@ theorem letRelUnused_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
     simp only [letRelUnused] at h
     split at h
     · rename_i body' hs
-      simp only [Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      rw [← Plan.rename_weaken_of_strengthen hs]
-      split
+      split at h
       · rename_i hbf
+        simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        rw [← Plan.rename_weaken_of_strengthen hs]
         exact letRel_unused_equiv C b body' (Plan.errorFree_sound hbf)
-      · exact letRel_unused C b body'
+          (Plan.terminates_sound (b.errorFree_terminates hbf))
+      · split at h
+        · rename_i hterm
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          rw [← Plan.rename_weaken_of_strengthen hs]
+          exact letRel_unused C b body' (Plan.terminates_sound hterm)
+        · cases h
     · cases h
   | _ => cases h
 
@@ -120,18 +129,19 @@ theorem letRelUnused_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
 /-- Shared proof for `letRel_inline` and `letRel_inline_equiv`. -/
 private theorem letRel_inline_rel [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a s : Schema D} {g : Guarantee} (b : Plan D Γ a) (body : Plan D (.rel a :: Γ) s)
-    (hd : Plan.Deterministic C b)
+    (hd : Plan.Deterministic C b) (ht : Plan.Terminates C b)
     (hg : g = .refinesRemoveErr ∨ (g = .equiv ∧ Plan.ErrorFree C b)) :
     Rel g C (.letRel b body) (body.substRel (RelSub.single b)) := by
   intro M hM ρ
-  refine Outcomes.Rel.of_eq_of_err (F := .error () ∈ eval M ρ b) ?_ ?_ ?_
+  refine Outcomes.Rel.of_eq_of_err (F := .err ∈ eval M ρ b) ?_ ?_ ?_
   · intro hne
     obtain ⟨r₀, hr₀⟩ :=
       outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M ρ b) (hd M hM ρ)
     cases r₀ with
-    | error u =>
-      cases u
-      exact absurd (hr₀ ▸ rfl : .error () ∈ eval M ρ b) hne
+    | err =>
+      exact absurd (hr₀ ▸ rfl : .err ∈ eval M ρ b) hne
+    | diverge =>
+      exact absurd (hr₀ ▸ rfl : .diverge ∈ eval M ρ b) (ht M hM ρ)
     | ok bb =>
       have hpure : eval M ρ b = Outcomes.pure bb := hr₀
       simp only [eval, hpure, Outcomes.bind_pure]
@@ -155,36 +165,38 @@ private theorem letRel_inline_rel [LawfulDialect D] {C : List (Constraint D)} {�
     · exact Or.inl rfl
     · exact Or.inr ⟨rfl, hb M hM ρ⟩
 
-/-- Inlining a deterministic `letRel` binding into its body refines the original
-up to error removal (errors in `b` may disappear if `b` is unused or only in a
-lazy position). -/
+/-- Inlining a deterministic, terminating `letRel` binding into its body refines
+the original up to error removal (errors in `b` may disappear if `b` is unused
+or only in a lazy position). -/
 theorem letRel_inline [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} {a s : Schema D}
-    (b : Plan D Γ a) (body : Plan D (.rel a :: Γ) s) (hd : Plan.Deterministic C b) :
+    (b : Plan D Γ a) (body : Plan D (.rel a :: Γ) s)
+    (hd : Plan.Deterministic C b) (ht : Plan.Terminates C b) :
     RefinesRemoveErr C (.letRel b body) (body.substRel (RelSub.single b)) :=
-  letRel_inline_rel b body hd (Or.inl rfl)
+  letRel_inline_rel b body hd ht (Or.inl rfl)
 
-/-- Inlining a deterministic, error-free `letRel` binding into its body is
-equivalent to the original. -/
+/-- Inlining a deterministic, terminating, error-free `letRel` binding into its
+body is equivalent to the original. -/
 theorem letRel_inline_equiv [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
     {a s : Schema D} (b : Plan D Γ a) (body : Plan D (.rel a :: Γ) s)
-    (hd : Plan.Deterministic C b) (hb : Plan.ErrorFree C b) :
+    (hd : Plan.Deterministic C b) (hb : Plan.ErrorFree C b) (ht : Plan.Terminates C b) :
     Equiv C (.letRel b body) (body.substRel (RelSub.single b)) :=
-  letRel_inline_rel b body hd (Or.inr ⟨rfl, hb⟩)
+  letRel_inline_rel b body hd ht (Or.inr ⟨rfl, hb⟩)
 
 private theorem outcomes_bind_error_singleton {α β : Type} (f : α → Outcomes β) :
-    ({.error ()} : Outcomes α).bind f = {.error ()} := by
+    ({.err} : Outcomes α).bind f = {.err} := by
   ext r
   simp only [Outcomes.bind, Set.mem_singleton_iff, Set.mem_ofPred_eq]
   constructor
-  · rintro (⟨rfl, _⟩ | ⟨_, h, _⟩)
+  · rintro (⟨rfl, _⟩ | ⟨_, h⟩ | ⟨_, h, _⟩)
     · rfl
+    · cases h
     · cases h
   · rintro rfl
     exact Or.inl ⟨rfl, trivial⟩
 
 private theorem outcomes_both_error_singleton_left {α β γ : Type} {ry : Outcomes β}
     (hry : ry.Nonempty) (f : α → β → Outcomes γ) :
-    Outcomes.both ({.error ()} : Outcomes α) ry f = {.error ()} := by
+    Outcomes.both ({.err} : Outcomes α) ry f = {.err} := by
   ext r
   simp only [Outcomes.both, Set.mem_singleton_iff, Set.mem_ofPred_eq]
   constructor
@@ -192,11 +204,11 @@ private theorem outcomes_both_error_singleton_left {α β γ : Type} {ry : Outco
     cases rb <;> exact hr
   · rintro rfl
     obtain ⟨rb, hrb⟩ := hry
-    exact ⟨.error (), rfl, rb, hrb, by cases rb <;> rfl⟩
+    exact ⟨.err, rfl, rb, hrb, by cases rb <;> rfl⟩
 
 private theorem outcomes_both_error_singleton_right {α β γ : Type} {rx : Outcomes α}
     (hrx : rx.Nonempty) (f : α → β → Outcomes γ) :
-    Outcomes.both rx ({.error ()} : Outcomes β) f = {.error ()} := by
+    Outcomes.both rx ({.err} : Outcomes β) f = {.err} := by
   ext r
   simp only [Outcomes.both, Set.mem_singleton_iff, Set.mem_ofPred_eq]
   constructor
@@ -204,18 +216,221 @@ private theorem outcomes_both_error_singleton_right {α β γ : Type} {rx : Outc
     cases ra <;> exact hr
   · rintro rfl
     obtain ⟨ra, hra⟩ := hrx
-    exact ⟨ra, hra, .error (), rfl, by cases ra <;> rfl⟩
+    exact ⟨ra, hra, .err, rfl, by cases ra <;> rfl⟩
 
 private theorem overLists_error_singleton {a : Schema D} {α : Type} (b : Bag D a) :
-    overLists b (fun _ => ({.error ()} : Outcomes α)) = {.error ()} := by
-  rw [overLists_eq b (fun _ => ({.error ()} : Outcomes α))]
+    overLists b (fun _ => ({.err} : Outcomes α)) = {.err} := by
+  rw [overLists_eq b (fun _ => ({.err} : Outcomes α))]
+
+mutual
+
+private theorem expr_terminates_rename {Γ Δ : Ctx D} (f : Ren Γ Δ) :
+    {t : D.Ty} → (e : Expr D Γ t) → e.terminates = true → (e.rename f).terminates = true
+  | _, .var _, _ => rfl
+  | _, .lit _, _ => rfl
+  | _, .call _ es, h => exprs_terminates_rename f es h
+  | _, .and a b, h | _, .or a b, h | _, .coalesce a b, h | _, .eq a b, h
+  | _, .notDistinct a b, h => by
+    simp only [Expr.rename, Expr.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨expr_terminates_rename f a h.1, expr_terminates_rename f b h.2⟩
+  | _, .not a, h | _, .isNull a, h => expr_terminates_rename f a h
+  | _, .ite c a b, h => by
+    simp only [Expr.rename, Expr.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨expr_terminates_rename f c h.1.1, expr_terminates_rename f a h.1.2⟩,
+      expr_terminates_rename f b h.2⟩
+  | _, .scalar _ q, h => plan_terminates_rename f q h
+  | _, .quant _ q e, h => by
+    simp only [Expr.rename, Expr.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_rename f q h.1, expr_terminates_rename (f.lift _) e h.2⟩
+  | _, .opaqueOp _ es, h => exprs_terminates_rename f es h
+
+private theorem exprs_terminates_rename {Γ Δ : Ctx D} (f : Ren Γ Δ) :
+    {ts : Schema D} → (es : Exprs D Γ ts) → es.terminates = true → (es.rename f).terminates = true
+  | _, .nil, _ => rfl
+  | _, .cons e es, h => by
+    simp only [Exprs.rename, Exprs.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨expr_terminates_rename f e h.1, exprs_terminates_rename f es h.2⟩
+
+private theorem plan_terminates_rename {Γ Δ : Ctx D} (f : Ren Γ Δ) :
+    {s : Schema D} → (p : Plan D Γ s) → p.terminates = true → (p.rename f).terminates = true
+  | _, .scan _, _ => rfl
+  | _, .values rs, h => rows_terminates_rename f rs h
+  | _, .filter p e, h => by
+    simp only [Plan.rename, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_rename f p h.1, expr_terminates_rename (f.lift _) e h.2⟩
+  | _, .project p es, h => by
+    simp only [Plan.rename, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_rename f p h.1, exprs_terminates_rename (f.lift _) es h.2⟩
+  | _, .distinct p, h | _, .limit p _ _ _, h | _, .aggregate p _ _, h | _, .window p _, h =>
+    plan_terminates_rename f p h
+  | _, .join _ l r c, h => by
+    simp only [Plan.rename, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨plan_terminates_rename f l h.1.1, plan_terminates_rename f r h.1.2⟩,
+      expr_terminates_rename (f.lift _) c h.2⟩
+  | _, .depJoin _ l r c, h => by
+    simp only [Plan.rename, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨plan_terminates_rename f l h.1.1, plan_terminates_rename (f.lift _) r h.1.2⟩,
+      expr_terminates_rename (f.lift _) c h.2⟩
+  | _, .setOp _ _ l r, h => by
+    simp only [Plan.rename, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_rename f l h.1, plan_terminates_rename f r h.2⟩
+  | _, .letRel b body, h => by
+    simp only [Plan.rename, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_rename f b h.1, plan_terminates_rename (f.lift _) body h.2⟩
+  | _, .letRec _ base step body, h => by
+    simp only [Plan.terminates] at h
+    split at h
+    · exact plan_terminates_rename (f.lift _) body h
+    · simp only [Bool.and_eq_true] at h
+      have h1 := plan_terminates_rename f base h.1
+      have h2 := plan_terminates_rename (f.lift _) body h.2
+      simp only [Plan.rename, Rows.rename, Plan.terminates]
+      split
+      · exact h2
+      · simp only [h1, h2, Bool.and_self]
+      · rename_i heq; exact False.elim (heq rfl)
+    · cases h
+  | _, .relRef _, _ => rfl
+  | _, .opaquePlan _ ps, h => plans_terminates_rename f ps h
+
+private theorem plans_terminates_rename {Γ Δ : Ctx D} (f : Ren Γ Δ) :
+    {ss : List (Schema D)} → (ps : Plans D Γ ss) → ps.terminates = true →
+    (ps.rename f).terminates = true
+  | _, .nil, _ => rfl
+  | _, .cons p ps, h => by
+    simp only [Plans.rename, Plans.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_rename f p h.1, plans_terminates_rename f ps h.2⟩
+
+private theorem rows_terminates_rename {Γ Δ : Ctx D} (f : Ren Γ Δ) :
+    {s : Schema D} → (rs : Rows D Γ s) → rs.terminates = true → (rs.rename f).terminates = true
+  | _, .nil, _ => rfl
+  | _, .cons es rs, h => by
+    simp only [Rows.rename, Rows.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨exprs_terminates_rename f es h.1, rows_terminates_rename f rs h.2⟩
+
+end
+
+private theorem relSub_lift_terminates {Γ Δ : Ctx D} {σ : RelSub D Γ Δ}
+    (hσ : ∀ {a'} (v : RelVar Γ a'), (σ.rel v).terminates = true) (entry : Binding D) :
+    ∀ {a'} (v : RelVar (entry :: Γ) a'), ((σ.lift entry).rel v).terminates = true := by
+  intro a' v
+  cases entry with
+  | row _ =>
+    cases v with
+    | there v' => exact plan_terminates_rename _ _ (hσ v')
+  | rel _ =>
+    cases v with
+    | here => rfl
+    | there v' => exact plan_terminates_rename _ _ (hσ v')
+
+mutual
+
+private theorem expr_terminates_substRel {Γ Δ : Ctx D} (σ : RelSub D Γ Δ)
+    (hσ : ∀ {a'} (v : RelVar Γ a'), (σ.rel v).terminates = true) :
+    {t : D.Ty} → (e : Expr D Γ t) → e.terminates = true → (e.substRel σ).terminates = true
+  | _, .var _, _ => rfl
+  | _, .lit _, _ => rfl
+  | _, .call _ es, h => exprs_terminates_substRel σ hσ es h
+  | _, .and a b, h | _, .or a b, h | _, .coalesce a b, h | _, .eq a b, h
+  | _, .notDistinct a b, h => by
+    simp only [Expr.substRel, Expr.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨expr_terminates_substRel σ hσ a h.1, expr_terminates_substRel σ hσ b h.2⟩
+  | _, .not a, h | _, .isNull a, h => expr_terminates_substRel σ hσ a h
+  | _, .ite c a b, h => by
+    simp only [Expr.substRel, Expr.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨expr_terminates_substRel σ hσ c h.1.1, expr_terminates_substRel σ hσ a h.1.2⟩,
+      expr_terminates_substRel σ hσ b h.2⟩
+  | _, .scalar _ q, h => plan_terminates_substRel σ hσ q h
+  | _, .quant _ q e, h => by
+    simp only [Expr.substRel, Expr.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_substRel σ hσ q h.1,
+      expr_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) e h.2⟩
+  | _, .opaqueOp _ es, h => exprs_terminates_substRel σ hσ es h
+
+private theorem exprs_terminates_substRel {Γ Δ : Ctx D} (σ : RelSub D Γ Δ)
+    (hσ : ∀ {a'} (v : RelVar Γ a'), (σ.rel v).terminates = true) :
+    {ts : Schema D} → (es : Exprs D Γ ts) → es.terminates = true →
+    (es.substRel σ).terminates = true
+  | _, .nil, _ => rfl
+  | _, .cons e es, h => by
+    simp only [Exprs.substRel, Exprs.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨expr_terminates_substRel σ hσ e h.1, exprs_terminates_substRel σ hσ es h.2⟩
+
+private theorem plan_terminates_substRel {Γ Δ : Ctx D} (σ : RelSub D Γ Δ)
+    (hσ : ∀ {a'} (v : RelVar Γ a'), (σ.rel v).terminates = true) :
+    {s : Schema D} → (p : Plan D Γ s) → p.terminates = true →
+    (p.substRel σ).terminates = true
+  | _, .scan _, _ => rfl
+  | _, .values rs, h => rows_terminates_substRel σ hσ rs h
+  | _, .filter p e, h => by
+    simp only [Plan.substRel, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_substRel σ hσ p h.1,
+      expr_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) e h.2⟩
+  | _, .project p es, h => by
+    simp only [Plan.substRel, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_substRel σ hσ p h.1,
+      exprs_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) es h.2⟩
+  | _, .distinct p, h | _, .limit p _ _ _, h | _, .aggregate p _ _, h | _, .window p _, h =>
+    plan_terminates_substRel σ hσ p h
+  | _, .join _ l r c, h => by
+    simp only [Plan.substRel, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨plan_terminates_substRel σ hσ l h.1.1, plan_terminates_substRel σ hσ r h.1.2⟩,
+      expr_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) c h.2⟩
+  | _, .depJoin _ l r c, h => by
+    simp only [Plan.substRel, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨⟨plan_terminates_substRel σ hσ l h.1.1,
+      plan_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) r h.1.2⟩,
+      expr_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) c h.2⟩
+  | _, .setOp _ _ l r, h => by
+    simp only [Plan.substRel, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_substRel σ hσ l h.1, plan_terminates_substRel σ hσ r h.2⟩
+  | _, .letRel b body, h => by
+    simp only [Plan.substRel, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_substRel σ hσ b h.1,
+      plan_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) body h.2⟩
+  | _, .letRec _ base step body, h => by
+    simp only [Plan.terminates] at h
+    split at h
+    · exact plan_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) body h
+    · simp only [Bool.and_eq_true] at h
+      have h1 := plan_terminates_substRel σ hσ base h.1
+      have h2 := plan_terminates_substRel (σ.lift _) (relSub_lift_terminates hσ _) body h.2
+      simp only [Plan.substRel, Rows.substRel, Plan.terminates]
+      split
+      · exact h2
+      · simp only [h1, h2, Bool.and_self]
+      · rename_i heq; exact False.elim (heq rfl)
+    · cases h
+  | _, .relRef v, _ => hσ v
+  | _, .opaquePlan _ ps, h => plans_terminates_substRel σ hσ ps h
+
+private theorem plans_terminates_substRel {Γ Δ : Ctx D} (σ : RelSub D Γ Δ)
+    (hσ : ∀ {a'} (v : RelVar Γ a'), (σ.rel v).terminates = true) :
+    {ss : List (Schema D)} → (ps : Plans D Γ ss) → ps.terminates = true →
+    (ps.substRel σ).terminates = true
+  | _, .nil, _ => rfl
+  | _, .cons p ps, h => by
+    simp only [Plans.substRel, Plans.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨plan_terminates_substRel σ hσ p h.1, plans_terminates_substRel σ hσ ps h.2⟩
+
+private theorem rows_terminates_substRel {Γ Δ : Ctx D} (σ : RelSub D Γ Δ)
+    (hσ : ∀ {a'} (v : RelVar Γ a'), (σ.rel v).terminates = true) :
+    {s : Schema D} → (rs : Rows D Γ s) → rs.terminates = true →
+    (rs.substRel σ).terminates = true
+  | _, .nil, _ => rfl
+  | _, .cons es rs, h => by
+    simp only [Rows.substRel, Rows.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨exprs_terminates_substRel σ hσ es h.1, rows_terminates_substRel σ hσ rs h.2⟩
+
+end
 
 private theorem eval_substRel_eq_error_of_usesRelStrictly [LawfulDialect D]
     (M : Model D) {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a)
     {s : Schema D} (p : Plan D Γ s) (hp : p.usesRelStrictly x = true)
     {Δ : Ctx D} (ρ : Valuation D Δ) (σ : RelSub D Γ Δ)
-    (hσ : ∀ {a'} (v : RelVar Γ a'), v.sameAs x = true → eval M ρ (σ.rel v) = {.error ()}) :
-    eval M ρ (p.substRel σ) = {.error ()} := by
+    (hσt : ∀ {a'} (v : RelVar Γ a'), (σ.rel v).terminates = true)
+    (hσ : ∀ {a'} (v : RelVar Γ a'), v.sameAs x = true → eval M ρ (σ.rel v) = {.err}) :
+    eval M ρ (p.substRel σ) = {.err} := by
   match p with
   | .scan _ | .values _ | .letRec _ _ _ _ | .opaquePlan _ _ =>
     cases hp
@@ -223,58 +438,63 @@ private theorem eval_substRel_eq_error_of_usesRelStrictly [LawfulDialect D]
     exact hσ v hp
   | .filter p e =>
     simp only [Plan.substRel, eval,
-      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσ, outcomes_bind_error_singleton]
+      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσt hσ, outcomes_bind_error_singleton]
   | .project p es =>
     simp only [Plan.substRel, eval,
-      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσ, outcomes_bind_error_singleton]
+      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσt hσ, outcomes_bind_error_singleton]
   | .distinct p =>
     simp only [Plan.substRel, eval,
-      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσ, outcomes_bind_error_singleton]
+      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσt hσ, outcomes_bind_error_singleton]
   | .limit p ks f o =>
     simp only [Plan.substRel, eval,
-      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσ, outcomes_bind_error_singleton]
+      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσt hσ, outcomes_bind_error_singleton]
   | .aggregate p g aggs =>
     cases g <;>
       simp only [Plan.substRel, eval,
-        eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσ, outcomes_bind_error_singleton]
+        eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσt hσ,
+        outcomes_bind_error_singleton]
   | .window p calls =>
     simp only [Plan.substRel, eval,
-      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσ, outcomes_bind_error_singleton]
+      eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσt hσ, outcomes_bind_error_singleton]
   | .join k l r c =>
     simp only [Plan.usesRelStrictly, Bool.or_eq_true] at hp
     rcases hp with hl | hr
     · cases k <;> simp only [Plan.substRel, eval] <;>
-        rw [eval_substRel_eq_error_of_usesRelStrictly M x l hl ρ σ hσ] <;>
+        rw [eval_substRel_eq_error_of_usesRelStrictly M x l hl ρ σ hσt hσ] <;>
         exact outcomes_both_error_singleton_left (eval_nonempty M ρ _) _
     · cases k <;> simp only [Plan.substRel, eval] <;>
-        rw [eval_substRel_eq_error_of_usesRelStrictly M x r hr ρ σ hσ] <;>
+        rw [eval_substRel_eq_error_of_usesRelStrictly M x r hr ρ σ hσt hσ] <;>
         exact outcomes_both_error_singleton_right (eval_nonempty M ρ _) _
   | .setOp op all l r =>
     simp only [Plan.usesRelStrictly, Bool.or_eq_true] at hp
     rcases hp with hl | hr
     · cases op <;> simp only [Plan.substRel, eval] <;>
-        rw [eval_substRel_eq_error_of_usesRelStrictly M x l hl ρ σ hσ] <;>
+        rw [eval_substRel_eq_error_of_usesRelStrictly M x l hl ρ σ hσt hσ] <;>
         exact outcomes_both_error_singleton_left (eval_nonempty M ρ _) _
     · cases op <;> simp only [Plan.substRel, eval] <;>
-        rw [eval_substRel_eq_error_of_usesRelStrictly M x r hr ρ σ hσ] <;>
+        rw [eval_substRel_eq_error_of_usesRelStrictly M x r hr ρ σ hσt hσ] <;>
         exact outcomes_both_error_singleton_right (eval_nonempty M ρ _) _
   | .depJoin k l r c =>
     simp only [Plan.substRel, eval,
-      eval_substRel_eq_error_of_usesRelStrictly M x l hp ρ σ hσ, outcomes_bind_error_singleton]
+      eval_substRel_eq_error_of_usesRelStrictly M x l hp ρ σ hσt hσ, outcomes_bind_error_singleton]
   | .letRel b body =>
-    simp only [Plan.usesRelStrictly, Bool.or_eq_true] at hp
+    simp only [Plan.usesRelStrictly, Bool.or_eq_true, Bool.and_eq_true] at hp
     simp only [Plan.substRel, eval]
-    rcases hp with hb | hbody
-    · rw [eval_substRel_eq_error_of_usesRelStrictly M x b hb ρ σ hσ, outcomes_bind_error_singleton]
-    · have hbody_err : ∀ bb,
+    rcases hp with hb | ⟨hbterm, hbody⟩
+    · rw [eval_substRel_eq_error_of_usesRelStrictly M x b hb ρ σ hσt hσ,
+        outcomes_bind_error_singleton]
+    · have hb_nd : .diverge ∉ eval M ρ (b.substRel σ) :=
+        Plan.terminates_sound (C := ([] : List (Constraint D)))
+          (plan_terminates_substRel σ hσt b hbterm) M (fun _ h => nomatch h) ρ
+      have hbody_err : ∀ bb,
           overLists bb (fun xs => eval M (.rel xs ρ) (body.substRel (σ.lift (.rel _)))) =
-            {.error ()} := by
+            {.err} := by
         intro bb
         have hfun : (fun xs => eval M (.rel xs ρ) (body.substRel (σ.lift (.rel _)))) =
-            fun _ => {.error ()} := by
+            fun _ => {.err} := by
           funext xs
           refine eval_substRel_eq_error_of_usesRelStrictly M (.there x) body hbody (.rel xs ρ)
-            (σ.lift (.rel _)) fun v hv => ?_
+            (σ.lift (.rel _)) (relSub_lift_terminates hσt _) fun v hv => ?_
           cases v with
           | here => cases hv
           | there v' =>
@@ -285,22 +505,29 @@ private theorem eval_substRel_eq_error_of_usesRelStrictly [LawfulDialect D]
       ext r
       simp only [Outcomes.bind, Set.mem_singleton_iff, Set.mem_ofPred_eq]
       constructor
-      · rintro (⟨rfl, _⟩ | ⟨_, _, rfl⟩) <;> rfl
+      · rintro (⟨rfl, _⟩ | ⟨_, hdiv⟩ | ⟨_, _, rfl⟩)
+        · rfl
+        · exact absurd hdiv hb_nd
+        · rfl
       · rintro rfl
         obtain ⟨rb, hrb⟩ := eval_nonempty M ρ (b.substRel σ)
         cases rb with
-        | error u => cases u; exact Or.inl ⟨rfl, hrb⟩
-        | ok bb => exact Or.inr ⟨bb, hrb, rfl⟩
+        | err => exact Or.inl ⟨rfl, hrb⟩
+        | diverge => exact absurd hrb hb_nd
+        | ok bb => exact Or.inr (Or.inr ⟨bb, hrb, rfl⟩)
 
-/-- Inlining a deterministic `letRel` binding into a body that evaluates `.here`
-strictly is equivalent to the original even when `b` may fail. -/
+/-- Inlining a deterministic, statically terminating `letRel` binding into a
+body that evaluates `.here` strictly is equivalent to the original even when
+`b` may fail. -/
 theorem letRel_inline_strict_equiv [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D}
     {a s : Schema D} (b : Plan D Γ a) (body : Plan D (.rel a :: Γ) s)
-    (hd : Plan.Deterministic C b) (hstrict : body.usesRelStrictly .here = true) :
+    (hd : Plan.Deterministic C b) (ht : b.terminates = true)
+    (hstrict : body.usesRelStrictly .here = true) :
     Equiv C (.letRel b body) (body.substRel (RelSub.single b)) := by
   intro M hM ρ
-  by_cases herr : .error () ∈ eval M ρ b
-  · have hbeq : eval M ρ b = {.error ()} := by
+  have hbt : .diverge ∉ eval M ρ b := Plan.terminates_sound ht M hM ρ
+  by_cases herr : .err ∈ eval M ρ b
+  · have hbeq : eval M ρ b = {.err} := by
       obtain ⟨r₀, hr₀⟩ :=
         outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M ρ b) (hd M hM ρ)
       rw [hr₀, Set.mem_singleton_iff] at herr
@@ -308,6 +535,7 @@ theorem letRel_inline_strict_equiv [LawfulDialect D] (C : List (Constraint D)) {
     show eval M ρ (body.substRel (RelSub.single b)) = eval M ρ (.letRel b body)
     simp only [eval, hbeq, outcomes_bind_error_singleton]
     refine eval_substRel_eq_error_of_usesRelStrictly M .here body hstrict ρ (RelSub.single b)
+      (fun v => by cases v with | here => exact ht | there _ => rfl)
       fun v hv => ?_
     cases v with
     | here => exact hbeq
@@ -315,9 +543,10 @@ theorem letRel_inline_strict_equiv [LawfulDialect D] (C : List (Constraint D)) {
   · obtain ⟨r₀, hr₀⟩ :=
       outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M ρ b) (hd M hM ρ)
     cases r₀ with
-    | error u =>
-      cases u
-      exact absurd (hr₀ ▸ rfl : .error () ∈ eval M ρ b) herr
+    | err =>
+      exact absurd (hr₀ ▸ rfl : .err ∈ eval M ρ b) herr
+    | diverge =>
+      exact absurd (hr₀ ▸ rfl : .diverge ∈ eval M ρ b) hbt
     | ok bb =>
       have hpure : eval M ρ b = Outcomes.pure bb := hr₀
       show eval M ρ (body.substRel (RelSub.single b)) = eval M ρ (.letRel b body)
@@ -344,7 +573,7 @@ example [LawfulDialect D] (t : Table D) :
       (.letRel (.scan t) (.filter (.relRef .here) (.lit (some (D.ofBool true)))))
       (.filter (.scan t) (.lit (some (D.ofBool true)))) :=
   letRel_inline_strict_equiv [] (.scan t) (.filter (.relRef .here) (.lit (some (D.ofBool true))))
-    (Plan.deterministic_sound rfl) rfl
+    (Plan.deterministic_sound rfl) rfl rfl
 
 /-- `letRelInline` is sound (`letRel_inline`, `letRel_inline_equiv`, `letRel_inline_strict_equiv`). -/
 theorem letRelInline_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -358,13 +587,16 @@ theorem letRelInline_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
       simp only [Bool.and_eq_true] at hcond
       simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
+      have hterm : b.terminates = true := b.deterministic_terminates hcond.1
       split
       · rename_i hor
         rcases Bool.or_eq_true_iff.mp hor with hbf | hstrict
         · exact letRel_inline_equiv C b body (Plan.deterministic_sound hcond.1)
-            (Plan.errorFree_sound hbf)
-        · exact letRel_inline_strict_equiv C b body (Plan.deterministic_sound hcond.1) hstrict
+            (Plan.errorFree_sound hbf) (Plan.terminates_sound hterm)
+        · exact letRel_inline_strict_equiv C b body (Plan.deterministic_sound hcond.1)
+            hterm hstrict
       · exact letRel_inline C b body (Plan.deterministic_sound hcond.1)
+          (Plan.terminates_sound hterm)
     · cases h
   | _ => cases h
 
@@ -460,14 +692,15 @@ example [LawfulDialect D] (u : D.Ty) :
     Equiv (D := D) (Γ := []) []
       (.letRel (.scan ⟨"a", [u]⟩) ((.scan ⟨"b", [u]⟩ : Plan D [] [u]).rename (Ren.weaken [] (.rel [u]))))
       (.scan ⟨"b", [u]⟩) :=
-  letRel_unused_equiv [] (.scan ⟨"a", [u]⟩) (.scan ⟨"b", [u]⟩) (Plan.errorFree_sound rfl)
+  letRel_unused_equiv [] (.scan ⟨"a", [u]⟩) (.scan ⟨"b", [u]⟩)
+    (Plan.errorFree_sound rfl) (Plan.terminates_sound rfl)
 
 /-- Non-vacuity of `letRel_unused` (error-removal form). -/
 example [LawfulDialect D] (u : D.Ty) :
     RefinesRemoveErr (D := D) (Γ := []) []
       (.letRel (.scan ⟨"a", [u]⟩) ((.scan ⟨"b", [u]⟩ : Plan D [] [u]).rename (Ren.weaken [] (.rel [u]))))
       (.scan ⟨"b", [u]⟩) :=
-  letRel_unused [] (.scan ⟨"a", [u]⟩) (.scan ⟨"b", [u]⟩)
+  letRel_unused [] (.scan ⟨"a", [u]⟩) (.scan ⟨"b", [u]⟩) (Plan.terminates_sound rfl)
 
 /-- Non-vacuity of `letRel_inline` and `letRel_inline_equiv`. -/
 example [LawfulDialect D] (u : D.Ty) :
@@ -477,7 +710,7 @@ example [LawfulDialect D] (u : D.Ty) :
         (RelSub.single (.scan ⟨"t", [u]⟩))) :=
   letRel_inline_equiv [] (.scan ⟨"t", [u]⟩)
     (.filter (.relRef .here) (.isNull (.var (.here .here))))
-    (Plan.deterministic_sound rfl) (Plan.errorFree_sound rfl)
+    (Plan.deterministic_sound rfl) (Plan.errorFree_sound rfl) (Plan.terminates_sound rfl)
 
 /-- Non-vacuity of `letRel_inline` (error-removal form). -/
 example [LawfulDialect D] (u : D.Ty) :
@@ -487,7 +720,7 @@ example [LawfulDialect D] (u : D.Ty) :
         (RelSub.single (.scan ⟨"t", [u]⟩))) :=
   letRel_inline [] (.scan ⟨"t", [u]⟩)
     (.filter (.relRef .here) (.isNull (.var (.here .here))))
-    (Plan.deterministic_sound rfl)
+    (Plan.deterministic_sound rfl) (Plan.terminates_sound rfl)
 
 /-- Non-vacuity of `letRel_assoc`. -/
 example (u : D.Ty) :

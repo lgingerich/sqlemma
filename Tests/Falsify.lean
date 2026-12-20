@@ -418,7 +418,8 @@ def registered : List (String × Guarantee) :=
   , ("projectDropWindow@lhs", .equiv), ("projectDropWindow@lhs", .refinesRemoveErr)
   , ("filterPushWindow", .equiv), ("filterPushWindow", .refinesRemoveErr)
   , ("filterPushWindow@lhs", .equiv), ("filterPushWindow@lhs", .refinesRemoveErr)
-  , ("letRecUnused", .refinesRemoveErr), ("letRecUnused@lhs", .refinesRemoveErr)
+  , ("letRecUnused", .equiv), ("letRecUnused", .refinesRemoveErr)
+  , ("letRecUnused@lhs", .equiv), ("letRecUnused@lhs", .refinesRemoveErr)
   , ("letRecEmptyBase", .equiv), ("letRecEmptyBase@lhs", .equiv)
   , ("letRecEmptyStep", .equiv), ("letRecEmptyStep@lhs", .equiv)
   , ("filterPushLetRec", .equiv), ("filterPushLetRec@lhs", .equiv)
@@ -690,6 +691,7 @@ def witnesses : List (Σ s, Plan P [] s) :=
           .rows .unboundedPreceding .unboundedFollowing⟩ .nil))
       (.not (.isNull (.var (.here (Col.inl (D := P) (b := [.real]) .here)))))⟩
   , ⟨_, .letRec true scanA (.values .nil) (.values .nil : Plan P [.rel I1] I1)⟩
+  , ⟨_, .letRec true failingProject (.values .nil) (.values .nil : Plan P [.rel I1] I1)⟩
   , ⟨_, .letRec true (.values .nil : Plan P [] I1) (.relRef .here) (.relRef .here)⟩
   , ⟨_, .letRec true scanA (.values .nil) (.relRef .here)⟩
   , ⟨_, .filter (.letRec true scanA (.values .nil) (.relRef .here)) isOne⟩

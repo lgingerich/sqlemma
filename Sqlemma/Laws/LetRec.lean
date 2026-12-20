@@ -1,7 +1,9 @@
 module
 
+public import Sqlemma.Analyses.ErrorFreeSound
 public import Sqlemma.Core.ExecSound
 public import Sqlemma.Core.JoinRows
+public import Sqlemma.Laws.LetRel
 public import Sqlemma.Laws.Subst
 public import Sqlemma.Rewrite.LetRec
 
@@ -109,13 +111,14 @@ private theorem not_diverges_empty_step (all : Bool) {s : Schema D} (r₀ : Bag 
 
 /-! ## Dead `letRec` elimination -/
 
-/-- Dropping a `letRec` binding that the body does not mention refines the
-original up to error removal (the recursive fixpoint is no longer evaluated and
-may have failed or diverged). -/
+/-- Dropping a terminating `letRec` binding that the body does not mention
+refines the original up to error removal (the recursive fixpoint is no longer
+evaluated and may have failed). -/
 theorem letRec_unused [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} {a s : Schema D}
-    (all : Bool) (base : Plan D Γ a) (step : Plan D (.rel a :: Γ) a) (body : Plan D Γ s) :
+    (all : Bool) (base : Plan D Γ a) (step : Plan D (.rel a :: Γ) a) (body : Plan D Γ s)
+    (ht : Plan.Terminates C (.letRec all base step (.relRef .here))) :
     RefinesRemoveErr C (.letRec all base step (body.rename (Ren.weaken Γ (.rel a)))) body := by
-  intro M _ ρ
+  intro M hM ρ
   have heval : eval M ρ (.letRec all base step (body.rename (Ren.weaken Γ (.rel a)))) =
       (evalRec all (eval M ρ base) (fun w => overLists w fun xs => eval M (.rel xs ρ) step)).bind
         fun _ => eval M ρ body := by
@@ -134,28 +137,15 @@ theorem letRec_unused [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} {
   have hrec_ne : (evalRec all (eval M ρ base)
       (fun w => overLists w fun xs => eval M (.rel xs ρ) step)).Nonempty :=
     hrec_eq ▸ eval_nonempty M ρ (.letRec all base step (.relRef .here))
+  have hrec_nd : .diverge ∉ evalRec all (eval M ρ base)
+      (fun w => overLists w fun xs => eval M (.rel xs ρ) step) :=
+    hrec_eq ▸ ht M hM ρ
   intro hnoerr
   rw [heval] at hnoerr ⊢
-  have hrec_noerr : .error () ∉ evalRec all (eval M ρ base)
+  have hrec_noerr : .err ∉ evalRec all (eval M ρ base)
       (fun w => overLists w fun xs => eval M (.rel xs ρ) step) :=
     fun herr => hnoerr (Or.inl ⟨rfl, herr⟩)
-  rw [Outcomes.bind_const hrec_ne hrec_noerr]
-
-/-- `letRecUnused` is sound (`letRec_unused`). -/
-theorem letRecUnused_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
-    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
-    (h : letRecUnused p = some (q, g)) : Rel g C p q := by
-  cases p with
-  | letRec all base step body =>
-    simp only [letRecUnused] at h
-    split at h
-    · rename_i body' hs
-      simp only [Option.some.injEq, Prod.mk.injEq] at h
-      obtain ⟨rfl, rfl⟩ := h
-      rw [← Plan.rename_weaken_of_strengthen hs]
-      exact letRec_unused C all base step body'
-    · cases h
-  | _ => cases h
+  rw [Outcomes.bind_const hrec_ne hrec_noerr hrec_nd]
 
 /-! ## Empty base case -/
 
@@ -220,7 +210,7 @@ theorem letRec_empty_step (C : List (Constraint D)) {Γ : Ctx D} {a s : Schema D
   rw [hstep]
   have hinner : ∀ r₀ : Bag D a,
       ({ r | ∃ n : Nat, r ∈ evalRecSteps all (fun _ => Outcomes.pure 0) n r₀ r₀ } ∪
-       { r | r = .error () ∧ Diverges all (fun _ => Outcomes.pure 0) r₀ r₀ }) =
+       { r | r = .diverge ∧ Diverges all (fun _ => Outcomes.pure 0) r₀ r₀ }) =
       Outcomes.pure r₀ := by
     intro r₀
     ext r
@@ -254,6 +244,52 @@ theorem letRecEmptyStep_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Schema
         exact letRec_empty_step C all base body
       | cons _ _ => cases h
     | _ => cases h
+  | _ => cases h
+
+/-- `letRecUnused` is sound (`letRec_empty_base`, `letRec_empty_step`,
+`letRel_unused`, `letRel_unused_equiv`). -/
+theorem letRecUnused_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
+    (h : letRecUnused p = some (q, g)) : Rel g C p q := by
+  cases p with
+  | letRec all base step body =>
+    simp only [letRecUnused] at h
+    split at h
+    · rename_i body' hs
+      rw [← Plan.rename_weaken_of_strengthen hs]
+      split at h
+      · simp only [Option.some.injEq, Prod.mk.injEq] at h
+        obtain ⟨rfl, rfl⟩ := h
+        exact Rel.trans (letRec_empty_base C all step _)
+          (letRel_unused_equiv C (.values .nil) body'
+            (fun _ _ _ => Outcomes.error_not_mem_pure _)
+            (fun _ _ _ => Outcomes.diverge_not_mem_pure _))
+      · split at h
+        · rename_i hbf
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
+          have hef : (if all then base else .distinct base).errorFree = true := by
+            cases all <;> exact hbf
+          exact Rel.trans (letRec_empty_step C all base _)
+            (letRel_unused_equiv C (if all then base else .distinct base) body'
+              (Plan.errorFree_sound hef)
+              (Plan.terminates_sound ((if all then base else .distinct base).errorFree_terminates hef)))
+        · split at h
+          · rename_i hterm
+            simp only [Option.some.injEq, Prod.mk.injEq] at h
+            obtain ⟨rfl, rfl⟩ := h
+            have ht : (if all then base else .distinct base).terminates = true := by
+              cases all <;> exact hterm
+            have heq := letRec_empty_step C all base (body'.rename (Ren.weaken Γ (.rel _)))
+            have href := letRel_unused C (if all then base else .distinct base) body'
+              (Plan.terminates_sound ht)
+            intro M hM ρ
+            have h1 := heq M hM ρ
+            have h2 := href M hM ρ
+            exact h1 ▸ h2
+          · cases h
+      · cases h
+    · cases h
   | _ => cases h
 
 /-! ## Pushing `filter` and `project` into `letRec` -/
@@ -317,10 +353,12 @@ theorem projectPushLetRec_sound {C : List (Constraint D)} {Γ : Ctx D} {s : Sche
 /-- Non-vacuity of `letRec_unused`. -/
 example [LawfulDialect D] (u : D.Ty) :
     RefinesRemoveErr (D := D) (Γ := []) []
-      (.letRec true (.scan ⟨"a", [u]⟩) (.relRef .here)
+      (.letRec true (.values .nil) (.relRef .here)
         ((.scan ⟨"b", [u]⟩ : Plan D [] [u]).rename (Ren.weaken [] (.rel [u]))))
       (.scan ⟨"b", [u]⟩) :=
-  letRec_unused [] true (.scan ⟨"a", [u]⟩) (.relRef .here) (.scan ⟨"b", [u]⟩)
+  letRec_unused [] true (.values .nil) (.relRef .here) (.scan ⟨"b", [u]⟩) fun M _ ρ => by
+    rw [← letRec_empty_base (D := D) [] true (.relRef .here) (.relRef .here) M (fun _ h => nomatch h) ρ]
+    exact Plan.terminates_sound (C := ([] : List (Constraint D))) rfl M (fun _ h => nomatch h) ρ
 
 /-- Non-vacuity of `letRec_empty_base`. -/
 example (u : D.Ty) :

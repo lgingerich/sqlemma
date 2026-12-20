@@ -45,7 +45,9 @@ theorem union_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s 
   intro M _ ρ
   simp only [eval_union]
   exact Outcomes.Rel.both_assoc (eval_nonempty M ρ a) (eval_nonempty M ρ b) (eval_nonempty M ρ c)
-    (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩) fun x y z => by
+    (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
+    (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+    (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _) fun x y z => by
       simp only [Outcomes.Rel, Outcomes.bind_pure, add_assoc]
 
 /-- Dropping an empty right input of a `UNION ALL`, `p ∪ ∅ → p`, is

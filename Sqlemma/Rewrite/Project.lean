@@ -72,12 +72,14 @@ def projectPrune : Rule D
   | _, _, _ => none
 
 /-- Push a projection into both inputs of a `UNION ALL`:
-`π[es](l ∪ r) → π[es](l) ∪ π[es](r)`. Certifies `.equiv`
-(`projectPushUnion_sound`). `UNION` without `ALL` is out of stage (`SPEC.md` §2)
-and does not match. -/
+`π[es](l ∪ r) → π[es](l) ∪ π[es](r)` when `es` is statically error-free or both
+branches statically terminate. Certifies `.equiv` (`projectPushUnion_sound`).
+`UNION` without `ALL` is out of stage (`SPEC.md` §2) and does not match. -/
 def projectPushUnion : Rule D
   | _, _, .project (.setOp .union true l r) es =>
-    some (.setOp .union true (.project l es) (.project r es), .equiv)
+    if es.errorFree || (l.terminates && r.terminates) then
+      some (.setOp .union true (.project l es) (.project r es), .equiv)
+    else none
   | _, _, _ => none
 
 /-! ## Pulling a column projection out of an inner join -/

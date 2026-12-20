@@ -12,6 +12,8 @@ how a property is established.
 
 * Error-freedom: `Expr.ErrorFree`, `Exprs.ErrorFree`, `Plan.ErrorFree`
   (the `errorFree` analysis; `Analyses/ErrorFreeSound.lean`).
+* Termination: `Expr.Terminates`, `Exprs.Terminates`, `Plan.Terminates`
+  (the `terminates` analysis; `Analyses/ErrorFreeSound.lean`).
 * Determinism: `Expr.Deterministic`, `Exprs.Deterministic`, `Plan.Deterministic`.
   An expression with a subquery need not be (`scalar .anyRow`), so determinism
   is the `deterministic` analysis on expressions and plans
@@ -31,34 +33,55 @@ variable {D : Dialect}
 /-! ## Error-freedom -/
 
 /-- Semantic error-freedom of a scalar expression under constraints `C`: for
-every model `M ⊨ C` and valuation `ρ`, `e` never produces `.error ()`
+every model `M ⊨ C` and valuation `ρ`, `e` never produces `.err`
 (`SPEC.md` §7). -/
 def Expr.ErrorFree (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty}
     (e : Expr D Γ t) : Prop :=
-  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .error () ∉ evalE M ρ e
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .err ∉ evalE M ρ e
 
 /-- Semantic error-freedom of an expression list under constraints `C`. -/
 def Exprs.ErrorFree (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
     (es : Exprs D Γ ts) : Prop :=
-  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .error () ∉ evalEs M ρ es
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .err ∉ evalEs M ρ es
 
 /-- Semantic error-freedom of an aggregate call list: for every dialect
-environment and every group bag, `aggs` never produces `.error ()`
+environment and every group bag, `aggs` never produces `.err`
 (`SPEC.md` §7). -/
 def AggCalls.ErrorFree {s as : Schema D} (aggs : AggCalls D s as) : Prop :=
-  ∀ (env : D.Env) (grp : Bag D s), .error () ∉ evalAggCalls env aggs grp
+  ∀ (env : D.Env) (grp : Bag D s), .err ∉ evalAggCalls env aggs grp
 
 /-- Semantic error-freedom of a window call list: for every dialect environment
-and every indexed row list, `calls` never produces `.error ()` (`SPEC.md` §7). -/
+and every indexed row list, `calls` never produces `.err` (`SPEC.md` §7). -/
 def WinCalls.ErrorFree {s ws : Schema D} (calls : WinCalls D s ws) : Prop :=
-  ∀ (env : D.Env) (indexed : List (Nat × Row D s)), .error () ∉ evalWinCalls env indexed calls
+  ∀ (env : D.Env) (indexed : List (Nat × Row D s)), .err ∉ evalWinCalls env indexed calls
 
 /-- Semantic error-freedom of a plan under constraints `C`: for every model
-`M ⊨ C` and valuation `ρ`, no evaluation of `p` yields `.error ()`
+`M ⊨ C` and valuation `ρ`, no evaluation of `p` yields `.err`
 (`SPEC.md` §7). -/
 def Plan.ErrorFree (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) : Prop :=
-  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .error () ∉ eval M ρ p
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .err ∉ eval M ρ p
+
+/-! ## Termination -/
+
+/-- Semantic termination of a scalar expression under constraints `C`: for every
+model `M ⊨ C` and valuation `ρ`, `e` never diverges (`.diverge ∉ evalE M ρ e`).
+An expression may still raise a SQL runtime error `.err`. -/
+def Expr.Terminates (C : List (Constraint D)) {Γ : Ctx D} {t : D.Ty}
+    (e : Expr D Γ t) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .diverge ∉ evalE M ρ e
+
+/-- Semantic termination of an expression list under constraints `C`. -/
+def Exprs.Terminates (C : List (Constraint D)) {Γ : Ctx D} {ts : Schema D}
+    (es : Exprs D Γ ts) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .diverge ∉ evalEs M ρ es
+
+/-- Semantic termination of a plan under constraints `C`: for every model
+`M ⊨ C` and valuation `ρ`, no evaluation of `p` diverges (`.diverge ∉ eval M ρ p`).
+A terminating plan may still raise a SQL runtime error `.err`. -/
+def Plan.Terminates (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) : Prop :=
+  ∀ (M : Model D), M ⊨ C → ∀ (ρ : Valuation D Γ), .diverge ∉ eval M ρ p
 
 /-! ## Determinism -/
 
@@ -129,10 +152,12 @@ theorem Valuation.KeyEq.refl : {Γ : Ctx D} → (ρ : Valuation D Γ) → ρ.Key
   | _, .row _ ρ => .row rfl (Valuation.KeyEq.refl ρ)
   | _, .rel b ρ => .rel b (Valuation.KeyEq.refl ρ)
 
-/-- Outcome set `o'` matches `o` up to `R`: if `o` can fail then so can `o'`,
-and for every value `o` can return, `o'` can return an `R`-related one. -/
+/-- Outcome set `o'` matches `o` up to `R`: if `o` can raise a SQL error or
+diverge then so can `o'`, and for every value `o` can return, `o'` can return an
+`R`-related one. -/
 def Outcomes.AgreeUpTo {α : Type} (R : α → α → Prop) (o o' : Outcomes α) : Prop :=
-  (.error () ∈ o → .error () ∈ o') ∧ ∀ a, .ok a ∈ o → ∃ a', .ok a' ∈ o' ∧ R a a'
+  (.err ∈ o → .err ∈ o') ∧ (.diverge ∈ o → .diverge ∈ o') ∧
+    ∀ a, .ok a ∈ o → ∃ a', .ok a' ∈ o' ∧ R a a'
 
 /-- Expression `e` respects key equality under constraints `C` (`SPEC.md` §5.1,
 §7): for every model `M ⊨ C` and key-equal valuations `ρ` and `ρ'`, whatever

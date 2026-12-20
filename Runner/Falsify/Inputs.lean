@@ -146,7 +146,8 @@ against `p` (the rewritten); none at any other node.
 def partitionPairs (requireErrorFree requireDet : Bool) :
     {s : Schema D} → Plan D [] s → List (Σ u, Plan D [] u × Plan D [] u)
   | _, .filter p e =>
-    if (requireErrorFree && !e.errorFree) || (requireDet && !(e.deterministic && p.deterministic))
+    if !e.terminates || (requireErrorFree && !e.errorFree) ||
+        (requireDet && !(e.deterministic && p.deterministic))
     then []
     else [⟨_, .setOp .union true (.setOp .union true (.filter p e) (.filter p (.not e)))
       (.filter p (.isNull e)), p⟩]

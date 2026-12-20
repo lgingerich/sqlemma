@@ -111,7 +111,10 @@ is statically error-free, and `.refinesRemoveErr` otherwise
 def letRelUnused : Rule D
   | _, _, .letRel b body =>
     match body.strengthen with
-    | some body' => some (body', if b.errorFree then .equiv else .refinesRemoveErr)
+    | some body' =>
+      if b.errorFree then some (body', .equiv)
+      else if b.terminates then some (body', .refinesRemoveErr)
+      else none
     | none => none
   | _, _, _ => none
 
@@ -134,7 +137,7 @@ def Plan.usesRelStrictly {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
   | _, .aggregate p _ _ | _, .window p _ => p.usesRelStrictly x
   | _, .join _ l r _ | _, .setOp _ _ l r => l.usesRelStrictly x || r.usesRelStrictly x
   | _, .depJoin _ l _ _ => l.usesRelStrictly x
-  | _, .letRel b body => b.usesRelStrictly x || body.usesRelStrictly (.there x)
+  | _, .letRel b body => b.usesRelStrictly x || (b.terminates && body.usesRelStrictly (.there x))
   | _, .scan _ | _, .values _ | _, .letRec _ _ _ _ | _, .opaquePlan _ _ => false
 
 /-- Inline a deterministic `letRel` binding `letRel b body → body[b/0]`.

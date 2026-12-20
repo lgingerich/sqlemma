@@ -22,14 +22,18 @@ Key design points (`SPEC.md` §6):
   a set with more than one element represents implementation-defined choice
   (e.g., choosing a representative from a grouping-key class when `gkey` is
   non-injective, or breaking ties in a query's `ORDER BY`).
-* **Errors:** there is a single indistinguishable error value `.error ()`.
-  Operators absorb errors and evaluate all children and expressions; `and`,
-  `or`, `eq`, `notDistinct`, `Exprs.cons`, `Rows.cons`, `join` and `setOp`
-  evaluate both operands symmetrically via `Outcomes.both`; only `ite` and
-  `coalesce` are lazy via `Outcomes.bind`.
+* **Errors & divergence:** there are two distinct non-value outcomes:
+  `.err` for SQL runtime errors (e.g. division by zero, overflow) and `.diverge`
+  for non-termination (an infinite `WITH RECURSIVE` trace). Operators absorb
+  both and evaluate all children and expressions; `and`, `or`, `eq`,
+  `notDistinct`, `Exprs.cons`, `Rows.cons`, `join` and `setOp` evaluate both
+  operands symmetrically via `Outcomes.both` (where `.err` takes precedence over
+  `.diverge`); only `ite` and `coalesce` are lazy via `Outcomes.bind`.
 * **Relations:** `Equiv` (`O₂ = O₁`), `Refines` (`O₂ ⊆ O₁`) and
-  `RefinesRemoveErr` (`.error () ∉ O₁ → O₂ ⊆ O₁`), all parameterized by a list
-  of integrity constraints `C`.
+  `RefinesRemoveErr` (`.err ∉ O₁ → O₂ ⊆ O₁`), all parameterized by a list of
+  integrity constraints `C`. Because `.diverge ≠ .err`, `RefinesRemoveErr`
+  removes SQL runtime errors without allowing non-terminating queries to be
+  replaced by arbitrary terminating results.
 -/
 
 @[expose] public section
@@ -41,45 +45,80 @@ variable {D : Dialect}
 /-- A finite bag of rows of schema `s` (`SPEC.md` §6.1). -/
 abbrev Bag (D : Dialect) (s : Schema D) := Multiset (Row D s)
 
-/-- A set of possible evaluation outcomes: each outcome is either `.error ()`
-or a value of type `α` (`SPEC.md` §6.1). -/
-abbrev Outcomes (α : Type) := Set (Except Unit α)
+/-- A single evaluation outcome (`SPEC.md` §6.1, §6.3):
+* `ok val`: normal termination with value `val`;
+* `err`: a SQL runtime error (such as division by zero or overflow);
+* `diverge`: non-termination (an infinite `WITH RECURSIVE` CTE trace). -/
+inductive Outcome (α : Type) where
+  | ok (val : α)
+  | err
+  | diverge
+  deriving DecidableEq, Repr
+
+namespace Outcome
+
+/-- Apply a pure function to a successful outcome, leaving `.err` and `.diverge` unchanged. -/
+def map {α β : Type} (f : α → β) : Outcome α → Outcome β
+  | .ok a => .ok (f a)
+  | .err => .err
+  | .diverge => .diverge
+
+/-- Lift a deterministic `Except Unit α` result (which cannot diverge) to an `Outcome α`. -/
+def ofExcept {α : Type} : Except Unit α → Outcome α
+  | .ok a => .ok a
+  | .error () => .err
+
+end Outcome
+
+/-- A set of possible evaluation outcomes: each outcome is `.ok val`, a SQL
+runtime error `.err`, or non-termination `.diverge` (`SPEC.md` §6.1). -/
+abbrev Outcomes (α : Type) := Set (Outcome α)
 
 namespace Outcomes
 
 /-- A single successful outcome. -/
 def pure {α : Type} (a : α) : Outcomes α := {.ok a}
 
-/-- A single error outcome. -/
-def err {α : Type} : Outcomes α := {.error ()}
+/-- A single SQL runtime error outcome. -/
+def err {α : Type} : Outcomes α := {.err}
+
+/-- A single non-termination outcome. -/
+def diverge {α : Type} : Outcomes α := {.diverge}
 
 /-- The singleton outcome set of a deterministic `Except` result. -/
-def ofExcept {α : Type} (r : Except Unit α) : Outcomes α := {r}
+def ofExcept {α : Type} (r : Except Unit α) : Outcomes α := {Outcome.ofExcept r}
 
-/-- Apply a pure function to every successful outcome, keeping errors unchanged. -/
+/-- Apply a pure function to every successful outcome, keeping errors and
+divergence unchanged. -/
 def map {α β : Type} (f : α → β) (ox : Outcomes α) : Outcomes β :=
   { r | ∃ x ∈ ox, r = x.map f }
 
-/-- Sequential (lazy) composition of outcomes: an error in `ox` propagates without
-evaluating `f`; every successful outcome of `ox` is passed to `f`. -/
+/-- Sequential (lazy) composition of outcomes: `.err` and `.diverge` in `ox`
+propagate without evaluating `f`; every successful outcome of `ox` is passed to
+`f`. -/
 def bind {α β : Type} (ox : Outcomes α) (f : α → Outcomes β) : Outcomes β :=
-  { r | (r = .error () ∧ .error () ∈ ox) ∨ ∃ a, .ok a ∈ ox ∧ r ∈ f a }
+  { r | (r = .err ∧ .err ∈ ox) ∨ (r = .diverge ∧ .diverge ∈ ox) ∨ ∃ a, .ok a ∈ ox ∧ r ∈ f a }
 
 /-- Symmetric strict binary composition of outcomes (`SPEC.md` §6.3): both `ox`
-and `oy` are evaluated; if either yields `.error ()`, the combined outcome is
-`.error ()`; if both succeed, `g` combines their values. -/
+and `oy` are evaluated; if either yields `.err`, the combined outcome is `.err`;
+otherwise if either yields `.diverge`, the combined outcome is `.diverge`; if
+both succeed, `g` combines their values. -/
 def both {α β γ : Type} (ox : Outcomes α) (oy : Outcomes β) (g : α → β → Outcomes γ) :
     Outcomes γ :=
   { r | ∃ rx ∈ ox, ∃ ry ∈ oy,
       match rx, ry with
       | .ok a, .ok b => r ∈ g a b
-      | _, _ => r = .error () }
+      | .err, _ => r = .err
+      | _, .err => r = .err
+      | .diverge, _ => r = .diverge
+      | _, .diverge => r = .diverge }
 
 end Outcomes
 
 /-- A model for evaluation: a finite database, a statement environment, and
-interpretations of uninterpreted scalar (`OpaqueOp`) and relational
-(`OpaquePlan`) operators respecting their declared flags (`SPEC.md` §6.1). -/
+interpretations of uninterpreted pure, terminating scalar (`OpaqueOp`) and
+relational (`OpaquePlan`) operators respecting their declared flags
+(`SPEC.md` §6.1). -/
 structure Model (D : Dialect) where
   db : DB D
   env : D.Env
@@ -93,8 +132,11 @@ structure Model (D : Dialect) where
       (interpOp op xs).Nonempty := by
     intro _ _ _ _; exact ⟨.ok none, rfl⟩
   interpOp_errorFree : ∀ {ts : Schema D} {t : D.Ty} (op : OpaqueOp D ts t) (xs : Row D ts),
-      op.errorFree = true → .error () ∉ interpOp op xs := by
+      op.errorFree = true → .err ∉ interpOp op xs := by
     intro _ _ _ _ _ h; cases h
+  interpOp_terminates : ∀ {ts : Schema D} {t : D.Ty} (op : OpaqueOp D ts t) (xs : Row D ts),
+      .diverge ∉ interpOp op xs := by
+    intro _ _ _ _ h; cases h
   interpOp_strict : ∀ {ts : Schema D} {t : D.Ty} (op : OpaqueOp D ts t) (xs : Row D ts),
       op.strict = true → Row.hasNull xs = true → interpOp op xs = Outcomes.pure none := by
     intro _ _ _ _ _ _; rfl
@@ -107,8 +149,12 @@ structure Model (D : Dialect) where
     intro _ _ _ _; exact ⟨.ok 0, rfl⟩
   interpPlan_errorFree : ∀ {ins : List (Schema D)} {out : Schema D}
       (op : OpaquePlan D ins out) (bs : HList (Bag D) ins),
-      op.errorFree = true → .error () ∉ interpPlan op bs := by
+      op.errorFree = true → .err ∉ interpPlan op bs := by
     intro _ _ _ _ _ h; cases h
+  interpPlan_terminates : ∀ {ins : List (Schema D)} {out : Schema D}
+      (op : OpaquePlan D ins out) (bs : HList (Bag D) ins),
+      .diverge ∉ interpPlan op bs := by
+    intro _ _ _ _ h; cases h
   interpPlan_deterministic : ∀ {ins : List (Schema D)} {out : Schema D}
       (op : OpaquePlan D ins out) (bs : HList (Bag D) ins),
       op.deterministic = true → ∃ r, interpPlan op bs = {r} := by
@@ -244,7 +290,7 @@ def aggArgLists {s : Schema D} {r : D.Ty} (c : AggCall D s r) (fg : Bag D s) :
 /-- Evaluate one aggregate call on a group bag `grp`. -/
 def evalAggCall (env : D.Env) {s : Schema D} {r : D.Ty}
     (c : AggCall D s r) (grp : Bag D s) : Outcomes (Option (D.Val r)) :=
-  { o | ∃ xs ∈ aggArgLists c (aggFilterBag c.filter grp), o = D.evalAgg env c.op xs }
+  { o | ∃ xs ∈ aggArgLists c (aggFilterBag c.filter grp), o = Outcome.ofExcept (D.evalAgg env c.op xs) }
 
 /-- Evaluate a list of aggregate calls on a group bag `grp`, evaluating every call
 symmetrically (`SPEC.md` §6.3). -/
@@ -275,7 +321,7 @@ def evalWinPart (env : D.Env) {s : Schema D} {ret : D.Ty}
   { o | ∃ sorted : List (Nat × Row D s),
       (sorted : Multiset (Nat × Row D s)) = (part : Multiset (Nat × Row D s)) ∧
       sorted.Pairwise (fun a b => cmpRows call.orderBy a.2 b.2 ≠ .gt) ∧
-      o = evalWinPartition env call sorted }
+      o = Outcome.ofExcept (evalWinPartition env call sorted) }
 
 /-- Evaluate one window call over an indexed list of rows: partition by
 `call.partitionBy`, evaluate every partition symmetrically (`evalListMap`),
@@ -302,7 +348,7 @@ def evalWinCalls (env : D.Env) {s : Schema D} (indexed : List (Nat × Row D s)) 
 gives `NULL`, one row its value, and more rows an error (`errorOnMany`) or the
 value of any of them (`anyRow`). -/
 def scalarOutcomes {t : D.Ty} (m : ScalarMode) (b : Bag D [t]) : Outcomes (Option (D.Val t)) :=
-  { r | ∃ xs : List (Row D [t]), (xs : Bag D [t]) = b ∧ r = m.ofRows xs }
+  { r | ∃ xs : List (Row D [t]), (xs : Bag D [t]) = b ∧ r = Outcome.ofExcept (m.ofRows xs) }
 
 /-- All outcomes of `quant k` over the bag `b` of a subquery's rows, with `p` the
 predicate on one row (`SPEC.md` §6.3, §6.4): evaluate `p` on every row of any list
@@ -363,7 +409,7 @@ def Diverges (all : Bool) {s : Schema D}
         acc (n + 1) = acc n + fresh ∧ work (n + 1) = fresh
 
 /-- Semantics of the recursive fixed-point table of a `WITH RECURSIVE` CTE:
-terminating outcomes from `evalRecSteps`, plus `.error ()` if a diverging
+terminating outcomes from `evalRecSteps`, plus `.diverge` if a diverging
 trace exists. -/
 def evalRec (all : Bool) {s : Schema D}
     (base : Outcomes (Bag D s)) (step : Bag D s → Outcomes (Bag D s)) :
@@ -371,7 +417,7 @@ def evalRec (all : Bool) {s : Schema D}
   base.bind fun b₀ =>
     (if all then Outcomes.pure b₀ else distinctOutcomes b₀).bind fun r₀ =>
       { r | ∃ n : Nat, r ∈ evalRecSteps all step n r₀ r₀ } ∪
-      { r | r = .error () ∧ Diverges all step r₀ r₀ }
+      { r | r = .diverge ∧ Diverges all step r₀ r₀ }
 
 mutual
 
@@ -578,7 +624,7 @@ original outcome set and `o₂` is the rewritten outcome set (`SPEC.md` §6.5). 
 def Outcomes.Rel {α : Type} : Guarantee → Outcomes α → Outcomes α → Prop
   | .equiv, o₁, o₂ => o₂ = o₁
   | .refines, o₁, o₂ => o₂ ⊆ o₁
-  | .refinesRemoveErr, o₁, o₂ => .error () ∉ o₁ → o₂ ⊆ o₁
+  | .refinesRemoveErr, o₁, o₂ => .err ∉ o₁ → o₂ ⊆ o₁
 
 /-- Plan `q` satisfies guarantee `g` with respect to original plan `p` under
 constraints `C`: for every model `M ⊨ C` and valuation `ρ`, `eval M ρ q` is
@@ -595,7 +641,7 @@ abbrev Equiv (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D} (p q : Plan D
 abbrev Refines (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D} (p q : Plan D Γ s) : Prop :=
   Rel .refines C p q
 
-/-- Error-removing refinement (`.error () ∉ O₁ → O₂ ⊆ O₁`) under constraints `C`
+/-- Error-removing refinement (`.err ∉ O₁ → O₂ ⊆ O₁`) under constraints `C`
 (`SPEC.md` §6.5). -/
 abbrev RefinesRemoveErr (C : List (Constraint D)) {Γ : Ctx D} {s : Schema D}
     (p q : Plan D Γ s) : Prop :=

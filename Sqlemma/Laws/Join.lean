@@ -82,14 +82,15 @@ neither input can fail: the join is empty unless an input fails, and then it
 fails too. -/
 private theorem join_false_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {a b : Schema D} {ρ : Valuation D Γ}
     (l : Plan D Γ a) (r : Plan D Γ b) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
+    (hlt : .diverge ∉ eval M ρ l) (hrt : .diverge ∉ eval M ρ r)
     {g : Guarantee}
     (hg : g = .refinesRemoveErr ∨
-      (g = .equiv ∧ ¬ (.error () ∈ eval M ρ l ∨ .error () ∈ eval M ρ r))) :
+      (g = .equiv ∧ ¬ (.err ∈ eval M ρ l ∨ .err ∈ eval M ρ r))) :
     Outcomes.Rel g (eval M ρ (.join .inner l r (.lit v))) (eval M ρ (.values .nil)) := by
   rw [eval_join_lit M ρ l r v hv]
   refine Outcomes.Rel.of_eq_of_err (fun hlr => ?_) (fun hlr => ?_) hg
   · rw [Outcomes.both_const _ (eval_nonempty M ρ l) (eval_nonempty M ρ r)
-      (fun h => hlr (Or.inl h)) (fun h => hlr (Or.inr h))]
+      (fun h => hlr (Or.inl h)) hlt (fun h => hlr (Or.inr h)) hrt]
     rfl
   · rcases hlr with h | h
     · exact Outcomes.error_mem_both_left (eval_nonempty M ρ r) h
@@ -97,43 +98,46 @@ private theorem join_false_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D} {a b
 
 /-- Replacing an inner join on a literal that is not `TRUE` (`FALSE` or `NULL`) by
 the empty `values`, `l ⋈[FALSE] r → ∅`, is an equivalence (`Equiv`) when both
-inputs are semantically error-free (`SPEC.md` §6.5). -/
+inputs are semantically error-free and terminating (`SPEC.md` §6.5). -/
 theorem join_false_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
     (l : Plan D Γ a) (r : Plan D Γ b) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
-    (hl : Plan.ErrorFree C l) (hr : Plan.ErrorFree C r) :
+    (hl : Plan.ErrorFree C l) (hr : Plan.ErrorFree C r)
+    (hlt : Plan.Terminates C l) (hrt : Plan.Terminates C r) :
     Equiv C (.join .inner l r (.lit v)) (.values .nil) :=
-  fun M hM ρ => join_false_rel l r v hv (Or.inr ⟨rfl, fun h => h.elim (hl M hM ρ) (hr M hM ρ)⟩)
+  fun M hM ρ => join_false_rel l r v hv (hlt M hM ρ) (hrt M hM ρ)
+    (Or.inr ⟨rfl, fun h => h.elim (hl M hM ρ) (hr M hM ρ)⟩)
 
 /-- Replacing an inner join on a literal that is not `TRUE` (`FALSE` or `NULL`) by
-the empty `values`, `l ⋈[FALSE] r → ∅`, is unconditionally an error-removing
-refinement (`RefinesRemoveErr`): neither input is evaluated any more
-(`SPEC.md` §6.5). -/
+the empty `values`, `l ⋈[FALSE] r → ∅`, is an error-removing refinement
+(`RefinesRemoveErr`) when both inputs terminate (`SPEC.md` §6.5). -/
 theorem join_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
-    (l : Plan D Γ a) (r : Plan D Γ b) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true) :
+    (l : Plan D Γ a) (r : Plan D Γ b) (v : Option (D.Val D.boolTy)) (hv : truthOf v ≠ some true)
+    (hlt : Plan.Terminates C l) (hrt : Plan.Terminates C r) :
     RefinesRemoveErr C (.join .inner l r (.lit v)) (.values .nil) :=
-  fun _ _ _ => join_false_rel l r v hv (Or.inl rfl)
+  fun M hM ρ => join_false_rel l r v hv (hlt M hM ρ) (hrt M hM ρ) (Or.inl rfl)
 
 /-- Moving the second conjunct of an inner join's condition into a filter above
 the join, `l ⋈[c ∧ e] r → σ[e](l ⋈[c] r)`, is an equivalence (`Equiv`) when `e`
-is semantically error-free: `filter_into_join` reversed (`SPEC.md` §6.5). -/
+is semantically error-free and terminating (`SPEC.md` §6.5). -/
 theorem join_cond_split_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D Γ b) (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy)
-    (he : Expr.ErrorFree C e) :
+    (he : Expr.ErrorFree C e) (het : Expr.Terminates C e) :
     Equiv C (.join .inner l r (.and c e)) (.filter (.join .inner l r c) e) :=
-  Rel.symm (filter_into_join l r c e he)
+  Rel.symm (filter_into_join l r c e he het)
 
 /-- Moving the second conjunct of an inner join's condition into a filter above
-the join, `l ⋈[c ∧ e] r → σ[e](l ⋈[c] r)`, is unconditionally an error-removing
-refinement (`RefinesRemoveErr`): `e` is no longer evaluated on the pairs `c`
-rejects. It is filter split on each bag of pairs (`SPEC.md` §6.5). -/
+the join, `l ⋈[c ∧ e] r → σ[e](l ⋈[c] r)`, is an error-removing refinement
+(`RefinesRemoveErr`) when `e` terminates (`SPEC.md` §6.5). -/
 theorem join_cond_split [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {a b : Schema D}
-    (l : Plan D Γ a) (r : Plan D Γ b) (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+    (l : Plan D Γ a) (r : Plan D Γ b) (c e : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (het : Expr.Terminates C e) :
     RefinesRemoveErr C (.join .inner l r (.and c e)) (.filter (.join .inner l r c) e) := by
-  intro M _ ρ
+  intro M hM ρ
   simp only [eval, Outcomes.bind_both, evalE_and_map_truthOf]
   exact Outcomes.Rel.both (Outcomes.Rel.refl _ _) (Outcomes.Rel.refl _ _) fun _ _ =>
       evalBagFilter_and_removeErr _ (fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c)
         (fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) e)
+        (fun xy _ => diverge_not_mem_map_truthOf (het M hM (.row xy ρ)))
 
 /-! ## Rule soundness -/
 
@@ -160,14 +164,19 @@ theorem joinFalse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     cases k with
     | inner =>
       simp only [joinFalse] at h
-      obtain ⟨hc, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-      obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit hc
-      by_cases hlr : (l.errorFree && r.errorFree) = true
-      · simp only [hlr]
-        simp only [Bool.and_eq_true] at hlr
-        exact join_false_equiv l r v hv (Plan.errorFree_sound hlr.1) (Plan.errorFree_sound hlr.2)
-      · simp only [hlr]
-        exact join_false l r v hv
+      split at h
+      · rename_i hc
+        obtain ⟨v, rfl, hv⟩ := Expr.eq_lit_of_isRejectLit hc
+        split at h
+        · rename_i hlr; cases h
+          simp only [Bool.and_eq_true] at hlr
+          exact join_false_equiv l r v hv (Plan.errorFree_sound hlr.1) (Plan.errorFree_sound hlr.2)
+            (Plan.terminates_sound (l.errorFree_terminates hlr.1))
+            (Plan.terminates_sound (r.errorFree_terminates hlr.2))
+        · obtain ⟨hlrt, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+          simp only [Bool.and_eq_true] at hlrt
+          exact join_false l r v hv (Plan.terminates_sound hlrt.1) (Plan.terminates_sound hlrt.2)
+      · cases h
     | _ => simp only [joinFalse, reduceCtorEq] at h
   | _ => simp only [joinFalse, reduceCtorEq] at h
 
@@ -183,11 +192,13 @@ theorem joinCondSplit_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
     | inner =>
       cases c with
       | and c e =>
-        simp only [joinCondSplit, Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        by_cases he : e.errorFree = true
-        · simp only [he]; exact join_cond_split_equiv l r c e (Expr.errorFree_sound he)
-        · simp only [he]; exact join_cond_split l r c e
+        simp only [joinCondSplit] at h
+        split at h
+        · rename_i he; cases h
+          exact join_cond_split_equiv l r c e (Expr.errorFree_sound he)
+            (Expr.terminates_sound (e.errorFree_terminates he))
+        · obtain ⟨het, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+          exact join_cond_split l r c e (Expr.terminates_sound het)
       | _ => simp only [joinCondSplit, reduceCtorEq] at h
     | _ => simp only [joinCondSplit, reduceCtorEq] at h
   | _ => simp only [joinCondSplit, reduceCtorEq] at h
@@ -203,33 +214,36 @@ example (t₁ t₂ : Table D) (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.
         (Exprs.ofCols (Cols.swap t₁.schema t₂.schema))) :=
   join_comm (.scan t₁) (.scan t₂) c
 
-/-- Concrete example: `join_false_equiv` on two base tables, which cannot fail. -/
+/-- Concrete example: `join_false_equiv` on two base tables, which cannot fail or diverge. -/
 example [LawfulDialect D] (t₁ t₂ : Table D) :
     Equiv (Γ := []) [] (.join .inner (.scan t₁) (.scan t₂) (.lit none)) (.values .nil) :=
   join_false_equiv (.scan t₁) (.scan t₂) none nofun
     (Plan.errorFree_sound rfl) (Plan.errorFree_sound rfl)
+    (Plan.terminates_sound rfl) (Plan.terminates_sound rfl)
 
-/-- Concrete example: `join_false` applies to any inputs. -/
-example [LawfulDialect D] {a b : Schema D} (l : Plan D [] a) (r : Plan D [] b) :
-    RefinesRemoveErr [] (.join .inner l r (.lit (some (D.ofBool false)))) (.values .nil) :=
-  join_false l r (some (D.ofBool false)) (by rw [truthOf_ofBool]; exact nofun)
+/-- Concrete example: `join_false` applies to terminating inputs. -/
+example [LawfulDialect D] (t₁ t₂ : Table D) :
+    RefinesRemoveErr (Γ := []) []
+      (.join .inner (.scan t₁) (.scan t₂) (.lit (some (D.ofBool false)))) (.values .nil) :=
+  join_false (.scan t₁) (.scan t₂) (some (D.ofBool false)) (by rw [truthOf_ofBool]; exact nofun)
+    (Plan.terminates_sound rfl) (Plan.terminates_sound rfl)
 
 /-- Concrete example: `join_cond_split_equiv` on two base tables, splitting off
-`TRUE IS NULL`, which cannot fail. -/
+`TRUE IS NULL`, which cannot fail or diverge. -/
 example [LawfulDialect D] (t₁ t₂ : Table D)
     (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
     Equiv []
       (.join .inner (.scan t₁) (.scan t₂) (.and c (.isNull (.lit (some (D.ofBool true))))))
       (.filter (.join .inner (.scan t₁) (.scan t₂) c) (.isNull (.lit (some (D.ofBool true))))) :=
-  join_cond_split_equiv (.scan t₁) (.scan t₂) c _ (Expr.errorFree_sound rfl)
+  join_cond_split_equiv (.scan t₁) (.scan t₂) c _ (Expr.errorFree_sound rfl) (Expr.terminates_sound rfl)
 
-/-- Concrete example: `join_cond_split` applies with any two conjuncts. -/
+/-- Concrete example: `join_cond_split` applies with a terminating second conjunct. -/
 example [LawfulDialect D] (t₁ t₂ : Table D)
-    (c e : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
+    (c : Expr D [.row (t₁.schema ++ t₂.schema)] D.boolTy) :
     RefinesRemoveErr []
-      (.join .inner (.scan t₁) (.scan t₂) (.and c e))
-      (.filter (.join .inner (.scan t₁) (.scan t₂) c) e) :=
-  join_cond_split (.scan t₁) (.scan t₂) c e
+      (.join .inner (.scan t₁) (.scan t₂) (.and c (.isNull (.lit (some (D.ofBool true))))))
+      (.filter (.join .inner (.scan t₁) (.scan t₂) c) (.isNull (.lit (some (D.ofBool true))))) :=
+  join_cond_split (.scan t₁) (.scan t₂) c _ (Expr.terminates_sound rfl)
 
 /-- Concrete example: Boolean simplification of a join condition is a Boolean rule
 through the lift. `andTrue` drops a `TRUE` conjunct of the condition, and

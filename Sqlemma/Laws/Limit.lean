@@ -69,7 +69,13 @@ private theorem limitOutcomes_nonempty [LawfulDialect D] {s : Schema D}
 
 private theorem error_not_mem_limitOutcomes {s : Schema D}
     (keys : List (SortKey s)) (fetch : Option Nat) (offset : Nat) (b : Bag D s) :
-    .error () ∉ limitOutcomes keys fetch offset b := by
+    .err ∉ limitOutcomes keys fetch offset b := by
+  rintro ⟨_, _, _, h⟩
+  cases h
+
+private theorem diverge_not_mem_limitOutcomes {s : Schema D}
+    (keys : List (SortKey s)) (fetch : Option Nat) (offset : Nat) (b : Bag D s) :
+    .diverge ∉ limitOutcomes keys fetch offset b := by
   rintro ⟨_, _, _, h⟩
   cases h
 
@@ -95,47 +101,56 @@ private theorem sliceRows_take_eq {α : Type} (offset n : Nat) (xs : List α) :
 
 private theorem outcomes_both_bind_left {α β γ δ : Type}
     (ox : Outcomes α) (f : α → Outcomes β) (oy : Outcomes γ)
-    (g : β → γ → Outcomes δ) (hf : ∀ a, (f a).Nonempty) :
+    (g : β → γ → Outcomes δ) (hf : ∀ a, (f a).Nonempty)
+    (hfe : ∀ a, .err ∉ f a) (hfd : ∀ a, .diverge ∉ f a) :
     Outcomes.both (ox.bind f) oy g =
       Outcomes.both ox oy fun a c => (f a).bind fun b => g b c := by
   ext o
   constructor
   · rintro ⟨rb, hrb, rc, hrc, ho⟩
-    rcases hrb with ⟨rfl, herr⟩ | ⟨a, ha, hfa⟩
-    · exact ⟨.error (), herr, rc, hrc, ho⟩
+    rcases hrb with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨a, ha, hfa⟩
+    · exact ⟨.err, herr, rc, hrc, ho⟩
+    · exact ⟨.diverge, hdiv, rc, hrc, by cases rc <;> exact ho⟩
     · cases rb with
-      | error u =>
-        cases u
-        cases rc with
-        | error u' => cases u'; exact ⟨.ok a, ha, .error (), hrc, ho⟩
-        | ok c => exact ⟨.ok a, ha, .ok c, hrc, Or.inl ⟨ho, hfa⟩⟩
+      | err => exact absurd hfa (hfe a)
+      | diverge => exact absurd hfa (hfd a)
       | ok b =>
         cases rc with
-        | error u => cases u; exact ⟨.ok a, ha, .error (), hrc, ho⟩
-        | ok c => exact ⟨.ok a, ha, .ok c, hrc, Or.inr ⟨b, hfa, ho⟩⟩
+        | err => exact ⟨.ok a, ha, .err, hrc, ho⟩
+        | diverge => exact ⟨.ok a, ha, .diverge, hrc, ho⟩
+        | ok c => exact ⟨.ok a, ha, .ok c, hrc, Or.inr (Or.inr ⟨b, hfa, ho⟩)⟩
   · rintro ⟨ra, hra, rc, hrc, ho⟩
     cases ra with
-    | error u =>
-      cases u
-      exact ⟨.error (), Or.inl ⟨rfl, hra⟩, rc, hrc, ho⟩
+    | err =>
+      exact ⟨.err, Or.inl ⟨rfl, hra⟩, rc, hrc, ho⟩
+    | diverge =>
+      exact ⟨.diverge, Or.inr (Or.inl ⟨rfl, hra⟩), rc, hrc, by cases rc <;> exact ho⟩
     | ok a =>
       cases rc with
-      | error u =>
-        cases u
+      | err =>
         obtain ⟨rb, hrb⟩ := hf a
-        refine ⟨rb, Or.inr ⟨a, hra, hrb⟩, .error (), hrc, ?_⟩
+        refine ⟨rb, Or.inr (Or.inr ⟨a, hra, hrb⟩), .err, hrc, ?_⟩
         cases rb <;> exact ho
+      | diverge =>
+        obtain ⟨rb, hrb⟩ := hf a
+        cases rb with
+        | err => exact absurd hrb (hfe a)
+        | diverge => exact absurd hrb (hfd a)
+        | ok b => exact ⟨.ok b, Or.inr (Or.inr ⟨a, hra, hrb⟩), .diverge, hrc, ho⟩
       | ok c =>
-        rcases ho with ⟨rfl, herr⟩ | ⟨b, hb, hgb⟩
-        · exact ⟨.error (), Or.inr ⟨a, hra, herr⟩, .ok c, hrc, rfl⟩
-        · exact ⟨.ok b, Or.inr ⟨a, hra, hb⟩, .ok c, hrc, hgb⟩
+        rcases ho with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, hb, hgb⟩
+        · exact absurd herr (hfe a)
+        · exact absurd hdiv (hfd a)
+        · exact ⟨.ok b, Or.inr (Or.inr ⟨a, hra, hb⟩), .ok c, hrc, hgb⟩
 
 private theorem outcomes_both_bind_right {α β γ δ : Type}
     (ox : Outcomes α) (oy : Outcomes β) (f : β → Outcomes γ)
-    (g : α → γ → Outcomes δ) (hf : ∀ b, (f b).Nonempty) :
+    (g : α → γ → Outcomes δ) (hf : ∀ b, (f b).Nonempty)
+    (hfe : ∀ b, .err ∉ f b) (hfd : ∀ b, .diverge ∉ f b) :
     Outcomes.both ox (oy.bind f) g =
       Outcomes.both ox oy fun a b => (f b).bind fun c => g a c := by
-  rw [Outcomes.both_comm, outcomes_both_bind_left oy f ox (fun c a => g a c) hf, Outcomes.both_comm]
+  rw [Outcomes.both_comm, outcomes_both_bind_left oy f ox (fun c a => g a c) hf hfe hfd,
+    Outcomes.both_comm]
 
 /-! ## `limit_zero` and `limit_none_zero` -/
 
@@ -151,45 +166,47 @@ private theorem limitOutcomes_some_zero [LawfulDialect D] {s : Schema D}
     obtain ⟨_, xs, hbag, hpw, rfl⟩ := limitOutcomes_nonempty keys (some 0) offset b
     exact ⟨xs, hbag, hpw, by simp only [sliceRows_some_zero, Multiset.coe_nil]⟩
 
-/-- `LIMIT 0` is `RefinesRemoveErr` with the empty `values` plan. -/
+/-- `LIMIT 0` is `RefinesRemoveErr` with the empty `values` plan when `p` terminates. -/
 theorem limit_zero [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
-    (p : Plan D Γ s) (keys : List (SortKey s)) (offset : Nat) :
+    (p : Plan D Γ s) (keys : List (SortKey s)) (offset : Nat) (hterm : p.Terminates C) :
     RefinesRemoveErr C (.limit p keys (some 0) offset) (.values .nil) := by
-  intro M _ ρ hnoerr o ho
+  intro M hM ρ hnoerr o ho
   simp only [eval, evalRows, Outcomes.pure, Set.mem_singleton_iff] at ho
   subst ho
   simp only [eval] at hnoerr ⊢
   obtain ⟨x, hx⟩ := eval_nonempty M ρ p
   cases x with
-  | error u =>
-    cases u
-    exact absurd (Or.inl ⟨rfl, hx⟩) hnoerr
+  | err => exact absurd (Or.inl ⟨rfl, hx⟩) hnoerr
+  | diverge => exact absurd hx (hterm M hM ρ)
   | ok b =>
-    refine Or.inr ⟨b, hx, ?_⟩
+    refine Or.inr (Or.inr ⟨b, hx, ?_⟩)
     rw [limitOutcomes_some_zero]
     rfl
 
-/-- When `p` is `ErrorFree`, `LIMIT 0` is `Equiv` to the empty `values` plan. -/
+/-- When `p` is `ErrorFree` and terminates, `LIMIT 0` is `Equiv` to the empty `values` plan. -/
 theorem limit_zero_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (keys : List (SortKey s)) (offset : Nat)
-    (hef : p.ErrorFree C) :
+    (hef : p.ErrorFree C) (hterm : p.Terminates C) :
     Equiv C (.limit p keys (some 0) offset) (.values .nil) := by
   intro M hM ρ
   simp only [Outcomes.Rel, eval, evalRows]
-  have hno : .error () ∉ eval M ρ p := hef M hM ρ
+  have hno : .err ∉ eval M ρ p := hef M hM ρ
+  have hnd : .diverge ∉ eval M ρ p := hterm M hM ρ
   ext o
   simp only [Outcomes.pure, Set.mem_singleton_iff]
   constructor
   · rintro rfl
     obtain ⟨x, hx⟩ := eval_nonempty M ρ p
     cases x with
-    | error u => cases u; exact absurd hx hno
+    | err => exact absurd hx hno
+    | diverge => exact absurd hx hnd
     | ok b =>
-      refine Or.inr ⟨b, hx, ?_⟩
+      refine Or.inr (Or.inr ⟨b, hx, ?_⟩)
       rw [limitOutcomes_some_zero]
       rfl
-  · rintro (⟨rfl, herr⟩ | ⟨b, _, hb⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨b, _, hb⟩)
     · exact absurd herr hno
+    · exact absurd hdiv hnd
     · rw [limitOutcomes_some_zero] at hb
       exact hb
 
@@ -205,15 +222,15 @@ theorem limitZero_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     | some n =>
       cases n with
       | zero =>
-        simp only [limitZero, Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        cases hef : p'.errorFree with
-        | true =>
-          simp only [↓reduceIte]
+        simp only [limitZero] at h
+        split at h
+        · rename_i hef
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
           exact limit_zero_equiv p' keys offset (Plan.errorFree_sound hef)
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          exact limit_zero p' keys offset
+            (Plan.terminates_sound (p'.errorFree_terminates hef))
+        · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+          exact limit_zero p' keys offset (Plan.terminates_sound ht)
       | succ _ => cases h
   | _ => cases h
 
@@ -295,7 +312,7 @@ private theorem pullThroughExprs_cmpVal {M : Model D} {Γ : Ctx D} {ρ : Valuati
       have hmy := evalEs_get_mem es col hy
       rw [he] at hmx hmy
       simp only [evalE, Valuation.lookup, Outcomes.pure, Set.mem_singleton_iff,
-        Except.ok.injEq] at hmx hmy
+        Outcome.ok.injEq] at hmx hmy
       rw [← hmx, ← hmy]; simp only [SortKey.cmpVal]; cases ox.get col <;> cases oy.get col <;> rfl
     | there _ => cases hp
   | lit _ => cases hp
@@ -430,25 +447,32 @@ private theorem ok_mem_evalBagMap_iff {α β : Type} {f : α → Outcomes β}
 
 /-- `evalListMap` fails only where its function fails on some element. -/
 private theorem exists_error_of_error_mem_evalListMap {α β : Type} {f : α → Outcomes β} :
-    ∀ xs : List α, .error () ∈ evalListMap xs f → ∃ x ∈ xs, .error () ∈ f x
+    ∀ xs : List α, .err ∈ evalListMap xs f → ∃ x ∈ xs, .err ∈ f x
   | [], h => absurd h (Outcomes.error_not_mem_pure _)
   | x :: xs, h => by
     obtain ⟨rx, hrx, ry, hry, hm⟩ := h
     cases rx with
-    | error u => cases u; exact ⟨x, List.mem_cons_self, hrx⟩
-    | ok a =>
+    | err => exact ⟨x, List.mem_cons_self, hrx⟩
+    | diverge =>
       cases ry with
-      | error u =>
-        cases u
+      | err =>
         obtain ⟨x', hx', he⟩ := exists_error_of_error_mem_evalListMap xs hry
         exact ⟨x', List.mem_cons_of_mem _ hx', he⟩
+      | diverge => cases hm
+      | ok _ => cases hm
+    | ok a =>
+      cases ry with
+      | err =>
+        obtain ⟨x', hx', he⟩ := exists_error_of_error_mem_evalListMap xs hry
+        exact ⟨x', List.mem_cons_of_mem _ hx', he⟩
+      | diverge => cases hm
       | ok _ => exact absurd hm (Outcomes.error_not_mem_pure _)
 
 /-- `evalListMap` of a function with an outcome everywhere fails wherever the
 function can fail on an element. -/
 private theorem error_mem_evalListMap {α β : Type} {f : α → Outcomes β}
-    (hne : ∀ x, (f x).Nonempty) {x : α} (hx : .error () ∈ f x) :
-    ∀ xs : List α, x ∈ xs → .error () ∈ evalListMap xs f
+    (hne : ∀ x, (f x).Nonempty) {x : α} (hx : .err ∈ f x) :
+    ∀ xs : List α, x ∈ xs → .err ∈ evalListMap xs f
   | [], h => nomatch h
   | a :: as, h => by
     rcases List.mem_cons.mp h with rfl | h'
@@ -530,7 +554,7 @@ private theorem limit_project_bag [LawfulDialect D] {C : List (Constraint D)}
     {s ts : Schema D} (es : Exprs D (.row s :: Γ) ts)
     (keys : List (SortKey ts)) (keys' : List (SortKey s))
     (hp : pullSortKeys es keys = some keys') (fetch : Option Nat) (offset : Nat)
-    (b : Bag D s) :
+    (hterm : es.Terminates C) (b : Bag D s) :
     let lhs := (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
       (limitOutcomes keys fetch offset)
     let rhs := (limitOutcomes keys' fetch offset b).bind fun b' =>
@@ -539,6 +563,7 @@ private theorem limit_project_bag [LawfulDialect D] {C : List (Constraint D)}
     (es.ErrorFree C → lhs = rhs) := by
   dsimp only
   have hne : ∀ r, (evalEs M (.row r ρ) es).Nonempty := fun r => evalEs_nonempty M _ es
+  have hnd : ∀ r, .diverge ∉ evalEs M (.row r ρ) es := fun r => hterm M hM (.row r ρ)
   -- The sort keys compare the values of `es` as they compare the rows.
   have hcmp : ∀ p q : Row D s × Row D ts, .ok p.2 ∈ evalEs M (.row p.1 ρ) es →
       .ok q.2 ∈ evalEs M (.row q.1 ρ) es → cmpRows keys p.2 q.2 = cmpRows keys' p.1 q.1 :=
@@ -568,14 +593,15 @@ private theorem limit_project_bag [LawfulDialect D] {C : List (Constraint D)}
       | none => exact List.mem_of_mem_drop hp'
       | some _ => exact List.mem_of_mem_drop (List.mem_of_mem_take hp')
   -- Where `es` cannot fail on `b`, every outcome of the rewrite is one of the original.
-  have hsup : (∀ r ∈ b, .error () ∉ evalEs M (.row r ρ) es) → ∀ o,
+  have hsup : (∀ r ∈ b, .err ∉ evalEs M (.row r ρ) es) → ∀ o,
       o ∈ ((limitOutcomes keys' fetch offset b).bind
         fun b' => evalBagMap b' fun r => evalEs M (.row r ρ) es) →
       o ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
         (limitOutcomes keys fetch offset) := by
     intro hno o ho
-    rcases ho with ⟨_, herr⟩ | ⟨b', ⟨xs, hxs, hpw, hb'⟩, ho⟩
+    rcases ho with ⟨_, herr⟩ | ⟨_, hdiv⟩ | ⟨b', ⟨xs, hxs, hpw, hb'⟩, ho⟩
     · exact absurd herr (error_not_mem_limitOutcomes keys' fetch offset b)
+    · exact absurd hdiv (diverge_not_mem_limitOutcomes keys' fetch offset b)
     cases hb'
     have hxb : ∀ r ∈ xs, r ∈ b := fun r hr => hxs ▸ Multiset.mem_coe.mpr hr
     have hslice : ∀ r ∈ sliceRows offset fetch xs, r ∈ xs := fun r hr => by
@@ -584,15 +610,17 @@ private theorem limit_project_bag [LawfulDialect D] {C : List (Constraint D)}
       | none => exact List.mem_of_mem_drop hr
       | some _ => exact List.mem_of_mem_drop (List.mem_of_mem_take hr)
     cases o with
-    | error u =>
-      cases u
+    | err =>
       obtain ⟨ys, hys, herr⟩ := ho
       obtain ⟨r, hr, herr'⟩ := exists_error_of_error_mem_evalListMap ys (by
         obtain ⟨e, he, he'⟩ := herr
         cases e with
-        | error u => cases u; exact he
+        | err => exact he
+        | diverge => cases he'
         | ok _ => cases he')
       exact absurd herr' (hno r (hxb r (hslice r (Multiset.mem_coe.mp (hys ▸ Multiset.mem_coe.mpr hr)))))
+    | diverge =>
+      exact absurd ho (diverge_not_mem_evalBagMap hnd)
     | ok c =>
       obtain ⟨ps, hfst, hsnd, hgood⟩ := ok_mem_evalBagMap_iff.mp ho
       -- The values of the window, in the window's order.
@@ -603,10 +631,11 @@ private theorem limit_project_bag [LawfulDialect D] {C : List (Constraint D)}
           (List.pairwise_of_forall fun _ _ => trivial) (fun _ _ _ _ _ => trivial)
       -- Values for every row, from which the parts outside the window are taken.
       obtain ⟨qs₀, hq₀fst, hq₀good⟩ := exists_pairs (G := fun r v =>
-          Except.ok v ∈ evalEs M (.row r ρ) es) xs fun r hr => by
+          Outcome.ok v ∈ evalEs M (.row r ρ) es) xs fun r hr => by
         obtain ⟨o, ho'⟩ := hne r
         cases o with
-        | error u => cases u; exact absurd ho' (hno r (hxb r hr))
+        | err => exact absurd ho' (hno r (hxb r hr))
+        | diverge => exact absurd ho' (hnd r)
         | ok v => exact ⟨v, ho'⟩
       let n := (sliceRows offset fetch xs).length
       let qs := qs₀.take offset ++ W ++ qs₀.drop (offset + n)
@@ -640,58 +669,65 @@ private theorem limit_project_bag [LawfulDialect D] {C : List (Constraint D)}
             rwa [hcmp _ _ (hqgood _ hp') (hqgood _ hq')]
         · rw [sliceRows_map, hqslice, ← hsnd, ← Multiset.map_coe, ← Multiset.map_coe, hW]
   -- The original fails exactly when `es` can fail on a row of `b`.
-  have herr : .error () ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
-      (limitOutcomes keys fetch offset) → ∃ r ∈ b, .error () ∈ evalEs M (.row r ρ) es := by
-    rintro (⟨-, ⟨xs, rfl, e, he, he'⟩⟩ | ⟨c, -, hc⟩)
+  have herr : .err ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
+      (limitOutcomes keys fetch offset) → ∃ r ∈ b, .err ∈ evalEs M (.row r ρ) es := by
+    rintro (⟨-, ⟨xs, rfl, e, he, he'⟩⟩ | ⟨hbad, -⟩ | ⟨c, -, hc⟩)
     · cases e with
-      | error u =>
+      | err =>
         obtain ⟨r, hr, h⟩ := exists_error_of_error_mem_evalListMap xs he
         exact ⟨r, Multiset.mem_coe.mpr hr, h⟩
+      | diverge => cases he'
       | ok _ => cases he'
+    · cases hbad
     · exact absurd hc (error_not_mem_limitOutcomes keys fetch offset c)
-  have herr' : ∀ r ∈ b, .error () ∈ evalEs M (.row r ρ) es →
-      .error () ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
+  have herr' : ∀ r ∈ b, .err ∈ evalEs M (.row r ρ) es →
+      .err ∈ (evalBagMap b fun r => evalEs M (.row r ρ) es).bind
         (limitOutcomes keys fetch offset) := by
     intro r hr h
-    refine Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, .error (),
+    refine Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, .err,
       error_mem_evalListMap hne h _ (Multiset.mem_toList.mpr hr), rfl⟩
   refine ⟨fun hnerr o ho => hsup (fun r hr h => hnerr (herr' r hr h)) o ho, fun hef => ?_⟩
   ext o
   constructor
   · intro ho
     cases o with
-    | error u =>
-      cases u
+    | err =>
       obtain ⟨r, _, h⟩ := herr ho
       exact absurd h (hef M hM (.row r ρ))
+    | diverge =>
+      rcases ho with ⟨hbad, _⟩ | ⟨_, hdiv⟩ | ⟨c, _, hc⟩
+      · cases hbad
+      · exact absurd hdiv (diverge_not_mem_evalBagMap hnd)
+      · exact absurd hc (diverge_not_mem_limitOutcomes keys fetch offset c)
     | ok c => exact hsub c ho
   · exact hsup (fun r _ => hef M hM (.row r ρ)) o
 
 /-- Pushing an inner `limit` below `project es` when `pullSortKeys es keys = some keys'`
-is unconditionally `RefinesRemoveErr`. -/
+is `RefinesRemoveErr` when `es` terminates. -/
 theorem limit_project [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s ts : Schema D} (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) ts)
     (keys : List (SortKey ts)) (keys' : List (SortKey s))
-    (hp : pullSortKeys es keys = some keys') (fetch : Option Nat) (offset : Nat) :
+    (hp : pullSortKeys es keys = some keys') (fetch : Option Nat) (offset : Nat)
+    (hterm : es.Terminates C) :
     RefinesRemoveErr C (.limit (.project p es) keys fetch offset)
       (.project (.limit p keys' fetch offset) es) := by
   intro M hM ρ
   simp only [eval, Outcomes.bind_assoc]
   exact Outcomes.Rel.bind (Outcomes.Rel.refl _ _) fun b =>
-    (limit_project_bag hM ρ es keys keys' hp fetch offset b).1
+    (limit_project_bag hM ρ es keys keys' hp fetch offset hterm b).1
 
-/-- When `es` is `Exprs.ErrorFree`, `limit_project` upgrades to `Equiv`. -/
+/-- When `es` is `Exprs.ErrorFree` and terminates, `limit_project` upgrades to `Equiv`. -/
 theorem limit_project_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s ts : Schema D} (p : Plan D Γ s) (es : Exprs D (.row s :: Γ) ts)
     (keys : List (SortKey ts)) (keys' : List (SortKey s))
     (hp : pullSortKeys es keys = some keys') (fetch : Option Nat) (offset : Nat)
-    (hef : es.ErrorFree C) :
+    (hef : es.ErrorFree C) (hterm : es.Terminates C) :
     Equiv C (.limit (.project p es) keys fetch offset)
       (.project (.limit p keys' fetch offset) es) := by
   intro M hM ρ
   simp only [Outcomes.Rel, eval, Outcomes.bind_assoc]
   congr 1; funext b
-  exact ((limit_project_bag hM ρ es keys keys' hp fetch offset b).2 hef).symm
+  exact ((limit_project_bag hM ρ es keys keys' hp fetch offset hterm b).2 hef).symm
 
 /-- Soundness of `limitProject`. -/
 theorem limitProject_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
@@ -706,16 +742,15 @@ theorem limitProject_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx
       cases hp : pullSortKeys es keys with
       | none => simp only [hp] at h; cases h
       | some keys' =>
-        simp only [hp, Option.some.injEq, Prod.mk.injEq] at h
-        obtain ⟨rfl, rfl⟩ := h
-        cases hef : es.errorFree with
-        | true =>
-          simp only [↓reduceIte]
+        simp only [hp] at h
+        split at h
+        · rename_i hef
+          simp only [Option.some.injEq, Prod.mk.injEq] at h
+          obtain ⟨rfl, rfl⟩ := h
           exact limit_project_equiv p'' es keys keys' hp fetch offset
-            (Exprs.errorFree_sound hef)
-        | false =>
-          simp only [Bool.false_eq_true, ↓reduceIte]
-          exact limit_project p'' es keys keys' hp fetch offset
+            (Exprs.errorFree_sound hef) (Exprs.terminates_sound (es.errorFree_terminates hef))
+        · obtain ⟨ht, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+          exact limit_project p'' es keys keys' hp fetch offset (Exprs.terminates_sound ht)
     | _ => cases h
   | _ => cases h
 
@@ -1034,20 +1069,27 @@ theorem limit_push_union_all [LawfulDialect D] {C : List (Constraint D)} {Γ : C
         keys (some n) offset) := by
   intro M _ ρ
   simp only [Outcomes.Rel, eval, ↓reduceIte, Outcomes.bind_both, Outcomes.bind_pure]
-  rw [outcomes_both_bind_left _ _ _ _ (limitOutcomes_nonempty keys (some (n + offset)) 0),
-    outcomes_both_bind_right _ _ _ _ (limitOutcomes_nonempty keys (some (n + offset)) 0)]
+  rw [outcomes_both_bind_left _ _ _ _ (limitOutcomes_nonempty keys (some (n + offset)) 0)
+        (error_not_mem_limitOutcomes keys (some (n + offset)) 0)
+        (diverge_not_mem_limitOutcomes keys (some (n + offset)) 0),
+    outcomes_both_bind_right _ _ _ _ (limitOutcomes_nonempty keys (some (n + offset)) 0)
+        (error_not_mem_limitOutcomes keys (some (n + offset)) 0)
+        (diverge_not_mem_limitOutcomes keys (some (n + offset)) 0)]
   congr 1; funext bl; funext br
   rw [limitOutcomes_union_all keys n offset bl br]
   ext o
   constructor
-  · rintro (⟨rfl, herr⟩ | ⟨br', hbr', ⟨rfl, herr⟩ | ⟨bl', hbl', ho⟩⟩)
+  · rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨br', hbr', ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨bl', hbl', ho⟩⟩)
     · exact absurd herr (error_not_mem_limitOutcomes _ _ _ _)
+    · exact absurd hdiv (diverge_not_mem_limitOutcomes _ _ _ _)
     · exact absurd herr (error_not_mem_limitOutcomes _ _ _ _)
+    · exact absurd hdiv (diverge_not_mem_limitOutcomes _ _ _ _)
     · exact ⟨.ok bl', hbl', .ok br', hbr', ho⟩
   · rintro ⟨ol, hol, or_, hor, ho⟩
     obtain ⟨ls, hls_bag, hls_pw, rfl⟩ := hol
     obtain ⟨rs, hrs_bag, hrs_pw, rfl⟩ := hor
-    exact Or.inr ⟨_, ⟨rs, hrs_bag, hrs_pw, rfl⟩, Or.inr ⟨_, ⟨ls, hls_bag, hls_pw, rfl⟩, ho⟩⟩
+    exact Or.inr (Or.inr ⟨_, ⟨rs, hrs_bag, hrs_pw, rfl⟩,
+      Or.inr (Or.inr ⟨_, ⟨ls, hls_bag, hls_pw, rfl⟩, ho⟩)⟩)
 
 /-- Soundness of `limitPushUnionAll`. -/
 theorem limitPushUnionAll_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}

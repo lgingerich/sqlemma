@@ -56,7 +56,10 @@ end
 
 /-- Catalog rules explored during bidirectional equivalence search: commutative,
 associative, and reordering rules that `normalize` excludes to guarantee
-termination, plus `filterIntoJoin`, `limitNoneZero`, and `limitPushUnionAll`. -/
+termination, plus `filterIntoJoin` and `limitPushUnionAll`.
+`limitNoneZero` is intentionally excluded (matching `normalize`): in PostgreSQL,
+an inner subquery `ORDER BY` is observable under outer `LIMIT`, `DISTINCT ON`,
+and aggregates. -/
 def equivSearchRules : List String :=
   [ "filterComm"
   , "filterIntoJoin"
@@ -81,7 +84,6 @@ def equivSearchRules : List String :=
   , "orSwap"
   , "eqComm"
   , "notDistinctComm"
-  , "limitNoneZero"
   , "limitPushUnionAll"
   ]
 

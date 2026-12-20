@@ -913,11 +913,11 @@ example : ¬ Expr.Deterministic [] anyOfTrueFalse := by
   let r₂ : Row Postgres [Postgres.boolTy] := .cons (some false) .nil
   have hrows : exec M.env M.db .nil trueFalse defaultRecFuel = Except.ok [r₁, r₂] := rfl
   rw [hrows] at hb
-  change Except.ok (Multiset.ofList [r₁, r₂]) ∈ eval M .nil trueFalse at hb
-  have ht : Except.ok (some true) ∈ evalE M .nil anyOfTrueFalse :=
-    Or.inr ⟨_, hb, [r₁, r₂], rfl, rfl⟩
-  have hf : Except.ok (some false) ∈ evalE M .nil anyOfTrueFalse :=
-    Or.inr ⟨_, hb, [r₂, r₁], Multiset.coe_eq_coe.mpr (List.Perm.swap _ _ []), rfl⟩
+  change Outcome.ok (Multiset.ofList [r₁, r₂]) ∈ eval M .nil trueFalse at hb
+  have ht : Outcome.ok (some true) ∈ evalE M .nil anyOfTrueFalse :=
+    Or.inr (Or.inr ⟨_, hb, [r₁, r₂], rfl, rfl⟩)
+  have hf : Outcome.ok (some false) ∈ evalE M .nil anyOfTrueFalse :=
+    Or.inr (Or.inr ⟨_, hb, [r₂, r₁], Multiset.coe_eq_coe.mpr (List.Perm.swap _ _ []), rfl⟩)
   cases h M (fun _ hc => nomatch hc) .nil ht hf
 
 example : anyOfTrueFalse.deterministic = false := rfl

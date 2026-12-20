@@ -109,7 +109,7 @@ private theorem outcomes_both_bind_left {α β γ δ : Type}
   constructor
   · rintro ⟨rb, hrb, rc, hrc, ho⟩
     rcases hrb with ⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨a, ha, hfa⟩
-    · exact ⟨.err, herr, rc, hrc, ho⟩
+    · exact ⟨.err, herr, rc, hrc, by cases rc <;> exact ho⟩
     · exact ⟨.diverge, hdiv, rc, hrc, by cases rc <;> exact ho⟩
     · cases rb with
       | err => exact absurd hfa (hfe a)
@@ -122,15 +122,17 @@ private theorem outcomes_both_bind_left {α β γ δ : Type}
   · rintro ⟨ra, hra, rc, hrc, ho⟩
     cases ra with
     | err =>
-      exact ⟨.err, Or.inl ⟨rfl, hra⟩, rc, hrc, ho⟩
+      exact ⟨.err, Or.inl ⟨rfl, hra⟩, rc, hrc, by cases rc <;> exact ho⟩
     | diverge =>
       exact ⟨.diverge, Or.inr (Or.inl ⟨rfl, hra⟩), rc, hrc, by cases rc <;> exact ho⟩
     | ok a =>
       cases rc with
       | err =>
         obtain ⟨rb, hrb⟩ := hf a
-        refine ⟨rb, Or.inr (Or.inr ⟨a, hra, hrb⟩), .err, hrc, ?_⟩
-        cases rb <;> exact ho
+        cases rb with
+        | err => exact absurd hrb (hfe a)
+        | diverge => exact absurd hrb (hfd a)
+        | ok b => exact ⟨.ok b, Or.inr (Or.inr ⟨a, hra, hrb⟩), .err, hrc, ho⟩
       | diverge =>
         obtain ⟨rb, hrb⟩ := hf a
         cases rb with

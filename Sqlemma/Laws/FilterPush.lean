@@ -41,9 +41,9 @@ variable {D : Dialect}
 
 /-! ## Below `distinct` -/
 
-private theorem diverge_mem_evalListFilter_iff {α : Type} {p : α → Outcomes (Option Bool)} :
-    ∀ {xs : List α}, .diverge ∈ evalListFilter xs p ↔
-      (∃ x ∈ xs, .diverge ∈ p x) ∧ ∀ y ∈ xs, ∃ r ∈ p y, r ≠ .err
+private theorem diverge_mem_evalListFilter_iff {α : Type} {p : α → Outcomes (Option Bool)}
+    (hp : ∀ x, (p x).Nonempty) :
+    ∀ {xs : List α}, .diverge ∈ evalListFilter xs p ↔ ∃ x ∈ xs, .diverge ∈ p x
   | [] => by
     simp only [evalListFilter, Outcomes.pure, Set.mem_singleton_iff, reduceCtorEq,
       List.not_mem_nil, false_and, exists_false]
@@ -51,88 +51,44 @@ private theorem diverge_mem_evalListFilter_iff {α : Type} {p : α → Outcomes 
     constructor
     · rintro ⟨rx, hrx, rxs, hrxs, hm⟩
       cases rx with
-      | err => cases rxs <;> cases hm
-      | diverge =>
+      | err =>
         cases rxs with
         | err => cases hm
+        | ok _ => cases hm
         | diverge =>
-          obtain ⟨_, hall⟩ := diverge_mem_evalListFilter_iff.mp hrxs
-          refine ⟨⟨x, List.mem_cons_self, hrx⟩, fun y hy => ?_⟩
-          rcases List.mem_cons.mp hy with rfl | hy'
-          · exact ⟨.diverge, hrx, by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
-          · exact hall y hy'
-        | ok bs =>
-          have hall : ∀ y ∈ xs, ∃ r ∈ p y, r ≠ .err := fun y hy => by
-            have hok : .ok (bs : Multiset α) ∈ evalBagFilter (xs : Multiset α) p :=
-              ⟨xs, rfl, .ok bs, hrxs, rfl⟩
-            obtain ⟨bDrop, hsplit, hkeep, hdrop⟩ := ok_mem_evalBagFilter_iff.mp hok
-            have hy' : y ∈ (bs : Multiset α) + bDrop := hsplit ▸ Multiset.mem_coe.mpr hy
-            rcases Multiset.mem_add.mp hy' with h1 | h2
-            · exact ⟨.ok (some true), hkeep y h1, by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
-            · obtain ⟨v, _, hv⟩ := hdrop y h2
-              exact ⟨.ok v, hv, by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
-          refine ⟨⟨x, List.mem_cons_self, hrx⟩, fun y hy => ?_⟩
-          rcases List.mem_cons.mp hy with rfl | hy'
-          · exact ⟨.diverge, hrx, by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
-          · exact hall y hy'
+          obtain ⟨z, hz, hzd⟩ := (diverge_mem_evalListFilter_iff hp).mp hrxs
+          exact ⟨z, List.mem_cons_of_mem x hz, hzd⟩
+      | diverge => exact ⟨x, List.mem_cons_self, hrx⟩
       | ok v =>
         cases rxs with
         | err => cases hm
         | ok _ => cases hm
         | diverge =>
-          obtain ⟨⟨z, hz, hzd⟩, hall⟩ := diverge_mem_evalListFilter_iff.mp hrxs
-          refine ⟨⟨z, List.mem_cons_of_mem x hz, hzd⟩, fun y hy => ?_⟩
-          rcases List.mem_cons.mp hy with rfl | hy'
-          · exact ⟨.ok v, hrx, by simp only [ne_eq, reduceCtorEq, not_false_eq_true]⟩
-          · exact hall y hy'
-    · rintro ⟨⟨z, hz, hzd⟩, hall⟩
-      have hall_xs : ∀ y ∈ xs, ∃ r ∈ p y, r ≠ .err := fun y hy => hall y (List.mem_cons_of_mem x hy)
+          obtain ⟨z, hz, hzd⟩ := (diverge_mem_evalListFilter_iff hp).mp hrxs
+          exact ⟨z, List.mem_cons_of_mem x hz, hzd⟩
+    · rintro ⟨z, hz, hzd⟩
       rcases List.mem_cons.mp hz with rfl | hz'
-      · by_cases hxd : ∃ y ∈ xs, .diverge ∈ p y
-        · exact ⟨.diverge, hzd, .diverge, diverge_mem_evalListFilter_iff.mpr ⟨hxd, hall_xs⟩, rfl⟩
-        · have hok : ∃ bs : List α, .ok bs ∈ evalListFilter xs p := by
-            clear hzd hall hz
-            induction xs with
-            | nil => exact ⟨[], rfl⟩
-            | cons a as ih =>
-              have ha : ∃ v, .ok v ∈ p a := by
-                obtain ⟨r, hr, hne⟩ := hall_xs a List.mem_cons_self
-                cases r with
-                | err => exact absurd rfl hne
-                | diverge => exact absurd ⟨a, List.mem_cons_self, hr⟩ hxd
-                | ok v => exact ⟨v, hr⟩
-              obtain ⟨v, hv⟩ := ha
-              have hxd' : ¬ ∃ y ∈ as, .diverge ∈ p y :=
-                fun ⟨y, hy, hyd⟩ => hxd ⟨y, List.mem_cons_of_mem a hy, hyd⟩
-              have hall' : ∀ y ∈ as, ∃ r ∈ p y, r ≠ .err :=
-                fun y hy => hall_xs y (List.mem_cons_of_mem a hy)
-              obtain ⟨bs, hbs⟩ := ih hall' hxd'
-              exact ⟨if v = some true then a :: bs else bs, .ok v, hv, .ok bs, hbs, rfl⟩
-          obtain ⟨bs, hbs⟩ := hok
-          exact ⟨.diverge, hzd, .ok bs, hbs, rfl⟩
-      · obtain ⟨rx, hrx, hne⟩ := hall x List.mem_cons_self
-        have hxs_div : .diverge ∈ evalListFilter xs p :=
-          diverge_mem_evalListFilter_iff.mpr ⟨⟨z, hz', hzd⟩, hall_xs⟩
-        cases rx with
-        | err => exact absurd rfl hne
-        | diverge => exact ⟨.diverge, hrx, .diverge, hxs_div, rfl⟩
-        | ok v => exact ⟨.ok v, hrx, .diverge, hxs_div, rfl⟩
+      · have hne : (evalListFilter xs p).Nonempty := by
+          obtain ⟨r, hr⟩ := evalBagFilter_nonempty (xs : Multiset α) hp
+          rw [evalBagFilter_ofList] at hr
+          obtain ⟨r', hr', _⟩ := hr
+          exact ⟨r', hr'⟩
+        exact Outcomes.diverge_mem_both_left hne hzd
+      · exact Outcomes.diverge_mem_both_right (hp x) ((diverge_mem_evalListFilter_iff hp).mpr ⟨z, hz', hzd⟩)
 
 private theorem diverge_mem_evalBagFilter_iff {α : Type} {b : Multiset α}
-    {p : α → Outcomes (Option Bool)} :
-    .diverge ∈ evalBagFilter b p ↔
-      (∃ x ∈ b, .diverge ∈ p x) ∧ ∀ y ∈ b, ∃ r ∈ p y, r ≠ .err := by
+    {p : α → Outcomes (Option Bool)} (hp : ∀ x, (p x).Nonempty) :
+    .diverge ∈ evalBagFilter b p ↔ ∃ x ∈ b, .diverge ∈ p x := by
   refine Quotient.inductionOn b fun xs => ?_
   change .diverge ∈ evalBagFilter (xs : Multiset α) p ↔ _
   rw [evalBagFilter_ofList]
   constructor
   · rintro ⟨r, hr, hrm⟩
     cases r <;> cases hrm
-    obtain ⟨⟨x, hx, hxd⟩, hall⟩ := diverge_mem_evalListFilter_iff.mp hr
-    exact ⟨⟨x, Multiset.mem_coe.mpr hx, hxd⟩, fun y hy => hall y (Multiset.mem_coe.mp hy)⟩
-  · rintro ⟨⟨x, hx, hxd⟩, hall⟩
-    exact ⟨.diverge, diverge_mem_evalListFilter_iff.mpr
-      ⟨⟨x, Multiset.mem_coe.mp hx, hxd⟩, fun y hy => hall y (Multiset.mem_coe.mpr hy)⟩, rfl⟩
+    obtain ⟨x, hx, hxd⟩ := (diverge_mem_evalListFilter_iff hp).mp hr
+    exact ⟨x, Multiset.mem_coe.mpr hx, hxd⟩
+  · rintro ⟨x, hx, hxd⟩
+    exact ⟨.diverge, (diverge_mem_evalListFilter_iff hp).mpr ⟨x, Multiset.mem_coe.mp hx, hxd⟩, rfl⟩
 
 /-- On one bag `b` and any total predicate `p`, every outcome of filtering and
 then choosing representatives is an outcome of choosing representatives and then
@@ -145,10 +101,10 @@ private theorem filter_push_distinct_bag {s : Schema D} (b : Bag D s)
   · obtain ⟨x, hx, hxe⟩ := (error_mem_evalBagFilter_iff hp).mp herr
     obtain ⟨out, hrep, hxo⟩ := exists_isDistinctRep_mem hx
     exact Or.inr (Or.inr ⟨out, ⟨out, hrep, rfl⟩, error_mem_evalBagFilter_of_mem hp hxo hxe⟩)
-  · obtain ⟨⟨x, hx, hxd⟩, hnoerr⟩ := diverge_mem_evalBagFilter_iff.mp hdiv
+  · obtain ⟨x, hx, hxd⟩ := (diverge_mem_evalBagFilter_iff hp).mp hdiv
     obtain ⟨out, hrep, hxo⟩ := exists_isDistinctRep_mem hx
     exact Or.inr (Or.inr ⟨out, ⟨out, hrep, rfl⟩,
-      diverge_mem_evalBagFilter_iff.mpr ⟨⟨x, hxo, hxd⟩, fun y hy => hnoerr y (hrep.1 y hy)⟩⟩)
+      (diverge_mem_evalBagFilter_iff hp).mpr ⟨x, hxo, hxd⟩⟩)
   · obtain ⟨out', hrep', rfl⟩ := hr
     obtain ⟨bDrop, hb_split, hkeep, hdrop⟩ := ok_mem_evalBagFilter_iff.mp hb'
     let bRest := b.filter fun x => Row.key x ∉ out'.map Row.key
@@ -194,12 +150,8 @@ private theorem filter_push_distinct_bag_equiv {s : Schema D} (b : Bag D s)
       obtain ⟨x, hx, hxe⟩ := (error_mem_evalBagFilter_iff hp).mp hr
       exact Or.inl ⟨rfl, error_mem_evalBagFilter_of_mem hp (hrep.1 x hx) hxe⟩
     | diverge =>
-      obtain ⟨⟨x, hx, hxd⟩, hnoerr⟩ := diverge_mem_evalBagFilter_iff.mp hr
-      refine Or.inr (Or.inl ⟨rfl, diverge_mem_evalBagFilter_iff.mpr ⟨⟨x, hrep.1 x hx, hxd⟩, ?_⟩⟩)
-      intro y hy
-      obtain ⟨z, hz, hkz⟩ := Multiset.mem_map.mp (hrep.2.2 y hy)
-      rw [← hp_eq z y hkz]
-      exact hnoerr z hz
+      obtain ⟨x, hx, hxd⟩ := (diverge_mem_evalBagFilter_iff hp).mp hr
+      exact Or.inr (Or.inl ⟨rfl, (diverge_mem_evalBagFilter_iff hp).mpr ⟨x, hrep.1 x hx, hxd⟩⟩)
     | ok out' =>
       obtain ⟨outDrop, hout_split, hkeep, hdrop⟩ := ok_mem_evalBagFilter_iff.mp hr
       let b' := b.filter fun x => Row.key x ∈ out'.map Row.key
@@ -331,7 +283,7 @@ private theorem filter_push_project_rel [LawfulDialect D] {M : Model D} {Γ : Ct
   have hGd : ¬ ∃ x ∈ b, G x = .diverge := fun ⟨x, _, hGx⟩ =>
     hes_term x (by rw [hG x, hGx]; rfl)
   refine Outcomes.Rel.of_eq_of_err (F := ∃ x ∈ b, G x = .err) (fun hGb => ?_)
-    (fun hGb => by simp only [evalBagMap_singleton b G k hk, hGb, ↓reduceIte, Outcomes.bind_err]; rfl)
+    (fun hGb => by simp only [evalBagMap_singleton b G k hk, hGb, hGd, ↓reduceIte, Outcomes.bind_err]; rfl)
     (hg.imp_right (And.imp_right fun hes ⟨x, _, hGx⟩ => hes x (by rw [hG x, hGx]; rfl)))
   refine (filter_push_project_bag b G k hk _ _ (fun x hx => ?_) hGb hGd).symm
   have hne : G x ≠ .err := fun he => hGb ⟨x, hx, he⟩
@@ -550,11 +502,13 @@ theorem filter_push_join_left_equiv [LawfulDialect D] {C : List (Constraint D)} 
       evalE_rename M (RenAgrees.mapHead Col.inl ρ (Row.get_append_inl xy.split.1 xy.split.2)) e]
   have hR : eval M ρ r = (eval M ρ r).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
   conv_rhs => rw [eval_join_inner, eval, hR,
-    Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+    Outcomes.both_bind_bind _
       (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
       (fun _ => ⟨_, rfl⟩)
       (fun _ _ _ => Outcomes.error_not_mem_pure _)
-      (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))]
+      (fun _ _ _ => Outcomes.diverge_not_mem_pure _)
+      (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))
+      (fun _ _ _ => diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ)))]
   rw [eval, eval_join_inner, Outcomes.bind_both]
   refine Outcomes.Rel.both (Outcomes.Rel.refl .equiv _) (Outcomes.Rel.refl .equiv _) fun bl br => ?_
   simp only [Outcomes.Rel, Outcomes.both_pure_right, hfe, hfe']
@@ -586,11 +540,13 @@ theorem filter_push_join_left [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       evalE_rename M (RenAgrees.mapHead Col.inl ρ (Row.get_append_inl xy.split.1 xy.split.2)) e]
   have hR : eval M ρ r = (eval M ρ r).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
   conv_rhs => rw [eval_join_inner, eval, hR,
-    Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+    Outcomes.both_bind_bind _
       (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
       (fun _ => ⟨_, rfl⟩)
       (fun _ _ _ => Outcomes.error_not_mem_pure _)
-      (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))]
+      (fun _ _ _ => Outcomes.diverge_not_mem_pure _)
+      (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))
+      (fun _ _ _ => diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ)))]
   rw [eval, eval_join_inner, Outcomes.bind_both]
   refine Outcomes.Rel.both (Outcomes.Rel.refl .refinesRemoveErr _) (Outcomes.Rel.refl .refinesRemoveErr _) fun bl br => ?_
   simp only [Outcomes.both_pure_right, he']
@@ -623,10 +579,12 @@ theorem filter_push_join_right_equiv [LawfulDialect D] {C : List (Constraint D)}
       evalE_rename M (RenAgrees.mapHead Col.inr ρ (Row.get_append_inr xy.split.1 xy.split.2)) e]
   have hL : eval M ρ l = (eval M ρ l).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
   conv_rhs => rw [eval_join_inner, eval, hL,
-    Outcomes.both_bind_bind _ (eval_nonempty M ρ r) (fun _ => ⟨_, rfl⟩)
+    Outcomes.both_bind_bind _ (fun _ => ⟨_, rfl⟩)
       (fun br => evalBagFilter_nonempty br fun y => evalE_map_truthOf_nonempty M (.row y ρ) e)
       (fun _ _ _ => error_not_mem_evalBagFilter fun y => error_not_mem_map_truthOf (he M hM (.row y ρ)))
-      (fun _ _ _ => Outcomes.error_not_mem_pure _)]
+      (fun _ _ _ => diverge_not_mem_evalBagFilter fun y => diverge_not_mem_map_truthOf (het M hM (.row y ρ)))
+      (fun _ _ _ => Outcomes.error_not_mem_pure _)
+      (fun _ _ _ => Outcomes.diverge_not_mem_pure _)]
   rw [eval, eval_join_inner, Outcomes.bind_both]
   refine Outcomes.Rel.both (Outcomes.Rel.refl .equiv _) (Outcomes.Rel.refl .equiv _) fun bl br => ?_
   simp only [Outcomes.Rel, Outcomes.both_pure_left, hfe, hfe']
@@ -658,10 +616,12 @@ theorem filter_push_join_right [LawfulDialect D] {C : List (Constraint D)} {Γ :
       evalE_rename M (RenAgrees.mapHead Col.inr ρ (Row.get_append_inr xy.split.1 xy.split.2)) e]
   have hL : eval M ρ l = (eval M ρ l).bind Outcomes.pure := (Outcomes.bind_pure_self _).symm
   conv_rhs => rw [eval_join_inner, eval, hL,
-    Outcomes.both_bind_bind _ (eval_nonempty M ρ r) (fun _ => ⟨_, rfl⟩)
+    Outcomes.both_bind_bind _ (fun _ => ⟨_, rfl⟩)
       (fun br => evalBagFilter_nonempty br fun y => evalE_map_truthOf_nonempty M (.row y ρ) e)
       (fun _ _ _ => error_not_mem_evalBagFilter fun y => error_not_mem_map_truthOf (he M hM (.row y ρ)))
-      (fun _ _ _ => Outcomes.error_not_mem_pure _)]
+      (fun _ _ _ => diverge_not_mem_evalBagFilter fun y => diverge_not_mem_map_truthOf (het M hM (.row y ρ)))
+      (fun _ _ _ => Outcomes.error_not_mem_pure _)
+      (fun _ _ _ => Outcomes.diverge_not_mem_pure _)]
   rw [eval, eval_join_inner, Outcomes.bind_both]
   refine Outcomes.Rel.both (Outcomes.Rel.refl .refinesRemoveErr _) (Outcomes.Rel.refl .refinesRemoveErr _) fun bl br => ?_
   simp only [Outcomes.both_pure_left, he']
@@ -1170,11 +1130,13 @@ theorem filter_push_semi_left [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
         (evalE M (.row (Row.append x y) ρ) c).map truthOf
     rw [eval, hR,
-      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+      Outcomes.both_bind_bind _
         (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
         (fun _ => ⟨_, rfl⟩)
         (fun _ _ _ => Outcomes.error_not_mem_pure _)
-        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))]
+        (fun _ _ _ => Outcomes.diverge_not_mem_pure _)
+        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))
+        (fun _ _ _ => diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ)))]
   change (Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
         (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind
@@ -1216,11 +1178,13 @@ theorem filter_push_semi_left_equiv [LawfulDialect D] {C : List (Constraint D)} 
       evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
         (evalE M (.row (Row.append x y) ρ) c).map truthOf
     rw [eval, hR,
-      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+      Outcomes.both_bind_bind _
         (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
         (fun _ => ⟨_, rfl⟩)
         (fun _ _ _ => Outcomes.error_not_mem_pure _)
-        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))]
+        (fun _ _ _ => Outcomes.diverge_not_mem_pure _)
+        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))
+        (fun _ _ _ => diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ)))]
   change Outcomes.Rel .equiv
     ((Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       evalPerLeftRow .semi bl (fun _ => Outcomes.pure br) fun x y =>
@@ -1260,11 +1224,13 @@ theorem filter_push_anti_left [LawfulDialect D] {C : List (Constraint D)} {Γ : 
       evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
         (evalE M (.row (Row.append x y) ρ) c).map truthOf
     rw [eval, hR,
-      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+      Outcomes.both_bind_bind _
         (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
         (fun _ => ⟨_, rfl⟩)
         (fun _ _ _ => Outcomes.error_not_mem_pure _)
-        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))]
+        (fun _ _ _ => Outcomes.diverge_not_mem_pure _)
+        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))
+        (fun _ _ _ => diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ)))]
   change (Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
         (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind
@@ -1306,11 +1272,13 @@ theorem filter_push_anti_left_equiv [LawfulDialect D] {C : List (Constraint D)} 
       evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
         (evalE M (.row (Row.append x y) ρ) c).map truthOf
     rw [eval, hR,
-      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+      Outcomes.both_bind_bind _
         (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e)
         (fun _ => ⟨_, rfl⟩)
         (fun _ _ _ => Outcomes.error_not_mem_pure _)
-        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))]
+        (fun _ _ _ => Outcomes.diverge_not_mem_pure _)
+        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he M hM (.row x ρ)))
+        (fun _ _ _ => diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ)))]
   change Outcomes.Rel .equiv
     ((Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       evalPerLeftRow .anti bl (fun _ => Outcomes.pure br) fun x y =>
@@ -1579,11 +1547,13 @@ theorem filter_push_left_join_left [LawfulDialect D] {C : List (Constraint D)} {
     change Outcomes.both (eval M ρ (.filter l e')) (eval M ρ r) fun bl br =>
       evalOuterJoin false bl br fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf
     rw [eval, hR,
-      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+      Outcomes.both_bind_bind _
         (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e')
         (fun _ => ⟨_, rfl⟩)
         (fun _ _ _ => Outcomes.error_not_mem_pure _)
-        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he' M hM (.row x ρ)))]
+        (fun _ _ _ => Outcomes.diverge_not_mem_pure _)
+        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he' M hM (.row x ρ)))
+        (fun _ _ _ => diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (he't M hM (.row x ρ)))]
   change Outcomes.Rel .refinesRemoveErr
     ((Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       evalOuterJoin false bl br fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind
@@ -1632,11 +1602,13 @@ theorem filter_push_left_join_left_equiv [LawfulDialect D] {C : List (Constraint
     change Outcomes.both (eval M ρ (.filter l e')) (eval M ρ r) fun bl br =>
       evalOuterJoin false bl br fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf
     rw [eval, hR,
-      Outcomes.both_bind_bind _ (eval_nonempty M ρ r)
+      Outcomes.both_bind_bind _
         (fun bl => evalBagFilter_nonempty bl fun x => evalE_map_truthOf_nonempty M (.row x ρ) e')
         (fun _ => ⟨_, rfl⟩)
         (fun _ _ _ => Outcomes.error_not_mem_pure _)
-        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he' M hM (.row x ρ)))]
+        (fun _ _ _ => Outcomes.diverge_not_mem_pure _)
+        (fun _ _ _ => error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (he' M hM (.row x ρ)))
+        (fun _ _ _ => diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (he't M hM (.row x ρ)))]
   change Outcomes.Rel .equiv
     ((Outcomes.both (eval M ρ l) (eval M ρ r) fun bl br =>
       evalOuterJoin false bl br fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf).bind

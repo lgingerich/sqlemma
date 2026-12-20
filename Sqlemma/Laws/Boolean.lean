@@ -124,7 +124,9 @@ theorem and_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
   refine Outcomes.Rel.both_assoc (evalE_nonempty M ρ a) (evalE_nonempty M ρ b)
     (evalE_nonempty M ρ c) (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
     (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+    (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
     (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+    (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
     fun _ _ _ => ?_
   simp only [Outcomes.Rel, Outcomes.bind_pure, truthOf_ofTruth, kleeneAnd_assoc]
 
@@ -137,7 +139,9 @@ theorem or_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
   refine Outcomes.Rel.both_assoc (evalE_nonempty M ρ a) (evalE_nonempty M ρ b)
     (evalE_nonempty M ρ c) (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
     (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+    (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
     (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+    (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
     fun _ _ _ => ?_
   simp only [Outcomes.Rel, Outcomes.bind_pure, truthOf_ofTruth, kleeneOr_assoc]
 

@@ -520,7 +520,9 @@ theorem union_distinct_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : C
     (fun x y => distinctOutcomes_nonempty (x + y))
     (fun y z => distinctOutcomes_nonempty (y + z))
     (fun _ _ _ _ _ => error_not_mem_distinctOutcomes _)
-    (fun _ _ _ _ _ => error_not_mem_distinctOutcomes _) fun ba bb bc => ?_
+    (fun _ _ _ _ _ => diverge_not_mem_distinctOutcomes _)
+    (fun _ _ _ _ _ => error_not_mem_distinctOutcomes _)
+    (fun _ _ _ _ _ => diverge_not_mem_distinctOutcomes _) fun ba bb bc => ?_
   simp only [Outcomes.Rel]
   rw [distinctOutcomes_bind_add_left]
   have hr : (distinctOutcomes (bb + bc)).bind (fun bc' => distinctOutcomes (ba + bc')) =
@@ -567,7 +569,7 @@ theorem union_distinct_self_equiv [LawfulDialect D] {C : List (Constraint D)} {�
   cases r₀ with
   | err =>
     change Outcomes.err.bind distinctOutcomes = Outcomes.both Outcomes.err Outcomes.err _
-    rw [Outcomes.bind_err, Outcomes.both_err_left ⟨.err, rfl⟩]
+    rw [Outcomes.bind_err, Outcomes.both_err_left ⟨.err, rfl⟩ Outcomes.diverge_not_mem_err]
   | diverge =>
     change Outcomes.diverge.bind distinctOutcomes = Outcomes.both Outcomes.diverge Outcomes.diverge _
     rw [Outcomes.bind_diverge]
@@ -605,6 +607,8 @@ theorem intersect_assoc [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
   refine Outcomes.Rel.both_assoc (eval_nonempty M ρ a) (eval_nonempty M ρ b) (eval_nonempty M ρ c)
     (fun x y => intersectOutcomes_nonempty all x y)
     (fun y z => intersectOutcomes_nonempty all y z)
+    (fun _ _ _ _ _ ⟨_, _, h⟩ => by cases h)
+    (fun _ _ _ _ _ ⟨_, _, h⟩ => by cases h)
     (fun _ _ _ _ _ ⟨_, _, h⟩ => by cases h)
     (fun _ _ _ _ _ ⟨_, _, h⟩ => by cases h) fun ba bb bc => ?_
   simp only [Outcomes.Rel]
@@ -698,7 +702,7 @@ theorem intersect_distinct_self_equiv [LawfulDialect D] {C : List (Constraint D)
   cases r₀ with
   | err =>
     change Outcomes.err.bind distinctOutcomes = Outcomes.both Outcomes.err Outcomes.err _
-    rw [Outcomes.bind_err, Outcomes.both_err_left ⟨.err, rfl⟩]
+    rw [Outcomes.bind_err, Outcomes.both_err_left ⟨.err, rfl⟩ Outcomes.diverge_not_mem_err]
   | diverge =>
     change Outcomes.diverge.bind distinctOutcomes = Outcomes.both Outcomes.diverge Outcomes.diverge _
     rw [Outcomes.bind_diverge]
@@ -1123,11 +1127,15 @@ private theorem both_bind_left_eq {α β γ δ : Type} {rx : Outcomes α} {ry : 
   constructor
   · rintro ⟨ra', hra', rb, hrb, hr⟩
     rcases hra' with ⟨rfl, hxerr⟩ | ⟨rfl, hxdiv⟩ | ⟨a, ha, ha'⟩
-    · exact ⟨.err, hxerr, rb, hrb, hr⟩
+    · exact ⟨.err, hxerr, rb, hrb, by cases rb <;> exact hr⟩
     · exact ⟨.diverge, hxdiv, rb, hrb, by cases rb <;> exact hr⟩
     · refine ⟨.ok a, ha, rb, hrb, ?_⟩
       cases rb with
-      | err => cases ra' <;> exact hr
+      | err =>
+        cases ra' with
+        | err => exact absurd ha' (herr a)
+        | diverge => exact absurd ha' (hdiv a)
+        | ok _ => exact hr
       | diverge =>
         cases ra' with
         | err => exact absurd ha' (herr a)
@@ -1141,7 +1149,7 @@ private theorem both_bind_left_eq {α β γ δ : Type} {rx : Outcomes α} {ry : 
   · rintro ⟨ra, hra, rb, hrb, hr⟩
     cases ra with
     | err =>
-      exact ⟨.err, Or.inl ⟨rfl, hra⟩, rb, hrb, hr⟩
+      exact ⟨.err, Or.inl ⟨rfl, hra⟩, rb, hrb, by cases rb <;> exact hr⟩
     | diverge =>
       exact ⟨.diverge, Or.inr (Or.inl ⟨rfl, hra⟩), rb, hrb, by cases rb <;> exact hr⟩
     | ok a =>

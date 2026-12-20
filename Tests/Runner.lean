@@ -216,7 +216,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":22}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":23}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#

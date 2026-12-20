@@ -227,10 +227,11 @@ def sampleRows : Nat := 5
 /-- The most violations listed for one query; every violation is counted. -/
 def maxViolations : Nat := 10
 
-/-- One side of a violation as reported: the runtime error, or the row count and
-up to `sampleRows` rows. -/
+/-- One side of a violation as reported: the SQL runtime error, recursive-CTE
+fuel exhaustion, or the row count and up to `sampleRows` rows. -/
 inductive Shown where
   | error
+  | outOfFuel
   | rows (count : Nat) (sample : List (List Json))
 
 /-- An outcome as reported, showing the rows of `sample`. -/
@@ -358,10 +359,28 @@ def falsify (render : {s : Schema D} → Row D s → List Json) (env : D.Env) (d
           tallies := tallies.modify idx fun t =>
             { t with checked := t.checked + 1, violated := t.violated + 1 }
           if violations.size < maxViolations then
-            let (original, rewritten) := violationOutcomes (.ok ra) (.error ())
+            let original := Shown.of (ra.map (·.2)) (.ok ra)
             violations := violations.push
-              { probe := pr.name, relation := g, node, original, rewritten }
+              { probe := pr.name, relation := g, node, original, rewritten := .outOfFuel }
+        | .outOfFuel, .outcome (.ok rb) =>
+          -- Under `.equiv` and `.refines`, a diverging plan cannot be replaced by
+          -- a terminating result. Under `.refinesRemoveErr`, skip because the
+          -- original may have `{.err, .diverge}` where `exec` hit `.outOfFuel`
+          -- before `.err`, and removing `.err` can legitimately yield `.ok rb`.
+          match g with
+          | .equiv | .refines =>
+            tallies := tallies.modify idx fun t =>
+              { t with checked := t.checked + 1, violated := t.violated + 1 }
+            if violations.size < maxViolations then
+              let rewritten := Shown.of (rb.map (·.2)) (.ok rb)
+              violations := violations.push
+                { probe := pr.name, relation := g, node, original := .outOfFuel, rewritten }
+          | .refinesRemoveErr =>
+            tallies := tallies.modify idx fun t => { t with skipped := t.skipped + 1 }
         | _, _ =>
+          -- Both `.outOfFuel`, or one `.error` and one `.outOfFuel` (which can
+          -- legitimately arise on `Equiv` rewrites like `unionComm` over
+          -- `union (1/0) divergingPlan` whose outcome set is `{.err, .diverge}`).
           tallies := tallies.modify idx fun t => { t with skipped := t.skipped + 1 }
   return { tallies, violations }
 

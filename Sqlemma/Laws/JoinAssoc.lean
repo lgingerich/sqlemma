@@ -239,17 +239,25 @@ private theorem join_assoc_right_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D
       .err ∉ evalBagFilter ((bq.product br).map fun yz => Row.append yz.1 yz.2) fun yz =>
         (evalE M (.row yz ρ) c₂).map truthOf :=
     fun _ _ _ _ _ => error_not_mem_evalBagFilter fun yz => error_not_mem_map_truthOf (hc₂ yz)
+  have hf₁_nodiv : .err ∈ eval M ρ r → ∀ bp bq, .ok bp ∈ eval M ρ p → .ok bq ∈ eval M ρ q →
+      .diverge ∉ evalBagFilter ((bp.product bq).map fun xy => Row.append xy.1 xy.2) fun xy =>
+        (evalE M (.row xy ρ) c₁).map truthOf :=
+    fun _ _ _ _ _ => diverge_not_mem_evalBagFilter fun xy => diverge_not_mem_map_truthOf (hc₁_term xy)
+  have hg₁_nodiv : .err ∈ eval M ρ p → ∀ bq br, .ok bq ∈ eval M ρ q → .ok br ∈ eval M ρ r →
+      .diverge ∉ evalBagFilter ((bq.product br).map fun yz => Row.append yz.1 yz.2) fun yz =>
+        (evalE M (.row yz ρ) c₂).map truthOf :=
+    fun _ _ _ _ _ => diverge_not_mem_evalBagFilter fun yz => diverge_not_mem_map_truthOf (hc₂_term yz)
   rcases hg with rfl | ⟨rfl, hc₁⟩
   · intro hnoerr
     have hf₁_noerr : .diverge ∈ eval M ρ r → ∀ bp bq, .ok bp ∈ eval M ρ p → .ok bq ∈ eval M ρ q →
         .err ∉ evalBagFilter ((bp.product bq).map fun xy => Row.append xy.1 xy.2) fun xy =>
           (evalE M (.row xy ρ) c₁).map truthOf :=
-      fun hdr bp bq hbp hbq herr => hnoerr ⟨.err, ⟨.ok bp, hbp, .ok bq, hbq, herr⟩, .diverge, hdr, rfl⟩
+      fun hdr bp bq hbp hbq herr => hnoerr ⟨.err, ⟨.ok bp, hbp, .ok bq, hbq, herr⟩, .diverge, hdr, Or.inl rfl⟩
     exact Outcomes.Rel.both_assoc (g := .refinesRemoveErr)
       (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
       (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
       (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
-      hf₁_noerr hg₁_noerr
+      hf₁_noerr hf₁_nodiv hg₁_noerr hg₁_nodiv
       (fun bp bq br => Outcomes.Rel.of_eq_of_err
         (fun hno₁ => (join_assoc_bags_eq bp bq br hf₁ hf₂ hno₁
           (fun ⟨yz, _, he⟩ => det_ne_error hf₂ hc₂ yz he) (hnd₁ bp bq) (hnd₂ bq br)).symm)
@@ -265,7 +273,7 @@ private theorem join_assoc_right_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D
       (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
       (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
       (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
-      hf₁_noerr hg₁_noerr
+      hf₁_noerr hf₁_nodiv hg₁_noerr hg₁_nodiv
       fun bp bq br => (join_assoc_bags_eq bp bq br hf₁ hf₂
         (fun ⟨xy, _, he⟩ => det_ne_error hf₁ hc₁ xy he)
         (fun ⟨yz, _, he⟩ => det_ne_error hf₂ hc₂ yz he) (hnd₁ bp bq) (hnd₂ bq br)).symm
@@ -320,17 +328,25 @@ private theorem join_assoc_left_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D}
         (hnd₁ bp bq) (hnd₂ bq br))
     simpa only [Outcomes.map_bind, Outcomes.map_map, map_select_assocLeft_assocRight,
       Outcomes.map_id] using h
+  have hf₁_nodiv : .err ∈ eval M ρ r → ∀ bp bq, .ok bp ∈ eval M ρ p → .ok bq ∈ eval M ρ q →
+      .diverge ∉ evalBagFilter ((bp.product bq).map fun xy => Row.append xy.1 xy.2) fun xy =>
+        (evalE M (.row xy ρ) c₁).map truthOf :=
+    fun _ _ _ _ _ => diverge_not_mem_evalBagFilter fun xy => diverge_not_mem_map_truthOf (hc₁_term xy)
+  have hg₁_nodiv : .err ∈ eval M ρ p → ∀ bq br, .ok bq ∈ eval M ρ q → .ok br ∈ eval M ρ r →
+      .diverge ∉ evalBagFilter ((bq.product br).map fun yz => Row.append yz.1 yz.2) fun yz =>
+        (evalE M (.row yz ρ) c₂).map truthOf :=
+    fun _ _ _ _ _ => diverge_not_mem_evalBagFilter fun yz => diverge_not_mem_map_truthOf (hc₂_term yz)
   rcases hg with rfl | ⟨rfl, hc₂⟩
   · intro hnoerr
     have hg₁_noerr : .diverge ∈ eval M ρ p → ∀ bq br, .ok bq ∈ eval M ρ q → .ok br ∈ eval M ρ r →
         .err ∉ evalBagFilter ((bq.product br).map fun yz => Row.append yz.1 yz.2) fun yz =>
           (evalE M (.row yz ρ) c₂).map truthOf :=
-      fun hdp bq br hbq hbr herr => hnoerr ⟨.diverge, hdp, .err, ⟨.ok bq, hbq, .ok br, hbr, herr⟩, rfl⟩
+      fun hdp bq br hbq hbr herr => hnoerr ⟨.diverge, hdp, .err, ⟨.ok bq, hbq, .ok br, hbr, herr⟩, Or.inl rfl⟩
     exact Outcomes.Rel.both_assoc_left (g := .refinesRemoveErr)
       (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
       (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
       (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
-      hg₁_noerr hf₁_noerr
+      hg₁_noerr hg₁_nodiv hf₁_noerr hf₁_nodiv
       (fun bp bq br => Outcomes.Rel.of_eq_of_err
         (F := ∃ yz ∈ (bq.product br).map (fun yz => Row.append yz.1 yz.2), f₂ yz = .err)
         (hbagEq bp bq br)
@@ -346,7 +362,7 @@ private theorem join_assoc_left_rel [LawfulDialect D] {M : Model D} {Γ : Ctx D}
       (eval_nonempty M ρ p) (eval_nonempty M ρ q) (eval_nonempty M ρ r)
       (fun _ _ => evalBagFilter_nonempty _ fun yz => evalE_map_truthOf_nonempty M (.row yz ρ) c₂)
       (fun _ _ => evalBagFilter_nonempty _ fun xy => evalE_map_truthOf_nonempty M (.row xy ρ) c₁)
-      hg₁_noerr hf₁_noerr
+      hg₁_noerr hg₁_nodiv hf₁_noerr hf₁_nodiv
       fun bp bq br => hbagEq bp bq br (fun ⟨yz, _, he⟩ => det_ne_error hf₂ hc₂ yz he)
 
 /-- Right-associating `(p ⋈[c₁] q) ⋈[c₂] r` into `π[assocRight](p ⋈[c₁'] (q ⋈[c₂] r))`

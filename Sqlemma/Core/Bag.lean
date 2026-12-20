@@ -185,26 +185,30 @@ theorem diverge_not_mem_evalBagMap {α β : Type} {b : Multiset α} {f : α → 
   rintro ⟨xs, _, h⟩
   exact Outcomes.diverge_not_mem_map (diverge_not_mem_evalListMap hf xs) h
 
-/-- If a total mapper only fails on some element of a list, `evalListMap` only fails. -/
+/-- If a total non-diverging mapper only fails on some element of a list,
+`evalListMap` only fails. -/
 private theorem evalListMap_eq_err_of_mem {α β : Type} {f : α → Outcomes β}
-    (hf : ∀ x, (f x).Nonempty) :
+    (hf : ∀ x, (f x).Nonempty) (hnd : ∀ x, .diverge ∉ f x) :
     ∀ {xs : List α} {x : α}, x ∈ xs → f x = Outcomes.err → evalListMap xs f = Outcomes.err
   | [], _, hx, _ => nomatch hx
   | y :: ys, x, hx, herr => by
     simp only [evalListMap]
     rcases List.mem_cons.mp hx with rfl | hx'
     · rw [herr]
-      exact Outcomes.both_err_left (evalListMap_nonempty hf ys) _
-    · rw [evalListMap_eq_err_of_mem hf hx' herr, Outcomes.both_comm]
-      exact Outcomes.both_err_left (hf y) _
+      exact Outcomes.both_err_left (evalListMap_nonempty hf ys)
+        (diverge_not_mem_evalListMap hnd ys) _
+    · rw [evalListMap_eq_err_of_mem hf hnd hx' herr, Outcomes.both_comm]
+      exact Outcomes.both_err_left (hf y) (hnd y) _
 
-/-- If a total mapper only fails on some element of a bag, `evalBagMap` only fails. -/
+/-- If a total non-diverging mapper only fails on some element of a bag,
+`evalBagMap` only fails. -/
 theorem evalBagMap_eq_err_of_mem {α β : Type} {b : Multiset α} {f : α → Outcomes β}
-    (hf : ∀ x, (f x).Nonempty) {x : α} (hx : x ∈ b) (herr : f x = Outcomes.err) :
+    (hf : ∀ x, (f x).Nonempty) (hnd : ∀ x, .diverge ∉ f x) {x : α} (hx : x ∈ b)
+    (herr : f x = Outcomes.err) :
     evalBagMap b f = Outcomes.err := by
   refine Quotient.inductionOn b (fun xs hx => ?_) hx
   change evalBagMap (xs : Multiset α) f = Outcomes.err
-  rw [evalBagMap_ofList, evalListMap_eq_err_of_mem hf (Multiset.mem_coe.mp hx) herr,
+  rw [evalBagMap_ofList, evalListMap_eq_err_of_mem hf hnd (Multiset.mem_coe.mp hx) herr,
     Outcomes.map_err]
 
 /-- `DISTINCT` cannot fail. -/
@@ -306,7 +310,9 @@ private theorem evalListMap_append {α β : Type} {f : α → Outcomes β}
     refine (Outcomes.Rel.both_assoc_left (g := .equiv) (hf x) (evalListMap_nonempty hf xs)
       (evalListMap_nonempty hf ys) (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
       (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+      (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
       (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+      (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
       fun v a b => ?_).symm
     simp only [Outcomes.Rel, Outcomes.bind_pure, List.cons_append]
 
@@ -363,76 +369,122 @@ theorem evalBagMap_join {α β : Type} (bs : Multiset (Multiset α)) {f : α →
 
 /-! ## A deterministic function -/
 
-/-- On a deterministic (singleton) function, `evalListMap` either fails if the
-function fails on an element, or maps the list by `k`, the function's value
-where it succeeds. -/
+/-- On a deterministic (singleton) function, `evalListMap` returns `{.err, .diverge}`
+if some element fails and some diverges, `Outcomes.err` if only failures occur,
+`Outcomes.diverge` if only divergence occurs, or maps the list by `k`. -/
 private theorem evalListMap_singleton {α β : Type} (g : α → Outcome β) (k : α → β)
     (hk : ∀ x, g x ≠ .err → g x ≠ .diverge → g x = .ok (k x)) :
     ∀ xs : List α, evalListMap xs (fun x => {g x}) =
-      if ∃ x ∈ xs, g x = .err then Outcomes.err
+      if ∃ x ∈ xs, g x = .err then
+        if ∃ x ∈ xs, g x = .diverge then {.err, .diverge} else Outcomes.err
       else if ∃ x ∈ xs, g x = .diverge then Outcomes.diverge
       else Outcomes.pure (xs.map k)
   | [] => by
     simp only [evalListMap, List.not_mem_nil, false_and, exists_false, ↓reduceIte, List.map_nil]
   | x :: xs => by
     have hrec := evalListMap_singleton g k hk xs
-    have hne : (evalListMap xs fun x => {g x}).Nonempty := by
-      rw [hrec]; split
-      · exact ⟨_, rfl⟩
-      · split
-        · exact ⟨_, rfl⟩
-        · exact ⟨_, rfl⟩
-    simp only [evalListMap]
+    simp only [evalListMap, hrec]
     by_cases hx : g x = .err
     · have hex : ∃ y ∈ x :: xs, g y = .err := ⟨x, List.mem_cons_self, hx⟩
-      simp only [hex, ↓reduceIte, hx]
-      exact Outcomes.both_err_left hne _
+      have hiff_d : (∃ y ∈ x :: xs, g y = .diverge) ↔ ∃ y ∈ xs, g y = .diverge := by
+        simp only [List.mem_cons, exists_eq_or_imp, hx, reduceCtorEq, false_or]
+      simp only [hex, ↓reduceIte, hx, hiff_d]
+      by_cases hxe : ∃ y ∈ xs, g y = .err <;> by_cases hxd : ∃ y ∈ xs, g y = .diverge
+      · simp only [hxe, hxd, ↓reduceIte]
+        ext r; constructor
+        · rintro ⟨_, rfl, ry, (rfl | rfl), hm⟩
+          · exact Or.inl hm
+          · exact hm
+        · rintro (rfl | rfl)
+          · exact ⟨.err, rfl, .err, Or.inl rfl, rfl⟩
+          · exact ⟨.err, rfl, .diverge, Or.inr rfl, Or.inr rfl⟩
+      · simp only [hxe, hxd, ↓reduceIte]
+        exact Outcomes.both_err_left ⟨.err, rfl⟩ Outcomes.diverge_not_mem_err _
+      · simp only [hxe, hxd, ↓reduceIte]
+        ext r; constructor
+        · rintro ⟨_, rfl, _, rfl, hm⟩; exact hm
+        · rintro (rfl | rfl)
+          · exact ⟨.err, rfl, .diverge, rfl, Or.inl rfl⟩
+          · exact ⟨.err, rfl, .diverge, rfl, Or.inr rfl⟩
+      · simp only [hxe, hxd, ↓reduceIte]
+        exact Outcomes.both_err_left ⟨_, rfl⟩ (Outcomes.diverge_not_mem_pure _) _
     · by_cases hxd : g x = .diverge
       · have hiff_e : (∃ y ∈ x :: xs, g y = .err) ↔ ∃ y ∈ xs, g y = .err := by
           simp only [List.mem_cons, exists_eq_or_imp, hx, false_or]
-        rw [hrec, if_congr hiff_e rfl rfl]
-        split
-        · rw [Outcomes.both_comm]
-          exact Outcomes.both_err_left ⟨g x, rfl⟩ _
-        · simp only [hxd, List.mem_cons, exists_eq_or_imp, true_or, ↓reduceIte]
-          split
-          · ext r
-            simp only [Outcomes.both, Outcomes.diverge, Set.mem_ofPred_eq, Set.mem_singleton_iff]
-            constructor
-            · rintro ⟨_, rfl, _, rfl, h⟩; exact h
-            · rintro rfl; exact ⟨.diverge, rfl, .diverge, rfl, rfl⟩
-          · rw [Outcomes.both_pure_right]
-            exact Outcomes.bind_diverge _
+        have hdiv : ∃ y ∈ x :: xs, g y = .diverge := ⟨x, List.mem_cons_self, hxd⟩
+        simp only [hiff_e, hdiv, ↓reduceIte, hxd]
+        by_cases hxe : ∃ y ∈ xs, g y = .err <;> by_cases hxsd : ∃ y ∈ xs, g y = .diverge
+        · simp only [hxe, hxsd, ↓reduceIte]
+          ext r; constructor
+          · rintro ⟨_, rfl, ry, (rfl | rfl), hm⟩
+            · exact hm
+            · exact Or.inr hm
+          · rintro (rfl | rfl)
+            · exact ⟨.diverge, rfl, .err, Or.inl rfl, Or.inl rfl⟩
+            · exact ⟨.diverge, rfl, .diverge, Or.inr rfl, rfl⟩
+        · simp only [hxe, hxsd, ↓reduceIte]
+          ext r; constructor
+          · rintro ⟨_, rfl, _, rfl, hm⟩; exact hm
+          · rintro (rfl | rfl)
+            · exact ⟨.diverge, rfl, .err, rfl, Or.inl rfl⟩
+            · exact ⟨.diverge, rfl, .err, rfl, Or.inr rfl⟩
+        · simp only [hxe, hxsd, ↓reduceIte]
+          ext r; constructor
+          · rintro ⟨_, rfl, _, rfl, hm⟩; exact hm
+          · rintro rfl; exact ⟨.diverge, rfl, .diverge, rfl, rfl⟩
+        · simp only [hxe, hxsd, ↓reduceIte]
+          rw [Outcomes.both_pure_right]
+          exact Outcomes.bind_diverge _
       · have hgx : ({g x} : Outcomes β) = Outcomes.pure (k x) := by rw [hk x hx hxd]; rfl
         have hiff_e : (∃ y ∈ x :: xs, g y = .err) ↔ ∃ y ∈ xs, g y = .err := by
           simp only [List.mem_cons, exists_eq_or_imp, hx, false_or]
         have hiff_d : (∃ y ∈ x :: xs, g y = .diverge) ↔ ∃ y ∈ xs, g y = .diverge := by
           simp only [List.mem_cons, exists_eq_or_imp, hxd, false_or]
-        rw [hgx, Outcomes.both_pure_left, hrec, if_congr hiff_e rfl (if_congr hiff_d rfl rfl)]
-        split
-        · exact Outcomes.bind_err _
-        · split
-          · exact Outcomes.bind_diverge _
-          · rw [Outcomes.bind_pure, List.map_cons]
+        rw [hgx, Outcomes.both_pure_left]
+        simp only [hiff_e, hiff_d]
+        by_cases hxe : ∃ y ∈ xs, g y = .err <;> by_cases hxsd : ∃ y ∈ xs, g y = .diverge
+        · simp only [hxe, hxsd, ↓reduceIte]
+          ext r; constructor
+          · rintro (⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨_, h, _⟩)
+            · exact Or.inl rfl
+            · exact Or.inr rfl
+            · rcases h with h | h <;> cases h
+          · rintro (rfl | rfl)
+            · exact Or.inl ⟨rfl, Or.inl rfl⟩
+            · exact Or.inr (Or.inl ⟨rfl, Or.inr rfl⟩)
+        · simp only [hxe, hxsd, ↓reduceIte, Outcomes.bind_err]
+        · simp only [hxe, hxsd, ↓reduceIte, Outcomes.bind_diverge]
+        · simp only [hxe, hxsd, ↓reduceIte, Outcomes.bind_pure, List.map_cons]
 
-/-- On a deterministic (singleton) function `g`, `evalBagMap` either fails if `g`
-fails on an element of the bag, diverges if `g` diverges on some element without
-failing on any, or maps the bag by `k`, the value of `g` where it succeeds. -/
+/-- On a deterministic (singleton) function `g`, `evalBagMap` returns
+`{.err, .diverge}` if `g` both fails and diverges on elements of the bag,
+`Outcomes.err` if it only fails, `Outcomes.diverge` if it only diverges, or
+maps the bag by `k`. -/
 theorem evalBagMap_singleton {α β : Type} (b : Multiset α) (g : α → Outcome β) (k : α → β)
     (hk : ∀ x, g x ≠ .err → g x ≠ .diverge → g x = .ok (k x)) :
     evalBagMap b (fun x => {g x}) =
-      if ∃ x ∈ b, g x = .err then Outcomes.err
+      if ∃ x ∈ b, g x = .err then
+        if ∃ x ∈ b, g x = .diverge then {.err, .diverge} else Outcomes.err
       else if ∃ x ∈ b, g x = .diverge then Outcomes.diverge
       else Outcomes.pure (b.map k) := by
   refine Quotient.inductionOn b fun xs => ?_
   change evalBagMap (xs : Multiset α) (fun x => {g x}) =
-    if ∃ x ∈ (xs : Multiset α), g x = .err then Outcomes.err
+    if ∃ x ∈ (xs : Multiset α), g x = .err then
+      if ∃ x ∈ (xs : Multiset α), g x = .diverge then {.err, .diverge} else Outcomes.err
     else if ∃ x ∈ (xs : Multiset α), g x = .diverge then Outcomes.diverge
     else Outcomes.pure ((xs : Multiset α).map k)
   rw [evalBagMap_ofList, evalListMap_singleton g k hk]
   simp only [Multiset.mem_coe, Multiset.map_coe]
   split
-  · exact Outcomes.map_err _
+  · split
+    · ext r; constructor
+      · rintro ⟨x, (rfl | rfl), rfl⟩
+        · exact Or.inl rfl
+        · exact Or.inr rfl
+      · rintro (rfl | rfl)
+        · exact ⟨.err, Or.inl rfl, rfl⟩
+        · exact ⟨.diverge, Or.inr rfl, rfl⟩
+    · exact Outcomes.map_err _
   · split
     · exact Outcomes.map_diverge _
     · exact Outcomes.map_pure _ _
@@ -529,34 +581,43 @@ theorem map_evalBagMap {α β γ : Type} (b : Multiset α) (f : α → Outcomes 
   rfl
 
 /-- Mapping a list and then each result is mapping each element by the composite,
-when both maps are total and `f` never diverges while `g` errors. -/
+when both maps are total and `f` and `g` do not mix `.err` with `.diverge`. -/
 theorem evalListMap_bind {α β γ : Type} {f : α → Outcomes β} {g : β → Outcomes γ}
     (hf : ∀ x, (f x).Nonempty) (hg : ∀ y, (g y).Nonempty)
-    (hcond : (∃ x, .diverge ∈ f x) → ∀ y, .err ∉ g y) :
+    (hcond₁ : (∃ x, .diverge ∈ f x) → ∀ y, .err ∉ g y)
+    (hcond₂ : (∃ x, .err ∈ f x) → ∀ y, .diverge ∉ g y) :
     ∀ xs : List α, (evalListMap xs f).bind (fun ys => evalListMap ys g) =
       evalListMap xs fun x => (f x).bind g
   | [] => by simp only [evalListMap, Outcomes.bind_pure]
   | x :: xs => by
-    simp only [evalListMap, Outcomes.bind_both, Outcomes.bind_pure, ← evalListMap_bind hf hg hcond xs]
-    exact (Outcomes.both_bind_bind _ (evalListMap_nonempty hf xs) hg
+    simp only [evalListMap, Outcomes.bind_both, Outcomes.bind_pure,
+      ← evalListMap_bind hf hg hcond₁ hcond₂ xs]
+    exact (Outcomes.both_bind_bind _ hg
       (evalListMap_nonempty hg)
-      (fun hdx ys _ => error_not_mem_evalListMap (hcond ⟨x, hdx⟩) ys)
+      (fun hdx ys _ => error_not_mem_evalListMap (hcond₁ ⟨x, hdx⟩) ys)
+      (fun hex ys _ => diverge_not_mem_evalListMap (hcond₂ ⟨x, hex⟩) ys)
       (fun hdxs a _ => by
         have hex : ∃ y, .diverge ∈ f y := by
           by_contra hno
           exact diverge_not_mem_evalListMap (fun y hy => hno ⟨y, hy⟩) xs hdxs
-        exact hcond hex a)).symm
+        exact hcond₁ hex a)
+      (fun hexs a _ => by
+        have hex : ∃ y, .err ∈ f y := by
+          by_contra hno
+          exact error_not_mem_evalListMap (fun y hy => hno ⟨y, hy⟩) xs hexs
+        exact hcond₂ hex a)).symm
 
 /-- Mapping a bag and then each result is mapping each element by the composite,
-when both maps are total and `f` never diverges while `g` errors. -/
+when both maps are total and `f` and `g` do not mix `.err` with `.diverge`. -/
 theorem evalBagMap_bind {α β γ : Type} (b : Multiset α) {f : α → Outcomes β}
     {g : β → Outcomes γ} (hf : ∀ x, (f x).Nonempty) (hg : ∀ y, (g y).Nonempty)
-    (hcond : (∃ x, .diverge ∈ f x) → ∀ y, .err ∉ g y) :
+    (hcond₁ : (∃ x, .diverge ∈ f x) → ∀ y, .err ∉ g y)
+    (hcond₂ : (∃ x, .err ∈ f x) → ∀ y, .diverge ∉ g y) :
     (evalBagMap b f).bind (fun m => evalBagMap m g) = evalBagMap b fun x => (f x).bind g := by
   refine Quotient.inductionOn b fun xs => ?_
   change (evalBagMap (xs : Multiset α) f).bind _ = evalBagMap (xs : Multiset α) _
-  rw [evalBagMap_ofList, evalBagMap_ofList, Outcomes.bind_map, ← evalListMap_bind hf hg hcond,
-    Outcomes.map_bind]
+  rw [evalBagMap_ofList, evalBagMap_ofList, Outcomes.bind_map,
+    ← evalListMap_bind hf hg hcond₁ hcond₂, Outcomes.map_bind]
   congr 1; funext ys
   exact evalBagMap_ofList ys g
 

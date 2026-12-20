@@ -100,18 +100,19 @@ def bind {α β : Type} (ox : Outcomes α) (f : α → Outcomes β) : Outcomes �
   { r | (r = .err ∧ .err ∈ ox) ∨ (r = .diverge ∧ .diverge ∈ ox) ∨ ∃ a, .ok a ∈ ox ∧ r ∈ f a }
 
 /-- Symmetric strict binary composition of outcomes (`SPEC.md` §6.3): both `ox`
-and `oy` are evaluated; if either yields `.err`, the combined outcome is `.err`;
-otherwise if either yields `.diverge`, the combined outcome is `.diverge`; if
-both succeed, `g` combines their values. -/
+and `oy` are evaluated without fixing an evaluation order. If one yields `.err`
+and the other yields `.diverge`, either outcome is possible (`{.err, .diverge}`),
+matching engines that evaluate the left or right operand first; otherwise `.err`
+propagates `.err`, `.diverge` propagates `.diverge`, and two successful outcomes
+are combined by `g`. -/
 def both {α β γ : Type} (ox : Outcomes α) (oy : Outcomes β) (g : α → β → Outcomes γ) :
     Outcomes γ :=
   { r | ∃ rx ∈ ox, ∃ ry ∈ oy,
       match rx, ry with
       | .ok a, .ok b => r ∈ g a b
-      | .err, _ => r = .err
-      | _, .err => r = .err
-      | .diverge, _ => r = .diverge
-      | _, .diverge => r = .diverge }
+      | .err, .diverge | .diverge, .err => r = .err ∨ r = .diverge
+      | .err, _ | _, .err => r = .err
+      | .diverge, _ | _, .diverge => r = .diverge }
 
 end Outcomes
 

@@ -72,12 +72,14 @@ def projectPrune : Rule D
   | _, _, _ => none
 
 /-- Push a projection into both inputs of a `UNION ALL`:
-`π[es](l ∪ r) → π[es](l) ∪ π[es](r)` when `es` is statically error-free or both
-branches statically terminate. Certifies `.equiv` (`projectPushUnion_sound`).
+`π[es](l ∪ r) → π[es](l) ∪ π[es](r)` when `es` is statically error-free, both
+branches are statically error-free, or both branches and `es` statically
+terminate. Certifies `.equiv` (`projectPushUnion_sound`).
 `UNION` without `ALL` is out of stage (`SPEC.md` §2) and does not match. -/
 def projectPushUnion : Rule D
   | _, _, .project (.setOp .union true l r) es =>
-    if es.errorFree || (l.terminates && r.terminates) then
+    if es.errorFree || (l.errorFree && r.errorFree) ||
+       (l.terminates && r.terminates && es.terminates) then
       some (.setOp .union true (.project l es) (.project r es), .equiv)
     else none
   | _, _, _ => none

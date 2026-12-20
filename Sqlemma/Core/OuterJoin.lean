@@ -280,17 +280,47 @@ private theorem evalListMap_both {α β γ δ : Type} (f : α → Outcomes β) (
     · rintro ⟨r₁, ⟨rf, hrf, rg, hrg, hm₁⟩, r₂, ⟨rfs, hrfs, rgs, hrgs, hm₂⟩, hm⟩
       cases rf <;> cases rg <;> cases rfs <;> cases rgs
       all_goals
-        subst hm₁
-        subst hm₂
+        (dsimp only at hm₁ hm₂
+         rcases hm₁ with rfl | rfl <;>
+         rcases hm₂ with rfl | rfl <;>
+         dsimp only at hm)
       all_goals
-        exact ⟨_, ⟨_, hrf, _, hrfs, rfl⟩, _, ⟨_, hrg, _, hrgs, rfl⟩, hm⟩
+        first
+        | exact ⟨_, ⟨_, hrf, _, hrfs, by first | rfl | exact Or.inl rfl⟩,
+                 _, ⟨_, hrg, _, hrgs, by first | rfl | exact Or.inl rfl⟩,
+                 by first | exact hm | exact Or.inl hm⟩
+        | exact ⟨_, ⟨_, hrf, _, hrfs, by first | rfl | exact Or.inr rfl⟩,
+                 _, ⟨_, hrg, _, hrgs, by first | rfl | exact Or.inr rfl⟩,
+                 by first | exact hm | exact Or.inr hm⟩
+        | (rcases hm with rfl | rfl
+           · exact ⟨_, ⟨_, hrf, _, hrfs, by first | rfl | exact Or.inl rfl⟩,
+                    _, ⟨_, hrg, _, hrgs, by first | rfl | exact Or.inl rfl⟩,
+                    rfl⟩
+           · exact ⟨_, ⟨_, hrf, _, hrfs, by first | rfl | exact Or.inr rfl⟩,
+                    _, ⟨_, hrg, _, hrgs, by first | rfl | exact Or.inr rfl⟩,
+                    rfl⟩)
     · rintro ⟨r₁, ⟨rf, hrf, rfs, hrfs, hm₁⟩, r₂, ⟨rg, hrg, rgs, hrgs, hm₂⟩, hm⟩
       cases rf <;> cases rfs <;> cases rg <;> cases rgs
       all_goals
-        subst hm₁
-        subst hm₂
+        (dsimp only at hm₁ hm₂
+         rcases hm₁ with rfl | rfl <;>
+         rcases hm₂ with rfl | rfl <;>
+         dsimp only at hm)
       all_goals
-        exact ⟨_, ⟨_, hrf, _, hrg, rfl⟩, _, ⟨_, hrfs, _, hrgs, rfl⟩, hm⟩
+        first
+        | exact ⟨_, ⟨_, hrf, _, hrg, by first | rfl | exact Or.inl rfl⟩,
+                 _, ⟨_, hrfs, _, hrgs, by first | rfl | exact Or.inl rfl⟩,
+                 by first | exact hm | exact Or.inl hm⟩
+        | exact ⟨_, ⟨_, hrf, _, hrg, by first | rfl | exact Or.inr rfl⟩,
+                 _, ⟨_, hrfs, _, hrgs, by first | rfl | exact Or.inr rfl⟩,
+                 by first | exact hm | exact Or.inr hm⟩
+        | (rcases hm with rfl | rfl
+           · exact ⟨_, ⟨_, hrf, _, hrg, by first | rfl | exact Or.inl rfl⟩,
+                    _, ⟨_, hrfs, _, hrgs, by first | rfl | exact Or.inl rfl⟩,
+                    rfl⟩
+           · exact ⟨_, ⟨_, hrf, _, hrg, by first | rfl | exact Or.inr rfl⟩,
+                    _, ⟨_, hrfs, _, hrgs, by first | rfl | exact Or.inr rfl⟩,
+                    rfl⟩)
 
 private theorem evalPairMatrix_transpose {α β : Type} (ls : List α)
     (p : α → β → Outcomes (Option Bool)) : ∀ rs : List β,
@@ -742,23 +772,30 @@ theorem diverge_not_mem_evalOuterJoin {a b : Schema D} (includeRight : Bool)
     (diverge_not_mem_evalListMap (fun x => diverge_not_mem_evalListMap
       (fun y => Outcomes.diverge_not_mem_map (hp x y)) rs) ls) h
 
-/-- An outer join with a deterministic condition has at most one outcome. -/
+/-- An outer join with a deterministic, terminating condition has at most one outcome. -/
 theorem evalOuterJoin_subsingleton {a b : Schema D} (includeRight : Bool)
     (bl : Bag D a) (br : Bag D b) {p : Row D a → Row D b → Outcomes (Option Bool)}
-    (hsub : ∀ x y, (p x y).Subsingleton) :
+    (hsub : ∀ x y, (p x y).Subsingleton) (hnd : ∀ x y, .diverge ∉ p x y) :
     (evalOuterJoin includeRight bl br p).Subsingleton := by
   rw [← Multiset.coe_toList bl, ← Multiset.coe_toList br, evalOuterJoin_ofList]
   have hmap : ∀ {α β : Type} {f : α → β} {o : Outcomes α}, o.Subsingleton → (o.map f).Subsingleton := by
     rintro _ _ _ _ ho _ ⟨x, hx, rfl⟩ _ ⟨y, hy, rfl⟩
     rw [ho hx hy]
-  have hlist : ∀ {α β : Type} {f : α → Outcomes β}, (∀ x, (f x).Subsingleton) →
+  have hlist : ∀ {α β : Type} {f : α → Outcomes β},
+      (∀ x, (f x).Subsingleton) → (∀ x, .diverge ∉ f x) →
       ∀ xs : List α, (evalListMap xs f).Subsingleton := by
-    intro α β f hf xs
+    intro α β f hf hndf xs
     induction xs with
     | nil => exact Set.subsingleton_singleton
     | cons x xs ih =>
-      exact Outcomes.subsingleton_both (hf x) ih fun _ _ => Set.subsingleton_singleton
-  exact hmap (hlist (fun x => hlist (fun y => hmap (hsub x y)) br.toList) bl.toList)
+      exact Outcomes.subsingleton_both (hf x) ih
+        (fun _ => diverge_not_mem_evalListMap hndf xs)
+        (fun hd => absurd hd (hndf x))
+        fun _ _ => Set.subsingleton_singleton
+  exact hmap (hlist
+    (fun x => hlist (fun y => hmap (hsub x y)) (fun y => Outcomes.diverge_not_mem_map (hnd x y)) br.toList)
+    (fun x => diverge_not_mem_evalListMap (fun y => Outcomes.diverge_not_mem_map (hnd x y)) br.toList)
+    bl.toList)
 
 /-- Every row emitted by a `LEFT` outer join has its left half in `ls`. -/
 theorem mem_outerJoinRows_left {a b : Schema D} {ls : List (Row D a)} {rs : List (Row D b)}

@@ -323,8 +323,8 @@ private theorem evalEs_matchesLitOpts (M : Model D) {Γ : Ctx D} (ρ : Valuation
     simp only [evalEs] at h
     obtain ⟨ra, hra, rb, hrb, hr⟩ := h
     cases ra with
-    | err => cases hr
-    | diverge => cases rb <;> cases hr
+    | err => cases rb <;> (rcases hr with h | h <;> cases h)
+    | diverge => cases rb <;> (rcases hr with h | h <;> cases h)
     | ok a =>
       cases rb with
       | err => cases hr
@@ -581,7 +581,7 @@ theorem WinCalls.errorFree_sound [LawfulDialect D] {s ws : Schema D}
   fun env indexed => evalWinCalls_errorFree env indexed calls h
 
 /-- Soundness of `Plan.errorFree`: no evaluation of a statically error-free plan
-yields `.error ()`, under any constraints `C` (`SPEC.md` §7). -/
+yields `Outcome.err`, under any constraints `C` (`SPEC.md` §7). -/
 theorem Plan.errorFree_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p : Plan D Γ s} (h : p.errorFree = true) : Plan.ErrorFree C p :=
   fun M _ ρ => eval_errorFree M ρ p h

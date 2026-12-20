@@ -195,28 +195,15 @@ private theorem outcomes_bind_error_singleton {α β : Type} (f : α → Outcome
     exact Or.inl ⟨rfl, trivial⟩
 
 private theorem outcomes_both_error_singleton_left {α β γ : Type} {ry : Outcomes β}
-    (hry : ry.Nonempty) (f : α → β → Outcomes γ) :
-    Outcomes.both ({.err} : Outcomes α) ry f = {.err} := by
-  ext r
-  simp only [Outcomes.both, Set.mem_singleton_iff, Set.mem_ofPred_eq]
-  constructor
-  · rintro ⟨ra, rfl, rb, _, hr⟩
-    cases rb <;> exact hr
-  · rintro rfl
-    obtain ⟨rb, hrb⟩ := hry
-    exact ⟨.err, rfl, rb, hrb, by cases rb <;> rfl⟩
+    (hry : ry.Nonempty) (hnd : .diverge ∉ ry) (f : α → β → Outcomes γ) :
+    Outcomes.both ({.err} : Outcomes α) ry f = {.err} :=
+  Outcomes.both_err_left hry hnd f
 
 private theorem outcomes_both_error_singleton_right {α β γ : Type} {rx : Outcomes α}
-    (hrx : rx.Nonempty) (f : α → β → Outcomes γ) :
+    (hrx : rx.Nonempty) (hnd : .diverge ∉ rx) (f : α → β → Outcomes γ) :
     Outcomes.both rx ({.err} : Outcomes β) f = {.err} := by
-  ext r
-  simp only [Outcomes.both, Set.mem_singleton_iff, Set.mem_ofPred_eq]
-  constructor
-  · rintro ⟨ra, _, rb, rfl, hr⟩
-    cases ra <;> exact hr
-  · rintro rfl
-    obtain ⟨ra, hra⟩ := hrx
-    exact ⟨ra, hra, .err, rfl, by cases ra <;> rfl⟩
+  rw [Outcomes.both_comm]
+  exact Outcomes.both_err_left hrx hnd _
 
 private theorem overLists_error_singleton {a : Schema D} {α : Type} (b : Bag D a) :
     overLists b (fun _ => ({.err} : Outcomes α)) = {.err} := by
@@ -457,23 +444,35 @@ private theorem eval_substRel_eq_error_of_usesRelStrictly [LawfulDialect D]
     simp only [Plan.substRel, eval,
       eval_substRel_eq_error_of_usesRelStrictly M x p hp ρ σ hσt hσ, outcomes_bind_error_singleton]
   | .join k l r c =>
-    simp only [Plan.usesRelStrictly, Bool.or_eq_true] at hp
-    rcases hp with hl | hr
-    · cases k <;> simp only [Plan.substRel, eval] <;>
+    simp only [Plan.usesRelStrictly, Bool.or_eq_true, Bool.and_eq_true] at hp
+    rcases hp with ⟨hl, hrt⟩ | ⟨hr, hlt⟩
+    · have hr_nd : .diverge ∉ eval M ρ (r.substRel σ) :=
+        Plan.terminates_sound (C := ([] : List (Constraint D)))
+          (plan_terminates_substRel σ hσt r hrt) M (fun _ h => nomatch h) ρ
+      cases k <;> simp only [Plan.substRel, eval] <;>
         rw [eval_substRel_eq_error_of_usesRelStrictly M x l hl ρ σ hσt hσ] <;>
-        exact outcomes_both_error_singleton_left (eval_nonempty M ρ _) _
-    · cases k <;> simp only [Plan.substRel, eval] <;>
+        exact outcomes_both_error_singleton_left (eval_nonempty M ρ _) hr_nd _
+    · have hl_nd : .diverge ∉ eval M ρ (l.substRel σ) :=
+        Plan.terminates_sound (C := ([] : List (Constraint D)))
+          (plan_terminates_substRel σ hσt l hlt) M (fun _ h => nomatch h) ρ
+      cases k <;> simp only [Plan.substRel, eval] <;>
         rw [eval_substRel_eq_error_of_usesRelStrictly M x r hr ρ σ hσt hσ] <;>
-        exact outcomes_both_error_singleton_right (eval_nonempty M ρ _) _
+        exact outcomes_both_error_singleton_right (eval_nonempty M ρ _) hl_nd _
   | .setOp op all l r =>
-    simp only [Plan.usesRelStrictly, Bool.or_eq_true] at hp
-    rcases hp with hl | hr
-    · cases op <;> simp only [Plan.substRel, eval] <;>
+    simp only [Plan.usesRelStrictly, Bool.or_eq_true, Bool.and_eq_true] at hp
+    rcases hp with ⟨hl, hrt⟩ | ⟨hr, hlt⟩
+    · have hr_nd : .diverge ∉ eval M ρ (r.substRel σ) :=
+        Plan.terminates_sound (C := ([] : List (Constraint D)))
+          (plan_terminates_substRel σ hσt r hrt) M (fun _ h => nomatch h) ρ
+      cases op <;> simp only [Plan.substRel, eval] <;>
         rw [eval_substRel_eq_error_of_usesRelStrictly M x l hl ρ σ hσt hσ] <;>
-        exact outcomes_both_error_singleton_left (eval_nonempty M ρ _) _
-    · cases op <;> simp only [Plan.substRel, eval] <;>
+        exact outcomes_both_error_singleton_left (eval_nonempty M ρ _) hr_nd _
+    · have hl_nd : .diverge ∉ eval M ρ (l.substRel σ) :=
+        Plan.terminates_sound (C := ([] : List (Constraint D)))
+          (plan_terminates_substRel σ hσt l hlt) M (fun _ h => nomatch h) ρ
+      cases op <;> simp only [Plan.substRel, eval] <;>
         rw [eval_substRel_eq_error_of_usesRelStrictly M x r hr ρ σ hσt hσ] <;>
-        exact outcomes_both_error_singleton_right (eval_nonempty M ρ _) _
+        exact outcomes_both_error_singleton_right (eval_nonempty M ρ _) hl_nd _
   | .depJoin k l r c =>
     simp only [Plan.substRel, eval,
       eval_substRel_eq_error_of_usesRelStrictly M x l hp ρ σ hσt hσ, outcomes_bind_error_singleton]

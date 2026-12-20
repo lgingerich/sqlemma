@@ -50,7 +50,7 @@ for every kind, with `e` read over the joined row. Certifies `.equiv`
 (`depJoinFilter_sound`). -/
 def depJoinFilter : Rule D
   | _, _, .depJoin k l (.filter r e) c =>
-    if e.terminates || c.errorFree then
+    if (e.terminates || c.errorFree) && (e.errorFree || c.terminates) then
       some (.depJoin k l r (.ite (e.rename Ren.merge) c .falseLit), .equiv)
     else none
   | _, _, _ => none
@@ -176,6 +176,7 @@ loop.
 def depJoinDomain (C : List (Constraint D)) : Rule D
   | _, _, .depJoin (a := a) k l r c =>
     if r.strengthen.isNone && a.all D.keyIsId && r.deterministic &&
+        (r.errorFree || c.terminates) &&
         !(k == .inner && c.boolLit? == some true && l.uniqueKeys C (Cols.id a)) then
       some (depJoinOverDomain k l r c, .equiv)
     else none
@@ -334,7 +335,9 @@ them in place of the columns, evaluating them lazily. Those kinds reach it
 through `depJoinDomain`, whose domain join is `inner` on `TRUE`. -/
 def depJoinProjectExprs : Rule D
   | _, _, .depJoin (a := a) .inner l (.project r es) c =>
-    if (r.terminates && es.terminates) || (c.errorFree && (r.terminates || es.errorFree)) then
+    if (r.terminates || es.errorFree) && (r.errorFree || es.terminates) &&
+        ((r.terminates && es.terminates) || c.errorFree) &&
+        ((r.errorFree && es.errorFree) || c.terminates) then
       some ((Plan.project (.depJoin .inner l r .trueLit)
         (Exprs.prependCols ((Cols.id a).map Col.inl) (es.rename Ren.merge))).filterUnlessTrue c,
         .equiv)
@@ -393,7 +396,9 @@ def depJoinJoin : Rule D
       | none => none
     match r₂.strengthen with
     | some r₂' =>
-      if r₂'.errorFree && ((r₁.terminates && e.terminates) || (c.errorFree && (r₁.terminates || e.errorFree))) then
+      if r₂'.errorFree && (r₁.terminates || e.errorFree) && (r₁.errorFree || e.terminates) &&
+          ((r₁.terminates && e.terminates) || c.errorFree) &&
+          ((r₁.errorFree && e.errorFree) || c.terminates) then
         some ((Plan.project (.join .inner (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined)
           (Exprs.ofCols (Cols.assocLeft a b₁ b₂))).filterUnlessTrue c,
           if r₂'.deterministic then .equiv else .refines)
@@ -402,7 +407,9 @@ def depJoinJoin : Rule D
   | _, _, .depJoin .inner l (.join .semi r₁ r₂ e) c =>
     match r₂.strengthen with
     | some r₂' =>
-      if r₂'.errorFree && ((r₁.terminates && e.terminates) || (c.errorFree && (r₁.terminates || e.errorFree))) then
+      if r₂'.errorFree && (r₁.terminates || e.errorFree) && (r₁.errorFree || e.terminates) &&
+          ((r₁.terminates && e.terminates) || c.errorFree) &&
+          ((r₁.errorFree && e.errorFree) || c.terminates) then
         some ((Plan.join .semi (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined).filterUnlessTrue c,
           if r₂'.deterministic then .equiv else .refines)
       else none
@@ -410,7 +417,9 @@ def depJoinJoin : Rule D
   | _, _, .depJoin .inner l (.join .anti r₁ r₂ e) c =>
     match r₂.strengthen with
     | some r₂' =>
-      if r₂'.errorFree && ((r₁.terminates && e.terminates) || (c.errorFree && (r₁.terminates || e.errorFree))) then
+      if r₂'.errorFree && (r₁.terminates || e.errorFree) && (r₁.errorFree || e.terminates) &&
+          ((r₁.terminates && e.terminates) || c.errorFree) &&
+          ((r₁.errorFree && e.errorFree) || c.terminates) then
         some ((Plan.join .anti (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined).filterUnlessTrue c,
           if r₂'.deterministic then .equiv else .refines)
       else none
@@ -418,7 +427,9 @@ def depJoinJoin : Rule D
   | _, _, .depJoin .inner l (.join .antiNA r₁ r₂ e) c =>
     match r₂.strengthen with
     | some r₂' =>
-      if r₂'.errorFree && ((r₁.terminates && e.terminates) || (c.errorFree && (r₁.terminates || e.errorFree))) then
+      if r₂'.errorFree && (r₁.terminates || e.errorFree) && (r₁.errorFree || e.terminates) &&
+          ((r₁.terminates && e.terminates) || c.errorFree) &&
+          ((r₁.errorFree && e.errorFree) || c.terminates) then
         some ((Plan.join .antiNA (.depJoin .inner l r₁ .trueLit) r₂' e.assocJoined).filterUnlessTrue c,
           if r₂'.deterministic then .equiv else .refines)
       else none
@@ -437,7 +448,7 @@ deterministic (`l ⋈dep VALUES (r₁), (r₂)` as the `UNION ALL` of two depend
 joins evaluates `l` twice). -/
 def depJoinValues : Rule D
   | _, _, .depJoin (a := a) .inner l (.values (.cons es .nil)) c =>
-    if es.terminates || c.errorFree then
+    if (es.terminates || c.errorFree) && (es.errorFree || c.terminates) then
       some ((Plan.project l (Exprs.prependCols (Cols.id a) es)).filterUnlessTrue c, .equiv)
     else none
   | _, _, _ => none

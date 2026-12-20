@@ -438,7 +438,7 @@ private theorem execMem_both {α α' β β' γ γ' : Type} {x : Except ExecErr �
     cases e with
     | sql =>
       obtain ⟨r, hr⟩ := hoy
-      exact ⟨.err, hx, r, hr, by cases r <;> rfl⟩
+      exact ⟨.err, hx, r, hr, by cases r <;> first | rfl | exact Or.inl rfl⟩
     | outOfFuel | opaqueOp => trivial
   | ok a =>
     cases y with
@@ -485,7 +485,7 @@ private theorem execMem_mapM {α β β' : Type} (f : α → Except ExecErr β) (
       cases e with
       | sql =>
         obtain ⟨rys, hrys⟩ := hne_xs
-        exact ⟨.err, hfx, rys, hrys, by cases rys <;> rfl⟩
+        exact ⟨.err, hfx, rys, hrys, by cases rys <;> first | rfl | exact Or.inl rfl⟩
       | outOfFuel | opaqueOp => trivial
     | ok y =>
       rw [h1] at hfx
@@ -539,7 +539,7 @@ private theorem execMem_filterMapM {α : Type} (p : α → Except ExecErr (Optio
       cases e with
       | sql =>
         obtain ⟨rys, hrys⟩ := hne_xs
-        exact ⟨.err, hpx, rys, hrys, by cases rys <;> rfl⟩
+        exact ⟨.err, hpx, rys, hrys, by cases rys <;> first | rfl | exact Or.inl rfl⟩
       | outOfFuel | opaqueOp => trivial
     | ok v =>
       rw [h1] at hpx

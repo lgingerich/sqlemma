@@ -95,10 +95,11 @@ private theorem join_bind_joinBag_filter {a b : Schema D} (k : DepKind) (x : Row
 /-- One left row's output over a filtered right bag is its output over the whole
 bag, with the condition of each right row read as `CASE WHEN e THEN c ELSE FALSE
 END`: `E` is the filter's predicate and `P` the condition. Requires that `E`
-never diverges while `P` errors. -/
+and `P` never mix divergence with error. -/
 theorem evalBagFilter_bind_joinBag {a b : Schema D} (k : DepKind) (x : Row D a) (br : Bag D b)
     (E P : Row D b → Outcomes (Option Bool)) (hE : ∀ y, (E y).Nonempty)
-    (hP : ∀ y, (P y).Nonempty) (hcond : (∃ y, .diverge ∈ E y) → ∀ y, .err ∉ P y) :
+    (hP : ∀ y, (P y).Nonempty) (hcond : (∃ y, .diverge ∈ E y) → ∀ y, .err ∉ P y)
+    (hcond₂ : (∃ y, .err ∈ E y) → ∀ y, .diverge ∉ P y) :
     (evalBagFilter br E).bind (fun br' =>
         (evalBagMap br' fun y => (P y).map (y, ·)).bind (k.joinBag x)) =
       (evalBagMap br fun y =>
@@ -117,6 +118,9 @@ theorem evalBagFilter_bind_joinBag {a b : Schema D} (k : DepKind) (x : Row D a) 
       ← evalBagMap_bind _ hF (fun m => evalBagMap_nonempty m hg)
         (fun ⟨y, hy⟩ m => error_not_mem_evalBagMap fun y' =>
           Outcomes.error_not_mem_map (hcond ⟨y, by
+            obtain ⟨r, hr, hrm⟩ := hy; cases r <;> cases hrm; exact hr⟩ y'))
+        (fun ⟨y, hy⟩ m => diverge_not_mem_evalBagMap fun y' =>
+          Outcomes.diverge_not_mem_map (hcond₂ ⟨y, by
             obtain ⟨r, hr, hrm⟩ := hy; cases r <;> cases hrm; exact hr⟩ y')),
       Outcomes.bind_assoc]
     congr 1; funext ms
@@ -173,11 +177,12 @@ private theorem evalE_ite_falseLit [LawfulDialect D] (M : Model D) {Γ : Ctx D}
 
 /-- A filter at the top of a dependent join's right side is a `CASE` in its
 condition: `l ⋈dep[c] σ[e](r)` equals `l ⋈dep[CASE WHEN e THEN c ELSE FALSE END] r`,
-for every kind, when `e` terminates or `c` cannot fail. -/
+for every kind, when `e` and `c` cannot mix divergence with error. -/
 theorem depJoin_filter [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} (k : DepKind)
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b)
     (e : Expr D (.row b :: .row a :: Γ) D.boolTy) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
-    (hcond : Expr.Terminates C e ∨ Expr.ErrorFree C c) :
+    (hcond : Expr.Terminates C e ∨ Expr.ErrorFree C c)
+    (hcond₂ : Expr.ErrorFree C e ∨ Expr.Terminates C c) :
     Equiv C (.depJoin k l (.filter r e) c)
       (.depJoin k l r (.ite (e.rename Ren.merge) c .falseLit)) := by
   intro M hM ρ
@@ -189,10 +194,15 @@ theorem depJoin_filter [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} 
   rw [perLeftRow_eq_bag, perLeftRow_eq_bag, Outcomes.bind_assoc]
   congr 1; funext br
   rw [evalBagFilter_bind_joinBag k x br _ _ (fun y => evalE_map_truthOf_nonempty M _ e)
-    (fun y => evalE_map_truthOf_nonempty M _ c) (fun ⟨y, hy⟩ y' => by
+    (fun y => evalE_map_truthOf_nonempty M _ c)
+    (fun ⟨y, hy⟩ y' => by
       rcases hcond with ht | hef
       · exact absurd hy (Outcomes.diverge_not_mem_map (ht M hM (.row y (.row x ρ))))
-      · exact Outcomes.error_not_mem_map (hef M hM (.row (Row.append x y') ρ)))]
+      · exact Outcomes.error_not_mem_map (hef M hM (.row (Row.append x y') ρ)))
+    (fun ⟨y, hy⟩ y' => by
+      rcases hcond₂ with hef | ht
+      · exact absurd hy (Outcomes.error_not_mem_map (hef M hM (.row y (.row x ρ))))
+      · exact Outcomes.diverge_not_mem_map (ht M hM (.row (Row.append x y') ρ)))]
   simp only [evalE_ite_falseLit]
 
 /-- `depJoinFilter` is sound: `Equiv` (`depJoin_filter`). -/
@@ -208,9 +218,10 @@ theorem depJoinFilter_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
       · rename_i hc
         simp only [Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl⟩ := h
-        rcases Bool.or_eq_true_iff.mp hc with ht | hef
-        · exact depJoin_filter C k l r e c (Or.inl (Expr.terminates_sound ht))
-        · exact depJoin_filter C k l r e c (Or.inr (Expr.errorFree_sound hef))
+        simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
+        exact depJoin_filter C k l r e c
+          (hc.1.imp Expr.terminates_sound Expr.errorFree_sound)
+          (hc.2.imp Expr.errorFree_sound Expr.terminates_sound)
       · cases h
     | _ => cases h
   | _ => cases h
@@ -396,12 +407,24 @@ private theorem perLeftRow_nonempty {a b : Schema D} (k : DepKind)
       (joinBag_nonempty k x)
 
 /-- A per-left-row join fails, and only fails, when its right side fails for a
-row of the left bag. -/
+row of the left bag and neither the right side nor the join condition can
+diverge. -/
 private theorem evalPerLeftRow_eq_err {a b : Schema D} (k : DepKind) {bl : Bag D a}
     {right : Row D a → Outcomes (Bag D b)} {p : Row D a → Row D b → Outcomes (Option Bool)}
-    (hr : ∀ x, (right x).Nonempty) (hp : ∀ x y, (p x y).Nonempty) {x : Row D a} (hx : x ∈ bl)
+    (hr : ∀ x, (right x).Nonempty) (hp : ∀ x y, (p x y).Nonempty)
+    (hr_nd : ∀ x, .diverge ∉ right x) (hp_nd : ∀ x y, .diverge ∉ p x y)
+    {x : Row D a} (hx : x ∈ bl)
     (herr : right x = Outcomes.err) : evalPerLeftRow k bl right p = Outcomes.err := by
-  rw [evalPerLeftRow_eq, evalBagMap_eq_err_of_mem (perLeftRow_nonempty k hr hp) hx
+  have hnd : ∀ y, .diverge ∉ perLeftRow k right p y := fun y => by
+    rw [perLeftRow_eq_bag]
+    refine Outcomes.diverge_not_mem_bind (hr_nd y) fun br _ =>
+      Outcomes.diverge_not_mem_bind (diverge_not_mem_evalBagMap fun z =>
+        Outcomes.diverge_not_mem_map (hp_nd y z)) fun mb _ => ?_
+    refine Quotient.inductionOn mb fun ms hd => ?_
+    change .diverge ∈ ({Outcome.ofExcept _} : Outcomes _) at hd
+    rw [Set.mem_singleton_iff] at hd
+    cases h : k.joinRows y ms <;> simp only [h, Except.map, Outcome.ofExcept] at hd <;> cases hd
+  rw [evalPerLeftRow_eq, evalBagMap_eq_err_of_mem (perLeftRow_nonempty k hr hp) hnd hx
     (by rw [perLeftRow_eq_bag, herr, Outcomes.bind_err]), Outcomes.map_err]
 
 /-- An `inner` per-left-row join on `TRUE` whose right side has one successful
@@ -553,7 +576,9 @@ private theorem eval_domainBody [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) (k : DepKind) {a b : Schema D} (r : Plan D (.row a :: Γ) b)
     (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (hkey : a.all D.keyIsId = true)
     (rr : Row D a → Outcome (Bag D b)) (hrr : ∀ x, eval M (.row x ρ) r = {rr x})
-    (hnd : ∀ x, rr x ≠ .diverge) (xs : List (Row D a)) :
+    (hnd : ∀ x, rr x ≠ .diverge)
+    (hcond : (∀ x, rr x ≠ .err) ∨ ∀ x y, .diverge ∉ evalE M (.row (Row.append x y) ρ) c)
+    (xs : List (Row D a)) :
     eval M (.rel xs ρ) (.project (.join k.toJoin (.relRef .here) (depJoinOverDomain.domainJoin r)
         (depJoinOverDomain.domainCond c)) (Exprs.ofCols (DepKind.keepCols (Cols.dropDomain a b) k))) =
       evalPerLeftRow k (xs : Bag D a) (fun x => eval M (.row x ρ) r) fun x y =>
@@ -577,15 +602,22 @@ private theorem eval_domainBody [LawfulDialect D] (M : Model D) {Γ : Ctx D}
   · -- A failing right side fails both: the original at that row, the rewrite at the
     -- domain row equal to it.
     obtain ⟨x, hx, hex⟩ := herr
+    have hc_nd : ∀ x y, .diverge ∉ evalE M (.row (Row.append x y) ρ) c :=
+      hcond.resolve_left fun hne => hne x hex
+    have hr_nd : ∀ x, .diverge ∉ eval M (.row x ρ) r := fun x hd =>
+      hnd x (by rw [hrr x] at hd; exact (Set.mem_singleton_iff.mp hd).symm)
     rw [evalPerLeftRow_eq_err k (fun _ => eval_nonempty M _ r)
-      (fun _ _ => evalE_map_truthOf_nonempty M _ c) hx (by rw [hrr, hex]; rfl)]
+      (fun _ _ => evalE_map_truthOf_nonempty M _ c) hr_nd
+      (fun x y => diverge_not_mem_map_truthOf (hc_nd x y)) hx (by rw [hrr, hex]; rfl)]
     refine (Outcomes.bind_congr_mem (f₂ := fun _ => Outcomes.err) fun dom hdom => ?_).trans
       (Outcomes.bind_const hdne (error_not_mem_distinctOutcomes _) (diverge_not_mem_distinctOutcomes _))
     obtain ⟨out, hrep, hout⟩ := hdom
     cases hout
     have hxo : x ∈ dom := by
       rw [(domain_eq_cons hkey hrep hx).1]; exact Multiset.mem_cons_self x _
-    rw [evalPerLeftRow_eq_err .inner (fun _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩) hxo
+    rw [evalPerLeftRow_eq_err .inner (fun _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
+      (fun d hd => hnd d (Set.mem_singleton_iff.mp hd).symm)
+      (fun _ _ => Outcomes.diverge_not_mem_pure _) hxo
       (by rw [hex]; rfl), Outcomes.bind_err, Outcomes.map_err]
   · -- Otherwise every left row has one bag of right rows, and each left row is
     -- joined back to its own domain row only (`perLeftRow_domain`).
@@ -631,7 +663,8 @@ deterministic, and `r` terminating. -/
 theorem depJoin_domain [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} (k : DepKind)
     {a b : Schema D} (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b)
     (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (hkey : a.all D.keyIsId = true)
-    (hdet : Plan.Deterministic C r) (ht : Plan.Terminates C r) :
+    (hdet : Plan.Deterministic C r) (ht : Plan.Terminates C r)
+    (hcond : Plan.ErrorFree C r ∨ Expr.Terminates C c) :
     Equiv C (.depJoin k l r c) (depJoinOverDomain k l r c) := by
   intro M hM ρ
   obtain ⟨rr, hrr⟩ : ∃ rr : Row D a → Outcome (Bag D b), ∀ x, eval M (.row x ρ) r = {rr x} :=
@@ -639,10 +672,14 @@ theorem depJoin_domain [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} 
       outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M _ r) (hdet M hM _)
   have hnd : ∀ x, rr x ≠ .diverge := fun x hd =>
     ht M hM (.row x ρ) (by rw [hrr x, hd]; rfl)
+  have hcond' : (∀ x, rr x ≠ .err) ∨ ∀ x y, .diverge ∉ evalE M (.row (Row.append x y) ρ) c :=
+    hcond.imp
+      (fun hef x he => hef M hM (.row x ρ) (by rw [hrr x, he]; rfl))
+      (fun hct x y => hct M hM (.row (Row.append x y) ρ))
   show ((eval M ρ l).bind fun bl => overLists bl fun xs => eval M (.rel xs ρ) _) =
     (eval M ρ l).bind fun bl => evalPerLeftRow k bl _ _
   congr 1; funext bl
-  simp only [eval_domainBody M ρ k r c hkey rr hrr hnd]
+  simp only [eval_domainBody M ρ k r c hkey rr hrr hnd hcond']
   exact overLists_eq bl fun b => evalPerLeftRow k b (fun x => eval M (.row x ρ) r) fun x y =>
     (evalE M (.row (Row.append x y) ρ) c).map truthOf
 
@@ -656,9 +693,10 @@ theorem depJoinDomain_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
     split at h
     · rename_i hc
       cases h
-      simp only [Bool.and_eq_true] at hc
-      exact depJoin_domain C k l r c hc.1.1.2 (Plan.deterministic_sound hc.1.2)
-        (Plan.terminates_sound (r.deterministic_terminates hc.1.2))
+      simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
+      exact depJoin_domain C k l r c hc.1.1.1.2 (Plan.deterministic_sound hc.1.1.2)
+        (Plan.terminates_sound (r.deterministic_terminates hc.1.1.2))
+        (hc.1.2.imp Plan.errorFree_sound Expr.terminates_sound)
     · cases h
   | _ => cases h
 
@@ -677,6 +715,7 @@ example [LawfulDialect D] (t₁ t₂ : Table D)
       (.depJoin .semi (.scan t₁) (.scan t₂)
         (.ite (e.rename Ren.merge) (.lit (some (D.ofBool true))) .falseLit)) :=
   depJoin_filter [] .semi (.scan t₁) (.scan t₂) e _ (Or.inr (Expr.errorFree_sound rfl))
+    (Or.inr (Expr.terminates_sound rfl))
 
 /-- `depJoin_project_cols` on a `left` dependent join with a right side
 projected to its first column. -/
@@ -694,6 +733,6 @@ example [LawfulDialect D] (t₁ t₂ : Table D) (hkey : t₁.schema.all D.keyIsI
     Equiv (Γ := []) [] (.depJoin .left (.scan t₁) (.scan t₂) c)
       (depJoinOverDomain .left (.scan t₁) (.scan t₂) c) :=
   depJoin_domain [] .left (.scan t₁) (.scan t₂) c hkey (Plan.deterministic_sound rfl)
-    (Plan.terminates_sound rfl)
+    (Plan.terminates_sound rfl) (Or.inl (Plan.errorFree_sound rfl))
 
 end Sqlemma

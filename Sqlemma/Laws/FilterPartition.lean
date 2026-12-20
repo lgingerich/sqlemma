@@ -69,10 +69,9 @@ open scoped Classical in
 /-- The partition of a single bag is that bag, unless the predicate fails or
 diverges on one of its rows. -/
 private theorem partition_pure {s : Schema D} (b : Bag D s)
-    (f : Row D s → Outcome (Option Bool)) :
+    (f : Row D s → Outcome (Option Bool)) (hnd : ∀ x ∈ b, f x ≠ .diverge) :
     partition (Outcomes.pure b) f =
       if ∃ x ∈ b, f x = .err then Outcomes.err
-      else if ∃ x ∈ b, f x = .diverge then Outcomes.diverge
       else Outcomes.pure b := by
   have hmapErr : ∀ (g : Option Bool → Option Bool) (x : Row D s),
       (f x).map g = .err ↔ f x = .err := fun g x => by
@@ -80,31 +79,33 @@ private theorem partition_pure {s : Schema D} (b : Bag D s)
   have hmapDiv : ∀ (g : Option Bool → Option Bool) (x : Row D s),
       (f x).map g = .diverge ↔ f x = .diverge := fun g x => by
     cases f x <;> simp only [Outcome.map, reduceCtorEq]
-  simp only [partition, Outcomes.bind_pure, evalBagFilter_singleton, hmapErr, hmapDiv]
+  have hnod : ¬ ∃ x ∈ b, f x = .diverge := fun ⟨x, hx, h⟩ => hnd x hx h
+  simp only [partition, Outcomes.bind_pure, evalBagFilter_singleton, hmapErr, hmapDiv, hnod, ↓reduceIte]
   by_cases h : ∃ x ∈ b, f x = .err
-  · simp only [h, ↓reduceIte, Outcomes.both_err_left (⟨_, rfl⟩ : (Outcomes.err : Outcomes (Bag D s)).Nonempty)]
-  · by_cases hd : ∃ x ∈ b, f x = .diverge
-    · simp only [h, hd, ↓reduceIte, both_diverge_diverge]
-    · simp only [h, hd, ↓reduceIte, Outcomes.both_pure_left, Outcomes.bind_pure]
-      refine congrArg Outcomes.pure (Eq.trans ?_ (filter_three b fun x =>
-        match f x with
-        | .ok v => v
-        | .err | .diverge => none))
-      have hok : ∀ x ∈ b, ∃ v, f x = .ok v := fun x hx => by
-        cases hfx : f x with
-        | err => exact absurd ⟨x, hx, hfx⟩ h
-        | diverge => exact absurd ⟨x, hx, hfx⟩ hd
-        | ok v => exact ⟨v, rfl⟩
-      congr 1; congr 1
-      all_goals refine Multiset.filter_congr fun x hx => ?_
-      all_goals obtain ⟨v, hv⟩ := hok x hx
-      all_goals rcases v with _ | _ | _ <;> simp only [hv, isOkTrue, Outcome.map, Option.map] <;> decide
+  · simp only [h, ↓reduceIte,
+      Outcomes.both_err_left (⟨_, rfl⟩ : (Outcomes.err : Outcomes (Bag D s)).Nonempty)
+        Outcomes.diverge_not_mem_err]
+  · simp only [h, ↓reduceIte, Outcomes.both_pure_left, Outcomes.bind_pure]
+    refine congrArg Outcomes.pure (Eq.trans ?_ (filter_three b fun x =>
+      match f x with
+      | .ok v => v
+      | .err | .diverge => none))
+    have hok : ∀ x ∈ b, ∃ v, f x = .ok v := fun x hx => by
+      cases hfx : f x with
+      | err => exact absurd ⟨x, hx, hfx⟩ h
+      | diverge => exact absurd hfx (hnd x hx)
+      | ok v => exact ⟨v, rfl⟩
+    congr 1; congr 1
+    all_goals refine Multiset.filter_congr fun x hx => ?_
+    all_goals obtain ⟨v, hv⟩ := hok x hx
+    all_goals rcases v with _ | _ | _ <;> simp only [hv, isOkTrue, Outcome.map, Option.map] <;> decide
 
 /-- A failing input partitions into a failure. -/
 private theorem partition_err {s : Schema D} (f : Row D s → Outcome (Option Bool)) :
     partition Outcomes.err f = Outcomes.err := by
   simp only [partition, Outcomes.bind_err,
-    Outcomes.both_err_left (⟨_, rfl⟩ : (Outcomes.err : Outcomes (Bag D s)).Nonempty)]
+    Outcomes.both_err_left (⟨_, rfl⟩ : (Outcomes.err : Outcomes (Bag D s)).Nonempty)
+      Outcomes.diverge_not_mem_err]
 
 /-- A diverging input partitions into divergence. -/
 private theorem partition_diverge {s : Schema D} (f : Row D s → Outcome (Option Bool)) :
@@ -176,15 +177,14 @@ theorem filter_partition [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D
     rw [partition_diverge] at hsub
     exact hsub rfl
   | ok b =>
-    have hnd : ¬ ∃ x ∈ b, f x = .diverge := by
-      rintro ⟨x, _, hx⟩
-      exact diverge_not_mem_map_truthOf (het M hM (.row x ρ)) (hx ▸ hf x)
+    have hnd : ∀ x ∈ b, f x ≠ .diverge := fun x _ hx =>
+      diverge_not_mem_map_truthOf (het M hM (.row x ρ)) (hx ▸ hf x)
     change partition (Outcomes.pure b) f ⊆ _ at hsub
-    rw [partition_pure] at hsub
+    rw [partition_pure b f hnd] at hsub
     by_cases h : ∃ x ∈ b, f x = .err
     · simp only [h, ↓reduceIte] at hsub
       exact absurd (hsub rfl) hne
-    · simp only [h, hnd, ↓reduceIte] at hsub
+    · simp only [h, ↓reduceIte] at hsub
       exact hsub rfl
 
 /-- The ternary partition `(σ[e](p) ∪ σ[¬e](p)) ∪ σ[e IS NULL](p) → p` is a choice
@@ -214,12 +214,11 @@ theorem filter_partition_refines [LawfulDialect D] {C : List (Constraint D)} {Γ
       rintro ⟨x, _, hx⟩
       have hmem : .err ∈ (evalE M (.row x ρ) e).map truthOf := hx ▸ hf x
       exact error_not_mem_map_truthOf (he M hM (.row x ρ)) hmem
-    have hnd : ¬ ∃ x ∈ b, f x = .diverge := by
-      rintro ⟨x, _, hx⟩
-      exact diverge_not_mem_map_truthOf (het M hM (.row x ρ)) (hx ▸ hf x)
+    have hnd : ∀ x ∈ b, f x ≠ .diverge := fun x _ hx =>
+      diverge_not_mem_map_truthOf (het M hM (.row x ρ)) (hx ▸ hf x)
     change partition (Outcomes.pure b) f ⊆ _ at hsub
-    rw [partition_pure] at hsub
-    simp only [h, hnd, ↓reduceIte] at hsub
+    rw [partition_pure b f hnd] at hsub
+    simp only [h, ↓reduceIte] at hsub
     exact hsub rfl
 
 /-- The ternary partition `(σ[e](p) ∪ σ[¬e](p)) ∪ σ[e IS NULL](p) → p` is an
@@ -243,11 +242,11 @@ theorem filter_partition_equiv [LawfulDialect D] {C : List (Constraint D)} {Γ :
   | ok b =>
     have h : ¬ ∃ x ∈ b, f x = .err :=
       fun ⟨x, _, hx⟩ => det_ne_error hf (fun r => he M hM (.row r ρ)) x hx
-    have hnd : ¬ ∃ x ∈ b, f x = .diverge :=
-      fun ⟨x, _, hx⟩ => det_ne_diverge hf (fun r => het M hM (.row r ρ)) x hx
+    have hnd : ∀ x ∈ b, f x ≠ .diverge :=
+      fun x _ hx => det_ne_diverge hf (fun r => het M hM (.row r ρ)) x hx
     change Outcomes.pure b = partition (Outcomes.pure b) f
-    rw [partition_pure]
-    simp only [h, hnd, ↓reduceIte]
+    rw [partition_pure b f hnd]
+    simp only [h, ↓reduceIte]
 
 /-! ## Non-vacuity examples -/
 

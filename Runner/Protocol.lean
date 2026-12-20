@@ -33,7 +33,7 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 22
+def protocolVersion : Nat := 23
 
 /-- A raw (untyped, positional) integrity constraint on base tables in the runner state. -/
 inductive RawConstraint where
@@ -194,9 +194,11 @@ def traceStepToJson (t : TraceStep) : Json :=
     ("path", .arr (t.path.map stepToJson).toArray),
     ("guarantee", guaranteeToJson t.guarantee)]
 
-/-- One side of a violation: `{"error":null}`, or `{"rows":{"count":…,"sample":[…]}}`. -/
+/-- One side of a violation: `{"error":null}`, `{"outOfFuel":null}`, or
+`{"rows":{"count":…,"sample":[…]}}`. -/
 def Shown.toJson : Shown → Json
   | .error => Json.mkObj [("error", .null)]
+  | .outOfFuel => Json.mkObj [("outOfFuel", .null)]
   | .rows count sample => Json.mkObj [("rows", Json.mkObj [("count", .num count),
       ("sample", .arr (sample.map fun r => Json.arr r.toArray).toArray)])]
 

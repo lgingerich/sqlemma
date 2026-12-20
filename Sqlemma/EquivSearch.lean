@@ -10,7 +10,7 @@ bidirectional (meet-in-the-middle) search over the `.equiv`-certifying
 reordering and algebraic rules excluded from `normalize` (join commutation and
 reassociation, column-projection pullout from inner joins, filter commutation,
 `filterIntoJoin`, set-operation commutation, Boolean commutation and swap, and
-vacuous/union `LIMIT` rules).
+`limitPushUnionAll`).
 
 Soundness (`EquivSearchSound.lean`) does not trust the search loop at all:
 before certifying `.equal`, `checkEquivWithTrace` replays both candidate traces

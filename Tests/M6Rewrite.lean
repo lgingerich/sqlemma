@@ -1,13 +1,19 @@
+import Sqlemma.Analyses.ErrorFreeSound
+import Sqlemma.Core.ExecSound
 import Sqlemma.Core.JoinRows
 import Sqlemma.Core.Outcomes
 import Sqlemma.Core.Semantics
+import Sqlemma.Dialects.PostgresLawful
 import Sqlemma.Rewrite.Boolean
+import Sqlemma.Rewrite.DepJoinPush
 import Sqlemma.Rewrite.Filter
 import Sqlemma.Rewrite.Join
 import Sqlemma.Rewrite.LetRec
 import Sqlemma.Rewrite.LetRel
 import Sqlemma.Rewrite.Limit
+import Sqlemma.Rewrite.Project
 import Sqlemma.Rewrite.SetOp
+import Sqlemma.Rewrite.Subquery
 import Sqlemma.Rewrite.Window
 import Tests.Support
 
@@ -474,5 +480,82 @@ theorem divergingPlan_not_refinesRemoveErr_empty :
   have hnoerr : .err ∉ eval M .nil divergingPlan := fun herr => by cases hsub herr
   have hok : .ok (0 : Bag P I1) ∈ eval M .nil divergingPlan := hrel hnoerr rfl
   cases hsub hok
+
+/-! ## Wave 3C: Symmetric `Outcomes.both` (`.err` + `.diverge`) regressions -/
+
+-- `letRelInline` must NOT certify `.equiv` when the single reference sits beside
+-- a diverging sibling (`letRel (1/0) (join divergingPlan (relRef 0))` errors
+-- immediately, whereas inlining `join divergingPlan (1/0)` can diverge).
+#guard (letRelInline (.letRel boomP
+    (.join .inner (divergingPlan.rename (Ren.weaken [] (.rel I1))) (.relRef .here) (bool true)))).map (·.2) ==
+  some .refinesRemoveErr
+
+-- `filterPushUnion` and `projectPushUnion` must refuse pushing a diverging
+-- expression through a union whose branch can error.
+#guard misses filterPushUnion (.filter (.setOp .union true boomP nums) divergingBool)
+#guard misses projectPushUnion (.project (.setOp .union true boomP nums)
+    (.cons (.ite divergingBool (int 1) (int 2)) .nil))
+
+-- `subqueryToDepJoin` must refuse extracting an erroring scalar subquery out of
+-- an expression whose sibling can diverge.
+#guard misses subqueryToDepJoin
+    (.filter nums (.and (.eq (.scalar .errorOnMany (boomP.rename (Ren.weaken [] (.row I1)))) (int 1))
+      divergingBool))
+
+-- `depJoinFilter`, `depJoinDomain`, `depJoinProjectExprs`, `depJoinValues` must
+-- refuse mixing an erroring operand with a diverging operand.
+private def divergingRow2 : Expr P [.row (I1 ++ I1)] P.boolTy :=
+  .quant .any (divergingPlan.rename (Ren.weaken [] (.row (I1 ++ I1)))) (bool true)
+private def boomBool2 : Expr P [.row I1, .row I1] P.boolTy :=
+  .eq (boom.rename (Ren.weaken [] (.row I1) |>.lift (.row I1))) (int 1)
+private def boomExprs1 : Exprs P [.row I1] I1 :=
+  .cons (boom.rename (Ren.weaken [] (.row I1))) .nil
+private def divergingExprs2 : Exprs P [.row I1, .row I1] I1 :=
+  .cons (.ite (divergingBool.rename ((Ren.weaken [] (.row I1)).lift (.row I1))) (int 1) (int 2)) .nil
+
+#guard misses depJoinFilter
+    (.depJoin .inner nums (.filter (nums.rename (Ren.weaken [] (.row I1))) boomBool2) divergingRow2)
+#guard misses (depJoinDomain ([] : List (Constraint P)))
+    (.depJoin .inner nums (.filter (nums.rename (Ren.weaken [] (.row I1)))
+      (.eq (.var (.here .here)) (.var (.there (.here .here))) |> (.and · boomBool2))) divergingRow2)
+#guard misses depJoinProjectExprs
+    (.depJoin .inner nums (.project (boomP.rename (Ren.weaken [] (.row I1))) divergingExprs2) (bool true))
+#guard misses depJoinValues
+    (.depJoin .inner nums (.values (.cons boomExprs1 .nil)) divergingRow2)
+
+/-- Under symmetric `Outcomes.both`, `divergingPlan UNION ALL boomP` has both
+`.err` and `.diverge` as outcomes, so it is NOT equivalent to `boomP` alone
+(which only has `.err`). -/
+theorem union_diverge_err_not_equiv_err :
+    ¬ Equiv ([] : List (Constraint P)) (.setOp .union true divergingPlan boomP) boomP := by
+  intro heq
+  let M : Model P := { db := ⟨fun _ => []⟩, env := {} }
+  have hrel : eval M .nil boomP = eval M .nil (.setOp .union true divergingPlan boomP) :=
+    heq M (fun _ hc => nomatch hc) .nil
+  let r₁ : Row P I1 := .cons (some (1 : Int64)) .nil
+  have hbase : eval M .nil (vals [some 1]) = Outcomes.pure ({r₁} : Bag P I1) := by
+    simp only [vals, List.foldr, eval, evalRows, evalEs, evalE, Outcomes.both_pure_right,
+      Outcomes.bind_pure]
+    rfl
+  have hstep : (fun w : Bag P I1 => overLists w fun xs =>
+      eval M (.rel xs .nil) (.relRef .here)) = fun w => Outcomes.pure w := by
+    funext w
+    simp only [eval, Valuation.lookupRel, overLists_eq]
+  have hdiv_in : .diverge ∈ eval M .nil divergingPlan := by
+    change .diverge ∈ (evalRec true (eval M .nil (vals [some 1]))
+        (fun w => overLists w fun xs => eval M (.rel xs .nil) (.relRef .here))).bind
+        (fun res => overLists res fun xs => eval M (.rel xs .nil) (.relRef .here))
+    rw [hbase, hstep, Outcomes.bind_pure_self]
+    simp only [evalRec, Outcomes.bind_pure, ↓reduceIte, Set.mem_union, Set.mem_ofPred_eq]
+    refine Or.inr ⟨trivial, ?_⟩
+    exact ⟨fun n => (n + 1) • ({r₁} : Bag P I1), fun _ => {r₁}, one_nsmul _, rfl, fun n =>
+      ⟨Multiset.singleton_ne_zero r₁, {r₁}, rfl, succ_nsmul _ _, rfl⟩⟩
+  have hboom_ne : (eval M .nil boomP).Nonempty := eval_nonempty M .nil boomP
+  have hdiv_union : .diverge ∈ eval M .nil (.setOp .union true divergingPlan boomP) := by
+    change .diverge ∈ Outcomes.both (eval M .nil divergingPlan) (eval M .nil boomP) _
+    exact Outcomes.diverge_mem_both_left hboom_ne hdiv_in
+  rw [← hrel] at hdiv_union
+  exact Plan.terminates_sound (C := ([] : List (Constraint P))) (p := boomP) rfl M
+    (fun _ hc => nomatch hc) .nil hdiv_union
 
 end Sqlemma.Tests.M6Rewrite

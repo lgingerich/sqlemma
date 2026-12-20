@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 22;
+pub const PROTOCOL_VERSION: u64 = 23;
 
 /// A schema integrity constraint sent with a [`Request::CheckEquiv`] request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,12 +279,14 @@ pub struct ProbeTally {
     pub violated: u64,
 }
 
-/// One side of a violation: the runtime error, or the row count and a few rows. When both
-/// sides are results, each side's sample is rows it has and the other lacks.
+/// One side of a violation: the SQL runtime error, recursive-CTE fuel exhaustion, or the row count
+/// and a few rows. When both sides are results, each side's sample is rows it has and the other
+/// lacks.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Outcome {
     Error(()),
+    OutOfFuel(()),
     Rows { count: u64, sample: Vec<Vec<Value>> },
 }
 

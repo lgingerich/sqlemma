@@ -1014,23 +1014,15 @@ theorem Plan.subsetOfScan_mem {Γ : Ctx D} :
             subst hys; intro _ hz; cases hz
           | cons a as iha =>
             simp only [evalListFilter] at hys
-            obtain ⟨ra, _, rb, hrb, hr⟩ := hys
-            cases ra with
-            | err => cases rb <;> cases hr
-            | diverge => cases rb <;> cases hr
-            | ok va =>
-              cases rb with
-              | err => cases hr
-              | diverge => cases hr
-              | ok ys' =>
-                simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
-                subst hr
-                intro z hz
-                split at hz
-                · rcases List.mem_cons.mp hz with rfl | hrest
-                  · exact List.mem_cons_self
-                  · exact List.mem_cons_of_mem a (iha ys' hrb z hrest)
-                · exact List.mem_cons_of_mem a (iha ys' hrb z hz)
+            obtain ⟨va, ys', _, hrb, hr⟩ := Outcomes.ok_mem_both.mp hys
+            simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
+            subst hr
+            intro z hz
+            split at hz
+            · rcases List.mem_cons.mp hz with rfl | hrest
+              · exact List.mem_cons_self
+              · exact List.mem_cons_of_mem a (iha ys' hrb z hrest)
+            · exact List.mem_cons_of_mem a (iha ys' hrb z hz)
         rw [hyeq] at hx
         exact Multiset.mem_coe.mpr (hsub x (Multiset.mem_coe.mp hx))
       exact Plan.subsetOfScan_mem h M ρ b' hb' x hmem
@@ -1200,23 +1192,15 @@ private theorem mem_evalListMap_pair_of_pure {a b : Schema D}
   | [], _, hy, _ => nomatch hy
   | r :: rs, ms, hy, hms => by
     simp only [evalListMap] at hms
-    obtain ⟨ra, hra, rb, hrb, hr⟩ := hms
-    cases ra with
-    | err => cases rb <;> cases hr
-    | diverge => cases rb <;> cases hr
-    | ok pr =>
-      cases rb with
-      | err => cases hr
-      | diverge => cases hr
-      | ok ms' =>
-        simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
-        subst hr
-        rcases List.mem_cons.mp hy with rfl | hrest
-        · rw [hy_true, Outcomes.map_pure] at hra
-          have heq := Outcomes.ok_mem_pure.mp hra
-          subst heq
-          exact List.mem_cons_self
-        · exact List.mem_cons_of_mem pr (mem_evalListMap_pair_of_pure hy_true hrest hrb)
+    obtain ⟨pr, ms', hra, hrb, hr⟩ := Outcomes.ok_mem_both.mp hms
+    simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
+    subst hr
+    rcases List.mem_cons.mp hy with rfl | hrest
+    · rw [hy_true, Outcomes.map_pure] at hra
+      have heq := Outcomes.ok_mem_pure.mp hra
+      subst heq
+      exact List.mem_cons_self
+    · exact List.mem_cons_of_mem pr (mem_evalListMap_pair_of_pure hy_true hrest hrb)
 
 /-- When every row `x ∈ bl` matches at least one row `y ∈ br` under `p`
 (`p x y = Outcomes.pure (some true)`), `evalPerLeftRow .left` equals
@@ -1373,24 +1357,16 @@ private theorem evalListMap_pair_spec {a b : Schema D}
     exact ⟨rfl, fun _ h => nomatch h⟩
   | r :: rs, ms, hms => by
     simp only [evalListMap] at hms
-    obtain ⟨ra, hra, rb, hrb, hr⟩ := hms
-    cases ra with
-    | err => cases rb <;> cases hr
-    | diverge => cases rb <;> cases hr
-    | ok pr =>
-      cases rb with
-      | err => cases hr
-      | diverge => cases hr
-      | ok ms' =>
-        simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
-        subst hr
-        obtain ⟨v, hv, hpr⟩ := Outcomes.ok_mem_map.mp hra
-        subst hpr
-        obtain ⟨hmap, hmem⟩ := evalListMap_pair_spec hrb
-        refine ⟨congrArg (r :: ·) hmap, fun m hm => ?_⟩
-        rcases List.mem_cons.mp hm with rfl | hrest
-        · exact hv
-        · exact hmem m hrest
+    obtain ⟨pr, ms', hra, hrb, hr⟩ := Outcomes.ok_mem_both.mp hms
+    simp only [Outcomes.pure, Set.mem_singleton_iff, Outcome.ok.injEq] at hr
+    subst hr
+    obtain ⟨v, hv, hpr⟩ := Outcomes.ok_mem_map.mp hra
+    subst hpr
+    obtain ⟨hmap, hmem⟩ := evalListMap_pair_spec hrb
+    refine ⟨congrArg (r :: ·) hmap, fun m hm => ?_⟩
+    rcases List.mem_cons.mp hm with rfl | hrest
+    · exact hv
+    · exact hmem m hrest
 
 /-- Projecting `l ⋈[c] r` onto its left columns via `Multiset.map rowTakeLeft`
 equals `l ⋉[c] r` whenever `c` equates a unique key of `r` (under `C`, at
@@ -1850,9 +1826,10 @@ private theorem evalListMap_singleton_eq {α β : Type} (f : α → Outcome β) 
         · rintro rfl; exact ⟨.ok v, rfl, rfl⟩
       rw [h1, Outcomes.both_pure_left, Outcomes.bind_pure]
 
-/-- `evalListMap` on a deterministic function `fun y => {f y}` equals `{.err}`
+/-- `evalListMap` on a deterministic terminating function `fun y => {f y}` equals `{.err}`
 whenever some element in `rs` maps to `.err`. -/
-private theorem evalListMap_singleton_error {α β : Type} (f : α → Outcome β) :
+private theorem evalListMap_singleton_error {α β : Type} (f : α → Outcome β)
+    (hnd : ∀ y, f y ≠ .diverge) :
     (rs : List α) →
     (∃ y ∈ rs, f y = .err) →
     evalListMap rs (fun y => ({f y} : Outcomes β).map (y, ·)) = {.err}
@@ -1874,40 +1851,27 @@ private theorem evalListMap_singleton_error {α β : Type} (f : α → Outcome �
           simp only [evalListMap]
           refine Outcomes.both_nonempty ?_ ih (fun _ _ => ⟨.ok _, rfl⟩)
           exact ⟨(f a).map (a, ·), f a, rfl, rfl⟩
+      have hnd_rs : .diverge ∉ evalListMap rs (fun y => ({f y} : Outcomes β).map (y, ·)) := by
+        clear hfy hfz hz z h1 hne
+        induction rs with
+        | nil => exact Outcomes.diverge_not_mem_pure _
+        | cons a as ih =>
+          refine Outcomes.diverge_not_mem_both ?_ ih (fun _ _ _ _ => Outcomes.diverge_not_mem_pure _)
+          rintro ⟨r, hr, hrm⟩
+          rw [Set.mem_singleton_iff] at hr
+          cases r with
+          | diverge => exact hnd a hr.symm
+          | err => cases hrm
+          | ok _ => cases hrm
       rw [h1]
-      ext r
-      simp only [Outcomes.both, Set.mem_ofPred_eq, Set.mem_singleton_iff]
-      constructor
-      · rintro ⟨a, ha, b, _, hr⟩
-        rw [ha] at hr
-        cases b <;> exact hr
-      · rintro rfl
-        obtain ⟨b, hb⟩ := hne
-        refine ⟨.err, rfl, b, hb, ?_⟩
-        cases b <;> rfl
-    | diverge =>
-      have hz' : z ∈ rs := by
-        cases List.mem_cons.mp hz with
-        | inl heq => subst heq; rw [hfy] at hfz; cases hfz
-        | inr hmem => exact hmem
-      have ih := evalListMap_singleton_error f rs ⟨z, hz', hfz⟩
-      have h1 : (({Outcome.diverge} : Outcomes β).map (y, ·)) = {.diverge} := by
-        ext r; simp only [Outcomes.map, Set.mem_ofPred_eq, Set.mem_singleton_iff]
-        constructor
-        · rintro ⟨w, rfl, rfl⟩; rfl
-        · rintro rfl; exact ⟨.diverge, rfl, rfl⟩
-      rw [h1, ih]
-      ext r
-      simp only [Outcomes.both, Set.mem_ofPred_eq, Set.mem_singleton_iff]
-      constructor
-      · rintro ⟨a, ha, b, hb, hr⟩; rw [ha, hb] at hr; exact hr
-      · rintro rfl; exact ⟨.diverge, rfl, .err, rfl, rfl⟩
+      exact Outcomes.both_err_left hne hnd_rs _
+    | diverge => exact absurd hfy (hnd y)
     | ok v =>
       have hz' : z ∈ rs := by
         cases List.mem_cons.mp hz with
         | inl heq => subst heq; rw [hfy] at hfz; cases hfz
         | inr hmem => exact hmem
-      have ih := evalListMap_singleton_error f rs ⟨z, hz', hfz⟩
+      have ih := evalListMap_singleton_error f hnd rs ⟨z, hz', hfz⟩
       have h1 : (({Outcome.ok v} : Outcomes β).map (y, ·)) = Outcomes.pure (y, v) := by
         ext r; simp only [Outcomes.map, Outcomes.pure, Set.mem_ofPred_eq, Set.mem_singleton_iff]
         constructor
@@ -1964,7 +1928,7 @@ private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
       rw [hfn] at hr
       obtain ⟨y, hy, hfy⟩ := herr
       have hyrs : y ∈ rs := Multiset.mem_coe.mp (by rw [hrs]; exact hy)
-      rw [evalListMap_singleton_error f rs ⟨y, hyrs, hfy⟩] at hr
+      rw [evalListMap_singleton_error f hnd rs ⟨y, hyrs, hfy⟩] at hr
       simp only [Outcomes.bind, Set.mem_ofPred_eq, Set.mem_singleton_iff] at hr
       rcases hr with ⟨rfl, _⟩ | ⟨_, h⟩ | ⟨_, h, _⟩
       · rfl
@@ -1978,7 +1942,7 @@ private theorem perLeftRow_semi_anti_det {a b : Schema D} (k : DepKind)
       rw [hfn]
       obtain ⟨y, hy, hfy⟩ := herr
       have hyrs : y ∈ rs := Multiset.mem_coe.mp (by rw [hrs']; exact hy)
-      rw [evalListMap_singleton_error f rs ⟨y, hyrs, hfy⟩]
+      rw [evalListMap_singleton_error f hnd rs ⟨y, hyrs, hfy⟩]
       exact .inl ⟨rfl, rfl⟩
   · have hok : ∀ y ∈ br, ∃ v, f y = .ok v := by
       intro y hy
@@ -2092,7 +2056,11 @@ private theorem both_bind_right_eq {α β γ δ : Type} {rx : Outcomes α} {ry :
     · exact ⟨ra, hra, .diverge, hydiv, by cases ra <;> exact hr⟩
     · refine ⟨ra, hra, .ok b, hb, ?_⟩
       cases ra with
-      | err => cases rb' <;> exact hr
+      | err =>
+        cases rb' with
+        | err => exact absurd hb' (herr b)
+        | diverge => exact absurd hb' (hdiv b)
+        | ok _ => exact hr
       | diverge =>
         cases rb' with
         | err => exact absurd hb' (herr b)
@@ -2306,7 +2274,7 @@ theorem evalE_get_of_evalEs_pure [LawfulDialect D] (M : Model D) {Γ : Ctx D}
           | .ok a, .ok b => z ∈ Outcomes.pure (HList.cons a b)
           | .err, _ | _, .err => z = .err
           | .diverge, _ | _, .diverge => z = .diverge) → z ∈ Outcomes.pure (HList.cons v vs) := by
-        intro z hz; rw [← h]; exact ⟨r, hr, r', hr', by cases r <;> cases r' <;> exact hz⟩
+        intro z hz; rw [← h]; exact ⟨r, hr, r', hr', by cases r <;> cases r' <;> first | exact hz | exact Or.inl hz⟩
       cases r with
       | err =>
         have := hmem .err (by cases r' <;> rfl)
@@ -3402,90 +3370,6 @@ private theorem evalPerLeftRow_anti_pure {a b : Schema D} (bl : Bag D a) (br : B
   congr 1
   rw [Multiset.filter_eq_bind, Multiset.bind]
 
-/-- Pure `Outcomes.both` reassociation swapping the outer two operands. -/
-private theorem both_pure_reassoc {α β γ δ ε ζ : Type}
-    (ox : Outcomes α) (oy : Outcomes β) (oz : Outcomes γ)
-    (f₁ : α → β → δ) (g₁ : δ → γ → ζ) (f₂ : α → γ → ε) (g₂ : ε → β → ζ)
-    (heq : ∀ a b c, g₁ (f₁ a b) c = g₂ (f₂ a c) b) :
-    Outcomes.both (Outcomes.both ox oy fun a b => Outcomes.pure (f₁ a b)) oz
-      (fun d c => Outcomes.pure (g₁ d c)) =
-    Outcomes.both (Outcomes.both ox oz fun a c => Outcomes.pure (f₂ a c)) oy
-      (fun e b => Outcomes.pure (g₂ e b)) := by
-  ext r
-  constructor
-  · rintro ⟨rxy, ⟨rx, hrx, ry, hry, h1⟩, rz, hrz, h2⟩
-    cases rx with
-    | err =>
-      cases ry <;> cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-        exact ⟨.err, ⟨.err, hrx, _, hrz, rfl⟩, _, hry, h2⟩
-    | diverge =>
-      cases ry with
-      | err => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨_, ⟨.diverge, hrx, _, hrz, rfl⟩, .err, hry, h2⟩
-      | diverge => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨_, ⟨.diverge, hrx, _, hrz, rfl⟩, .diverge, hry, h2⟩
-      | ok b => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨_, ⟨.diverge, hrx, _, hrz, rfl⟩, .ok b, hry, h2⟩
-    | ok a =>
-      cases ry with
-      | err =>
-        simp only at h1; subst h1
-        cases rz with
-        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hrz, rfl⟩, .err, hry, h2⟩
-        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, .err, hry, h2⟩
-        | ok c => simp only at h2; exact ⟨.ok (f₂ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, .err, hry, h2⟩
-      | diverge =>
-        simp only at h1; subst h1
-        cases rz with
-        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hrz, rfl⟩, .diverge, hry, h2⟩
-        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, .diverge, hry, h2⟩
-        | ok c => simp only at h2; exact ⟨.ok (f₂ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, .diverge, hry, h2⟩
-      | ok b =>
-        simp only at h1; subst h1
-        cases rz with
-        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hrz, rfl⟩, .ok b, hry, h2⟩
-        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, .ok b, hry, h2⟩
-        | ok c =>
-          simp only at h2
-          refine ⟨.ok (f₂ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, .ok b, hry, ?_⟩
-          simp only [← heq a b c]; exact h2
-  · rintro ⟨rxz, ⟨rx, hrx, rz, hrz, h1⟩, ry, hry, h2⟩
-    cases rx with
-    | err =>
-      cases rz <;> cases ry <;> simp only at h1 h2 <;> subst h1 <;>
-        exact ⟨.err, ⟨.err, hrx, _, hry, rfl⟩, _, hrz, h2⟩
-    | diverge =>
-      cases rz with
-      | err => cases ry <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨_, ⟨.diverge, hrx, _, hry, rfl⟩, .err, hrz, h2⟩
-      | diverge => cases ry <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨_, ⟨.diverge, hrx, _, hry, rfl⟩, .diverge, hrz, h2⟩
-      | ok c => cases ry <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨_, ⟨.diverge, hrx, _, hry, rfl⟩, .ok c, hrz, h2⟩
-    | ok a =>
-      cases rz with
-      | err =>
-        simp only at h1; subst h1
-        cases ry with
-        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hry, rfl⟩, .err, hrz, h2⟩
-        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hry, rfl⟩, .err, hrz, h2⟩
-        | ok b => simp only at h2; exact ⟨.ok (f₁ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .err, hrz, h2⟩
-      | diverge =>
-        simp only at h1; subst h1
-        cases ry with
-        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hry, rfl⟩, .diverge, hrz, h2⟩
-        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hry, rfl⟩, .diverge, hrz, h2⟩
-        | ok b => simp only at h2; exact ⟨.ok (f₁ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .diverge, hrz, h2⟩
-      | ok c =>
-        simp only at h1; subst h1
-        cases ry with
-        | err => simp only at h2; exact ⟨.err, ⟨.ok a, hrx, .err, hry, rfl⟩, .ok c, hrz, h2⟩
-        | diverge => simp only at h2; exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hry, rfl⟩, .ok c, hrz, h2⟩
-        | ok b =>
-          simp only at h2
-          refine ⟨.ok (f₁ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .ok c, hrz, ?_⟩
-          simp only [heq a b c]; exact h2
-
 /-- Pure `Outcomes.both` associativity `ox × (oy × oz) = (ox × oy) × oz`. -/
 private theorem both_pure_assoc_rl {α β γ δ ε ζ : Type}
     (ox : Outcomes α) (oy : Outcomes β) (oz : Outcomes γ)
@@ -3495,67 +3379,42 @@ private theorem both_pure_assoc_rl {α β γ δ ε ζ : Type}
       (fun a d => Outcomes.pure (g₁ a d)) =
     Outcomes.both (Outcomes.both ox oy fun a b => Outcomes.pure (f₂ a b)) oz
       (fun e c => Outcomes.pure (g₂ e c)) := by
-  ext r
-  constructor
-  · rintro ⟨rx, hrx, ryz, ⟨ry, hry, rz, hrz, h1⟩, h2⟩
-    cases rx with
-    | err =>
-      cases ry <;> cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-        exact ⟨.err, ⟨.err, hrx, _, hry, rfl⟩, _, hrz, h2⟩
-    | diverge =>
-      cases ry <;> cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-        exact ⟨_, ⟨.diverge, hrx, _, hry, rfl⟩, _, hrz, h2⟩
-    | ok a =>
-      cases ry with
-      | err =>
-        cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.err, ⟨.ok a, hrx, .err, hry, rfl⟩, _, hrz, h2⟩
-      | diverge =>
-        cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.diverge, ⟨.ok a, hrx, .diverge, hry, rfl⟩, _, hrz, h2⟩
-      | ok b =>
-        cases rz with
-        | err => simp only at h1; subst h1; simp only at h2
-                 exact ⟨.ok (f₂ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .err, hrz, h2⟩
-        | diverge => simp only at h1; subst h1; simp only at h2
-                     exact ⟨.ok (f₂ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .diverge, hrz, h2⟩
-        | ok c =>
-          simp only at h1; subst h1; simp only at h2
-          refine ⟨.ok (f₂ a b), ⟨.ok a, hrx, .ok b, hry, rfl⟩, .ok c, hrz, ?_⟩
-          simp only [← heq a b c]; exact h2
-  · rintro ⟨rxy, ⟨rx, hrx, ry, hry, h1⟩, rz, hrz, h2⟩
-    cases rx with
-    | err =>
-      cases ry with
-      | err => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.err, hrx, _, ⟨.err, hry, _, hrz, rfl⟩, h2⟩
-      | diverge => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.err, hrx, _, ⟨.diverge, hry, _, hrz, rfl⟩, h2⟩
-      | ok b => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.err, hrx, _, ⟨.ok b, hry, _, hrz, rfl⟩, h2⟩
-    | diverge =>
-      cases ry with
-      | err => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.diverge, hrx, _, ⟨.err, hry, _, hrz, rfl⟩, h2⟩
-      | diverge => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.diverge, hrx, _, ⟨.diverge, hry, _, hrz, rfl⟩, h2⟩
-      | ok b => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.diverge, hrx, _, ⟨.ok b, hry, _, hrz, rfl⟩, h2⟩
-    | ok a =>
-      cases ry with
-      | err => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.ok a, hrx, _, ⟨.err, hry, _, hrz, rfl⟩, h2⟩
-      | diverge => cases rz <;> simp only at h1 h2 <;> subst h1 <;>
-          exact ⟨.ok a, hrx, _, ⟨.diverge, hry, _, hrz, rfl⟩, h2⟩
-      | ok b =>
-        simp only at h1; subst h1
-        cases rz with
-        | err => simp only at h2; exact ⟨.ok a, hrx, .err, ⟨.ok b, hry, .err, hrz, rfl⟩, h2⟩
-        | diverge => simp only at h2; exact ⟨.ok a, hrx, .diverge, ⟨.ok b, hry, .diverge, hrz, rfl⟩, h2⟩
-        | ok c =>
-          simp only at h2
-          refine ⟨.ok a, hrx, .ok (f₁ b c), ⟨.ok b, hry, .ok c, hrz, rfl⟩, ?_⟩
-          simp only [heq a b c]; exact h2
+  by_cases hox : ox.Nonempty
+  · by_cases hoy : oy.Nonempty
+    · by_cases hoz : oz.Nonempty
+      · exact (Outcomes.Rel.both_assoc_left (g := .equiv) hox hoy hoz
+          (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
+          (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+          (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
+          (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+          (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
+          (fun a b c => by simp only [Outcomes.Rel, Outcomes.bind_pure, heq a b c])).symm
+      · rw [Set.not_nonempty_iff_eq_empty.mp hoz]
+        ext r; constructor
+        · rintro ⟨_, _, _, ⟨_, _, _, h, _⟩, _⟩; exact h.elim
+        · rintro ⟨_, _, _, h, _⟩; exact h.elim
+    · rw [Set.not_nonempty_iff_eq_empty.mp hoy]
+      ext r; constructor
+      · rintro ⟨_, _, _, ⟨_, h, _⟩, _⟩; exact h.elim
+      · rintro ⟨_, ⟨_, _, _, h, _⟩, _⟩; exact h.elim
+  · rw [Set.not_nonempty_iff_eq_empty.mp hox]
+    ext r; constructor
+    · rintro ⟨_, h, _⟩; exact h.elim
+    · rintro ⟨_, ⟨_, h, _⟩, _⟩; exact h.elim
+
+/-- Pure `Outcomes.both` reassociation swapping the outer two operands. -/
+private theorem both_pure_reassoc {α β γ δ ε ζ : Type}
+    (ox : Outcomes α) (oy : Outcomes β) (oz : Outcomes γ)
+    (f₁ : α → β → δ) (g₁ : δ → γ → ζ) (f₂ : α → γ → ε) (g₂ : ε → β → ζ)
+    (heq : ∀ a b c, g₁ (f₁ a b) c = g₂ (f₂ a c) b) :
+    Outcomes.both (Outcomes.both ox oy fun a b => Outcomes.pure (f₁ a b)) oz
+      (fun d c => Outcomes.pure (g₁ d c)) =
+    Outcomes.both (Outcomes.both ox oz fun a c => Outcomes.pure (f₂ a c)) oy
+      (fun e b => Outcomes.pure (g₂ e b)) := by
+  rw [← both_pure_assoc_rl ox oy oz Prod.mk (fun a bc => g₁ (f₁ a bc.1) bc.2) f₁ g₁ (fun _ _ _ => rfl)]
+  rw [Outcomes.both_comm oy oz (fun b c => Outcomes.pure (b, c))]
+  exact both_pure_assoc_rl ox oz oy (fun c b => (b, c)) (fun a bc => g₁ (f₁ a bc.1) bc.2) f₂ g₂
+    (fun a c b => heq a b c)
 
 /-- Pure bag filter over `Outcomes.pure`. -/
 private theorem evalBagFilter_pure {α : Type} (b : Multiset α) (p : α → Option Bool) :

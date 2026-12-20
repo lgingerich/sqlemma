@@ -74,7 +74,7 @@ theorem evalBagFilter_and_removeErr {α : Type} (b : Multiset α)
   have hne₂ : ∀ x ∈ b, .err ∉ p₂ x := fun x hx herr => hne <|
     error_mem_evalBagFilter_of_mem
       (fun y => Outcomes.both_nonempty (hp₁ y) (hp₂ y) fun _ _ => ⟨_, rfl⟩) hx
-      (let ⟨r₁, hr₁⟩ := hp₁ x; ⟨r₁, hr₁, .err, herr, by cases r₁ <;> rfl⟩)
+      (let ⟨r₁, hr₁⟩ := hp₁ x; ⟨r₁, hr₁, .err, herr, by cases r₁ <;> first | rfl | exact Or.inl rfl⟩)
   rw [evalBagFilter_and b hp₁ hp₂ hne₂ hnd₂]
 
 /-- Splitting `σ[a ∧ b](p)` into `σ[b](σ[a](p))` is an error-removing refinement
@@ -178,28 +178,47 @@ theorem filter_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s
 
 /-- Pushing a filter into both inputs of a `UNION ALL`,
 `σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)`, is an equivalence (`Equiv`) when `e` is
-error-free or both branches terminate (`SPEC.md` §6.5). -/
+error-free and terminating, both branches are error-free and terminating, or
+both branches and `e` all terminate (`SPEC.md` §6.5). -/
 theorem filter_push_union [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {s : Schema D}
     (l r : Plan D Γ s) (e : Expr D (.row s :: Γ) D.boolTy)
-    (hcond : Expr.ErrorFree C e ∨ (Plan.Terminates C l ∧ Plan.Terminates C r)) :
+    (hcond : (Expr.ErrorFree C e ∧ Expr.Terminates C e) ∨
+      (Plan.ErrorFree C l ∧ Plan.Terminates C l ∧ Plan.ErrorFree C r ∧ Plan.Terminates C r) ∨
+      (Plan.Terminates C l ∧ Plan.Terminates C r ∧ Expr.Terminates C e)) :
     Equiv C (.filter (.setOp .union true l r) e) (.setOp .union true (.filter l e) (.filter r e)) := by
   intro M hM ρ
   have hF : ∀ b : Bag D s, (evalBagFilter b fun x => (evalE M (.row x ρ) e).map truthOf).Nonempty :=
     fun b => evalBagFilter_nonempty b fun x => evalE_map_truthOf_nonempty M (.row x ρ) e
-  have hL : .diverge ∈ eval M ρ l → ∀ br, .ok br ∈ eval M ρ r →
+  have hLd : .diverge ∈ eval M ρ l → ∀ br, .ok br ∈ eval M ρ r →
       .err ∉ evalBagFilter br fun x => (evalE M (.row x ρ) e).map truthOf := by
     intro hdl _ _
-    rcases hcond with hef | ⟨htl, _⟩
+    rcases hcond with ⟨hef, _⟩ | ⟨_, htl, _, _⟩ | ⟨htl, _, _⟩
     · exact error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (hef M hM (.row x ρ))
     · exact absurd hdl (htl M hM ρ)
-  have hR : .diverge ∈ eval M ρ r → ∀ bl, .ok bl ∈ eval M ρ l →
+    · exact absurd hdl (htl M hM ρ)
+  have hLe : .err ∈ eval M ρ l → ∀ br, .ok br ∈ eval M ρ r →
+      .diverge ∉ evalBagFilter br fun x => (evalE M (.row x ρ) e).map truthOf := by
+    intro hel _ _
+    rcases hcond with ⟨_, het⟩ | ⟨hlef, _, _, _⟩ | ⟨_, _, het⟩
+    · exact diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ))
+    · exact absurd hel (hlef M hM ρ)
+    · exact diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ))
+  have hRd : .diverge ∈ eval M ρ r → ∀ bl, .ok bl ∈ eval M ρ l →
       .err ∉ evalBagFilter bl fun x => (evalE M (.row x ρ) e).map truthOf := by
     intro hdr _ _
-    rcases hcond with hef | ⟨_, htr⟩
+    rcases hcond with ⟨hef, _⟩ | ⟨_, _, _, htr⟩ | ⟨_, htr, _⟩
     · exact error_not_mem_evalBagFilter fun x => error_not_mem_map_truthOf (hef M hM (.row x ρ))
     · exact absurd hdr (htr M hM ρ)
+    · exact absurd hdr (htr M hM ρ)
+  have hRe : .err ∈ eval M ρ r → ∀ bl, .ok bl ∈ eval M ρ l →
+      .diverge ∉ evalBagFilter bl fun x => (evalE M (.row x ρ) e).map truthOf := by
+    intro her _ _
+    rcases hcond with ⟨_, het⟩ | ⟨_, _, href, _⟩ | ⟨_, _, het⟩
+    · exact diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ))
+    · exact absurd her (href M hM ρ)
+    · exact diverge_not_mem_evalBagFilter fun x => diverge_not_mem_map_truthOf (het M hM (.row x ρ))
   simp only [Outcomes.Rel, eval, ↓reduceIte, Outcomes.bind_both, Outcomes.bind_pure,
-    Outcomes.both_bind_bind _ (eval_nonempty M ρ r) hF hF hL hR]
+    Outcomes.both_bind_bind _ hF hF hLd hLe hRd hRe]
   congr 1; funext bl br
   exact (evalBagFilter_add bl br fun x => evalE_map_truthOf_nonempty M (.row x ρ) e).symm
 
@@ -305,8 +324,14 @@ theorem filterPushUnion_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : 
   · rename_i l r e
     obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
     simp only [Bool.or_eq_true, Bool.and_eq_true] at hcond
-    exact filter_push_union l r e (hcond.imp Expr.errorFree_sound fun ⟨hl, hr⟩ =>
-      ⟨Plan.terminates_sound hl, Plan.terminates_sound hr⟩)
+    rcases hcond with (hef | ⟨hlef, href⟩) | ⟨⟨hlt, hrt⟩, het⟩
+    · exact filter_push_union l r e (Or.inl ⟨Expr.errorFree_sound hef,
+        Expr.terminates_sound (e.errorFree_terminates hef)⟩)
+    · exact filter_push_union l r e (Or.inr (Or.inl ⟨Plan.errorFree_sound hlef,
+        Plan.terminates_sound (l.errorFree_terminates hlef), Plan.errorFree_sound href,
+        Plan.terminates_sound (r.errorFree_terminates href)⟩))
+    · exact filter_push_union l r e (Or.inr (Or.inr ⟨Plan.terminates_sound hlt,
+        Plan.terminates_sound hrt, Expr.terminates_sound het⟩))
   · cases h
 
 /-! ## Non-vacuity examples -/
@@ -377,7 +402,7 @@ example [LawfulDialect D] (t : Table D) :
       (.setOp .union true (.filter (.scan t) trueIsNull)
         (.filter (.filter (.scan t) (.not trueIsNull)) trueIsNull)) :=
   filter_push_union (.scan t) (.filter (.scan t) (.not trueIsNull)) trueIsNull
-    (Or.inl (Expr.errorFree_sound rfl))
+    (Or.inl ⟨Expr.errorFree_sound rfl, Expr.terminates_sound rfl⟩)
 
 /-- Concrete example (M7.1): `filter_split_equiv` on an error-free opaque UDF predicate. -/
 example [LawfulDialect D] (u : D.Ty) (a : Expr D [.row [u]] D.boolTy) :

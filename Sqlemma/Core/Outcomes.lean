@@ -132,7 +132,11 @@ theorem diverge_not_mem_both {α β γ : Type} {ox : Outcomes α} {oy : Outcomes
     .diverge ∉ Outcomes.both ox oy g := by
   rintro ⟨rx, hrx, ry, hry, hm⟩
   cases rx with
-  | err => cases ry <;> cases hm
+  | err =>
+    cases ry with
+    | diverge => exact hoy hry
+    | err => cases hm
+    | ok _ => cases hm
   | diverge => exact hox hrx
   | ok a =>
     cases ry with
@@ -146,7 +150,7 @@ theorem error_mem_both_left {α β γ : Type} {ox : Outcomes α} {oy : Outcomes 
     {g : α → β → Outcomes γ} (hoy : oy.Nonempty) (h : .err ∈ ox) :
     .err ∈ Outcomes.both ox oy g := by
   obtain ⟨ry, hry⟩ := hoy
-  exact ⟨.err, h, ry, hry, by cases ry <;> rfl⟩
+  exact ⟨.err, h, ry, hry, by cases ry <;> first | rfl | exact Or.inl rfl⟩
 
 /-- An error of the right operand of a strict binary combination is an error of
 the combination. -/
@@ -154,7 +158,23 @@ theorem error_mem_both_right {α β γ : Type} {ox : Outcomes α} {oy : Outcomes
     {g : α → β → Outcomes γ} (hox : ox.Nonempty) (h : .err ∈ oy) :
     .err ∈ Outcomes.both ox oy g := by
   obtain ⟨rx, hrx⟩ := hox
-  exact ⟨rx, hrx, .err, h, by cases rx <;> rfl⟩
+  exact ⟨rx, hrx, .err, h, by cases rx <;> first | rfl | exact Or.inl rfl⟩
+
+/-- Divergence of the left operand of a strict binary combination is divergence
+of the combination. -/
+theorem diverge_mem_both_left {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β}
+    {g : α → β → Outcomes γ} (hoy : oy.Nonempty) (h : .diverge ∈ ox) :
+    .diverge ∈ Outcomes.both ox oy g := by
+  obtain ⟨ry, hry⟩ := hoy
+  exact ⟨.diverge, h, ry, hry, by cases ry <;> first | rfl | exact Or.inr rfl⟩
+
+/-- Divergence of the right operand of a strict binary combination is divergence
+of the combination. -/
+theorem diverge_mem_both_right {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β}
+    {g : α → β → Outcomes γ} (hox : ox.Nonempty) (h : .diverge ∈ oy) :
+    .diverge ∈ Outcomes.both ox oy g := by
+  obtain ⟨rx, hrx⟩ := hox
+  exact ⟨rx, hrx, .diverge, h, by cases rx <;> first | rfl | exact Or.inr rfl⟩
 
 /-- The value of a single successful outcome is the one it holds. -/
 theorem ok_mem_pure {α : Type} {a b : α} : .ok b ∈ Outcomes.pure a ↔ b = a := by
@@ -191,8 +211,8 @@ theorem ok_mem_both {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β}
   constructor
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     cases rx with
-    | err => cases ry <;> cases hm
-    | diverge => cases ry <;> cases hm
+    | err => cases ry <;> (rcases hm with h | h <;> cases h)
+    | diverge => cases ry <;> (rcases hm with h | h <;> cases h)
     | ok a =>
       cases ry with
       | err => cases hm
@@ -347,14 +367,26 @@ theorem map_both (ox : Outcomes α) (oy : Outcomes β)
   constructor
   · rintro ⟨r₀, ⟨rx, hrx, ry, hry, hm⟩, rfl⟩
     refine ⟨rx, hrx, ry, hry, ?_⟩
-    cases rx <;> cases ry <;> first | (rw [hm]; rfl) | exact ⟨r₀, hm, rfl⟩
+    cases rx <;> cases ry <;> first
+      | (rw [hm]; rfl)
+      | (rcases hm with rfl | rfl <;> [exact Or.inl rfl; exact Or.inr rfl])
+      | exact ⟨r₀, hm, rfl⟩
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     cases rx with
     | err =>
-      cases ry <;> (rw [hm]; exact ⟨.err, ⟨.err, hrx, _, hry, rfl⟩, rfl⟩)
+      cases ry with
+      | diverge =>
+        rcases hm with rfl | rfl
+        · exact ⟨.err, ⟨.err, hrx, .diverge, hry, Or.inl rfl⟩, rfl⟩
+        · exact ⟨.diverge, ⟨.err, hrx, .diverge, hry, Or.inr rfl⟩, rfl⟩
+      | err => rw [hm]; exact ⟨.err, ⟨.err, hrx, .err, hry, rfl⟩, rfl⟩
+      | ok b => rw [hm]; exact ⟨.err, ⟨.err, hrx, .ok b, hry, rfl⟩, rfl⟩
     | diverge =>
       cases ry with
-      | err => rw [hm]; exact ⟨.err, ⟨.diverge, hrx, .err, hry, rfl⟩, rfl⟩
+      | err =>
+        rcases hm with rfl | rfl
+        · exact ⟨.err, ⟨.diverge, hrx, .err, hry, Or.inl rfl⟩, rfl⟩
+        · exact ⟨.diverge, ⟨.diverge, hrx, .err, hry, Or.inr rfl⟩, rfl⟩
       | ok b => rw [hm]; exact ⟨.diverge, ⟨.diverge, hrx, .ok b, hry, rfl⟩, rfl⟩
       | diverge => rw [hm]; exact ⟨.diverge, ⟨.diverge, hrx, .diverge, hry, rfl⟩, rfl⟩
     | ok a =>
@@ -396,65 +428,91 @@ theorem both_nested_swap {α β γ : Type} (ox : Outcomes α) (oy : Outcomes β)
     rcases hr with ⟨rx, hrx, ryz, ⟨ry, hry, rz, hrz, h1⟩, h2⟩
     cases rx with
     | err =>
-      refine ⟨ry, hry, .err, ⟨.err, hrx, rz, hrz, by cases rz <;> rfl⟩, ?_⟩
-      cases ry <;> exact h2
-    | diverge =>
       cases ry with
       | err =>
-        rw [h1] at h2
-        exact ⟨.err, hry, match rz with | .err => .err | _ => .diverge,
-          ⟨.diverge, hrx, rz, hrz, by cases rz <;> rfl⟩, by cases rz <;> exact h2⟩
+        cases rz with
+        | err => subst h1; exact ⟨.err, hry, .err, ⟨.err, hrx, .err, hrz, rfl⟩, h2⟩
+        | diverge =>
+          rcases h1 with rfl | rfl
+          · exact ⟨.err, hry, .err, ⟨.err, hrx, .diverge, hrz, Or.inl rfl⟩, h2⟩
+          · exact ⟨.err, hry, .diverge, ⟨.err, hrx, .diverge, hrz, Or.inr rfl⟩, h2⟩
+        | ok c => subst h1; exact ⟨.err, hry, .err, ⟨.err, hrx, .ok c, hrz, rfl⟩, h2⟩
       | diverge =>
         cases rz with
         | err =>
-          rw [h1] at h2
-          exact ⟨.diverge, hry, .err, ⟨.diverge, hrx, .err, hrz, rfl⟩, h2⟩
-        | ok c =>
-          rw [h1] at h2
-          exact ⟨.diverge, hry, .diverge, ⟨.diverge, hrx, .ok c, hrz, rfl⟩, h2⟩
+          rcases h1 with rfl | rfl
+          · exact ⟨.diverge, hry, .err, ⟨.err, hrx, .err, hrz, rfl⟩, Or.inl h2⟩
+          · exact ⟨.diverge, hry, .err, ⟨.err, hrx, .err, hrz, rfl⟩, h2⟩
         | diverge =>
-          rw [h1] at h2
-          exact ⟨.diverge, hry, .diverge, ⟨.diverge, hrx, .diverge, hrz, rfl⟩, h2⟩
+          subst h1
+          rcases h2 with rfl | rfl
+          · exact ⟨.diverge, hry, .err, ⟨.err, hrx, .diverge, hrz, Or.inl rfl⟩, Or.inl rfl⟩
+          · exact ⟨.diverge, hry, .diverge, ⟨.err, hrx, .diverge, hrz, Or.inr rfl⟩, rfl⟩
+        | ok c =>
+          subst h1
+          exact ⟨.diverge, hry, .err, ⟨.err, hrx, .ok c, hrz, rfl⟩, h2⟩
+      | ok b =>
+        cases rz with
+        | err => subst h1; exact ⟨.ok b, hry, .err, ⟨.err, hrx, .err, hrz, rfl⟩, h2⟩
+        | diverge =>
+          subst h1
+          exact ⟨.ok b, hry, r, ⟨.err, hrx, .diverge, hrz, h2⟩, by rcases h2 with rfl | rfl <;> rfl⟩
+        | ok c =>
+          change ryz = .ok (g₂ b c) at h1; subst h1
+          exact ⟨.ok b, hry, .err, ⟨.err, hrx, .ok c, hrz, rfl⟩, h2⟩
+    | diverge =>
+      cases ry with
+      | err =>
+        cases rz with
+        | err => subst h1; exact ⟨.err, hry, .diverge, ⟨.diverge, hrx, .err, hrz, Or.inr rfl⟩, h2⟩
+        | diverge =>
+          rcases h1 with rfl | rfl
+          · exact ⟨.err, hry, .diverge, ⟨.diverge, hrx, .diverge, hrz, rfl⟩, h2⟩
+          · exact ⟨.err, hry, .diverge, ⟨.diverge, hrx, .diverge, hrz, rfl⟩, Or.inr h2⟩
+        | ok c => subst h1; exact ⟨.err, hry, .diverge, ⟨.diverge, hrx, .ok c, hrz, rfl⟩, h2⟩
+      | diverge =>
+        cases rz with
+        | err =>
+          rcases h1 with rfl | rfl
+          · exact ⟨.diverge, hry, .err, ⟨.diverge, hrx, .err, hrz, Or.inl rfl⟩, h2⟩
+          · exact ⟨.diverge, hry, .diverge, ⟨.diverge, hrx, .err, hrz, Or.inr rfl⟩, h2⟩
+        | ok c => subst h1; exact ⟨.diverge, hry, .diverge, ⟨.diverge, hrx, .ok c, hrz, rfl⟩, h2⟩
+        | diverge => subst h1; exact ⟨.diverge, hry, .diverge, ⟨.diverge, hrx, .diverge, hrz, rfl⟩, h2⟩
       | ok b =>
         cases rz with
         | err =>
-          rw [h1] at h2
-          exact ⟨.ok b, hry, .err, ⟨.diverge, hrx, .err, hrz, rfl⟩, h2⟩
+          subst h1
+          exact ⟨.ok b, hry, r, ⟨.diverge, hrx, .err, hrz, h2⟩, by rcases h2 with rfl | rfl <;> rfl⟩
         | ok c =>
-          rw [h1] at h2
+          change ryz = .ok (g₂ b c) at h1; subst h1
           exact ⟨.ok b, hry, .diverge, ⟨.diverge, hrx, .ok c, hrz, rfl⟩, h2⟩
         | diverge =>
-          rw [h1] at h2
+          subst h1
           exact ⟨.ok b, hry, .diverge, ⟨.diverge, hrx, .diverge, hrz, rfl⟩, h2⟩
     | ok a =>
       cases ry with
       | err =>
-        rw [h1] at h2
         cases rz with
-        | err => exact ⟨.err, hry, .err, ⟨.ok a, hrx, .err, hrz, rfl⟩, h2⟩
-        | diverge => exact ⟨.err, hry, .diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, h2⟩
-        | ok c => exact ⟨.err, hry, .ok (g₁ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, h2⟩
+        | err => subst h1; exact ⟨.err, hry, .err, ⟨.ok a, hrx, .err, hrz, rfl⟩, h2⟩
+        | diverge =>
+          rcases h1 with rfl | rfl
+          · exact ⟨.err, hry, .diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, Or.inl h2⟩
+          · exact ⟨.err, hry, .diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, Or.inr h2⟩
+        | ok c => subst h1; exact ⟨.err, hry, .ok (g₁ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, h2⟩
       | diverge =>
         cases rz with
         | err =>
-          rw [h1] at h2
-          exact ⟨.diverge, hry, .err, ⟨.ok a, hrx, .err, hrz, rfl⟩, h2⟩
-        | diverge =>
-          rw [h1] at h2
-          exact ⟨.diverge, hry, .diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, h2⟩
-        | ok c =>
-          rw [h1] at h2
-          exact ⟨.diverge, hry, .ok (g₁ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, h2⟩
+          rcases h1 with rfl | rfl
+          · exact ⟨.diverge, hry, .err, ⟨.ok a, hrx, .err, hrz, rfl⟩, Or.inl h2⟩
+          · exact ⟨.diverge, hry, .err, ⟨.ok a, hrx, .err, hrz, rfl⟩, Or.inr h2⟩
+        | diverge => subst h1; exact ⟨.diverge, hry, .diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, h2⟩
+        | ok c => subst h1; exact ⟨.diverge, hry, .ok (g₁ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, h2⟩
       | ok b =>
         cases rz with
-        | err =>
-          rw [h1] at h2
-          exact ⟨.ok b, hry, .err, ⟨.ok a, hrx, .err, hrz, rfl⟩, h2⟩
-        | diverge =>
-          rw [h1] at h2
-          exact ⟨.ok b, hry, .diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, h2⟩
+        | err => subst h1; exact ⟨.ok b, hry, .err, ⟨.ok a, hrx, .err, hrz, rfl⟩, h2⟩
+        | diverge => subst h1; exact ⟨.ok b, hry, .diverge, ⟨.ok a, hrx, .diverge, hrz, rfl⟩, h2⟩
         | ok c =>
-          rw [h1] at h2
+          change ryz = .ok (g₂ b c) at h1; subst h1
           refine ⟨.ok b, hry, .ok (g₁ a c), ⟨.ok a, hrx, .ok c, hrz, rfl⟩, ?_⟩
           simp only [Outcomes.pure, Set.mem_singleton_iff] at h2 ⊢
           rw [h2, hc a b c]
@@ -560,10 +618,14 @@ theorem both_self (ox : Outcomes α) (f : α → α → α)
   constructor
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     cases rx with
-    | err => cases ry <;> (cases hm; exact hrx)
+    | err =>
+      cases ry with
+      | diverge => rcases hm with rfl | rfl <;> assumption
+      | err => cases hm; exact hrx
+      | ok _ => cases hm; exact hrx
     | diverge =>
       cases ry with
-      | err => cases hm; exact hry
+      | err => rcases hm with rfl | rfl <;> assumption
       | diverge => cases hm; exact hrx
       | ok _ => cases hm; exact hrx
     | ok x =>
@@ -624,18 +686,29 @@ theorem bind_both {α β γ δ : Type} (ox : Outcomes α) (oy : Outcomes β) (g 
   constructor
   · rintro (⟨rfl, rx, hrx, ry, hry, hm⟩ | ⟨rfl, rx, hrx, ry, hry, hm⟩ | ⟨c, ⟨rx, hrx, ry, hry, hm⟩, hr⟩)
     · refine ⟨rx, hrx, ry, hry, ?_⟩
-      cases rx <;> cases ry <;> first | rfl | cases hm | exact Or.inl ⟨rfl, hm⟩
+      cases rx <;> cases ry <;> first | rfl | exact Or.inl rfl | cases hm | exact Or.inl ⟨rfl, hm⟩
     · refine ⟨rx, hrx, ry, hry, ?_⟩
-      cases rx <;> cases ry <;> first | rfl | cases hm | exact Or.inr (Or.inl ⟨rfl, hm⟩)
+      cases rx <;> cases ry <;> first | rfl | exact Or.inr rfl | cases hm | exact Or.inr (Or.inl ⟨rfl, hm⟩)
     · refine ⟨rx, hrx, ry, hry, ?_⟩
-      cases rx <;> cases ry <;> first | cases hm | exact Or.inr (Or.inr ⟨c, hm, hr⟩)
+      cases rx <;> cases ry <;> first
+        | (rcases hm with h' | h' <;> cases h')
+        | exact Or.inr (Or.inr ⟨c, hm, hr⟩)
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     cases rx with
     | err =>
-      cases ry <;> (subst hm; exact Or.inl ⟨rfl, .err, hrx, _, hry, rfl⟩)
+      cases ry with
+      | diverge =>
+        rcases hm with rfl | rfl
+        · exact Or.inl ⟨rfl, .err, hrx, .diverge, hry, Or.inl rfl⟩
+        · exact Or.inr (Or.inl ⟨rfl, .err, hrx, .diverge, hry, Or.inr rfl⟩)
+      | err => subst hm; exact Or.inl ⟨rfl, .err, hrx, .err, hry, rfl⟩
+      | ok b => subst hm; exact Or.inl ⟨rfl, .err, hrx, .ok b, hry, rfl⟩
     | diverge =>
       cases ry with
-      | err => subst hm; exact Or.inl ⟨rfl, .diverge, hrx, .err, hry, rfl⟩
+      | err =>
+        rcases hm with rfl | rfl
+        · exact Or.inl ⟨rfl, .diverge, hrx, .err, hry, Or.inl rfl⟩
+        · exact Or.inr (Or.inl ⟨rfl, .diverge, hrx, .err, hry, Or.inr rfl⟩)
       | ok b => subst hm; exact Or.inr (Or.inl ⟨rfl, .diverge, hrx, .ok b, hry, rfl⟩)
       | diverge => subst hm; exact Or.inr (Or.inl ⟨rfl, .diverge, hrx, .diverge, hry, rfl⟩)
     | ok a =>
@@ -664,10 +737,10 @@ theorem both_nonempty {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β} {g
   obtain ⟨rx, hrx⟩ := hox
   obtain ⟨ry, hry⟩ := hoy
   cases rx with
-  | err => exact ⟨.err, .err, hrx, ry, hry, by cases ry <;> rfl⟩
+  | err => exact ⟨.err, .err, hrx, ry, hry, by cases ry <;> first | rfl | exact Or.inl rfl⟩
   | diverge =>
     cases ry with
-    | err => exact ⟨.err, .diverge, hrx, .err, hry, rfl⟩
+    | err => exact ⟨.err, .diverge, hrx, .err, hry, Or.inl rfl⟩
     | ok b => exact ⟨.diverge, .diverge, hrx, .ok b, hry, rfl⟩
     | diverge => exact ⟨.diverge, .diverge, hrx, .diverge, hry, rfl⟩
   | ok a =>
@@ -678,21 +751,28 @@ theorem both_nonempty {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β} {g
 
 /-- Pairing two bound outcome sets is pairing the sets and then the two
 continuations, when `oy` is nonempty, both continuations are total, and neither
-side can diverge while the other side's continuation raises `.err`. -/
+side raises `.err`/`.diverge` while the other side's continuation raises the
+opposite non-normal outcome. -/
 theorem both_bind_bind {α β α' β' γ : Type} {ox : Outcomes α} {oy : Outcomes β}
     {f : α → Outcomes α'} {g : β → Outcomes β'} (k : α' → β' → Outcomes γ)
-    (hoy : oy.Nonempty) (hf : ∀ a, (f a).Nonempty) (hg : ∀ b, (g b).Nonempty)
+    (hf : ∀ a, (f a).Nonempty) (hg : ∀ b, (g b).Nonempty)
     (hxd : .diverge ∈ ox → ∀ b, .ok b ∈ oy → .err ∉ g b)
-    (hyd : .diverge ∈ oy → ∀ a, .ok a ∈ ox → .err ∉ f a) :
+    (hxe : .err ∈ ox → ∀ b, .ok b ∈ oy → .diverge ∉ g b)
+    (hyd : .diverge ∈ oy → ∀ a, .ok a ∈ ox → .err ∉ f a)
+    (hye : .err ∈ oy → ∀ a, .ok a ∈ ox → .diverge ∉ f a) :
     Outcomes.both (ox.bind f) (oy.bind g) k =
       Outcomes.both ox oy fun a b => Outcomes.both (f a) (g b) k := by
-  have hbg : (oy.bind g).Nonempty := bind_nonempty hoy hg
   ext r
   constructor
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     rcases hrx with ⟨rfl, hex⟩ | ⟨rfl, hdx⟩ | ⟨a, ha, hfa⟩
-    · obtain ⟨ry₀, hry₀⟩ := hoy
-      exact ⟨.err, hex, ry₀, hry₀, by cases ry₀ <;> cases ry <;> exact hm⟩
+    · rcases hry with ⟨rfl, hey⟩ | ⟨rfl, hdy⟩ | ⟨b, hb, hgb⟩
+      · exact ⟨.err, hex, .err, hey, hm⟩
+      · exact ⟨.err, hex, .diverge, hdy, hm⟩
+      · cases ry with
+        | diverge => exact absurd hgb (hxe hex b hb)
+        | err => exact ⟨.err, hex, .ok b, hb, hm⟩
+        | ok _ => exact ⟨.err, hex, .ok b, hb, hm⟩
     · rcases hry with ⟨rfl, hey⟩ | ⟨rfl, hdy⟩ | ⟨b, hb, hgb⟩
       · exact ⟨.diverge, hdx, .err, hey, hm⟩
       · exact ⟨.diverge, hdx, .diverge, hdy, hm⟩
@@ -701,7 +781,10 @@ theorem both_bind_bind {α β α' β' γ : Type} {ox : Outcomes α} {oy : Outcom
         | ok _ => exact ⟨.diverge, hdx, .ok b, hb, hm⟩
         | diverge => exact ⟨.diverge, hdx, .ok b, hb, hm⟩
     · rcases hry with ⟨rfl, hey⟩ | ⟨rfl, hdy⟩ | ⟨b, hb, hgb⟩
-      · exact ⟨.ok a, ha, .err, hey, by cases rx <;> exact hm⟩
+      · cases rx with
+        | diverge => exact absurd hfa (hye hey a ha)
+        | err => exact ⟨.ok a, ha, .err, hey, hm⟩
+        | ok _ => exact ⟨.ok a, ha, .err, hey, hm⟩
       · cases rx with
         | err => exact absurd hfa (hyd hdy a ha)
         | ok _ => exact ⟨.ok a, ha, .diverge, hdy, hm⟩
@@ -710,8 +793,17 @@ theorem both_bind_bind {α β α' β' γ : Type} {ox : Outcomes α} {oy : Outcom
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     cases rx with
     | err =>
-      obtain ⟨ry₀, hry₀⟩ := hbg
-      exact ⟨.err, Or.inl ⟨rfl, hrx⟩, ry₀, hry₀, by cases ry₀ <;> cases ry <;> exact hm⟩
+      cases ry with
+      | err => exact ⟨.err, Or.inl ⟨rfl, hrx⟩, .err, Or.inl ⟨rfl, hry⟩, hm⟩
+      | diverge => exact ⟨.err, Or.inl ⟨rfl, hrx⟩, .diverge, Or.inr (Or.inl ⟨rfl, hry⟩), hm⟩
+      | ok b =>
+        obtain ⟨ry₀, hry₀⟩ := hg b
+        have hnd : ry₀ ≠ .diverge := fun h => hxe hrx b hry (h ▸ hry₀)
+        exact ⟨.err, Or.inl ⟨rfl, hrx⟩, ry₀, Or.inr (Or.inr ⟨b, hry, hry₀⟩), by
+          cases ry₀ with
+          | diverge => exact absurd rfl hnd
+          | err => exact hm
+          | ok _ => exact hm⟩
     | diverge =>
       cases ry with
       | err =>
@@ -730,7 +822,12 @@ theorem both_bind_bind {α β α' β' γ : Type} {ox : Outcomes α} {oy : Outcom
       cases ry with
       | err =>
         obtain ⟨rx₀, hrx₀⟩ := hf a
-        exact ⟨rx₀, Or.inr (Or.inr ⟨a, hrx, hrx₀⟩), .err, Or.inl ⟨rfl, hry⟩, by cases rx₀ <;> exact hm⟩
+        have hnd : rx₀ ≠ .diverge := fun h => hye hry a hrx (h ▸ hrx₀)
+        exact ⟨rx₀, Or.inr (Or.inr ⟨a, hrx, hrx₀⟩), .err, Or.inl ⟨rfl, hry⟩, by
+          cases rx₀ with
+          | diverge => exact absurd rfl hnd
+          | err => exact hm
+          | ok _ => exact hm⟩
       | diverge =>
         obtain ⟨rx₀, hrx₀⟩ := hf a
         have hnoterr : rx₀ ≠ .err := fun h => hyd hry a hrx (h ▸ hrx₀)
@@ -750,24 +847,30 @@ theorem both_const {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β} (oz :
     (hx : .err ∉ ox) (hxd : .diverge ∉ ox) (hy : .err ∉ oy) (hyd : .diverge ∉ oy) :
     Outcomes.both ox oy (fun _ _ => oz) = oz := by
   have h := Outcomes.both_bind_bind (ox := ox) (f := fun _ => Outcomes.pure ())
-    (g := fun _ => Outcomes.pure ()) (fun (_ _ : Unit) => oz) hoy (fun _ => ⟨_, rfl⟩)
-    (fun _ => ⟨_, rfl⟩) (fun hd => absurd hd hxd) (fun hd => absurd hd hyd)
+    (g := fun _ => Outcomes.pure ()) (fun (_ _ : Unit) => oz) (fun _ => ⟨_, rfl⟩)
+    (fun _ => ⟨_, rfl⟩) (fun hd => absurd hd hxd) (fun he => absurd he hx)
+    (fun hd => absurd hd hyd) (fun he => absurd he hy)
   simp only [Outcomes.bind_const hox hx hxd, Outcomes.bind_const hoy hy hyd,
     Outcomes.both_pure_left, Outcomes.bind_pure] at h
   exact h.symm
 
-/-- `Outcomes.both` with a left operand that only fails fails. -/
+/-- `Outcomes.both` with a left operand that only fails and a terminating nonempty
+right operand only fails. -/
 theorem both_err_left {α β γ : Type} {oy : Outcomes β} (hoy : oy.Nonempty)
-    (g : α → β → Outcomes γ) : Outcomes.both Outcomes.err oy g = Outcomes.err := by
+    (hnd : .diverge ∉ oy) (g : α → β → Outcomes γ) :
+    Outcomes.both Outcomes.err oy g = Outcomes.err := by
   ext r
   constructor
-  · rintro ⟨rx, hrx, ry, _, hm⟩
+  · rintro ⟨rx, hrx, ry, hry, hm⟩
     rw [Outcomes.err, Set.mem_singleton_iff] at hrx
     subst hrx
-    cases ry <;> exact hm
+    cases ry with
+    | diverge => exact absurd hry hnd
+    | err => exact hm
+    | ok _ => exact hm
   · rintro rfl
     obtain ⟨ry, hry⟩ := hoy
-    exact ⟨.err, rfl, ry, hry, by cases ry <;> rfl⟩
+    exact ⟨.err, rfl, ry, hry, by cases ry <;> first | rfl | exact Or.inl rfl⟩
 
 /-! ## At most one outcome -/
 
@@ -794,10 +897,12 @@ theorem subsingleton_bind {α β : Type} {ox : Outcomes α} {f : α → Outcomes
       exact hf a₁ h₁ h₂
 
 /-- Pairing two outcome sets with at most one outcome by combiners with at most
-one outcome gives at most one outcome. -/
+one outcome gives at most one outcome, provided they do not mix `.err` with
+`.diverge`. -/
 theorem subsingleton_both {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β}
     {g : α → β → Outcomes γ}
     (hox : ox.Subsingleton) (hoy : oy.Subsingleton)
+    (hnoED : .err ∈ ox → .diverge ∉ oy) (hnoDE : .diverge ∈ ox → .err ∉ oy)
     (hg : ∀ a b, (g a b).Subsingleton) :
     (Outcomes.both ox oy g).Subsingleton := by
   intro r₁ hr₁ r₂ hr₂
@@ -807,8 +912,16 @@ theorem subsingleton_both {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β
   have hy := hoy hry₁ hry₂
   subst hx; subst hy
   cases rx₁ with
-  | err => cases ry₁ <;> exact hm₁.trans hm₂.symm
-  | diverge => cases ry₁ <;> exact hm₁.trans hm₂.symm
+  | err =>
+    cases ry₁ with
+    | diverge => exact absurd hry₁ (hnoED hrx₁)
+    | err => exact hm₁.trans hm₂.symm
+    | ok _ => exact hm₁.trans hm₂.symm
+  | diverge =>
+    cases ry₁ with
+    | err => exact absurd hry₁ (hnoDE hrx₁)
+    | diverge => exact hm₁.trans hm₂.symm
+    | ok _ => exact hm₁.trans hm₂.symm
   | ok a =>
     cases ry₁ with
     | err => exact hm₁.trans hm₂.symm
@@ -816,25 +929,33 @@ theorem subsingleton_both {α β γ : Type} {ox : Outcomes α} {oy : Outcomes β
     | ok b => exact hg a b hm₁ hm₂
 
 /-- Pairing a bound outcome set with a nonempty one binds the pairing, provided
-`ox` does not diverge while `oy` errors. -/
+`ox` and `oy` do not mix `.err` with `.diverge`. -/
 theorem both_bind_left {α β γ δ : Type} (ox : Outcomes α) (f : α → Outcomes β) {oy : Outcomes γ}
     (g : β → γ → Outcomes δ) (hoy : oy.Nonempty)
-    (hcond : .diverge ∈ ox → .err ∉ oy) :
+    (hcond₁ : .diverge ∈ ox → .err ∉ oy) (hcond₂ : .err ∈ ox → .diverge ∉ oy) :
     Outcomes.both (ox.bind f) oy g = ox.bind fun a => Outcomes.both (f a) oy g := by
   ext r
   constructor
   · rintro ⟨rx, (⟨rfl, hex⟩ | ⟨rfl, hdx⟩ | ⟨a, ha, hfa⟩), ry, hry, hm⟩
-    · exact Or.inl ⟨by cases ry <;> exact hm, hex⟩
     · cases ry with
-      | err => exact absurd hry (hcond hdx)
+      | diverge => exact absurd hry (hcond₂ hex)
+      | err => exact Or.inl ⟨hm, hex⟩
+      | ok _ => exact Or.inl ⟨hm, hex⟩
+    · cases ry with
+      | err => exact absurd hry (hcond₁ hdx)
       | ok _ => exact Or.inr (Or.inl ⟨hm, hdx⟩)
       | diverge => exact Or.inr (Or.inl ⟨hm, hdx⟩)
     · exact Or.inr (Or.inr ⟨a, ha, rx, hfa, ry, hry, hm⟩)
   · rintro (⟨rfl, hex⟩ | ⟨rfl, hdx⟩ | ⟨a, ha, rx, hfa, ry, hry, hm⟩)
     · obtain ⟨ry, hry⟩ := hoy
-      exact ⟨.err, Or.inl ⟨rfl, hex⟩, ry, hry, by cases ry <;> rfl⟩
+      have hnd : ry ≠ .diverge := fun h => hcond₂ hex (h ▸ hry)
+      exact ⟨.err, Or.inl ⟨rfl, hex⟩, ry, hry, by
+        cases ry with
+        | diverge => exact absurd rfl hnd
+        | err => rfl
+        | ok _ => rfl⟩
     · obtain ⟨ry, hry⟩ := hoy
-      have hne : ry ≠ .err := fun h => hcond hdx (h ▸ hry)
+      have hne : ry ≠ .err := fun h => hcond₁ hdx (h ▸ hry)
       exact ⟨.diverge, Or.inr (Or.inl ⟨rfl, hdx⟩), ry, hry, by
         cases ry with
         | err => exact absurd rfl hne
@@ -843,12 +964,12 @@ theorem both_bind_left {α β γ δ : Type} (ox : Outcomes α) (f : α → Outco
     · exact ⟨rx, Or.inr (Or.inr ⟨a, ha, hfa⟩), ry, hry, hm⟩
 
 /-- Pairing a nonempty outcome set with a bound one binds the pairing, provided
-`oy` does not diverge while `ox` errors. -/
+`oy` and `ox` do not mix `.err` with `.diverge`. -/
 theorem both_bind_right {α β γ δ : Type} {ox : Outcomes α} (oy : Outcomes β) (f : β → Outcomes γ)
     (g : α → γ → Outcomes δ) (hox : ox.Nonempty)
-    (hcond : .diverge ∈ oy → .err ∉ ox) :
+    (hcond₁ : .diverge ∈ oy → .err ∉ ox) (hcond₂ : .err ∈ oy → .diverge ∉ ox) :
     Outcomes.both ox (oy.bind f) g = oy.bind fun b => Outcomes.both ox (f b) g := by
-  rw [both_comm, both_bind_left _ _ _ hox hcond]
+  rw [both_comm, both_bind_left _ _ _ hox hcond₁ hcond₂]
   congr 1; funext b
   rw [both_comm]
 
@@ -929,7 +1050,7 @@ theorem both_eq_bind_bind {α β γ : Type} (ox : Outcomes α) {oy : Outcomes β
       | ok a => exact Or.inr (Or.inr ⟨a, hrx, Or.inr (Or.inr ⟨b, hry, hm⟩)⟩)
   · rintro (⟨rfl, hex⟩ | ⟨rfl, hdx⟩ | ⟨a, ha, (⟨rfl, hey⟩ | ⟨rfl, hdy⟩ | ⟨b, hb, hr⟩)⟩)
     · obtain ⟨ry, hry⟩ := hoy
-      exact ⟨.err, hex, ry, hry, by cases ry <;> rfl⟩
+      exact ⟨.err, hex, ry, hry, by cases ry <;> first | rfl | exact Or.inl rfl⟩
     · obtain ⟨ry, hry⟩ := hoy
       have hne' : ry ≠ .err := fun h => hne (h ▸ hry)
       exact ⟨.diverge, hdx, ry, hry, by

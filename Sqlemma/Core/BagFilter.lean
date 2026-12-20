@@ -87,10 +87,10 @@ private theorem evalListFilter_nonempty {α : Type} {p : α → Outcomes (Option
     obtain ⟨rx, hrx⟩ := hp x
     obtain ⟨rxs, hrxs⟩ := evalListFilter_nonempty hp xs
     cases rx with
-    | err => exact ⟨.err, .err, hrx, rxs, hrxs, by cases rxs <;> rfl⟩
+    | err => exact ⟨.err, .err, hrx, rxs, hrxs, by cases rxs <;> first | rfl | exact Or.inl rfl⟩
     | diverge =>
       cases rxs with
-      | err => exact ⟨.err, .diverge, hrx, .err, hrxs, rfl⟩
+      | err => exact ⟨.err, .diverge, hrx, .err, hrxs, Or.inl rfl⟩
       | diverge => exact ⟨.diverge, .diverge, hrx, .diverge, hrxs, rfl⟩
       | ok bs => exact ⟨.diverge, .diverge, hrx, .ok bs, hrxs, rfl⟩
     | ok v =>
@@ -300,10 +300,10 @@ private theorem error_mem_evalListFilter_of_mem {α : Type} {p : α → Outcomes
     simp only [evalListFilter]
     rcases List.mem_cons.mp hx with rfl | hx'
     · obtain ⟨rys, hrys⟩ := evalListFilter_nonempty hp ys
-      exact ⟨.err, herr, rys, hrys, by cases rys <;> rfl⟩
+      exact ⟨.err, herr, rys, hrys, by cases rys <;> first | rfl | exact Or.inl rfl⟩
     · obtain ⟨ry, hry⟩ := hp y
       have hrec := error_mem_evalListFilter_of_mem hp hx' herr
-      exact ⟨ry, hry, .err, hrec, by cases ry <;> rfl⟩
+      exact ⟨ry, hry, .err, hrec, by cases ry <;> first | rfl | exact Or.inl rfl⟩
 
 /-- If `evalListFilter` can fail, the predicate can fail on some element of the list. -/
 private theorem exists_error_of_error_mem_evalListFilter {α : Type} {p : α → Outcomes (Option Bool)} :
@@ -405,7 +405,7 @@ theorem evalBagFilter_congr {α : Type} {b : Multiset α} {p₁ p₂ : α → Ou
     evalListFilter_congr xs fun x hx => h x (Multiset.mem_coe.mpr hx)]
 
 private theorem evalListFilter_and_cons_mp {α : Type} {p₁ p₂ : α → Outcomes (Option Bool)}
-    (hp₁ : ∀ x, (p₁ x).Nonempty) (hne₂ : ∀ x, .err ∉ p₂ x) (hnd₂ : ∀ x, .diverge ∉ p₂ x)
+    (hne₂ : ∀ x, .err ∉ p₂ x) (hnd₂ : ∀ x, .diverge ∉ p₂ x)
     (x : α) (xs : List α) {r : Outcome (List α)}
     (hr : r ∈ Outcomes.both (Outcomes.both (p₁ x) (p₂ x) fun v₁ v₂ =>
         Outcomes.pure (kleeneAnd v₁ v₂))
@@ -422,12 +422,21 @@ private theorem evalListFilter_and_cons_mp {α : Type} {p₁ p₂ : α → Outco
     cases r₁ with
     | err =>
       subst hrv
-      obtain ⟨rxs, hrxs⟩ := evalListFilter_nonempty hp₁ xs
-      exact Or.inl ⟨by cases rys <;> exact hr, .err, hr₁, rxs, hrxs, by cases rxs <;> rfl⟩
+      rcases hrys with ⟨rfl, herr₁⟩ | ⟨rfl, hdiv₁⟩ | ⟨ys₁, hys₁, hys₂⟩
+      · exact Or.inl ⟨hr, .err, hr₁, .err, herr₁, rfl⟩
+      · rcases hr with rfl | rfl
+        · exact Or.inl ⟨rfl, .err, hr₁, .diverge, hdiv₁, Or.inl rfl⟩
+        · exact Or.inr (Or.inl ⟨rfl, .err, hr₁, .diverge, hdiv₁, Or.inr rfl⟩)
+      · cases rys with
+        | err => exact absurd hys₂ (error_not_mem_evalListFilter hne₂ ys₁)
+        | diverge => exact absurd hys₂ (diverge_not_mem_evalListFilter hnd₂ ys₁)
+        | ok _ => exact Or.inl ⟨hr, .err, hr₁, .ok ys₁, hys₁, rfl⟩
     | diverge =>
       subst hrv
       rcases hrys with ⟨rfl, herr₁⟩ | ⟨rfl, hdiv₁⟩ | ⟨ys₁, hys₁, hys₂⟩
-      · exact Or.inl ⟨hr, .diverge, hr₁, .err, herr₁, rfl⟩
+      · rcases hr with rfl | rfl
+        · exact Or.inl ⟨rfl, .diverge, hr₁, .err, herr₁, Or.inl rfl⟩
+        · exact Or.inr (Or.inl ⟨rfl, .diverge, hr₁, .err, herr₁, Or.inr rfl⟩)
       · exact Or.inr (Or.inl ⟨hr, .diverge, hr₁, .diverge, hdiv₁, rfl⟩)
       · cases rys with
         | err => exact absurd hys₂ (error_not_mem_evalListFilter hne₂ ys₁)
@@ -485,10 +494,11 @@ private theorem evalListFilter_and_cons_mpr {α : Type} {p₁ p₂ : α → Outc
       | err =>
         obtain ⟨rys, hrys⟩ : ((evalListFilter xs p₁).bind fun ys => evalListFilter ys p₂).Nonempty :=
           Outcomes.bind_nonempty ⟨rxs, hrxs⟩ (evalListFilter_nonempty hp₂)
-        exact ⟨.err, ⟨.err, hr₁, .ok v₂, hr₂, rfl⟩, rys, hrys, by cases rys <;> rfl⟩
+        exact ⟨.err, ⟨.err, hr₁, .ok v₂, hr₂, rfl⟩, rys, hrys, by
+          cases rys <;> first | rfl | exact Or.inl rfl⟩
       | diverge =>
         cases rxs with
-        | err => exact ⟨.diverge, ⟨.diverge, hr₁, .ok v₂, hr₂, rfl⟩, .err, Or.inl ⟨rfl, hrxs⟩, rfl⟩
+        | err => exact ⟨.diverge, ⟨.diverge, hr₁, .ok v₂, hr₂, rfl⟩, .err, Or.inl ⟨rfl, hrxs⟩, Or.inl rfl⟩
         | diverge => cases herr
         | ok _ => cases herr
       | ok v₁ =>
@@ -499,10 +509,14 @@ private theorem evalListFilter_and_cons_mpr {α : Type} {p₁ p₂ : α → Outc
         | diverge => cases herr
         | ok _ => simp only [Outcomes.pure, Set.mem_singleton_iff, reduceCtorEq] at herr
     · cases r₁ with
-      | err => cases rxs <;> cases hdiv
+      | err =>
+        cases rxs with
+        | diverge => exact ⟨.err, ⟨.err, hr₁, .ok v₂, hr₂, rfl⟩, .diverge, Or.inr (Or.inl ⟨rfl, hrxs⟩), Or.inr rfl⟩
+        | err => cases hdiv
+        | ok _ => cases hdiv
       | diverge =>
         cases rxs with
-        | err => cases hdiv
+        | err => exact ⟨.diverge, ⟨.diverge, hr₁, .ok v₂, hr₂, rfl⟩, .err, Or.inl ⟨rfl, hrxs⟩, Or.inr rfl⟩
         | diverge =>
           exact ⟨.diverge, ⟨.diverge, hr₁, .ok v₂, hr₂, rfl⟩, .diverge, Or.inr (Or.inl ⟨rfl, hrxs⟩), rfl⟩
         | ok ys₁ =>
@@ -522,8 +536,8 @@ private theorem evalListFilter_and_cons_mpr {α : Type} {p₁ p₂ : α → Outc
             .diverge, Or.inr (Or.inl ⟨rfl, hrxs⟩), rfl⟩
         | ok _ => simp only [Outcomes.pure, Set.mem_singleton_iff, reduceCtorEq] at hdiv
     · cases r₁ with
-      | err => cases rxs <;> cases hys
-      | diverge => cases rxs <;> cases hys
+      | err => cases rxs <;> (rcases hys with h | h <;> cases h)
+      | diverge => cases rxs <;> (rcases hys with h | h <;> cases h)
       | ok v₁ =>
         cases rxs with
         | err => cases hys
@@ -562,7 +576,7 @@ private theorem evalListFilter_and_cons_mpr {α : Type} {p₁ p₂ : α → Outc
 /-- `evalListFilter` of a Kleene conjunction equals two sequential filters when
 the second predicate is total, error-free, and terminating. -/
 private theorem evalListFilter_and {α : Type} {p₁ p₂ : α → Outcomes (Option Bool)}
-    (hp₁ : ∀ x, (p₁ x).Nonempty) (hp₂ : ∀ x, (p₂ x).Nonempty)
+    (hp₂ : ∀ x, (p₂ x).Nonempty)
     (hne₂ : ∀ x, .err ∉ p₂ x) (hnd₂ : ∀ x, .diverge ∉ p₂ x) :
     ∀ xs : List α,
       evalListFilter xs (fun x => Outcomes.both (p₁ x) (p₂ x) fun v₁ v₂ =>
@@ -570,16 +584,16 @@ private theorem evalListFilter_and {α : Type} {p₁ p₂ : α → Outcomes (Opt
       (evalListFilter xs p₁).bind fun ys => evalListFilter ys p₂
   | [] => by simp only [evalListFilter, Outcomes.bind_pure]
   | x :: xs => by
-    simp only [evalListFilter, evalListFilter_and hp₁ hp₂ hne₂ hnd₂ xs]
+    simp only [evalListFilter, evalListFilter_and hp₂ hne₂ hnd₂ xs]
     ext r
-    exact ⟨evalListFilter_and_cons_mp hp₁ hne₂ hnd₂ x xs,
+    exact ⟨evalListFilter_and_cons_mp hne₂ hnd₂ x xs,
       evalListFilter_and_cons_mpr hp₂ hne₂ hnd₂ x xs⟩
 
 /-- Filtering a bag by a Kleene conjunction equals filtering sequentially when
 the second predicate is total, error-free, and terminating on every element. -/
 theorem evalBagFilter_and {α : Type} (b : Multiset α)
     {p₁ p₂ : α → Outcomes (Option Bool)}
-    (hp₁ : ∀ x, (p₁ x).Nonempty) (hp₂ : ∀ x, (p₂ x).Nonempty)
+    (_hp₁ : ∀ x, (p₁ x).Nonempty) (hp₂ : ∀ x, (p₂ x).Nonempty)
     (hne₂ : ∀ x ∈ b, .err ∉ p₂ x) (hnd₂ : ∀ x ∈ b, .diverge ∉ p₂ x) :
     evalBagFilter b (fun x => Outcomes.both (p₁ x) (p₂ x) fun v₁ v₂ =>
       Outcomes.pure (kleeneAnd v₁ v₂)) =
@@ -607,7 +621,7 @@ theorem evalBagFilter_and {α : Type} (b : Multiset α)
       evalListFilter xs (fun x => Outcomes.both (p₁ x) (p₂' x) fun v₁ v₂ =>
         Outcomes.pure (kleeneAnd v₁ v₂)) :=
     evalListFilter_congr xs fun y hy => by simp only [p₂', hy, ↓reduceIte]
-  rw [h1, evalListFilter_and hp₁ hp₂' hne₂' hnd₂' xs, Outcomes.map_bind]
+  rw [h1, evalListFilter_and hp₂' hne₂' hnd₂' xs, Outcomes.map_bind]
   ext r
   constructor <;> rintro (⟨rfl, herr⟩ | ⟨rfl, hdiv⟩ | ⟨ys, hys, hr⟩)
   · exact Or.inl ⟨rfl, herr⟩
@@ -645,7 +659,9 @@ private theorem evalListFilter_append {α : Type} {p : α → Outcomes (Option B
     refine (Outcomes.Rel.both_assoc_left (g := .equiv) (hp x) (evalListFilter_nonempty hp xs)
       (evalListFilter_nonempty hp ys) (fun _ _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
       (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+      (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
       (fun _ _ _ _ _ => Outcomes.error_not_mem_pure _)
+      (fun _ _ _ _ _ => Outcomes.diverge_not_mem_pure _)
       fun v a b => ?_).symm
     simp only [Outcomes.Rel, Outcomes.bind_pure]
     by_cases hv : v = some true <;> simp only [hv, ↓reduceIte, List.cons_append]
@@ -671,13 +687,15 @@ def isOkTrue : Outcome (Option Bool) → Bool
   | .ok (some true) => true
   | _ => false
 
-/-- On a deterministic (singleton) predicate, `evalListFilter` either fails if
-any element fails, diverges if any element diverges without any failing, or
-succeeds with `List.filter`. -/
+/-- On a deterministic (singleton) predicate, `evalListFilter` returns
+`{.err, .diverge}` if some element fails and some diverges, `Outcomes.err` if
+only failures occur, `Outcomes.diverge` if only divergence occurs, or succeeds
+with `List.filter`. -/
 private theorem evalListFilter_singleton {α : Type} (f : α → Outcome (Option Bool)) :
     ∀ xs : List α,
       evalListFilter xs (fun x => {f x}) =
-        if ∃ x ∈ xs, f x = .err then Outcomes.err
+        if ∃ x ∈ xs, f x = .err then
+          if ∃ x ∈ xs, f x = .diverge then {.err, .diverge} else Outcomes.err
         else if ∃ x ∈ xs, f x = .diverge then Outcomes.diverge
         else Outcomes.pure (xs.filter fun x => isOkTrue (f x))
   | [] => by
@@ -688,98 +706,120 @@ private theorem evalListFilter_singleton {α : Type} (f : α → Outcome (Option
     cases hfx : f x with
     | err =>
       have hex : ∃ y ∈ x :: xs, f y = .err := ⟨x, List.mem_cons_self, hfx⟩
-      simp only [hex, ↓reduceIte]
-      have hne : (if ∃ x ∈ xs, f x = .err then (Outcomes.err : Outcomes (List α))
-          else if ∃ x ∈ xs, f x = .diverge then Outcomes.diverge
-          else Outcomes.pure (xs.filter fun x => isOkTrue (f x))).Nonempty := by
-        split
-        · exact ⟨_, rfl⟩
-        · split
-          · exact ⟨_, rfl⟩
-          · exact ⟨_, rfl⟩
-      exact Outcomes.both_err_left hne _
+      have hiff_d : (∃ y ∈ x :: xs, f y = .diverge) ↔ ∃ y ∈ xs, f y = .diverge := by
+        simp only [List.mem_cons, exists_eq_or_imp, hfx, reduceCtorEq, false_or]
+      simp only [hex, ↓reduceIte, hiff_d]
+      by_cases hxe : ∃ y ∈ xs, f y = .err <;> by_cases hxd : ∃ y ∈ xs, f y = .diverge
+      · simp only [hxe, hxd, ↓reduceIte]
+        ext r; constructor
+        · rintro ⟨_, rfl, ry, (rfl | rfl), hm⟩
+          · exact Or.inl hm
+          · exact hm
+        · rintro (rfl | rfl)
+          · exact ⟨.err, rfl, .err, Or.inl rfl, rfl⟩
+          · exact ⟨.err, rfl, .diverge, Or.inr rfl, Or.inr rfl⟩
+      · simp only [hxe, hxd, ↓reduceIte]
+        exact Outcomes.both_err_left ⟨.err, rfl⟩ Outcomes.diverge_not_mem_err _
+      · simp only [hxe, hxd, ↓reduceIte]
+        ext r; constructor
+        · rintro ⟨_, rfl, _, rfl, hm⟩; exact hm
+        · rintro (rfl | rfl)
+          · exact ⟨.err, rfl, .diverge, rfl, Or.inl rfl⟩
+          · exact ⟨.err, rfl, .diverge, rfl, Or.inr rfl⟩
+      · simp only [hxe, hxd, ↓reduceIte]
+        exact Outcomes.both_err_left ⟨_, rfl⟩ (Outcomes.diverge_not_mem_pure _) _
     | diverge =>
-      by_cases hxs : ∃ y ∈ xs, f y = .err
-      · have hex : ∃ y ∈ x :: xs, f y = .err := by
-          obtain ⟨y, hy, hfy⟩ := hxs; exact ⟨y, List.mem_cons_of_mem x hy, hfy⟩
-        simp only [hxs, hex, ↓reduceIte]
-        rw [Outcomes.both_comm]
-        exact Outcomes.both_err_left ⟨.diverge, rfl⟩ _
-      · have hno : ¬ ∃ y ∈ x :: xs, f y = .err := by
-          rintro ⟨y, hy, hfy⟩
-          rcases List.mem_cons.mp hy with rfl | hy'
-          · rw [hfx] at hfy; cases hfy
-          · exact hxs ⟨y, hy', hfy⟩
-        have hdiv : ∃ y ∈ x :: xs, f y = .diverge := ⟨x, List.mem_cons_self, hfx⟩
-        simp only [hxs, hno, hdiv, ↓reduceIte]
-        split
-        · ext r
-          simp only [Outcomes.both, Outcomes.diverge, Set.mem_ofPred_eq, Set.mem_singleton_iff]
-          constructor
-          · rintro ⟨_, rfl, _, rfl, h⟩; exact h
-          · rintro rfl; exact ⟨.diverge, rfl, .diverge, rfl, rfl⟩
-        · rw [Outcomes.both_pure_right]
-          exact Outcomes.bind_diverge _
+      have hiff_e : (∃ y ∈ x :: xs, f y = .err) ↔ ∃ y ∈ xs, f y = .err := by
+        simp only [List.mem_cons, exists_eq_or_imp, hfx, reduceCtorEq, false_or]
+      have hdiv : ∃ y ∈ x :: xs, f y = .diverge := ⟨x, List.mem_cons_self, hfx⟩
+      simp only [hiff_e, hdiv, ↓reduceIte]
+      by_cases hxe : ∃ y ∈ xs, f y = .err <;> by_cases hxsd : ∃ y ∈ xs, f y = .diverge
+      · simp only [hxe, hxsd, ↓reduceIte]
+        ext r; constructor
+        · rintro ⟨_, rfl, ry, (rfl | rfl), hm⟩
+          · exact hm
+          · exact Or.inr hm
+        · rintro (rfl | rfl)
+          · exact ⟨.diverge, rfl, .err, Or.inl rfl, Or.inl rfl⟩
+          · exact ⟨.diverge, rfl, .diverge, Or.inr rfl, rfl⟩
+      · simp only [hxe, hxsd, ↓reduceIte]
+        ext r; constructor
+        · rintro ⟨_, rfl, _, rfl, hm⟩; exact hm
+        · rintro (rfl | rfl)
+          · exact ⟨.diverge, rfl, .err, rfl, Or.inl rfl⟩
+          · exact ⟨.diverge, rfl, .err, rfl, Or.inr rfl⟩
+      · simp only [hxe, hxsd, ↓reduceIte]
+        ext r; constructor
+        · rintro ⟨_, rfl, _, rfl, hm⟩; exact hm
+        · rintro rfl; exact ⟨.diverge, rfl, .diverge, rfl, rfl⟩
+      · simp only [hxe, hxsd, ↓reduceIte]
+        rw [Outcomes.both_pure_right]
+        exact Outcomes.bind_diverge _
     | ok v =>
-      by_cases hxs : ∃ y ∈ xs, f y = .err
-      · have hex : ∃ y ∈ x :: xs, f y = .err := by
-          obtain ⟨y, hy, hfy⟩ := hxs; exact ⟨y, List.mem_cons_of_mem x hy, hfy⟩
-        simp only [hxs, hex, ↓reduceIte]
-        rw [Outcomes.both_comm]
-        exact Outcomes.both_err_left ⟨.ok v, rfl⟩ _
-      · have hno : ¬ ∃ y ∈ x :: xs, f y = .err := by
-          rintro ⟨y, hy, hfy⟩
-          rcases List.mem_cons.mp hy with rfl | hy'
-          · rw [hfx] at hfy; cases hfy
-          · exact hxs ⟨y, hy', hfy⟩
-        by_cases hxsd : ∃ y ∈ xs, f y = .diverge
-        · have hexd : ∃ y ∈ x :: xs, f y = .diverge := by
-            obtain ⟨y, hy, hfy⟩ := hxsd; exact ⟨y, List.mem_cons_of_mem x hy, hfy⟩
-          simp only [hxs, hno, hxsd, hexd, ↓reduceIte]
-          change Outcomes.both (Outcomes.pure v) Outcomes.diverge _ = Outcomes.diverge
-          rw [Outcomes.both_pure_left, Outcomes.bind_diverge]
-        · have hnod : ¬ ∃ y ∈ x :: xs, f y = .diverge := by
-            rintro ⟨y, hy, hfy⟩
-            rcases List.mem_cons.mp hy with rfl | hy'
-            · rw [hfx] at hfy; cases hfy
-            · exact hxsd ⟨y, hy', hfy⟩
-          simp only [hxs, hno, hxsd, hnod, ↓reduceIte, List.filter_cons, hfx]
-          change Outcomes.both (Outcomes.pure v)
-            (Outcomes.pure (xs.filter fun y => isOkTrue (f y))) _ = _
-          rw [Outcomes.both_pure_left, Outcomes.bind_pure]
-          by_cases hv : v = some true
-          · simp only [hv, isOkTrue, ↓reduceIte]
-          · have hok' : isOkTrue (.ok v) = false := by
-              rcases v with _ | _ | _ <;> first | rfl | exact absurd rfl hv
-            simp only [hv, hok', ↓reduceIte, Bool.false_eq_true]
+      have hiff_e : (∃ y ∈ x :: xs, f y = .err) ↔ ∃ y ∈ xs, f y = .err := by
+        simp only [List.mem_cons, exists_eq_or_imp, hfx, reduceCtorEq, false_or]
+      have hiff_d : (∃ y ∈ x :: xs, f y = .diverge) ↔ ∃ y ∈ xs, f y = .diverge := by
+        simp only [List.mem_cons, exists_eq_or_imp, hfx, reduceCtorEq, false_or]
+      simp only [hiff_e, hiff_d]
+      by_cases hxe : ∃ y ∈ xs, f y = .err <;> by_cases hxsd : ∃ y ∈ xs, f y = .diverge
+      · simp only [hxe, hxsd, ↓reduceIte]
+        change Outcomes.both (Outcomes.pure v) {.err, .diverge} _ = {.err, .diverge}
+        rw [Outcomes.both_pure_left]
+        ext r; constructor
+        · rintro (⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨_, h, _⟩)
+          · exact Or.inl rfl
+          · exact Or.inr rfl
+          · rcases h with h | h <;> cases h
+        · rintro (rfl | rfl)
+          · exact Or.inl ⟨rfl, Or.inl rfl⟩
+          · exact Or.inr (Or.inl ⟨rfl, Or.inr rfl⟩)
+      · simp only [hxe, hxsd, ↓reduceIte]
+        change Outcomes.both (Outcomes.pure v) Outcomes.err _ = Outcomes.err
+        rw [Outcomes.both_pure_left, Outcomes.bind_err]
+      · simp only [hxe, hxsd, ↓reduceIte]
+        change Outcomes.both (Outcomes.pure v) Outcomes.diverge _ = Outcomes.diverge
+        rw [Outcomes.both_pure_left, Outcomes.bind_diverge]
+      · simp only [hxe, hxsd, ↓reduceIte, List.filter_cons, hfx]
+        change Outcomes.both (Outcomes.pure v)
+          (Outcomes.pure (xs.filter fun y => isOkTrue (f y))) _ = _
+        rw [Outcomes.both_pure_left, Outcomes.bind_pure]
+        by_cases hv : v = some true
+        · simp only [hv, isOkTrue, ↓reduceIte]
+        · have hok' : isOkTrue (.ok v) = false := by
+            rcases v with _ | _ | _ <;> first | rfl | exact absurd rfl hv
+          simp only [hv, hok', ↓reduceIte, Bool.false_eq_true]
 
-/-- On a deterministic (singleton) predicate, `evalBagFilter` either fails if
-any element in the bag fails, diverges if any element diverges without any
-failing, or deterministically returns `b.filter`. -/
+/-- On a deterministic (singleton) predicate, `evalBagFilter` returns
+`{.err, .diverge}` if some element fails and some diverges, `Outcomes.err` if
+only failures occur, `Outcomes.diverge` if only divergence occurs, or
+deterministically returns `b.filter`. -/
 theorem evalBagFilter_singleton {α : Type} (b : Multiset α)
     (f : α → Outcome (Option Bool)) :
     evalBagFilter b (fun x => {f x}) =
-      if ∃ x ∈ b, f x = .err then Outcomes.err
+      if ∃ x ∈ b, f x = .err then
+        if ∃ x ∈ b, f x = .diverge then {.err, .diverge} else Outcomes.err
       else if ∃ x ∈ b, f x = .diverge then Outcomes.diverge
       else Outcomes.pure (b.filter fun x => isOkTrue (f x) = true) := by
   refine Quotient.inductionOn b fun xs => ?_
   change evalBagFilter (xs : Multiset α) (fun x => {f x}) =
-    if ∃ x ∈ (xs : Multiset α), f x = .err then Outcomes.err
+    if ∃ x ∈ (xs : Multiset α), f x = .err then
+      if ∃ x ∈ (xs : Multiset α), f x = .diverge then {.err, .diverge} else Outcomes.err
     else if ∃ x ∈ (xs : Multiset α), f x = .diverge then Outcomes.diverge
     else Outcomes.pure ((xs : Multiset α).filter fun x => isOkTrue (f x) = true)
   rw [evalBagFilter_ofList, evalListFilter_singleton]
-  have hiff_e : (∃ x ∈ xs, f x = .err) ↔ (∃ x ∈ (xs : Multiset α), f x = .err) := by
-    simp only [Multiset.mem_coe]
-  have hiff_d : (∃ x ∈ xs, f x = .diverge) ↔ (∃ x ∈ (xs : Multiset α), f x = .diverge) := by
-    simp only [Multiset.mem_coe]
-  by_cases h : ∃ x ∈ xs, f x = .err
-  · simp only [h, hiff_e.mp h, ↓reduceIte, Outcomes.map_err]
-  · have h' : ¬ ∃ x ∈ (xs : Multiset α), f x = .err := fun hx => h (hiff_e.mpr hx)
-    by_cases hd : ∃ x ∈ xs, f x = .diverge
-    · simp only [h, h', hd, hiff_d.mp hd, ↓reduceIte, Outcomes.map_diverge]
-    · have hd' : ¬ ∃ x ∈ (xs : Multiset α), f x = .diverge := fun hx => hd (hiff_d.mpr hx)
-      simp only [h, h', hd, hd', ↓reduceIte, Outcomes.map_pure, Multiset.filter_coe,
-        Bool.decide_eq_true]
+  simp only [Multiset.mem_coe]
+  by_cases h : ∃ x ∈ xs, f x = .err <;> by_cases hd : ∃ x ∈ xs, f x = .diverge
+  · simp only [h, hd, ↓reduceIte]
+    ext r; constructor
+    · rintro ⟨x, (rfl | rfl), rfl⟩
+      · exact Or.inl rfl
+      · exact Or.inr rfl
+    · rintro (rfl | rfl)
+      · exact ⟨.err, Or.inl rfl, rfl⟩
+      · exact ⟨.diverge, Or.inr rfl, rfl⟩
+  · simp only [h, hd, ↓reduceIte, Outcomes.map_err]
+  · simp only [h, hd, ↓reduceIte, Outcomes.map_diverge]
+  · simp only [h, hd, ↓reduceIte, Outcomes.map_pure, Multiset.filter_coe, Bool.decide_eq_true]
 
 /-- A filter whose predicate has the same single successful truth value on every
 element keeps every element or none. -/

@@ -116,12 +116,14 @@ def filterFalse : Rule D
 /-! ## Through `UNION ALL` -/
 
 /-- Push a filter into both inputs of a `UNION ALL`:
-`σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)` when `e` is statically error-free or both
-branches statically terminate. Certifies `.equiv` (`filterPushUnion_sound`).
+`σ[e](l ∪ r) → σ[e](l) ∪ σ[e](r)` when `e` is statically error-free, both
+branches are statically error-free, or both branches and `e` statically
+terminate. Certifies `.equiv` (`filterPushUnion_sound`).
 `UNION` without `ALL` is out of stage (`SPEC.md` §2) and does not match. -/
 def filterPushUnion : Rule D
   | _, _, .filter (.setOp .union true l r) e =>
-    if e.errorFree || (l.terminates && r.terminates) then
+    if e.errorFree || (l.errorFree && r.errorFree) ||
+       (l.terminates && r.terminates && e.terminates) then
       some (.setOp .union true (.filter l e) (.filter r e), .equiv)
     else none
   | _, _, _ => none

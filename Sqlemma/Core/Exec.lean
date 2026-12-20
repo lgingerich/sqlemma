@@ -10,11 +10,13 @@ deterministically (`SPEC.md` §6.6). It is what the `#guard` tests and the
 conformance suites run, and `Core/ExecSound.lean` proves that its outcome, read
 as a bag, is one of the outcomes of the trusted semantics `eval`.
 
-Errors follow `SPEC.md` §6.3: there is one error value; a plan operator fails if
-any of its children or any evaluation of its expressions fails; `and` and `or`
-evaluate both operands; only `ite` and `coalesce` skip an operand. Since all
-errors are the same value, stopping at the first one gives the same outcome as
-evaluating everything.
+Errors and divergence follow `SPEC.md` §6.3: there is one SQL runtime error
+(`Outcome.err`, `.sql` in `exec`) and one divergence outcome (`Outcome.diverge`,
+bounded by `recFuel` via `.outOfFuel` in `exec`); a plan operator fails or
+diverges if any of its children or any evaluation of its expressions does; `and`
+and `or` evaluate both operands; only `ite` and `coalesce` skip an operand.
+Stopping at the first error or fuel exhaustion returns one outcome admitted by
+symmetric `Outcomes.both` in `eval`.
 
 Deterministic choices: `distinct` keeps the first row of each key class, and
 sorting is stable, so ties keep the plan's order. A subquery is evaluated once
@@ -127,7 +129,7 @@ def execWinCalls (env : D.Env) {s : Schema D} (indexed : List (Nat × Row D s)) 
 def defaultRecFuel : Nat := 1000
 
 /-- Error returned by `exec`: a SQL runtime error (`.sql`, corresponding to
-`.error ()` in `eval`), exhausting the recursive CTE iteration budget
+`Outcome.err` in `eval`), exhausting the recursive CTE iteration budget
 (`.outOfFuel`), or encountering an uninterpreted opaque operator (`.opaqueOp`). -/
 inductive ExecErr : Type where
   | sql

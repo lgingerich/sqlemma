@@ -156,14 +156,14 @@ def subqueryToDepJoin : Rule D
   | _, _, .project p es =>
     match Exprs.extractSub es with
     | some ⟨_, sub, es'⟩ =>
-      if sub.terminates then
+      if sub.terminates && (es'.terminates || sub.errorFree) then
         (p.withSubColumn sub).map fun p' => (.project p' (es'.rename Ren.merge), .equiv)
       else none
     | none => none
   | _, _, .filter (s := s) p e =>
     match Expr.extractSub e with
     | some ⟨u, sub, e'⟩ =>
-      if sub.terminates then
+      if sub.terminates && (e'.terminates || sub.errorFree) then
         (p.withSubColumn sub).map fun p' =>
           (.project (.filter p' (e'.rename Ren.merge))
             (Exprs.ofCols ((Cols.id s).map (Col.inl (b := [u])))), .equiv)

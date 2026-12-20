@@ -135,7 +135,8 @@ def Plan.usesRelStrictly {Γ : Ctx D} {a : Schema D} (x : RelVar Γ a) :
   | _, .relRef v => v.sameAs x
   | _, .filter p _ | _, .project p _ | _, .distinct p | _, .limit p _ _ _
   | _, .aggregate p _ _ | _, .window p _ => p.usesRelStrictly x
-  | _, .join _ l r _ | _, .setOp _ _ l r => l.usesRelStrictly x || r.usesRelStrictly x
+  | _, .join _ l r _ | _, .setOp _ _ l r =>
+    (l.usesRelStrictly x && r.terminates) || (r.usesRelStrictly x && l.terminates)
   | _, .depJoin _ l _ _ => l.usesRelStrictly x
   | _, .letRel b body => b.usesRelStrictly x || (b.terminates && body.usesRelStrictly (.there x))
   | _, .scan _ | _, .values _ | _, .letRec _ _ _ _ | _, .opaquePlan _ _ => false

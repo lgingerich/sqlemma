@@ -139,13 +139,13 @@ private theorem agree_both {α β γ : Type} {R₁ : α → α → Prop} {R₂ :
     obtain ⟨ry', hry', hRy⟩ := agree_exists hy hry
     refine ⟨rx', hrx', ry', hry', ?_⟩
     cases rx <;> cases rx' <;> cases ry <;> cases ry' <;>
-      first | exact absurd hRx id | exact absurd hRy id | rfl | exact (hg _ _ _ _ hRx hRy).1 hm | cases hm
+      first | exact absurd hRx id | exact absurd hRy id | exact hm | exact (hg _ _ _ _ hRx hRy).1 hm
   · rintro ⟨rx, hrx, ry, hry, hm⟩
     obtain ⟨rx', hrx', hRx⟩ := agree_exists hx hrx
     obtain ⟨ry', hry', hRy⟩ := agree_exists hy hry
     refine ⟨rx', hrx', ry', hry', ?_⟩
     cases rx <;> cases rx' <;> cases ry <;> cases ry' <;>
-      first | exact absurd hRx id | exact absurd hRy id | rfl | exact (hg _ _ _ _ hRx hRy).2.1 hm | cases hm
+      first | exact absurd hRx id | exact absurd hRy id | exact hm | exact (hg _ _ _ _ hRx hRy).2.1 hm
   · intro c hc
     obtain ⟨a, b, ha, hb, hc⟩ := Outcomes.ok_mem_both.mp hc
     obtain ⟨a', ha', hRa⟩ := hx.2.2 a ha
@@ -298,44 +298,61 @@ private theorem subsingleton_map {α β : Type} {f : α → β} {o : Outcomes α
   rw [ho hx hy]
 
 private theorem evalListFilter_subsingleton {α : Type} {p : α → Outcomes (Option Bool)}
-    (hsub : ∀ x, (p x).Subsingleton) : ∀ xs : List α, (evalListFilter xs p).Subsingleton
+    (hsub : ∀ x, (p x).Subsingleton) (hnd : ∀ x, .diverge ∉ p x) :
+    ∀ xs : List α, (evalListFilter xs p).Subsingleton
   | [] => Set.subsingleton_singleton
   | x :: xs =>
-    Outcomes.subsingleton_both (hsub x) (evalListFilter_subsingleton hsub xs)
+    Outcomes.subsingleton_both (hsub x) (evalListFilter_subsingleton hsub hnd xs)
+      (fun _ => diverge_not_mem_evalListFilter hnd xs)
+      (fun hd => absurd hd (hnd x))
       fun _ _ => Set.subsingleton_singleton
 
 private theorem evalBagFilter_subsingleton {α : Type} (b : Multiset α)
-    {p : α → Outcomes (Option Bool)} (hsub : ∀ x, (p x).Subsingleton) :
+    {p : α → Outcomes (Option Bool)} (hsub : ∀ x, (p x).Subsingleton)
+    (hnd : ∀ x, .diverge ∉ p x) :
     (evalBagFilter b p).Subsingleton := by
   rw [← Multiset.coe_toList b, evalBagFilter_ofList]
-  exact subsingleton_map (evalListFilter_subsingleton hsub b.toList)
+  exact subsingleton_map (evalListFilter_subsingleton hsub hnd b.toList)
 
 private theorem evalListMap_subsingleton {α β : Type} {f : α → Outcomes β}
-    (hsub : ∀ x, (f x).Subsingleton) : ∀ xs : List α, (evalListMap xs f).Subsingleton
+    (hsub : ∀ x, (f x).Subsingleton) (hnd : ∀ x, .diverge ∉ f x) :
+    ∀ xs : List α, (evalListMap xs f).Subsingleton
   | [] => Set.subsingleton_singleton
   | x :: xs =>
-    Outcomes.subsingleton_both (hsub x) (evalListMap_subsingleton hsub xs)
+    Outcomes.subsingleton_both (hsub x) (evalListMap_subsingleton hsub hnd xs)
+      (fun _ => diverge_not_mem_evalListMap hnd xs)
+      (fun hd => absurd hd (hnd x))
       fun _ _ => Set.subsingleton_singleton
 
 private theorem evalBagMap_subsingleton {α β : Type} (b : Multiset α)
-    {f : α → Outcomes β} (hsub : ∀ x, (f x).Subsingleton) :
+    {f : α → Outcomes β} (hsub : ∀ x, (f x).Subsingleton) (hnd : ∀ x, .diverge ∉ f x) :
     (evalBagMap b f).Subsingleton := by
   rw [← Multiset.coe_toList b, evalBagMap_ofList]
-  exact subsingleton_map (evalListMap_subsingleton hsub b.toList)
+  exact subsingleton_map (evalListMap_subsingleton hsub hnd b.toList)
 
 /-- A per-left-row join whose right side and condition each have at most one
-outcome has at most one outcome: its output reads each left row's pairs only as a
-bag (`perLeftRow_eq_bag`). -/
+outcome and do not diverge has at most one outcome: its output reads each left
+row's pairs only as a bag (`perLeftRow_eq_bag`). -/
 private theorem evalPerLeftRow_subsingleton {a b : Schema D} (k : DepKind) (bl : Bag D a)
     {right : Row D a → Outcomes (Bag D b)} {p : Row D a → Row D b → Outcomes (Option Bool)}
-    (hr : ∀ x, (right x).Subsingleton) (hp : ∀ x y, (p x y).Subsingleton) :
+    (hr : ∀ x, (right x).Subsingleton) (hrd : ∀ x, .diverge ∉ right x)
+    (hp : ∀ x y, (p x y).Subsingleton) (hpd : ∀ x y, .diverge ∉ p x y) :
     (evalPerLeftRow k bl right p).Subsingleton := by
   rw [evalPerLeftRow_eq]
-  refine subsingleton_map (evalBagMap_subsingleton bl fun x => ?_)
-  rw [perLeftRow_eq_bag]
-  exact Outcomes.subsingleton_bind (hr x) fun br =>
-    Outcomes.subsingleton_bind (evalBagMap_subsingleton br fun y => subsingleton_map (hp x y))
-      fun mb => Quotient.inductionOn mb fun _ => Set.subsingleton_singleton
+  refine subsingleton_map (evalBagMap_subsingleton bl (fun x => ?_) (fun x => ?_))
+  · rw [perLeftRow_eq_bag]
+    exact Outcomes.subsingleton_bind (hr x) fun br =>
+      Outcomes.subsingleton_bind
+        (evalBagMap_subsingleton br (fun y => subsingleton_map (hp x y))
+          (fun y => Outcomes.diverge_not_mem_map (hpd x y)))
+        fun mb => Quotient.inductionOn mb fun _ => Set.subsingleton_singleton
+  · rw [perLeftRow_eq_bag]
+    exact Outcomes.diverge_not_mem_bind (hrd x) fun br _ =>
+      Outcomes.diverge_not_mem_bind
+        (diverge_not_mem_evalBagMap fun y => Outcomes.diverge_not_mem_map (hpd x y))
+        fun mb _ => Quotient.inductionOn mb fun _ => by
+          cases k <;> simp only [DepKind.joinBag] <;>
+            first | exact Outcomes.diverge_not_mem_pure _ | exact Outcomes.diverge_not_mem_ofExcept _
 
 private theorem intersectOutcomes_subsingleton [LawfulDialect D] {s : Schema D}
     (hs : s.all D.keyIsId = true) (all : Bool) (bl br : Bag D s) :
@@ -381,6 +398,19 @@ private theorem evalAggCall_subsingleton [LawfulDialect D] (env : D.Env) {s : Sc
       Multiset.coe_eq_coe.mp heq
     exact congrArg Outcome.ofExcept (LawfulDialect.aggPermInvariant_spec c.op h.1 env _ _ hperm)
 
+private theorem evalAggCall_diverge_not_mem (env : D.Env) {s : Schema D} {r : D.Ty}
+    (c : AggCall D s r) (grp : Bag D s) : .diverge ∉ evalAggCall env c grp := by
+  rintro ⟨xs, _, heq⟩
+  exact Outcomes.diverge_not_mem_ofExcept (D.evalAgg env c.op xs) heq
+
+private theorem evalAggCalls_diverge_not_mem (env : D.Env) {s : Schema D} :
+    {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
+    .diverge ∉ evalAggCalls env aggs grp
+  | _, .nil, _ => Outcomes.diverge_not_mem_pure _
+  | _, .cons c cs, grp =>
+    Outcomes.diverge_not_mem_both (evalAggCall_diverge_not_mem env c grp)
+      (evalAggCalls_diverge_not_mem env cs grp) (fun _ _ _ _ => Outcomes.diverge_not_mem_pure _)
+
 private theorem evalAggCalls_subsingleton [LawfulDialect D] (env : D.Env) {s : Schema D} :
     {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
     aggs.deterministic = true → (evalAggCalls env aggs grp).Subsingleton
@@ -390,6 +420,8 @@ private theorem evalAggCalls_subsingleton [LawfulDialect D] (env : D.Env) {s : S
     exact Outcomes.subsingleton_both
       (evalAggCall_subsingleton env c grp h.1)
       (evalAggCalls_subsingleton env cs grp h.2)
+      (fun _ => evalAggCalls_diverge_not_mem env cs grp)
+      (fun hd => absurd hd (evalAggCall_diverge_not_mem env c grp))
       (fun _ _ => Set.subsingleton_singleton)
 
 /-- A scalar subquery in `errorOnMany` mode has one outcome on a bag: no row,
@@ -404,13 +436,15 @@ private theorem scalarOutcomes_errorOnMany_subsingleton {t : D.Ty} (b : Bag D [t
   | [.cons _ .nil], [.cons _ .nil], hp, _ => rw [List.singleton_perm_singleton.mp hp]
   | .cons _ .nil :: _ :: _, .cons _ .nil :: _ :: _, _, _ => rfl
 
-/-- A quantifier over a predicate with at most one outcome on each row has at
-most one outcome: Kleene `OR` and `AND` do not depend on the order of the rows. -/
+/-- A quantifier over a predicate with at most one outcome on each row and no
+divergence has at most one outcome: Kleene `OR` and `AND` do not depend on the
+order of the rows. -/
 private theorem evalQuant_subsingleton {α : Type} (k : Quant) (b : Multiset α)
-    {p : α → Outcomes (Option Bool)} (hsub : ∀ x, (p x).Subsingleton) :
+    {p : α → Outcomes (Option Bool)} (hsub : ∀ x, (p x).Subsingleton)
+    (hnd : ∀ x, .diverge ∉ p x) :
     (evalQuant k b p).Subsingleton := by
   rw [← Multiset.coe_toList b, evalQuant_ofList]
-  exact subsingleton_map (evalListMap_subsingleton hsub b.toList)
+  exact subsingleton_map (evalListMap_subsingleton hsub hnd b.toList)
 
 mutual
 
@@ -426,11 +460,17 @@ theorem evalE_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ 
   | _, .and a b, h => by
     simp only [Expr.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both (evalE_subsingleton_of_deterministic M ρ a h.1)
-      (evalE_subsingleton_of_deterministic M ρ b h.2) (fun _ _ => Set.subsingleton_singleton)
+      (evalE_subsingleton_of_deterministic M ρ b h.2)
+      (fun _ => evalE_terminates M ρ b (b.deterministic_terminates h.2))
+      (fun hd => absurd hd (evalE_terminates M ρ a (a.deterministic_terminates h.1)))
+      (fun _ _ => Set.subsingleton_singleton)
   | _, .or a b, h => by
     simp only [Expr.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both (evalE_subsingleton_of_deterministic M ρ a h.1)
-      (evalE_subsingleton_of_deterministic M ρ b h.2) (fun _ _ => Set.subsingleton_singleton)
+      (evalE_subsingleton_of_deterministic M ρ b h.2)
+      (fun _ => evalE_terminates M ρ b (b.deterministic_terminates h.2))
+      (fun hd => absurd hd (evalE_terminates M ρ a (a.deterministic_terminates h.1)))
+      (fun _ _ => Set.subsingleton_singleton)
   | _, .not a, h =>
     Outcomes.subsingleton_bind (evalE_subsingleton_of_deterministic M ρ a h)
       (fun _ => Set.subsingleton_singleton)
@@ -452,20 +492,26 @@ theorem evalE_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ 
   | _, .eq a b, h => by
     simp only [Expr.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both (evalE_subsingleton_of_deterministic M ρ a h.1)
-      (evalE_subsingleton_of_deterministic M ρ b h.2) fun x y => by
-        cases x <;> cases y <;> exact Set.subsingleton_singleton
+      (evalE_subsingleton_of_deterministic M ρ b h.2)
+      (fun _ => evalE_terminates M ρ b (b.deterministic_terminates h.2))
+      (fun hd => absurd hd (evalE_terminates M ρ a (a.deterministic_terminates h.1)))
+      fun x y => by cases x <;> cases y <;> exact Set.subsingleton_singleton
   | _, .notDistinct a b, h => by
     simp only [Expr.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both (evalE_subsingleton_of_deterministic M ρ a h.1)
-      (evalE_subsingleton_of_deterministic M ρ b h.2) (fun _ _ => Set.subsingleton_singleton)
+      (evalE_subsingleton_of_deterministic M ρ b h.2)
+      (fun _ => evalE_terminates M ρ b (b.deterministic_terminates h.2))
+      (fun hd => absurd hd (evalE_terminates M ρ a (a.deterministic_terminates h.1)))
+      (fun _ _ => Set.subsingleton_singleton)
   | _, .scalar .errorOnMany q, h =>
     Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ q h)
       scalarOutcomes_errorOnMany_subsingleton
   | _, .quant k q e, h => by
     simp only [Expr.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ q h.1) fun b =>
-      subsingleton_map (evalQuant_subsingleton k b fun r =>
-        subsingleton_map (evalE_subsingleton_of_deterministic M (.row r ρ) e h.2))
+      subsingleton_map (evalQuant_subsingleton k b
+        (fun r => subsingleton_map (evalE_subsingleton_of_deterministic M (.row r ρ) e h.2))
+        (fun r => Outcomes.diverge_not_mem_map (evalE_terminates M (.row r ρ) e (e.deterministic_terminates h.2))))
   | _, .opaqueOp op es, h => by
     simp only [Expr.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_bind (evalEs_subsingleton_of_deterministic M ρ es h.2) fun xs => by
@@ -481,7 +527,10 @@ theorem evalEs_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ
   | _, .cons e es, h => by
     simp only [Exprs.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both (evalE_subsingleton_of_deterministic M ρ e h.1)
-      (evalEs_subsingleton_of_deterministic M ρ es h.2) (fun _ _ => Set.subsingleton_singleton)
+      (evalEs_subsingleton_of_deterministic M ρ es h.2)
+      (fun _ => evalEs_terminates M ρ es (es.deterministic_terminates h.2))
+      (fun hd => absurd hd (evalE_terminates M ρ e (e.deterministic_terminates h.1)))
+      (fun _ _ => Set.subsingleton_singleton)
 
 /-- If `rs.deterministic = true`, then `evalRows M ρ rs` has at most one outcome. -/
 theorem evalRows_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ : Ctx D}
@@ -491,7 +540,10 @@ theorem evalRows_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {
   | _, .cons es rs, h => by
     simp only [Rows.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both (evalEs_subsingleton_of_deterministic M ρ es h.1)
-      (evalRows_subsingleton_of_deterministic M ρ rs h.2) fun _ _ => Set.subsingleton_singleton
+      (evalRows_subsingleton_of_deterministic M ρ rs h.2)
+      (fun _ => evalRows_terminates M ρ rs (rs.deterministic_terminates h.2))
+      (fun hd => absurd hd (evalEs_terminates M ρ es (es.deterministic_terminates h.1)))
+      fun _ _ => Set.subsingleton_singleton
 
 /-- If `p.deterministic = true`, then `eval M ρ p` has at most one outcome. -/
 theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ : Ctx D}
@@ -502,12 +554,15 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
   | _, .filter p e, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.1) fun b =>
-      evalBagFilter_subsingleton b fun r =>
-        subsingleton_map (evalE_subsingleton_of_deterministic M (.row r ρ) e h.2)
+      evalBagFilter_subsingleton b
+        (fun r => subsingleton_map (evalE_subsingleton_of_deterministic M (.row r ρ) e h.2))
+        (fun r => Outcomes.diverge_not_mem_map (evalE_terminates M (.row r ρ) e (e.deterministic_terminates h.2)))
   | _, .project p es, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.1) fun b =>
-      evalBagMap_subsingleton b fun r => evalEs_subsingleton_of_deterministic M (.row r ρ) es h.2
+      evalBagMap_subsingleton b
+        (fun r => evalEs_subsingleton_of_deterministic M (.row r ρ) es h.2)
+        (fun r => evalEs_terminates M (.row r ρ) es (es.deterministic_terminates h.2))
   | _, .distinct p, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.2)
@@ -517,37 +572,51 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
     exact Outcomes.subsingleton_both
       (eval_subsingleton_of_deterministic M ρ l h.1.1)
       (eval_subsingleton_of_deterministic M ρ r h.1.2)
-      fun _ _ => evalBagFilter_subsingleton _ fun xy =>
-        subsingleton_map (evalE_subsingleton_of_deterministic M (.row xy ρ) c h.2)
+      (fun _ => eval_terminates M ρ r (r.deterministic_terminates h.1.2))
+      (fun hd => absurd hd (eval_terminates M ρ l (l.deterministic_terminates h.1.1)))
+      fun _ _ => evalBagFilter_subsingleton _
+        (fun xy => subsingleton_map (evalE_subsingleton_of_deterministic M (.row xy ρ) c h.2))
+        (fun xy => Outcomes.diverge_not_mem_map (evalE_terminates M (.row xy ρ) c (c.deterministic_terminates h.2)))
   | _, .join .left l r c, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both
       (eval_subsingleton_of_deterministic M ρ l h.1.1)
       (eval_subsingleton_of_deterministic M ρ r h.1.2)
-      fun bl br => evalOuterJoin_subsingleton false bl br fun x y =>
-        subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2)
+      (fun _ => eval_terminates M ρ r (r.deterministic_terminates h.1.2))
+      (fun hd => absurd hd (eval_terminates M ρ l (l.deterministic_terminates h.1.1)))
+      fun bl br => evalOuterJoin_subsingleton false bl br
+        (fun x y => subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2))
+        (fun x y => Outcomes.diverge_not_mem_map (evalE_terminates M (.row (Row.append x y) ρ) c (c.deterministic_terminates h.2)))
   | _, .join .full l r c, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both
       (eval_subsingleton_of_deterministic M ρ l h.1.1)
       (eval_subsingleton_of_deterministic M ρ r h.1.2)
-      fun bl br => evalOuterJoin_subsingleton true bl br fun x y =>
-        subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2)
+      (fun _ => eval_terminates M ρ r (r.deterministic_terminates h.1.2))
+      (fun hd => absurd hd (eval_terminates M ρ l (l.deterministic_terminates h.1.1)))
+      fun bl br => evalOuterJoin_subsingleton true bl br
+        (fun x y => subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2))
+        (fun x y => Outcomes.diverge_not_mem_map (evalE_terminates M (.row (Row.append x y) ρ) c (c.deterministic_terminates h.2)))
   | _, .join .semi l r c, h | _, .join .anti l r c, h | _, .join .antiNA l r c, h
   | _, .join .mark l r c, h | _, .join .mark2 l r c, h | _, .join .single l r c, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both
       (eval_subsingleton_of_deterministic M ρ l h.1.1)
       (eval_subsingleton_of_deterministic M ρ r h.1.2)
+      (fun _ => eval_terminates M ρ r (r.deterministic_terminates h.1.2))
+      (fun hd => absurd hd (eval_terminates M ρ l (l.deterministic_terminates h.1.1)))
       fun bl _ => evalPerLeftRow_subsingleton _ bl (fun _ => Set.subsingleton_singleton)
-        fun x y =>
-          subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2)
+        (fun _ => Outcomes.diverge_not_mem_pure _)
+        (fun x y => subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2))
+        (fun x y => Outcomes.diverge_not_mem_map (evalE_terminates M (.row (Row.append x y) ρ) c (c.deterministic_terminates h.2)))
   | _, .depJoin k l r c, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ l h.1.1) fun bl =>
       evalPerLeftRow_subsingleton k bl
-        (fun x => eval_subsingleton_of_deterministic M (.row x ρ) r h.1.2) fun x y =>
-          subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2)
+        (fun x => eval_subsingleton_of_deterministic M (.row x ρ) r h.1.2)
+        (fun x => eval_terminates M (.row x ρ) r (r.deterministic_terminates h.1.2))
+        (fun x y => subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2))
+        (fun x y => Outcomes.diverge_not_mem_map (evalE_terminates M (.row (Row.append x y) ρ) c (c.deterministic_terminates h.2)))
   | _, .letRel _ _, h => by cases h
   | _, .letRec _ _ _ _, h => by cases h
   | _, .relRef _, _ => Set.subsingleton_singleton
@@ -556,6 +625,8 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
     refine Outcomes.subsingleton_both
       (eval_subsingleton_of_deterministic M ρ l h.1.2)
       (eval_subsingleton_of_deterministic M ρ r h.2)
+      (fun _ => eval_terminates M ρ r (r.deterministic_terminates h.2))
+      (fun hd => absurd hd (eval_terminates M ρ l (l.deterministic_terminates h.1.2)))
       fun bl br => ?_
     cases all with
     | true => exact Set.subsingleton_singleton
@@ -567,12 +638,16 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
     exact Outcomes.subsingleton_both
       (eval_subsingleton_of_deterministic M ρ l h.1.2)
       (eval_subsingleton_of_deterministic M ρ r h.2)
+      (fun _ => eval_terminates M ρ r (r.deterministic_terminates h.2))
+      (fun hd => absurd hd (eval_terminates M ρ l (l.deterministic_terminates h.1.2)))
       fun bl br => intersectOutcomes_subsingleton h.1.1 all bl br
   | _, .setOp .except all l r, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_both
       (eval_subsingleton_of_deterministic M ρ l h.1.2)
       (eval_subsingleton_of_deterministic M ρ r h.2)
+      (fun _ => eval_terminates M ρ r (r.deterministic_terminates h.2))
+      (fun hd => absurd hd (eval_terminates M ρ l (l.deterministic_terminates h.1.2)))
       fun bl br => exceptOutcomes_subsingleton h.1.1 all bl br
   | _, .limit p keys fetch offset, h => by
     simp only [Plan.deterministic, Bool.and_eq_true, Bool.or_eq_true] at h
@@ -596,8 +671,9 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
     simp only [eval]
     exact Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ p h.1.1) fun b =>
       Outcomes.subsingleton_bind (distinctOutcomes_subsingleton h.2 _) fun reps =>
-        evalBagMap_subsingleton reps fun kv =>
-          subsingleton_map (evalAggCalls_subsingleton M.env aggs _ h.1.2)
+        evalBagMap_subsingleton reps
+          (fun kv => subsingleton_map (evalAggCalls_subsingleton M.env aggs _ h.1.2))
+          (fun kv => Outcomes.diverge_not_mem_map (evalAggCalls_diverge_not_mem M.env aggs _))
   | _, .opaquePlan op ps, h => by
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact Outcomes.subsingleton_bind (evalPlans_subsingleton_of_deterministic M ρ ps h.2) fun bs => by
@@ -615,6 +691,8 @@ theorem evalPlans_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) 
     exact Outcomes.subsingleton_both
       (eval_subsingleton_of_deterministic M ρ p h.1)
       (evalPlans_subsingleton_of_deterministic M ρ ps h.2)
+      (fun _ => evalPlans_terminates M ρ ps (ps.deterministic_terminates h.2))
+      (fun hd => absurd hd (eval_terminates M ρ p (p.deterministic_terminates h.1)))
       (fun _ _ => Set.subsingleton_singleton)
 
 end

@@ -150,9 +150,9 @@ theorem both {g : Guarantee} {ox₁ ox₂ : Outcomes α} {oy₁ oy₂ : Outcomes
     rintro r ⟨rx, hrx, ry, hry, hm⟩
     -- An original `.err` on one side would pair with any original outcome on the other.
     have hne_x : ∀ ry' ∈ oy₁, .err ∉ ox₁ :=
-      fun ry' hry' herr => hne ⟨.err, herr, ry', hry', by cases ry' <;> rfl⟩
+      fun ry' hry' herr => hne ⟨.err, herr, ry', hry', by cases ry' <;> first | rfl | exact Or.inl rfl⟩
     have hne_y : ∀ rx' ∈ ox₁, .err ∉ oy₁ :=
-      fun rx' hrx' herr => hne ⟨rx', hrx', .err, herr, by cases rx' <;> rfl⟩
+      fun rx' hrx' herr => hne ⟨rx', hrx', .err, herr, by cases rx' <;> first | rfl | exact Or.inl rfl⟩
     have hxsub := hox fun herr => hne_x ry (hoy (fun hey => hne_x _ hey herr) hry) herr
     have hysub := hoy (hne_y rx (hxsub hrx))
     refine ⟨rx, hxsub hrx, ry, hysub hry, ?_⟩
@@ -170,26 +170,29 @@ theorem both {g : Guarantee} {ox₁ ox₂ : Outcomes α} {oy₁ oy₂ : Outcomes
 
 /-! ### Reassociating three-way `both` -/
 
-/-- Three-way outcome combination: `.err` takes precedence over `.diverge`,
-which takes precedence over `.ok`. -/
+/-- Three-way symmetric strict outcome combination: if both `.err` and `.diverge`
+appear among `(rx, ry, rz)`, either outcome is possible (`r = .err ∨ r = .diverge`);
+otherwise `.err` propagates `.err`, `.diverge` propagates `.diverge`, and three
+`.ok` outcomes are combined by `P`. -/
 private def tripleMatch {α β γ ε : Type} (P : α → β → γ → Outcomes ε)
     (rx : Outcome α) (ry : Outcome β) (rz : Outcome γ) (r : Outcome ε) : Prop :=
   match rx, ry, rz with
   | .ok a, .ok b, .ok c => r ∈ P a b c
-  | .err, _, _ => r = .err
-  | _, .err, _ => r = .err
-  | _, _, .err => r = .err
-  | .diverge, _, _ => r = .diverge
-  | _, .diverge, _ => r = .diverge
-  | _, _, .diverge => r = .diverge
+  | .err, .diverge, _ | .err, _, .diverge
+  | .diverge, .err, _ | _, .err, .diverge
+  | .diverge, _, .err | _, .diverge, .err => r = .err ∨ r = .diverge
+  | .err, _, _ | _, .err, _ | _, _, .err => r = .err
+  | .diverge, _, _ | _, .diverge, _ | _, _, .diverge => r = .diverge
 
 /-- Left-nested `Outcomes.both` simplifies to a 3-way product with `bind`,
-provided `f₁` cannot `.err` when `oz` can `.diverge`. -/
+provided `f₁` does not mix `.err` with `oz`'s `.diverge` or `.diverge` with
+`oz`'s `.err`. -/
 private theorem mem_both_left_iff {α β γ δ ε : Type}
     {ox : Outcomes α} {oy : Outcomes β} {oz : Outcomes γ}
     {f₁ : α → β → Outcomes δ} {f₂ : δ → γ → Outcomes ε}
     (hf₁ : ∀ a b, (f₁ a b).Nonempty)
     (hf₁_noerr : .diverge ∈ oz → ∀ a b, .ok a ∈ ox → .ok b ∈ oy → .err ∉ f₁ a b)
+    (hf₁_nodiv : .err ∈ oz → ∀ a b, .ok a ∈ ox → .ok b ∈ oy → .diverge ∉ f₁ a b)
     {r : Outcome ε} :
     r ∈ Outcomes.both (Outcomes.both ox oy f₁) oz f₂ ↔
       ∃ rx ∈ ox, ∃ ry ∈ oy, ∃ rz ∈ oz,
@@ -199,11 +202,31 @@ private theorem mem_both_left_iff {α β γ δ ε : Type}
     refine ⟨rx, hrx, ry, hry, rz, hrz, ?_⟩
     cases rx with
     | err =>
-      have : rab = .err := by cases ry <;> exact h₁
-      subst this; cases ry <;> cases rz <;> exact h₂
-    | diverge =>
       cases ry with
       | err => subst h₁; cases rz <;> exact h₂
+      | ok b => subst h₁; cases rz <;> exact h₂
+      | diverge =>
+        rcases h₁ with rfl | rfl
+        · cases rz with
+          | err => exact Or.inl h₂
+          | ok c => exact Or.inl h₂
+          | diverge => exact h₂
+        · cases rz with
+          | err => exact h₂
+          | ok c => exact Or.inr h₂
+          | diverge => exact Or.inr h₂
+    | diverge =>
+      cases ry with
+      | err =>
+        rcases h₁ with rfl | rfl
+        · cases rz with
+          | err => exact Or.inl h₂
+          | ok c => exact Or.inl h₂
+          | diverge => exact h₂
+        · cases rz with
+          | err => exact h₂
+          | ok c => exact Or.inr h₂
+          | diverge => exact Or.inr h₂
       | diverge => subst h₁; cases rz <;> exact h₂
       | ok b => subst h₁; cases rz <;> exact h₂
     | ok a =>
@@ -212,7 +235,11 @@ private theorem mem_both_left_iff {α β γ δ ε : Type}
       | diverge => subst h₁; cases rz <;> exact h₂
       | ok b =>
         cases rz with
-        | err => cases rab <;> exact h₂
+        | err =>
+          cases rab with
+          | diverge => exact absurd h₁ (hf₁_nodiv hrz a b hrx hry)
+          | err => exact h₂
+          | ok _ => exact h₂
         | diverge =>
           cases rab with
           | err => exact absurd h₁ (hf₁_noerr hrz a b hrx hry)
@@ -226,11 +253,23 @@ private theorem mem_both_left_iff {α β γ δ ε : Type}
   · rintro ⟨rx, hrx, ry, hry, rz, hrz, h⟩
     cases rx with
     | err =>
-      refine ⟨.err, ⟨.err, hrx, ry, hry, by cases ry <;> rfl⟩, rz, hrz, ?_⟩
-      cases ry <;> cases rz <;> exact h
+      cases ry with
+      | err => exact ⟨.err, ⟨.err, hrx, .err, hry, rfl⟩, rz, hrz, by cases rz <;> exact h⟩
+      | ok b => exact ⟨.err, ⟨.err, hrx, .ok b, hry, rfl⟩, rz, hrz, by cases rz <;> exact h⟩
+      | diverge =>
+        rcases h with rfl | rfl
+        · exact ⟨.err, ⟨.err, hrx, .diverge, hry, Or.inl rfl⟩, rz, hrz, by
+            cases rz <;> first | rfl | exact Or.inl rfl⟩
+        · exact ⟨.diverge, ⟨.err, hrx, .diverge, hry, Or.inr rfl⟩, rz, hrz, by
+            cases rz <;> first | rfl | exact Or.inr rfl⟩
     | diverge =>
       cases ry with
-      | err => exact ⟨.err, ⟨.diverge, hrx, .err, hry, rfl⟩, rz, hrz, by cases rz <;> exact h⟩
+      | err =>
+        rcases h with rfl | rfl
+        · exact ⟨.err, ⟨.diverge, hrx, .err, hry, Or.inl rfl⟩, rz, hrz, by
+            cases rz <;> first | rfl | exact Or.inl rfl⟩
+        · exact ⟨.diverge, ⟨.diverge, hrx, .err, hry, Or.inr rfl⟩, rz, hrz, by
+            cases rz <;> first | rfl | exact Or.inr rfl⟩
       | diverge => exact ⟨.diverge, ⟨.diverge, hrx, .diverge, hry, rfl⟩, rz, hrz, by cases rz <;> exact h⟩
       | ok b => exact ⟨.diverge, ⟨.diverge, hrx, .ok b, hry, rfl⟩, rz, hrz, by cases rz <;> exact h⟩
     | ok a =>
@@ -241,7 +280,12 @@ private theorem mem_both_left_iff {α β γ δ ε : Type}
         cases rz with
         | err =>
           obtain ⟨rab, hrab⟩ := hf₁ a b
-          exact ⟨rab, ⟨.ok a, hrx, .ok b, hry, hrab⟩, .err, hrz, by cases rab <;> exact h⟩
+          have hnd : rab ≠ .diverge := fun hd => hf₁_nodiv hrz a b hrx hry (hd ▸ hrab)
+          exact ⟨rab, ⟨.ok a, hrx, .ok b, hry, hrab⟩, .err, hrz, by
+            cases rab with
+            | diverge => exact absurd rfl hnd
+            | err => exact h
+            | ok _ => exact h⟩
         | diverge =>
           obtain ⟨rab, hrab⟩ := hf₁ a b
           have hne : rab ≠ .err := fun he => hf₁_noerr hrz a b hrx hry (he ▸ hrab)
@@ -257,12 +301,14 @@ private theorem mem_both_left_iff {α β γ δ ε : Type}
           · exact ⟨.ok ab, ⟨.ok a, hrx, .ok b, hry, hab⟩, .ok c, hrz, h₂⟩
 
 /-- Right-nested `Outcomes.both` simplifies to a 3-way product with `bind`,
-provided `g₁` cannot `.err` when `ox` can `.diverge`. -/
+provided `g₁` does not mix `.err` with `ox`'s `.diverge` or `.diverge` with
+`ox`'s `.err`. -/
 private theorem mem_both_right_iff {α β γ δ ε : Type}
     {ox : Outcomes α} {oy : Outcomes β} {oz : Outcomes γ}
     {g₁ : β → γ → Outcomes δ} {g₂ : α → δ → Outcomes ε}
     (hg₁ : ∀ b c, (g₁ b c).Nonempty)
     (hg₁_noerr : .diverge ∈ ox → ∀ b c, .ok b ∈ oy → .ok c ∈ oz → .err ∉ g₁ b c)
+    (hg₁_nodiv : .err ∈ ox → ∀ b c, .ok b ∈ oy → .ok c ∈ oz → .diverge ∉ g₁ b c)
     {r : Outcome ε} :
     r ∈ Outcomes.both ox (Outcomes.both oy oz g₁) g₂ ↔
       ∃ rx ∈ ox, ∃ ry ∈ oy, ∃ rz ∈ oz,
@@ -271,14 +317,49 @@ private theorem mem_both_right_iff {α β γ δ ε : Type}
   · rintro ⟨rx, hrx, rbc, ⟨ry, hry, rz, hrz, h₁⟩, h₂⟩
     refine ⟨rx, hrx, ry, hry, rz, hrz, ?_⟩
     cases rx with
-    | err => cases rbc <;> cases ry <;> cases rz <;> exact h₂
-    | diverge =>
+    | err =>
       cases ry with
-      | err => have : rbc = .err := by cases rz <;> exact h₁
-               subst this; cases rz <;> exact h₂
-      | diverge =>
+      | err =>
         cases rz with
         | err => subst h₁; exact h₂
+        | ok c => subst h₁; exact h₂
+        | diverge =>
+          rcases h₁ with rfl | rfl
+          · exact Or.inl h₂
+          · exact h₂
+      | diverge =>
+        cases rz with
+        | err =>
+          rcases h₁ with rfl | rfl
+          · exact Or.inl h₂
+          · exact h₂
+        | diverge => subst h₁; exact h₂
+        | ok c => subst h₁; exact h₂
+      | ok b =>
+        cases rz with
+        | err => subst h₁; exact h₂
+        | diverge => subst h₁; exact h₂
+        | ok c =>
+          cases rbc with
+          | diverge => exact absurd h₁ (hg₁_nodiv hrx b c hry hrz)
+          | err => exact h₂
+          | ok _ => exact h₂
+    | diverge =>
+      cases ry with
+      | err =>
+        cases rz with
+        | err => subst h₁; exact h₂
+        | ok c => subst h₁; exact h₂
+        | diverge =>
+          rcases h₁ with rfl | rfl
+          · exact h₂
+          · exact Or.inr h₂
+      | diverge =>
+        cases rz with
+        | err =>
+          rcases h₁ with rfl | rfl
+          · exact h₂
+          · exact Or.inr h₂
         | diverge => subst h₁; exact h₂
         | ok c => subst h₁; exact h₂
       | ok b =>
@@ -292,11 +373,20 @@ private theorem mem_both_right_iff {α β γ δ ε : Type}
           | ok _ => exact h₂
     | ok a =>
       cases ry with
-      | err => have : rbc = .err := by cases rz <;> exact h₁
-               subst this; cases rz <;> exact h₂
-      | diverge =>
+      | err =>
         cases rz with
         | err => subst h₁; exact h₂
+        | ok c => subst h₁; exact h₂
+        | diverge =>
+          rcases h₁ with rfl | rfl
+          · exact Or.inl h₂
+          · exact Or.inr h₂
+      | diverge =>
+        cases rz with
+        | err =>
+          rcases h₁ with rfl | rfl
+          · exact Or.inl h₂
+          · exact Or.inr h₂
         | diverge => subst h₁; exact h₂
         | ok c => subst h₁; exact h₂
       | ok b =>
@@ -312,10 +402,20 @@ private theorem mem_both_right_iff {α β γ δ ε : Type}
     cases rx with
     | err =>
       cases ry with
-      | err => exact ⟨.err, hrx, .err, ⟨.err, hry, rz, hrz, by cases rz <;> rfl⟩, by cases rz <;> exact h⟩
+      | err =>
+        cases rz with
+        | err => exact ⟨.err, hrx, .err, ⟨.err, hry, .err, hrz, rfl⟩, h⟩
+        | ok c => exact ⟨.err, hrx, .err, ⟨.err, hry, .ok c, hrz, rfl⟩, h⟩
+        | diverge =>
+          rcases h with rfl | rfl
+          · exact ⟨.err, hrx, .err, ⟨.err, hry, .diverge, hrz, Or.inl rfl⟩, rfl⟩
+          · exact ⟨.err, hrx, .diverge, ⟨.err, hry, .diverge, hrz, Or.inr rfl⟩, Or.inr rfl⟩
       | diverge =>
         cases rz with
-        | err => exact ⟨.err, hrx, .err, ⟨.diverge, hry, .err, hrz, rfl⟩, h⟩
+        | err =>
+          rcases h with rfl | rfl
+          · exact ⟨.err, hrx, .err, ⟨.diverge, hry, .err, hrz, Or.inl rfl⟩, rfl⟩
+          · exact ⟨.err, hrx, .diverge, ⟨.diverge, hry, .err, hrz, Or.inr rfl⟩, Or.inr rfl⟩
         | diverge => exact ⟨.err, hrx, .diverge, ⟨.diverge, hry, .diverge, hrz, rfl⟩, h⟩
         | ok c => exact ⟨.err, hrx, .diverge, ⟨.diverge, hry, .ok c, hrz, rfl⟩, h⟩
       | ok b =>
@@ -324,13 +424,28 @@ private theorem mem_both_right_iff {α β γ δ ε : Type}
         | diverge => exact ⟨.err, hrx, .diverge, ⟨.ok b, hry, .diverge, hrz, rfl⟩, h⟩
         | ok c =>
           obtain ⟨rbc, hrbc⟩ := hg₁ b c
-          exact ⟨.err, hrx, rbc, ⟨.ok b, hry, .ok c, hrz, hrbc⟩, by cases rbc <;> exact h⟩
+          have hnd : rbc ≠ .diverge := fun hd => hg₁_nodiv hrx b c hry hrz (hd ▸ hrbc)
+          exact ⟨.err, hrx, rbc, ⟨.ok b, hry, .ok c, hrz, hrbc⟩, by
+            cases rbc with
+            | diverge => exact absurd rfl hnd
+            | err => exact h
+            | ok _ => exact h⟩
     | diverge =>
       cases ry with
-      | err => exact ⟨.diverge, hrx, .err, ⟨.err, hry, rz, hrz, by cases rz <;> rfl⟩, by cases rz <;> exact h⟩
+      | err =>
+        cases rz with
+        | err => exact ⟨.diverge, hrx, .err, ⟨.err, hry, .err, hrz, rfl⟩, h⟩
+        | ok c => exact ⟨.diverge, hrx, .err, ⟨.err, hry, .ok c, hrz, rfl⟩, h⟩
+        | diverge =>
+          rcases h with rfl | rfl
+          · exact ⟨.diverge, hrx, .err, ⟨.err, hry, .diverge, hrz, Or.inl rfl⟩, Or.inl rfl⟩
+          · exact ⟨.diverge, hrx, .diverge, ⟨.err, hry, .diverge, hrz, Or.inr rfl⟩, rfl⟩
       | diverge =>
         cases rz with
-        | err => exact ⟨.diverge, hrx, .err, ⟨.diverge, hry, .err, hrz, rfl⟩, h⟩
+        | err =>
+          rcases h with rfl | rfl
+          · exact ⟨.diverge, hrx, .err, ⟨.diverge, hry, .err, hrz, Or.inl rfl⟩, Or.inl rfl⟩
+          · exact ⟨.diverge, hrx, .diverge, ⟨.diverge, hry, .err, hrz, Or.inr rfl⟩, rfl⟩
         | diverge => exact ⟨.diverge, hrx, .diverge, ⟨.diverge, hry, .diverge, hrz, rfl⟩, h⟩
         | ok c => exact ⟨.diverge, hrx, .diverge, ⟨.diverge, hry, .ok c, hrz, rfl⟩, h⟩
       | ok b =>
@@ -347,10 +462,20 @@ private theorem mem_both_right_iff {α β γ δ ε : Type}
             | ok _ => exact h⟩
     | ok a =>
       cases ry with
-      | err => exact ⟨.ok a, hrx, .err, ⟨.err, hry, rz, hrz, by cases rz <;> rfl⟩, by cases rz <;> exact h⟩
+      | err =>
+        cases rz with
+        | err => exact ⟨.ok a, hrx, .err, ⟨.err, hry, .err, hrz, rfl⟩, h⟩
+        | ok c => exact ⟨.ok a, hrx, .err, ⟨.err, hry, .ok c, hrz, rfl⟩, h⟩
+        | diverge =>
+          rcases h with rfl | rfl
+          · exact ⟨.ok a, hrx, .err, ⟨.err, hry, .diverge, hrz, Or.inl rfl⟩, rfl⟩
+          · exact ⟨.ok a, hrx, .diverge, ⟨.err, hry, .diverge, hrz, Or.inr rfl⟩, rfl⟩
       | diverge =>
         cases rz with
-        | err => exact ⟨.ok a, hrx, .err, ⟨.diverge, hry, .err, hrz, rfl⟩, h⟩
+        | err =>
+          rcases h with rfl | rfl
+          · exact ⟨.ok a, hrx, .err, ⟨.diverge, hry, .err, hrz, Or.inl rfl⟩, rfl⟩
+          · exact ⟨.ok a, hrx, .diverge, ⟨.diverge, hry, .err, hrz, Or.inr rfl⟩, rfl⟩
         | diverge => exact ⟨.ok a, hrx, .diverge, ⟨.diverge, hry, .diverge, hrz, rfl⟩, h⟩
         | ok c => exact ⟨.ok a, hrx, .diverge, ⟨.diverge, hry, .ok c, hrz, rfl⟩, h⟩
       | ok b =>
@@ -398,7 +523,7 @@ private theorem rel_triple {α β γ ε : Type} {g : Guarantee}
     | err =>
       obtain ⟨ry₀, hry₀⟩ := hoy; obtain ⟨rz₀, hrz₀⟩ := hoz
       exact absurd ((hL _).mpr ⟨.err, hrx, ry₀, hry₀, rz₀, hrz₀,
-        by cases ry₀ <;> cases rz₀ <;> rfl⟩) hne
+        by cases ry₀ <;> cases rz₀ <;> first | rfl | exact Or.inl rfl⟩) hne
     | diverge =>
       refine ⟨.diverge, hrx, ry, hry, rz, hrz, ?_⟩
       cases ry <;> cases rz <;> exact h
@@ -407,7 +532,7 @@ private theorem rel_triple {α β γ ε : Type} {g : Guarantee}
       | err =>
         obtain ⟨rx₀, hrx₀⟩ := hox; obtain ⟨rz₀, hrz₀⟩ := hoz
         exact absurd ((hL _).mpr ⟨rx₀, hrx₀, .err, hry, rz₀, hrz₀,
-          by cases rx₀ <;> cases rz₀ <;> rfl⟩) hne
+          by cases rx₀ <;> cases rz₀ <;> first | rfl | exact Or.inl rfl⟩) hne
       | diverge =>
         refine ⟨.ok a, hrx, .diverge, hry, rz, hrz, ?_⟩
         cases rz <;> exact h
@@ -416,7 +541,7 @@ private theorem rel_triple {α β γ ε : Type} {g : Guarantee}
         | err =>
           obtain ⟨rx₀, hrx₀⟩ := hox; obtain ⟨ry₀, hry₀⟩ := hoy
           exact absurd ((hL _).mpr ⟨rx₀, hrx₀, ry₀, hry₀, .err, hrz,
-            by cases rx₀ <;> cases ry₀ <;> rfl⟩) hne
+            by cases rx₀ <;> cases ry₀ <;> first | rfl | exact Or.inl rfl⟩) hne
         | diverge =>
           exact ⟨.ok a, hrx, .ok b, hry, .diverge, hrz, h⟩
         | ok c =>
@@ -433,15 +558,17 @@ theorem both_assoc {α β γ δ₁ δ₂ ε : Type} {g : Guarantee}
     (hox : ox.Nonempty) (hoy : oy.Nonempty) (hoz : oz.Nonempty)
     (hf₁ : ∀ a b, (f₁ a b).Nonempty) (hg₁ : ∀ b c, (g₁ b c).Nonempty)
     (hf₁_noerr : .diverge ∈ oz → ∀ a b, .ok a ∈ ox → .ok b ∈ oy → .err ∉ f₁ a b)
+    (hf₁_nodiv : .err ∈ oz → ∀ a b, .ok a ∈ ox → .ok b ∈ oy → .diverge ∉ f₁ a b)
     (hg₁_noerr : .diverge ∈ ox → ∀ b c, .ok b ∈ oy → .ok c ∈ oz → .err ∉ g₁ b c)
+    (hg₁_nodiv : .err ∈ ox → ∀ b c, .ok b ∈ oy → .ok c ∈ oz → .diverge ∉ g₁ b c)
     (hstep : ∀ a b c,
       Outcomes.Rel g ((f₁ a b).bind fun ab => f₂ ab c) ((g₁ b c).bind fun bc => g₂ a bc)) :
     Outcomes.Rel g
       (Outcomes.both (Outcomes.both ox oy f₁) oz f₂)
       (Outcomes.both ox (Outcomes.both oy oz g₁) g₂) :=
   rel_triple hox hoy hoz
-    (fun _ => mem_both_left_iff hf₁ hf₁_noerr)
-    (fun _ => mem_both_right_iff hg₁ hg₁_noerr) hstep
+    (fun _ => mem_both_left_iff hf₁ hf₁_noerr hf₁_nodiv)
+    (fun _ => mem_both_right_iff hg₁ hg₁_noerr hg₁_nodiv) hstep
 
 /-- Reassociation of three-way `Outcomes.both` from right-nested to left-nested
 under any guarantee `g`. -/
@@ -452,15 +579,17 @@ theorem both_assoc_left {α β γ δ₁ δ₂ ε : Type} {g : Guarantee}
     (hox : ox.Nonempty) (hoy : oy.Nonempty) (hoz : oz.Nonempty)
     (hg₁ : ∀ b c, (g₁ b c).Nonempty) (hf₁ : ∀ a b, (f₁ a b).Nonempty)
     (hg₁_noerr : .diverge ∈ ox → ∀ b c, .ok b ∈ oy → .ok c ∈ oz → .err ∉ g₁ b c)
+    (hg₁_nodiv : .err ∈ ox → ∀ b c, .ok b ∈ oy → .ok c ∈ oz → .diverge ∉ g₁ b c)
     (hf₁_noerr : .diverge ∈ oz → ∀ a b, .ok a ∈ ox → .ok b ∈ oy → .err ∉ f₁ a b)
+    (hf₁_nodiv : .err ∈ oz → ∀ a b, .ok a ∈ ox → .ok b ∈ oy → .diverge ∉ f₁ a b)
     (hstep : ∀ a b c,
       Outcomes.Rel g ((g₁ b c).bind fun bc => g₂ a bc) ((f₁ a b).bind fun ab => f₂ ab c)) :
     Outcomes.Rel g
       (Outcomes.both ox (Outcomes.both oy oz g₁) g₂)
       (Outcomes.both (Outcomes.both ox oy f₁) oz f₂) :=
   rel_triple hox hoy hoz
-    (fun _ => mem_both_right_iff hg₁ hg₁_noerr)
-    (fun _ => mem_both_left_iff hf₁ hf₁_noerr) hstep
+    (fun _ => mem_both_right_iff hg₁ hg₁_noerr hg₁_nodiv)
+    (fun _ => mem_both_left_iff hf₁ hf₁_noerr hf₁_nodiv) hstep
 
 end Rel
 

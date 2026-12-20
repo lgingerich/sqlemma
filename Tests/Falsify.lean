@@ -167,6 +167,29 @@ def divergeRule : Rule P
 
 #guard tallies (check [some 1] [.ofRule "divergeRule" [.refinesRemoveErr] divergeRule] scanA)
   = [("divergeRule", .refinesRemoveErr, 1, 0, 1)]
+#guard violations (check [some 1] [.ofRule "divergeRule" [.refinesRemoveErr] divergeRule] scanA)
+  = [r#"{"node":0,"original":{"rows":{"count":1,"sample":[[1]]}},"probe":"divergeRule","relation":"refinesRemoveErr","rewritten":{"outOfFuel":null}}"#]
+
+/-- A bogus rule that replaces a diverging `letRec` with a base table: must be
+flagged as a violation under `.equiv` and `.refines`, and rendered with
+`{"outOfFuel":null}` on the original side. -/
+def dropDivergeRule (g : Guarantee) : Rule P
+  | _, _, .letRec true _ _ _ => some (.values .nil, g)
+  | _, _, _ => none
+
+private def divergingScan : Plan P [] I1 :=
+  .letRec true scanA (.relRef .here) (.relRef .here)
+
+#guard tallies (check [some 1]
+    [.ofRule "dropDivEquiv" [.equiv] (dropDivergeRule .equiv),
+     .ofRule "dropDivRefines" [.refines] (dropDivergeRule .refines),
+     .ofRule "dropDivRemoveErr" [.refinesRemoveErr] (dropDivergeRule .refinesRemoveErr)]
+    divergingScan)
+  = [("dropDivEquiv", .equiv, 1, 0, 1),
+     ("dropDivRefines", .refines, 1, 0, 1),
+     ("dropDivRemoveErr", .refinesRemoveErr, 0, 1, 0)]
+#guard violations (check [some 1] [.ofRule "dropDivEquiv" [.equiv] (dropDivergeRule .equiv)] divergingScan)
+  = [r#"{"node":0,"original":{"outOfFuel":null},"probe":"dropDivEquiv","relation":"equiv","rewritten":{"rows":{"count":0,"sample":[]}}}"#]
 
 /-! ## Bags -/
 

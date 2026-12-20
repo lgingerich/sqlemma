@@ -204,6 +204,7 @@ fn show_value(value: &Value) -> String {
 fn show_outcome(outcome: &Outcome) -> String {
     match outcome {
         Outcome::Error(()) => "error".to_owned(),
+        Outcome::OutOfFuel(()) => "outOfFuel".to_owned(),
         Outcome::Rows { count, sample } => {
             let rows: Vec<String> = sample
                 .iter()

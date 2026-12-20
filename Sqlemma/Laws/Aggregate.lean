@@ -177,7 +177,7 @@ private theorem diverge_not_mem_evalAggCall (env : D.Env) {s : Schema D} {r : D.
   cases h1 : D.evalAgg env c.op xs <;> simp only [Outcome.ofExcept, h1, reduceCtorEq] at h
 
 /-- `evalAggCalls` never diverges. -/
-private theorem diverge_not_mem_evalAggCalls (env : D.Env) {s : Schema D} :
+theorem diverge_not_mem_evalAggCalls (env : D.Env) {s : Schema D} :
     {as : Schema D} → (aggs : AggCalls D s as) → (grp : Bag D s) →
     .diverge ∉ evalAggCalls env aggs grp
   | _, .nil, _ => Outcomes.diverge_not_mem_pure _
@@ -696,42 +696,120 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
       rw [aggRowLeft_append, hf_key kv (r₀.select cols) hkv_key]
   -- Case 1: some row of `b` errors under `f`.
   by_cases herr : ∃ r ∈ b, f (r.select cols) = .err
-  · have hrhs : (evalBagFilter b fun r => {f (r.select cols)}).bind
-        (evalGroupKeys env cols aggs) = Outcomes.err := by
-      rw [evalBagFilter_singleton]
-      simp only [herr, ↓reduceIte, Outcomes.bind_err]
-    have hlhs : (evalGroupKeys env cols aggs b).bind
-        (fun out => evalBagFilter out fun row => {f (aggRowLeft row)}) = Outcomes.err := by
-      obtain ⟨r₀, hr₀, hfr₀⟩ := herr
-      have hexOut_of : ∀ out, .ok out ∈ evalGroupKeys env cols aggs b →
-          ∃ row ∈ out, f (aggRowLeft row) = .err := fun out hout => by
-        obtain ⟨row, hrow, heq⟩ := hmem_row_of r₀ hr₀ out hout
-        exact ⟨row, hrow, heq.trans hfr₀⟩
+  · have ⟨r₀, hr₀, hfr₀⟩ := herr
+    have hexOut_of : ∀ out, .ok out ∈ evalGroupKeys env cols aggs b →
+        ∃ row ∈ out, f (aggRowLeft row) = .err := fun out hout => by
+      obtain ⟨row, hrow, heq⟩ := hmem_row_of r₀ hr₀ out hout
+      exact ⟨row, hrow, heq.trans hfr₀⟩
+    have herr_lhs : .err ∈ (evalGroupKeys env cols aggs b).bind
+        (fun out => evalBagFilter out fun row => {f (aggRowLeft row)}) := by
+      obtain ⟨x, hx⟩ := hne_gk
+      cases x with
+      | err => exact Or.inl ⟨rfl, hx⟩
+      | diverge => exact absurd hx hnd_gk
+      | ok out =>
+        refine Or.inr (Or.inr ⟨out, hx, ?_⟩)
+        dsimp only
+        rw [evalBagFilter_singleton]
+        have hex := hexOut_of out hx
+        by_cases hdo : ∃ row ∈ out, f (aggRowLeft row) = .diverge
+        · simp only [hex, hdo, ↓reduceIte]; exact Or.inl rfl
+        · simp only [hex, hdo, ↓reduceIte]; rfl
+    by_cases hdiv : ∃ r ∈ b, f (r.select cols) = .diverge
+    · -- Both `.err` and `.diverge` occur in `f` on `b`.
+      have hrhs : (evalBagFilter b fun r => {f (r.select cols)}).bind
+          (evalGroupKeys env cols aggs) = ({.err, .diverge} : Outcomes _) := by
+        rw [evalBagFilter_singleton]
+        simp only [herr, hdiv, ↓reduceIte]
+        ext o
+        simp only [Outcomes.bind, Set.mem_ofPred_eq, Set.mem_insert_iff, Set.mem_singleton_iff]
+        constructor
+        · rintro (⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨_, h | h, _⟩)
+          · exact Or.inl rfl
+          · exact Or.inr rfl
+          · cases h
+          · cases h
+        · rintro (rfl | rfl)
+          · exact Or.inl ⟨rfl, Or.inl trivial⟩
+          · exact Or.inr (Or.inl ⟨rfl, Or.inr trivial⟩)
+      obtain ⟨r₁, hr₁, hfr₁⟩ := hdiv
+      refine ⟨fun hne => absurd herr_lhs hne, fun haggs_ef => ?_⟩
+      have hgk_noerr : .err ∉ evalGroupKeys env cols aggs b := by
+        rintro (⟨_, he⟩ | ⟨hbad, _⟩ | ⟨reps, _, hmap⟩)
+        · exact error_not_mem_distinctOutcomes _ he
+        · cases hbad
+        · exact error_not_mem_evalBagMap (fun kv =>
+            Outcomes.error_not_mem_map (haggs_ef env _)) hmap
+      rw [hrhs]
       ext o
-      simp only [Outcomes.err, Set.mem_singleton_iff]
       constructor
-      · rintro (⟨rfl, _⟩ | ⟨rfl, hdiv⟩ | ⟨out, hout, hflt⟩)
-        · rfl
-        · exact absurd hdiv hnd_gk
+      · rintro (⟨rfl, herr'⟩ | ⟨rfl, hdiv'⟩ | ⟨out, hout, hflt⟩)
+        · exact absurd herr' hgk_noerr
+        · exact absurd hdiv' hnd_gk
         · dsimp only at hflt
           rw [evalBagFilter_singleton] at hflt
           have hex := hexOut_of out hout
-          simp only [hex, ↓reduceIte] at hflt
+          have hd_out : ∃ row ∈ out, f (aggRowLeft row) = .diverge := by
+            obtain ⟨row, hrow, heq⟩ := hmem_row_of r₁ hr₁ out hout
+            exact ⟨row, hrow, heq.trans hfr₁⟩
+          simp only [hex, hd_out, ↓reduceIte] at hflt
           exact hflt
-      · rintro rfl
+      · intro ho
         obtain ⟨x, hx⟩ := hne_gk
         cases x with
-        | err => exact Or.inl ⟨rfl, hx⟩
+        | err => exact absurd hx hgk_noerr
         | diverge => exact absurd hx hnd_gk
         | ok out =>
           refine Or.inr (Or.inr ⟨out, hx, ?_⟩)
           dsimp only
           rw [evalBagFilter_singleton]
           have hex := hexOut_of out hx
-          simp only [hex, ↓reduceIte]
-          rfl
-    rw [hlhs, hrhs]
-    exact ⟨fun h => absurd rfl h, fun _ => rfl⟩
+          have hd_out : ∃ row ∈ out, f (aggRowLeft row) = .diverge := by
+            obtain ⟨row, hrow, heq⟩ := hmem_row_of r₁ hr₁ out hx
+            exact ⟨row, hrow, heq.trans hfr₁⟩
+          simp only [hex, hd_out, ↓reduceIte]
+          exact ho
+    · -- Only `.err`, no `.diverge` in `f` on `b`.
+      have hrhs : (evalBagFilter b fun r => {f (r.select cols)}).bind
+          (evalGroupKeys env cols aggs) = Outcomes.err := by
+        rw [evalBagFilter_singleton]
+        simp only [herr, hdiv, ↓reduceIte, Outcomes.bind_err]
+      have hno_div_out : ∀ out, .ok out ∈ evalGroupKeys env cols aggs b →
+          ¬ ∃ row ∈ out, f (aggRowLeft row) = .diverge := by
+        intro out hout
+        obtain ⟨reps, hreps_mem, hmap⟩ := Outcomes.ok_mem_bind.mp hout
+        obtain ⟨reps', hrep, hreps_eq⟩ := hreps_mem
+        cases hreps_eq
+        rintro ⟨row, hrow, hfd⟩
+        obtain ⟨kv, hkv, hFkv⟩ := exists_of_ok_mem_evalBagMap hmap row hrow
+        obtain ⟨av, _, hav⟩ := hFkv
+        cases av with
+        | err => cases hav
+        | diverge => cases hav
+        | ok av' =>
+          simp only [Outcome.map, Outcome.ok.injEq] at hav
+          subst hav
+          rw [aggRowLeft_append] at hfd
+          obtain ⟨r, hr, rfl⟩ := Multiset.mem_map.mp (hrep.1 kv hkv)
+          exact hdiv ⟨r, hr, hfd⟩
+      have hlhs : (evalGroupKeys env cols aggs b).bind
+          (fun out => evalBagFilter out fun row => {f (aggRowLeft row)}) = Outcomes.err := by
+        ext o
+        simp only [Outcomes.err, Set.mem_singleton_iff]
+        constructor
+        · rintro (⟨rfl, _⟩ | ⟨rfl, hdiv'⟩ | ⟨out, hout, hflt⟩)
+          · rfl
+          · exact absurd hdiv' hnd_gk
+          · dsimp only at hflt
+            rw [evalBagFilter_singleton] at hflt
+            have hex := hexOut_of out hout
+            have hnod := hno_div_out out hout
+            simp only [hex, hnod, ↓reduceIte] at hflt
+            exact hflt
+        · rintro rfl
+          exact herr_lhs
+      rw [hlhs, hrhs]
+      exact ⟨fun h => absurd rfl h, fun _ => rfl⟩
   -- Case 2: no row errors under `f`, but some row diverges under `f`.
   · by_cases hdiv : ∃ r ∈ b, f (r.select cols) = .diverge
     · have hrhs : (evalBagFilter b fun r => {f (r.select cols)}).bind
@@ -917,7 +995,7 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
           constructor
           · rintro ⟨oK, hoK, oD, hoD, ho⟩
             cases oK with
-            | err => exact ⟨.err, hoK, oD, hoD, ho⟩
+            | err => exact ⟨.err, hoK, oD, hoD, by cases oD <;> exact ho⟩
             | diverge => exact absurd hoK (diverge_not_mem_evalBagMap hF_nd)
             | ok outK =>
               cases oD with
@@ -929,7 +1007,7 @@ private theorem filter_push_evalGroupKeys_bag [LawfulDialect D] (env : D.Env)
                 exact ⟨.ok outK, hoK, .ok outD, hoD, ho⟩
           · rintro ⟨oK, hoK, oD, hoD, ho⟩
             cases oK with
-            | err => exact ⟨.err, hoK, oD, hoD, ho⟩
+            | err => exact ⟨.err, hoK, oD, hoD, by cases oD <;> exact ho⟩
             | diverge => exact absurd hoK (diverge_not_mem_evalBagMap hF_nd)
             | ok outK =>
               cases oD with

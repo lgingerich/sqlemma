@@ -1465,7 +1465,8 @@ private theorem exists_zipWith_append_iff {s ws : Schema D} {xs : List (Row D s)
 private theorem filter_push_window_bag_err [LawfulDialect D] (env : D.Env) {s ws pks : Schema D}
     (calls : WinCalls D s ws) (pcols : Cols s pks)
     (f : Row D pks → Outcome (Option Bool)) (b : Bag D s)
-    (herr : ∃ r ∈ b, f (r.select pcols) = .err) :
+    (herr : ∃ r ∈ b, f (r.select pcols) = .err)
+    (hnd : ¬ ∃ r ∈ b, f (r.select pcols) = .diverge) :
     ((overLists b fun xs =>
       (evalWinCalls env (enumRows xs) calls).map fun wrows =>
         (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
@@ -1481,9 +1482,12 @@ private theorem filter_push_window_bag_err [LawfulDialect D] (env : D.Env) {s ws
       rw [enumRows_length] at hlen
       have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err)).mpr
         (hxs.symm ▸ herr)
+      have hnd' : ¬ ∃ row ∈ (List.zipWith Row.append xs wrows : Bag D (s ++ ws)),
+          f ((Row.split row).1.select pcols) = .diverge :=
+        fun h => hnd (hxs ▸ (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .diverge)).mp h)
       dsimp only at ho
       rw [evalBagFilter_singleton] at ho
-      simp only [herr', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff] at ho
+      simp only [herr', hnd', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff] at ho
       exact ho
   · rintro rfl
     obtain ⟨res, hres⟩ := evalWinCalls_nonempty env (enumRows b.toList) calls
@@ -1499,9 +1503,13 @@ private theorem filter_push_window_bag_err [LawfulDialect D] (env : D.Env) {s ws
       rw [enumRows_length] at hlen
       have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err)).mpr
         ((Multiset.coe_toList b).symm ▸ herr)
+      have hnd' : ¬ ∃ row ∈ (List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
+          f ((Row.split row).1.select pcols) = .diverge :=
+        fun h => hnd ((Multiset.coe_toList b) ▸
+          (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .diverge)).mp h)
       dsimp only
       rw [evalBagFilter_singleton]
-      simp only [herr', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff]
+      simp only [herr', hnd', ↓reduceIte, Outcomes.err, Set.mem_singleton_iff]
 
 private theorem filter_push_window_bag_div [LawfulDialect D] (env : D.Env) {s ws pks : Schema D}
     (calls : WinCalls D s ws) (pcols : Cols s pks)
@@ -1711,9 +1719,81 @@ private theorem filter_push_window_bag [LawfulDialect D] (env : D.Env) {s ws pks
           (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
             (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws))) := by
   by_cases herr : ∃ r ∈ b, f (r.select pcols) = .err
-  · rw [filter_push_window_bag_err env calls pcols f b herr, evalBagFilter_singleton]
-    simp only [herr, ↓reduceIte, Outcomes.bind_err]
-    exact Outcomes.Rel.refl g _
+  · by_cases hdiv : ∃ r ∈ b, f (r.select pcols) = .diverge
+    · rw [evalBagFilter_singleton]
+      simp only [herr, hdiv, ↓reduceIte]
+      have hbindED : ({.err, .diverge} : Outcomes (Bag D s)).bind (fun bKeep =>
+          overLists bKeep fun xsKeep =>
+            (evalWinCalls env (enumRows xsKeep) calls).map fun wrows =>
+              (List.zipWith Row.append xsKeep wrows : Bag D (s ++ ws))) = {.err, .diverge} := by
+        ext o; constructor
+        · rintro (⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨_, (h | h), _⟩)
+          · exact Or.inl rfl
+          · exact Or.inr rfl
+          · cases h
+          · cases h
+        · rintro (rfl | rfl)
+          · exact Or.inl ⟨rfl, Or.inl rfl⟩
+          · exact Or.inr (Or.inl ⟨rfl, Or.inr rfl⟩)
+      rw [hbindED]
+      have herrL : .err ∈ (overLists b fun xs =>
+          (evalWinCalls env (enumRows xs) calls).map fun wrows =>
+            (List.zipWith Row.append xs wrows : Bag D (s ++ ws))).bind fun b' =>
+          evalBagFilter b' fun row => {f ((Row.split row).1.select pcols)} := by
+        obtain ⟨res, hres⟩ := evalWinCalls_nonempty env (enumRows b.toList) calls
+        cases res with
+        | err => exact Or.inl ⟨rfl, b.toList, Multiset.coe_toList b, ⟨.err, hres, rfl⟩⟩
+        | diverge =>
+          exact absurd hres (diverge_not_mem_evalWinCalls env (enumRows b.toList) calls)
+        | ok wrows =>
+          refine Or.inr (Or.inr ⟨(List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
+            ⟨b.toList, Multiset.coe_toList b, Outcomes.ok_mem_map.mpr ⟨wrows, hres, rfl⟩⟩, ?_⟩)
+          have hlen := length_of_ok_mem_evalWinCalls hres
+          rw [enumRows_length] at hlen
+          have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err)).mpr
+            ((Multiset.coe_toList b).symm ▸ herr)
+          have hdiv' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .diverge)).mpr
+            ((Multiset.coe_toList b).symm ▸ hdiv)
+          dsimp only; rw [evalBagFilter_singleton]; simp only [herr', hdiv', ↓reduceIte]
+          exact Or.inl rfl
+      rcases hg with rfl | ⟨rfl, hcalls⟩
+      · exact fun hnoerr => absurd herrL hnoerr
+      · change ({.err, .diverge} : Outcomes (Bag D (s ++ ws))) = _
+        ext o; constructor
+        · rintro (rfl | rfl)
+          · exact herrL
+          · obtain ⟨res, hres⟩ := evalWinCalls_nonempty env (enumRows b.toList) calls
+            cases res with
+            | err => exact absurd hres (hcalls env (enumRows b.toList))
+            | diverge =>
+              exact absurd hres (diverge_not_mem_evalWinCalls env (enumRows b.toList) calls)
+            | ok wrows =>
+              refine Or.inr (Or.inr ⟨(List.zipWith Row.append b.toList wrows : Bag D (s ++ ws)),
+                ⟨b.toList, Multiset.coe_toList b, Outcomes.ok_mem_map.mpr ⟨wrows, hres, rfl⟩⟩, ?_⟩)
+              have hlen := length_of_ok_mem_evalWinCalls hres
+              rw [enumRows_length] at hlen
+              have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err)).mpr
+                ((Multiset.coe_toList b).symm ▸ herr)
+              have hdiv' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .diverge)).mpr
+                ((Multiset.coe_toList b).symm ▸ hdiv)
+              dsimp only; rw [evalBagFilter_singleton]; simp only [herr', hdiv', ↓reduceIte]
+              exact Or.inr rfl
+        · rintro (⟨rfl, _⟩ | ⟨rfl, _⟩ | ⟨b', ⟨xs, hxs, hb'⟩, ho⟩)
+          · exact Or.inl rfl
+          · exact Or.inr rfl
+          · obtain ⟨wrows, hwrows, rfl⟩ := Outcomes.ok_mem_map.mp hb'
+            have hlen := length_of_ok_mem_evalWinCalls hwrows
+            rw [enumRows_length] at hlen
+            have herr' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .err)).mpr
+              (hxs.symm ▸ herr)
+            have hdiv' := (exists_zipWith_append_iff hlen (fun r => f (r.select pcols) = .diverge)).mpr
+              (hxs.symm ▸ hdiv)
+            dsimp only at ho; rw [evalBagFilter_singleton] at ho
+            simp only [herr', hdiv', ↓reduceIte] at ho
+            exact ho
+    · rw [filter_push_window_bag_err env calls pcols f b herr hdiv, evalBagFilter_singleton]
+      simp only [herr, hdiv, ↓reduceIte, Outcomes.bind_err]
+      exact Outcomes.Rel.refl g _
   · by_cases hdiv : ∃ r ∈ b, f (r.select pcols) = .diverge
     · rw [evalBagFilter_singleton]
       simp only [herr, hdiv, ↓reduceIte, Outcomes.bind_diverge]

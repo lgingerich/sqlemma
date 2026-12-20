@@ -598,7 +598,12 @@ private theorem eval_aggregateBody [LawfulDialect D] (M : Model D) {Γ : Ctx D}
         split
         · exact Outcomes.error_not_mem_pure _
         · exact Outcomes.error_not_mem_map (hcond ⟨x, by
-            obtain ⟨r, hr, hrm⟩ := hx; cases r <;> cases hrm; exact hr⟩ z.2)),
+            obtain ⟨r, hr, hrm⟩ := hx; cases r <;> cases hrm; exact hr⟩ z.2))
+      (fun _ z => by
+        simp only [h]
+        split
+        · exact Outcomes.diverge_not_mem_pure _
+        · exact Outcomes.diverge_not_mem_map (diverge_not_mem_evalAggCalls M.env aggs z.2)),
       map_evalBagMap]
     refine evalBagMap_congr fun x _ => ?_
     simp only [f, perRow, Outcomes.bind_map, Outcomes.map_bind]

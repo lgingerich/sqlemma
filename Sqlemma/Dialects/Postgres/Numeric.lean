@@ -143,14 +143,15 @@ def numericWeightAndFirstDigit (coeff : Int) (scale : Nat) : Int × Nat :=
 
 /-- Result display scale for finite `a / b` (`b ≠ 0`), matching PostgreSQL's `select_div_scale`
 (`src/backend/utils/adt/numeric.c`): guarantees at least `NUMERIC_MIN_SIG_DIGITS` (16)
-significant digits, at least `max(sa, sb)`, capped at `1000`. -/
+significant digits capped at `NUMERIC_MAX_RESULT_SCALE` (1000), and never below `max(sa, sb)`
+even when `max(sa, sb) > 1000`. -/
 def selectDivScale (a : Int) (sa : Nat) (b : Int) (sb : Nat) : Nat :=
   let (w1, f1) := numericWeightAndFirstDigit a sa
   let (w2, f2) := numericWeightAndFirstDigit b sb
   let qweight : Int := w1 - w2 - (if f1 ≤ f2 then 1 else 0)
   let sigScale : Int := 16 - 4 * qweight
   let baseScale : Nat := max sa sb
-  if sigScale > Int.ofNat baseScale then min 1000 sigScale.toNat else baseScale
+  max baseScale (if sigScale > 0 then min 1000 sigScale.toNat else 0)
 
 /-- Maximum display scale of PostgreSQL `NUMERIC` (`NUMERIC_MAX_DISPLAY_SCALE = 16383`,
 PostgreSQL manual §8.1.2). -/

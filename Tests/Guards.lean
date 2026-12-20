@@ -1931,12 +1931,41 @@ private def recErrBody : Plan P [] [.int] :=
 #guard Postgres.evalOp {} .timestampAddInterval
   (.cons (some (0 : Int)) (.cons (some ⟨3600000, 0, -9000000000000000000⟩) .nil)) matches .error ()
 
--- Temporal literal parsing: `HH:MM`, multiple spaces, and > 6 fractional digits rounded half away from zero (L3)
+-- Temporal literal parsing: `HH:MM`, multiple spaces, and > 6 fractional digits rounded half to even (`rint`, PG `datetime.c`)
 #guard (Postgres.parseTimestamp "2020-01-01 12:30").map Postgres.formatTimestamp = some "2020-01-01 12:30:00"
 #guard (Postgres.parseTimestamp "2020-01-01  12:00:00").map Postgres.formatTimestamp = some "2020-01-01 12:00:00"
 #guard (Postgres.parseTimestamptz 0 "2020-01-01  12:00:00+00").map Postgres.formatTimestamptz = some "2020-01-01 12:00:00+00"
 #guard (Postgres.parseTimestamp "2020-01-01 12:00:00.1234567").map Postgres.formatTimestamp = some "2020-01-01 12:00:00.123457"
 #guard (Postgres.parseTimestamp "2020-01-01 23:59:59.9999995").map Postgres.formatTimestamp = some "2020-01-02 00:00:00"
-#guard Postgres.parseTimestamp "2020-01-01 24:00:00.0000001" = none
+-- Half-to-even (`rint`): `.0000005` rounds to `0` (even), `.0000015` rounds to `2` (even)
+#guard (Postgres.parseTime "00:00:00.0000005").map Postgres.formatTime = some "00:00:00"
+#guard (Postgres.parseTime "00:00:00.0000015").map Postgres.formatTime = some "00:00:00.000002"
+-- `time_overflows` (`date.c`) checks `hh == 24` against rounded `fsec`
+#guard (Postgres.parseTimestamp "2020-01-01 24:00:00.0000001").map Postgres.formatTimestamp = some "2020-01-02 00:00:00"
+#guard (Postgres.parseTime "24:00:00.0000004").map Postgres.formatTime = some "24:00:00"
+#guard Postgres.parseTime "24:00:00.0000006" = none
+#guard Postgres.parseTimestamp "2020-01-01 24:00:00.0000006" = none
+-- `parseTime` accepts ISO `'T'`/`'t'` date-time separators
+#guard (Postgres.parseTime "2024-01-01T12:00:00").map Postgres.formatTime = some "12:00:00"
+#guard (Postgres.parseTime "2024-01-01t12:34:56.5").map Postgres.formatTime = some "12:34:56.5"
+-- `parseTimestamptz` checks UTC bounds after applying offset (so local 4714-11-23 BC at `-01` is valid UTC 4714-11-24 BC)
+#guard (Postgres.parseTimestamptz 0 "4714-11-23 23:30:00-01 BC").map Postgres.formatTimestamptz =
+  some "4714-11-24 00:30:00+00 BC"
+#guard Postgres.parseTimestamptz 0 "4714-11-23 22:30:00-01 BC" = none
+-- `timestamptz ± interval` checks UTC bounds, not local wall-clock bounds
+#guard (Postgres.evalOp { tzOffsetSec := 3600 } .timestamptzAddInterval
+  (.cons (some Postgres.tsMaxUsec) (.cons (some ⟨0, 0, 0⟩) .nil))).toOption ==
+  some (some Postgres.tsMaxUsec)
+#guard (Postgres.evalOp { tzOffsetSec := -3600 } .timestamptzAddInterval
+  (.cons (some Postgres.tsMinUsec) (.cons (some ⟨0, 0, 0⟩) .nil))).toOption ==
+  some (some Postgres.tsMinUsec)
+#guard (Postgres.evalOp { tzOffsetSec := 3600 } .timestamptzSubInterval
+  (.cons (some Postgres.tsMaxUsec) (.cons (some ⟨0, 0, 0⟩) .nil))).toOption ==
+  some (some Postgres.tsMaxUsec)
+-- `selectDivScale` never drops below `max(sa, sb)` even when `max(sa, sb) > 1000` (PG `numeric.c`)
+#guard Postgres.selectDivScale 1 1500 1 0 = 1500
+#guard (Postgres.evalOp {} .divN
+  (.cons (some (.finite 1 1500)) (.cons (some (.finite 1 0)) .nil))).toOption =
+  some (some (.finite 1 1500))
 
 end Sqlemma.Tests

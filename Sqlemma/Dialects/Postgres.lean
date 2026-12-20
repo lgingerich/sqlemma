@@ -1148,15 +1148,15 @@ def evalOp {args : List Ty} {ret : Ty} (env : Env) : Op args ret â†’ Args args â
     let off := env.tzOffsetSec * usecPerSec
     strict2 (a := .timestamptz) (b := .interval) (r := .timestamptz)
       (fun (tz : Int) (iv : Interval) =>
-        match addIntervalToTimestamp (tz + off) iv with
-        | some ts' => checkedTimestamp (ts' - off)
+        match addIntervalToTimestamptz off tz iv with
+        | some tz' => .ok (some tz')
         | none => .error ()) xs
   | .intervalAddTimestamptz, xs =>
     let off := env.tzOffsetSec * usecPerSec
     strict2 (a := .interval) (b := .timestamptz) (r := .timestamptz)
       (fun (iv : Interval) (tz : Int) =>
-        match addIntervalToTimestamp (tz + off) iv with
-        | some ts' => checkedTimestamp (ts' - off)
+        match addIntervalToTimestamptz off tz iv with
+        | some tz' => .ok (some tz')
         | none => .error ()) xs
   | .timestamptzSubInterval, xs =>
     let off := env.tzOffsetSec * usecPerSec
@@ -1164,8 +1164,8 @@ def evalOp {args : List Ty} {ret : Ty} (env : Env) : Op args ret â†’ Args args â
       (fun (tz : Int) (iv : Interval) =>
         let niv := negInterval iv
         if isValidInterval niv then
-          match addIntervalToTimestamp (tz + off) niv with
-          | some ts' => checkedTimestamp (ts' - off)
+          match addIntervalToTimestamptz off tz niv with
+          | some tz' => .ok (some tz')
           | none => .error ()
         else .error ()) xs
   | .timestamptzSub, xs =>

@@ -133,6 +133,33 @@ def addIntervalToTimestamp (ts : Int) (iv : Interval) : Option Int :=
       let ts' : Int := ts2 + iv.usec
       if isValidTimestamp ts' then some ts' else none
 
+/-- Add an `Interval` to a `timestamptz` (UTC microseconds since `2000-01-01 00:00:00+00`) under a
+fixed session offset `off` (in microseconds), matching PostgreSQL `timestamptz_pl_interval`
+(`src/backend/utils/adt/timestamp.c`): when `iv.months == 0`, operates directly on UTC without
+checking local wall-clock bounds (so boundary UTC timestamps like `tsMaxUsec + 0s` at `UTC+01:00`
+do not spuriously overflow); when `iv.months ≠ 0`, adds months with end-of-month clamping in local
+time and validates the resulting UTC instant against `isValidTimestamp`. -/
+def addIntervalToTimestamptz (off : Int) (tz : Int) (iv : Interval) : Option Int :=
+  let tz1Opt : Option Int :=
+    if iv.months == 0 then some tz
+    else
+      let localTs := tz + off
+      let day : Int := Int.ediv localTs usecPerDay
+      let tod : Int := Int.emod localTs usecPerDay
+      let day1 : Int := addMonthsClamped day iv.months
+      let tz1 : Int := day1 * usecPerDay + tod - off
+      if isValidTimestamp tz1 then some tz1 else none
+  match tz1Opt with
+  | none => none
+  | some tz1 =>
+    let daysUsec : Int := iv.days * usecPerDay
+    let tz2 : Int := tz1 + daysUsec
+    if daysUsec < Int64.minValue.toInt || daysUsec > Int64.maxValue.toInt ||
+       tz2 < Int64.minValue.toInt || tz2 > Int64.maxValue.toInt then none
+    else
+      let tz' : Int := tz2 + iv.usec
+      if isValidTimestamp tz' then some tz' else none
+
 /-- Whether `iv` lies within PostgreSQL's `Interval` component bounds (`int32` months and days,
 `int64` microseconds; `datatype/timestamp.h`). -/
 def isValidInterval (iv : Interval) : Bool :=
@@ -236,14 +263,21 @@ def parseDateChars (cs : List Char) : Option (Nat × Nat × Nat × List Char) :=
     | _ => none
 
 /-- Convert parsed positive `(yVal, mVal, dVal)` and `isBC` into proleptic Gregorian days since
-`2000-01-01`, validating month `1..12`, day `1..daysInMonth y mVal`, and PostgreSQL `DATE` range
-(`4714-11-24 BC` .. `5874897-12-31 AD`). -/
-def resolveCivilDate (yVal mVal dVal : Nat) (isBC : Bool) : Option Int :=
+`2000-01-01`, validating only calendar month `1..12` and day `1..daysInMonth y mVal` (without
+checking PostgreSQL's `DATE` range; used by `parseTimestamptz`, which validates the UTC instant
+after applying the timezone offset). -/
+def resolveCivilDateUnchecked (yVal mVal dVal : Nat) (isBC : Bool) : Option Int :=
   let y : Int := if isBC then 1 - Int.ofNat yVal else Int.ofNat yVal
   if 1 ≤ mVal && mVal ≤ 12 && 1 ≤ dVal && dVal ≤ daysInMonth y mVal then
-    let days := daysFromCivil y mVal dVal
-    if isValidDate days then some days else none
+    some (daysFromCivil y mVal dVal)
   else none
+
+/-- Convert parsed positive `(yVal, mVal, dVal)` and `isBC` into proleptic Gregorian days since
+`2000-01-01`, validating month `1..12`, day `1..daysInMonth y mVal`, and PostgreSQL `DATE` range
+(`4714-11-24 BC` .. `5874897-12-31 AD`). -/
+def resolveCivilDate (yVal mVal dVal : Nat) (isBC : Bool) : Option Int := do
+  let days ← resolveCivilDateUnchecked yVal mVal dVal isBC
+  if isValidDate days then some days else none
 
 /-- Parse an ISO `DATE` string `YYYY-M-D` / `YYYY-MM-DD` with optional trailing `BC`/`AD`
 (case-insensitive), or the special value `'epoch'` (`1970-01-01`), with optional leading/trailing
@@ -365,23 +399,30 @@ def parseTimePrefix (allowShort : Bool) (cs : List Char) : Option (Int × List C
           let (ss, sDigits, r) := parseDigits r
           if sDigits == 0 || sDigits > 2 || ss ≥ 60 then none
           else
-            let fracAndTail : Option (Nat × Bool × List Char) := match r with
+            let fracAndTail : Option (Nat × List Char) := match r with
               | '.' :: r'' =>
                 let (fVal, fDigits, tail) := parseDigits r''
                 if fDigits == 0 then none
                 else if fDigits ≤ 6 then
-                  some (fVal * (10 ^ (6 - fDigits)), fVal != 0, tail)
+                  some (fVal * (10 ^ (6 - fDigits)), tail)
                 else
+                  -- PostgreSQL `ParseFractionalSecond` (`datetime.c`) uses `rint(frac * 1e6)`
+                  -- (round half to even).
                   let scale := 10 ^ (fDigits - 6)
                   let q := fVal / scale
                   let rem := fVal % scale
-                  let us := if 2 * rem ≥ scale then q + 1 else q
-                  some (us, fVal != 0, tail)
-              | r' => some (0, false, r')
+                  let us :=
+                    if 2 * rem > scale then q + 1
+                    else if 2 * rem == scale then (if q % 2 == 1 then q + 1 else q)
+                    else q
+                  some (us, tail)
+              | r' => some (0, r')
             match fracAndTail with
             | none => none
-            | some (us, fracNonZero, tail) =>
-              if hh == 24 && (mm != 0 || ss != 0 || fracNonZero) then none
+            | some (us, tail) =>
+              -- PostgreSQL `time_overflows` (`date.c`) checks `tm_hour == 24` against the
+              -- rounded `fsec` (`us != 0`), so `'24:00:00.0000004'` rounds to `24:00:00`.
+              if hh == 24 && (mm != 0 || ss != 0 || us != 0) then none
               else some (Int.ofNat hh * usecPerHour + Int.ofNat mm * usecPerMin +
                 Int.ofNat ss * usecPerSec + Int.ofNat us, tail)
         | r =>
@@ -459,7 +500,7 @@ def parseTimestamptz (tzOffsetSec : Int) (s : String) : Option Int :=
   else do
     let (yVal, mVal, dVal, rest) ← parseDateChars (s.toList.dropWhile isAsciiSpace)
     if let some isBC := parseEraSuffix rest then
-      let days ← resolveCivilDate yVal mVal dVal isBC
+      let days ← resolveCivilDateUnchecked yVal mVal dVal isBC
       let utcTs := days * usecPerDay - tzOffsetSec * usecPerSec
       if isValidTimestamp utcTs then some utcTs else none
     else match rest with
@@ -485,7 +526,7 @@ def parseTimestamptz (tzOffsetSec : Int) (s : String) : Option Int :=
             | '-' :: rem => parseTzOffset (-1) rem
             | rem => some (tzOffsetSec, rem)
           let isBC ← parseEraSuffix afterTz
-          let days ← resolveCivilDate yVal mVal dVal isBC
+          let days ← resolveCivilDateUnchecked yVal mVal dVal isBC
           let utcTs := days * usecPerDay + tod - offsetSec * usecPerSec
           if isValidTimestamp utcTs then some utcTs else none
       | [] => none
@@ -512,6 +553,7 @@ def parseTime (s : String) : Option Int :=
     let _ ← resolveCivilDate yVal mVal dVal false
     match rest with
     | ' ' :: r => parseTimeChars (r.dropWhile (· == ' '))
+    | 'T' :: r | 't' :: r => parseTimeChars r
     | _ => none
 
 /-- Format a `time` (microseconds since `00:00:00`, in `[0, 86400000000]`) as

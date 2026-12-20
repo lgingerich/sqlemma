@@ -83,11 +83,12 @@ fn try_cast_coalesce_sets_strict_false_and_bare_col_sets_strict_true() -> TestRe
 #[test]
 fn reconstruct_quant_preserves_grandparent_outer_ref() -> TestResult {
     // Q1 (t1.a) -> Q2 (t2.b) -> (t1.a + t2.b IN (SELECT t3.c FROM t3))
-    let t1 = make_scan_plan("t1", vec![("a", DataType::Int32)])?;
-    let t2 = make_scan_plan("t2", vec![("b", DataType::Int32)])?;
-    let t3 = make_scan_plan("t3", vec![("c", DataType::Int32)])?;
+    // Uses Float64 so `t1.a + t2.b` is statically error-free and lowers to `quant`.
+    let t1 = make_scan_plan("t1", vec![("a", DataType::Float64)])?;
+    let t2 = make_scan_plan("t2", vec![("b", DataType::Float64)])?;
+    let t3 = make_scan_plan("t3", vec![("c", DataType::Float64)])?;
 
-    let t1_a_outer = outer_col("t1", "a", DataType::Int32);
+    let t1_a_outer = outer_col("t1", "a", DataType::Float64);
     let lhs_q2 = Expr::BinaryExpr(BinaryExpr::new(
         Box::new(t1_a_outer.clone()),
         Operator::Plus,

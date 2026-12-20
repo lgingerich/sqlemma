@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use datafusion::common::DFSchema;
-use datafusion::logical_expr::LogicalPlan;
+use datafusion::logical_expr::{LogicalPlan, Sort};
 use sqlemma_client::{Client, ClientError, EquivResult, TraceStep};
 
 use crate::error::AdapterError;
@@ -74,54 +74,23 @@ impl TranslationValidator {
             });
         }
 
-        // A root `LogicalPlan::Sort` (without `fetch`) defines observable output order in
-        // DataFusion (`Query.order` in `SPEC.md` §4.2), whereas `Plan` IR has bag semantics
-        // where `limitNoneZero` drops `Sort(fetch = None)`. Do not certify a rewrite that drops
-        // or changes a root `Sort`; when both roots carry identical `Sort` keys, validate their
-        // bag-valued inputs.
-        let before_root_sort = if let LogicalPlan::Sort(sb) = before
-            && sb.fetch.is_none()
-        {
-            Some(sb)
-        } else {
-            None
-        };
-        let after_root_sort = if let LogicalPlan::Sort(sa) = after
-            && sa.fetch.is_none()
-        {
-            Some(sa)
-        } else {
-            None
-        };
-        let (before_bag, after_bag) = match (before_root_sort, after_root_sort) {
-            (Some(sb), Some(sa)) => {
-                if sb.expr != sa.expr {
-                    return Ok(ValidationReport {
-                        result: EquivResult::Unknown,
-                        trace_before: Vec::new(),
-                        trace_after: Vec::new(),
-                    });
-                }
-                (sb.input.as_ref(), sa.input.as_ref())
-            }
-            (Some(_), None) | (None, Some(_)) => {
-                return Ok(ValidationReport {
-                    result: EquivResult::Unknown,
-                    trace_before: Vec::new(),
-                    trace_after: Vec::new(),
-                });
-            }
-            (None, None) => (before, after),
+        // A top-level `Sort` (without `fetch`) defines observable output order in DataFusion
+        // (`Query.order` in `SPEC.md` §4.2), even when wrapped in order-preserving root nodes
+        // such as `Projection`, `SubqueryAlias`, or `Limit(fetch = None)`, whereas `Plan` IR has
+        // bag semantics where `limitNoneZero` drops `Sort(fetch = None)`.
+        let Some((before_bag, after_bag)) = peel_observable_root_order(before, after) else {
+            return Ok(ValidationReport {
+                result: EquivResult::Unknown,
+                trace_before: Vec::new(),
+                trace_after: Vec::new(),
+            });
         };
 
         let mut ctx = TranslationContext::new();
-        let (before_json, mut constraints) = lower_plan(&mut ctx, before_bag)?;
-        let (after_json, after_constraints) = lower_plan(&mut ctx, after_bag)?;
-        for c in after_constraints {
-            if !constraints.contains(&c) {
-                constraints.push(c);
-            }
-        }
+        let (before_json, constraints) = lower_plan(&mut ctx, before_bag)?;
+        // Never trust constraints extracted from `after`: an unverified optimizer could corrupt
+        // schema nullability or table constraints on `after` and self-certify an invalid rewrite.
+        let (after_json, _after_constraints) = lower_plan(&mut ctx, after_bag)?;
 
         let res = client.check_equiv(&constraints, &before_json, &after_json, fuel)?;
         Ok(ValidationReport {
@@ -139,6 +108,75 @@ impl TranslationValidator {
         after: &LogicalPlan,
     ) -> Result<ValidationReport, AdapterError> {
         Self::check_equiv_with_client(&mut self.client, before, after, self.fuel)
+    }
+}
+
+/// Strip transparent `SubqueryAlias` wrappers at the root of a plan.
+fn strip_root_aliases(mut plan: &LogicalPlan) -> &LogicalPlan {
+    while let LogicalPlan::SubqueryAlias(alias) = plan {
+        plan = alias.input.as_ref();
+    }
+    plan
+}
+
+/// Return any observable top-level `Sort(fetch = None)` reachable through order-preserving
+/// root wrappers (`SubqueryAlias`, `Projection`, `Limit(fetch = None)`).
+#[allow(clippy::wildcard_enum_match_arm)]
+fn find_observable_root_sort(plan: &LogicalPlan) -> Option<&Sort> {
+    match strip_root_aliases(plan) {
+        LogicalPlan::Sort(s) if s.fetch.is_none() => Some(s),
+        LogicalPlan::Projection(p) => find_observable_root_sort(p.input.as_ref()),
+        LogicalPlan::Limit(l) if l.fetch.is_none() => find_observable_root_sort(l.input.as_ref()),
+        _ => None,
+    }
+}
+
+/// Match and peel observable top-level `Sort(fetch = None)` wrappers from `(before, after)`.
+/// Returns `None` if either side has an observable top-level `Sort` that cannot be matched
+/// identically on the other side, preventing bag-level `limitNoneZero` from dropping or altering
+/// observable query order.
+fn peel_observable_root_order<'a>(
+    before: &'a LogicalPlan,
+    after: &'a LogicalPlan,
+) -> Option<(&'a LogicalPlan, &'a LogicalPlan)> {
+    let b = strip_root_aliases(before);
+    let a = strip_root_aliases(after);
+    match (b, a) {
+        (LogicalPlan::Sort(sb), LogicalPlan::Sort(sa))
+            if sb.fetch.is_none() && sa.fetch.is_none() =>
+        {
+            if sb.expr != sa.expr {
+                return None;
+            }
+            peel_observable_root_order(sb.input.as_ref(), sa.input.as_ref())
+        }
+        (LogicalPlan::Projection(pb), LogicalPlan::Projection(pa))
+            if find_observable_root_sort(pb.input.as_ref()).is_some()
+                || find_observable_root_sort(pa.input.as_ref()).is_some() =>
+        {
+            if pb.expr != pa.expr {
+                return None;
+            }
+            peel_observable_root_order(pb.input.as_ref(), pa.input.as_ref())
+        }
+        (LogicalPlan::Limit(lb), LogicalPlan::Limit(la))
+            if lb.fetch.is_none()
+                && la.fetch.is_none()
+                && (find_observable_root_sort(lb.input.as_ref()).is_some()
+                    || find_observable_root_sort(la.input.as_ref()).is_some()) =>
+        {
+            if lb.skip != la.skip {
+                return None;
+            }
+            peel_observable_root_order(lb.input.as_ref(), la.input.as_ref())
+        }
+        _ => {
+            if find_observable_root_sort(b).is_some() || find_observable_root_sort(a).is_some() {
+                None
+            } else {
+                Some((b, a))
+            }
+        }
     }
 }
 

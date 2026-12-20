@@ -21,7 +21,7 @@ use datafusion::logical_expr::{
 use serde_json::Value;
 
 use crate::error::AdapterError;
-use crate::translate::lower_expr::expr_is_statically_error_free;
+use crate::translate::lower_expr::{expr_is_deterministic, expr_is_statically_error_free};
 use crate::translate::{
     PLACEHOLDER_PREFIX, TranslationContext, align_plan_schema, arrow_to_wire_ty, concat_df_schemas,
     fields_collide, req_arr, req_bool, req_field, req_obj, req_str, req_usize,
@@ -368,24 +368,28 @@ fn reconstruct_let_rec(
 
     // Build a CteWorkTable and RecursiveQuery schema with nullable fields matching DataFusion's
     // `create_cte_work_table` (since recursive terms may widen nullability relative to `base`).
-    // Deduplicate unqualified field names in `work_arrow_schema` because stripping table
-    // qualifiers from joins like `(t1.a, t2.a)` would otherwise create duplicate column names.
+    // Deduplicate unqualified field names consistently across both `work_arrow_schema` and
+    // `rq_schema` so `CteWorkTable` and `RecursiveQuery` have matching Arrow schemas.
     let mut used_names = HashSet::with_capacity(base_schema.fields().len());
+    let dedup_names: Vec<String> = base_schema
+        .fields()
+        .iter()
+        .map(|f| dedup_field_name(f.name(), &mut used_names))
+        .collect();
     let arrow_fields: Vec<Field> = base_schema
         .fields()
         .iter()
-        .map(|f| {
-            let unique_name = dedup_field_name(f.name(), &mut used_names);
-            Field::new(unique_name, f.data_type().clone(), true)
-        })
+        .zip(&dedup_names)
+        .map(|(f, unique_name)| Field::new(unique_name, f.data_type().clone(), true))
         .collect();
     let work_arrow_schema = Arc::new(datafusion::arrow::datatypes::Schema::new(arrow_fields));
     let rq_fields: Vec<(Option<TableReference>, Arc<Field>)> = base_schema
         .iter()
-        .map(|(q, f)| {
+        .zip(&dedup_names)
+        .map(|((q, f), unique_name)| {
             (
                 q.cloned(),
-                Arc::new(Field::new(f.name(), f.data_type().clone(), true)),
+                Arc::new(Field::new(unique_name, f.data_type().clone(), true)),
             )
         })
         .collect();
@@ -398,20 +402,186 @@ fn reconstruct_let_rec(
     let step_res = reconstruct_plan_inner(ctx, req_field(obj, "step")?, state);
     state.pop();
     let step_raw = step_res?;
+    let base_aligned = align_plan_schema(base, rq_schema.as_ref())?;
     let step = align_plan_schema(step_raw, rq_schema.as_ref())?;
 
     let rq_plan = LogicalPlan::RecursiveQuery(RecursiveQuery {
         name,
-        static_term: Arc::new(base),
+        static_term: Arc::new(base_aligned),
         recursive_term: Arc::new(step),
         is_distinct: !all,
-        schema: rq_schema,
+        schema: Arc::clone(&rq_schema),
     });
 
+    let body_val = req_field(obj, "body")?;
+    let ref_count = count_rel_ref_at_depth(body_val, 0);
+    if ref_count == 0 {
+        return Err(AdapterError::UnrepresentablePlan(
+            "0-use letRec cannot safely drop recursive query errors/divergence".to_owned(),
+        ));
+    }
+    if ref_count >= 2 {
+        let cte_id = MaterializedCteId::next();
+        let cte_idx = state.next_alias_id();
+        let cte_name = format!("__sqlemma_rec_cte_{cte_idx}");
+        state.push_binding(RecBinding::LetRel {
+            id: cte_id,
+            name: cte_name.clone(),
+            schema: rq_schema,
+        });
+        let cont_res = reconstruct_plan_inner(ctx, body_val, state);
+        state.pop();
+        let continuation = cont_res?;
+        return Ok(LogicalPlan::MaterializedCte(MaterializedCtePlan::Cte(
+            MaterializedCte {
+                id: cte_id,
+                name: cte_name,
+                cte: Arc::new(rq_plan),
+                continuation: Arc::new(continuation),
+            },
+        )));
+    }
+
     state.push_binding(RecBinding::LetRecBody { plan: rq_plan });
-    let body_res = reconstruct_plan_inner(ctx, req_field(obj, "body")?, state);
+    let body_res = reconstruct_plan_inner(ctx, body_val, state);
     state.pop();
     body_res
+}
+
+/// Count occurrences of `relRef` pointing to the binding at `target_depth` in plan JSON `v`.
+fn count_rel_ref_at_depth(v: &Value, target_depth: usize) -> usize {
+    let Ok((tag, body)) = single_entry(v) else {
+        return 0;
+    };
+    match tag {
+        "relRef" => usize::from(body.as_u64() == u64::try_from(target_depth).ok()),
+        "values" => body
+            .as_object()
+            .and_then(|o| o.get("rows"))
+            .and_then(Value::as_array)
+            .map_or(0, |rows| {
+                rows.iter()
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .map(|e| count_rel_ref_in_expr(e, target_depth))
+                    .sum()
+            }),
+        "filter" => body.as_object().map_or(0, |o| {
+            o.get("input")
+                .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("pred")
+                    .map_or(0, |e| count_rel_ref_in_expr(e, target_depth + 1))
+        }),
+        "project" => body.as_object().map_or(0, |o| {
+            o.get("input")
+                .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("exprs").and_then(Value::as_array).map_or(0, |es| {
+                    es.iter()
+                        .map(|e| count_rel_ref_in_expr(e, target_depth + 1))
+                        .sum()
+                })
+        }),
+        "distinct" => count_rel_ref_at_depth(body, target_depth),
+        "aggregate" | "window" | "limit" => body
+            .as_object()
+            .and_then(|o| o.get("input"))
+            .map_or(0, |p| count_rel_ref_at_depth(p, target_depth)),
+        "join" => body.as_object().map_or(0, |o| {
+            o.get("left")
+                .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("right")
+                    .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("cond")
+                    .map_or(0, |e| count_rel_ref_in_expr(e, target_depth + 1))
+        }),
+        "depJoin" => body.as_object().map_or(0, |o| {
+            o.get("left")
+                .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("right")
+                    .map_or(0, |p| count_rel_ref_at_depth(p, target_depth + 1))
+                + o.get("cond")
+                    .map_or(0, |e| count_rel_ref_in_expr(e, target_depth + 1))
+        }),
+        "setOp" => body.as_object().map_or(0, |o| {
+            o.get("left")
+                .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("right")
+                    .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+        }),
+        "letRel" => body.as_object().map_or(0, |o| {
+            o.get("bound")
+                .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("body")
+                    .map_or(0, |p| count_rel_ref_at_depth(p, target_depth + 1))
+        }),
+        "letRec" => body.as_object().map_or(0, |o| {
+            o.get("base")
+                .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("step")
+                    .map_or(0, |p| count_rel_ref_at_depth(p, target_depth + 1))
+                + o.get("body")
+                    .map_or(0, |p| count_rel_ref_at_depth(p, target_depth + 1))
+        }),
+        "opaquePlan" => body
+            .as_object()
+            .and_then(|o| o.get("inputs"))
+            .and_then(Value::as_array)
+            .map_or(0, |ps| {
+                ps.iter()
+                    .map(|p| count_rel_ref_at_depth(p, target_depth))
+                    .sum()
+            }),
+        _ => 0,
+    }
+}
+
+fn count_rel_ref_in_expr(v: &Value, target_depth: usize) -> usize {
+    let Ok((tag, body)) = single_entry(v) else {
+        return 0;
+    };
+    match tag {
+        "scalar" => body
+            .as_object()
+            .and_then(|o| o.get("plan"))
+            .map_or(0, |p| count_rel_ref_at_depth(p, target_depth)),
+        "quant" => body.as_object().map_or(0, |o| {
+            o.get("plan")
+                .map_or(0, |p| count_rel_ref_at_depth(p, target_depth))
+                + o.get("pred")
+                    .map_or(0, |e| count_rel_ref_in_expr(e, target_depth + 1))
+        }),
+        "and" | "or" | "eq" | "notDistinct" => body.as_object().map_or(0, |o| {
+            o.get("left")
+                .map_or(0, |e| count_rel_ref_in_expr(e, target_depth))
+                + o.get("right")
+                    .map_or(0, |e| count_rel_ref_in_expr(e, target_depth))
+        }),
+        "not" | "isNull" => count_rel_ref_in_expr(body, target_depth),
+        "ite" => body.as_object().map_or(0, |o| {
+            o.get("cond")
+                .map_or(0, |e| count_rel_ref_in_expr(e, target_depth))
+                + o.get("then")
+                    .map_or(0, |e| count_rel_ref_in_expr(e, target_depth))
+                + o.get("else")
+                    .map_or(0, |e| count_rel_ref_in_expr(e, target_depth))
+        }),
+        "coalesce" => body.as_object().map_or(0, |o| {
+            o.get("first")
+                .map_or(0, |e| count_rel_ref_in_expr(e, target_depth))
+                + o.get("second")
+                    .map_or(0, |e| count_rel_ref_in_expr(e, target_depth))
+        }),
+        "call" | "opaqueOp" => body
+            .as_object()
+            .and_then(|o| o.get("args"))
+            .and_then(Value::as_array)
+            .map_or(0, |es| {
+                es.iter()
+                    .map(|e| count_rel_ref_in_expr(e, target_depth))
+                    .sum()
+            }),
+        _ => 0,
+    }
 }
 
 fn reconstruct_rel_ref(
@@ -644,13 +814,20 @@ fn disambiguate_join_right(
                         .any(|rf| rf.name() == lf.name())
             });
         if needs_rename {
+            let mut used: HashSet<String> = left
+                .schema()
+                .fields()
+                .iter()
+                .map(|f| f.name().clone())
+                .collect();
             let proj_exprs: Vec<Expr> = right
                 .schema()
                 .iter()
                 .enumerate()
                 .map(|(i, (q, f))| {
-                    Expr::Column(Column::from((q, f.as_ref())))
-                        .alias(format!("__sqlemma_r_{alias_idx}_c{i}"))
+                    let alias =
+                        dedup_field_name(&format!("__sqlemma_r_{alias_idx}_c{i}"), &mut used);
+                    Expr::Column(Column::from((q, f.as_ref()))).alias(alias)
                 })
                 .collect();
             right = LogicalPlan::Projection(Projection::try_new(proj_exprs, Arc::new(right))?);
@@ -716,15 +893,26 @@ fn reconstruct_join(
             }) => {
                 let is_null_eq = op == Operator::IsNotDistinctFrom;
                 let mode_compatible = null_eq_mode.is_none() || null_eq_mode == Some(is_null_eq);
+                let l_in_left = expr_refs_only_schema(&l, left.schema().as_ref());
+                let r_in_right = expr_refs_only_schema(&r, right.schema().as_ref());
+                let r_in_left = expr_refs_only_schema(&r, left.schema().as_ref());
+                let l_in_right = expr_refs_only_schema(&l, right.schema().as_ref());
+                // Only promote equijoin keys into `Join::on` (`HashJoinExec`) when both sides are
+                // statically error-free; otherwise a fallible key like `10 / l.a` would be eagerly
+                // evaluated even when the other side is empty or another conjunct guards it.
                 if mode_compatible
-                    && expr_refs_only_schema(&l, left.schema().as_ref())
-                    && expr_refs_only_schema(&r, right.schema().as_ref())
+                    && l_in_left
+                    && r_in_right
+                    && expr_is_statically_error_free(&l, left.schema().as_ref())
+                    && expr_is_statically_error_free(&r, right.schema().as_ref())
                 {
                     null_eq_mode = Some(is_null_eq);
                     on.push((*l, *r));
                 } else if mode_compatible
-                    && expr_refs_only_schema(&r, left.schema().as_ref())
-                    && expr_refs_only_schema(&l, right.schema().as_ref())
+                    && r_in_left
+                    && l_in_right
+                    && expr_is_statically_error_free(&r, left.schema().as_ref())
+                    && expr_is_statically_error_free(&l, right.schema().as_ref())
                 {
                     null_eq_mode = Some(is_null_eq);
                     on.push((*r, *l));
@@ -1080,6 +1268,18 @@ fn reconstruct_aggregate(
     }
 
     let group_expr = deduplicate_projection_exprs(group_expr);
+    let mut used_agg_names: HashSet<String> = group_expr
+        .iter()
+        .map(|e| e.schema_name().to_string())
+        .collect();
+    let aggr_expr: Vec<Expr> = aggr_expr
+        .into_iter()
+        .map(|e| {
+            let base = e.schema_name().to_string();
+            let unique = dedup_field_name(&base, &mut used_agg_names);
+            if unique == base { e } else { e.alias(unique) }
+        })
+        .collect();
     Ok(LogicalPlan::Aggregate(Aggregate::try_new(
         Arc::new(input),
         group_expr,
@@ -1277,6 +1477,20 @@ fn reconstruct_window(
         window_exprs.push(wf.alias(format!("__sqlemma_win_{win_id}")));
     }
 
+    let mut used_win_names: HashSet<String> = input
+        .schema()
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    let window_exprs: Vec<Expr> = window_exprs
+        .into_iter()
+        .map(|e| {
+            let base = e.schema_name().to_string();
+            let unique = dedup_field_name(&base, &mut used_win_names);
+            if unique == base { e } else { e.alias(unique) }
+        })
+        .collect();
     Ok(LogicalPlan::Window(Window::try_new(
         window_exprs,
         Arc::new(input),
@@ -1444,6 +1658,7 @@ fn reconstruct_expr(
             let obj = req_obj(body, "eq")?;
             let l = reconstruct_expr(ctx, schema, req_field(obj, "left")?, state)?;
             let r = reconstruct_expr(ctx, schema, req_field(obj, "right")?, state)?;
+            let (l, r) = align_null_literal_branches(l, r, schema);
             Ok(Expr::BinaryExpr(BinaryExpr::new(
                 Box::new(l),
                 Operator::Eq,
@@ -1454,6 +1669,7 @@ fn reconstruct_expr(
             let obj = req_obj(body, "notDistinct")?;
             let l = reconstruct_expr(ctx, schema, req_field(obj, "left")?, state)?;
             let r = reconstruct_expr(ctx, schema, req_field(obj, "right")?, state)?;
+            let (l, r) = align_null_literal_branches(l, r, schema);
             Ok(Expr::BinaryExpr(BinaryExpr::new(
                 Box::new(l),
                 Operator::IsNotDistinctFrom,
@@ -1477,6 +1693,26 @@ fn reconstruct_expr(
             let first = reconstruct_expr(ctx, schema, req_field(obj, "first")?, state)?;
             let second = reconstruct_expr(ctx, schema, req_field(obj, "second")?, state)?;
             let (first, second) = align_null_literal_branches(first, second, schema);
+            // DataFusion's `coalesce` ScalarUDF evaluates all arguments eagerly, whereas
+            // `sqlemma`'s `Expr.coalesce` is lazy (and `iteIsNullToCoalesce` can introduce
+            // `coalesce` from a lazy `CASE`). Preserve laziness via `CASE` whenever `second`
+            // is not statically error-free.
+            if !expr_is_statically_error_free(&second, schema) {
+                if !expr_is_deterministic(&first) {
+                    return Err(AdapterError::UnrepresentablePlan(
+                        "lazy coalesce with non-deterministic first argument and fallible second argument cannot be reconstructed safely"
+                            .to_owned(),
+                    ));
+                }
+                return Ok(Expr::Case(Case::new(
+                    None,
+                    vec![(
+                        Box::new(Expr::IsNotNull(Box::new(first.clone()))),
+                        Box::new(first),
+                    )],
+                    Some(Box::new(second)),
+                )));
+            }
             Ok(datafusion::functions::core::coalesce().call(vec![first, second]))
         }
         "scalar" => reconstruct_scalar_subquery(ctx, body, state),
@@ -1495,6 +1731,12 @@ fn reconstruct_scalar_subquery(
     state: &mut RecState,
 ) -> Result<Expr, AdapterError> {
     let obj = req_obj(body, "scalar")?;
+    let mode = req_str(obj, "mode")?;
+    if mode != "errorOnMany" {
+        return Err(AdapterError::UnrepresentablePlan(format!(
+            "DataFusion ScalarSubquery only supports `errorOnMany`, got `{mode}`"
+        )));
+    }
     state.push_outer_ref_collector();
     let plan_res = reconstruct_plan_inner(ctx, req_field(obj, "plan")?, state);
     let outer_ref_columns = state.pop_outer_ref_collector();
@@ -1593,28 +1835,36 @@ fn reconstruct_quant(
     }
 
     if sub_schema.fields().len() == 1
-        && let Some((op, left_val, right_val)) = extract_quant_comparison(pred_val)
-        && is_var_0_0(right_val)
+        && let Some((raw_op, left_val, right_val)) = extract_quant_comparison(pred_val)
     {
-        let Some(unshifted_left) = unshift_ir_depth(left_val, 0) else {
-            return Err(AdapterError::UnrepresentablePlan(
-                "quantified subquery LHS references inner subquery columns".to_owned(),
-            ));
+        let oriented = if is_var_0_0(right_val) {
+            Some((raw_op, left_val))
+        } else if is_var_0_0(left_val) {
+            raw_op.swap().map(|op| (op, right_val))
+        } else {
+            None
         };
-        let lhs = reconstruct_expr(ctx, outer_schema, &unshifted_left, state)?;
-        if quant_str == "any" && op == Operator::Eq {
-            return Ok(Expr::InSubquery(InSubquery {
+        if let Some((op, outer_val)) = oriented {
+            let Some(unshifted_left) = unshift_ir_depth(outer_val, 0) else {
+                return Err(AdapterError::UnrepresentablePlan(
+                    "quantified subquery LHS references inner subquery columns".to_owned(),
+                ));
+            };
+            let lhs = reconstruct_expr(ctx, outer_schema, &unshifted_left, state)?;
+            if quant_str == "any" && op == Operator::Eq {
+                return Ok(Expr::InSubquery(InSubquery {
+                    expr: Box::new(lhs),
+                    subquery,
+                    negated: false,
+                }));
+            }
+            return Ok(Expr::SetComparison(SetComparison {
                 expr: Box::new(lhs),
                 subquery,
-                negated: false,
+                op,
+                quantifier,
             }));
         }
-        return Ok(Expr::SetComparison(SetComparison {
-            expr: Box::new(lhs),
-            subquery,
-            op,
-            quantifier,
-        }));
     }
 
     Err(AdapterError::UnrepresentablePlan(
@@ -1788,6 +2038,7 @@ fn reconstruct_call(
     };
 
     let bin = |op: Operator, l: Expr, r: Expr| {
+        let (l, r) = align_null_literal_branches(l, r, schema);
         Expr::BinaryExpr(BinaryExpr::new(Box::new(l), op, Box::new(r)))
     };
 

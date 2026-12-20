@@ -1,5 +1,6 @@
 use datafusion::arrow::datatypes::DataType;
 use datafusion::catalog::cte_worktable::CteWorkTable;
+use datafusion::common::tree_node::TreeNode;
 use datafusion::common::{Constraint as DfConstraint, DFSchema, NullEquality, ScalarValue};
 use datafusion::datasource::source_as_provider;
 use datafusion::logical_expr::expr::{AggregateFunction, NullTreatment, WindowFunction};
@@ -12,11 +13,13 @@ use serde_json::{Value, json};
 use sqlemma_client::{Constraint, OpaquePlanDesc, PlanJson, Table, expr as sq_expr};
 
 use crate::error::AdapterError;
-use crate::translate::lower_expr::lower_expr;
+use crate::translate::lower_expr::{
+    check_no_correlated_expr, expr_is_deterministic, expr_is_statically_error_free, lower_expr,
+};
 use crate::translate::{
     LoweringScope, TranslationContext, arrow_to_wire_ty, concat_df_schemas, df_schema_to_wire,
-    is_float_wire_ty, is_identity_projection, is_int_wire_ty, is_signed_int_wire_ty, limit_json,
-    not_distinct_json, schemas_have_field_collision, set_op_json,
+    is_float_wire_ty, is_identity_projection, is_int_wire_ty, is_signed_int_wire_ty, ite_json,
+    limit_json, lit_null_json, not_distinct_json, schemas_have_field_collision, set_op_json,
 };
 
 fn push_unique_constraint(constraints: &mut Vec<Constraint>, c: Constraint) {
@@ -39,9 +42,13 @@ fn extract_scan_constraints(scan: &TableScan, table: &Table, constraints: &mut V
     }
 
     if let Some(df_constraints) = scan.source.constraints() {
+        let n_cols = scan.projected_schema.fields().len();
         let map_cols = |source_cols: &[usize]| -> Option<Vec<usize>> {
             match &scan.projection {
-                None => Some(source_cols.to_vec()),
+                None => source_cols
+                    .iter()
+                    .all(|&idx| idx < n_cols)
+                    .then(|| source_cols.to_vec()),
                 Some(proj) => source_cols
                     .iter()
                     .map(|src_idx| proj.iter().position(|p| p == src_idx))
@@ -138,8 +145,20 @@ pub(crate) fn lower_plan_inner(
             lower_materialized_cte(ctx, mat, plan, scope, constraints)
         }
         LogicalPlan::RecursiveQuery(rq) => lower_recursive_query(ctx, rq, scope, constraints),
-        LogicalPlan::Repartition(_) => {
-            lower_opaque_plan_with_flags(ctx, plan, scope, constraints, true, true)
+        LogicalPlan::Repartition(rep) => {
+            let input_schema = rep.input.schema().as_ref();
+            let (error_free, deterministic) = match &rep.partitioning_scheme {
+                datafusion::logical_expr::Partitioning::RoundRobinBatch(_) => (true, true),
+                datafusion::logical_expr::Partitioning::Hash(exprs, _)
+                | datafusion::logical_expr::Partitioning::DistributeBy(exprs) => (
+                    exprs
+                        .iter()
+                        .all(|e| expr_is_statically_error_free(e, input_schema)),
+                    exprs.iter().all(expr_is_deterministic),
+                ),
+                datafusion::logical_expr::Partitioning::Range(_) => (false, false),
+            };
+            lower_opaque_plan_with_flags(ctx, plan, scope, constraints, error_free, deterministic)
         }
         // Exhaustively listed unmodeled DataFusion 56 LogicalPlan variants (non-read-query
         // statements, DDL/DML, explain/analyze, custom extensions, UNNEST, ASOF JOIN):
@@ -259,7 +278,7 @@ fn lower_join(
     let (kind, swapped, restore_order) = if join.null_aware {
         if join.filter.is_some()
             || join.on.len() != 1
-            || join.null_aware_value_keys > 1
+            || join.null_aware_value_keys != 1
             || join.null_equality != NullEquality::NullEqualsNothing
         {
             return lower_opaque_plan(ctx, full_plan, scope, constraints);
@@ -298,7 +317,14 @@ fn lower_join(
     let left_ncols = left_schema.fields().len();
     let right_ncols = right_schema.fields().len();
 
-    if join.filter.is_some() && schemas_have_field_collision(left_schema, right_schema) {
+    let has_collision = schemas_have_field_collision(left_schema, right_schema);
+    if has_collision
+        && (join.filter.is_some()
+            || join
+                .on
+                .iter()
+                .any(|(l, r)| expr_has_subquery(l) || expr_has_subquery(r)))
+    {
         return lower_opaque_plan(ctx, full_plan, scope, constraints);
     }
 
@@ -310,7 +336,7 @@ fn lower_join(
 
     // Push a placeholder row frame for the join condition so any outer references resolve at
     // depth >= 1.
-    let cond_frame_schema = if schemas_have_field_collision(left_schema, right_schema) {
+    let cond_frame_schema = if has_collision {
         DFSchema::empty()
     } else if swapped {
         concat_df_schemas(right_schema, left_schema)?
@@ -414,6 +440,18 @@ fn lower_union(
         return lower_opaque_plan(ctx, full_plan, scope, constraints);
     };
     if rest.is_empty() {
+        return lower_opaque_plan(ctx, full_plan, scope, constraints);
+    }
+    let union_fields = union.schema.fields();
+    let all_inputs_match = union.inputs.iter().all(|input| {
+        let fields = input.schema().fields();
+        fields.len() == union_fields.len()
+            && fields
+                .iter()
+                .zip(union_fields.iter())
+                .all(|(a, b)| a.data_type() == b.data_type())
+    });
+    if !all_inputs_match {
         return lower_opaque_plan(ctx, full_plan, scope, constraints);
     }
     let mut acc = lower_plan_inner(ctx, first.as_ref(), scope, constraints)?;
@@ -776,6 +814,34 @@ impl PreProjectBuilder {
         Ok(idx)
     }
 
+    fn push_filtered_arg(
+        &mut self,
+        ctx: &mut TranslationContext,
+        input_schema: &DFSchema,
+        filter: &Expr,
+        arg: &Expr,
+        scope: &mut LoweringScope,
+        constraints: &mut Vec<Constraint>,
+    ) -> Result<usize, AdapterError> {
+        let stripped_arg = strip_alias(arg);
+        let arg_dt = stripped_arg.get_type(input_schema)?;
+        let arg_ty = arrow_to_wire_ty(&arg_dt)?;
+        let flt_json = lower_expr(
+            ctx,
+            input_schema,
+            strip_alias(filter),
+            0,
+            scope,
+            constraints,
+        )?;
+        let arg_json = lower_expr(ctx, input_schema, stripped_arg, 0, scope, constraints)?;
+        self.needs_project = true;
+        let idx = self.pre_exprs.len();
+        self.pre_exprs
+            .push(ite_json(&flt_json, &arg_json, &lit_null_json(arg_ty)));
+        Ok(idx)
+    }
+
     fn finish(self, input_json: PlanJson) -> PlanJson {
         if self.needs_project {
             PlanJson::project(input_json, self.pre_exprs)
@@ -852,7 +918,19 @@ fn lower_aggregate(
         } else {
             let mut cols = Vec::with_capacity(af.params.args.len());
             for arg in &af.params.args {
-                match pre.push_preserving(ctx, input_schema, arg, scope, constraints) {
+                let res = match &af.params.filter {
+                    Some(flt) if !expr_is_statically_error_free(arg, input_schema) => {
+                        if !expr_is_statically_error_free(flt, input_schema)
+                            || !expr_is_deterministic(flt)
+                        {
+                            scope.pop();
+                            return lower_opaque_plan(ctx, full_plan, scope, constraints);
+                        }
+                        pre.push_filtered_arg(ctx, input_schema, flt, arg, scope, constraints)
+                    }
+                    _ => pre.push_preserving(ctx, input_schema, arg, scope, constraints),
+                };
+                match res {
                     Ok(idx) => cols.push(idx),
                     Err(e) => {
                         scope.pop();
@@ -874,8 +952,19 @@ fn lower_aggregate(
         };
         let mut order_json = Vec::with_capacity(af.params.order_by.len());
         for se in &af.params.order_by {
-            let col_idx = match pre.push_preserving(ctx, input_schema, &se.expr, scope, constraints)
-            {
+            let res = match &af.params.filter {
+                Some(flt) if !expr_is_statically_error_free(&se.expr, input_schema) => {
+                    if !expr_is_statically_error_free(flt, input_schema)
+                        || !expr_is_deterministic(flt)
+                    {
+                        scope.pop();
+                        return lower_opaque_plan(ctx, full_plan, scope, constraints);
+                    }
+                    pre.push_filtered_arg(ctx, input_schema, flt, &se.expr, scope, constraints)
+                }
+                _ => pre.push_preserving(ctx, input_schema, &se.expr, scope, constraints),
+            };
+            let col_idx = match res {
                 Ok(idx) => idx,
                 Err(e) => {
                     scope.pop();
@@ -1062,6 +1151,15 @@ fn lower_window(
                 } else {
                     let mut cols = Vec::with_capacity(wf.params.args.len());
                     for arg in &wf.params.args {
+                        if wf.params.filter.is_some()
+                            && !expr_is_statically_error_free(arg, input_schema)
+                        {
+                            // WindowAggExec evaluates window arguments before applying FILTER,
+                            // unlike AggregateExec. Keep fallible filtered window args opaque so
+                            // neither lowering nor reconstruction alters error behavior.
+                            scope.pop();
+                            return lower_opaque_plan(ctx, full_plan, scope, constraints);
+                        }
                         match pre.push_preserving(ctx, input_schema, arg, scope, constraints) {
                             Ok(idx) => cols.push(idx),
                             Err(e) => {
@@ -1166,6 +1264,25 @@ fn lower_opaque_plan(
     lower_opaque_plan_with_flags(ctx, plan, scope, constraints, false, false)
 }
 
+#[allow(clippy::wildcard_enum_match_arm)]
+fn expr_has_subquery(expr: &Expr) -> bool {
+    let mut found = false;
+    let _ = expr.apply(|node| {
+        if matches!(
+            node,
+            Expr::ScalarSubquery(_)
+                | Expr::InSubquery(_)
+                | Expr::Exists(_)
+                | Expr::SetComparison(_)
+        ) {
+            found = true;
+            return Ok(datafusion::common::tree_node::TreeNodeRecursion::Stop);
+        }
+        Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+    });
+    found
+}
+
 fn lower_opaque_plan_with_flags(
     ctx: &mut TranslationContext,
     plan: &LogicalPlan,
@@ -1174,6 +1291,12 @@ fn lower_opaque_plan_with_flags(
     error_free: bool,
     deterministic: bool,
 ) -> Result<PlanJson, AdapterError> {
+    // `Plan.opaquePlan` in `sqlemma` has no access to outer row frames (`eval` does not pass `ρ`),
+    // so `Plan.strengthen` would treat any correlated `opaquePlan` as uncorrelated. Refuse any
+    // opaque plan node whose own expressions mention an outer reference or correlated subquery.
+    for expr in plan.expressions() {
+        check_no_correlated_expr(&expr)?;
+    }
     let children = plan.inputs();
     let mut lowered_inputs = Vec::with_capacity(children.len());
     let mut in_schemas = Vec::with_capacity(children.len());

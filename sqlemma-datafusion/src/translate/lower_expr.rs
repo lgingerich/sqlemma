@@ -235,6 +235,10 @@ fn lower_in_subquery(
         return lower_opaque_expr(ctx, schema, full_expr, col_offset);
     }
 
+    if !expr_is_statically_error_free(&in_sub.expr, schema) {
+        return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+    }
+
     let lhs_json = lower_expr(ctx, schema, &in_sub.expr, col_offset, scope, constraints)?;
     let lhs_shifted = shift_ir_depth(&lhs_json, 0, 1);
     let sub_plan = lower_plan_inner(ctx, in_sub.subquery.subquery.as_ref(), scope, constraints)?;
@@ -307,6 +311,10 @@ fn lower_set_comparison(
         Operator::GtEq => Some("ge"),
         _ => return lower_opaque_expr(ctx, schema, full_expr, col_offset),
     };
+
+    if !expr_is_statically_error_free(&sc.expr, schema) {
+        return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+    }
 
     let lhs_json = lower_expr(ctx, schema, &sc.expr, col_offset, scope, constraints)?;
     let lhs_shifted = shift_ir_depth(&lhs_json, 0, 1);
@@ -406,6 +414,10 @@ fn lower_case(
                 return lower_opaque_expr(ctx, schema, full_expr, col_offset);
             }
         }
+        if expr_node_count(base).saturating_mul(case.when_then_expr.len()) > MAX_EXPANDED_EXPR_NODES
+        {
+            return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+        }
         Some((
             lower_expr(ctx, schema, base, col_offset, scope, constraints)?,
             base_dt,
@@ -502,7 +514,9 @@ fn lower_between(
     scope: &mut LoweringScope,
     constraints: &mut Vec<Constraint>,
 ) -> Result<Value, AdapterError> {
-    if !expr_is_deterministic(&between.expr) {
+    if !expr_is_deterministic(&between.expr)
+        || expr_node_count(&between.expr).saturating_mul(2) > MAX_EXPANDED_EXPR_NODES
+    {
         return lower_opaque_expr(ctx, schema, full_expr, col_offset);
     }
     let e_dt = between.expr.get_type(schema)?;
@@ -546,7 +560,11 @@ fn lower_in_list(
         return lower_opaque_expr(ctx, schema, full_expr, col_offset);
     }
 
-    if in_list.list.len() > 1 && !expr_is_deterministic(&in_list.expr) {
+    if in_list.list.len() > 1
+        && (!expr_is_deterministic(&in_list.expr)
+            || expr_node_count(&in_list.expr).saturating_mul(in_list.list.len())
+                > MAX_EXPANDED_EXPR_NODES)
+    {
         return lower_opaque_expr(ctx, schema, full_expr, col_offset);
     }
 
@@ -581,6 +599,9 @@ fn lower_scalar_function(
     scope: &mut LoweringScope,
     constraints: &mut Vec<Constraint>,
 ) -> Result<Value, AdapterError> {
+    if !matches!(func.func.signature().volatility, Volatility::Immutable) {
+        return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+    }
     match func.func.name() {
         "coalesce" => lower_coalesce_fn(
             ctx,
@@ -604,6 +625,14 @@ fn lower_scalar_function(
             let Some([cond_arg, not_null_arg, null_arg]) = func.args.get(0..3) else {
                 return lower_opaque_expr(ctx, schema, full_expr, col_offset);
             };
+            // DataFusion evaluates `ScalarUDF` arguments eagerly before dispatch, whereas
+            // `sqlemma`'s `ite` is lazy. Only lower `nvl2` when both result arguments are
+            // statically error-free.
+            if !expr_is_statically_error_free(not_null_arg, schema)
+                || !expr_is_statically_error_free(null_arg, schema)
+            {
+                return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+            }
             let out_dt = full_expr.get_type(schema)?;
             let out_ty = arrow_to_wire_ty(&out_dt)?;
             let _ = arrow_to_wire_ty(&cond_arg.get_type(schema)?)?;
@@ -718,6 +747,16 @@ fn lower_coalesce_fn(
     constraints: &mut Vec<Constraint>,
 ) -> Result<Value, AdapterError> {
     if args.is_empty() {
+        return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+    }
+    // DataFusion evaluates `coalesce`/`nvl`/`ifnull` as an eager `ScalarUDF`, whereas
+    // `sqlemma`'s `Expr.coalesce` is lazy. Only lower when every non-first argument is
+    // statically error-free so eager errors cannot be hidden or dropped.
+    if args
+        .iter()
+        .skip(1)
+        .any(|arg| !expr_is_statically_error_free(arg, schema))
+    {
         return lower_opaque_expr(ctx, schema, full_expr, col_offset);
     }
     let out_dt = full_expr.get_type(schema)?;
@@ -1043,8 +1082,19 @@ pub(crate) fn expr_is_deterministic(expr: &Expr) -> bool {
     det
 }
 
+const MAX_EXPANDED_EXPR_NODES: usize = 64;
+
+fn expr_node_count(expr: &Expr) -> usize {
+    let mut count = 0_usize;
+    let _ = expr.apply(|_| {
+        count = count.saturating_add(1);
+        Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+    });
+    count
+}
+
 #[allow(clippy::wildcard_enum_match_arm)]
-fn check_no_correlated_expr(expr: &Expr) -> Result<(), AdapterError> {
+pub(crate) fn check_no_correlated_expr(expr: &Expr) -> Result<(), AdapterError> {
     let mut err: Option<AdapterError> = None;
     let _ = expr.apply(|node| {
         if err.is_some() {
@@ -1252,7 +1302,7 @@ fn is_error_free_cast(src: &DataType, dst: &DataType) -> bool {
 #[allow(clippy::wildcard_enum_match_arm)]
 pub(crate) fn expr_is_statically_error_free(expr: &Expr, schema: &DFSchema) -> bool {
     match expr {
-        Expr::Column(_) | Expr::Literal(_, _) => true,
+        Expr::Column(_) | Expr::OuterReferenceColumn(_, _) | Expr::Literal(_, _) => true,
         Expr::Alias(a) => expr_is_statically_error_free(&a.expr, schema),
         Expr::Not(e)
         | Expr::IsNull(e)
@@ -1264,19 +1314,37 @@ pub(crate) fn expr_is_statically_error_free(expr: &Expr, schema: &DFSchema) -> b
         | Expr::IsNotFalse(e)
         | Expr::IsNotUnknown(e) => expr_is_statically_error_free(e, schema),
         Expr::BinaryExpr(bin) => {
-            matches!(
-                bin.op,
+            let op_ok = match bin.op {
                 Operator::And
-                    | Operator::Or
-                    | Operator::Eq
-                    | Operator::NotEq
-                    | Operator::Lt
-                    | Operator::LtEq
-                    | Operator::Gt
-                    | Operator::GtEq
-                    | Operator::IsDistinctFrom
-                    | Operator::IsNotDistinctFrom
-            ) && expr_is_statically_error_free(&bin.left, schema)
+                | Operator::Or
+                | Operator::Eq
+                | Operator::NotEq
+                | Operator::Lt
+                | Operator::LtEq
+                | Operator::Gt
+                | Operator::GtEq
+                | Operator::IsDistinctFrom
+                | Operator::IsNotDistinctFrom => true,
+                // IEEE-754 floating-point arithmetic is non-trapping in Arrow/DataFusion
+                // (produces Inf/NaN rather than runtime errors). Integer arithmetic stays
+                // conservatively false to remain sound under `fail_on_overflow = true`.
+                Operator::Plus
+                | Operator::Minus
+                | Operator::Multiply
+                | Operator::Divide
+                | Operator::Modulo => {
+                    matches!(
+                        (bin.left.get_type(schema), bin.right.get_type(schema)),
+                        (
+                            Ok(DataType::Float32 | DataType::Float64),
+                            Ok(DataType::Float32 | DataType::Float64)
+                        )
+                    )
+                }
+                _ => false,
+            };
+            op_ok
+                && expr_is_statically_error_free(&bin.left, schema)
                 && expr_is_statically_error_free(&bin.right, schema)
         }
         Expr::Between(b) => {

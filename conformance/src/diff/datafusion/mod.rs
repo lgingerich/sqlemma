@@ -1225,7 +1225,9 @@ mod tests {
                 .ok(),
             Some(false)
         );
-        // Fallible op ONLY in COALESCE lhs is NOT short-circuitable, while rhs IS.
+        // DataFusion evaluates `COALESCE` arguments eagerly (not short-circuiting), so
+        // `lower_coalesce_fn` only lowers `COALESCE` to `sqlemma`'s lazy `coalesce` when
+        // non-first arguments are statically error-free; fallible rhs lowers as `opaqueOp`.
         assert_eq!(
             engine
                 .is_expected_strict_error_diff("SELECT COALESCE(1 / k, 0) FROM a")
@@ -1236,7 +1238,7 @@ mod tests {
             engine
                 .is_expected_strict_error_diff("SELECT COALESCE(k, 1 / k) FROM a")
                 .ok(),
-            Some(true)
+            Some(false)
         );
         // Bare fallible op in WHERE or INNER JOIN ON is NOT short-circuitable.
         assert_eq!(

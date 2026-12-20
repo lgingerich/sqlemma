@@ -64,7 +64,10 @@ impl TranslationContext {
                     .fields()
                     .iter()
                     .zip(scan.projected_schema.fields().iter())
-                    .all(|(ef, sf)| ef.data_type() == sf.data_type());
+                    .all(|(ef, sf)| {
+                        ef.data_type() == sf.data_type() && ef.is_nullable() == sf.is_nullable()
+                    })
+                && existing.source.constraints() == scan.source.constraints();
             if existing_types != schema_types || !arrow_types_match {
                 return Err(AdapterError::SchemaMismatch(format!(
                     "table scan `{key}` registered with conflicting schemas"

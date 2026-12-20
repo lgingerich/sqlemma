@@ -1445,3 +1445,268 @@ async fn datafusion_adapter_rejects_postgres_dialect_client() {
         "unexpected validator error: {val_err:?}"
     );
 }
+
+fn register_wave2_extra_tables(ctx: &SessionContext) {
+    use std::sync::Arc;
+
+    use datafusion::arrow::array::{Decimal128Array, Int32Array};
+    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::arrow::record_batch::RecordBatch;
+    use datafusion::datasource::MemTable;
+
+    // `t_div(x INT, y INT)` with `(5, 0)` and `(NULL, 2)`, `t_empty(a INT)`,
+    // and `t_dec(d DECIMAL(10, 2))`.
+    let div_schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Int32, true),
+        Field::new("y", DataType::Int32, true),
+    ]));
+    let div_batch = RecordBatch::try_new(
+        Arc::clone(&div_schema),
+        vec![
+            Arc::new(Int32Array::from(vec![Some(5), None])),
+            Arc::new(Int32Array::from(vec![Some(0), Some(2)])),
+        ],
+    )
+    .expect("div batch");
+    ctx.register_table(
+        "t_div",
+        Arc::new(MemTable::try_new(div_schema, vec![vec![div_batch]]).expect("t_div")),
+    )
+    .expect("register t_div");
+
+    let empty_schema = Arc::new(Schema::new(vec![Field::new("a", DataType::Int32, true)]));
+    ctx.register_table(
+        "t_empty",
+        Arc::new(MemTable::try_new(empty_schema, vec![vec![]]).expect("t_empty")),
+    )
+    .expect("register t_empty");
+
+    let dec_schema = Arc::new(Schema::new(vec![Field::new(
+        "d",
+        DataType::Decimal128(10, 2),
+        true,
+    )]));
+    let dec_batch = RecordBatch::try_new(
+        Arc::clone(&dec_schema),
+        vec![Arc::new(
+            Decimal128Array::from(vec![Some(100), None])
+                .with_precision_and_scale(10, 2)
+                .expect("dec array"),
+        )],
+    )
+    .expect("dec batch");
+    ctx.register_table(
+        "t_dec",
+        Arc::new(MemTable::try_new(dec_schema, vec![vec![dec_batch]]).expect("t_dec")),
+    )
+    .expect("register t_dec");
+}
+
+#[tokio::test]
+async fn adversarial_wave2_optimizer_soundness_regressions() {
+    use datafusion::common::tree_node::TreeNode;
+    use datafusion::logical_expr::LogicalPlan;
+
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+    register_wave2_extra_tables(&base_ctx);
+    register_wave2_extra_tables(&opt_ctx);
+
+    // 1. Lazy CASE -> COALESCE must NOT introduce eager DivideByZero in DataFusion.
+    assert_query_equiv(
+        &base_ctx,
+        &opt_ctx,
+        "SELECT CASE WHEN x IS NULL THEN 10 / y ELSE x END FROM t_div",
+    )
+    .await;
+
+    // 2. Correlated opaquePlan (dynamic LIMIT t1.a) must be rejected cleanly by lower_plan
+    //    and left untouched by SqlemmaOptimizerRule (never hoisted into a broken LeftSemi join).
+    let corr_lim_plan = base_ctx
+        .state()
+        .create_logical_plan("SELECT t1.a FROM t1 WHERE EXISTS (SELECT t2.a FROM t2 LIMIT t1.a)")
+        .await;
+    if let Ok(plan) = corr_lim_plan {
+        let mut lctx = sqlemma_datafusion::TranslationContext::new();
+        assert!(
+            sqlemma_datafusion::lower_plan(&mut lctx, &plan).is_err(),
+            "correlated opaquePlan must not lower as uncorrelated"
+        );
+        assert!(
+            rule.optimize_with_report(&plan)
+                .expect("optimizer should skip gracefully")
+                .is_none()
+        );
+    }
+
+    // 3. FILTER (WHERE ...) guarding fallible aggregate and window arguments must preserve
+    //    DataFusion's exact error behavior when an unrelated rewrite triggers reconstruction.
+    assert_query_equiv(
+        &base_ctx,
+        &opt_ctx,
+        "SELECT SUM(10 / y) FILTER (WHERE y <> 0) FROM t_div WHERE TRUE",
+    )
+    .await;
+    let win_sql = "SELECT SUM(10 / y) FILTER (WHERE y <> 0) OVER () FROM t_div WHERE TRUE";
+    let base_win = base_ctx
+        .sql(win_sql)
+        .await
+        .expect("base win")
+        .collect()
+        .await;
+    let opt_win = opt_ctx.sql(win_sql).await.expect("opt win").collect().await;
+    assert_eq!(
+        base_win.is_err(),
+        opt_win.is_err(),
+        "window FILTER error behavior must match baseline DataFusion"
+    );
+
+    // 4. Fallible join equality must NOT be promoted into eager HashJoin `Join::on` keys
+    //    during reconstruction (must stay in `Join::filter`).
+    let join_sql = "SELECT l.y, r.a FROM t_div l LEFT JOIN t_empty r ON (10 / l.y = r.a)";
+    let join_plan = base_ctx
+        .state()
+        .create_logical_plan(join_sql)
+        .await
+        .expect("plan join");
+    let mut lctx = sqlemma_datafusion::TranslationContext::new();
+    let (join_json, _) = sqlemma_datafusion::lower_plan(&mut lctx, &join_plan).expect("lower join");
+    let rebuilt_join =
+        sqlemma_datafusion::reconstruct_plan(&lctx, &join_json, join_plan.schema().as_ref())
+            .expect("reconstruct join");
+    let mut found_join = false;
+    rebuilt_join
+        .apply(|node| {
+            if let LogicalPlan::Join(j) = node {
+                found_join = true;
+                assert!(
+                    j.on.is_empty(),
+                    "fallible equality `10 / l.y = r.a` must not be promoted into Join::on: {:?}",
+                    j.on
+                );
+                assert!(
+                    j.filter.is_some(),
+                    "fallible equality must stay in Join::filter"
+                );
+            }
+            Ok(datafusion::common::tree_node::TreeNodeRecursion::Continue)
+        })
+        .expect("walk rebuilt join");
+    assert!(found_join, "expected Join node in reconstructed plan");
+
+    // 5. NULLIF(d, d) = d on Decimal128(10, 2) must align NULL literal type cleanly.
+    assert_query_equiv(&base_ctx, &opt_ctx, "SELECT NULLIF(d, d) = d FROM t_dec").await;
+}
+
+#[tokio::test]
+async fn adversarial_wave2_validator_soundness_regressions() {
+    use std::sync::Arc;
+
+    use datafusion::arrow::datatypes::{DataType, Field, Schema};
+    use datafusion::datasource::MemTable;
+    use sqlemma_client::EquivResult;
+    use sqlemma_datafusion::TranslationValidator;
+
+    let (base_ctx, _opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+    register_wave2_extra_tables(&base_ctx);
+    let mut validator = TranslationValidator::spawn(api_bin(), 20).expect("spawn validator");
+
+    // 1. Eager NVL2/COALESCE with fallible branch must NOT validate equal to constant.
+    let nvl2_plan = base_ctx
+        .state()
+        .create_logical_plan("SELECT nvl2(1, 0, 10 / y) FROM t_div")
+        .await
+        .expect("plan nvl2");
+    let const_plan = base_ctx
+        .state()
+        .create_logical_plan("SELECT CAST(0 AS INT) FROM t_div")
+        .await
+        .expect("plan const");
+    assert_eq!(
+        validator
+            .check_equiv(&nvl2_plan, &const_plan)
+            .expect("validate nvl2")
+            .result,
+        EquivResult::Unknown
+    );
+
+    // 2. TranslationValidator must reject dropping or reversing wrapped top-level ORDER BY.
+    let ord_asc = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t1 ORDER BY b ASC")
+        .await
+        .expect("plan asc");
+    let ord_desc = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t1 ORDER BY b DESC")
+        .await
+        .expect("plan desc");
+    let unordered = base_ctx
+        .state()
+        .create_logical_plan("SELECT a FROM t1")
+        .await
+        .expect("plan unordered");
+    assert_eq!(
+        validator
+            .check_equiv(&ord_asc, &unordered)
+            .expect("validate asc vs unordered")
+            .result,
+        EquivResult::Unknown
+    );
+    assert_eq!(
+        validator
+            .check_equiv(&ord_asc, &ord_desc)
+            .expect("validate asc vs desc")
+            .result,
+        EquivResult::Unknown
+    );
+
+    // 3. Fallible IN (subquery) LHS over empty subquery must NOT validate equal to empty.
+    let in_fallible = base_ctx
+        .state()
+        .create_logical_plan(
+            "SELECT y FROM t_div WHERE (10 / y) IN (SELECT a FROM t_empty WHERE FALSE)",
+        )
+        .await
+        .expect("plan in fallible");
+    let empty_y = base_ctx
+        .state()
+        .create_logical_plan("SELECT y FROM t_div WHERE FALSE")
+        .await
+        .expect("plan empty y");
+    assert_eq!(
+        validator
+            .check_equiv(&in_fallible, &empty_y)
+            .expect("validate fallible IN")
+            .result,
+        EquivResult::Unknown
+    );
+
+    // 4. Forged NOT NULL metadata on `after` must NOT be trusted to erase `WHERE x IS NOT NULL`.
+    let alt_ctx = SessionContext::new();
+    let non_null_schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Int32, false),
+        Field::new("y", DataType::Int32, true),
+    ]));
+    alt_ctx
+        .register_table(
+            "t_div",
+            Arc::new(MemTable::try_new(non_null_schema, vec![vec![]]).expect("forged t_div")),
+        )
+        .expect("register forged t_div");
+    let before_filtered = base_ctx
+        .state()
+        .create_logical_plan("SELECT x FROM t_div WHERE x IS NOT NULL")
+        .await
+        .expect("plan before_filtered");
+    let forged_after = alt_ctx
+        .state()
+        .create_logical_plan("SELECT x FROM t_div")
+        .await
+        .expect("plan forged_after");
+    assert!(
+        validator
+            .check_equiv(&before_filtered, &forged_after)
+            .is_err(),
+        "validator must reject conflicting TableScan nullability between before and after"
+    );
+}

@@ -2038,31 +2038,62 @@ theorem windowUniqueDropPartition_sound [LawfulDialect D] {C : List (Constraint 
   | _ => cases h
 
 /-- Concrete non-vacuity example for `window_unique_drop_order`: on a table with
-a unique key on col 0, `ORDER BY col 1` inside `OVER (PARTITION BY col 0 ORDER BY col 1)`
-drops cleanly. -/
+a `NULLS NOT DISTINCT` unique key on col 0, `ORDER BY col 1` inside
+`OVER (PARTITION BY col 0 ORDER BY col 1)` drops cleanly to `orderBy := []`. -/
 example [LawfulDialect D] (u : D.Ty) :
     let t : Table D := ⟨"t", [u, u]⟩
-    let C : List (Constraint D) := [.unique t (.cons .here .nil) false]
+    let C : List (Constraint D) := [.unique t (.cons .here .nil) true]
     let call : WinCall D [u, u] D.rankTy :=
       ⟨.rowNumber, [u], .cons .here .nil, [⟨u, .there .here, true, false⟩],
         .rows .unboundedPreceding .currentRow⟩
-    Equiv (Γ := []) C
-      (.window (.scan t) (.cons call .nil))
-      (.window (.scan t) ((WinCalls.cons call .nil).dropUniqueOrder (Plan.scan (Γ := []) t) C)) :=
-  window_unique_drop_order (.scan ⟨"t", [u, u]⟩) _
-
-/-- Concrete non-vacuity example for `window_unique_drop_partition`: on a table
-with a unique key on col 0, `PARTITION BY col 0, col 1` shrinks to `PARTITION BY col 0`. -/
-example [LawfulDialect D] (u : D.Ty) :
-    let t : Table D := ⟨"t", [u, u]⟩
-    let C : List (Constraint D) := [.unique t (.cons .here .nil) false]
-    let call : WinCall D [u, u] D.rankTy :=
-      ⟨.rowNumber, [u, u], .cons .here (.cons (.there .here) .nil), [],
+    let dropped : WinCall D [u, u] D.rankTy :=
+      ⟨.rowNumber, [u], .cons .here .nil, [],
         .rows .unboundedPreceding .currentRow⟩
     Equiv (Γ := []) C
       (.window (.scan t) (.cons call .nil))
-      (.window (.scan t) ((WinCalls.cons call .nil).shrinkUniquePartition (Plan.scan (Γ := []) t) C)) :=
-  window_unique_drop_partition (.scan ⟨"t", [u, u]⟩) _
+      (.window (.scan t) (.cons dropped .nil)) := by
+  intro t C call dropped
+  have h := window_unique_drop_order (D := D) (C := C) (Plan.scan (Γ := []) t) (.cons call .nil)
+  simpa [WinCalls.dropUniqueOrder, WinCall.canDropOrder, Plan.uniqueKeys,
+    Constraint.tableHasUnique, Cols.subset, Cols.contains, Col.sameAs,
+    dropped, call, t, C] using h
+
+/-- Concrete non-vacuity example for `window_unique_drop_partition`: on a table
+with a `NULLS NOT DISTINCT` unique key on col 0, `PARTITION BY col 0, col 1`
+shrinks to `PARTITION BY col 0`. -/
+example [LawfulDialect D] (u : D.Ty) :
+    let t : Table D := ⟨"t", [u, u]⟩
+    let C : List (Constraint D) := [.unique t (.cons .here .nil) true]
+    let call : WinCall D [u, u] D.rankTy :=
+      ⟨.rowNumber, [u, u], .cons .here (.cons (.there .here) .nil), [],
+        .rows .unboundedPreceding .currentRow⟩
+    let shrunk : WinCall D [u, u] D.rankTy :=
+      ⟨.rowNumber, [u], .cons .here .nil, [],
+        .rows .unboundedPreceding .currentRow⟩
+    Equiv (Γ := []) C
+      (.window (.scan t) (.cons call .nil))
+      (.window (.scan t) (.cons shrunk .nil)) := by
+  intro t C call shrunk
+  have h := window_unique_drop_partition (D := D) (C := C) (Plan.scan (Γ := []) t) (.cons call .nil)
+  have hEq : (WinCalls.cons call .nil).shrinkUniquePartition (Plan.scan (Γ := []) t) C =
+      .cons shrunk .nil := by
+    have huniq0 : (Plan.scan (Γ := []) t).uniqueKeys C (.cons .here .nil) = true := by
+      simp [Plan.uniqueKeys, Constraint.tableHasUnique, Cols.subset, Cols.contains, Col.sameAs, t, C]
+    have huniq1 : (Plan.scan (Γ := []) t).uniqueKeys C (.cons (.there .here) .nil) = false := by
+      simp [Plan.uniqueKeys, Constraint.tableHasUnique, Cols.subset, Cols.contains, Col.sameAs, t, C]
+    have huniq01 : (Plan.scan (Γ := []) t).uniqueKeys C (.cons .here (.cons (.there .here) .nil)) = true := by
+      simp [Plan.uniqueKeys, Constraint.tableHasUnique, Cols.subset, Cols.contains, Col.sameAs, t, C]
+    have hshrunk : call.partitionBy.shrinkUnique (Plan.scan (Γ := []) t) C =
+        ⟨[u], .cons .here .nil⟩ := by
+      simp [Cols.shrinkUnique, Cols.shrinkUniqueAux, Cols.concat, huniq0, huniq1, huniq01, call]
+    have hcan : call.canShrinkPartition (Plan.scan (Γ := []) t) C = true := by
+      simp only [WinCall.canShrinkPartition]
+      rw [hshrunk]
+      simp [huniq0, huniq01, call]
+    simp only [WinCalls.shrinkUniquePartition, hcan, ↓reduceIte]
+    rw [hshrunk]
+  rw [hEq] at h
+  exact h
 
 end Sqlemma
 

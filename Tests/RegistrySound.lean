@@ -187,12 +187,12 @@ private theorem registry_rules_sound_head [LawfulDialect D] {C : List (Constrain
   · exact ruleEntry_probes_sound depJoinValues_sound
   · exact ruleEntry_probes_sound fun h => rel_of_empty (decorrelate_sound 20 h)
 
-/-- Second half of `registry_rules_sound`, split to stay well under the heartbeat limit. -/
-private theorem registry_rules_sound_tail [LawfulDialect D] {C : List (Constraint D)}
-    {e : RuleEntry D} (he : e ∈ (rules (D := D)).drop 67) :
+/-- Second third of `registry_rules_sound`, split to stay well under the heartbeat limit. -/
+private theorem registry_rules_sound_mid [LawfulDialect D] {C : List (Constraint D)}
+    {e : RuleEntry D} (he : e ∈ ((rules (D := D)).drop 67).take 50) :
     ∀ pr ∈ e.probes, ProbeSound C pr := by
-  simp only [rules, List.drop_succ_cons, List.drop_zero, List.mem_cons, List.not_mem_nil,
-    or_false] at he
+  simp only [rules, List.drop_succ_cons, List.drop_zero, List.take_succ_cons, List.take_zero,
+    List.mem_cons, List.not_mem_nil, or_false] at he
   rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
     rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
@@ -249,6 +249,35 @@ private theorem registry_rules_sound_tail [LawfulDialect D] {C : List (Constrain
   · exact ruleEntry_probes_sound fun h => rel_of_empty (aggInnerJoinUniqueToSemi_sound h)
   · exact ruleEntry_probes_sound distinctSetOpAbsorb_sound
 
+/-- Final third of `registry_rules_sound`, covering the remaining catalogued rules. -/
+private theorem registry_rules_sound_tail [LawfulDialect D] {C : List (Constraint D)}
+    {e : RuleEntry D} (he : e ∈ (rules (D := D)).drop 117) :
+    ∀ pr ∈ e.probes, ProbeSound C pr := by
+  simp only [rules, List.drop_succ_cons, List.drop_zero, List.mem_cons, List.not_mem_nil,
+    or_false] at he
+  rcases he with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl |
+    rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  · exact ruleEntry_probes_sound filterCommSubquery_sound
+  · exact ruleEntry_probes_sound filterRedundantEq_sound
+  · exact ruleEntry_probes_sound filterEqRewrite_sound
+  · exact ruleEntry_probes_sound filterPullJoinLeft_sound
+  · exact ruleEntry_probes_sound filterPullJoinRight_sound
+  · exact ruleEntry_probes_sound filterPushLeftJoinLeft_sound
+  · exact ruleEntry_probes_sound filterPushSemiAntiLeft_sound
+  · exact ruleEntry_probes_sound semiAntiPullJoinLeft_sound
+  · exact ruleEntry_probes_sound semiAntiPullJoinRight_sound
+  · exact ruleEntry_probes_sound aggProjectCols_sound
+  · exact ruleEntry_probes_sound aggEmptyValues_sound
+  · exact ruleEntry_probes_sound aggDistinctDrop_sound
+  · exact ruleEntry_probes_sound projectPullSemiAntiLeft_sound
+  · exact ruleEntry_expr_sound iteIsNullToCoalesce_sound
+  · exact ruleEntry_expr_sound iteNullIfSelf_sound
+  · exact ruleEntry_expr_sound iteNestedSameCond_sound
+  · exact ruleEntry_expr_sound iteNotCond_sound
+  · exact ruleEntry_expr_sound neToNotEq_sound
+  · exact ruleEntry_probes_sound fun h => rel_of_empty (windowUniqueDropOrder_sound h)
+  · exact ruleEntry_probes_sound fun h => rel_of_empty (windowUniqueDropPartition_sound h)
+
 /-- Every probe in `Sqlemma.Runner.rules` is sound. -/
 theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
     ∀ e ∈ rules (D := D), ∀ pr ∈ e.probes, ProbeSound C pr := by
@@ -256,9 +285,16 @@ theorem registry_rules_sound [LawfulDialect D] {C : List (Constraint D)} :
   have hsplit : e ∈ (rules (D := D)).take 67 ∨ e ∈ (rules (D := D)).drop 67 := by
     rw [← List.mem_append, List.take_append_drop]
     exact he
-  rcases hsplit with hhead | htail
+  rcases hsplit with hhead | hrest
   · exact registry_rules_sound_head hhead
-  · exact registry_rules_sound_tail htail
+  · have hsplit2 : e ∈ ((rules (D := D)).drop 67).take 50 ∨
+        e ∈ ((rules (D := D)).drop 67).drop 50 := by
+      rw [← List.mem_append, List.take_append_drop]
+      exact hrest
+    rcases hsplit2 with hmid | htail
+    · exact registry_rules_sound_mid hmid
+    · simp only [List.drop_drop] at htail
+      exact registry_rules_sound_tail htail
 
 /-- Every law probe in `Sqlemma.Runner.laws` is sound. -/
 theorem registry_laws_sound [LawfulDialect D] {C : List (Constraint D)} :

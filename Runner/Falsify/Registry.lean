@@ -202,11 +202,32 @@ def rules : List (RuleEntry D) :=
   , .plan "joinCondToFilter" [.equiv] joinCondToFilter
   , .plan "innerJoinUniqueToSemi" [.equiv] (innerJoinUniqueToSemi [])
   , .plan "leftJoinNullToAnti" [.equiv] (leftJoinNullToAnti [])
-  , .plan "semiAntiDropDistinct" [.equiv] semiAntiDropDistinct
-  , .plan "semiAntiPullProjectRight" [.equiv] semiAntiPullProjectRight
-  , .plan "semiAntiPullFilterRight" [.equiv] semiAntiPullFilterRight
+  , .plan "semiAntiDropDistinct" [.equiv] semiAntiDropDistinct [semiAntiDistincts]
+  , .plan "semiAntiPullProjectRight" [.equiv] semiAntiPullProjectRight [semiAntiProjectRights]
+  , .plan "semiAntiPullFilterRight" [.equiv] semiAntiPullFilterRight [semiAntiFilterRights]
   , .plan "aggInnerJoinUniqueToSemi" [.equiv] (aggInnerJoinUniqueToSemi [])
   , .plan "distinctSetOpAbsorb" [.equiv] distinctSetOpAbsorb
+    -- Remaining catalogued rules (Wave 0B completeness parity with `Sqlemma.catalog`)
+  , .plan "filterCommSubquery" [.equiv] filterCommSubquery
+  , .plan "filterRedundantEq" [.equiv] filterRedundantEq
+  , .plan "filterEqRewrite" [.equiv] filterEqRewrite
+  , .plan "filterPullJoinLeft" [.equiv] filterPullJoinLeft
+  , .plan "filterPullJoinRight" [.equiv] filterPullJoinRight
+  , .plan "filterPushLeftJoinLeft" [.equiv, .refinesRemoveErr] filterPushLeftJoinLeft
+  , .plan "filterPushSemiAntiLeft" [.equiv, .refinesRemoveErr] filterPushSemiAntiLeft [filteredSemiAntis]
+  , .plan "semiAntiPullJoinLeft" [.equiv] semiAntiPullJoinLeft [semiAntiJoinLefts]
+  , .plan "semiAntiPullJoinRight" [.equiv] semiAntiPullJoinRight [semiAntiJoinRights]
+  , .plan "aggProjectCols" [.equiv] aggProjectCols
+  , .plan "aggEmptyValues" [.equiv] aggEmptyValues
+  , .plan "aggDistinctDrop" [.equiv] aggDistinctDrop
+  , .plan "projectPullSemiAntiLeft" [.equiv] projectPullSemiAntiLeft [projectedSemiAntis]
+  , .expr "iteIsNullToCoalesce" [.equiv] iteIsNullToCoalesce
+  , .expr "iteNullIfSelf" [.equiv, .refinesRemoveErr] iteNullIfSelf
+  , .expr "iteNestedSameCond" [.equiv] iteNestedSameCond
+  , .expr "iteNotCond" [.equiv] iteNotCond
+  , .expr "neToNotEq" [.equiv] neToNotEq
+  , .plan "windowUniqueDropOrder" [.equiv] (windowUniqueDropOrder [])
+  , .plan "windowUniqueDropPartition" [.equiv] (windowUniqueDropPartition [])
   ]
 
 /-- The laws with no rule (`SPEC.md` §8.1), each named by its theorem with the

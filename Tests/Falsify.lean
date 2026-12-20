@@ -158,6 +158,16 @@ def mergeUnguarded (g : Guarantee) : Rule P
     (.filter (.filter scanA (.not isOne)) invIsOne))
   = [("mergeAsEquiv", .equiv, 1, 0, 0)]
 
+/-- A bogus rule that replaces any scan with an infinitely looping `letRec`
+(exhausting recursive-CTE fuel): must be flagged as a violation, not silently skipped. -/
+def divergeRule : Rule P
+  | _, _, .scan t =>
+    some (.letRec true (.scan t) (.relRef .here) (.relRef .here), .refinesRemoveErr)
+  | _, _, _ => none
+
+#guard tallies (check [some 1] [.ofRule "divergeRule" [.refinesRemoveErr] divergeRule] scanA)
+  = [("divergeRule", .refinesRemoveErr, 1, 0, 1)]
+
 /-! ## Bags -/
 
 /-- The rows of a `values` plan as a list, and back. -/
@@ -194,13 +204,13 @@ def dupValues : Plan P [] I1 :=
 #guard violations (check [] [.ofRule "firstToLast" [.equiv] firstToLast] dupValues)
   = [r#"{"node":0,"original":{"rows":{"count":3,"sample":[[1]]}},"probe":"firstToLast","relation":"equiv","rewritten":{"rows":{"count":3,"sample":[[2]]}}}"#]
 -- `NULL` is a value of its own in a bag.
-#guard match Outcome.of (renderRow postgres) (.ok (rowsOf [none, some 1])),
-    Outcome.of (renderRow postgres) (.ok (rowsOf [some 1, none])) with
-  | some a, some b => holds .equiv a b
+#guard match EvalRes.of (renderRow postgres) (.ok (rowsOf [none, some 1])),
+    EvalRes.of (renderRow postgres) (.ok (rowsOf [some 1, none])) with
+  | .outcome a, .outcome b => holds .equiv a b
   | _, _ => false
-#guard match Outcome.of (renderRow postgres) (.ok (rowsOf [none, none])),
-    Outcome.of (renderRow postgres) (.ok (rowsOf [none])) with
-  | some a, some b => !holds .equiv a b
+#guard match EvalRes.of (renderRow postgres) (.ok (rowsOf [none, none])),
+    EvalRes.of (renderRow postgres) (.ok (rowsOf [none])) with
+  | .outcome a, .outcome b => !holds .equiv a b
   | _, _ => false
 
 /-! ## The row limit -/
@@ -419,10 +429,41 @@ def registered : List (String × Guarantee) :=
   , ("innerJoinUniqueToSemi", .equiv)
   , ("leftJoinNullToAnti", .equiv)
   , ("semiAntiDropDistinct", .equiv)
+  , ("semiAntiDropDistinct@lhs", .equiv)
   , ("semiAntiPullProjectRight", .equiv)
+  , ("semiAntiPullProjectRight@lhs", .equiv)
   , ("semiAntiPullFilterRight", .equiv)
+  , ("semiAntiPullFilterRight@lhs", .equiv)
   , ("aggInnerJoinUniqueToSemi", .equiv)
   , ("distinctSetOpAbsorb", .equiv)
+  , ("filterCommSubquery", .equiv)
+  , ("filterRedundantEq", .equiv)
+  , ("filterEqRewrite", .equiv)
+  , ("filterPullJoinLeft", .equiv)
+  , ("filterPullJoinRight", .equiv)
+  , ("filterPushLeftJoinLeft", .equiv)
+  , ("filterPushLeftJoinLeft", .refinesRemoveErr)
+  , ("filterPushSemiAntiLeft", .equiv)
+  , ("filterPushSemiAntiLeft", .refinesRemoveErr)
+  , ("filterPushSemiAntiLeft@lhs", .equiv)
+  , ("filterPushSemiAntiLeft@lhs", .refinesRemoveErr)
+  , ("semiAntiPullJoinLeft", .equiv)
+  , ("semiAntiPullJoinLeft@lhs", .equiv)
+  , ("semiAntiPullJoinRight", .equiv)
+  , ("semiAntiPullJoinRight@lhs", .equiv)
+  , ("aggProjectCols", .equiv)
+  , ("aggEmptyValues", .equiv)
+  , ("aggDistinctDrop", .equiv)
+  , ("projectPullSemiAntiLeft", .equiv)
+  , ("projectPullSemiAntiLeft@lhs", .equiv)
+  , ("iteIsNullToCoalesce", .equiv)
+  , ("iteNullIfSelf", .equiv)
+  , ("iteNullIfSelf", .refinesRemoveErr)
+  , ("iteNestedSameCond", .equiv)
+  , ("iteNotCond", .equiv)
+  , ("neToNotEq", .equiv)
+  , ("windowUniqueDropOrder", .equiv)
+  , ("windowUniqueDropPartition", .equiv)
   , ("filter_partition", .refinesRemoveErr)
   , ("filter_partition_refines", .refines)
   , ("filter_partition_equiv", .equiv) ]
@@ -437,6 +478,16 @@ def registered : List (String × Guarantee) :=
   = ["filterSplit", "decorrelate@lhs"]
 #guard ((selectProbes registry none).toOption.getD []).length = registry.length
 #guard (selectProbes registry (some ["decorrelate@rhs"])) matches .error (.fail "unknown probe decorrelate@rhs")
+
+-- Permanent completeness invariant: every rule in `Sqlemma.catalog` (except the
+-- two FK-only rules that cannot fire at `C = []`) must be registered in
+-- `Sqlemma.Runner.rules`, and all catalog rule names must be unique.
+def fkOnlyCatalogRules : List String := ["innerJoinElimFK", "leftJoinToInnerFK"]
+#guard (Sqlemma.catalog (D := P) []).filterMap (fun e =>
+  if fkOnlyCatalogRules.contains e.name || (Sqlemma.Runner.rules (D := P)).any (·.name == e.name)
+  then none else some e.name) = []
+#guard ((Sqlemma.catalog (D := P) []).map (·.name)).eraseDups.length =
+  (Sqlemma.catalog (D := P) []).length
 
 /-! ### Every `(probe, guarantee)` fires on some witness, and holds on every one -/
 
@@ -660,7 +711,38 @@ def witnesses : List (Σ s, Plan P [] s) :=
   , ⟨_, .join .semi scanA (.filter scanA isOne) (.eq c0 c1)⟩
   , ⟨_, .aggregate (.join .inner scanA (.distinct scanA) (.eq c0 c1)) (.keys (.cons .here .nil))
       (.cons ⟨[], .countStar, .nil, false, none, []⟩ .nil)⟩
-  , ⟨_, .setOp .union false (.distinct scanA) scanA⟩ ]
+  , ⟨_, .setOp .union false (.distinct scanA) scanA⟩
+    -- Witnesses for the Wave 0B completeness rules (filter, semi/anti, agg, boolean, window).
+  , ⟨_, .filter (.filter scanA (.quant .any (.scan tA) (bool true))) isOne⟩
+  , ⟨_, .filter (.filter scanA isOne) isOne⟩
+  , ⟨_, .filter (.filter (.join .inner scanA scanA (bool true)) (.eq c0 c1)) (.eq c1 (int 1))⟩
+  , ⟨_, .join .inner (.filter scanA isOne) scanA (bool true)⟩
+  , ⟨_, .join .inner scanA (.filter scanA isOne) (bool true)⟩
+  , ⟨_, .filter (.join .left scanA scanA (bool true)) (.eq c0 (int 1))⟩
+  , ⟨_, .filter (.join .left scanA scanA (.eq (call2 .div (int 1) c0) (int 1))) (.eq c0 (int 1))⟩
+  , ⟨_, .filter (.join .semi scanA scanA (bool true)) isOne⟩
+  , ⟨_, .filter (.join .semi scanA scanA (.eq (call2 .div (int 1) c0) (int 1))) isOne⟩
+  , ⟨_, .join .inner (.join .semi scanA scanA (.eq c0 c1)) scanA (bool true)⟩
+  , ⟨_, .join .inner scanA (.join .semi scanA scanA (.eq c0 c1)) (bool true)⟩
+  , ⟨_, .aggregate (.project scanA (.cons c0 .nil)) (.keys (.cons .here .nil)) .nil⟩
+  , ⟨_, .aggregate (.values .nil : Plan P [] I1) (.keys (.cons .here .nil)) .nil⟩
+  , ⟨_, .aggregate (.distinct scanA) .scalar
+      (.cons ⟨[.int], .min .int, .cons .here .nil, false, none, []⟩ .nil)⟩
+  , ⟨_, .join .semi (.project scanA (.cons c0 .nil)) scanA (.eq c0 c1)⟩
+  , ⟨_, .project scanA (.cons (.ite (.isNull c0) (int 0) c0) <|
+      .cons (.ite (.eq c0 c0) (.lit none) c0) <|
+      .cons (.ite isOne (.ite isOne (int 1) (int 2)) (int 3)) <|
+      .cons (.ite (.not (.isNull c0)) (int 1) (int 2)) <|
+      .cons (call2 (.ne .int) c0 (int 1)) .nil)⟩
+  , ⟨_, .project scanA
+      (.cons (.ite (.eq (call2 .div (int 1) c0) (call2 .div (int 1) c0)) (.lit none) (call2 .div (int 1) c0)) .nil)⟩
+  , ⟨_, .window (.distinct scanA)
+      (.cons ⟨.rowNumber, [.int], .cons .here .nil, [⟨.int, .here, false, false⟩],
+        .rows .unboundedPreceding .currentRow⟩ .nil)⟩
+  , ⟨_, .window (.aggregate scanA (.keys (.cons .here .nil))
+        (.cons ⟨[], .countStar, .nil, false, none, []⟩ .nil))
+      (.cons ⟨.rowNumber, [.int, .int], .cons .here (.cons (.there .here) .nil), [],
+        .rows .unboundedPreceding .currentRow⟩ .nil)⟩ ]
 
 /-- `a`'s rows under the witnesses: a `NULL`, a duplicate, and a 0, on which
 `1 / a.0` fails. -/

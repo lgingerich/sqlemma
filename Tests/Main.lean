@@ -270,6 +270,7 @@ def forbiddenEverywhere : List String :=
    "opaque", "panic!", "get!", "unreachable!",
    "set_option", "run_cmd", "run_elab", "run_meta", "run_tac", "by_elab",
    "elab", "elab_rules", "command_elab", "term_elab", "tactic", "macro", "macro_rules",
+   "initialize", "builtin_initialize",
    "addAndCompile", "skipKernelTC", "native", "debug"]
 
 /-- Name prefixes forbidden in every scanned source file: `addDecl` and the functions

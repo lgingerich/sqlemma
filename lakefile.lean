@@ -71,27 +71,40 @@ lean_lib Tests where
 lean_exe «sqlemma-test» where
   root := `Tests.Main
 
+/-- Strip `--` line comments and nested `/- -/` block comments from Lean source,
+matching `Tests/Main.lean`'s umbrella parser. -/
+private def stripLeanComments (s : String) : String :=
+  String.ofList (go 0 s.toList [])
+where
+  go : Nat → List Char → List Char → List Char
+    | 0, [], acc => acc.reverse
+    | 0, '-' :: '-' :: cs, acc => goLine cs (' ' :: acc)
+    | 0, '/' :: '-' :: cs, acc => go 1 cs (' ' :: acc)
+    | 0, c :: cs, acc => go 0 cs (c :: acc)
+    | _ + 1, [], acc => acc.reverse
+    | d + 1, '/' :: '-' :: cs, acc => go (d + 2) cs acc
+    | d + 1, '-' :: '/' :: cs, acc => go d cs (' ' :: acc)
+    | d + 1, _ :: cs, acc => go (d + 1) cs acc
+  goLine : List Char → List Char → List Char
+    | [], acc => acc.reverse
+    | '\n' :: cs, acc => go 0 cs ('\n' :: acc)
+    | _ :: cs, acc => goLine cs acc
+
 /-- Module names imported by an umbrella file (`SqlemmaRuntime.lean` or
-`SqlemmaProofs.lean`), which `sqlemma-test` has already checked holds nothing
-else. -/
+`SqlemmaProofs.lean`), parsed identically to `Tests/Main.lean:parseHeader`. -/
 private def umbrellaModules (path : System.FilePath) : IO (Array String) := do
-  let text ← IO.FS.readFile path
-  let mut mods : Array String := #[]
-  for raw in text.splitOn "\n" do
-    let s := raw.trimAscii.toString
-    let rest? :=
-      if let some r := s.dropPrefix? "public import " then some r.toString
-      else if let some r := s.dropPrefix? "import " then some r.toString
-      else none
-    if let some rest := rest? then
-      let rest := rest.trimAsciiStart.toString
-      let rest := match rest.dropPrefix? "all " with
-        | some r => r.toString.trimAsciiStart.toString
-        | none => rest
-      match rest.splitOn " " with
-      | m :: _ => if !m.isEmpty then mods := mods.push m
-      | [] => pure ()
-  return mods
+  let text := stripLeanComments (← IO.FS.readFile path)
+  let ws := (text.splitOn "\n").flatMap fun line =>
+    ((line.replace "\t" " ").replace "\r" " ").splitOn " " |>.filter (!·.isEmpty)
+  let unquote (m : String) : String :=
+    String.ofList (m.toList.filter fun c => c != '«' && c != '»')
+  let rec parse : List String → Array String → Array String
+    | "module" :: rest, acc | "prelude" :: rest, acc | "public" :: rest, acc
+    | "meta" :: rest, acc | "private" :: rest, acc => parse rest acc
+    | "import" :: "all" :: m :: rest, acc => parse rest (acc.push (unquote m))
+    | "import" :: m :: rest, acc => parse rest (acc.push (unquote m))
+    | _, acc => acc
+  return parse ws #[]
 
 /-- Replay `mods` through Lean's external kernel checker, one module per process
 (passing several large modules at once crashes `leanchecker` on Lean 4.36), with

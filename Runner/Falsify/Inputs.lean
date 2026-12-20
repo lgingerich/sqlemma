@@ -807,4 +807,77 @@ def projectedLetRecs : LhsBuilder D
     [⟨_, .project (.letRec true (capRows p) (.values .nil) (.relRef .here)) es⟩]
   | _, _ => []
 
+/-! ## Semi / anti join builders -/
+
+/-- Equality condition on column 0 of `a` and column 0 of `b` when both schemas
+are non-empty and start with the same type, else `TRUE`. -/
+def firstColJoinCond : (a b : Schema D) → Expr D [.row (a ++ b)] D.boolTy
+  | t₁ :: _, t₂ :: _ =>
+    if h : t₁ = t₂ then
+      .eq (.var (.here (Col.inl .here))) (.var (.here (h ▸ Col.inr .here)))
+    else .lit (some (D.ofBool true))
+  | _, _ => .lit (some (D.ofBool true))
+
+/-- At any node `p`, `p ⋉ δ(p)` and `p ▷ δ(p)` for `semiAntiDropDistinct`. -/
+def semiAntiDistincts : LhsBuilder D
+  | s, p =>
+    let p' := capRows p
+    let c := firstColJoinCond s s
+    [⟨_, .join .semi p' (.distinct p') c⟩, ⟨_, .join .anti p' (.distinct p') c⟩]
+
+/-- At `project p es`, `p ⋉ π[es](p)` (and `▷`) when `es` is a column projection,
+for `semiAntiPullProjectRight`. -/
+def semiAntiProjectRights : LhsBuilder D
+  | s', .project (s := s) p es =>
+    let p' := capRows p
+    let c := firstColJoinCond s s'
+    [⟨_, .join .semi p' (.project p' es) c⟩, ⟨_, .join .anti p' (.project p' es) c⟩]
+  | _, _ => []
+
+/-- At `filter p e`, `p ⋉ σ[e](p)` and `p ▷ σ[e](p)` for `semiAntiPullFilterRight`. -/
+def semiAntiFilterRights : LhsBuilder D
+  | s, .filter p e =>
+    let p' := capRows p
+    let c := firstColJoinCond s s
+    [⟨_, .join .semi p' (.filter p' e) c⟩, ⟨_, .join .anti p' (.filter p' e) c⟩]
+  | _, _ => []
+
+/-- At `filter p e`, `σ[e](p ⋉ p)` and `σ[e](p ▷ p)`; at `join .inner l r c`
+(preserving any fallible join condition `c` to exercise `.refinesRemoveErr`),
+`σ[l.0 IS NULL](l ⋉[c] r)` and `σ[l.0 IS NULL](l ▷[c] r)` for `filterPushSemiAntiLeft`. -/
+def filteredSemiAntis : LhsBuilder D
+  | s, .filter p e =>
+    let p' := capRows p
+    let c := firstColJoinCond s s
+    [⟨_, .filter (.join .semi p' p' c) e⟩, ⟨_, .filter (.join .anti p' p' c) e⟩]
+  | _, .join .inner (a := _ :: _) l r c =>
+    let e : Expr D [.row (_ :: _)] D.boolTy := .isNull (.var (.here .here))
+    [⟨_, .filter (.join .semi (capRows l) (capRows r) c) e⟩,
+     ⟨_, .filter (.join .anti (capRows l) (capRows r) c) e⟩]
+  | _, _ => []
+
+/-- At `project p es`, `π[es](p) ⋉ p` and `π[es](p) ▷ p` for `projectPullSemiAntiLeft`. -/
+def projectedSemiAntis : LhsBuilder D
+  | s', .project (s := s) p es =>
+    let p' := capRows p
+    let c := firstColJoinCond s' s
+    [⟨_, .join .semi (.project p' es) p' c⟩, ⟨_, .join .anti (.project p' es) p' c⟩]
+  | _, _ => []
+
+/-- At any node `p`, `(p ⋉ p) ⋈ p` (and `▷`) for `semiAntiPullJoinLeft`. -/
+def semiAntiJoinLefts : LhsBuilder D
+  | s, p =>
+    let p' := capRows p
+    let c := firstColJoinCond s s
+    [⟨_, .join .inner (.join .semi p' p' c) p' c⟩,
+     ⟨_, .join .inner (.join .anti p' p' c) p' c⟩]
+
+/-- At any node `p`, `p ⋈ (p ⋉ p)` (and `▷`) for `semiAntiPullJoinRight`. -/
+def semiAntiJoinRights : LhsBuilder D
+  | s, p =>
+    let p' := capRows p
+    let c := firstColJoinCond s s
+    [⟨_, .join .inner p' (.join .semi p' p' c) c⟩,
+     ⟨_, .join .inner p' (.join .anti p' p' c) c⟩]
+
 end Sqlemma.Runner

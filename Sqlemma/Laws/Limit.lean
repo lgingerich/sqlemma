@@ -1110,9 +1110,12 @@ theorem limitPushUnionAll_sound [LawfulDialect D] {C : List (Constraint D)} {Γ 
           cases fetch with
           | none => cases h
           | some n =>
-            simp only [limitPushUnionAll, Option.some.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h
-            exact limit_push_union_all l r keys n offset
+            simp only [limitPushUnionAll] at h
+            split at h
+            · cases h
+            · simp only [Option.some.injEq, Prod.mk.injEq] at h
+              obtain ⟨rfl, rfl⟩ := h
+              exact limit_push_union_all l r keys n offset
       | intersect => cases h
       | except => cases h
     | _ => cases h

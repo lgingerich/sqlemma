@@ -1167,6 +1167,37 @@ def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
 def isNotEqOp {t : Ty} (f : Op [t, t] .bool) : Bool :=
   decide (f = .ne t)
 
+/-- Structural sort key for a non-null `DataFusion` value (used by `Expr.sortKey` in
+canonicalization and equivalence search; never affects `eval`). -/
+def valSortKey : (t : Ty) → Val t → List Nat
+  | .bool, (v : Bool) => [0, if v then 1 else 0]
+  | .int8, (v : Int8) => 1 :: intSortKey v.toInt
+  | .int16, (v : Int16) => 2 :: intSortKey v.toInt
+  | .int32, (v : Int32) => 3 :: intSortKey v.toInt
+  | .int64, (v : Int64) => 4 :: intSortKey v.toInt
+  | .uint8, (v : UInt8) => [5, v.toNat]
+  | .uint16, (v : UInt16) => [6, v.toNat]
+  | .uint32, (v : UInt32) => [7, v.toNat]
+  | .uint64, (v : UInt64) => [8, v.toNat]
+  | .float32, (v : Float32) => [9, v.toBits.toNat]
+  | .float64, (v : Float) => [10, v.toBits.toNat]
+  | .utf8, (v : String) => 11 :: strSortKey v
+  | .decimal128, (v : Decimal128) => 12 :: v.scale :: intSortKey v.coeff
+  | .date32, (v : Int32) => 13 :: intSortKey v.toInt
+  | .timestamp, (v : Int64) => 14 :: intSortKey v.toInt
+
+/-- Structural sort key for a `DataFusion.Op` (used by `Expr.sortKey` in canonicalization
+and equivalence search; never affects `eval`). -/
+def opSortKey {args : List Ty} {ret : Ty} (f : Op args ret) : List Nat :=
+  match f with
+  | .lt t | .le t | .gt t | .ge t | .ne t => [f.ctorIdx, t.ctorIdx]
+  | .addInt w | .subInt w | .mulInt w | .divInt w | .modInt w => [f.ctorIdx, w.ctorIdx]
+  | .negInt w | .absInt w => [f.ctorIdx, w.ctorIdx]
+  | .negFloat w | .absFloat w | .addFloat w | .subFloat w
+  | .mulFloat w | .divFloat w | .modFloat w => [f.ctorIdx, w.ctorIdx]
+  | .cast src dst => [f.ctorIdx, src.ctorIdx, dst.ctorIdx]
+  | _ => [f.ctorIdx]
+
 end DataFusion
 
 /-- The `DataFusion` dialect (Apache DataFusion 56 / Arrow 60 SQL semantics).
@@ -1208,5 +1239,7 @@ def DataFusion : Dialect where
   aggErrorFree := DataFusion.aggErrorFree
   rankTy := .uint64
   ofRank n := UInt64.ofNat n
+  valSortKey := DataFusion.valSortKey
+  opSortKey := DataFusion.opSortKey
 
 end Sqlemma

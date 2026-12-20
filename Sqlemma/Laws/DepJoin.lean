@@ -607,6 +607,25 @@ theorem join_ite_true_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
     congr 1; funext bl br
     exact (evalPerLeftRow_normFalse (k := .single) rfl bl _ _).symm
 
+/-- Replacing `CASE WHEN e THEN TRUE ELSE FALSE END` with `e` in any
+`JoinKind.boolOnly` dependent join condition is an equivalence (`Equiv`). -/
+theorem depJoin_ite_true_false [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
+    {a b : Schema D} {k : DepKind} (hk : k.toJoin.boolOnly = true)
+    (l : Plan D Γ a) (r : Plan D (.row a :: Γ) b)
+    (e : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+    Equiv C
+      (.depJoin k l r (.ite e (.lit (some (D.ofBool true))) (.lit (some (D.ofBool false)))))
+      (.depJoin k l r e) := by
+  intro M _ ρ
+  have hp : ∀ row : Row D (a ++ b),
+      (evalE M (.row row ρ)
+          (.ite e (.lit (some (D.ofBool true))) (.lit (some (D.ofBool false))))).map truthOf =
+        ((evalE M (.row row ρ) e).map truthOf).map normFalse := fun row => by
+    rw [evalE_ite_true_false_truth, Outcomes.map_map]
+  simp only [Outcomes.Rel, eval, hp]
+  congr 1; funext bl
+  exact (evalPerLeftRow_normFalse hk bl _ _).symm
+
 /-- Soundness of `iteTrueFalseCond`. -/
 theorem iteTrueFalseCond_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
@@ -631,6 +650,16 @@ theorem iteTrueFalseCond_sound [LawfulDialect D] {C : List (Constraint D)} {Γ :
       obtain rfl := Expr.eq_lit_of_boolLit? htf.1.2
       obtain rfl := Expr.eq_lit_of_boolLit? htf.2
       exact join_ite_true_false htf.1.1 l r e
+    | _ => cases h
+  | depJoin k l r c =>
+    cases c with
+    | ite e t f =>
+      simp only [iteTrueFalseCond] at h
+      obtain ⟨htf, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at htf
+      obtain rfl := Expr.eq_lit_of_boolLit? htf.1.2
+      obtain rfl := Expr.eq_lit_of_boolLit? htf.2
+      exact depJoin_ite_true_false htf.1.1 l r e
     | _ => cases h
   | _ => cases h
 

@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.Eq
 public import Sqlemma.Core.Subst
 public import Sqlemma.Rewrite.Rule
 
@@ -45,12 +46,17 @@ def projectId : Rule D
 `.refinesRemoveErr` otherwise (`projectFuse_sound`): an inner expression that
 the outer list does not read, or reads only where `CASE` or `COALESCE` does not
 evaluate it, is no longer evaluated. Fires only when `es₁` is statically
-deterministic, since the rewrite copies its expressions. -/
+deterministic (since the rewrite copies its expressions) and the fused
+expression list stays within a linear AST-size budget (`≤ es₁.nodeSize + es₂.nodeSize + 64`)
+so repeated `π[x + x](π[x + x](...))` stacks cannot blow up exponentially. -/
 def projectFuse : Rule D
   | _, _, .project (.project p es₁) es₂ =>
     if es₁.deterministic then
-      some (.project p (es₂.subst (Sub.ofExprs es₁)),
-        if es₁.errorFree then .equiv else .refinesRemoveErr)
+      let fused := es₂.subst (Sub.ofExprs es₁)
+      if fused.nodeSize ≤ es₁.nodeSize + es₂.nodeSize + 64 then
+        some (.project p fused,
+          if es₁.errorFree then .equiv else .refinesRemoveErr)
+      else none
     else none
   | _, _, _ => none
 

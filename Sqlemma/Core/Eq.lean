@@ -949,32 +949,130 @@ def listNatLt : List Nat → List Nat → Bool
   | _ :: _, [] => false
   | x :: xs, y :: ys => if x == y then listNatLt xs ys else x < y
 
+/-- Zero-based relation-variable depth inside its context. -/
+def RelVar.toNat {D : Dialect} : {Γ : Ctx D} → {a : Schema D} → RelVar Γ a → Nat
+  | _, _, .here => 0
+  | _, _, .there v => v.toNat + 1
+
+/-- Structural sort key for a `SortKey` list. -/
+def sortKeysKey {s : Schema D} (ks : List (SortKey s)) : List Nat :=
+  ks.length :: ks.flatMap fun k =>
+    [k.col.toNat, if k.desc then 1 else 0, if k.nullsFirst then 1 else 0]
+
 mutual
 
 /-- Structural sort key for an expression, used to canonically orient equalities
-and order commuting filters during equivalence checking. -/
+and order commuting filters during equivalence checking. Includes dialect value
+and operator keys, `opaqueOp` name/payload bytes, and recursive subquery plan keys. -/
 def Expr.sortKey {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → List Nat
   | _, .var v => let (d, i) := v.toPair; [0, d, i]
   | _, .lit none => [1, 0]
-  | _, .lit (some _) => [1, 1]
+  | t, .lit (some v) => 1 :: 1 :: D.valSortKey t v
   | _, .eq a b => 2 :: a.sortKey ++ b.sortKey
   | _, .notDistinct a b => 3 :: a.sortKey ++ b.sortKey
   | _, .and a b => 4 :: a.sortKey ++ b.sortKey
   | _, .or a b => 5 :: a.sortKey ++ b.sortKey
   | _, .not a => 6 :: a.sortKey
   | _, .isNull a => 7 :: a.sortKey
-  | _, .call _ es => 8 :: es.sortKey
+  | _, .call f es => 8 :: D.opSortKey f ++ es.sortKey
   | _, .ite c a b => 9 :: c.sortKey ++ a.sortKey ++ b.sortKey
   | _, .coalesce a b => 10 :: a.sortKey ++ b.sortKey
-  | _, .scalar _ _ => [11]
-  | _, .quant _ _ _ => [12]
-  | _, .opaqueOp op es => 13 :: op.name.length :: es.sortKey
+  | _, .scalar m p =>
+    11 :: (match m with | .errorOnMany => 0 | .anyRow => 1) :: p.sortKey
+  | _, .quant q p e =>
+    12 :: (match q with | .any => 0 | .all => 1) :: p.sortKey ++ e.sortKey
+  | _, .opaqueOp op es =>
+    13 :: strSortKey op.name ++ strSortKey op.payload ++ es.sortKey
 
 /-- Structural sort key for an expression list. -/
 def Exprs.sortKey {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → List Nat
   | _, .nil => []
   | _, .cons e es => e.sortKey ++ es.sortKey
 
+/-- Structural sort key for a `Rows` list. -/
+def Rows.sortKey {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → List Nat
+  | _, .nil => [0]
+  | _, .cons es rs => 1 :: es.sortKey ++ rs.sortKey
+
+/-- Structural sort key for a `Plan`, used to break ties in join-leaf canonicalization
+(e.g. self-joins, `values`, `relRef`) and distinguish subqueries in `Expr.sortKey`. -/
+def Plan.sortKey {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List Nat
+  | _, .scan t => 0 :: strSortKey t.name
+  | _, .values rs => 1 :: rs.sortKey
+  | _, .filter p e => 2 :: p.sortKey ++ e.sortKey
+  | _, .project p es => 3 :: p.sortKey ++ es.sortKey
+  | _, .distinct p => 4 :: p.sortKey
+  | _, .join k l r c => 5 :: k.ctorIdx :: l.sortKey ++ r.sortKey ++ c.sortKey
+  | _, .setOp op all l r =>
+    6 :: op.ctorIdx :: (if all then 1 else 0) :: l.sortKey ++ r.sortKey
+  | _, .limit p ks fetch offset =>
+    7 :: (fetch.map (· + 1)).getD 0 :: offset :: sortKeysKey ks ++ p.sortKey
+  | _, .aggregate p g _ =>
+    8 :: (match g with | .scalar => [0] | .keys _ => [1]) ++ p.sortKey
+  | _, .window p _ => 9 :: p.sortKey
+  | _, .depJoin k l r c => 10 :: k.ctorIdx :: l.sortKey ++ r.sortKey ++ c.sortKey
+  | _, .letRel b body => 11 :: b.sortKey ++ body.sortKey
+  | _, .letRec all base step body =>
+    12 :: (if all then 1 else 0) :: base.sortKey ++ step.sortKey ++ body.sortKey
+  | _, .relRef v => [13, v.toNat]
+  | _, .opaquePlan op ps =>
+    14 :: strSortKey op.name ++ strSortKey op.payload ++ ps.sortKey
+
+/-- Structural sort key for a `Plans` list. -/
+def Plans.sortKey {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → List Nat
+  | _, .nil => []
+  | _, .cons p ps => p.sortKey ++ ps.sortKey
+
 end
+
+/-! ## AST node-size bounds (anti-blowup guards) -/
+
+mutual
+
+/-- Total AST node count of an expression (including nested subquery plans). -/
+def Expr.nodeSize {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Nat
+  | _, .var _ | _, .lit _ => 1
+  | _, .eq a b | _, .notDistinct a b | _, .and a b | _, .or a b | _, .coalesce a b =>
+    1 + a.nodeSize + b.nodeSize
+  | _, .not a | _, .isNull a => 1 + a.nodeSize
+  | _, .call _ es | _, .opaqueOp _ es => 1 + es.nodeSize
+  | _, .ite c a b => 1 + c.nodeSize + a.nodeSize + b.nodeSize
+  | _, .scalar _ p => 1 + p.nodeSize
+  | _, .quant _ p e => 1 + p.nodeSize + e.nodeSize
+
+/-- Total AST node count of an expression list. -/
+def Exprs.nodeSize {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Nat
+  | _, .nil => 0
+  | _, .cons e es => e.nodeSize + es.nodeSize
+
+/-- Total AST node count of a `Rows` list. -/
+def Rows.nodeSize {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Nat
+  | _, .nil => 0
+  | _, .cons es rs => 1 + es.nodeSize + rs.nodeSize
+
+/-- Total AST node count of a `Plan`. -/
+def Plan.nodeSize {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Nat
+  | _, .scan _ | _, .relRef _ => 1
+  | _, .values rs => 1 + rs.nodeSize
+  | _, .filter p e => 1 + p.nodeSize + e.nodeSize
+  | _, .project p es => 1 + p.nodeSize + es.nodeSize
+  | _, .distinct p | _, .limit p _ _ _ | _, .aggregate p _ _ | _, .window p _ =>
+    1 + p.nodeSize
+  | _, .join _ l r c | _, .depJoin _ l r c => 1 + l.nodeSize + r.nodeSize + c.nodeSize
+  | _, .setOp _ _ l r | _, .letRel l r => 1 + l.nodeSize + r.nodeSize
+  | _, .letRec _ base step body => 1 + base.nodeSize + step.nodeSize + body.nodeSize
+  | _, .opaquePlan _ ps => 1 + ps.nodeSize
+
+/-- Total AST node count of a `Plans` list. -/
+def Plans.nodeSize {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → Nat
+  | _, .nil => 0
+  | _, .cons p ps => p.nodeSize + ps.nodeSize
+
+end
+
+/-- Number of rows in a `Rows` list. -/
+def Rows.length {Γ : Ctx D} {s : Schema D} : Rows D Γ s → Nat
+  | .nil => 0
+  | .cons _ rs => rs.length + 1
 
 end Sqlemma

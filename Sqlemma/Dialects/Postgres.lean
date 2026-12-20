@@ -1587,6 +1587,41 @@ def isNotEqOp : {t : Ty} → Op [t, t] .bool → Bool
   | _, .ne _ => true
   | _, _ => false
 
+/-- Structural sort key for a non-null `Postgres` value (used by `Expr.sortKey` in
+canonicalization and equivalence search; never affects `eval`). -/
+def valSortKey : (t : Ty) → Val t → List Nat
+  | .int, (v : Int64) => 0 :: intSortKey v.toInt
+  | .text, (v : String) => 1 :: strSortKey v
+  | .bool, (v : Bool) => [2, if v then 1 else 0]
+  | .int2, (v : Int16) => 3 :: intSortKey v.toInt
+  | .int4, (v : Int32) => 4 :: intSortKey v.toInt
+  | .float4, (v : Float32) => [5, v.toBits.toNat]
+  | .real, (v : Float) => [6, v.toBits.toNat]
+  | .bpchar, (v : String) => 7 :: strSortKey v
+  | .numeric, (v : Numeric) =>
+    match v with
+    | .finite c s => 8 :: 0 :: s :: intSortKey c
+    | .nan => [8, 1]
+    | .posInf => [8, 2]
+    | .negInf => [8, 3]
+  | .date, (v : Int) => 9 :: intSortKey v
+  | .time, (v : Int) => 10 :: intSortKey v
+  | .timestamp, (v : Int) => 11 :: intSortKey v
+  | .timestamptz, (v : Int) => 12 :: intSortKey v
+  | .interval, (v : Interval) =>
+    13 :: intSortKey v.months ++ intSortKey v.days ++ intSortKey v.usec
+
+/-- Structural sort key for a `Postgres.Op` (used by `Expr.sortKey` in canonicalization
+and equivalence search; never affects `eval`). -/
+def opSortKey {args : List Ty} {ret : Ty} (f : Op args ret) : List Nat :=
+  match f with
+  | .lt t | .le t | .gt t | .ge t | .ne t => [f.ctorIdx, t.ctorIdx]
+  | .padBpchar n => [f.ctorIdx, n]
+  | .castNumeric p s => [f.ctorIdx, p, s]
+  | .extractDate p | .extractTimestamp p | .extractTime p | .extractTimestamptz p =>
+    [f.ctorIdx, p.ctorIdx]
+  | _ => [f.ctorIdx]
+
 end Postgres
 
 /-- The `Postgres` dialect. Grouping keys are value identity for `int`, `int4`,
@@ -1625,5 +1660,7 @@ def Postgres : Dialect where
   aggErrorFree := Postgres.aggErrorFree
   rankTy := .int
   ofRank n := Int64.ofInt (Int.ofNat n)
+  valSortKey := Postgres.valSortKey
+  opSortKey := Postgres.opSortKey
 
 end Sqlemma

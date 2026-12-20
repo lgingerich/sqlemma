@@ -262,7 +262,7 @@ def catalog (C : List (Constraint D)) : List (CatalogEntry D) :=
   , ⟨"depJoinProjectExprs", .decorrelate, depJoinProjectExprs⟩
   , ⟨"depJoinJoin", .decorrelate, depJoinJoin⟩
   , ⟨"depJoinValues", .decorrelate, depJoinValues⟩
-  , ⟨"decorrelate", .decorrelate, decorrelate C 20⟩
+  , ⟨"decorrelate", .decorrelate, decorrelate C 200⟩
     -- Boolean, CASE, COALESCE, IS NULL (lifted to plans)
   , .expr "andComm" .alwaysWin andComm
   , .expr "orComm" .alwaysWin orComm

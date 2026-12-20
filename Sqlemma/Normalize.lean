@@ -39,6 +39,14 @@ def Guarantee.atLeast : Guarantee → Guarantee → Bool
   | .refinesRemoveErr, .refinesRemoveErr => true
   | .refinesRemoveErr, _ => false
 
+/-- The weaker of two guarantees in the hierarchy `equiv ≥ refines ≥ refinesRemoveErr`. -/
+def Guarantee.min : Guarantee → Guarantee → Guarantee
+  | .equiv, g => g
+  | g, .equiv => g
+  | .refines, .refines => .refines
+  | .refinesRemoveErr, _ => .refinesRemoveErr
+  | _, .refinesRemoveErr => .refinesRemoveErr
+
 /-- One rewrite step recorded by `normalize`: the catalog rule name, the `Path`
 where it fired, and the `Guarantee` it certified. -/
 structure TraceStep where
@@ -46,6 +54,11 @@ structure TraceStep where
   path : Path
   guarantee : Guarantee
   deriving DecidableEq, Repr
+
+/-- The weakest guarantee across all steps in a trace (`.equiv` for an empty trace). -/
+def traceGuarantee : List TraceStep → Guarantee
+  | [] => .equiv
+  | s :: rest => Guarantee.min s.guarantee (traceGuarantee rest)
 
 /-! ## Phase runner -/
 
@@ -251,6 +264,7 @@ def filterPushRules : List String :=
   , "filterPushJoinLeft"
   , "filterPushJoinRight"
   , "filterPushLeftJoinLeft"
+  , "filterPushSemiAntiLeft"
   , "filterPushLetRel"
   , "filterPushWindow"
   , "filterPushLetRec"
@@ -328,11 +342,12 @@ def normalize (C : List (Constraint D)) (level : Guarantee) (fuel : Nat)
   normalizeWithPhases (mkNormPhases C) level fuel p
 
 /-- View `normalize C level fuel` as a `Rule D` (returning `none` when no step
-fired), for registration in the falsification harness. -/
+fired), emitting the weakest `Guarantee` actually certified across the trace
+(at or above `level`), for registration in the falsification harness. -/
 def normalizeRule (C : List (Constraint D)) (level : Guarantee) (fuel : Nat) : Rule D :=
   fun p =>
     let (q, trace) := normalize C level fuel p
-    if trace.isEmpty then none else some (q, level)
+    if trace.isEmpty then none else some (q, traceGuarantee trace)
 
 /-! ## Equivalence checker (`SPEC.md` §8.3) -/
 

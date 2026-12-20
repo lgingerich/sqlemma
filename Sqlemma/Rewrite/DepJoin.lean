@@ -25,14 +25,12 @@ Computable rules on the join kinds and dependent joins of M3.2 (`SPEC.md` §6.5,
   (`Plan.atMostOneRow`), so that no left row has two matches; otherwise
   `.refinesRemoveErr`, since the `single` join fails exactly where a left row has
   two matches and otherwise agrees with `left`.
-* `antiNAToAnti`: an `antiNA` join (dependent or not) on a condition that is never
-  `NULL` (`Expr.notNull`, knowing nothing of the columns) becomes an `anti` join:
-  "`FALSE` on every right row" and "`TRUE` on none" then coincide. Certifies
-  `.equiv`. This is how `NOT EXISTS`, decorrelated to `antiNA` on `TRUE`, reaches
-  `anti`. *Ceiling:* the condition is analysed with no column known to be
-  non-`NULL`, so `NOT IN` over `NOT NULL` keys stays `antiNA`; the upgrade is to
-  pass the columns `Plan.notNullCols` finds on both sides, with a soundness proof
-  that reads them on the rows of each side.
+* `antiNAToAnti C`: an `antiNA` join (dependent or not) on a condition that is never
+  `NULL` on rows of its inputs under constraints `C` (`Expr.notNull` with
+  `joinNotNullVars (l.notNullColsWith C) (r.notNullColsWith C)`) becomes an `anti`
+  join: "`FALSE` on every right row" and "`TRUE` on none" then coincide. Certifies
+  `.equiv`. This is how both `NOT EXISTS` (decorrelated to `antiNA` on `TRUE`) and
+  `NOT IN` over statically non-`NULL` keys reach `anti`.
 * `quantFilterToJoin`: `filterQuantToDepJoin` followed by `depJoinToJoin`, the
   minimal composition that takes `NOT IN (SELECT ...)` to an `antiNA` join.
 -/
@@ -108,15 +106,19 @@ def JoinKind.boolOnly : JoinKind → Bool
   | _ => true
 
 /-- Simplify `CASE WHEN e THEN TRUE ELSE FALSE END` to `e` in a `filter`
-predicate or a `JoinKind.boolOnly` join condition. Unconditionally certifies
-`.equiv` (`iteTrueFalseCond_sound`), cleaning up the `CASE` wrapper introduced
-by `depJoinFilter`. -/
+predicate, a `JoinKind.boolOnly` `join` condition, or a `JoinKind.boolOnly`
+`depJoin` condition. Unconditionally certifies `.equiv` (`iteTrueFalseCond_sound`),
+cleaning up the `CASE` wrapper introduced by `depJoinFilter`. -/
 def iteTrueFalseCond : Rule D
   | _, _, .filter p (.ite e t f) =>
     if t.boolLit? = some true && f.boolLit? = some false then some (.filter p e, .equiv) else none
   | _, _, .join k l r (.ite e t f) =>
     if k.boolOnly && t.boolLit? = some true && f.boolLit? = some false then
       some (.join k l r e, .equiv)
+    else none
+  | _, _, .depJoin k l r (.ite e t f) =>
+    if k.toJoin.boolOnly && t.boolLit? = some true && f.boolLit? = some false then
+      some (.depJoin k l r e, .equiv)
     else none
   | _, _, _ => none
 

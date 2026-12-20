@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.Eq
 public import Sqlemma.Core.Subst
 public import Sqlemma.Rewrite.Rule
 
@@ -118,11 +119,14 @@ def letRelUnused : Rule D
     | none => none
   | _, _, _ => none
 
-/-- Whether a plan is a trivial leaf or single-projection wrapper that can be
-inlined into multiple CTE references without duplicating complex work. -/
+/-- Whether a plan is a small leaf or simple single-projection wrapper that can be
+inlined into multiple CTE references without risking exponential AST blowup.
+Capped at 4 rows and 32 AST nodes for `values` and 32 expression nodes for
+`project` over a `scan`/`relRef`. -/
 def Plan.isSmall {Γ : Ctx D} {s : Schema D} : Plan D Γ s → Bool
-  | .scan _ | .relRef _ | .values _ => true
-  | .project (.scan _) _ | .project (.relRef _) _ => true
+  | .scan _ | .relRef _ => true
+  | .values rs => rs.length ≤ 4 && rs.nodeSize ≤ 32
+  | .project (.scan _) es | .project (.relRef _) es => es.nodeSize ≤ 32
   | _ => false
 
 /-- Whether `p` is guaranteed to evaluate relation variable `x` unconditionally

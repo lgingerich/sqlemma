@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Analyses.Static
+public import Sqlemma.Core.Eq
 public import Sqlemma.Rewrite.Rule
 
 /-!
@@ -79,15 +80,27 @@ def limitProject : Rule D
     | none => none
   | _, _, _ => none
 
+/-- Whether `p` is already wrapped in a `limit` with the same `keys`, `offset = 0`,
+and a finite `fetch ≤ bound`, so pushing `limit _ keys (some bound) 0` again would
+be redundant limit-stacking. -/
+def Plan.hasLimitAtMost {Γ : Ctx D} {s : Schema D} (keys : List (SortKey s)) (bound : Nat) :
+    Plan D Γ s → Bool
+  | .limit _ ks (some m) 0 => ks == keys && m ≤ bound
+  | _ => false
+
 /-- Push `LIMIT n OFFSET k` into both branches of a `UNION ALL` as
 `LIMIT (n + k) OFFSET 0`:
 `limit (l ∪ r) keys (some n) k → limit (limit l keys (some (n + k)) 0 ∪ limit r keys (some (n + k)) 0) keys (some n) k`.
+Returns `none` when both branches already carry a `LIMIT m OFFSET 0` on `keys`
+with `m ≤ n + k`, avoiding unbounded limit-stacking in equivalence search.
 Certifies `.equiv` (`limitPushUnionAll_sound`). -/
 def limitPushUnionAll : Rule D
   | _, _, .limit (.setOp .union true l r) keys (some n) offset =>
-    let bound := some (n + offset)
-    some (.limit (.setOp .union true (.limit l keys bound 0) (.limit r keys bound 0))
-      keys (some n) offset, .equiv)
+    let b := n + offset
+    if l.hasLimitAtMost keys b && r.hasLimitAtMost keys b then none
+    else
+      some (.limit (.setOp .union true (.limit l keys (some b) 0) (.limit r keys (some b) 0))
+        keys (some n) offset, .equiv)
   | _, _, _ => none
 
 end Sqlemma

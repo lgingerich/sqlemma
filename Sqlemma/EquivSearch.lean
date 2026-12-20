@@ -69,7 +69,6 @@ def equivSearchRules : List String :=
   , "projectPullJoinLeft"
   , "projectPullJoinRight"
   , "projectPullSemiAntiLeft"
-  , "filterPushLeftJoinLeft"
   , "filterPushSemiAntiLeft"
   , "semiAntiPullJoinLeft"
   , "semiAntiPullJoinRight"
@@ -175,16 +174,26 @@ def equivSearchLoop (phases : NormPhases D) (entries : List (CatalogEntry D))
 /-! ## Deterministic join-tree and filter-stack canonicalization -/
 
 /-- Representative base-table name for a join leaf, invariant under single-table
-filters and projections, used to sort multi-way inner join leaves canonically. -/
-def Plan.leafKey {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → String
+filters and projections. -/
+def Plan.leafName {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → String
   | _, .scan t => t.name
   | _, .filter p _ | _, .project p _ | _, .distinct p | _, .limit p _ _ _
-  | _, .aggregate p _ _ | _, .window p _ => p.leafKey
-  | _, .join _ l _ _ | _, .setOp _ _ l _ | _, .depJoin _ l _ _ => l.leafKey
-  | _, .letRel _ body | _, .letRec _ _ _ body => body.leafKey
+  | _, .aggregate p _ _ | _, .window p _ => p.leafName
+  | _, .join _ l _ _ | _, .setOp _ _ l _ | _, .depJoin _ l _ _ => l.leafName
+  | _, .letRel _ body | _, .letRec _ _ _ body => body.leafName
   | _, .values _ => ""
   | _, .relRef _ => "#rel"
   | _, .opaquePlan op _ => op.name
+
+/-- Canonical join-leaf sort key: base table name first (invariant under
+single-table filters and projections), with `Plan.sortKey` as a deterministic
+tie-breaker for self-joins, `values`, and `relRef`. -/
+def Plan.leafKey {Γ : Ctx D} {s : Schema D} (p : Plan D Γ s) : String × List Nat :=
+  (p.leafName, p.sortKey)
+
+/-- Strict comparison on `Plan.leafKey` pairs. -/
+def leafKeyLt (a b : String × List Nat) : Bool :=
+  if a.1 == b.1 then listNatLt a.2 b.2 else a.1 < b.1
 
 /-- Catalog rules applied eagerly during canonicalization to flatten inner joins,
 lift column projections out of inner/semi/anti joins, push filters below semi/anti
@@ -270,9 +279,9 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
             | .filter _ e =>
               if e.errorFree && e.deterministic then
                 some [([], "filterPullJoinRight")]
-              else if r.leafKey < l.leafKey then some [([], "joinComm")] else none
+              else if leafKeyLt r.leafKey l.leafKey then some [([], "joinComm")] else none
             | .join .inner r₁ _ c₂ =>
-              if c₂.boolLit? == some true && r₁.leafKey < l.leafKey then
+              if c₂.boolLit? == some true && leafKeyLt r₁.leafKey l.leafKey then
                 some
                   [ ([], "joinAssocLeft")
                   , ([.input, .left], "joinComm")
@@ -281,14 +290,16 @@ def findCanonReorder : Nat → {Γ : Ctx D} → {s : Schema D} → Plan D Γ s �
                   ]
               else none
             | _ =>
-              if r.leafKey < l.leafKey then some [([], "joinComm")] else none
+              if leafKeyLt r.leafKey l.leafKey then some [([], "joinComm")] else none
         else none
       | .join .semi _ _ (.eq (t := t) e₁ e₂) | .join .anti _ _ (.eq (t := t) e₁ e₂) =>
         if D.eqIsKeyEq t && listNatLt e₂.sortKey e₁.sortKey then some [([], "eqComm")] else none
+      | .join .semi _ _ (.and e₁ (.and e₂ _)) | .join .anti _ _ (.and e₁ (.and e₂ _)) =>
+        -- Use `andSwap` on right-associated conjunctions so we never produce a
+        -- left-nested `.and` that `andAssoc` would undo in an infinite cycle.
+        if listNatLt e₂.sortKey e₁.sortKey then some [([], "andSwap")] else none
       | .join .semi _ _ (.and e₁ e₂) | .join .anti _ _ (.and e₁ e₂) =>
-        if e₁.errorFree && e₂.errorFree && listNatLt e₂.sortKey e₁.sortKey then
-          some [([], "andComm")]
-        else none
+        if listNatLt e₂.sortKey e₁.sortKey then some [([], "andComm")] else none
       | _ => none
     rootAction.orElse fun _ =>
       match p with
@@ -545,6 +556,8 @@ def tryExtractUniqueLeafAtRoot (table projLiftEntries : List (CatalogEntry D))
     else none
   | _, _ => none
 
+mutual
+
 /-- Descend into `p` to find the first `aggregate` or `project` where an unused
 unique inner-join leaf can be extracted into a `.semi` join. -/
 def stepExtractUniqueLeaf (table projLiftEntries : List (CatalogEntry D)) :
@@ -599,7 +612,24 @@ def stepExtractUniqueLeaf (table projLiftEntries : List (CatalogEntry D)) :
               (.letRec all base step' body, ts.map (·.consStep .step))).orElse fun _ =>
             (stepExtractUniqueLeaf table projLiftEntries depth body).map fun (body', ts) =>
               (.letRec all base step body', ts.map (·.consStep .body))
-      | .scan _ | .values _ | .relRef _ | .opaquePlan _ _ => none
+      | .opaquePlan op ps =>
+        (stepExtractUniqueLeafPlans table projLiftEntries depth 0 ps).map fun (ps', ts) =>
+          (.opaquePlan op ps', ts)
+      | .scan _ | .values _ | .relRef _ => none
+
+/-- Walk a `Plans` child list for `stepExtractUniqueLeaf`, tagging trace steps
+with `Step.child idx`. -/
+def stepExtractUniqueLeafPlans (table projLiftEntries : List (CatalogEntry D)) (depth : Nat) :
+    Nat → {Γ : Ctx D} → {ss : List (Schema D)} → Plans D Γ ss →
+    Option (Plans D Γ ss × List TraceStep)
+  | _, _, _, .nil => none
+  | idx, _, _, .cons p ps =>
+    ((stepExtractUniqueLeaf table projLiftEntries depth p).map fun (p', ts) =>
+        (.cons p' ps, ts.map (·.consStep (.child idx)))).orElse fun _ =>
+      (stepExtractUniqueLeafPlans table projLiftEntries depth (idx + 1) ps).map fun (ps', ts) =>
+        (.cons p ps', ts)
+
+end
 
 /-- Projection-lifting rules used after join-tree rotations during unique-leaf
 extraction. -/

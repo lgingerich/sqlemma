@@ -94,6 +94,20 @@ structure Dialect where
   aggErrorFree : {args : List Ty} → {ret : Ty} → AggOp args ret → Bool
   rankTy : Ty
   ofRank : Nat → Val rankTy
+  /-- Deterministic structural sort key for non-null values (used only by heuristic
+  canonicalization and equivalence search; never affects `eval`). -/
+  valSortKey : (t : Ty) → Val t → List Nat := fun _ _ => []
+  /-- Deterministic structural sort key for scalar operators (used only by heuristic
+  canonicalization and equivalence search; never affects `eval`). -/
+  opSortKey : {args : List Ty} → {ret : Ty} → Op args ret → List Nat := fun _ => []
+
+/-- Injective encoding of an `Int` as a `List Nat` for canonical structural sort keys. -/
+def intSortKey (n : Int) : List Nat :=
+  if n < 0 then [0, n.natAbs] else [1, n.natAbs]
+
+/-- Injective encoding of a `String` as a `List Nat` for canonical structural sort keys. -/
+def strSortKey (s : String) : List Nat :=
+  s.length :: s.toList.map Char.toNat
 
 instance (D : Dialect) : DecidableEq D.Ty := D.tyDecEq
 instance (D : Dialect) (t : D.Ty) : DecidableEq (D.Val t) := D.valDecEq t

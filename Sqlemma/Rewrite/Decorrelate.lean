@@ -94,38 +94,37 @@ def Rows.subqueryFree {Γ : Ctx D} {s : Schema D} : Rows D Γ s → Bool
 
 mutual
 
-/-- Whether a plan holds neither a dependent join nor a subquery, looking `fuel`
-levels of input plans deep and answering `false` where the fuel runs out. -/
-def Plan.decorrelated {Γ : Ctx D} : Nat → {s : Schema D} → Plan D Γ s → Bool
-  | 0, _, _ => false
-  | _ + 1, _, .scan _ | _ + 1, _, .relRef _ => true
-  | _ + 1, _, .values rs => rs.subqueryFree
-  | n + 1, _, .filter p e => e.subqueryFree && Plan.decorrelated n p
-  | n + 1, _, .project p es => es.subqueryFree && Plan.decorrelated n p
-  | n + 1, _, .distinct p | n + 1, _, .limit p _ _ _ | n + 1, _, .aggregate p _ _
-  | n + 1, _, .window p _ =>
-    Plan.decorrelated n p
-  | n + 1, _, .join _ l r c => c.subqueryFree && Plan.decorrelated n l && Plan.decorrelated n r
-  | n + 1, _, .setOp _ _ l r => Plan.decorrelated n l && Plan.decorrelated n r
-  | _ + 1, _, .depJoin _ _ _ _ => false
-  | n + 1, _, .letRel b body => Plan.decorrelated n b && Plan.decorrelated n body
-  | n + 1, _, .letRec _ base step body =>
-    Plan.decorrelated n base && Plan.decorrelated n step && Plan.decorrelated n body
-  | n + 1, _, .opaquePlan _ ps => Plans.decorrelated n ps
+/-- Whether a plan holds neither a dependent join nor a subquery (structurally
+recursive on `Plan`, with no depth cutoff). -/
+def Plan.decorrelated {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
+  | _, .scan _ | _, .relRef _ => true
+  | _, .values rs => rs.subqueryFree
+  | _, .filter p e => e.subqueryFree && p.decorrelated
+  | _, .project p es => es.subqueryFree && p.decorrelated
+  | _, .distinct p | _, .limit p _ _ _ | _, .aggregate p _ _ | _, .window p _ =>
+    p.decorrelated
+  | _, .join _ l r c => c.subqueryFree && l.decorrelated && r.decorrelated
+  | _, .setOp _ _ l r => l.decorrelated && r.decorrelated
+  | _, .depJoin _ _ _ _ => false
+  | _, .letRel b body => b.decorrelated && body.decorrelated
+  | _, .letRec _ base step body =>
+    base.decorrelated && step.decorrelated && body.decorrelated
+  | _, .opaquePlan _ ps => Plans.decorrelated ps
 
 /-- Whether every plan in a `Plans` list is decorrelated. -/
-def Plans.decorrelated {Γ : Ctx D} (n : Nat) : {ss : List (Schema D)} → Plans D Γ ss → Bool
+def Plans.decorrelated {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → Bool
   | _, .nil => true
-  | _, .cons p ps => Plan.decorrelated n p && Plans.decorrelated n ps
+  | _, .cons p ps => p.decorrelated && Plans.decorrelated ps
 
 end
 
-/-- Decorrelate a plan: up to `fuel` steps of `decorrelateStep`, each looking
-`fuel` levels deep; `none` when no step fires or any dependent join or subquery
-remains (`Plan.decorrelated`). -/
+/-- Decorrelate a plan: up to `fuel` steps of `decorrelateStep` (searching at
+depth `max fuel 64` so deep plans do not silently truncate); `none` when no step
+fires or any dependent join or subquery remains (`Plan.decorrelated`). -/
 def decorrelate (C : List (Constraint D)) (fuel : Nat) : Rule D := fun p =>
-  match Rule.iterate (decorrelateStep C fuel) fuel p with
-  | some (q, g) => if Plan.decorrelated fuel q then some (q, g) else none
+  let depth := max fuel 64
+  match Rule.iterate (decorrelateStep C depth) fuel p with
+  | some (q, g) => if q.decorrelated then some (q, g) else none
   | none => none
 
 end Sqlemma

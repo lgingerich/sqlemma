@@ -240,7 +240,7 @@ theorem catalog_sound [LawfulDialect D] {C : List (Constraint D)} :
   · exact depJoinProjectExprs_sound
   · exact depJoinJoin_sound
   · exact depJoinValues_sound
-  · exact decorrelate_sound 20
+  · exact decorrelate_sound 200
   -- Boolean, CASE, COALESCE, IS NULL (lifted to plans)
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => andComm_sound he) h
   · exact fun h => Plan.rewriteExpr_sound (fun _ _ _ he => orComm_sound he) h

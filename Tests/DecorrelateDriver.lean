@@ -50,7 +50,7 @@ def decorrelatedRun {s : Schema P} (p : Plan P [] s) :
 #guard runT countPlan = some [["0"], ["1"], ["1"], ["2"]]
 #guard decorrelatedRun countPlan = some (some [["0"], ["1"], ["1"], ["2"]], .equiv)
 -- The result has neither a subquery nor a dependent join.
-#guard (decorrelate [] 20 countPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+#guard (decorrelate [] 20 countPlan).map (fun (q, _) => q.decorrelated) = some true
 
 /-! ## Target 1: `EXISTS` of an `EXCEPT` -/
 
@@ -59,7 +59,7 @@ def decorrelatedRun {s : Schema P} (p : Plan P [] s) :
 #guard runT existsExceptPlan = some [["2"], ["3"]]
 #guard decorrelatedRun existsExceptPlan = some (some [["2"], ["3"]], .equiv)
 -- The result has neither a subquery nor a dependent join.
-#guard (decorrelate [] 20 existsExceptPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+#guard (decorrelate [] 20 existsExceptPlan).map (fun (q, _) => q.decorrelated) = some true
 
 /-- A second database for target 1, where duplicate outer rows survive: `l` holds
 `2` and `4` twice, `1`, `NULL` twice and `5`; `r` holds `10` and `11` for `4`, `10`
@@ -97,7 +97,7 @@ def existsDistinctPlan : Plan P [] [.int] :=
 -- `1`, `2` (with a `NULL` value) and `3` have rows of `r`; `0` and `NULL` do not.
 #guard runT existsDistinctPlan = some [["1"], ["1"], ["2"], ["3"]]
 #guard decorrelatedRun existsDistinctPlan = some (some [["1"], ["1"], ["2"], ["3"]], .equiv)
-#guard (decorrelate [] 20 existsDistinctPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+#guard (decorrelate [] 20 existsDistinctPlan).map (fun (q, _) => q.decorrelated) = some true
 #guard runT₂ existsDistinctPlan = some [["1"], ["2"], ["2"], ["4"], ["4"], ["5"]]
 #guard (decorrelate [] 20 existsDistinctPlan).map (fun (q, _) => runT₂ q) =
   some (some [["1"], ["2"], ["2"], ["4"], ["4"], ["5"]])
@@ -122,7 +122,7 @@ def inComputedPlan : Plan P [] [.int] :=
 -- `1` (twice) has `r.v = 10`, so `10 + 1 = 1 + 10`; `2` has `20` and `NULL`, `3` has `1`.
 #guard runT inComputedPlan = some [["1"], ["1"]]
 #guard decorrelatedRun inComputedPlan = some (some [["1"], ["1"]], .equiv)
-#guard (decorrelate [] 20 inComputedPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+#guard (decorrelate [] 20 inComputedPlan).map (fun (q, _) => q.decorrelated) = some true
 
 /-- `SELECT k FROM l WHERE EXISTS (SELECT * FROM r AS r₁ JOIN r AS r₂ ON r₁.k = l.k
 AND r₂.k = r₁.v)`: a join whose condition reads the outer row (`depJoinJoin`). -/
@@ -138,7 +138,7 @@ def existsJoinOnPlan : Plan P [] [.int] :=
 -- Only `3` has a row `(3, 1)` whose value `1` is a key of `r`.
 #guard runT existsJoinOnPlan = some [["3"]]
 #guard decorrelatedRun existsJoinOnPlan = some (some [["3"]], .equiv)
-#guard (decorrelate [] 20 existsJoinOnPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+#guard (decorrelate [] 20 existsJoinOnPlan).map (fun (q, _) => q.decorrelated) = some true
 -- On `db₂` no value of `r` is a key of `r`: no rows, in both.
 #guard runT₂ existsJoinOnPlan = some []
 #guard (decorrelate [] 20 existsJoinOnPlan).map (fun (q, _) => runT₂ q) = some (some [])
@@ -156,19 +156,21 @@ def existsValuesPlan : Plan P [] [.int] :=
 -- Only `1` (twice) has `1 + 1 = 2`.
 #guard runT existsValuesPlan = some [["1"], ["1"]]
 #guard decorrelatedRun existsValuesPlan = some (some [["1"], ["1"]], .equiv)
-#guard (decorrelate [] 20 existsValuesPlan).map (fun (q, _) => Plan.decorrelated 30 q) = some true
+#guard (decorrelate [] 20 existsValuesPlan).map (fun (q, _) => q.decorrelated) = some true
 
 /-! ## Near misses -/
 
 -- Too little fuel for target 1 to finish: `none`, not a half-decorrelated plan.
-#guard (decorrelate [] 8 existsExceptPlan).isNone
+-- With fuel-free `Plan.decorrelated`, 8 steps already suffice (previously blocked by depth 8).
+#guard (decorrelate [] 5 existsExceptPlan).isNone
+#guard (decorrelate [] 8 existsExceptPlan).isSome
 -- No subquery: no step fires.
 #guard (decorrelate [] 20 (.scan tableL : Plan P [] [.int])).isNone
 -- Too little fuel for target 2 to finish: `none`, not a half-decorrelated plan.
 #guard (decorrelate [] 3 countPlan).isNone
 -- M3.3's `NOT IN` over an uncorrelated subquery decorrelates too.
 #guard (decorrelate [] 10 (Examples.notInPlan tableL tableR .here .here)).map
-  (fun (q, g) => (Plan.decorrelated 10 q, g)) = some (true, .equiv)
+  (fun (q, g) => (q.decorrelated, g)) = some (true, .equiv)
 
 /-! ## Regression tests: unique outer inputs and nested (2-level) correlated subqueries -/
 
@@ -187,16 +189,16 @@ def distinctOuterExistsExceptPlan : Plan P [] [.int] :=
 #guard runT distinctOuterExistsExceptPlan = some [["2"], ["3"]]
 #guard decorrelatedRun distinctOuterExistsExceptPlan = some (some [["2"], ["3"]], .equiv)
 #guard (decorrelate [] 20 distinctOuterExistsExceptPlan).map
-  (fun (q, _) => Plan.decorrelated 30 q) = some true
+  (fun (q, _) => q.decorrelated) = some true
 
 /-- `tableL` with `PRIMARY KEY (k)`: `countPlan` and `existsExceptPlan` must still
 decorrelate when the outer table is unique under constraints. -/
 def pkL : List (Constraint P) := [.primaryKey tableL (.cons .here .nil)]
 
 #guard (decorrelate pkL 20 countPlan).map
-  (fun (q, g) => (Plan.decorrelated 30 q, g)) = some (true, .equiv)
+  (fun (q, g) => (q.decorrelated, g)) = some (true, .equiv)
 #guard (decorrelate pkL 20 existsExceptPlan).map
-  (fun (q, g) => (Plan.decorrelated 30 q, g)) = some (true, .equiv)
+  (fun (q, g) => (q.decorrelated, g)) = some (true, .equiv)
 
 /-- 2-level nested correlated subquery:
 `SELECT a.x FROM a WHERE EXISTS (SELECT b.y FROM b WHERE EXISTS (SELECT c.x, c.y FROM c
@@ -239,7 +241,7 @@ def runNested {s : Schema P} (p : Plan P [] s) : Option (List (List String)) :=
 -- Only `a.x = 1` has a pair `(1, 10)` matching `b.y = 10`.
 #guard runNested nestedExistsPlan = some [["1"]]
 #guard (decorrelate [] 30 nestedExistsPlan).map
-  (fun (q, g) => (Plan.decorrelated 30 q, Plan.hasDepJoin 30 q, g)) =
+  (fun (q, g) => (q.decorrelated, Plan.hasDepJoin 30 q, g)) =
   some (true, false, .equiv)
 #guard (decorrelate [] 30 nestedExistsPlan).map (fun (q, _) => runNested q) =
   some (some [["1"]])

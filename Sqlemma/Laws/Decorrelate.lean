@@ -68,13 +68,14 @@ theorem decorrelate_sound [LawfulDialect D] {C : List (Constraint D)} (fuel : Na
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
     (h : decorrelate C fuel p = some (q, g)) : Rel g C p q := by
   unfold decorrelate at h
+  dsimp only at h
   split at h
   · rename_i q' g' hit
     split at h
     · cases h
       exact Rule.iterate_sound (Rule.orElse_sound
-        (Rule.anywhere_sound (Rule.equivOnly_sound subqueryStep_sound) fuel)
-        (Rule.anywhere_sound (Rule.equivOnly_sound depJoinPushStep_sound) fuel)) fuel hit
+        (Rule.anywhere_sound (Rule.equivOnly_sound subqueryStep_sound) (max fuel 64))
+        (Rule.anywhere_sound (Rule.equivOnly_sound depJoinPushStep_sound) (max fuel 64))) fuel hit
     · cases h
   · cases h
 
@@ -110,7 +111,7 @@ def countJoin : Plan Postgres [] [.int] :=
 theorem count_decorrelates : decorrelate [] 20 countPlan = some (countJoin, .equiv) := rfl
 
 /-- The decorrelated plan holds neither a subquery nor a dependent join. -/
-theorem count_decorrelated : Plan.decorrelated 30 countJoin = true := rfl
+theorem count_decorrelated : countJoin.decorrelated = true := rfl
 
 /-- The correlated `COUNT(*)` query and its decorrelated plan have the same outcomes
 in every PostgreSQL model. -/
@@ -128,7 +129,7 @@ theorem existsExcept_decorrelates :
     decorrelate [] 20 existsExceptPlan = some (existsExceptJoin, .equiv) := rfl
 
 /-- The decorrelated plan holds neither a subquery nor a dependent join. -/
-theorem existsExcept_decorrelated : Plan.decorrelated 30 existsExceptJoin = true := rfl
+theorem existsExcept_decorrelated : existsExceptJoin.decorrelated = true := rfl
 
 /-- The `EXISTS` of a correlated `EXCEPT` and its decorrelated plan have the same
 outcomes in every PostgreSQL model. -/

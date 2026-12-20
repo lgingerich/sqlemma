@@ -386,14 +386,18 @@ theorem projectFuse_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx 
   unfold projectFuse at h
   split at h
   · rename_i p₀ es₁ es₂
-    obtain ⟨hdet, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    have hd := Exprs.deterministic_sound (C := C) hdet
-    have ht := Exprs.terminates_sound (C := C) (es₁.deterministic_terminates hdet)
-    by_cases hes : es₁.errorFree = true
-    · simp only [hes]
-      exact project_fuse_equiv p₀ es₁ es₂ (Exprs.errorFree_sound hes) hd ht
-    · simp only [hes]
-      exact project_fuse p₀ es₁ es₂ hd ht
+    split at h
+    · rename_i hdet
+      dsimp only at h
+      obtain ⟨_, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+      have hd := Exprs.deterministic_sound (C := C) hdet
+      have ht := Exprs.terminates_sound (C := C) (es₁.deterministic_terminates hdet)
+      by_cases hes : es₁.errorFree = true
+      · simp only [hes]
+        exact project_fuse_equiv p₀ es₁ es₂ (Exprs.errorFree_sound hes) hd ht
+      · simp only [hes]
+        exact project_fuse p₀ es₁ es₂ hd ht
+    · cases h
   · cases h
 
 /-- Soundness of `projectPrune`. -/

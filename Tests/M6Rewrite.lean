@@ -4,6 +4,7 @@ import Sqlemma.Core.JoinRows
 import Sqlemma.Core.Outcomes
 import Sqlemma.Core.Semantics
 import Sqlemma.Dialects.PostgresLawful
+import Sqlemma.EquivSearch
 import Sqlemma.Rewrite.Boolean
 import Sqlemma.Rewrite.DepJoinPush
 import Sqlemma.Rewrite.Filter
@@ -557,5 +558,74 @@ theorem union_diverge_err_not_equiv_err :
   rw [← hrel] at hdiv_union
   exact Plan.terminates_sound (C := ([] : List (Constraint P))) (p := boomP) rfl M
     (fun _ hc => nomatch hc) .nil hdiv_union
+
+/-! ## Wave 5A regressions: canonicalizer termination, sort keys, guards, normalizer -/
+
+-- Catalog rule names must all be distinct so `verifyTrace` resolves every step unambiguously.
+#guard
+  let names := (catalog (D := P) []).map (·.name)
+  names.eraseDups.length == names.length
+
+-- `Expr.sortKey` distinguishes distinct non-null literals and distinct scalar ops.
+private def xCol1 : Expr P [.row I1] .int := .var (.here .here)
+private def xEq1 : Expr P [.row I1] P.boolTy := .eq xCol1 (int 1)
+private def xEq2 : Expr P [.row I1] P.boolTy := .eq xCol1 (int 2)
+private def xGt1 : Expr P [.row I1] P.boolTy := .call (.gt .int) (.cons xCol1 (.cons (int 1) .nil))
+private def xLt10 : Expr P [.row I1] P.boolTy := .call (.lt .int) (.cons xCol1 (.cons (int 10) .nil))
+
+#guard xEq1.sortKey != xEq2.sortKey
+#guard xGt1.sortKey != xLt10.sortKey
+#guard (Plan.filter nums xEq1).leafKey != (Plan.filter nums xEq2).leafKey
+
+-- Stacked filters with distinct literals or ops canonicalize to `.equal` via `checkEquivWithTrace`.
+#guard (checkEquivWithTrace [] 20 (.filter (.filter nums xEq1) xEq2)
+    (.filter (.filter nums xEq2) xEq1)).result == .equal
+#guard (checkEquivWithTrace [] 20 (.filter (.filter nums xGt1) xLt10)
+    (.filter (.filter nums xLt10) xGt1)).result == .equal
+
+-- 3-way `.call` conjunction on `.join .semi` must NOT cycle between `andComm` and `andAssoc`.
+private def jCol0 : Expr P [.row (I1 ++ I1)] .int := .var (.here .here)
+private def jGt1 : Expr P [.row (I1 ++ I1)] P.boolTy := .call (.gt .int) (.cons jCol0 (.cons (int 1) .nil))
+private def jGt2 : Expr P [.row (I1 ++ I1)] P.boolTy := .call (.gt .int) (.cons jCol0 (.cons (int 2) .nil))
+private def jGt3 : Expr P [.row (I1 ++ I1)] P.boolTy := .call (.gt .int) (.cons jCol0 (.cons (int 3) .nil))
+private def semi3A : Plan P [] I1 := .join .semi nums nums (.and jGt3 (.and jGt1 jGt2))
+private def semi3B : Plan P [] I1 := .join .semi nums nums (.and (.and jGt2 jGt3) jGt1)
+
+#guard
+  let table := catalog (D := P) []
+  let flat := resolvePhaseRules table canonFlatRuleNames
+  let lift := resolvePhaseRules table projLiftRuleNames
+  let eq := resolvePhaseRules table canonEqRuleNames
+  let (_, stepsA) := canonicalizeLoop table flat lift eq 20 100 semi3A
+  let (_, stepsB) := canonicalizeLoop table flat lift eq 20 100 semi3B
+  stepsA.length < 20 && stepsB.length < 20
+
+-- `filterPushSemiAntiLeft` fires during `normalize`.
+#guard
+  let p : Plan P [] I1 := .filter (.join .semi nums nums (bool true)) xEq1
+  (normalize [] .equiv 20 p).1 == .join .semi (.filter nums xEq1) nums (bool true)
+
+-- `limitPushUnionAll` does not stack limits once both branches already carry the bound.
+#guard
+  let p : Plan P [] I1 := .limit (.setOp .union true nums nums) [] (some 5) 2
+  match limitPushUnionAll p with
+  | some (q, .equiv) => (limitPushUnionAll q).isNone
+  | _ => false
+
+-- `Plan.isSmall` caps `values` row count at 4.
+#guard (vals [some 1, some 2, some 3, some 4]).isSmall == true
+#guard (vals [some 1, some 2, some 3, some 4, some 5]).isSmall == false
+
+-- `normalizeRule` reports the actual weakest trace guarantee (`.equiv`, not requested `.refinesRemoveErr`).
+#guard (normalizeRule [] .refinesRemoveErr 20 (.filter nums (bool true))).map (·.2) == some .equiv
+
+-- `iteTrueFalseCond` fires on `JoinKind.boolOnly` `depJoin` and misses `antiNA` `depJoin`.
+#guard iteTrueFalseCond
+    (.depJoin .semi nums (nums.rename (Ren.weaken [] (.row I1)))
+      (.ite jGt1 (bool true) (bool false))) ==
+  some (.depJoin .semi nums (nums.rename (Ren.weaken [] (.row I1))) jGt1, .equiv)
+#guard misses iteTrueFalseCond
+    (.depJoin .antiNA nums (nums.rename (Ren.weaken [] (.row I1)))
+      (.ite jGt1 (bool true) (bool false)))
 
 end Sqlemma.Tests.M6Rewrite

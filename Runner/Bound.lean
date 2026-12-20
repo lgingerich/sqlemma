@@ -1,5 +1,6 @@
 import Sqlemma.Core.Exec
 import Sqlemma.Core.Plan
+import Sqlemma.Core.Subst
 
 /-!
 # The resource bound
@@ -36,6 +37,123 @@ first. -/
 def RelVar.index {Γ : Ctx D} {s : Schema D} : RelVar Γ s → Nat
   | .here => 0
   | .there v => RelVar.index v + 1
+
+mutual
+
+/-- Whether an expression references the relation binding at `depth` (`0` = innermost). -/
+def Expr.usesRel (depth : Nat) {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
+  | _, .var _ | _, .lit _ => false
+  | _, .call _ es | _, .opaqueOp _ es => Exprs.usesRel depth es
+  | _, .and a b | _, .or a b | _, .coalesce a b | _, .eq a b | _, .notDistinct a b =>
+    Expr.usesRel depth a || Expr.usesRel depth b
+  | _, .not a | _, .isNull a => Expr.usesRel depth a
+  | _, .ite c a b => Expr.usesRel depth c || Expr.usesRel depth a || Expr.usesRel depth b
+  | _, .scalar _ q => Plan.usesRel depth q
+  | _, .quant _ q e => Plan.usesRel depth q || Expr.usesRel (depth + 1) e
+
+/-- `Expr.usesRel` over an expression list. -/
+def Exprs.usesRel (depth : Nat) {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → Bool
+  | _, .nil => false
+  | _, .cons e es => Expr.usesRel depth e || Exprs.usesRel depth es
+
+/-- `Expr.usesRel` over `values` rows. -/
+def Rows.usesRel (depth : Nat) {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → Bool
+  | _, .nil => false
+  | _, .cons es rs => Exprs.usesRel depth es || Rows.usesRel depth rs
+
+/-- Whether `p` references the relation binding at `depth` (`0` = innermost). -/
+def Plan.usesRel (depth : Nat) {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
+  | _, .scan _ => false
+  | _, .values rs => Rows.usesRel depth rs
+  | _, .filter p e => Plan.usesRel depth p || Expr.usesRel (depth + 1) e
+  | _, .project p es => Plan.usesRel depth p || Exprs.usesRel (depth + 1) es
+  | _, .distinct p => Plan.usesRel depth p
+  | _, .join _ l r c => Plan.usesRel depth l || Plan.usesRel depth r || Expr.usesRel (depth + 1) c
+  | _, .depJoin _ l r c =>
+    Plan.usesRel depth l || Plan.usesRel (depth + 1) r || Expr.usesRel (depth + 1) c
+  | _, .setOp _ _ l r => Plan.usesRel depth l || Plan.usesRel depth r
+  | _, .limit p _ _ _ => Plan.usesRel depth p
+  | _, .aggregate p _ _ => Plan.usesRel depth p
+  | _, .window p _ => Plan.usesRel depth p
+  | _, .letRel b body => Plan.usesRel depth b || Plan.usesRel (depth + 1) body
+  | _, .letRec _ b st body =>
+    Plan.usesRel depth b || Plan.usesRel (depth + 1) st || Plan.usesRel (depth + 1) body
+  | _, .relRef v => RelVar.index v == depth
+  | _, .opaquePlan _ ps => Plans.usesRel depth ps
+
+/-- `Plan.usesRel` over a list of plans. -/
+def Plans.usesRel (depth : Nat) {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → Bool
+  | _, .nil => false
+  | _, .cons p ps => Plan.usesRel depth p || Plans.usesRel depth ps
+
+end
+
+/-- Upper bound on the number of distinct rows `p` can produce independently of
+the recursive relation at `depth` (used for `UNION` distinct `letRec` steps such
+as graph reachability `SELECT e.dst FROM reach JOIN edge`). Returns `none` when
+output values depend on the recursive relation. -/
+def Plan.nonRecImageBound (size : String → Nat) (depth : Nat) {Γ : Ctx D} :
+    {s : Schema D} → Plan D Γ s → Option Nat
+  | _, .scan t => some (size t.name)
+  | _, .values rs =>
+    if Rows.usesRel depth rs then none else some (Rows.count rs)
+  | _, .filter q _ => Plan.nonRecImageBound size depth q
+  | _, .distinct q => Plan.nonRecImageBound size depth q
+  | _, .limit q _ fetch _ =>
+    match Plan.nonRecImageBound size depth q, fetch with
+    | some b, some k => some (min b k)
+    | some b, none => some b
+    | none, some k => some k
+    | none, none => none
+  | _, .aggregate _ .scalar _ => some 1
+  | _, .aggregate q (.keys _) _ => Plan.nonRecImageBound size depth q
+  | _, .window q _ => Plan.nonRecImageBound size depth q
+  | _, .setOp .union _ l r => do
+    let bl ← Plan.nonRecImageBound size depth l
+    let br ← Plan.nonRecImageBound size depth r
+    pure (bl + br)
+  | _, .setOp .intersect _ l r =>
+    match Plan.nonRecImageBound size depth l, Plan.nonRecImageBound size depth r with
+    | some bl, some br => some (min bl br)
+    | some bl, none => some bl
+    | none, some br => some br
+    | none, none => none
+  | _, .setOp .except _ l _ => Plan.nonRecImageBound size depth l
+  | _, .project q es =>
+    if Exprs.usesRel (depth + 1) es then none
+    else match Plan.nonRecImageBound size depth q with
+      | some b => some b
+      | none =>
+        match q with
+        | .join .inner (a := a) (b := b) l r _
+        | .join .left (a := a) (b := b) l r _
+        | .join .full (a := a) (b := b) l r _ =>
+          if (es.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b)))).isSome then
+            Plan.nonRecImageBound size depth r
+          else if (es.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b)))).isSome then
+            Plan.nonRecImageBound size depth l
+          else none
+        | .filter (.join .inner (a := a) (b := b) l r _) _
+        | .filter (.join .left (a := a) (b := b) l r _) _
+        | .filter (.join .full (a := a) (b := b) l r _) _ =>
+          if (es.renameOpt (PRen.mapHead (Col.dropLeft (a := a) (b := b)))).isSome then
+            Plan.nonRecImageBound size depth r
+          else if (es.renameOpt (PRen.mapHead (Col.dropRight (a := a) (b := b)))).isSome then
+            Plan.nonRecImageBound size depth l
+          else none
+        | _ => none
+  | _, .join .inner l r _ => do
+    let bl ← Plan.nonRecImageBound size depth l
+    let br ← Plan.nonRecImageBound size depth r
+    pure (bl * br)
+  | _, .join .left l r _ => do
+    let bl ← Plan.nonRecImageBound size depth l
+    let br ← Plan.nonRecImageBound size depth r
+    pure (bl * max br 1)
+  | _, .join .semi l _ _ | _, .join .anti l _ _ | _, .join .antiNA l _ _
+  | _, .join .mark l _ _ | _, .join .mark2 l _ _ | _, .join .single l _ _ =>
+    Plan.nonRecImageBound size depth l
+  | _, _ => none
 
 mutual
 
@@ -134,14 +252,23 @@ def Plan.rowBound (size : String → Nat) {Γ : Ctx D} (rels : List Nat) :
     let (n, mb) := Plan.rowBound size rels b
     let (out, m) := Plan.rowBound size (n :: rels) body
     (out, max mb m)
-  | _, .letRec _ base step body =>
+  | _, .letRec all base step body =>
     let (n, mb) := Plan.rowBound size rels base
-    let (sn, ms) := Plan.rowBound size (n :: rels) step
-    let fixed :=
-      if n == 0 then 0
-      else if sn == 0 then n
-      else n + defaultRecFuel * sn
-    let stepPeak := if n == 0 then mb else max mb (defaultRecFuel * ms)
+    let (fixed, stepPeak) :=
+      if n == 0 then (0, mb)
+      else
+        match if !all then Plan.nonRecImageBound size 0 step else none with
+        | some k =>
+          let f := n + k
+          let (_, ms) := Plan.rowBound size (max n k :: rels) step
+          (f, max mb ((k + 1) * ms))
+        | none =>
+          let (sn, ms) := Plan.rowBound size (n :: rels) step
+          let f :=
+            if sn == 0 then n
+            else if sn > n then n * (2 ^ min 25 defaultRecFuel)
+            else n + defaultRecFuel * sn
+          (f, max mb (defaultRecFuel * ms))
     let (out, m) := Plan.rowBound size (fixed :: rels) body
     (out, max fixed (max stepPeak m))
   | _, .relRef v =>

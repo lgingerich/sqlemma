@@ -265,4 +265,27 @@ private def fJoin21 : Plan DF [] [.float64, .float64] :=
   | .ok (some v1), .ok (some v2) => v1.toBits != v2.toBits
   | _, _ => false
 
+-- Wave 6A-1: `DataFusion.constFoldOp` and `DataFusion.opErrorFreeArgs`
+#guard (DataFusion.constFoldOp (.addInt .i64)
+  (.cons (some (3 : Int64)) (.cons (some (4 : Int64)) .nil)) == some (some (7 : Int64)))
+#guard (DataFusion.constFoldOp (.divInt .i64)
+  (.cons (some (7 : Int64)) (.cons (some (0 : Int64)) .nil))).isNone
+-- `upper`/`lower` stay unfolded in `constFoldOp` (ASCII-only approximation vs full Unicode)
+#guard (DataFusion.constFoldOp .upper (.cons (some "abc") .nil)).isNone
+#guard (DataFusion.constFoldOp .lower (.cons (some "ABC") .nil)).isNone
+#guard DataFusion.opErrorFreeArgs (.divInt .i64)
+  (.cons none (.cons (some (some (2 : Int64))) .nil)) = true
+#guard DataFusion.opErrorFreeArgs (.divInt .i64)
+  (.cons none (.cons (some (some (-1 : Int64))) .nil)) = false
+#guard DataFusion.opErrorFreeArgs (.divInt .i64)
+  (.cons none (.cons (some (some (0 : Int64))) .nil)) = false
+#guard DataFusion.opErrorFreeArgs (.modInt .i64)
+  (.cons none (.cons (some (some (3 : Int64))) .nil)) = true
+#guard DataFusion.opErrorFreeArgs (.modInt .i64)
+  (.cons none (.cons (some (some (-1 : Int64))) .nil)) = false
+#guard DataFusion.opErrorFreeArgs (.divInt .u32)
+  (.cons none (.cons (some (some (1 : UInt32))) .nil)) = true
+#guard DataFusion.opErrorFreeArgs (.divInt .u32)
+  (.cons none (.cons (some (some (0 : UInt32))) .nil)) = false
+
 end Sqlemma.Tests.DataFusion

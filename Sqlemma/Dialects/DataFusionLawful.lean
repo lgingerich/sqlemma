@@ -206,34 +206,22 @@ private theorem addRaw_assoc (a b c : Decimal128) :
 
 private theorem sumCountDec_perm {xs ys : List (Args [.decimal128])}
     (h : xs.Perm ys) : sumCountDec xs = sumCountDec ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [sumCountDec, ih]
-  | swap a b l =>
-    cases a with
-    | cons a ta =>
-      cases ta
-      cases b with
-      | cons b tb =>
-        cases tb
-        rcases h : sumCountDec l with ⟨s, n⟩
-        cases a with
-        | none => cases b <;> rfl
-        | some x =>
-          cases b with
-          | none => rfl
-          | some y =>
-            simp only [sumCountDec, h, Prod.mk.injEq]
-            refine ⟨?_, trivial⟩
-            let x' : Decimal128 := x
-            let y' : Decimal128 := y
-            exact (addRaw_assoc y' x' s).symm.trans
-              ((congrArg (Decimal128.addRaw · s) (addRaw_comm y' x')).trans (addRaw_assoc x' y' s))
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+  unfold sumCountDec
+  refine foldl_perm _ (fun acc a b => ?_) h (Decimal128.mk 0 0, 0)
+  rcases acc with ⟨s, n⟩
+  cases a with
+  | cons a ta =>
+    cases ta
+    cases b with
+    | cons b tb =>
+      cases tb
+      cases a <;> cases b <;> simp only [Prod.mk.injEq]
+      rename_i x y
+      let x' : Decimal128 := x
+      let y' : Decimal128 := y
+      exact ⟨(addRaw_assoc s x' y').trans
+        ((congrArg (Decimal128.addRaw s) (addRaw_comm x' y')).trans (addRaw_assoc s y' x').symm),
+        trivial⟩
 
 private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
     (hf : aggDupInsensitive f = true) (env : Env) (xs ys : List (Args args))
@@ -277,6 +265,172 @@ private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args re
   | avgFloat w =>
     cases w <;> (simp only [evalAgg]; split <;> (intro h; cases h))
 
+private theorem constFoldOp_spec {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Args args)
+    (v : Option (Val ret)) (h : constFoldOp f xs = some v) (env : Env) :
+    evalOp env f xs = .ok v := by
+  cases env
+  unfold constFoldOp at h
+  cases f <;> simp only at h
+  all_goals try cases h
+  all_goals split at h
+  all_goals cases h
+  all_goals assumption
+
+private theorem checkedInt_tdiv_ne_error (w : IntTy) (x y : Val w.toTy)
+    (hsafe : isSafeIntDivisor w y = true) :
+    checkedInt w ((intValToInt w x).tdiv (intValToInt w y)) ≠ .error () := by
+  cases w with
+  | i8 =>
+    simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe
+    have ⟨h1, h2⟩ := tdiv_in_signed_range (x := x.toInt) (y := y.toInt)
+      (lo := Int8.minValue.toInt) (hi := Int8.maxValue.toInt)
+      x.le_toInt x.toInt_le (by decide) (by decide) (by decide) hsafe.1 hsafe.2
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | i16 =>
+    simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe
+    have ⟨h1, h2⟩ := tdiv_in_signed_range (x := x.toInt) (y := y.toInt)
+      (lo := Int16.minValue.toInt) (hi := Int16.maxValue.toInt)
+      x.le_toInt x.toInt_le (by decide) (by decide) (by decide) hsafe.1 hsafe.2
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | i32 =>
+    simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe
+    have ⟨h1, h2⟩ := tdiv_in_signed_range (x := x.toInt) (y := y.toInt)
+      (lo := Int32.minValue.toInt) (hi := Int32.maxValue.toInt)
+      x.le_toInt x.toInt_le (by decide) (by decide) (by decide) hsafe.1 hsafe.2
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | i64 =>
+    simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe
+    have ⟨h1, h2⟩ := tdiv_in_signed_range (x := x.toInt) (y := y.toInt)
+      (lo := Int64.minValue.toInt) (hi := Int64.maxValue.toInt)
+      x.le_toInt x.toInt_le (by decide) (by decide) (by decide) hsafe.1 hsafe.2
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | u8 =>
+    simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe
+    have ⟨h1, h2⟩ := tdiv_in_unsigned_range (x := Int.ofNat x.toNat) (y := Int.ofNat y.toNat)
+      (hi := Int.ofNat (UInt8.size - 1)) (Int.natCast_nonneg _)
+      (Int.ofNat_le.mpr (Nat.le_sub_one_of_lt x.toNat_lt)) hsafe
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | u16 =>
+    simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe
+    have ⟨h1, h2⟩ := tdiv_in_unsigned_range (x := Int.ofNat x.toNat) (y := Int.ofNat y.toNat)
+      (hi := Int.ofNat (UInt16.size - 1)) (Int.natCast_nonneg _)
+      (Int.ofNat_le.mpr (Nat.le_sub_one_of_lt x.toNat_lt)) hsafe
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | u32 =>
+    simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe
+    have ⟨h1, h2⟩ := tdiv_in_unsigned_range (x := Int.ofNat x.toNat) (y := Int.ofNat y.toNat)
+      (hi := Int.ofNat (UInt32.size - 1)) (Int.natCast_nonneg _)
+      (Int.ofNat_le.mpr (Nat.le_sub_one_of_lt x.toNat_lt)) hsafe
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | u64 =>
+    simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe
+    have ⟨h1, h2⟩ := tdiv_in_unsigned_range (x := Int.ofNat x.toNat) (y := Int.ofNat y.toNat)
+      (hi := Int.ofNat (UInt64.size - 1)) (Int.natCast_nonneg _)
+      (Int.ofNat_le.mpr (Nat.le_sub_one_of_lt x.toNat_lt)) hsafe
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+
+private theorem checkedInt_tmod_ne_error (w : IntTy) (x y : Val w.toTy) :
+    checkedInt w ((intValToInt w x).tmod (intValToInt w y)) ≠ .error () := by
+  cases w with
+  | i8 =>
+    have ⟨h1, h2⟩ := tmod_in_signed_range (x := x.toInt) (y := y.toInt)
+      (lo := Int8.minValue.toInt) (hi := Int8.maxValue.toInt)
+      x.le_toInt x.toInt_le (by decide) (by decide)
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | i16 =>
+    have ⟨h1, h2⟩ := tmod_in_signed_range (x := x.toInt) (y := y.toInt)
+      (lo := Int16.minValue.toInt) (hi := Int16.maxValue.toInt)
+      x.le_toInt x.toInt_le (by decide) (by decide)
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | i32 =>
+    have ⟨h1, h2⟩ := tmod_in_signed_range (x := x.toInt) (y := y.toInt)
+      (lo := Int32.minValue.toInt) (hi := Int32.maxValue.toInt)
+      x.le_toInt x.toInt_le (by decide) (by decide)
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | i64 =>
+    have ⟨h1, h2⟩ := tmod_in_signed_range (x := x.toInt) (y := y.toInt)
+      (lo := Int64.minValue.toInt) (hi := Int64.maxValue.toInt)
+      x.le_toInt x.toInt_le (by decide) (by decide)
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | u8 =>
+    have ⟨h1, h2⟩ := tmod_in_unsigned_range (x := Int.ofNat x.toNat) (y := Int.ofNat y.toNat)
+      (hi := Int.ofNat (UInt8.size - 1)) (Int.natCast_nonneg _)
+      (Int.ofNat_le.mpr (Nat.le_sub_one_of_lt x.toNat_lt))
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | u16 =>
+    have ⟨h1, h2⟩ := tmod_in_unsigned_range (x := Int.ofNat x.toNat) (y := Int.ofNat y.toNat)
+      (hi := Int.ofNat (UInt16.size - 1)) (Int.natCast_nonneg _)
+      (Int.ofNat_le.mpr (Nat.le_sub_one_of_lt x.toNat_lt))
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | u32 =>
+    have ⟨h1, h2⟩ := tmod_in_unsigned_range (x := Int.ofNat x.toNat) (y := Int.ofNat y.toNat)
+      (hi := Int.ofNat (UInt32.size - 1)) (Int.natCast_nonneg _)
+      (Int.ofNat_le.mpr (Nat.le_sub_one_of_lt x.toNat_lt))
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+  | u64 =>
+    have ⟨h1, h2⟩ := tmod_in_unsigned_range (x := Int.ofNat x.toNat) (y := Int.ofNat y.toNat)
+      (hi := Int.ofNat (UInt64.size - 1)) (Int.natCast_nonneg _)
+      (Int.ofNat_le.mpr (Nat.le_sub_one_of_lt x.toNat_lt))
+    simp only [checkedInt, intValToInt, h1, h2, and_self, ↓reduceIte]; exact nofun
+
+private theorem isSafeIntDivisor_ne_zero (w : IntTy) (y : Val w.toTy)
+    (hsafe : isSafeIntDivisor w y = true) : intValToInt w y ≠ 0 := by
+  cases w <;> simp only [isSafeIntDivisor, decide_eq_true_eq] at hsafe <;> omega
+
+private theorem opErrorFreeArgs_spec {args : List Ty} {ret : Ty} (f : Op args ret)
+    (lits : HList (fun t => Option (Option (Val t))) args)
+    (h : opErrorFreeArgs f lits = true) (env : Env) (xs : Args args)
+    (hmatch : Row.matchesLitOpts (D := DataFusion) lits xs) :
+    evalOp env f xs ≠ .error () := by
+  cases f with
+  | divInt w =>
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> (intro herr; cases herr)
+      | some y =>
+        cases x₁ with
+        | none => intro herr; cases herr
+        | some x =>
+          change (let yi := intValToInt w y
+            if yi == 0 then .error () else checkedInt w ((intValToInt w x).tdiv yi)) ≠ .error ()
+          have hnz : (intValToInt w y == 0) = false :=
+            beq_false_of_ne (isSafeIntDivisor_ne_zero w y h)
+          simp only [hnz, Bool.false_eq_true, ↓reduceIte]
+          exact checkedInt_tdiv_ne_error w x y h
+  | modInt w =>
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> (intro herr; cases herr)
+      | some y =>
+        cases x₁ with
+        | none => intro herr; cases herr
+        | some x =>
+          change (let yi := intValToInt w y
+            if yi == 0 then Except.error ()
+            else match checkedInt w ((intValToInt w x).tdiv yi) with
+              | Except.error () => Except.error ()
+              | Except.ok _ => checkedInt w ((intValToInt w x).tmod yi)) ≠ Except.error ()
+          have hnz : (intValToInt w y == 0) = false :=
+            beq_false_of_ne (isSafeIntDivisor_ne_zero w y h)
+          simp only [hnz, Bool.false_eq_true, ↓reduceIte]
+          have hdiv := checkedInt_tdiv_ne_error w x y h
+          cases hres : checkedInt w ((intValToInt w x).tdiv (intValToInt w y)) with
+          | error e => exact absurd hres hdiv
+          | ok _ => exact checkedInt_tmod_ne_error w x y
+  | _ => cases h
+
 private theorem isNotEqOp_spec {t : Ty} (f : Op [t, t] .bool)
     (hf : isNotEqOp f = true) (env : Env) (x y : Option (Val t)) :
     evalOp env f (.cons x (.cons y .nil)) =
@@ -305,8 +459,8 @@ instance : LawfulDialect DataFusion where
   cmp_le_trans := DataFusion.cmp_le_trans
   opStrict_spec := DataFusion.opStrict_spec
   opErrorFree_spec := DataFusion.opErrorFree_spec
-  opErrorFreeArgs_spec _ _ h := nomatch h
-  constFoldOp_spec _ _ _ h := nomatch h
+  opErrorFreeArgs_spec := DataFusion.opErrorFreeArgs_spec
+  constFoldOp_spec := DataFusion.constFoldOp_spec
   isNotEqOp_spec := fun {t} f hf env x y => by
     have h := DataFusion.isNotEqOp_spec f hf env x y
     cases x with

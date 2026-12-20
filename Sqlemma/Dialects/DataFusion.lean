@@ -1066,13 +1066,12 @@ def wrappingSumInt (w : IntTy) (s : Int) : Val (sumIntRet w) :=
   | .i8 | .i16 | .i32 | .i64 => wrappingInt .i64 s
   | .u8 | .u16 | .u32 | .u64 => wrappingInt .u64 s
 
-/-- Exact `Decimal128` sum and non-`NULL` count. -/
-def sumCountDec : List (Args [.decimal128]) → Decimal128 × Nat
-  | [] => (⟨0, 0⟩, 0)
-  | .cons none .nil :: xs => sumCountDec xs
-  | .cons (some x) .nil :: xs =>
-    let (s, n) := sumCountDec xs
-    (Decimal128.addRaw x s, n + 1)
+/-- Exact `Decimal128` sum and non-`NULL` count (tail-recursive via `foldl`). -/
+def sumCountDec (xs : List (Args [.decimal128])) : Decimal128 × Nat :=
+  xs.foldl (init := (⟨0, 0⟩, 0)) fun (s, n) row =>
+    match row with
+    | .cons none .nil => (s, n)
+    | .cons (some x) .nil => (Decimal128.addRaw s x, n + 1)
 
 /-- Left-to-right IEEE-754 non-trapping sum and non-`NULL` count for `Float32`. -/
 def sumCountFloat32 (xs : List (Args [.float32])) : Option (Float32 × Nat) :=
@@ -1167,6 +1166,38 @@ def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
 def isNotEqOp {t : Ty} (f : Op [t, t] .bool) : Bool :=
   decide (f = .ne t)
 
+/-- Constant-fold a `DataFusion` operator on literal arguments when `evalOp` succeeds.
+Excludes `.upper` and `.lower` (ASCII-only simplification ceiling; `sqlemma-datafusion`
+lowers Unicode `UPPER`/`LOWER` as `opaqueOp`). -/
+def constFoldOp {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Args args) :
+    Option (Option (Val ret)) :=
+  match f, xs with
+  | .upper, _ | .lower, _ => none
+  | f, xs =>
+    match evalOp {} f xs with
+    | .ok v => some v
+    | .error _ => none
+
+/-- Whether a literal integer divisor `y` of width `w` is guaranteed not to trigger
+division-by-zero or `MIN / -1` overflow. -/
+def isSafeIntDivisor (w : IntTy) (y : Val w.toTy) : Bool :=
+  let yi := intValToInt w y
+  match w with
+  | .u8 | .u16 | .u32 | .u64 => decide (yi > 0)
+  | .i8 | .i16 | .i32 | .i64 => decide (yi ≠ 0 ∧ yi ≠ -1)
+
+/-- Argument-aware error-freedom for `DataFusion` integer division and remainder
+(`divInt`/`modInt`) when the divisor is a literal `NULL` or a safe non-zero,
+non-`(-1)` (for signed widths) constant. -/
+def opErrorFreeArgs {args : List Ty} {ret : Ty} :
+    Op args ret → HList (fun t => Option (Option (Val t))) args → Bool
+  | .divInt w, lits | .modInt w, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some y)) .nil) => isSafeIntDivisor w y
+    | .cons _ (.cons none .nil) => false
+  | _, _ => false
+
 /-- Structural sort key for a non-null `DataFusion` value (used by `Expr.sortKey` in
 canonicalization and equivalence search; never affects `eval`). -/
 def valSortKey : (t : Ty) → Val t → List Nat
@@ -1229,6 +1260,8 @@ def DataFusion : Dialect where
   evalOp := DataFusion.evalOp
   opStrict := DataFusion.opStrict
   opErrorFree := DataFusion.opErrorFree
+  opErrorFreeArgs := DataFusion.opErrorFreeArgs
+  constFoldOp := DataFusion.constFoldOp
   isNotEqOp := DataFusion.isNotEqOp
   AggOp := DataFusion.AggOp
   aggOpDecEq := inferInstance

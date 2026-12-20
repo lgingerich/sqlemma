@@ -1,6 +1,7 @@
 module
 
 public import Sqlemma.Normalize
+public import Std.Data.HashMap.Basic
 
 /-!
 # Verified bidirectional equivalence search
@@ -92,11 +93,57 @@ addition to normalized neighbors. -/
 def skipPostNormalize (ruleName : String) : Bool :=
   ruleName == "filterIntoJoin"
 
-/-- Look up a plan in a frontier's visited association list. -/
-def findVisited {Γ : Ctx D} {s : Schema D}
-    (visited : List (Plan D Γ s × List TraceStep)) (target : Plan D Γ s) :
-    Option (List TraceStep) :=
-  (visited.find? fun (p, _) => p == target).map Prod.snd
+/-- Hashed visited table bucketed by `Plan.sortKey` for $O(1)$ average-case
+membership checks in bidirectional equivalence search. -/
+structure VisitedMap (D : Dialect) (Γ : Ctx D) (s : Schema D) where
+  buckets : Std.HashMap (List Nat) (List (Plan D Γ s × List TraceStep))
+  count : Nat
+
+/-- Create a `VisitedMap` containing a single initial plan and trace. -/
+def VisitedMap.singleton {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (trace : List TraceStep) : VisitedMap D Γ s :=
+  { buckets := ({} : Std.HashMap _ _).insert p.sortKey [(p, trace)], count := 1 }
+
+/-- Look up a plan in a frontier's visited map. -/
+def VisitedMap.find? {Γ : Ctx D} {s : Schema D}
+    (vis : VisitedMap D Γ s) (target : Plan D Γ s) : Option (List TraceStep) :=
+  match vis.buckets.get? target.sortKey with
+  | none => none
+  | some bucket => (bucket.find? fun (p, _) => p == target).map Prod.snd
+
+/-- Insert a new plan and trace into a frontier's visited map. -/
+def VisitedMap.insert {Γ : Ctx D} {s : Schema D}
+    (vis : VisitedMap D Γ s) (p : Plan D Γ s) (trace : List TraceStep) : VisitedMap D Γ s :=
+  let key := p.sortKey
+  let bucket := (vis.buckets.getD key [])
+  { buckets := vis.buckets.insert key ((p, trace) :: bucket), count := vis.count + 1 }
+
+/-- Amortized $O(1)$ two-list FIFO queue for BFS frontiers. -/
+structure FrontierQueue (α : Type) where
+  front : List α
+  back : List α
+  size : Nat
+
+/-- A FIFO queue with a single element. -/
+def FrontierQueue.singleton {α : Type} (x : α) : FrontierQueue α :=
+  { front := [x], back := [], size := 1 }
+
+/-- Push an element to the back of the FIFO queue in $O(1)$. -/
+def FrontierQueue.push {α : Type} (q : FrontierQueue α) (x : α) : FrontierQueue α :=
+  { q with back := x :: q.back, size := q.size + 1 }
+
+/-- Pop the front element of the FIFO queue in amortized $O(1)$. -/
+def FrontierQueue.pop? {α : Type} (q : FrontierQueue α) : Option (α × FrontierQueue α) :=
+  match q.front with
+  | x :: xs => some (x, { q with front := xs, size := q.size - 1 })
+  | [] =>
+    match q.back.reverse with
+    | [] => none
+    | x :: xs => some (x, { front := xs, back := [], size := q.size - 1 })
+
+/-- Whether the FIFO queue is empty. -/
+def FrontierQueue.isEmpty {α : Type} (q : FrontierQueue α) : Bool :=
+  q.size == 0
 
 /-- Expand one plan `cur` (reached via `trace`) by trying every `(path, entry)`
 in `entries` that certifies `.equiv`, normalizing each neighbor (except for
@@ -117,24 +164,25 @@ def expandEquivNeighbors (phases : NormPhases D) (entries : List (CatalogEntry D
       | _ => none
 
 /-- Process newly generated neighbors for one side of the bidirectional search:
-return immediately if any neighbor matches `visitedOther`, otherwise append
+return immediately if any neighbor matches `visitedOther`, otherwise push
 unseen neighbors (up to `maxStates`) to `visited` and `queue`. -/
 def processNeighbors {Γ : Ctx D} {s : Schema D} (maxStates : Nat)
-    (visitedOther : List (Plan D Γ s × List TraceStep))
-    (visited queue : List (Plan D Γ s × List TraceStep)) :
+    (visitedOther : VisitedMap D Γ s)
+    (visited : VisitedMap D Γ s)
+    (queue : FrontierQueue (Plan D Γ s × List TraceStep)) :
     List (Plan D Γ s × List TraceStep) →
     Sum (Plan D Γ s × List TraceStep × List TraceStep)
-        (List (Plan D Γ s × List TraceStep) × List (Plan D Γ s × List TraceStep))
+        (VisitedMap D Γ s × FrontierQueue (Plan D Γ s × List TraceStep))
   | [] => .inr (visited, queue)
   | (cand, candTrace) :: rest =>
-    match findVisited visitedOther cand with
+    match visitedOther.find? cand with
     | some otherTrace => .inl (cand, candTrace, otherTrace)
     | none =>
-      if visited.length >= maxStates || (findVisited visited cand).isSome then
+      if visited.count >= maxStates || (visited.find? cand).isSome then
         processNeighbors maxStates visitedOther visited queue rest
       else
         processNeighbors maxStates visitedOther
-          ((cand, candTrace) :: visited) (queue ++ [(cand, candTrace)]) rest
+          (visited.insert cand candTrace) (queue.push (cand, candTrace)) rest
 
 /-- Bounded bidirectional BFS from normalized roots `(p₀, tP₀)` and `(q₀, tQ₀)`.
 Always expands the smaller non-empty frontier so the search meets in the middle.
@@ -142,29 +190,28 @@ Returns `some (mid, traceFromP, traceFromQ)` if the two frontiers meet. -/
 def equivSearchLoop (phases : NormPhases D) (entries : List (CatalogEntry D))
     (normFuel maxStates : Nat) {Γ : Ctx D} {s : Schema D} :
     Nat →
-    List (Plan D Γ s × List TraceStep) → List (Plan D Γ s × List TraceStep) →
-    List (Plan D Γ s × List TraceStep) → List (Plan D Γ s × List TraceStep) →
+    VisitedMap D Γ s → FrontierQueue (Plan D Γ s × List TraceStep) →
+    VisitedMap D Γ s → FrontierQueue (Plan D Γ s × List TraceStep) →
     Option (Plan D Γ s × List TraceStep × List TraceStep)
   | 0, _, _, _, _ => none
   | budget + 1, visA, qA, visB, qB =>
     let expandA : Bool :=
-      match qA, qB with
-      | [], _ => false
-      | _, [] => true
-      | _, _ => qA.length <= qB.length
+      if qA.isEmpty then false
+      else if qB.isEmpty then true
+      else qA.size <= qB.size
     if expandA then
-      match qA with
-      | [] => none
-      | (cur, trace) :: restA =>
+      match qA.pop? with
+      | none => none
+      | some ((cur, trace), restA) =>
         let neighbors := expandEquivNeighbors phases entries normFuel cur trace
         match processNeighbors maxStates visB visA restA neighbors with
         | .inl (mid, tA, tB) => some (mid, tA, tB)
         | .inr (visA', qA') =>
           equivSearchLoop phases entries normFuel maxStates budget visA' qA' visB qB
     else
-      match qB with
-      | [] => none
-      | (cur, trace) :: restB =>
+      match qB.pop? with
+      | none => none
+      | some ((cur, trace), restB) =>
         let neighbors := expandEquivNeighbors phases entries normFuel cur trace
         match processNeighbors maxStates visA visB restB neighbors with
         | .inl (mid, tB, tA) => some (mid, tA, tB)
@@ -733,7 +780,8 @@ def checkEquivWithTrace (C : List (Constraint D)) (fuel : Nat)
         else
           (min (fuel * 4) 80, min (fuel * 6) 120, min fuel 12)
       match equivSearchLoop phases entries stepNormFuel maxStates budget
-          [(p₁, traceP₁)] [(p₁, traceP₁)] [(q₁, traceQ₁)] [(q₁, traceQ₁)] with
+          (VisitedMap.singleton p₁ traceP₁) (FrontierQueue.singleton (p₁, traceP₁))
+          (VisitedMap.singleton q₁ traceQ₁) (FrontierQueue.singleton (q₁, traceQ₁)) with
       | some (mid, traceA, traceB) =>
         if verifyTrace C (traceA.map TraceStep.toVerifyStep) p mid == .certified .equiv &&
            verifyTrace C (traceB.map TraceStep.toVerifyStep) q mid == .certified .equiv then

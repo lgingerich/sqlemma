@@ -135,30 +135,28 @@ def addIntervalToTimestamp (ts : Int) (iv : Interval) : Option Int :=
 
 /-- Add an `Interval` to a `timestamptz` (UTC microseconds since `2000-01-01 00:00:00+00`) under a
 fixed session offset `off` (in microseconds), matching PostgreSQL `timestamptz_pl_interval`
-(`src/backend/utils/adt/timestamp.c`): when `iv.months == 0`, operates directly on UTC without
-checking local wall-clock bounds (so boundary UTC timestamps like `tsMaxUsec + 0s` at `UTC+01:00`
-do not spuriously overflow); when `iv.months ≠ 0`, adds months with end-of-month clamping in local
-time and validates the resulting UTC instant against `isValidTimestamp`. -/
+(`src/backend/utils/adt/timestamp.c`): when both `iv.months == 0` and `iv.days == 0`, operates
+directly on UTC without converting through `timestamp2tm`; when `iv.months ≠ 0` or `iv.days ≠ 0`,
+adds months (with end-of-month clamping) and days in calendar day arithmetic, validates the
+intermediate UTC instant against `isValidTimestamp` (matching `tm2timestamp`, without any
+intermediate `int64` `days * usecPerDay` overflow), and then adds `iv.usec` and re-validates
+against `isValidTimestamp`. -/
 def addIntervalToTimestamptz (off : Int) (tz : Int) (iv : Interval) : Option Int :=
-  let tz1Opt : Option Int :=
-    if iv.months == 0 then some tz
+  let tz2Opt : Option Int :=
+    if iv.months == 0 && iv.days == 0 then some tz
     else
       let localTs := tz + off
       let day : Int := Int.ediv localTs usecPerDay
       let tod : Int := Int.emod localTs usecPerDay
-      let day1 : Int := addMonthsClamped day iv.months
-      let tz1 : Int := day1 * usecPerDay + tod - off
-      if isValidTimestamp tz1 then some tz1 else none
-  match tz1Opt with
+      let day1 : Int := if iv.months == 0 then day else addMonthsClamped day iv.months
+      let day2 : Int := day1 + iv.days
+      let tz2 : Int := day2 * usecPerDay + tod - off
+      if isValidTimestamp tz2 then some tz2 else none
+  match tz2Opt with
   | none => none
-  | some tz1 =>
-    let daysUsec : Int := iv.days * usecPerDay
-    let tz2 : Int := tz1 + daysUsec
-    if daysUsec < Int64.minValue.toInt || daysUsec > Int64.maxValue.toInt ||
-       tz2 < Int64.minValue.toInt || tz2 > Int64.maxValue.toInt then none
-    else
-      let tz' : Int := tz2 + iv.usec
-      if isValidTimestamp tz' then some tz' else none
+  | some tz2 =>
+    let tz' : Int := tz2 + iv.usec
+    if isValidTimestamp tz' then some tz' else none
 
 /-- Whether `iv` lies within PostgreSQL's `Interval` component bounds (`int32` months and days,
 `int64` microseconds; `datatype/timestamp.h`). -/

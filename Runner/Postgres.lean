@@ -514,7 +514,8 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     pure ⟨_, _, .timestamptzSub⟩
   | "sub", [some .date, some .int4] | "sub", [some .date, some .int2] =>
     pure ⟨_, _, .dateSubInt4⟩
-  | "sub", [some .date, some .date] => pure ⟨_, _, .dateSubDate⟩
+  | "sub", [some .date, some .date]
+  | "sub", [some .date, none] | "sub", [none, some .date] => pure ⟨_, _, .dateSubDate⟩
   | "sub", [some .interval, some .interval]
   | "sub", [some .interval, none] | "sub", [none, some .interval] =>
     pure ⟨_, _, .subInterval⟩

@@ -275,96 +275,75 @@ private theorem addNumeric_assoc (a b c : Numeric) :
 
 private theorem sumCountN_perm {xs ys : List (Args [.numeric])}
     (h : xs.Perm ys) : sumCountN xs = sumCountN ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [sumCountN, ih]
-  | swap a b l =>
-    cases a with
-    | cons a ta =>
-      cases ta
-      cases b with
-      | cons b tb =>
-        cases tb
-        rcases h : sumCountN l with ⟨s, n⟩
-        cases a with
-        | none => cases b <;> rfl
-        | some x =>
-          cases b with
-          | none => rfl
-          | some y =>
-            simp only [sumCountN, h, Prod.mk.injEq]
-            refine ⟨?_, trivial⟩
-            let x' : Numeric := x
-            let y' : Numeric := y
-            exact (addNumeric_assoc y' x' s).symm.trans
-              ((congrArg (addNumeric · s) (addNumeric_comm y' x')).trans (addNumeric_assoc x' y' s))
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+  unfold sumCountN
+  refine foldl_perm _ (fun acc a b => ?_) h (Numeric.finite 0 0, 0)
+  rcases acc with ⟨s, n⟩
+  cases a with
+  | cons a ta =>
+    cases ta
+    cases b with
+    | cons b tb =>
+      cases tb
+      cases a with
+      | none => cases b <;> rfl
+      | some x =>
+        cases b with
+        | none => rfl
+        | some y =>
+          simp only [Prod.mk.injEq]
+          let x' : Numeric := x
+          let y' : Numeric := y
+          exact ⟨(addNumeric_assoc s x' y').trans
+            ((congrArg (addNumeric s) (addNumeric_comm x' y')).trans (addNumeric_assoc s y' x').symm),
+            trivial⟩
 
 private theorem statCountInt_perm {t : Ty} (toInt : Val t → Int) {xs ys : List (Args [t])}
     (h : xs.Perm ys) : statCountInt toInt xs = statCountInt toInt ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [statCountInt, ih]
-  | swap a b l =>
-    cases a with
-    | cons a ta =>
-      cases ta
-      cases b with
-      | cons b tb =>
-        cases tb
-        rcases h : statCountInt toInt l with ⟨s1, s2, n⟩
-        cases a with
-        | none => cases b <;> rfl
-        | some x =>
-          cases b with
-          | none => rfl
-          | some y =>
-            simp only [statCountInt, h, Prod.mk.injEq]
-            exact ⟨by omega, by omega, trivial⟩
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+  unfold statCountInt
+  refine foldl_perm _ (fun acc a b => ?_) h (0, 0, 0)
+  rcases acc with ⟨s1, s2, n⟩
+  cases a with
+  | cons a ta =>
+    cases ta
+    cases b with
+    | cons b tb =>
+      cases tb
+      cases a with
+      | none => cases b <;> rfl
+      | some x =>
+        cases b with
+        | none => rfl
+        | some y =>
+          simp only [Prod.mk.injEq]
+          exact ⟨by omega, by omega, trivial⟩
 
 private theorem statCountN_perm {xs ys : List (Args [.numeric])}
     (h : xs.Perm ys) : statCountN xs = statCountN ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [statCountN, ih]
-  | swap a b l =>
-    cases a with
-    | cons a ta =>
-      cases ta
-      cases b with
-      | cons b tb =>
-        cases tb
-        rcases h : statCountN l with ⟨s1, s2, n⟩
-        cases a with
-        | none => cases b <;> rfl
-        | some x =>
-          cases b with
-          | none => rfl
-          | some y =>
-            simp only [statCountN, h, Prod.mk.injEq]
-            let x' : Numeric := x
-            let y' : Numeric := y
-            let x2 : Numeric := mulNumeric x' x'
-            let y2 : Numeric := mulNumeric y' y'
-            exact ⟨(addNumeric_assoc y' x' s1).symm.trans
-                ((congrArg (addNumeric · s1) (addNumeric_comm y' x')).trans (addNumeric_assoc x' y' s1)),
-              (addNumeric_assoc y2 x2 s2).symm.trans
-                ((congrArg (addNumeric · s2) (addNumeric_comm y2 x2)).trans (addNumeric_assoc x2 y2 s2)),
-              trivial⟩
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+  unfold statCountN
+  refine foldl_perm _ (fun acc a b => ?_) h (Numeric.finite 0 0, Numeric.finite 0 0, 0)
+  rcases acc with ⟨s1, s2, n⟩
+  cases a with
+  | cons a ta =>
+    cases ta
+    cases b with
+    | cons b tb =>
+      cases tb
+      cases a with
+      | none => cases b <;> rfl
+      | some x =>
+        cases b with
+        | none => rfl
+        | some y =>
+          simp only [Prod.mk.injEq]
+          let x' : Numeric := x
+          let y' : Numeric := y
+          let x2 : Numeric := mulNumeric x' x'
+          let y2 : Numeric := mulNumeric y' y'
+          exact ⟨(addNumeric_assoc s1 x' y').trans
+              ((congrArg (addNumeric s1) (addNumeric_comm x' y')).trans (addNumeric_assoc s1 y' x').symm),
+            (addNumeric_assoc s2 x2 y2).trans
+              ((congrArg (addNumeric s2) (addNumeric_comm x2 y2)).trans (addNumeric_assoc s2 y2 x2).symm),
+            trivial⟩
 
 private theorem aggDupInsensitive_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
     (hf : aggDupInsensitive f = true) (env : Env) (xs ys : List (Args args))
@@ -423,7 +402,7 @@ theorem constFoldOp_spec {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Arg
   all_goals try cases h
   all_goals split at h
   all_goals cases h
-  all_goals assumption
+  all_goals first | assumption | (let .cons _ .nil := xs; assumption)
 
 private theorem normalizeAux_spec (c : Int) (s : Nat) :
     ∃ c' s', Numeric.normalizeAux c s = .finite c' s' ∧
@@ -633,6 +612,19 @@ private theorem cmp_eq_iff_gkey_eq (t : Ty) (x y : Val t) :
       | posInf | negInf | nan =>
         simp [cmpNumeric, Numeric.normalize]
 
+private theorem compileLikePattern_none_not_trailing :
+    ∀ cs : List Char, (compileLikePattern none cs).2 = false
+  | [] => rfl
+  | '%' :: rest => compileLikePattern_none_not_trailing rest
+  | '_' :: rest => compileLikePattern_none_not_trailing rest
+  | c :: rest => by
+    simp only [compileLikePattern]
+    split
+    · exact compileLikePattern_none_not_trailing rest
+    · split
+      · exact compileLikePattern_none_not_trailing rest
+      · exact compileLikePattern_none_not_trailing rest
+
 private theorem opErrorFreeArgs_spec {args : List Ty} {ret : Ty} (f : Op args ret)
     (lits : HList (fun t => Option (Option (Val t))) args)
     (h : opErrorFreeArgs f lits = true) (env : Env) (xs : Args args)
@@ -640,82 +632,228 @@ private theorem opErrorFreeArgs_spec {args : List Ty} {ret : Ty} (f : Op args re
     evalOp env f xs ≠ .error () := by
   cases f with
   | like | likeBpchar =>
-    cases lits with
-    | cons l₁ rest =>
-      cases rest with
-      | cons l₂ rest' =>
-        cases rest' with
-        | nil =>
-          cases xs with
-          | cons x₁ xs₁ =>
-            cases xs₁ with
-            | cons x₂ xs₂ =>
-              cases xs₂ with
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> (intro herr; cases herr)
+      | some pat =>
+        simp only [opErrorFreeArgs, Bool.not_eq_true'] at h
+        cases x₁ with
+        | none => intro herr; cases herr
+        | some s =>
+          change evalLike s pat ≠ .error ()
+          unfold evalLike
+          have ht : (compileLikePattern (some '\\') pat.toList).2 = false := h
+          simp only [ht, Bool.false_eq_true, ↓reduceIte]
+          exact nofun
+  | likeEscape | likeBpcharEscape =>
+    let .cons l₁ (.cons l₂ (.cons l₃ .nil)) := lits
+    let .cons x₁ (.cons x₂ (.cons x₃ .nil)) := xs
+    change likeEscapeErrorFree l₂ l₃ = true at h
+    cases x₁ with
+    | none => exact nofun
+    | some s =>
+      cases x₂ with
+      | none => exact nofun
+      | some pat =>
+        cases x₃ with
+        | none => exact nofun
+        | some escStr =>
+          change evalLikeEscape s pat escStr ≠ .error ()
+          unfold evalLikeEscape
+          cases l₂ with
+          | none =>
+            cases l₃ with
+            | none => cases h
+            | some v₃ =>
+              have hx₃ : some escStr = v₃ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+              subst hx₃
+              cases hesc : escStr.toList with
               | nil =>
-                cases l₂ with
-                | none => cases h
-                | some v₂ =>
-                  have hx₂ : x₂ = v₂ := by
-                    cases l₁ with
-                    | none => exact hmatch.1
-                    | some _ => exact hmatch.2.1
-                  subst hx₂
-                  cases x₂ with
-                  | none =>
-                    cases x₁ <;> (intro herr; cases herr)
-                  | some pat =>
-                    simp only [opErrorFreeArgs, Bool.not_eq_true'] at h
-                    cases x₁ with
-                    | none => intro herr; cases herr
-                    | some s =>
-                      change evalLike s pat ≠ .error ()
-                      unfold evalLike
-                      have ht : (compileLikePattern (some '\\') pat.toList).2 = false := h
-                      simp only [ht, Bool.false_eq_true, ↓reduceIte]
-                      intro herr; cases herr
+                simp only [bind, Except.bind, compileLikePattern_none_not_trailing,
+                  Bool.false_eq_true, ↓reduceIte]
+                exact nofun
+              | cons c cs =>
+                cases cs <;> (simp only [likeEscapeErrorFree, hesc] at h; cases h)
+          | some v₂ =>
+            have hx₂ : some pat = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+            subst hx₂
+            cases l₃ with
+            | none => cases h
+            | some v₃ =>
+              have hx₃ : some escStr = v₃ := by cases l₁ <;> [exact hmatch.2.1; exact hmatch.2.2.1]
+              subst hx₃
+              cases hesc : escStr.toList with
+              | nil =>
+                simp only [bind, Except.bind, compileLikePattern_none_not_trailing,
+                  Bool.false_eq_true, ↓reduceIte]
+                exact nofun
+              | cons c cs =>
+                cases cs with
+                | cons _ _ => simp only [likeEscapeErrorFree, hesc] at h; cases h
+                | nil =>
+                  simp only [likeEscapeErrorFree, hesc, Bool.not_eq_true'] at h
+                  simp only [bind, Except.bind, h, Bool.false_eq_true, ↓reduceIte]
+                  exact nofun
   | substringFromFor =>
-    cases lits with
-    | cons l₁ rest₁ =>
-      cases rest₁ with
-      | cons l₂ rest₂ =>
-        cases rest₂ with
-        | cons l₃ rest₃ =>
-          cases rest₃ with
-          | nil =>
-            cases xs with
-            | cons x₁ xs₁ =>
-              cases xs₁ with
-              | cons x₂ xs₂ =>
-                cases xs₂ with
-                | cons x₃ xs₃ =>
-                  cases xs₃ with
-                  | nil =>
-                    cases l₃ with
-                    | none => cases h
-                    | some v₃ =>
-                      have hx₃ : x₃ = v₃ := by
-                        cases l₁ <;> cases l₂
-                        · exact hmatch.1
-                        · exact hmatch.2.1
-                        · exact hmatch.2.1
-                        · exact hmatch.2.2.1
-                      subst hx₃
-                      cases x₃ with
-                      | none =>
-                        cases x₁ <;> cases x₂ <;> (intro herr; cases herr)
-                      | some len =>
-                        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
-                        cases x₁ with
-                        | none => intro herr; cases herr
-                        | some s =>
-                          cases x₂ with
-                          | none => intro herr; cases herr
-                          | some st =>
-                            change evalSubstringFromFor s st len ≠ .error ()
-                            unfold evalSubstringFromFor
-                            have hnl : ¬(len.toInt < 0) := by omega
-                            simp only [hnl, ↓reduceIte]
-                            split <;> (intro herr; cases herr)
+    let .cons l₁ (.cons l₂ (.cons l₃ .nil)) := lits
+    let .cons x₁ (.cons x₂ (.cons x₃ .nil)) := xs
+    cases l₃ with
+    | none => cases h
+    | some v₃ =>
+      have hx₃ : x₃ = v₃ := by
+        cases l₁ <;> cases l₂
+        · exact hmatch.1
+        · exact hmatch.2.1
+        · exact hmatch.2.1
+        · exact hmatch.2.2.1
+      subst hx₃
+      cases x₃ with
+      | none => cases x₁ <;> cases x₂ <;> exact nofun
+      | some len =>
+        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
+        cases x₁ with
+        | none => exact nofun
+        | some s =>
+          cases x₂ with
+          | none => exact nofun
+          | some st =>
+            change evalSubstringFromFor s st len ≠ .error ()
+            unfold evalSubstringFromFor
+            have hnl : ¬(len.toInt < 0) := by omega
+            simp only [hnl, ↓reduceIte]
+            split <;> exact nofun
+  | div =>
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> exact nofun
+      | some y =>
+        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
+        cases x₁ with
+        | none => exact nofun
+        | some x =>
+          change divInt x y ≠ .error ()
+          have ⟨h1, h2⟩ := tdiv_in_signed_range (x := x.toInt) (y := y.toInt)
+            (lo := Int64.minValue.toInt) (hi := Int64.maxValue.toInt)
+            x.le_toInt x.toInt_le (by decide) (by decide) (by decide) h.1 h.2
+          simp only [divInt, checked, h.1, ↓reduceIte, h1, h2, and_self]
+          exact nofun
+  | div4 =>
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> exact nofun
+      | some y =>
+        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
+        cases x₁ with
+        | none => exact nofun
+        | some x =>
+          change divInt4 x y ≠ .error ()
+          have ⟨h1, h2⟩ := tdiv_in_signed_range (x := x.toInt) (y := y.toInt)
+            (lo := Int32.minValue.toInt) (hi := Int32.maxValue.toInt)
+            x.le_toInt x.toInt_le (by decide) (by decide) (by decide) h.1 h.2
+          simp only [divInt4, checked4, h.1, ↓reduceIte, h1, h2, and_self]
+          exact nofun
+  | div2 =>
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> exact nofun
+      | some y =>
+        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
+        cases x₁ with
+        | none => exact nofun
+        | some x =>
+          change divInt2 x y ≠ .error ()
+          have ⟨h1, h2⟩ := tdiv_in_signed_range (x := x.toInt) (y := y.toInt)
+            (lo := Int16.minValue.toInt) (hi := Int16.maxValue.toInt)
+            x.le_toInt x.toInt_le (by decide) (by decide) (by decide) h.1 h.2
+          simp only [divInt2, checked2, h.1, ↓reduceIte, h1, h2, and_self]
+          exact nofun
+  | mod =>
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> exact nofun
+      | some y =>
+        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
+        cases x₁ with
+        | none => exact nofun
+        | some x =>
+          change modInt x y ≠ .error ()
+          have ⟨h1, h2⟩ := tmod_in_signed_range (x := x.toInt) (y := y.toInt)
+            (lo := Int64.minValue.toInt) (hi := Int64.maxValue.toInt)
+            x.le_toInt x.toInt_le (by decide) (by decide)
+          simp only [modInt, checked, h, ↓reduceIte, h1, h2, and_self]
+          exact nofun
+  | mod4 =>
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> exact nofun
+      | some y =>
+        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
+        cases x₁ with
+        | none => exact nofun
+        | some x =>
+          change modInt4 x y ≠ .error ()
+          have ⟨h1, h2⟩ := tmod_in_signed_range (x := x.toInt) (y := y.toInt)
+            (lo := Int32.minValue.toInt) (hi := Int32.maxValue.toInt)
+            x.le_toInt x.toInt_le (by decide) (by decide)
+          simp only [modInt4, checked4, h, ↓reduceIte, h1, h2, and_self]
+          exact nofun
+  | mod2 =>
+    let .cons l₁ (.cons l₂ .nil) := lits
+    let .cons x₁ (.cons x₂ .nil) := xs
+    cases l₂ with
+    | none => cases h
+    | some v₂ =>
+      have hx₂ : x₂ = v₂ := by cases l₁ <;> [exact hmatch.1; exact hmatch.2.1]
+      subst hx₂
+      cases x₂ with
+      | none => cases x₁ <;> exact nofun
+      | some y =>
+        simp only [opErrorFreeArgs, decide_eq_true_eq] at h
+        cases x₁ with
+        | none => exact nofun
+        | some x =>
+          change modInt2 x y ≠ .error ()
+          have ⟨h1, h2⟩ := tmod_in_signed_range (x := x.toInt) (y := y.toInt)
+            (lo := Int16.minValue.toInt) (hi := Int16.maxValue.toInt)
+            x.le_toInt x.toInt_le (by decide) (by decide)
+          simp only [modInt2, checked2, h, ↓reduceIte, h1, h2, and_self]
+          exact nofun
   | _ => cases h
 
 private theorem isNotEqOp_spec {t : Ty} (f : Op [t, t] .bool)

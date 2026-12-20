@@ -741,7 +741,7 @@ def setupTemporal : List String :=
      op "like_escape" [col 0, txt "a!b", txt "!"],
      op "substring_from" [col 0, int4 2],
      op "substring_from_for" [col 0, int4 1, int4 2]]) 4])
-  = r#"{"rows":{"errorFree":false,"rows":[[false,false,"b","ab"],[true,true,"b","ab"],[null,null,null,null]],"types":["bool","bool","text","text"]}}"#
+  = r#"{"rows":{"errorFree":true,"rows":[[false,false,"b","ab"],[true,true,"b","ab"],[null,null,null,null]],"types":["bool","bool","text","text"]}}"#
 -- Errors: reached trailing escape, multi-character escape, negative substring length
 #guard answer (query (select [op "like" [txt "ab", txt "a\\"]]) 1) = r#"{"error":null}"#
 #guard answer (query (select [op "like" [txt "a", txt "a\\"]]) 1) = r#"{"rows":{"errorFree":false,"rows":[[false]],"types":["bool"]}}"#
@@ -1459,5 +1459,25 @@ private def equivVerdictOf (resp : String) : Option String :=
     .ite (.lit (some false)) (.scalar .anyRow sub) (.lit (some (0 : Int64)))
   let db : DB Sqlemma.Postgres := { rows := fun _ => [] }
   Expr.beq (Expr.hoist ({} : Sqlemma.Postgres.Env) db .nil e) e = true
+
+-- Waves 4-5 re-audit fixes:
+-- 1. `CAST(COALESCE('2020-01-01', '2020-01-02') AS timestamp)` re-elaborates unknown-literal-typed `COALESCE` at target type.
+#guard answer (query (select [cast (bin "coalesce" (txt "2020-01-01") (txt "2020-01-02")) "timestamp"]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[{"timestamp":"2020-01-01 00:00:00"}]],"types":["timestamp"]}}"#
+-- 2. Non-deterministic untyped-NULL-typed `IN` LHS is rejected (cannot bypass via `grouped = none`).
+#guard last [create "t" ["int"],
+    checkEquivReq
+      (rawQuery (project (scan "t") [inList (ite (bin "eq" (call "my_volatile_udf" [col 0]) (txt "a")) nul nul) [int 1, int 2]]) 1)
+      (rawQuery (project (scan "t") [inList (ite (bin "eq" (call "my_volatile_udf" [col 0]) (txt "a")) nul nul) [int 1, int 2]]) 1)]
+  = unsupported "non-deterministic IN operand"
+-- 3. Amplifying recursive CTE (each iteration doubles rows via `UNION ALL`) triggers `tooLarge`.
+#guard (let r := letRec true (values 1 [[int 1]])
+          (setOp "union" true (relRef 0) (relRef 0))
+          (relRef 0)
+        (handleLine postgres wireProbes 10000 [] (query r 1)).2)
+  = r#"{"tooLarge":33554432}"#
+-- 4. `DATE '2020-01-01' - NULL` resolves unambiguously to `dateSubDate` (`int4`).
+#guard answer (query (select [op "sub" [date "2020-01-01", nul], op "sub" [nul, date "2020-01-01"]]) 2)
+  = r#"{"rows":{"errorFree":false,"rows":[[null,null]],"types":["int4","int4"]}}"#
 
 end Sqlemma.Tests.Runner

@@ -1321,30 +1321,30 @@ def widenFloat4Args (xs : List (Args [.float4])) : List (Args [.real]) :=
     | .cons none .nil => .cons none .nil
     | .cons (some (x : Float32)) .nil => .cons (some x.toFloat) .nil
 
-/-- Exact decimal sum and non-`NULL` count of `numeric` arguments. -/
-def sumCountN : List (Args [.numeric]) → Numeric × Nat
-  | [] => (.finite 0 0, 0)
-  | .cons none .nil :: xs => sumCountN xs
-  | .cons (some x) .nil :: xs =>
-    let (s, n) := sumCountN xs
-    (addNumeric x s, n + 1)
+/-- Exact decimal sum and non-`NULL` count of `numeric` arguments (tail-recursive via `foldl`). -/
+def sumCountN (xs : List (Args [.numeric])) : Numeric × Nat :=
+  xs.foldl (init := (.finite 0 0, 0)) fun (s, n) row =>
+    match row with
+    | .cons none .nil => (s, n)
+    | .cons (some x) .nil => (addNumeric s x, n + 1)
 
-/-- Exact integer `(sum, sumSq, count)` of non-`NULL` integer-valued arguments. -/
-def statCountInt {t : Ty} (toInt : Val t → Int) : List (Args [t]) → Int × Int × Nat
-  | [] => (0, 0, 0)
-  | .cons none .nil :: xs => statCountInt toInt xs
-  | .cons (some x) .nil :: xs =>
-    let (s1, s2, n) := statCountInt toInt xs
-    let xi := toInt x
-    (xi + s1, xi * xi + s2, n + 1)
+/-- Exact integer `(sum, sumSq, count)` of non-`NULL` integer-valued arguments
+(tail-recursive via `foldl`). -/
+def statCountInt {t : Ty} (toInt : Val t → Int) (xs : List (Args [t])) : Int × Int × Nat :=
+  xs.foldl (init := (0, 0, 0)) fun (s1, s2, n) row =>
+    match row with
+    | .cons none .nil => (s1, s2, n)
+    | .cons (some x) .nil =>
+      let xi := toInt x
+      (s1 + xi, s2 + xi * xi, n + 1)
 
-/-- Exact decimal `(sum, sumSq, count)` of non-`NULL` `numeric` arguments. -/
-def statCountN : List (Args [.numeric]) → Numeric × Numeric × Nat
-  | [] => (.finite 0 0, .finite 0 0, 0)
-  | .cons none .nil :: xs => statCountN xs
-  | .cons (some x) .nil :: xs =>
-    let (s1, s2, n) := statCountN xs
-    (addNumeric x s1, addNumeric (mulNumeric x x) s2, n + 1)
+/-- Exact decimal `(sum, sumSq, count)` of non-`NULL` `numeric` arguments
+(tail-recursive via `foldl`). -/
+def statCountN (xs : List (Args [.numeric])) : Numeric × Numeric × Nat :=
+  xs.foldl (init := (.finite 0 0, .finite 0 0, 0)) fun (s1, s2, n) row =>
+    match row with
+    | .cons none .nil => (s1, s2, n)
+    | .cons (some x) .nil => (addNumeric s1 x, addNumeric s2 (mulNumeric x x), n + 1)
 
 /-- Left-to-right Youngs-Cramer online `(sx, sxx, count)` accumulator for non-`NULL` `float8`
 arguments, matching PostgreSQL's `float8_accum` (`src/backend/utils/adt/float.c`).
@@ -1540,15 +1540,13 @@ def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .statN _ | .statF4 _ | .statR _ => false
 
 /-- Whether a `Postgres` scalar operator is independent of `Env` (timezone) and
-safe to constant-fold on literal arguments when `evalOp` succeeds. -/
+safe to constant-fold on literal arguments when `evalOp` succeeds. Every operator
+except the 9 timezone-dependent `timestamptz` operations is `Env`-independent. -/
 def opEnvIndependent {args : List Ty} {ret : Ty} : Op args ret → Bool
-  | .textToDate | .dateAddInterval | .dateSubInterval | .dateAddInt4 | .dateSubInt4
-  | .dateSubDate | .dateToTimestamp | .timestampAddInterval | .timestampSubInterval
-  | .add | .sub | .mul | .neg | .add4 | .sub4 | .mul4 | .neg4
-  | .add2 | .sub2 | .mul2 | .neg2 | .addN | .subN | .mulN | .negN
-  | .int2ToInt4 | .int2ToInt | .int2ToNumeric | .int4ToInt | .int4ToNumeric
-  | .intToNumeric | .textToBpchar | .bpcharToText => true
-  | _ => false
+  | .timestampToTimestamptz | .timestamptzToTimestamp | .dateToTimestamptz
+  | .timestamptzToDate | .timestamptzToTime | .timestamptzAddInterval
+  | .intervalAddTimestamptz | .timestamptzSubInterval | .extractTimestamptz _ => false
+  | _ => true
 
 /-- Constant-fold an environment-independent `Postgres` operator on literal
 arguments when it succeeds. -/
@@ -1560,26 +1558,74 @@ def constFoldOp {args : List Ty} {ret : Ty} (f : Op args ret) (xs : Args args) :
     | .error _ => none
   else none
 
+/-- Whether `LIKE ... ESCAPE` is statically error-free given optional literal
+pattern and escape-string arguments. -/
+def likeEscapeErrorFree (patOpt escOpt : Option (Option String)) : Bool :=
+  match patOpt, escOpt with
+  | some none, _ | _, some none => true
+  | patOpt, some (some escStr) =>
+    match escStr.toList with
+    | [] => true
+    | [c] =>
+      match patOpt with
+      | some (some pat) => !(compileLikePattern (some c) pat.toList).2
+      | _ => false
+    | _ :: _ :: _ => false
+  | _, none => false
+
 /-- Argument-aware error-freedom for `Postgres` operators whose error condition
-depends only on a statically known literal argument (`LIKE` without a trailing
-unescaped `\`, or `SUBSTRING(s FROM start FOR len)` with non-negative `len`). -/
+depends only on statically known literal arguments:
+* `LIKE` / `bpchar LIKE` without a trailing unescaped `\`,
+* `LIKE ... ESCAPE` / `bpchar LIKE ... ESCAPE` with empty escape string or
+  1-char escape string and non-trailing pattern,
+* `SUBSTRING(s FROM start FOR len)` with non-negative `len`,
+* integer `div`/`div4`/`div2` with literal divisor `NULL` or `≠ 0 ∧ ≠ -1`,
+* integer `mod`/`mod4`/`mod2` with literal divisor `NULL` or `≠ 0`. -/
 def opErrorFreeArgs {args : List Ty} {ret : Ty} :
     Op args ret → HList (fun t => Option (Option (Val t))) args → Bool
-  | .like, lits =>
+  | .like, lits | .likeBpchar, lits =>
     match lits with
     | .cons _ (.cons (some none) .nil) => true
     | .cons _ (.cons (some (some pat)) .nil) => !(compileLikePattern (some '\\') pat.toList).2
     | .cons _ (.cons none .nil) => false
-  | .likeBpchar, lits =>
+  | .likeEscape, lits | .likeBpcharEscape, lits =>
     match lits with
-    | .cons _ (.cons (some none) .nil) => true
-    | .cons _ (.cons (some (some pat)) .nil) => !(compileLikePattern (some '\\') pat.toList).2
-    | .cons _ (.cons none .nil) => false
+    | .cons _ (.cons l₂ (.cons l₃ .nil)) => likeEscapeErrorFree l₂ l₃
   | .substringFromFor, lits =>
     match lits with
     | .cons _ (.cons _ (.cons (some none) .nil)) => true
     | .cons _ (.cons _ (.cons (some (some len)) .nil)) => decide (0 ≤ len.toInt)
     | .cons _ (.cons _ (.cons none .nil)) => false
+  | .div, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some y)) .nil) => decide (y.toInt ≠ 0 ∧ y.toInt ≠ -1)
+    | .cons _ (.cons none .nil) => false
+  | .div4, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some y)) .nil) => decide (y.toInt ≠ 0 ∧ y.toInt ≠ -1)
+    | .cons _ (.cons none .nil) => false
+  | .div2, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some y)) .nil) => decide (y.toInt ≠ 0 ∧ y.toInt ≠ -1)
+    | .cons _ (.cons none .nil) => false
+  | .mod, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some y)) .nil) => decide (y.toInt ≠ 0)
+    | .cons _ (.cons none .nil) => false
+  | .mod4, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some y)) .nil) => decide (y.toInt ≠ 0)
+    | .cons _ (.cons none .nil) => false
+  | .mod2, lits =>
+    match lits with
+    | .cons _ (.cons (some none) .nil) => true
+    | .cons _ (.cons (some (some y)) .nil) => decide (y.toInt ≠ 0)
+    | .cons _ (.cons none .nil) => false
   | _, _ => false
 
 /-- Whether an operator is `<>` (the Kleene negation of `=`). -/

@@ -399,11 +399,12 @@ def inList {Γ : Ctx D} (x : Option D.Ty → ElabM (TypedExpr D Γ))
       let cs ← consts.mapM fun e => do pure (Expr.eq x' (← atType fe c e))
       pure (cs ++ (← pairwise vars))
     | none => do
+      let cs ← pairwise (items.map (·.2))
       if items.length > 1 then
-        if let some xv ← typed? (x none) then
-          if !xv.expr.deterministic then
+        if let some (.eq x' _) := cs.head? then
+          if !x'.deterministic then
             throw (.unsupported "non-deterministic IN operand")
-      pairwise (items.map (·.2))
+      pure cs
   match comps with
   | [] => throw (.fail "IN with an empty list")
   | c :: cs => pure (cs.foldl .or c)
@@ -645,7 +646,12 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
   | .cast inner tyName, _ => do
     let target ← fe.ty tyName
     match ← typed? (elabExpr Γ inner none) with
-    | some e => return { ty := target, expr := ← castExpr fe target e }
+    | some e =>
+      if e.isUnknownLit && e.ty ≠ target && (fe.explicitCast e.ty target).isNone &&
+          fe.canCoerceUnknown e.ty target then
+        return { ty := target, expr := ← castExpr fe target (← elabExpr Γ inner (some target)) }
+      else
+        return { ty := target, expr := ← castExpr fe target e }
     | none => return { ty := target, expr := ← castExpr fe target (← elabExpr Γ inner (some target)) }
   | .castNumeric inner p s, _ => do
     let ⟨ts, ret, op⟩ ← fe.castNumeric p s

@@ -1968,4 +1968,27 @@ private def recErrBody : Plan P [] [.int] :=
   (.cons (some (.finite 1 1500)) (.cons (some (.finite 1 0)) .nil))).toOption =
   some (some (.finite 1 1500))
 
+-- `addIntervalToTimestamptz`: intermediate UTC range check after calendar shift, exact day arithmetic
+#guard Postgres.addIntervalToTimestamptz 0 Postgres.tsMinUsec ⟨0, -1, 86400000000⟩ = none
+#guard Postgres.addIntervalToTimestamptz 0 Postgres.tsMaxUsec ⟨0, 1, -86400000000⟩ = none
+#guard (Postgres.addIntervalToTimestamptz 0 Postgres.tsMinUsec ⟨0, 107000000, 0⟩).isSome = true
+
+-- Wave 6A-1: `Postgres.opEnvIndependent`, `Postgres.constFoldOp`, `Postgres.opErrorFreeArgs`
+#guard Postgres.opEnvIndependent .add = true
+#guard Postgres.opEnvIndependent .concat = true
+#guard Postgres.opEnvIndependent .timestamptzAddInterval = false
+#guard Postgres.opEnvIndependent .timestampToTimestamptz = false
+#guard (Postgres.constFoldOp .div (.cons (some (10 : Int64)) (.cons (some (2 : Int64)) .nil)) == some (some (5 : Int64)))
+#guard (Postgres.constFoldOp .div (.cons (some (10 : Int64)) (.cons (some (0 : Int64)) .nil))).isNone
+#guard (Postgres.constFoldOp .upper (.cons (some "abc") .nil) == some (some "ABC"))
+#guard (Postgres.constFoldOp .timestamptzAddInterval (.cons (some (0 : Int)) (.cons (some ⟨0, 0, 0⟩) .nil))).isNone
+#guard Postgres.opErrorFreeArgs .div (.cons none (.cons (some (some (2 : Int64))) .nil)) = true
+#guard Postgres.opErrorFreeArgs .div (.cons none (.cons (some (some (0 : Int64))) .nil)) = false
+#guard Postgres.opErrorFreeArgs .div (.cons none (.cons (some (some (-1 : Int64))) .nil)) = false
+#guard Postgres.opErrorFreeArgs .mod (.cons none (.cons (some (some (-1 : Int64))) .nil)) = true
+#guard Postgres.opErrorFreeArgs .mod (.cons none (.cons (some (some (0 : Int64))) .nil)) = false
+#guard Postgres.opErrorFreeArgs .likeEscape (.cons none (.cons (some (some "a%")) (.cons (some (some "!")) .nil))) = true
+#guard Postgres.opErrorFreeArgs .likeEscape (.cons none (.cons (some (some "a!")) (.cons (some (some "!")) .nil))) = false
+#guard Postgres.opErrorFreeArgs .likeEscape (.cons none (.cons (some (some "a")) (.cons (some (some "!!")) .nil))) = false
+
 end Sqlemma.Tests

@@ -2197,21 +2197,26 @@ private theorem evalWinCalls_shrinkUniquePartition [LawfulDialect D] (env : D.En
     evalWinCalls env indexed calls = evalWinCalls env indexed (calls.shrinkUniquePartition p C)
   | _, .nil => rfl
   | _, .cons c cs => by
-    simp only [WinCalls.shrinkUniquePartition, evalWinCalls,
-      evalWinCalls_shrinkUniquePartition env hM p hb hidx cs]
-    cases hc : c.canShrinkPartition p C with
-    | false => simp only [Bool.false_eq_true, ↓reduceIte]
-    | true =>
-      simp only [↓reduceIte]
-      simp only [WinCall.canShrinkPartition, Bool.and_eq_true] at hc
-      have huniq₁ : (b.map fun r => Row.key (r.select c.partitionBy)).Nodup :=
-        Plan.uniqueKeys_sound hc.1.1 M hM ρ b hb
-      have huniq₂ : (b.map fun r => Row.key (r.select (c.partitionBy.shrinkUnique p C).2)).Nodup :=
-        Plan.uniqueKeys_sound hc.1.2 M hM ρ b hb
-      rw [evalWinCall_eq_of_uniqueOn env c
-        { c with partSchema := (c.partitionBy.shrinkUnique p C).1,
-                 partitionBy := (c.partitionBy.shrinkUnique p C).2 }
-        hidx huniq₁ huniq₂ rfl rfl]
+    simp only [WinCalls.shrinkUniquePartition, WinCalls.shrinkUniquePartitionAux, evalWinCalls]
+    rw [evalWinCalls_shrinkUniquePartition env hM p hb hidx cs]
+    simp only [WinCalls.shrinkUniquePartition, WinCall.shrinkUniquePartitionStep]
+    by_cases hu : p.uniqueKeys C c.partitionBy = true
+    · simp only [hu, ↓reduceIte]
+      by_cases hs : (p.uniqueKeys C (Cols.shrinkUniqueAux p C .nil c.partitionBy).2 &&
+          (Cols.shrinkUniqueAux p C .nil c.partitionBy).1.length < c.partSchema.length) = true
+      · simp only [hs, ↓reduceIte]
+        simp only [Bool.and_eq_true] at hs
+        have huniq₁ : (b.map fun r => Row.key (r.select c.partitionBy)).Nodup :=
+          Plan.uniqueKeys_sound hu M hM ρ b hb
+        have huniq₂ : (b.map fun r => Row.key (r.select
+            (Cols.shrinkUniqueAux p C .nil c.partitionBy).2)).Nodup :=
+          Plan.uniqueKeys_sound hs.1 M hM ρ b hb
+        rw [evalWinCall_eq_of_uniqueOn env c
+          { c with partSchema := (Cols.shrinkUniqueAux p C .nil c.partitionBy).1,
+                   partitionBy := (Cols.shrinkUniqueAux p C .nil c.partitionBy).2 }
+          hidx huniq₁ huniq₂ rfl rfl]
+      · simp only [hs, Bool.false_eq_true, ↓reduceIte]
+    · simp only [hu, Bool.false_eq_true, ↓reduceIte]
 
 /-- Shrinking redundant `PARTITION BY` columns on window calls when a strictly
 smaller subset is already a unique key of `p` under `C` is unconditionally
@@ -2240,12 +2245,11 @@ theorem windowUniqueDropPartition_sound [LawfulDialect D] {C : List (Constraint 
   cases p with
   | window p' calls =>
     simp only [windowUniqueDropPartition] at h
-    cases hd : calls.hasShrinkablePartition p' C with
-    | false => simp only [hd, Bool.false_eq_true, ↓reduceIte] at h; cases h
-    | true =>
-      simp only [hd, ↓reduceIte, Option.some.injEq, Prod.mk.injEq] at h
+    split at h
+    · simp only [Option.some.injEq, Prod.mk.injEq] at h
       obtain ⟨rfl, rfl⟩ := h
       exact window_unique_drop_partition p' calls
+    · cases h
   | _ => cases h
 
 /-- Concrete non-vacuity example for `window_unique_drop_order`: on a table with
@@ -2294,15 +2298,13 @@ example [LawfulDialect D] (u : D.Ty) :
       simp [Plan.uniqueKeys, Constraint.tableHasUnique, Cols.subset, Cols.contains, Col.sameAs, t, C]
     have huniq01 : (Plan.scan (Γ := []) t).uniqueKeys C (.cons .here (.cons (.there .here) .nil)) = true := by
       simp [Plan.uniqueKeys, Constraint.tableHasUnique, Cols.subset, Cols.contains, Col.sameAs, t, C]
-    have hshrunk : call.partitionBy.shrinkUnique (Plan.scan (Γ := []) t) C =
+    have hshrunk : Cols.shrinkUniqueAux (Plan.scan (Γ := []) t) C .nil call.partitionBy =
         ⟨[u], .cons .here .nil⟩ := by
-      simp [Cols.shrinkUnique, Cols.shrinkUniqueAux, Cols.concat, huniq0, huniq1, huniq01, call]
-    have hcan : call.canShrinkPartition (Plan.scan (Γ := []) t) C = true := by
-      simp only [WinCall.canShrinkPartition]
-      rw [hshrunk]
-      simp [huniq0, huniq01, call]
-    simp only [WinCalls.shrinkUniquePartition, hcan, ↓reduceIte]
+      simp [Cols.shrinkUniqueAux, Cols.concat, huniq0, huniq1, call]
+    simp only [WinCalls.shrinkUniquePartition, WinCalls.shrinkUniquePartitionAux,
+      WinCall.shrinkUniquePartitionStep]
     rw [hshrunk]
+    simp [huniq0, huniq01, call, shrunk]
   rw [hEq] at h
   exact h
 

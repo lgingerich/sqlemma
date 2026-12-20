@@ -230,77 +230,127 @@ theorem strict3_of_hasNull {D : Dialect} {a b c r : D.Ty}
               | none => rfl
               | some z => cases h
 
+/-- Any `List.foldl` whose step function right-commutes is invariant under list permutations. -/
+theorem foldl_perm {α β : Type} (step : β → α → β)
+    (hcomm : ∀ acc a b, step (step acc a) b = step (step acc b) a)
+    {xs ys : List α} (h : xs.Perm ys) :
+    ∀ init, xs.foldl step init = ys.foldl step init := by
+  induction h with
+  | nil => intro _; rfl
+  | cons a _ ih => intro init; exact ih (step init a)
+  | swap a b l => intro init; simp only [List.foldl_cons, hcomm]
+  | trans _ _ ih1 ih2 => intro init; exact (ih1 init).trans (ih2 init)
+
+/-- Signed truncated division `x.tdiv y` stays within `[lo, hi]` whenever `lo ≤ x ≤ hi`,
+`lo = -hi - 1` (or `lo ≤ -hi ∧ -hi - 1 ≤ lo`), `0 ≤ hi`, and `y ≠ 0 ∧ y ≠ -1`. -/
+theorem tdiv_in_signed_range {x y lo hi : Int} (hlo : lo ≤ x) (hhi : x ≤ hi)
+    (hlo_lb : -hi - 1 ≤ lo) (hlo_ub : lo ≤ -hi) (hhi0 : 0 ≤ hi)
+    (hne0 : y ≠ 0) (hne1 : y ≠ -1) : lo ≤ x.tdiv y ∧ x.tdiv y ≤ hi := by
+  by_cases hy1 : y = 1
+  · subst hy1; simp only [Int.tdiv_one]; exact ⟨hlo, hhi⟩
+  · have hge2 : 2 ≤ y.natAbs := by omega
+    have habs : (x.tdiv y).natAbs ≤ x.natAbs / 2 := by
+      rw [Int.natAbs_tdiv]
+      exact Nat.div_le_div_left hge2 (by decide)
+    have hxabs : x.natAbs ≤ hi.toNat + 1 := by omega
+    have hdiv : x.natAbs / 2 ≤ hi.toNat := by omega
+    have hbound : (x.tdiv y).natAbs ≤ hi.toNat := Nat.le_trans habs hdiv
+    constructor <;> omega
+
+/-- Signed truncated remainder `x.tmod y` stays within `[lo, hi]` whenever `lo ≤ x ≤ hi`
+and `lo ≤ 0 ≤ hi`. -/
+theorem tmod_in_signed_range {x y lo hi : Int} (hlo : lo ≤ x) (hhi : x ≤ hi)
+    (hlo0 : lo ≤ 0) (hhi0 : 0 ≤ hi) : lo ≤ x.tmod y ∧ x.tmod y ≤ hi := by
+  have habs : (x.tmod y).natAbs ≤ x.natAbs := by
+    rw [Int.natAbs_tmod]; exact Nat.mod_le _ _
+  by_cases hx : 0 ≤ x
+  · have hnonneg : 0 ≤ x.tmod y := Int.tmod_nonneg y hx
+    omega
+  · have hneg : 0 ≤ (-x).tmod y := Int.tmod_nonneg y (by omega)
+    rw [Int.neg_tmod] at hneg
+    omega
+
+/-- Unsigned truncated division `x.tdiv y` stays in `[0, hi]` whenever `0 ≤ x ≤ hi` and `y > 0`. -/
+theorem tdiv_in_unsigned_range {x y hi : Int} (hx0 : 0 ≤ x) (hxhi : x ≤ hi) (hy0 : 0 < y) :
+    0 ≤ x.tdiv y ∧ x.tdiv y ≤ hi := by
+  have hnn : 0 ≤ x.tdiv y := Int.tdiv_nonneg hx0 (Int.le_of_lt hy0)
+  have habs : (x.tdiv y).natAbs ≤ x.natAbs := by
+    rw [Int.natAbs_tdiv]; exact Nat.div_le_self _ _
+  omega
+
+/-- Unsigned truncated remainder `x.tmod y` stays in `[0, hi]` whenever `0 ≤ x ≤ hi`. -/
+theorem tmod_in_unsigned_range {x y hi : Int} (hx0 : 0 ≤ x) (hxhi : x ≤ hi) :
+    0 ≤ x.tmod y ∧ x.tmod y ≤ hi := by
+  have hnn : 0 ≤ x.tmod y := Int.tmod_nonneg y hx0
+  have habs : (x.tmod y).natAbs ≤ x.natAbs := by
+    rw [Int.natAbs_tmod]; exact Nat.mod_le _ _
+  omega
+
 /-- `countNonNull` is invariant under row permutations. -/
 theorem countNonNull_perm {Ty : Type} {Val : Ty → Type} {t : Ty}
     {xs ys : List (HList (fun t => Option (Val t)) [t])}
-    (h : xs.Perm ys) : countNonNull xs = countNonNull ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [countNonNull, ih]
-  | swap a b _ =>
+    (h : xs.Perm ys) : countNonNull xs = countNonNull ys :=
+  foldl_perm _ (fun acc a b => by
     cases a with
     | cons a ta =>
       cases ta
       cases b with
       | cons b tb =>
         cases tb
-        cases a <;> cases b <;> simp only [countNonNull]
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+        cases a <;> cases b <;> rfl) h 0
 
 /-- `sumCountInt` is invariant under row permutations. -/
 theorem sumCountInt_perm {Ty : Type} {Val : Ty → Type} {t : Ty}
     (toInt : Val t → Int) {xs ys : List (HList (fun t => Option (Val t)) [t])}
-    (h : xs.Perm ys) : sumCountInt toInt xs = sumCountInt toInt ys := by
-  induction h with
-  | nil => rfl
-  | cons a _ ih =>
-    cases a with
-    | cons a tail =>
-      cases tail
-      cases a <;> simp only [sumCountInt, ih]
-  | swap a b l =>
+    (h : xs.Perm ys) : sumCountInt toInt xs = sumCountInt toInt ys :=
+  foldl_perm _ (fun ⟨s, n⟩ a b => by
     cases a with
     | cons a ta =>
       cases ta
       cases b with
       | cons b tb =>
         cases tb
-        rcases h : sumCountInt toInt l with ⟨s, n⟩
         cases a with
         | none => cases b <;> rfl
         | some x =>
           cases b with
           | none => rfl
           | some y =>
-            simp only [sumCountInt, h, Prod.mk.injEq]
-            exact ⟨by omega, trivial⟩
-  | trans _ _ ih1 ih2 => exact ih1.trans ih2
+            simp only [Prod.mk.injEq]
+            exact ⟨by omega, trivial⟩) h (0, 0)
+
+private theorem foldl_foldNonNull_none_iff {Ty : Type} {Val : Ty → Type} {t : Ty}
+    (pick : Val t → Val t → Val t) :
+    ∀ (xs : List (HList (fun t => Option (Val t)) [t])) (acc : Option (Val t)),
+      xs.foldl (fun acc row => match row with
+        | .cons none .nil => acc
+        | .cons (some x) .nil => match acc with | none => some x | some y => some (pick y x)) acc = none ↔
+      acc = none ∧ ∀ x : Val t, (.cons (some x) .nil : HList (fun t => Option (Val t)) [t]) ∉ xs
+  | [], acc => by simp
+  | .cons none .nil :: xs, acc => by
+    simp only [List.foldl_cons, List.mem_cons, HList.cons.injEq, reduceCtorEq, false_and, false_or]
+    exact foldl_foldNonNull_none_iff pick xs acc
+  | .cons (some x) .nil :: xs, acc => by
+    simp only [List.foldl_cons, List.mem_cons]
+    cases acc with
+    | none =>
+      rw [foldl_foldNonNull_none_iff pick xs (some x)]
+      constructor
+      · intro h; cases h.1
+      · intro h; exact absurd (Or.inl rfl) (h.2 x)
+    | some y =>
+      rw [foldl_foldNonNull_none_iff pick xs (some (pick y x))]
+      constructor
+      · intro h; cases h.1
+      · intro h; cases h.1
 
 /-- `foldNonNull` returns `none` iff the input list contains no non-`NULL` value. -/
 theorem foldNonNull_none_iff {Ty : Type} {Val : Ty → Type} {t : Ty}
-    (pick : Val t → Val t → Val t) :
-    ∀ xs : List (HList (fun t => Option (Val t)) [t]),
-      foldNonNull pick xs = none ↔
-        ∀ x : Val t, (.cons (some x) .nil : HList (fun t => Option (Val t)) [t]) ∉ xs
-  | [] => by simp [foldNonNull]
-  | .cons none .nil :: xs => by
-    simp only [foldNonNull, List.mem_cons, HList.cons.injEq, reduceCtorEq, false_and, false_or]
-    exact foldNonNull_none_iff pick xs
-  | .cons (some x) .nil :: xs => by
-    simp only [foldNonNull, List.mem_cons]
-    cases foldNonNull pick xs with
-    | none =>
-      constructor
-      · intro h; cases h
-      · intro h; exact absurd (Or.inl rfl) (h x)
-    | some _ =>
-      constructor
-      · intro h; cases h
-      · intro h; exact absurd (Or.inl rfl) (h x)
+    (pick : Val t → Val t → Val t) (xs : List (HList (fun t => Option (Val t)) [t])) :
+    foldNonNull pick xs = none ↔
+      ∀ x : Val t, (.cons (some x) .nil : HList (fun t => Option (Val t)) [t]) ∉ xs :=
+  ⟨fun h => ((foldl_foldNonNull_none_iff pick xs none).mp h).2,
+   fun h => (foldl_foldNonNull_none_iff pick xs none).mpr ⟨rfl, h⟩⟩
 
 /-- Any oriented comparator satisfies `cmp x x ≠ .gt`. -/
 theorem cmp_self_ne_gt {α : Type} (cmp : α → α → Ordering)
@@ -310,69 +360,103 @@ theorem cmp_self_ne_gt {α : Type} (cmp : α → α → Ordering)
   rw [hgt] at hsw
   cases hsw
 
+private theorem foldl_foldNonNull_min_spec {Ty : Type} {Val : Ty → Type} {t : Ty}
+    (cmp : Val t → Val t → Ordering)
+    (hswap : ∀ x y, (cmp x y).swap = cmp y x)
+    (htrans : ∀ x y z, cmp x y ≠ .gt → cmp y z ≠ .gt → cmp x z ≠ .gt) :
+    ∀ (xs : List (HList (fun t => Option (Val t)) [t])) (acc : Option (Val t)) (m : Val t),
+      xs.foldl (fun acc row => match row with
+        | .cons none .nil => acc
+        | .cons (some x) .nil => match acc with
+          | none => some x
+          | some y => some (if cmp y x == .gt then x else y)) acc = some m →
+      ((acc = some m ∨ (.cons (some m) .nil : HList (fun t => Option (Val t)) [t]) ∈ xs) ∧
+        (∀ a, acc = some a → cmp m a ≠ .gt) ∧
+        (∀ y : Val t, (.cons (some y) .nil : HList (fun t => Option (Val t)) [t]) ∈ xs → cmp m y ≠ .gt))
+  | [], acc, m, h => by
+    simp only [List.foldl_nil] at h
+    refine ⟨Or.inl h, fun a ha => ?_, fun _ hy => nomatch hy⟩
+    rw [h] at ha; cases ha; exact cmp_self_ne_gt cmp hswap m
+  | .cons none .nil :: xs, acc, m, h => by
+    simp only [List.foldl_cons] at h
+    obtain ⟨hmem, ha, hle⟩ := foldl_foldNonNull_min_spec cmp hswap htrans xs acc m h
+    refine ⟨hmem.imp_right (List.mem_cons_of_mem _), ha, fun y hy => ?_⟩
+    rcases List.mem_cons.mp hy with heq | hy'
+    · cases heq
+    · exact hle y hy'
+  | .cons (some x) .nil :: xs, acc, m, h => by
+    simp only [List.foldl_cons] at h
+    cases acc with
+    | none =>
+      obtain ⟨hmem, ha, hle⟩ := foldl_foldNonNull_min_spec cmp hswap htrans xs (some x) m h
+      refine ⟨?_, ?_, ?_⟩
+      · rcases hmem with heq | hm
+        · cases heq; exact Or.inr List.mem_cons_self
+        · exact Or.inr (List.mem_cons_of_mem _ hm)
+      · intro _ h0; cases h0
+      · intro y hy
+        rcases List.mem_cons.mp hy with heq | hy'
+        · cases heq; exact ha x rfl
+        · exact hle y hy'
+    | some k =>
+      let chosen := if cmp k x == .gt then x else k
+      obtain ⟨hmem, ha, hle⟩ := foldl_foldNonNull_min_spec cmp hswap htrans xs (some chosen) m h
+      have hchosen_le_k : cmp chosen k ≠ .gt := by
+        dsimp only [chosen]
+        cases hcmp : cmp k x with
+        | gt =>
+          have hsw := hswap k x; rw [hcmp] at hsw
+          change cmp (if (Ordering.gt == Ordering.gt) = true then x else k) k ≠ .gt
+          simp only [beq_self_eq_true, ↓reduceIte]
+          rw [← hsw]; exact nofun
+        | lt =>
+          change cmp (if (Ordering.lt == Ordering.gt) = true then x else k) k ≠ .gt
+          exact cmp_self_ne_gt cmp hswap k
+        | eq =>
+          change cmp (if (Ordering.eq == Ordering.gt) = true then x else k) k ≠ .gt
+          exact cmp_self_ne_gt cmp hswap k
+      have hchosen_le_x : cmp chosen x ≠ .gt := by
+        dsimp only [chosen]
+        cases hcmp : cmp k x with
+        | gt =>
+          change cmp (if (Ordering.gt == Ordering.gt) = true then x else k) x ≠ .gt
+          simp only [beq_self_eq_true, ↓reduceIte]
+          exact cmp_self_ne_gt cmp hswap x
+        | lt =>
+          change cmp k x ≠ .gt
+          rw [hcmp]; exact nofun
+        | eq =>
+          change cmp k x ≠ .gt
+          rw [hcmp]; exact nofun
+      have hm_le_chosen : cmp m chosen ≠ .gt := ha chosen rfl
+      refine ⟨?_, ?_, ?_⟩
+      · rcases hmem with heq | hm
+        · have hm_eq : chosen = m := Option.some.inj heq
+          subst hm_eq
+          dsimp only [chosen]
+          split
+          · exact Or.inr List.mem_cons_self
+          · exact Or.inl rfl
+        · exact Or.inr (List.mem_cons_of_mem _ hm)
+      · intro a ha'
+        cases ha'
+        exact htrans m chosen k hm_le_chosen hchosen_le_k
+      · intro y hy
+        rcases List.mem_cons.mp hy with heq | hy'
+        · cases heq; exact htrans m chosen x hm_le_chosen hchosen_le_x
+        · exact hle y hy'
+
 /-- A `foldNonNull` minimum belongs to the input list and is `≤` every non-`NULL` element. -/
 theorem foldNonNull_min_spec {Ty : Type} {Val : Ty → Type} {t : Ty}
     (cmp : Val t → Val t → Ordering)
     (hswap : ∀ x y, (cmp x y).swap = cmp y x)
-    (htrans : ∀ x y z, cmp x y ≠ .gt → cmp y z ≠ .gt → cmp x z ≠ .gt) :
-    ∀ (xs : List (HList (fun t => Option (Val t)) [t])) (m : Val t),
-      foldNonNull (fun x y => if cmp x y == .gt then y else x) xs = some m →
-      (.cons (some m) .nil : HList (fun t => Option (Val t)) [t]) ∈ xs ∧
-      ∀ y : Val t, (.cons (some y) .nil : HList (fun t => Option (Val t)) [t]) ∈ xs → cmp m y ≠ .gt
-  | [], _, h => by cases h
-  | .cons none .nil :: xs, m, h => by
-    obtain ⟨hm, hle⟩ := foldNonNull_min_spec cmp hswap htrans xs m h
-    refine ⟨List.mem_cons_of_mem _ hm, fun y hy => ?_⟩
-    rcases List.mem_cons.mp hy with heq | hy'
-    · cases heq
-    · exact hle y hy'
-  | .cons (some x) .nil :: xs, m, h => by
-    simp only [foldNonNull] at h
-    cases hxs : foldNonNull (fun x y => if cmp x y == .gt then y else x) xs with
-    | none =>
-      rw [hxs] at h
-      obtain rfl := Option.some.inj h
-      have hnone := (foldNonNull_none_iff _ xs).mp hxs
-      refine ⟨List.mem_cons_self, fun y hy => ?_⟩
-      rcases List.mem_cons.mp hy with heq | hy'
-      · cases heq
-        exact cmp_self_ne_gt cmp hswap x
-      · exact absurd hy' (hnone y)
-    | some k =>
-      rw [hxs] at h
-      dsimp only at h
-      obtain ⟨hkmem, hkle⟩ := foldNonNull_min_spec cmp hswap htrans xs k hxs
-      cases hcmp : cmp x k with
-      | gt =>
-        rw [hcmp] at h
-        change some k = some m at h
-        obtain rfl := Option.some.inj h
-        refine ⟨List.mem_cons_of_mem _ hkmem, fun y hy => ?_⟩
-        rcases List.mem_cons.mp hy with heq | hy'
-        · cases heq
-          have hsw := hswap x k
-          rw [hcmp] at hsw
-          rw [← hsw]
-          exact nofun
-        · exact hkle y hy'
-      | lt =>
-        rw [hcmp] at h
-        change some x = some m at h
-        obtain rfl := Option.some.inj h
-        refine ⟨List.mem_cons_self, fun y hy => ?_⟩
-        rcases List.mem_cons.mp hy with heq | hy'
-        · cases heq
-          exact cmp_self_ne_gt cmp hswap x
-        · exact htrans x k y (by rw [hcmp]; exact nofun) (hkle y hy')
-      | eq =>
-        rw [hcmp] at h
-        change some x = some m at h
-        obtain rfl := Option.some.inj h
-        refine ⟨List.mem_cons_self, fun y hy => ?_⟩
-        rcases List.mem_cons.mp hy with heq | hy'
-        · cases heq
-          exact cmp_self_ne_gt cmp hswap x
-        · exact htrans x k y (by rw [hcmp]; exact nofun) (hkle y hy')
+    (htrans : ∀ x y z, cmp x y ≠ .gt → cmp y z ≠ .gt → cmp x z ≠ .gt)
+    (xs : List (HList (fun t => Option (Val t)) [t])) (m : Val t)
+    (h : foldNonNull (fun x y => if cmp x y == .gt then y else x) xs = some m) :
+    (.cons (some m) .nil : HList (fun t => Option (Val t)) [t]) ∈ xs ∧
+    ∀ y : Val t, (.cons (some y) .nil : HList (fun t => Option (Val t)) [t]) ∈ xs → cmp m y ≠ .gt := by
+  obtain ⟨hmem, _, hle⟩ := foldl_foldNonNull_min_spec cmp hswap htrans xs none m h
+  exact ⟨hmem.resolve_left (fun h0 => nomatch h0), hle⟩
 
 /-- `foldNonNull` minimum depends only on the set of input rows when `cmp` is antisymmetric. -/
 theorem foldNonNull_min_dupInsensitive {Ty : Type} {Val : Ty → Type} {t : Ty}

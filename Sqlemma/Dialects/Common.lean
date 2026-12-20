@@ -87,31 +87,34 @@ def strict3 {Ty : Type} {Val : Ty → Type} {a b c r : Ty}
   | .cons (some x) (.cons (some y) (.cons (some z) .nil)) => f x y z
   | _ => .ok none
 
-/-- Count non-`NULL` values in a single-column argument list. -/
-def countNonNull {Ty : Type} {Val : Ty → Type} {t : Ty} :
-    List (HList (fun t => Option (Val t)) [t]) → Nat
-  | [] => 0
-  | .cons none .nil :: xs => countNonNull xs
-  | .cons (some _) .nil :: xs => countNonNull xs + 1
+/-- Count non-`NULL` values in a single-column argument list (tail-recursive via `foldl`). -/
+def countNonNull {Ty : Type} {Val : Ty → Type} {t : Ty}
+    (xs : List (HList (fun t => Option (Val t)) [t])) : Nat :=
+  xs.foldl (init := 0) fun n row =>
+    match row with
+    | .cons none .nil => n
+    | .cons (some _) .nil => n + 1
 
-/-- Exact integer sum and non-`NULL` count of integer-valued single-column arguments. -/
-def sumCountInt {Ty : Type} {Val : Ty → Type} {t : Ty} (toInt : Val t → Int) :
-    List (HList (fun t => Option (Val t)) [t]) → Int × Nat
-  | [] => (0, 0)
-  | .cons none .nil :: xs => sumCountInt toInt xs
-  | .cons (some x) .nil :: xs =>
-    let (s, n) := sumCountInt toInt xs
-    (toInt x + s, n + 1)
+/-- Exact integer sum and non-`NULL` count of integer-valued single-column arguments
+(tail-recursive via `foldl`). -/
+def sumCountInt {Ty : Type} {Val : Ty → Type} {t : Ty} (toInt : Val t → Int)
+    (xs : List (HList (fun t => Option (Val t)) [t])) : Int × Nat :=
+  xs.foldl (init := (0, 0)) fun (s, n) row =>
+    match row with
+    | .cons none .nil => (s, n)
+    | .cons (some x) .nil => (s + toInt x, n + 1)
 
-/-- Fold non-`NULL` values of a single-column argument list with `pick`. -/
-def foldNonNull {Ty : Type} {Val : Ty → Type} {t : Ty} (pick : Val t → Val t → Val t) :
-    List (HList (fun t => Option (Val t)) [t]) → Option (Val t)
-  | [] => none
-  | .cons none .nil :: xs => foldNonNull pick xs
-  | .cons (some x) .nil :: xs =>
-    match foldNonNull pick xs with
-    | none => some x
-    | some y => some (pick x y)
+/-- Fold non-`NULL` values of a single-column argument list left-to-right with `pick`
+(tail-recursive via `foldl`). -/
+def foldNonNull {Ty : Type} {Val : Ty → Type} {t : Ty} (pick : Val t → Val t → Val t)
+    (xs : List (HList (fun t => Option (Val t)) [t])) : Option (Val t) :=
+  xs.foldl (init := none) fun acc row =>
+    match row with
+    | .cons none .nil => acc
+    | .cons (some x) .nil =>
+      match acc with
+      | none => some x
+      | some y => some (pick y x)
 
 end Dialects
 

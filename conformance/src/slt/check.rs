@@ -318,25 +318,57 @@ fn format_numeric_fixed3(s: &str) -> Option<String> {
     Some(out)
 }
 
-/// Format an `IntervalParts` in PostgreSQL's default `intervalstyle = 'postgres'` text format.
+/// Format an `IntervalParts` in PostgreSQL's default `intervalstyle = 'postgres'` text format
+/// (`EncodeInterval` in `src/backend/utils/adt/datetime.c`), including explicit `+` before a
+/// positive component that follows a negative component.
 fn format_postgres_interval(months: i64, days: i64, usec: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
+    let mut saw_neg = false;
     let years = months / 12;
     let rem_months = months % 12;
     if years != 0 {
-        let unit = if years.abs() == 1 { "year" } else { "years" };
+        let unit = if years.unsigned_abs() == 1 {
+            "year"
+        } else {
+            "years"
+        };
         parts.push(format!("{years} {unit}"));
+        if years < 0 {
+            saw_neg = true;
+        }
     }
     if rem_months != 0 {
-        let unit = if rem_months.abs() == 1 { "mon" } else { "mons" };
-        parts.push(format!("{rem_months} {unit}"));
+        let sign = if rem_months > 0 && saw_neg { "+" } else { "" };
+        let unit = if rem_months.unsigned_abs() == 1 {
+            "mon"
+        } else {
+            "mons"
+        };
+        parts.push(format!("{sign}{rem_months} {unit}"));
+        if rem_months < 0 {
+            saw_neg = true;
+        }
     }
     if days != 0 {
-        let unit = if days.abs() == 1 { "day" } else { "days" };
-        parts.push(format!("{days} {unit}"));
+        let sign = if days > 0 && saw_neg { "+" } else { "" };
+        let unit = if days.unsigned_abs() == 1 {
+            "day"
+        } else {
+            "days"
+        };
+        parts.push(format!("{sign}{days} {unit}"));
+        if days < 0 {
+            saw_neg = true;
+        }
     }
     if usec != 0 || parts.is_empty() {
-        let sign = if usec < 0 { "-" } else { "" };
+        let sign = if usec < 0 {
+            "-"
+        } else if usec > 0 && saw_neg {
+            "+"
+        } else {
+            ""
+        };
         let abs_us = usec.unsigned_abs();
         let total_secs = abs_us / 1_000_000;
         let rem_us = abs_us % 1_000_000;
@@ -779,6 +811,16 @@ mod tests {
         assert_eq!(
             format_postgres_interval(-1, -2, -1_000_000),
             "-1 mon -2 days -00:00:01"
+        );
+        // Mixed-sign components print an explicit `+` on positive fields after a negative one.
+        assert_eq!(
+            format_postgres_interval(0, -1, 3_600_000_000),
+            "-1 day +01:00:00"
+        );
+        assert_eq!(format_postgres_interval(-12, 2, 0), "-1 year +2 days");
+        assert_eq!(
+            format_postgres_interval(0, 0, i64::MIN),
+            "-2562047788:00:54.775808"
         );
     }
 }

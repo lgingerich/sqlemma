@@ -169,43 +169,46 @@ def Cols.shrinkUnique {Γ : Ctx D} {s : Schema D}
   if p.uniqueKeys C cols then Cols.shrinkUniqueAux p C .nil cols
   else ⟨pks, cols⟩
 
-/-- Whether `call.partitionBy` can be strictly shrunk while remaining a unique
-key of `p` under `C`. -/
-def WinCall.canShrinkPartition {Γ : Ctx D} {s : Schema D} {ret : D.Ty}
-    (p : Plan D Γ s) (C : List (Constraint D)) (call : WinCall D s ret) : Bool :=
-  let shrunk := call.partitionBy.shrinkUnique p C
-  p.uniqueKeys C call.partitionBy && p.uniqueKeys C shrunk.2 &&
-    shrunk.1.length < call.partSchema.length
+/-- Shrink `call.partitionBy` once if a strictly smaller subset is already a unique
+key of `p` under `C`, returning `(shrunkCall, changed)`. -/
+def WinCall.shrinkUniquePartitionStep {Γ : Ctx D} {s : Schema D} {ret : D.Ty}
+    (p : Plan D Γ s) (C : List (Constraint D)) (call : WinCall D s ret) :
+    WinCall D s ret × Bool :=
+  if p.uniqueKeys C call.partitionBy then
+    let shrunk := Cols.shrinkUniqueAux p C .nil call.partitionBy
+    if p.uniqueKeys C shrunk.2 && shrunk.1.length < call.partSchema.length then
+      ({ call with partSchema := shrunk.1, partitionBy := shrunk.2 }, true)
+    else
+      (call, false)
+  else
+    (call, false)
 
-/-- Whether any window call in `calls` satisfies `canShrinkPartition p C`. -/
-def WinCalls.hasShrinkablePartition {Γ : Ctx D} {s : Schema D}
-    (p : Plan D Γ s) (C : List (Constraint D)) : {ws : Schema D} → WinCalls D s ws → Bool
-  | _, .nil => false
-  | _, .cons c cs => c.canShrinkPartition p C || cs.hasShrinkablePartition p C
-
-/-- Shrink `partitionBy` on every window call in `calls` that satisfies
-`canShrinkPartition p C`. -/
-def WinCalls.shrinkUniquePartition {Γ : Ctx D} {s : Schema D}
+/-- Single-pass shrinking of `partitionBy` across every call in `calls`, returning
+`(shrunkCalls, anyChanged)`. -/
+def WinCalls.shrinkUniquePartitionAux {Γ : Ctx D} {s : Schema D}
     (p : Plan D Γ s) (C : List (Constraint D)) :
-    {ws : Schema D} → WinCalls D s ws → WinCalls D s ws
-  | _, .nil => .nil
+    {ws : Schema D} → WinCalls D s ws → WinCalls D s ws × Bool
+  | _, .nil => (.nil, false)
   | _, .cons c cs =>
-    let c' :=
-      if c.canShrinkPartition p C then
-        let shrunk := c.partitionBy.shrinkUnique p C
-        { c with partSchema := shrunk.1, partitionBy := shrunk.2 }
-      else c
-    .cons c' (cs.shrinkUniquePartition p C)
+    let (c', ch1) := c.shrinkUniquePartitionStep p C
+    let (cs', ch2) := cs.shrinkUniquePartitionAux p C
+    (.cons c' cs', ch1 || ch2)
+
+/-- Shrink `partitionBy` on every window call in `calls` where a strictly smaller
+subset is already a unique key of `p` under `C`. -/
+def WinCalls.shrinkUniquePartition {Γ : Ctx D} {s : Schema D}
+    (p : Plan D Γ s) (C : List (Constraint D)) {ws : Schema D} (calls : WinCalls D s ws) :
+    WinCalls D s ws :=
+  (calls.shrinkUniquePartitionAux p C).1
 
 /-- Shrink redundant `PARTITION BY` columns from window calls when a strictly
 smaller subset is already a unique key of `p` under `C` (every partition remains
-a singleton). Unconditionally certifies `.equiv`
+a singleton). Single-pass; unconditionally certifies `.equiv`
 (`windowUniqueDropPartition_sound`). -/
 def windowUniqueDropPartition (C : List (Constraint D)) : Rule D
   | _, _, .window p calls =>
-    if calls.hasShrinkablePartition p C then
-      some (.window p (calls.shrinkUniquePartition p C), .equiv)
-    else none
+    let (calls', changed) := calls.shrinkUniquePartitionAux p C
+    if changed then some (.window p calls', .equiv) else none
   | _, _, _ => none
 
 end Sqlemma

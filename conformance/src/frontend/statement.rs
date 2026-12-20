@@ -242,13 +242,28 @@ pub fn plan_statement(cat: &Catalog, statement: &Statement) -> StatementPlan {
             restrict,
             purge,
             temporary,
-            table: _,
+            table,
         } => match object_type {
-            ObjectType::Index => StatementPlan {
-                action: accept(Edit::Nothing),
-                changes: Changes::Nothing,
-            },
+            ObjectType::Index => {
+                if table.is_some() {
+                    StatementPlan::skip(
+                        Changes::Nothing,
+                        Reject::Unsupported("drop index on table".to_owned()),
+                    )
+                } else if *cascade || *restrict || *purge || *temporary {
+                    StatementPlan::skip(
+                        Changes::Unknown,
+                        Reject::Unsupported("drop index options".to_owned()),
+                    )
+                } else {
+                    StatementPlan {
+                        action: accept(Edit::Nothing),
+                        changes: Changes::Nothing,
+                    }
+                }
+            }
             ObjectType::Table | ObjectType::View => StatementPlan::on(names_of(names), |names| {
+                refuse(table.is_some(), "drop on table")?;
                 refuse(
                     *cascade || *restrict || *purge || *temporary,
                     "drop options",

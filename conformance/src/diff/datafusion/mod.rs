@@ -288,14 +288,27 @@ fn plan_may_short_circuit_error(v: &Value) -> bool {
                 return coal.get("second").is_some_and(value_has_fallible_op)
                     || coal.get("first").is_some_and(plan_may_short_circuit_error);
             }
+            if let Some(Value::Object(quant)) = map.get("quant") {
+                return quant.get("pred").is_some_and(value_has_fallible_op)
+                    || quant.get("plan").is_some_and(value_has_fallible_op);
+            }
             if let Some(Value::Object(flt)) = map.get("filter") {
-                return flt.get("pred").is_some_and(value_has_fallible_op)
+                return flt.get("pred").is_some_and(plan_may_short_circuit_error)
                     || flt.get("input").is_some_and(plan_may_short_circuit_error);
             }
             if let Some(Value::Object(join)) = map.get("join").or_else(|| map.get("depJoin")) {
-                return join.get("cond").is_some_and(value_has_fallible_op)
-                    || join.get("right").is_some_and(value_has_fallible_op)
-                    || join.get("left").is_some_and(plan_may_short_circuit_error);
+                let is_existence_join = join
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| matches!(k, "semi" | "anti" | "antiNA" | "mark" | "mark2"));
+                let cond_short_circuits = if is_existence_join {
+                    join.get("cond").is_some_and(value_has_fallible_op)
+                } else {
+                    join.get("cond").is_some_and(plan_may_short_circuit_error)
+                };
+                return cond_short_circuits
+                    || join.get("left").is_some_and(plan_may_short_circuit_error)
+                    || join.get("right").is_some_and(plan_may_short_circuit_error);
             }
             if let Some(Value::Object(lim)) = map.get("limit") {
                 let is_unsorted = lim
@@ -1222,6 +1235,34 @@ mod tests {
         assert_eq!(
             engine
                 .is_expected_strict_error_diff("SELECT COALESCE(k, 1 / k) FROM a")
+                .ok(),
+            Some(true)
+        );
+        // Bare fallible op in WHERE or INNER JOIN ON is NOT short-circuitable.
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff("SELECT k FROM a WHERE 1 / k > 0")
+                .ok(),
+            Some(false)
+        );
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff("SELECT a.k FROM a JOIN b ON a.k / b.k = 1")
+                .ok(),
+            Some(false)
+        );
+        // Conjunction in WHERE and EXISTS predicate ARE short-circuitable.
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff("SELECT k FROM a WHERE k > 0 AND 1 / k > 0")
+                .ok(),
+            Some(true)
+        );
+        assert_eq!(
+            engine
+                .is_expected_strict_error_diff(
+                    "SELECT a.k FROM a WHERE EXISTS (SELECT 1 FROM b WHERE 1 / b.k > 0)"
+                )
                 .ok(),
             Some(true)
         );

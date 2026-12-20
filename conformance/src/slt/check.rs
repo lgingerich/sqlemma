@@ -129,6 +129,34 @@ fn rendered_under(ty: TypeName, letter: TypeLetter) -> bool {
     }
 }
 
+/// Whether a column of type `ty` failing `rendered_under(ty, letter)` is a known SQLite-typeless
+/// coercion mismatch in `sqllogictest` (e.g. a `real`/`numeric`/`text`/`bool` column under
+/// `query I`) rather than an unexpected internal type inference error (e.g. a temporal or interval
+/// column under `query I`/`R`).
+fn is_known_slt_type_mismatch(ty: TypeName, letter: TypeLetter) -> bool {
+    match letter {
+        TypeLetter::Integer => matches!(
+            ty,
+            TypeName::Real
+                | TypeName::Float4
+                | TypeName::Numeric
+                | TypeName::Text
+                | TypeName::Bpchar
+                | TypeName::Bool
+        ),
+        TypeLetter::Real => matches!(
+            ty,
+            TypeName::Int
+                | TypeName::Int2
+                | TypeName::Int4
+                | TypeName::Text
+                | TypeName::Bpchar
+                | TypeName::Bool
+        ),
+        TypeLetter::Text => matches!(ty, TypeName::Real | TypeName::Float4 | TypeName::Bool),
+    }
+}
+
 /// Compares `result` with a query record, under the file's hash threshold.
 pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) -> Status {
     let letters = &record.types;
@@ -142,7 +170,16 @@ pub fn compare(record: &QueryRecord, hash_threshold: u64, result: &ResultSet) ->
     // A value is never converted to its column's letter type: that would be an implicit cast.
     for (&ty, &letter) in result.types.iter().zip(letters) {
         if !rendered_under(ty, letter) {
-            return Status::Unsupported(format!("implicit cast {ty} to {}", letter_type(letter)));
+            if is_known_slt_type_mismatch(ty, letter) {
+                return Status::Unsupported(format!(
+                    "implicit cast {ty} to {}",
+                    letter_type(letter)
+                ));
+            }
+            return Status::fail(format!(
+                "unexpected result type {ty} under query {}",
+                letter_type(letter)
+            ));
         }
     }
     let mut rows = Vec::with_capacity(result.rows.len());
@@ -539,6 +576,14 @@ mod tests {
             ),
             Status::Unsupported("implicit cast text to int".into()),
             "only an integer under T is compared"
+        );
+        let r = result(vec![TypeName::Date], vec![]);
+        assert!(
+            matches!(
+                compare(&record(&[TypeLetter::Integer], SortMode::NoSort, ""), 8, &r),
+                Status::Fail { .. }
+            ),
+            "unexpected temporal type under query I must fail, not downgrade to unsupported"
         );
     }
 

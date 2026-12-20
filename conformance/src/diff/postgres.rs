@@ -305,6 +305,8 @@ pub enum SqlemmaOutcome {
         rewritten: bool,
     },
     Error(String),
+    /// An internal frontend/runner/protocol failure (never equivalent to a SQL runtime error).
+    InternalFail(String),
     Unsupported(String),
 }
 
@@ -315,6 +317,8 @@ pub enum MismatchKind {
     ErrorFreeSoundnessViolation,
     /// `exec(normalize(P))` diverged from `exec(P)` (bag inequality or error mismatch).
     RewriteDivergence,
+    /// `sqlemma-run` returned an internal protocol/elaborator failure rather than a SQL error.
+    SqlemmaInternalFail,
     /// Both returned rows, but the values or row counts differed.
     ValueMismatch,
     /// `sqlemma` raised an error while PostgreSQL succeeded.
@@ -328,11 +332,30 @@ impl fmt::Display for MismatchKind {
         match self {
             Self::ErrorFreeSoundnessViolation => write!(f, "ERROR-FREE SOUNDNESS VIOLATION"),
             Self::RewriteDivergence => write!(f, "REWRITE DIVERGENCE"),
+            Self::SqlemmaInternalFail => write!(f, "SQLEMMA INTERNAL FAIL"),
             Self::ValueMismatch => write!(f, "VALUE MISMATCH"),
             Self::SqlemmaErrorPgOk => write!(f, "SQLEMMA ERROR / PG OK"),
             Self::SqlemmaOkPgError => write!(f, "SQLEMMA OK / PG ERROR"),
         }
     }
+}
+
+/// Whether an `EngineError::Fail(msg)` from `sqlemma-run` indicates an internal protocol,
+/// schema, or elaborator invariant failure (rather than a SQL literal/type/arity rejection
+/// that PostgreSQL also raises).
+#[must_use]
+pub(super) fn is_internal_runner_fail(msg: &str) -> bool {
+    msg.starts_with("malformed request:")
+        || msg.starts_with("internal:")
+        || msg.starts_with("unknown type name ")
+        || msg.starts_with("unknown operator ")
+        || msg.starts_with("unknown aggregate ")
+        || msg.starts_with("unknown table ")
+        || msg.starts_with("schema length mismatch")
+        || msg.starts_with("row count mismatch in VALUES")
+        || msg.starts_with("simpleCase ")
+        || msg.contains(" is out of range")
+        || msg.starts_with("expected ")
 }
 
 /// One recorded discrepancy from a differential run.
@@ -485,7 +508,13 @@ fn eval_sqlemma_with_norm(
         },
         Err(EngineError::RuntimeError) => SqlemmaOutcome::Error("runtime error".into()),
         Err(EngineError::Unsupported(r)) => SqlemmaOutcome::Unsupported(r),
-        Err(EngineError::Fail(msg)) => SqlemmaOutcome::Error(msg),
+        Err(EngineError::Fail(msg)) => {
+            if is_internal_runner_fail(&msg) {
+                SqlemmaOutcome::InternalFail(msg)
+            } else {
+                SqlemmaOutcome::Error(msg)
+            }
+        }
         Err(EngineError::TooLarge) => SqlemmaOutcome::Unsupported("resource limit".into()),
         Err(other) => return Err(DiffPgError::Runner(other)),
     };
@@ -503,7 +532,11 @@ fn eval_sqlemma_with_norm(
             NormEval::Done(SqlemmaOutcome::Error("runtime error".into()))
         }
         Err(EngineError::Unsupported(r)) => NormEval::Done(SqlemmaOutcome::Unsupported(r)),
-        Err(EngineError::Fail(msg)) => NormEval::Done(SqlemmaOutcome::Error(msg)),
+        Err(EngineError::Fail(msg)) => NormEval::Done(if is_internal_runner_fail(&msg) {
+            SqlemmaOutcome::InternalFail(msg)
+        } else {
+            SqlemmaOutcome::Error(msg)
+        }),
         Err(EngineError::TooLarge) => NormEval::TooLarge,
         Err(other) => return Err(DiffPgError::Runner(other)),
     };
@@ -776,6 +809,12 @@ pub(super) fn result_sets_match(
 fn compare_outcomes(case: &DiffCase, sq: &SqlemmaOutcome, pg: &PgOutcome) -> Option<DiffMismatch> {
     match (sq, pg) {
         (SqlemmaOutcome::Unsupported(_), _) => None,
+        (SqlemmaOutcome::InternalFail(err), _) => Some(DiffMismatch {
+            case: case.clone(),
+            kind: MismatchKind::SqlemmaInternalFail,
+            sqlemma: err.clone(),
+            postgres: format!("{pg:?}"),
+        }),
         (SqlemmaOutcome::Error(_), PgOutcome::Error(_)) => {
             if case.expect_error_free {
                 Some(DiffMismatch {
@@ -853,7 +892,9 @@ pub fn run_cases<O: PgOracle>(
                     report.unexpected_not_error_free.push(case.name.clone());
                 }
             }
-            SqlemmaOutcome::Error(_) | SqlemmaOutcome::Unsupported(_) => {}
+            SqlemmaOutcome::Error(_)
+            | SqlemmaOutcome::InternalFail(_)
+            | SqlemmaOutcome::Unsupported(_) => {}
         }
         let pg = oracle.run_case(case)?;
         let orig_mismatch = compare_outcomes(case, &sq, &pg);
@@ -1345,5 +1386,24 @@ mod tests {
         assert!(floats_match(-0.0, 1e-6, "0.0"));
         assert!(floats_match(1.0e-20, 1e-6, "1.0000001e-20"));
         assert!(floats_match(100.0, 1e-6, "100.00001"));
+    }
+
+    #[test]
+    fn internal_fail_is_never_counted_as_pass_against_pg_error() {
+        let c = case("internal_fail", &[], "SELECT 1 / 0", false);
+        let sq = SqlemmaOutcome::InternalFail("column 0.9 is out of range".into());
+        let pg = PgOutcome::Error("ERROR: division by zero".into());
+        let m = compare_outcomes(&c, &sq, &pg).expect("internal fail must not match PG error");
+        assert_eq!(m.kind, MismatchKind::SqlemmaInternalFail);
+
+        assert!(is_internal_runner_fail("malformed request: unexpected key"));
+        assert!(is_internal_runner_fail("column 0.3 is out of range"));
+        assert!(is_internal_runner_fail("unknown operator foo/2"));
+        assert!(!is_internal_runner_fail(
+            "invalid date literal '2020-02-30'"
+        ));
+        assert!(!is_internal_runner_fail(
+            "a scalar subquery returns 2 columns"
+        ));
     }
 }

@@ -109,6 +109,10 @@ fn downcast_array<'a, T: 'static>(
     })
 }
 
+// DataFusion's `AggregateExec` / `RowConverter` normalizes `-0.0` to `+0.0` when reconstructing
+// `DISTINCT` / `GROUP BY` float keys (even for singleton key classes), whereas `sqlemma`'s
+// `distinct` selects an element from the input bag (`-0.0`). Canonicalize `-0.0` to `0` here
+// while keeping signed-zero arithmetic observable through expressions like `1.0 / f64`.
 fn format_f32_canonical(v: f32) -> String {
     if v.is_nan() {
         "f32:NaN".to_owned()

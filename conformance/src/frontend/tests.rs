@@ -3080,3 +3080,31 @@ fn varchar_and_char_reject_zero_and_excessive_lengths() {
         );
     }
 }
+
+#[test]
+fn drop_index_refuses_unmodeled_modifiers() {
+    let cat = catalog();
+    for sql in ["DROP INDEX idx CASCADE", "DROP INDEX idx RESTRICT"] {
+        let stmt = parse_statement(sql).unwrap();
+        let planned = plan_statement(&cat, &stmt);
+        assert!(
+            matches!(
+                planned.action,
+                Action::Skip {
+                    reject: Reject::Unsupported(ref r),
+                    ..
+                } if r == "drop index options"
+            ),
+            "expected drop index options unsupported for {sql}, got {:?}",
+            planned.action
+        );
+    }
+    let plain = parse_statement("DROP INDEX IF EXISTS idx").unwrap();
+    assert!(matches!(
+        plan_statement(&cat, &plain).action,
+        Action::Apply {
+            edit: Edit::Nothing,
+            ..
+        }
+    ));
+}

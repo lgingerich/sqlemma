@@ -105,6 +105,8 @@ pub enum RegressFindingKind {
     ErrorFreeViolation,
     /// `exec(normalize(P))` diverged from `exec(P)` (bag inequality or error mismatch).
     RewriteDivergence,
+    /// `sqlemma-run` returned an internal protocol/elaborator failure rather than a SQL error.
+    SqlemmaInternalFail,
     /// Both returned rows, but the values or row counts differed.
     RowMismatch,
     /// Both returned the same multiset of rows on an `ORDER BY` query, but in a different order
@@ -121,6 +123,7 @@ impl fmt::Display for RegressFindingKind {
         match self {
             Self::ErrorFreeViolation => write!(f, "ERROR-FREE VIOLATION"),
             Self::RewriteDivergence => write!(f, "REWRITE DIVERGENCE"),
+            Self::SqlemmaInternalFail => write!(f, "SQLEMMA INTERNAL FAIL"),
             Self::RowMismatch => write!(f, "ROW MISMATCH"),
             Self::OrderMismatch => write!(f, "ORDER MISMATCH"),
             Self::SqlemmaErrPgOk => write!(f, "SQLEMMA ERR / PG OK"),
@@ -1711,10 +1714,19 @@ fn handle_copy_stdin(
     Ok(())
 }
 
+/// Outcome of evaluating the original plan on `sqlemma-run` during regression replay.
+#[derive(Debug)]
+enum SqRegress {
+    Rows(crate::protocol::ResultSet),
+    SqlErr(String),
+    InternalFail(String),
+}
+
 /// Outcome of evaluating the normalized plan on `sqlemma-run` during `--rewrite` replay.
 enum NormRegress {
     Rows(crate::protocol::ResultSet),
-    Err(String),
+    SqlErr(String),
+    InternalFail(String),
     TooLarge,
 }
 
@@ -1737,7 +1749,7 @@ fn eval_and_compare_query(
     report: &mut RegressReport,
 ) -> Result<(), DiffPgError> {
     let sq = match runner.query(raw_query) {
-        Ok(res) => Ok(res),
+        Ok(res) => SqRegress::Rows(res),
         Err(EngineError::Unsupported(reason)) => {
             record_unsupported(report, reason);
             return Ok(());
@@ -1746,8 +1758,14 @@ fn eval_and_compare_query(
             record_unsupported(report, "resource limit".to_owned());
             return Ok(());
         }
-        Err(EngineError::RuntimeError) => Err("runtime error".to_owned()),
-        Err(EngineError::Fail(msg)) => Err(msg),
+        Err(EngineError::RuntimeError) => SqRegress::SqlErr("runtime error".to_owned()),
+        Err(EngineError::Fail(msg)) => {
+            if super::postgres::is_internal_runner_fail(&msg) {
+                SqRegress::InternalFail(msg)
+            } else {
+                SqRegress::SqlErr(msg)
+            }
+        }
         Err(other) => return Err(DiffPgError::Runner(other)),
     };
 
@@ -1755,10 +1773,16 @@ fn eval_and_compare_query(
         Some(match runner.query_normalized(raw_query) {
             Ok(res) => NormRegress::Rows(res),
             Err(EngineError::TooLarge) => NormRegress::TooLarge,
-            Err(EngineError::RuntimeError) => NormRegress::Err("runtime error".to_owned()),
-            Err(EngineError::Fail(msg)) => NormRegress::Err(msg),
+            Err(EngineError::RuntimeError) => NormRegress::SqlErr("runtime error".to_owned()),
+            Err(EngineError::Fail(msg)) => {
+                if super::postgres::is_internal_runner_fail(&msg) {
+                    NormRegress::InternalFail(msg)
+                } else {
+                    NormRegress::SqlErr(msg)
+                }
+            }
             Err(EngineError::Unsupported(r)) => {
-                NormRegress::Err(format!("unsupported after normalize: {r}"))
+                NormRegress::InternalFail(format!("unsupported after normalize: {r}"))
             }
             Err(other) => return Err(DiffPgError::Runner(other)),
         })
@@ -1772,8 +1796,19 @@ fn eval_and_compare_query(
     let mut failed = false;
     let mut orig_ef_violation = false;
     match (&sq, &pg) {
-        (Err(_), PgOutcome::Error(_)) => {}
-        (Err(sq_err), PgOutcome::Rows(pg_rows)) => {
+        (SqRegress::InternalFail(msg), _) => {
+            failed = true;
+            report.findings.push(RegressFinding {
+                file: file_name.to_owned(),
+                index: query_idx,
+                kind: RegressFindingKind::SqlemmaInternalFail,
+                sql: sql.to_owned(),
+                sqlemma: msg.clone(),
+                postgres: format!("{pg:?}"),
+            });
+        }
+        (SqRegress::SqlErr(_), PgOutcome::Error(_)) => {}
+        (SqRegress::SqlErr(sq_err), PgOutcome::Rows(pg_rows)) => {
             failed = true;
             report.findings.push(RegressFinding {
                 file: file_name.to_owned(),
@@ -1784,7 +1819,7 @@ fn eval_and_compare_query(
                 postgres: format!("{pg_rows:?}"),
             });
         }
-        (Ok(res), PgOutcome::Error(pg_err)) => {
+        (SqRegress::Rows(res), PgOutcome::Error(pg_err)) => {
             failed = true;
             if res.error_free {
                 orig_ef_violation = true;
@@ -1808,7 +1843,7 @@ fn eval_and_compare_query(
                 });
             }
         }
-        (Ok(res), PgOutcome::Rows(pg_rows)) => {
+        (SqRegress::Rows(res), PgOutcome::Rows(pg_rows)) => {
             if res.error_free {
                 report.error_free_count += 1;
             }
@@ -1840,7 +1875,7 @@ fn eval_and_compare_query(
                 }
                 let bag_same = matches!(
                     &sq,
-                    Ok(res) if res.types == res_norm.types && rows_bag_equal(&res.rows, &res_norm.rows)
+                    SqRegress::Rows(res) if res.types == res_norm.types && rows_bag_equal(&res.rows, &res_norm.rows)
                 );
                 if bag_same {
                     match &pg {
@@ -1893,8 +1928,8 @@ fn eval_and_compare_query(
                     });
                 }
             }
-            NormRegress::Err(norm_err) => {
-                if sq.is_ok() {
+            NormRegress::SqlErr(norm_err) => {
+                if !matches!(sq, SqRegress::SqlErr(_)) {
                     failed = true;
                     report.findings.push(RegressFinding {
                         file: file_name.to_owned(),
@@ -1905,6 +1940,17 @@ fn eval_and_compare_query(
                         postgres: format!("{pg:?}"),
                     });
                 }
+            }
+            NormRegress::InternalFail(norm_err) => {
+                failed = true;
+                report.findings.push(RegressFinding {
+                    file: file_name.to_owned(),
+                    index: query_idx,
+                    kind: RegressFindingKind::SqlemmaInternalFail,
+                    sql: sql.to_owned(),
+                    sqlemma: format!("orig={sq:?} norm_internal_fail={norm_err}"),
+                    postgres: format!("{pg:?}"),
+                });
             }
         }
     }
@@ -1945,6 +1991,11 @@ pub fn format_report(suite: DiffSuite, report: &RegressReport, rewrite: bool) ->
         );
     }
     let _ = writeln!(out, "unsupported          {}", report.unsupported);
+    let _ = writeln!(
+        out,
+        "internal_fail        {}",
+        report.count_kind(RegressFindingKind::SqlemmaInternalFail)
+    );
     let _ = writeln!(
         out,
         "error_free_violation {}",

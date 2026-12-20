@@ -386,11 +386,13 @@ def attachWinCol {s : Schema D} {ret : D.Ty}
     List (Option (D.Val ret)) :=
   indexed.map fun (idx, _) => (vals.find? (·.1 == idx)).elim none Prod.snd
 
-/-- An uninterpreted scalar operator / UDF (`SPEC.md` §4.2, §6.1).
+/-- An uninterpreted pure (side-effect-free) scalar operator / UDF (`SPEC.md` §4.2, §6.1).
 `args` and `ret` fix its type signature; `name` and `payload` identify it
 (opaque to the core); the Boolean flags declare semantic properties that every
 `Model` must respect (`Model.interpOp_errorFree`, `Model.interpOp_strict`,
-`Model.interpOp_deterministic`). -/
+`Model.interpOp_deterministic`). Callers with stateful/side-effectful functions
+must either exclude them from `sqlemma` or mark `errorFree := false,
+deterministic := false` and optimize only at `Guarantee.equiv`. -/
 structure OpaqueOp (D : Dialect) (args : Schema D) (ret : D.Ty) where
   name          : String
   payload       : String := ""
@@ -399,11 +401,13 @@ structure OpaqueOp (D : Dialect) (args : Schema D) (ret : D.Ty) where
   deterministic : Bool   := false
   deriving DecidableEq, Repr
 
-/-- An uninterpreted relational operator (`SPEC.md` §4.2, §6.1).
+/-- An uninterpreted pure (side-effect-free) relational operator (`SPEC.md` §4.2, §6.1).
 `ins` and `out` fix its input and output schemas; `name` and `payload` identify
 it (opaque to the core); the Boolean flags declare semantic properties that
 every `Model` must respect (`Model.interpPlan_errorFree`,
-`Model.interpPlan_deterministic`). -/
+`Model.interpPlan_deterministic`). Callers with stateful/side-effectful operators
+(such as DML) must either exclude them from `sqlemma` or mark `errorFree := false,
+deterministic := false` and optimize only at `Guarantee.equiv`. -/
 structure OpaquePlan (D : Dialect) (ins : List (Schema D)) (out : Schema D) where
   name          : String
   payload       : String := ""

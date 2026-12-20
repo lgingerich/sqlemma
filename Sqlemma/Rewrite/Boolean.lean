@@ -182,14 +182,19 @@ def isNullNotNull : ExprRule D
 
 /-! ## Idempotence (M4.1) -/
 
-/-- `a AND a → a`. Certifies `.equiv` (`andSelf_sound`). -/
+/-- `a AND a → a` when `a` is statically deterministic. Certifies `.equiv`
+(`andSelf_sound`). Requiring `a.deterministic` prevents collapsing volatile SQL
+expressions (such as `random() > 0.5 AND random() > 0.5`) whose runtime
+distributions or state differ from a single evaluation. -/
 def andSelf : ExprRule D
-  | _, _, .and a b => if a = b then some (a, .equiv) else none
+  | _, _, .and a b => if a = b && a.deterministic then some (a, .equiv) else none
   | _, _, _ => none
 
-/-- `a OR a → a`. Certifies `.equiv` (`orSelf_sound`). -/
+/-- `a OR a → a` when `a` is statically deterministic. Certifies `.equiv`
+(`orSelf_sound`). Requiring `a.deterministic` prevents collapsing volatile SQL
+expressions. -/
 def orSelf : ExprRule D
-  | _, _, .or a b => if a = b then some (a, .equiv) else none
+  | _, _, .or a b => if a = b && a.deterministic then some (a, .equiv) else none
   | _, _, _ => none
 
 /-- `CASE WHEN c THEN a ELSE a END → a`. Certifies `.equiv` when `c` is
@@ -199,9 +204,11 @@ def iteSelf : ExprRule D
     if a = b then some (a, if c.errorFree then .equiv else .refinesRemoveErr) else none
   | _, _, _ => none
 
-/-- `COALESCE(a, a) → a`. Certifies `.equiv` (`coalesceSelf_sound`). -/
+/-- `COALESCE(a, a) → a` when `a` is statically deterministic. Certifies `.equiv`
+(`coalesceSelf_sound`). Requiring `a.deterministic` prevents collapsing volatile
+SQL expressions. -/
 def coalesceSelf : ExprRule D
-  | _, _, .coalesce a b => if a = b then some (a, .equiv) else none
+  | _, _, .coalesce a b => if a = b && a.deterministic then some (a, .equiv) else none
   | _, _, _ => none
 
 /-- `CASE WHEN x IS NULL THEN y ELSE x END → COALESCE(x, y)` and

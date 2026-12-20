@@ -627,8 +627,9 @@ theorem andSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {
     Expr.Rel g C e e' := by
   unfold andSelf at h
   split at h
-  · obtain ⟨hab, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    subst hab
+  · obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+    obtain ⟨rfl, _⟩ := hcond
     exact Expr.and_self _
   · cases h
 
@@ -638,8 +639,9 @@ theorem orSelf_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D} {t
     Expr.Rel g C e e' := by
   unfold orSelf at h
   split at h
-  · obtain ⟨hab, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    subst hab
+  · obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+    obtain ⟨rfl, _⟩ := hcond
     exact Expr.or_self _
   · cases h
 
@@ -665,8 +667,9 @@ theorem coalesceSelf_sound {C : List (Constraint D)} {Γ : Ctx D} {t : D.Ty}
     Expr.Rel g C e e' := by
   unfold coalesceSelf at h
   split at h
-  · obtain ⟨hab, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
-    subst hab
+  · obtain ⟨hcond, ⟨⟩⟩ := Option.ite_none_right_eq_some.mp h
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at hcond
+    obtain ⟨rfl, _⟩ := hcond
     exact Expr.coalesce_self _
   · cases h
 

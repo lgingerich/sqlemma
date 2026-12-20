@@ -55,6 +55,11 @@ private def invIsOne : Expr P [.row [.int]] P.boolTy :=
 #guard orSelf (.or isOne isTwo) = none
 #guard coalesceSelf (.coalesce isOne isOne) = some (isOne, .equiv)
 #guard coalesceSelf (.coalesce isOne isTwo) = none
+private def volatileBool : Expr P [.row [.int]] .bool :=
+  .opaqueOp { name := "volatile_bool", errorFree := true, deterministic := false } .nil
+#guard andSelf (.and volatileBool volatileBool) = none
+#guard orSelf (.or volatileBool volatileBool) = none
+#guard coalesceSelf (.coalesce volatileBool volatileBool) = none
 #guard iteSelf (.ite isOne isTwo isTwo) = some (isTwo, .equiv)
 #guard iteSelf (.ite invIsOne isTwo isTwo) = some (isTwo, .refinesRemoveErr)
 #guard iteSelf (.ite isOne isOne isTwo) = none

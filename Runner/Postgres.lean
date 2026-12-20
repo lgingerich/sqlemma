@@ -344,6 +344,14 @@ def explicitCast (t u : Ty) : Option (Op [t] u) :=
     | .text, .date => some .textToDate
     | _, _ => none
 
+/-- Assignment (`INSERT`) casts of `Postgres`: `explicitCast` except `text → date`,
+which in PostgreSQL is explicit-only (`castcontext = 'e'` in `pg_cast`, never an
+assignment cast). -/
+def assignCast (t u : Ty) : Option (Op [t] u) :=
+  match t, u with
+  | .text, .date => none
+  | t, u => explicitCast t u
+
 /-- Resolve untyped string literals (`text`) to `bpchar`, `date`, `time`, or `timestamp` when required
 by context (matching PostgreSQL's `unknown` literal resolution, manual §10.1–§10.5). -/
 def coerceLit : (t u : Ty) → Val t → Option (ElabM (Val u))
@@ -363,6 +371,11 @@ def canCoerceUnknown : Ty → Ty → Bool
 def castNumeric (p s : Nat) : ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
   if 1 ≤ p && s ≤ p && p ≤ 1000 then pure ⟨[.numeric], .numeric, .castNumeric p s⟩
   else throw (.fail s!"invalid castNumeric parameters ({p}, {s})")
+
+/-- Resolve a `CHAR(n)` assignment typmod cast operation (PostgreSQL `MaxAttrSize` = 10 MiB). -/
+def padBpchar (n : Nat) : ElabM ((args : List Ty) × (ret : Ty) × Op args ret) :=
+  if n ≤ 10485760 then pure ⟨[.bpchar], .bpchar, .padBpchar n⟩
+  else throw (.fail s!"invalid padBpchar length ({n})")
 
 /-- Numeric promotion rank (`int2 < int4 < int < numeric < float4 < real`), or `none` for
 non-numeric types. -/
@@ -470,12 +483,17 @@ def resolveOp (name : String) (args : List (Option Ty)) :
   | "add", [some .time, some .date] => pure ⟨_, _, .timeAddDate⟩
   | "add", [some .time, some .interval] => pure ⟨_, _, .timeAddInterval⟩
   | "add", [some .interval, some .time] => pure ⟨_, _, .intervalAddTime⟩
-  | "add", [some .timestamp, some .interval] => pure ⟨_, _, .timestampAddInterval⟩
-  | "add", [some .timestamptz, some .interval] => pure ⟨_, _, .timestamptzAddInterval⟩
-  | "add", [some .interval, some .timestamptz] => pure ⟨_, _, .intervalAddTimestamptz⟩
+  | "add", [some .timestamp, some .interval] | "add", [some .timestamp, none] =>
+    pure ⟨_, _, .timestampAddInterval⟩
+  | "add", [some .timestamptz, some .interval] | "add", [some .timestamptz, none] =>
+    pure ⟨_, _, .timestamptzAddInterval⟩
+  | "add", [some .interval, some .timestamptz] | "add", [none, some .timestamptz] =>
+    pure ⟨_, _, .intervalAddTimestamptz⟩
   | "add", [some .date, some .int4] | "add", [some .date, some .int2] =>
     pure ⟨_, _, .dateAddInt4⟩
-  | "add", [some .interval, some .interval] => pure ⟨_, _, .addInterval⟩
+  | "add", [some .interval, some .interval]
+  | "add", [some .interval, none] | "add", [none, some .interval] =>
+    pure ⟨_, _, .addInterval⟩
   | "add", [_, _] => do
     match ← arithTy args with
     | .int2 => pure ⟨_, _, .add2⟩
@@ -486,15 +504,20 @@ def resolveOp (name : String) (args : List (Option Ty)) :
     | .real => pure ⟨_, _, .addR⟩
     | _ => pure ⟨_, _, .add⟩
   | "sub", [some .date, some .interval] => pure ⟨_, _, .dateSubInterval⟩
-  | "sub", [some .time, some .time] => pure ⟨_, _, .timeSubTime⟩
+  | "sub", [some .time, some .time]
+  | "sub", [some .time, none] | "sub", [none, some .time] => pure ⟨_, _, .timeSubTime⟩
   | "sub", [some .time, some .interval] => pure ⟨_, _, .timeSubInterval⟩
   | "sub", [some .timestamp, some .interval] => pure ⟨_, _, .timestampSubInterval⟩
   | "sub", [some .timestamptz, some .interval] => pure ⟨_, _, .timestamptzSubInterval⟩
-  | "sub", [some .timestamptz, some .timestamptz] => pure ⟨_, _, .timestamptzSub⟩
+  | "sub", [some .timestamptz, some .timestamptz]
+  | "sub", [some .timestamptz, none] | "sub", [none, some .timestamptz] =>
+    pure ⟨_, _, .timestamptzSub⟩
   | "sub", [some .date, some .int4] | "sub", [some .date, some .int2] =>
     pure ⟨_, _, .dateSubInt4⟩
   | "sub", [some .date, some .date] => pure ⟨_, _, .dateSubDate⟩
-  | "sub", [some .interval, some .interval] => pure ⟨_, _, .subInterval⟩
+  | "sub", [some .interval, some .interval]
+  | "sub", [some .interval, none] | "sub", [none, some .interval] =>
+    pure ⟨_, _, .subInterval⟩
   | "sub", [_, _] => do
     match ← arithTy args with
     | .int2 => pure ⟨_, _, .sub2⟩
@@ -604,7 +627,9 @@ def resolveOpaqueFn (fn : String) (args : List (Option Ty)) (expected : Option T
   | "strpos", [_, _] => mkPure [.text, .text] .int4
   | "ascii", [_] | "octet_length", [_] | "bit_length", [_] => mkPure [.text] .int4
   | "date_trunc", [_, some .timestamp] => mkPure [.text, .timestamp] .timestamp
-  | "date_trunc", [_, some .date] => mkPure [.text, .timestamp] .timestamp
+  | "date_trunc", [_, some .timestamptz] => mkPure [.text, .timestamptz] .timestamptz
+  | "date_trunc", [_, some .date] => mkPure [.text, .timestamptz] .timestamptz
+  | "date_trunc", [_, some .interval] => mkPure [.text, .interval] .interval
   | "to_char", [some t, _] => mkPure [t, .text] .text
   | _, _ =>
     let ts := args.map fun o => o.getD .text
@@ -689,9 +714,11 @@ def postgres : FrontEnd Sqlemma.Postgres where
   lit := Postgres.lit
   promote := Postgres.promote
   explicitCast := Postgres.explicitCast
+  assignCast := Postgres.assignCast
   coerceLit := Postgres.coerceLit
   canCoerceUnknown := Postgres.canCoerceUnknown
   castNumeric := Postgres.castNumeric
+  padBpchar := Postgres.padBpchar
   cmpCommon := Postgres.cmpCommon
   resolveOp := Postgres.resolveOp
   resolveFn := Postgres.resolveFn

@@ -1,5 +1,6 @@
 import Runner.Handler
 import Runner.Postgres
+import Sqlemma.Core.Eq
 import Sqlemma.Rewrite.Join
 
 /-!
@@ -34,6 +35,8 @@ def real (s : String) : Json := lit "real" s
 def cast (e : Json) (ty : String) : Json := json% {"cast": {"expr": $(e), "ty": $(ty)}}
 def castNumeric (e : Json) (p s : Nat) : Json :=
   json% {"castNumeric": {"expr": $(e), "precision": $(p), "scale": $(s)}}
+def padBpchar (e : Json) (n : Nat) : Json :=
+  json% {"padBpchar": {"expr": $(e), "len": $(n)}}
 def nullIf (l r : Json) : Json := json% {"nullIf": {"left": $(l), "right": $(r)}}
 def simpleCase (op : Json) (whens : List (Json × Json)) (els : Json) : Json :=
   let ws : List Json := whens.map fun (w, t) => Json.arr #[w, t]
@@ -216,7 +219,7 @@ The harness checks it when it starts a runner (`conformance/src/runner.rs`); it
 changes with any message shape, on both sides. -/
 
 #guard parseRequest r#"{"op":"hello"}"# matches .ok .hello
-#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":23}}"#
+#guard answer r#"{"op":"hello"}"# = r#"{"hello":{"protocol":24}}"#
 -- It changes nothing.
 #guard last (setup ++ [r#"{"op":"hello"}"#, query (scan "t") 1])
   = r#"{"rows":{"errorFree":true,"rows":[[1],[null],[3],[1]],"types":["int"]}}"#
@@ -1359,5 +1362,102 @@ private def equivVerdictOf (resp : String) : Option String :=
   = unsupported "untyped NULL"
 #guard answer (query (aggregate (values 1 [[nul]]) none [aggCall "min" [0], aggCall "count" [0]]) 2)
   = unsupported "untyped NULL"
+
+/-! ### Wave 5B regression tests -/
+
+-- `padBpchar`: pads shorter strings, strips excess trailing spaces, passes NULL, and raises a SQL
+-- runtime error when non-space characters exceed `len`.
+#guard answer (query (select [padBpchar (cast (txt "ab") "bpchar") 4, padBpchar (cast (txt "ab    ") "bpchar") 4, padBpchar (cast nul "bpchar") 4]) 3)
+  = r#"{"rows":{"errorFree":false,"rows":[["ab  ","ab  ",null]],"types":["bpchar","bpchar","bpchar"]}}"#
+#guard answer (query (select [padBpchar (cast (txt "abcde") "bpchar") 3]) 1)
+  = r#"{"error":null}"#
+
+-- `assignCast`: `INSERT INTO d_tbl(d) SELECT txt_col FROM s` rejects `text → date` (explicit-only
+-- in PostgreSQL), whereas `VALUES ('2020-01-01')` and explicit `CAST(txt_col AS date)` succeed.
+#guard last [create "s" ["text"], create "d_tbl" ["date"],
+    insert "d_tbl" [0] (scan "s") 1]
+  = unsupported "implicit cast text to date"
+#guard last [create "d_tbl" ["date"],
+    insert "d_tbl" [0] (values 1 [[txt "2020-01-01"]]) 1,
+    query (scan "d_tbl") 1]
+  = r#"{"rows":{"errorFree":true,"rows":[[{"date":"2020-01-01"}]],"types":["date"]}}"#
+
+-- `sharedPair` `isUnknownLit` propagation: `COALESCE('2020-01-01', NULL)` and
+-- `CASE WHEN true THEN '2020-01-01' ELSE '2020-01-02' END` resolve to `date` when compared with `DATE`.
+#guard answer (query (select [bin "eq" (bin "coalesce" (txt "2020-01-01") nul) (date "2020-01-01")]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[true]],"types":["bool"]}}"#
+#guard answer (query (select [bin "eq" (ite (bool true) (txt "2020-01-01") (txt "2020-01-02")) (date "2020-01-01")]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[true]],"types":["bool"]}}"#
+#guard answer (query (select [op "lt" [bin "coalesce" (txt "2020-01-01") nul, date "2020-01-02"]]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[true]],"types":["bool"]}}"#
+
+-- Unambiguous PostgreSQL `temporal ± NULL` overloads.
+#guard answer (query (select [op "add" [timestamp "2020-01-01 00:00:00", nul]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[null]],"types":["timestamp"]}}"#
+#guard answer (query (select [op "add" [timestamptz "2020-01-01 00:00:00+00", nul]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[null]],"types":["timestamptz"]}}"#
+#guard answer (query (select [op "add" [nul, timestamptz "2020-01-01 00:00:00+00"]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[null]],"types":["timestamptz"]}}"#
+#guard answer (query (select [op "sub" [timestamptz "2020-01-01 00:00:00+00", nul]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[null]],"types":["interval"]}}"#
+#guard answer (query (select [op "add" [interval 0 1 0, nul]]) 1)
+  = r#"{"rows":{"errorFree":false,"rows":[[null]],"types":["interval"]}}"#
+#guard answer (query (select [op "sub" [time "12:00:00", nul]]) 1)
+  = r#"{"rows":{"errorFree":true,"rows":[[null]],"types":["interval"]}}"#
+
+-- `date_trunc` on `date` returns `timestamptz` (matching PostgreSQL's preferred datetime type).
+#guard equivVerdictOf (last [create "t" ["date", "timestamptz"],
+    checkEquivReq
+      (rawQuery (project (scan "t") [call "date_trunc" [txt "month", col 0]]) 1)
+      (rawQuery (project (scan "t") [call "date_trunc" [txt "month", cast (col 0) "timestamptz"]]) 1)])
+  = some "equal"
+
+-- Non-deterministic opaque UDFs are rejected in duplicating desugarings (`NULLIF`, multi-branch
+-- `simpleCase`, multi-item `IN`), while deterministic expressions still elaborate.
+#guard last [create "t" ["int"],
+    checkEquivReq
+      (rawQuery (project (scan "t") [nullIf (call "my_volatile_udf" [col 0]) (txt "a")]) 1)
+      (rawQuery (project (scan "t") [nullIf (call "my_volatile_udf" [col 0]) (txt "a")]) 1)]
+  = unsupported "non-deterministic NULLIF operand"
+#guard last [create "t" ["int"],
+    checkEquivReq
+      (rawQuery (project (scan "t") [simpleCase (call "my_volatile_udf" [col 0]) [(txt "a", int 1), (txt "b", int 2)] (int 3)]) 1)
+      (rawQuery (project (scan "t") [simpleCase (call "my_volatile_udf" [col 0]) [(txt "a", int 1), (txt "b", int 2)] (int 3)]) 1)]
+  = unsupported "non-deterministic simple CASE operand"
+#guard last [create "t" ["int"],
+    checkEquivReq
+      (rawQuery (project (scan "t") [inList (call "my_volatile_udf" [col 0]) [txt "a", txt "b"]]) 1)
+      (rawQuery (project (scan "t") [inList (call "my_volatile_udf" [col 0]) [txt "a", txt "b"]]) 1)]
+  = unsupported "non-deterministic IN operand"
+#guard answer (query (select [simpleCase (op "div" [int 1, int 0]) [] (int 42)]) 1)
+  = unsupported "fallible or diverging simple CASE operand with no WHEN clauses"
+
+-- `Runner/Bound.lean`: recursive CTE self-join bound accounts for `defaultRecFuel`, triggering `tooLarge`.
+#guard (let r := letRec true (values 1 [[int 1]]) (project (relRef 0) [op "add" [col 0, int 1]])
+          (join "inner" (relRef 0) (relRef 0) (bool true))
+        (handleLine postgres wireProbes 10000 [] (query r 2)).2)
+  = r#"{"tooLarge":1002001}"#
+
+-- Ordered `checkEquiv` compacts unreferenced columns in `full` before comparing.
+#guard equivVerdictOf (last [create "t" ["int", "text", "int"],
+    checkEquivReq
+      (rawQuery (project (scan "t") [col 0]) 1 [key 0 false false] (some 5) 0)
+      (rawQuery (scan "t") 1 [key 0 false false] (some 5) 0)])
+  = some "equal"
+#guard equivVerdictOf (last [create "t" ["int", "text", "int"],
+    checkEquivReq
+      (rawQuery (project (scan "t") [col 0, col 2]) 1 [key 1 false false] none 0)
+      (rawQuery (scan "t") 1 [key 2 false false] none 0)])
+  = some "equal"
+
+-- `Expr.hoist` does not eagerly hoist subqueries inside untaken `ite`/`coalesce` branches.
+#guard
+  let tbl : Table Sqlemma.Postgres := ⟨"t", [Sqlemma.Postgres.Ty.int]⟩
+  let sub : Plan Sqlemma.Postgres [.row [Sqlemma.Postgres.Ty.int]] [Sqlemma.Postgres.Ty.int] :=
+    .scan tbl
+  let e : Expr Sqlemma.Postgres [.row [Sqlemma.Postgres.Ty.int]] Sqlemma.Postgres.Ty.int :=
+    .ite (.lit (some false)) (.scalar .anyRow sub) (.lit (some (0 : Int64)))
+  let db : DB Sqlemma.Postgres := { rows := fun _ => [] }
+  Expr.beq (Expr.hoist ({} : Sqlemma.Postgres.Env) db .nil e) e = true
 
 end Sqlemma.Tests.Runner

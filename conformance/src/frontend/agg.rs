@@ -270,7 +270,6 @@ impl AggBuilder {
         let mut ctx = ExprCtx {
             agg: Some(self),
             win: None,
-            order_aliases: &[],
         };
         expr_in(cat, &scope, &mut ctx, e)
     }
@@ -281,14 +280,12 @@ impl AggBuilder {
         &mut self,
         cat: &Catalog,
         win: &mut super::win::WinBuilder,
-        order_aliases: &[(Option<super::Name>, RawExpr)],
         e: &Expr,
     ) -> Result<RawExpr> {
         let scope = self.base_scope.clone();
         let mut ctx = ExprCtx {
             agg: Some(self),
             win: Some(win),
-            order_aliases,
         };
         expr_in(cat, &scope, &mut ctx, e)
     }

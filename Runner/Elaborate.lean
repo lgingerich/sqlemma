@@ -1,4 +1,5 @@
 import Runner.RawPlan
+import Sqlemma.Analyses.Static
 
 /-!
 # Elaboration: raw plans to the typed IR
@@ -98,10 +99,13 @@ structure FrontEnd (D : Dialect) where
   lit : (t : D.Ty) → Json → ElabM (D.Val t)
   promote : (t u : D.Ty) → Option (D.Op [t] u)
   explicitCast : (t u : D.Ty) → Option (D.Op [t] u)
+  assignCast : (t u : D.Ty) → Option (D.Op [t] u) := explicitCast
   coerceLit : (t u : D.Ty) → D.Val t → Option (ElabM (D.Val u)) := fun _ _ _ => none
   canCoerceUnknown : D.Ty → D.Ty → Bool := fun _ _ => false
   castNumeric : Nat → Nat → ElabM ((args : List D.Ty) × (ret : D.Ty) × D.Op args ret) :=
     fun _ _ => throw (.unsupported "castNumeric")
+  padBpchar : Nat → ElabM ((args : List D.Ty) × (ret : D.Ty) × D.Op args ret) :=
+    fun _ => throw (.unsupported "padBpchar")
   cmpCommon : D.Ty → D.Ty → Option D.Ty := fun _ _ => none
   resolveOp : Resolver D
   resolveFn : Resolver D
@@ -239,41 +243,90 @@ def unifyTypeHints (override : D.Ty → D.Ty → Option D.Ty := fun _ _ => none)
 /-- Two operands that must share a type (the branches of `ite` and `coalesce`, the
 sides of a comparison). Typed operands are widened to `override` (when provided) or
 `commonType` / `coerceLit`; an untyped-`NULL` operand takes the other's type; if both
-are untyped `NULL`s, `expected` types them (else `untypedNull` is raised). `elabA` and
-`elabB` are passed as functions so that the caller's recursion stays structural. -/
+are untyped `NULL`s, `expected` types them (else `untypedNull` is raised). Preserves
+`isUnknownLit` when every typed branch is an untyped string literal and resolves
+against `expected` or a concrete sibling by re-elaborating the unknown-literal side
+so nested `COALESCE`/`CASE` expressions adopt the target type. `elabA` and `elabB`
+are passed as functions so that the caller's recursion stays structural. -/
 def sharedPair {Γ : Ctx D} (elabA elabB : Option D.Ty → ElabM (TypedExpr D Γ))
     (expected : Option D.Ty)
     (override : D.Ty → D.Ty → Option D.Ty := fun _ _ => none) :
-    ElabM (Σ t, Expr D Γ t × Expr D Γ t) := do
+    ElabM (Σ t, Expr D Γ t × Expr D Γ t × Bool) := do
   match ← typed? (elabA none) with
   | some a =>
     match ← typed? (elabB none) with
     | some b =>
       if h : a.ty = b.ty then
-        return ⟨a.ty, a.expr, h ▸ b.expr⟩
+        if a.isUnknownLit && b.isUnknownLit then
+          match expected with
+          | some u =>
+            if a.ty ≠ u && fe.canCoerceUnknown a.ty u then
+              let a' ← coerce fe u (← elabA (some u))
+              let b' ← coerce fe u (← elabB (some u))
+              return ⟨u, a', b', false⟩
+            else
+              return ⟨a.ty, a.expr, h ▸ b.expr, true⟩
+          | none =>
+            return ⟨a.ty, a.expr, h ▸ b.expr, true⟩
+        else
+          return ⟨a.ty, a.expr, h ▸ b.expr, false⟩
+      else if !a.isUnknownLit && b.isUnknownLit && fe.canCoerceUnknown b.ty a.ty then
+        let b' ← coerce fe a.ty (← elabB (some a.ty))
+        return ⟨a.ty, a.expr, b', false⟩
+      else if a.isUnknownLit && !b.isUnknownLit && fe.canCoerceUnknown a.ty b.ty then
+        let a' ← coerce fe b.ty (← elabA (some b.ty))
+        return ⟨b.ty, a', b.expr, false⟩
       else if let some c := override a.ty b.ty then
-        return ⟨c, ← coerce fe c a, ← coerce fe c b⟩
+        return ⟨c, ← coerce fe c a, ← coerce fe c b, false⟩
       else if canCoerceLit fe a.ty b then
-        return ⟨a.ty, a.expr, ← coerce fe a.ty b⟩
+        return ⟨a.ty, a.expr, ← coerce fe a.ty b, false⟩
       else if canCoerceLit fe b.ty a then
-        return ⟨b.ty, ← coerce fe b.ty a, b.expr⟩
+        return ⟨b.ty, ← coerce fe b.ty a, b.expr, false⟩
       else match commonType fe a.ty b.ty with
-      | some c => return ⟨c, ← coerce fe c a, ← coerce fe c b⟩
+      | some c => return ⟨c, ← coerce fe c a, ← coerce fe c b, false⟩
       | none => throw (castError fe b.ty a.ty)
     | none =>
-      let b ← coerce fe a.ty (← elabB (some a.ty))
-      pure ⟨a.ty, a.expr, b⟩
+      if a.isUnknownLit then
+        match expected with
+        | some u =>
+          if a.ty ≠ u && fe.canCoerceUnknown a.ty u then
+            let a' ← coerce fe u (← elabA (some u))
+            let b' ← coerce fe u (← elabB (some u))
+            return ⟨u, a', b', false⟩
+          else
+            let b' ← coerce fe a.ty (← elabB (some a.ty))
+            return ⟨a.ty, a.expr, b', true⟩
+        | none =>
+          let b' ← coerce fe a.ty (← elabB (some a.ty))
+          return ⟨a.ty, a.expr, b', true⟩
+      else
+        let b ← coerce fe a.ty (← elabB (some a.ty))
+        pure ⟨a.ty, a.expr, b, false⟩
   | none =>
     match ← typed? (elabB none) with
     | some b =>
-      let a ← coerce fe b.ty (← elabA (some b.ty))
-      pure ⟨b.ty, a, b.expr⟩
+      if b.isUnknownLit then
+        match expected with
+        | some u =>
+          if b.ty ≠ u && fe.canCoerceUnknown b.ty u then
+            let a' ← coerce fe u (← elabA (some u))
+            let b' ← coerce fe u (← elabB (some u))
+            return ⟨u, a', b', false⟩
+          else
+            let a' ← coerce fe b.ty (← elabA (some b.ty))
+            return ⟨b.ty, a', b.expr, true⟩
+        | none =>
+          let a' ← coerce fe b.ty (← elabA (some b.ty))
+          return ⟨b.ty, a', b.expr, true⟩
+      else
+        let a ← coerce fe b.ty (← elabA (some b.ty))
+        pure ⟨b.ty, a, b.expr, false⟩
     | none =>
       match expected with
       | some t =>
         let a ← coerce fe t (← elabA (some t))
         let b ← coerce fe t (← elabB (some t))
-        pure ⟨t, a, b⟩
+        pure ⟨t, a, b, false⟩
       | none => throw .untypedNull
 
 /-- The expression a connective builds. -/
@@ -293,14 +346,19 @@ when defined, else `commonType` / `coerceLit`); if both are untyped `NULL`s, at
 `D.boolTy`, since neither comparison inspects the type of a `NULL`. -/
 def cmpPair {Γ : Ctx D} (c : Comparison) (a b : Option D.Ty → ElabM (TypedExpr D Γ)) :
     ElabM (Expr D Γ D.boolTy) := do
-  let ⟨_, va, vb⟩ ← sharedPair fe a b (some D.boolTy) fe.cmpCommon
+  let ⟨_, va, vb, _⟩ ← sharedPair fe a b (some D.boolTy) fe.cmpCommon
   pure (c.build va vb)
 
-/-- An operand at type `u`: widened if it has a type, else elaborated at `u`. -/
+/-- An operand at type `u`: widened if it has a type (re-elaborated when it is an
+untyped string-literal expression coercible to `u`), else elaborated at `u`. -/
 def atType {Γ : Ctx D} (u : D.Ty) (e : Option D.Ty → ElabM (TypedExpr D Γ)) :
     ElabM (Expr D Γ u) := do
   match ← typed? (e none) with
-  | some v => coerce fe u v
+  | some v =>
+    if v.isUnknownLit && v.ty ≠ u && fe.canCoerceUnknown v.ty u then
+      coerce fe u (← e (some u))
+    else
+      coerce fe u v
   | none => coerce fe u (← e (some u))
 
 /-- The common type of some operands under `mergeTypeHint` (preserving `isUnknownLit`), or
@@ -336,9 +394,16 @@ def inList {Γ : Ctx D} (x : Option D.Ty → ElabM (TypedExpr D Γ))
   let comps ← match grouped with
     | some c => do
       let x' ← atType fe c x
+      if items.length > 1 && !x'.deterministic then
+        throw (.unsupported "non-deterministic IN operand")
       let cs ← consts.mapM fun e => do pure (Expr.eq x' (← atType fe c e))
       pure (cs ++ (← pairwise vars))
-    | none => pairwise (items.map (·.2))
+    | none => do
+      if items.length > 1 then
+        if let some xv ← typed? (x none) then
+          if !xv.expr.deterministic then
+            throw (.unsupported "non-deterministic IN operand")
+      pairwise (items.map (·.2))
   match comps with
   | [] => throw (.fail "IN with an empty list")
   | c :: cs => pure (cs.foldl .or c)
@@ -555,8 +620,10 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
       | "lt", [some a, some b] | "le", [some a, some b]
       | "gt", [some a, some b] | "ge", [some a, some b]
       | "ne", [some a, some b] =>
-        if a.ty ≠ b.ty && canCoerceLit fe a.ty b then [some a.ty, some a.ty]
-        else if a.ty ≠ b.ty && canCoerceLit fe b.ty a then [some b.ty, some b.ty]
+        if a.ty ≠ b.ty && ((b.isUnknownLit && fe.canCoerceUnknown b.ty a.ty) || canCoerceLit fe a.ty b) then
+          [some a.ty, some a.ty]
+        else if a.ty ≠ b.ty && ((a.isUnknownLit && fe.canCoerceUnknown a.ty b.ty) || canCoerceLit fe b.ty a) then
+          [some b.ty, some b.ty]
         else es.map typeOf?
       | _, _ => es.map typeOf?
     let ⟨ts, ret, op⟩ ← fe.resolveOp name argTys
@@ -584,11 +651,16 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
     let ⟨ts, ret, op⟩ ← fe.castNumeric p s
     match ts, op with
     | [t], op =>
-      let e ← match ← typed? (elabExpr Γ inner none) with
-        | some v => coerce fe t v
-        | none => coerce fe t (← elabExpr Γ inner (some t))
+      let e ← atType fe t (elabExpr Γ inner ·)
       return { ty := ret, expr := .call op (.cons e .nil) }
     | ts, _ => throw (.fail s!"expected 1 argument for castNumeric, got {ts.length}")
+  | .padBpchar inner len, _ => do
+    let ⟨ts, ret, op⟩ ← fe.padBpchar len
+    match ts, op with
+    | [t], op =>
+      let e ← atType fe t (elabExpr Γ inner ·)
+      return { ty := ret, expr := .call op (.cons e .nil) }
+    | ts, _ => throw (.fail s!"expected 1 argument for padBpchar, got {ts.length}")
   | .conn c a b, _ => do
     let a ← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))
     let b ← coerce fe D.boolTy (← elabExpr Γ b (some D.boolTy))
@@ -601,11 +673,11 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
     pure { ty := D.boolTy, expr := .not (← coerce fe D.boolTy (← elabExpr Γ a (some D.boolTy))) }
   | .ite c a b, expected => do
     let c ← coerce fe D.boolTy (← elabExpr Γ c (some D.boolTy))
-    let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
-    pure { ty := t, expr := .ite c a b }
+    let ⟨t, a, b, isUnk⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
+    pure { ty := t, expr := .ite c a b, isUnknownLit := isUnk }
   | .coalesce a b, expected => do
-    let ⟨t, a, b⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
-    pure { ty := t, expr := .coalesce a b }
+    let ⟨t, a, b, isUnk⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected
+    pure { ty := t, expr := .coalesce a b, isUnknownLit := isUnk }
   | .isNull a, _ => do
     let a ← match ← typed? (elabExpr Γ a none) with
       | some v => pure v
@@ -617,41 +689,64 @@ def elabExpr (Γ : Ctx D) : RawExpr → Option D.Ty → ElabM (TypedExpr D Γ)
     -- comparing `a = b` at their common comparison type. Only when `a` is
     -- untyped `NULL` or an `unknown` string literal does `a` adopt `b`'s type
     -- (so `NULLIF('02', 3)` returns `int4` `2`).
+    -- Desugaring `NULLIF(a, b)` to `ite (a = b) NULL a` evaluates `a` twice
+    -- when `a ≠ b`, so `a` must be deterministic (for deterministic `a`, `evalE`
+    -- is a singleton `{r}`, so any error/divergence already occurs in `a = b`).
     let ea ← typed? (elabExpr Γ a none)
     match ea with
     | some va =>
+      if !va.expr.deterministic then
+        throw (.unsupported "non-deterministic NULLIF operand")
       if !va.isUnknownLit then
         let eqExpr ← cmpPair fe .eq (elabExpr Γ a ·) (elabExpr Γ b ·)
         pure { ty := va.ty, expr := .ite eqExpr (.lit none) va.expr }
       else
-        let ⟨t, va', vb'⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected fe.cmpCommon
-        pure { ty := t, expr := .ite (.eq va' vb') (.lit none) va' }
+        let ⟨t, va', vb', isUnk⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected fe.cmpCommon
+        if !va'.deterministic then
+          throw (.unsupported "non-deterministic NULLIF operand")
+        pure { ty := t, expr := .ite (.eq va' vb') (.lit none) va', isUnknownLit := isUnk }
     | none =>
-      let ⟨t, va', vb'⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected fe.cmpCommon
-      pure { ty := t, expr := .ite (.eq va' vb') (.lit none) va' }
+      let ⟨t, va', vb', isUnk⟩ ← sharedPair fe (elabExpr Γ a ·) (elabExpr Γ b ·) expected fe.cmpCommon
+      if !va'.deterministic then
+        throw (.unsupported "non-deterministic NULLIF operand")
+      pure { ty := t, expr := .ite (.eq va' vb') (.lit none) va', isUnknownLit := isUnk }
   | .simpleCase op whens els, expected => do
     let opRes ← typed? (elabExpr Γ op none)
     let whenConds ← elabWhenConds Γ whens
     let cmpHint ← unifyTypeHints fe fe.cmpCommon (typeHint? opRes :: whenConds.map typeHint?)
     let cmpTy := (cmpHint.map (·.ty)).getD D.boolTy
     let op' ← match opRes with
-      | some v => coerce fe cmpTy v
+      | some v =>
+        if v.isUnknownLit && v.ty ≠ cmpTy && fe.canCoerceUnknown v.ty cmpTy then
+          coerce fe cmpTy (← elabExpr Γ op (some cmpTy))
+        else
+          coerce fe cmpTy v
       | none => coerce fe cmpTy (← elabExpr Γ op (some cmpTy))
+    if whens.length > 1 && !op'.deterministic then
+      throw (.unsupported "non-deterministic simple CASE operand")
+    if whens.isEmpty && (!op'.errorFree || !op'.terminates) then
+      throw (.unsupported "fallible or diverging simple CASE operand with no WHEN clauses")
     let ws' ← fitWhenConds Γ cmpTy whens whenConds
     let whenResults ← elabWhenResults Γ whens
     let elsRes ← typed? (elabExpr Γ els none)
     let resHint ← unifyTypeHints fe (fun _ _ => none) (whenResults.map typeHint? ++ [typeHint? elsRes])
-    let resTy ← match resHint with
-      | some h => pure (resolveHintWithExpected fe h expected).ty
+    let (resTy, resUnk) ← match resHint with
+      | some h =>
+        let h' := resolveHintWithExpected fe h expected
+        pure (h'.ty, h'.isUnknown)
       | none => match expected with
-        | some u => pure u
+        | some u => pure (u, false)
         | none => throw .untypedNull
     let ts' ← fitWhenResults Γ resTy whens whenResults
     let els' ← match elsRes with
-      | some v => coerce fe resTy v
+      | some v =>
+        if v.isUnknownLit && v.ty ≠ resTy && fe.canCoerceUnknown v.ty resTy then
+          coerce fe resTy (← elabExpr Γ els (some resTy))
+        else
+          coerce fe resTy v
       | none => coerce fe resTy (← elabExpr Γ els (some resTy))
     let expr := (ws'.zip ts').foldr (fun (w, t) acc => .ite (.eq op' w) t acc) els'
-    pure { ty := resTy, expr }
+    pure { ty := resTy, expr, isUnknownLit := resUnk }
   | .scalar mode q, expected => do
     let ⟨s, p⟩ ← elabPlan Γ [expected] q
     match s, p with
@@ -686,8 +781,11 @@ def fitWhenConds (Γ : Ctx D) (u : D.Ty) : List (RawExpr × RawExpr) →
   | [], [] => pure []
   | (w, _) :: rest, none :: es =>
     return (← coerce fe u (← elabExpr Γ w (some u))) :: (← fitWhenConds Γ u rest es)
-  | _ :: rest, some e :: es =>
-    return (← coerce fe u e) :: (← fitWhenConds Γ u rest es)
+  | (w, _) :: rest, some e :: es =>
+    if e.isUnknownLit && e.ty ≠ u && fe.canCoerceUnknown e.ty u then
+      return (← coerce fe u (← elabExpr Γ w (some u))) :: (← fitWhenConds Γ u rest es)
+    else
+      return (← coerce fe u e) :: (← fitWhenConds Γ u rest es)
   | _, _ => throw (.fail "simpleCase condition count mismatch")
 
 /-- Fit the `THEN` result expressions of a `simpleCase` to the unified result type `u`. -/
@@ -696,8 +794,11 @@ def fitWhenResults (Γ : Ctx D) (u : D.Ty) : List (RawExpr × RawExpr) →
   | [], [] => pure []
   | (_, t) :: rest, none :: es =>
     return (← coerce fe u (← elabExpr Γ t (some u))) :: (← fitWhenResults Γ u rest es)
-  | _ :: rest, some e :: es =>
-    return (← coerce fe u e) :: (← fitWhenResults Γ u rest es)
+  | (_, t) :: rest, some e :: es =>
+    if e.isUnknownLit && e.ty ≠ u && fe.canCoerceUnknown e.ty u then
+      return (← coerce fe u (← elabExpr Γ t (some u))) :: (← fitWhenResults Γ u rest es)
+    else
+      return (← coerce fe u e) :: (← fitWhenResults Γ u rest es)
   | _, _ => throw (.fail "simpleCase result count mismatch")
 
 /-- The items of `IN (list)` for `inList`: each item's elaborator, and whether it
@@ -707,15 +808,20 @@ def inItems (Γ : Ctx D) : List RawExpr → List (Bool × (Option D.Ty → ElabM
   | e :: es => (e.readsFrame 0, (elabExpr Γ e ·)) :: inItems Γ es
 
 /-- Fit the arguments of an operator or a function to its resolved parameter
-types, elaborating any untyped-`NULL` argument at its resolved type. -/
+types, elaborating any untyped-`NULL` or coercible unknown-literal argument at its
+resolved type. -/
 def fitArgs (Γ : Ctx D) : List RawExpr → (ts : List D.Ty) →
     List (Option (TypedExpr D Γ)) → ElabM (Exprs D Γ ts)
   | [], [], [] => pure .nil
   | raw :: raws, t :: ts, none :: es => do
     let e ← coerce fe t (← elabExpr Γ raw (some t))
     return .cons e (← fitArgs Γ raws ts es)
-  | _ :: raws, t :: ts, some e :: es =>
-    return .cons (← coerce fe t e) (← fitArgs Γ raws ts es)
+  | raw :: raws, t :: ts, some e :: es =>
+    if e.isUnknownLit && e.ty ≠ t && fe.canCoerceUnknown e.ty t then do
+      let e' ← coerce fe t (← elabExpr Γ raw (some t))
+      return .cons e' (← fitArgs Γ raws ts es)
+    else
+      return .cons (← coerce fe t e) (← fitArgs Γ raws ts es)
   | _, ts, es => throw (.fail s!"expected {ts.length} expressions, got {es.length}")
 
 /-- Elaborate the arguments of each row of a `values` plan of arity `arity`. -/

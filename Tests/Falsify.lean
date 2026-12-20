@@ -165,9 +165,9 @@ def divergeRule : Rule P
     some (.letRec true (.scan t) (.relRef .here) (.relRef .here), .refinesRemoveErr)
   | _, _, _ => none
 
-#guard tallies (check [some 1] [.ofRule "divergeRule" [.refinesRemoveErr] divergeRule] scanA)
+#guard tallies (check [some 1] [.ofRule "divergeRule" [.refinesRemoveErr] divergeRule] scanA (maxRows := 2000))
   = [("divergeRule", .refinesRemoveErr, 1, 0, 1)]
-#guard violations (check [some 1] [.ofRule "divergeRule" [.refinesRemoveErr] divergeRule] scanA)
+#guard violations (check [some 1] [.ofRule "divergeRule" [.refinesRemoveErr] divergeRule] scanA (maxRows := 2000))
   = [r#"{"node":0,"original":{"rows":{"count":1,"sample":[[1]]}},"probe":"divergeRule","relation":"refinesRemoveErr","rewritten":{"outOfFuel":null}}"#]
 
 /-- A bogus rule that replaces a diverging `letRec` with a base table: must be
@@ -184,11 +184,11 @@ private def divergingScan : Plan P [] I1 :=
     [.ofRule "dropDivEquiv" [.equiv] (dropDivergeRule .equiv),
      .ofRule "dropDivRefines" [.refines] (dropDivergeRule .refines),
      .ofRule "dropDivRemoveErr" [.refinesRemoveErr] (dropDivergeRule .refinesRemoveErr)]
-    divergingScan)
+    divergingScan (maxRows := 2000))
   = [("dropDivEquiv", .equiv, 1, 0, 1),
      ("dropDivRefines", .refines, 1, 0, 1),
      ("dropDivRemoveErr", .refinesRemoveErr, 0, 1, 0)]
-#guard violations (check [some 1] [.ofRule "dropDivEquiv" [.equiv] (dropDivergeRule .equiv)] divergingScan)
+#guard violations (check [some 1] [.ofRule "dropDivEquiv" [.equiv] (dropDivergeRule .equiv)] divergingScan (maxRows := 2000))
   = [r#"{"node":0,"original":{"outOfFuel":null},"probe":"dropDivEquiv","relation":"equiv","rewritten":{"rows":{"count":0,"sample":[]}}}"#]
 
 /-! ## Bags -/

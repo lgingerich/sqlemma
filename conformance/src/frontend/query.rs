@@ -153,6 +153,7 @@ pub(crate) fn root_with_params(
             for (e, options) in items {
                 order.push(sort_key(parts.sort_column(cat, e, &mut extra)?, options)?);
             }
+            parts.validate_distinct_on_order(&extra, &order)?;
             let width = parts.exprs.len();
             (parts.finish(extra, &order), width)
         }
@@ -201,6 +202,7 @@ pub(super) fn subquery(env: &Env<'_>, q: &Query) -> Result<Body> {
                     options,
                 )?);
             }
+            parts.validate_distinct_on_order(&extra, &order)?;
             let names = parts.names.clone();
             let has_extra = !extra.is_empty();
             (parts.finish(extra, &order), names, has_extra)
@@ -447,8 +449,45 @@ impl SelectParts {
         }
     }
 
+    /// Validates PostgreSQL's `transformDistinctOnClause` rule: when `ORDER BY` is present
+    /// alongside `DISTINCT ON (e₁, ..., eₖ)`, the initial `ORDER BY` expressions must match the
+    /// `DISTINCT ON` expressions (in any permutation; if `ORDER BY` has fewer items than
+    /// `DISTINCT ON`, every `ORDER BY` item must be in `DISTINCT ON`).
+    fn validate_distinct_on_order(&self, extra: &[RawExpr], order: &[SortKey]) -> Result<()> {
+        let SelectDistinct::On(on_exprs) = &self.distinct else {
+            return Ok(());
+        };
+        if order.is_empty() {
+            return Ok(());
+        }
+        let mut remaining: Vec<&RawExpr> = Vec::new();
+        for e in on_exprs {
+            if !remaining.contains(&e) {
+                remaining.push(e);
+            }
+        }
+        for sk in order {
+            let Some(ord_expr) = self
+                .exprs
+                .get(sk.col)
+                .or_else(|| extra.get(sk.col.saturating_sub(self.exprs.len())))
+            else {
+                return fail("ORDER BY column out of range");
+            };
+            if let Some(pos) = remaining.iter().position(|e| *e == ord_expr) {
+                remaining.remove(pos);
+            } else if !remaining.is_empty() && !on_exprs.contains(ord_expr) {
+                return fail(
+                    "SELECT DISTINCT ON expressions must match initial ORDER BY expressions",
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Translates PostgreSQL `DISTINCT ON (e₁, ..., eₖ)` expressions in the post-SELECT scope
-    /// (allowing output aliases/ordinals, select-list expressions, aggregates, and windows).
+    /// (allowing standalone output aliases/ordinals, select-list expressions, aggregates, and
+    /// windows).
     fn translate_distinct_on(&mut self, cat: &Catalog, on_ast: &[Expr]) -> Result<Vec<RawExpr>> {
         let mut out = Vec::with_capacity(on_ast.len());
         for e in on_ast {
@@ -460,23 +499,16 @@ impl SelectParts {
                 out.push(ex.clone());
                 continue;
             }
-            let order_aliases: Vec<(Option<Name>, RawExpr)> = self
-                .names
-                .iter()
-                .cloned()
-                .zip(self.exprs.iter().cloned())
-                .collect();
             let raw = match &mut self.body {
                 SelectBody::Plain { scope, .. } => {
                     let mut ctx = ExprCtx {
                         agg: None,
                         win: Some(&mut self.win),
-                        order_aliases: &order_aliases,
                     };
                     expr_in(cat, scope, &mut ctx, e)?
                 }
                 SelectBody::Aggregated(agg) => {
-                    agg.translate_post_expr_with_win(cat, &mut self.win, &order_aliases, e)?
+                    agg.translate_post_expr_with_win(cat, &mut self.win, e)?
                 }
             };
             out.push(raw);
@@ -484,8 +516,8 @@ impl SelectParts {
         Ok(out)
     }
 
-    /// The column of the full schema an `ORDER BY` expression sorts by: an ordinal, an output
-    /// column name, a select-list expression, or else a new column appended to `extra`.
+    /// The column of the full schema an `ORDER BY` expression sorts by: an ordinal, a standalone
+    /// output column name, a select-list expression, or else a new column appended to `extra`.
     fn sort_column(&mut self, cat: &Catalog, e: &Expr, extra: &mut Vec<RawExpr>) -> Result<usize> {
         let width = self.exprs.len();
         // Output columns of one name are the same column if they compute the same expression.
@@ -493,23 +525,16 @@ impl SelectParts {
         if let Some(col) = output_column(&self.names, same, e)? {
             return Ok(col);
         }
-        let order_aliases: Vec<(Option<Name>, RawExpr)> = self
-            .names
-            .iter()
-            .cloned()
-            .zip(self.exprs.iter().cloned())
-            .collect();
         let raw = match &mut self.body {
             SelectBody::Plain { scope, .. } => {
                 let mut ctx = ExprCtx {
                     agg: None,
                     win: Some(&mut self.win),
-                    order_aliases: &order_aliases,
                 };
                 expr_in(cat, scope, &mut ctx, e)?
             }
             SelectBody::Aggregated(agg) => {
-                agg.translate_post_expr_with_win(cat, &mut self.win, &order_aliases, e)?
+                agg.translate_post_expr_with_win(cat, &mut self.win, e)?
             }
         };
         if let Some(i) = self.exprs.iter().position(|x| *x == raw) {
@@ -959,8 +984,8 @@ fn resolve_group_item(
     }
     if let Expr::Identifier(ident) = ge {
         let name = ident_name(ident);
-        if let Some(pos) = scope.try_resolve(&name)? {
-            return Ok(RawExpr::col(pos));
+        if let Some(raw) = scope.try_resolve_in_chain(&name)? {
+            return Ok(raw);
         }
         let mut matched: Option<RawExpr> = None;
         for item in items {
@@ -1075,7 +1100,6 @@ fn select_parts(env: &Env<'_>, select: &Select, order_has_agg: bool) -> Result<S
                     let mut ctx = ExprCtx {
                         agg: None,
                         win: Some(&mut win),
-                        order_aliases: &[],
                     };
                     exprs.push(expr_in(env.cat, &scope, &mut ctx, e)?);
                     names.push(name);
@@ -1104,7 +1128,7 @@ fn select_parts(env: &Env<'_>, select: &Select, order_has_agg: bool) -> Result<S
     for item in items {
         match item {
             ExpandedItem::Expr(e, name, _) => {
-                exprs.push(agg.translate_post_expr_with_win(env.cat, &mut win, &[], e)?);
+                exprs.push(agg.translate_post_expr_with_win(env.cat, &mut win, e)?);
                 names.push(name);
             }
             ExpandedItem::Col(pos, name) => {

@@ -33,7 +33,7 @@ namespace Sqlemma.Runner
 open Lean (Json)
 
 /-- The version of the protocol this runner speaks. -/
-def protocolVersion : Nat := 23
+def protocolVersion : Nat := 24
 
 /-- A raw (untyped, positional) integrity constraint on base tables in the runner state. -/
 inductive RawConstraint where

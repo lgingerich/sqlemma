@@ -1,3 +1,4 @@
+import Sqlemma.Core.Exec
 import Sqlemma.Core.Plan
 
 /-!
@@ -136,9 +137,13 @@ def Plan.rowBound (size : String → Nat) {Γ : Ctx D} (rels : List Nat) :
   | _, .letRec _ base step body =>
     let (n, mb) := Plan.rowBound size rels base
     let (sn, ms) := Plan.rowBound size (n :: rels) step
-    let fixed := max n sn
+    let fixed :=
+      if n == 0 then 0
+      else if sn == 0 then n
+      else n + defaultRecFuel * sn
+    let stepPeak := if n == 0 then mb else max mb (defaultRecFuel * ms)
     let (out, m) := Plan.rowBound size (fixed :: rels) body
-    (out, max mb (max ms m))
+    (out, max fixed (max stepPeak m))
   | _, .relRef v =>
     let n := rels.getD (RelVar.index v) 0
     (n, n)

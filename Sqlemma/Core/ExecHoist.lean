@@ -277,11 +277,10 @@ theorem execE_hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {s : Schema D}
   | _, .or a b => by
     simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel a, execE_hoist env db ρ r fuel b]
   | _, .not a => by simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel a]
-  | _, .ite c a b => by
-    simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel c, execE_hoist env db ρ r fuel a,
-      execE_hoist env db ρ r fuel b]
-  | _, .coalesce a b => by
-    simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel a, execE_hoist env db ρ r fuel b]
+  | _, .ite c _ _ => by
+    simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel c]
+  | _, .coalesce a _ => by
+    simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel a]
   | _, .isNull a => by simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel a]
   | _, .eq a b => by
     simp only [Expr.hoist, execE, execE_hoist env db ρ r fuel a, execE_hoist env db ρ r fuel b]

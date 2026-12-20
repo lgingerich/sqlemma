@@ -268,17 +268,32 @@ impl Scope {
         }
     }
 
-    /// Resolve an unqualified column in this scope's own row, returning `Ok(None)` when no column
-    /// matches, `Ok(Some(pos))` when one matches, or `Err` on ambiguity or a system column.
-    pub(crate) fn try_resolve(&self, column: &str) -> Result<Option<usize>> {
-        let lookup = self.lookup(None, column);
-        match lookup.found.as_slice() {
-            [position] => Ok(Some(*position)),
-            [] if is_system_column(column) && self.has_base_table(None) => {
-                Err(Reject::Unsupported(format!("system column {column}")))
+    /// Resolve an unqualified column in this scope or any enclosing query level (matching
+    /// PostgreSQL `colNameToVar`), returning `Ok(None)` when no column matches in any level,
+    /// `Ok(Some(raw))` when one matches at the innermost matching level, or `Err` on ambiguity,
+    /// an ungrouped outer column, a system column, or a whole-row reference.
+    pub(crate) fn try_resolve_in_chain(&self, column: &str) -> Result<Option<RawExpr>> {
+        let mut scope = self;
+        let mut depth = 0;
+        loop {
+            let lookup = scope.lookup(None, column);
+            match (lookup.found.as_slice(), &scope.outer) {
+                ([position], _) => return scope.column(depth, *position, None, column).map(Some),
+                ([], Some(outer)) => {
+                    scope = outer;
+                    depth += 1;
+                }
+                ([], None) => {
+                    if is_system_column(column) && self.has_base_table_in_chain() {
+                        return Err(Reject::Unsupported(format!("system column {column}")));
+                    }
+                    if self.has_qualifier_in_chain(column) {
+                        return Err(Reject::Unsupported("whole-row reference".into()));
+                    }
+                    return Ok(None);
+                }
+                _ => return Err(not_found(None, column, &lookup)),
             }
-            [] => Ok(None),
-            _ => Err(not_found(None, column, &lookup)),
         }
     }
 

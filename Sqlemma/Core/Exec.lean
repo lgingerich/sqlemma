@@ -398,8 +398,10 @@ def Plan.hoistSub (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} {s : Sc
 
 mutual
 
-/-- An expression over a row `b` with each subquery at its top level put through
-`Plan.hoistSub`. A quantifier's predicate is left alone. -/
+/-- An expression over a row `b` with each unconditionally evaluated subquery at its
+top level put through `Plan.hoistSub`. Short-circuit branches of `ite` and `coalesce`
+and a quantifier's predicate are left alone so untaken branches are never eagerly
+evaluated. -/
 def Expr.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} (ρ : Valuation D Γ)
     {t : D.Ty} (e : Expr D (b :: Γ) t) (fuel : Nat := defaultRecFuel) : Expr D (b :: Γ) t :=
   match e with
@@ -409,9 +411,8 @@ def Expr.hoist (env : D.Env) (db : DB D) {Γ : Ctx D} {b : Binding D} (ρ : Valu
   | .and a c => .and (Expr.hoist env db ρ a fuel) (Expr.hoist env db ρ c fuel)
   | .or a c => .or (Expr.hoist env db ρ a fuel) (Expr.hoist env db ρ c fuel)
   | .not a => .not (Expr.hoist env db ρ a fuel)
-  | .ite c a a' =>
-    .ite (Expr.hoist env db ρ c fuel) (Expr.hoist env db ρ a fuel) (Expr.hoist env db ρ a' fuel)
-  | .coalesce a c => .coalesce (Expr.hoist env db ρ a fuel) (Expr.hoist env db ρ c fuel)
+  | .ite c a a' => .ite (Expr.hoist env db ρ c fuel) a a'
+  | .coalesce a c => .coalesce (Expr.hoist env db ρ a fuel) c
   | .isNull a => .isNull (Expr.hoist env db ρ a fuel)
   | .eq a c => .eq (Expr.hoist env db ρ a fuel) (Expr.hoist env db ρ c fuel)
   | .notDistinct a c => .notDistinct (Expr.hoist env db ρ a fuel) (Expr.hoist env db ρ c fuel)

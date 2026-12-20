@@ -15,7 +15,7 @@ use crate::util::write_wire_name;
 /// The version of the protocol this crate speaks: the runner's answer to [`Request::Hello`] must
 /// be this (`protocolVersion` in `Runner/Protocol.lean`). A change to any message shape bumps it
 /// on both sides.
-pub const PROTOCOL_VERSION: u64 = 23;
+pub const PROTOCOL_VERSION: u64 = 24;
 
 /// A schema integrity constraint sent with a [`Request::CheckEquiv`] request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -157,7 +157,6 @@ fn translate_win_subexpr(
     let mut ctx = ExprCtx {
         agg: agg.as_deref_mut(),
         win: None,
-        order_aliases: &[],
     };
     expr_in(cat, scope, &mut ctx, e)
 }

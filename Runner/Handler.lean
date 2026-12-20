@@ -76,7 +76,7 @@ inductive InsertCol (D : Dialect) (out : Schema D) (t : D.Ty) where
 
 /-- For each column of a table of schema `ts`, starting at position `j`, the query
 output column stored there, if any: output column `i` goes to `columns[i]`, with
-an assignment cast (`fe.explicitCast`) when the types differ. -/
+an assignment cast (`fe.assignCast`) when the types differ. -/
 def insertSources {out : Schema D} (columns : List Nat) :
     (ts : Schema D) → Nat → ElabM (HList (InsertCol D out) ts)
   | [], _ => pure .nil
@@ -86,7 +86,7 @@ def insertSources {out : Schema D} (columns : List Nat) :
       | some i => match colAt out i with
         | some ⟨u, c⟩ =>
           if h : u = t then pure (.direct (h ▸ c))
-          else match fe.explicitCast u t with
+          else match fe.assignCast u t with
             | some op => pure (.cast c op)
             | none => throw (castError fe u t)
         | none => throw (.fail s!"no output column {i}")
@@ -181,6 +181,73 @@ def resolveConstraint (st : State D) : RawConstraint → Except Response (Constr
     else
       throw (.fail s!"foreign key column types do not match between {table} and {refTable}")
 
+/-- Positional index of a column in its schema. -/
+private def colIndex {s : Schema D} {t : D.Ty} : Col s t → Nat
+  | .here => 0
+  | .there c => colIndex c + 1
+
+/-- Columns of a `Cols` list as a list of `(ty, col)` pairs. -/
+private def colsToList {s : Schema D} : {ts : Schema D} → Cols s ts → List (Σ t, Col s t)
+  | [], .nil => []
+  | t :: _, .cons c cs => ⟨t, c⟩ :: colsToList cs
+
+/-- Build a `Cols` list from a list of `(ty, col)` pairs. -/
+private def colsOfList {s : Schema D} : (xs : List (Σ t, Col s t)) → Cols s (xs.map (·.1))
+  | [] => .nil
+  | ⟨_, c⟩ :: xs => .cons c (colsOfList xs)
+
+/-- Append two `Cols` lists. -/
+private def colsAppend {s a b : Schema D} : Cols s a → Cols s b → Cols s (a ++ b)
+  | .nil, ys => ys
+  | .cons c xs, ys => .cons c (colsAppend xs ys)
+
+/-- Shift every column in `Cols` past one leading schema column. -/
+private def colsShift {t : D.Ty} {s ts : Schema D} : Cols s ts → Cols (t :: s) ts
+  | .nil => .nil
+  | .cons c cs => .cons (.there c) (colsShift cs)
+
+/-- Prefix columns `0 .. a.length - 1` of `a ++ b`. -/
+private def colsPrefix (a b : Schema D) : Cols (a ++ b) a :=
+  match a with
+  | [] => .nil
+  | _ :: a' => .cons .here (colsShift (colsPrefix a' b))
+
+/-- Compact an ordered/limited `Query` so its `full` schema contains only its
+`output` columns followed by any distinct extra columns referenced by `order`,
+with `output` normalized to the prefix `0 .. out.length - 1`. -/
+private def compactQuery {params out : Schema D} (q : Query D params out) :
+    Query D params out :=
+  let outList := colsToList q.output
+  let initIdxs := outList.map fun ⟨_, c⟩ => colIndex c
+  let extra : List (Σ t, Col q.full t) :=
+    (q.order.foldl (init := (initIdxs, [])) fun (seen, acc) sk =>
+      let idx := colIndex sk.col
+      if seen.contains idx then (seen, acc)
+      else (idx :: seen, acc ++ [⟨sk.ty, sk.col⟩])).2
+  let full' : Schema D := out ++ extra.map (·.1)
+  let usedCols : Cols q.full full' := colsAppend q.output (colsOfList extra)
+  let allIdxs : List Nat := (outList ++ extra).map fun ⟨_, c⟩ => colIndex c
+  let remapKey (sk : SortKey q.full) : Option (SortKey full') :=
+    match allIdxs.idxOf? (colIndex sk.col) with
+    | none => none
+    | some pos =>
+      match colAt full' pos with
+      | some ⟨t', c'⟩ =>
+        have : DecidableEq D.Ty := D.tyDecEq
+        if h : t' = sk.ty then
+          some { ty := sk.ty, col := h ▸ c', desc := sk.desc, nullsFirst := sk.nullsFirst }
+        else none
+      | none => none
+  match q.order.mapM remapKey with
+  | some order' =>
+    { full := full'
+      plan := .project q.plan (Exprs.ofCols usedCols)
+      order := order'
+      fetch := q.fetch
+      offset := q.offset
+      output := colsPrefix out (extra.map (·.1)) }
+  | none => q
+
 /-- Convert an `EquivCert` into a `Response.equiv`. -/
 def equivCertToResponse (cert : EquivCert) : Response :=
   match cert.result with
@@ -258,17 +325,20 @@ def step (probes : List (Probe D)) (maxRows : Nat) (st : State D) :
           let pA : Plan D [.row paramsA] outA := .project qA.plan (Exprs.ofCols qA.output)
           let pB : Plan D [.row paramsA] outA := .project qB'.plan (Exprs.ofCols qB'.output)
           pure (st, equivCertToResponse (checkEquivWithTrace cs fuel pA pB))
-        else if hF : qB'.full = qA.full then
-          let ordB : List (SortKey qA.full) := hF ▸ qB'.order
-          let outColsB : Cols qA.full outA := hF ▸ qB'.output
-          if qA.order == ordB && qA.fetch == qB'.fetch && qA.offset == qB'.offset &&
-              qA.output == outColsB then
-            let pB : Plan D [.row paramsA] qA.full := hF ▸ qB'.plan
-            pure (st, equivCertToResponse (checkEquivWithTrace cs fuel qA.plan pB))
+        else
+          let cA := compactQuery qA
+          let cB := compactQuery qB'
+          if hF : cB.full = cA.full then
+            let ordB : List (SortKey cA.full) := hF ▸ cB.order
+            let outColsB : Cols cA.full outA := hF ▸ cB.output
+            if cA.order == ordB && cA.fetch == cB.fetch && cA.offset == cB.offset &&
+                cA.output == outColsB then
+              let pB : Plan D [.row paramsA] cA.full := hF ▸ cB.plan
+              pure (st, equivCertToResponse (checkEquivWithTrace cs fuel cA.plan pB))
+            else
+              pure (st, .equiv .unknown [] [] "")
           else
             pure (st, .equiv .unknown [] [] "")
-        else
-          pure (st, .equiv .unknown [] [] "")
       else
         let typesA := ", ".intercalate (outA.map fe.tyName)
         let typesB := ", ".intercalate (outB.map fe.tyName)

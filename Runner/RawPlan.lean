@@ -95,6 +95,9 @@ inductive RawExpr where
   | cast (expr : RawExpr) (ty : String)
   /-- A `NUMERIC(precision, scale)` typmod cast (rounding and overflow check). -/
   | castNumeric (expr : RawExpr) (precision scale : Nat)
+  /-- A `CHAR(len)` assignment typmod cast (strips trailing spaces, errors on length `> len`,
+  else right-pads to `len`). -/
+  | padBpchar (expr : RawExpr) (len : Nat)
   /-- The remaining forms are those of `Expr` (`Core/Plan.lean`), untyped. -/
   | conn (c : Connective) (a b : RawExpr)
   | cmp (c : Comparison) (a b : RawExpr)
@@ -162,7 +165,7 @@ def RawExpr.readsFrame (depth : Nat) : RawExpr → Bool
   | .col d _ => d == depth
   | .lit _ _ | .null => false
   | .op _ args | .call _ args => RawExpr.readsFrameList depth args
-  | .cast a _ | .castNumeric a _ _ | .not a | .isNull a => a.readsFrame depth
+  | .cast a _ | .castNumeric a _ _ | .padBpchar a _ | .not a | .isNull a => a.readsFrame depth
   | .conn _ a b | .cmp _ a b | .coalesce a b | .nullIf a b => a.readsFrame depth || b.readsFrame depth
   | .ite c a b => c.readsFrame depth || a.readsFrame depth || b.readsFrame depth
   | .simpleCase op whens els =>
@@ -389,6 +392,9 @@ def expr : Nat → Json → M RawExpr
     | "castNumeric" =>
       onlyFields "`castNumeric`" v ["expr", "precision", "scale"]
       return .castNumeric (← sub (← field v "expr")) (← natField v "precision") (← natField v "scale")
+    | "padBpchar" =>
+      onlyFields "`padBpchar`" v ["expr", "len"]
+      return .padBpchar (← sub (← field v "expr")) (← natField v "len")
     | "nullIf" =>
       onlyFields "`nullIf`" v ["left", "right"]
       return .nullIf (← sub (← field v "left")) (← sub (← field v "right"))

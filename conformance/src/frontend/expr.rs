@@ -15,18 +15,15 @@ use super::query;
 use super::scope::Scope;
 use super::types::column_type;
 use super::win::{WinBuilder, translate_window_call};
-use super::{Catalog, Name, Result, fail, ident_name, refuse, unsupported};
+use super::{Catalog, Result, fail, ident_name, refuse, unsupported};
 use crate::raw::{IntervalParts, Literal, Operator, Quant, RawExpr, RawPlan, ScalarMode, TypeName};
 use crate::util::variant_name;
 
-/// Translation context for scalar expressions: optional [`AggBuilder`] (post-aggregation clauses),
-/// optional [`WinBuilder`] (`SELECT` / `ORDER BY` where window functions are allowed), and
-/// `SELECT` output aliases `(name, expr)` for fallback resolution of unqualified identifiers
-/// inside compound `ORDER BY` expressions (empty outside `ORDER BY`).
+/// Translation context for scalar expressions: optional [`AggBuilder`] (post-aggregation clauses)
+/// and optional [`WinBuilder`] (`SELECT` / `ORDER BY` where window functions are allowed).
 pub(crate) struct ExprCtx<'a> {
     pub(crate) agg: Option<&'a mut AggBuilder>,
     pub(crate) win: Option<&'a mut WinBuilder>,
-    pub(crate) order_aliases: &'a [(Option<Name>, RawExpr)],
 }
 
 /// PostgreSQL niladic SQL-value / session functions that parse as bare identifiers
@@ -39,26 +36,6 @@ const NILADIC_SESSION_FUNCTIONS: &[&str] = &[
     "current_role",
     "user",
 ];
-
-/// Resolve an unqualified identifier `name` against `SELECT` output aliases (used as a fallback in
-/// compound `ORDER BY` expressions when `name` is not in `FROM`). Returns `Ok(None)` if no alias
-/// matches, `Ok(Some(expr))` if all matching aliases compute the same expression, and `Err(fail)`
-/// if ambiguous.
-fn resolve_order_alias(aliases: &[(Option<Name>, RawExpr)], name: &str) -> Result<Option<RawExpr>> {
-    let mut matched: Option<&RawExpr> = None;
-    for (alias, raw) in aliases {
-        if alias.as_deref() == Some(name) {
-            if let Some(prev) = matched {
-                if prev != raw {
-                    return fail(format!("ambiguous output column {name}"));
-                }
-            } else {
-                matched = Some(raw);
-            }
-        }
-    }
-    Ok(matched.cloned())
-}
 
 /// Whether `e` contains any non-window aggregate function call (without descending into
 /// subqueries).
@@ -254,7 +231,6 @@ pub(crate) fn expr(cat: &Catalog, scope: &Scope, e: &Expr) -> Result<RawExpr> {
         &mut ExprCtx {
             agg: None,
             win: None,
-            order_aliases: &[],
         },
         e,
     )
@@ -295,26 +271,7 @@ pub(crate) fn expr_in(
         {
             return Ok(RawExpr::col(gidx));
         }
-        if let Expr::Identifier(ident) = e {
-            let name = ident_name(ident);
-            match expr(cat, scope, e) {
-                Ok(raw) => {
-                    if matches!(raw, RawExpr::Col { depth: 1.., .. }) {
-                        return Ok(raw);
-                    }
-                    return fail(
-                        "column must appear in the GROUP BY clause or be used in an aggregate function",
-                    );
-                }
-                Err(err) => {
-                    if let Some(raw) = resolve_order_alias(mode.order_aliases, &name)? {
-                        return Ok(raw);
-                    }
-                    return Err(err);
-                }
-            }
-        }
-        if matches!(e, Expr::CompoundIdentifier(_)) {
+        if matches!(e, Expr::Identifier(_) | Expr::CompoundIdentifier(_)) {
             let raw = expr(cat, scope, e)?;
             if matches!(raw, RawExpr::Col { depth: 1.., .. }) {
                 return Ok(raw);
@@ -330,9 +287,6 @@ pub(crate) fn expr_in(
             match scope.resolve_column(None, &name) {
                 Ok(raw) => Ok(raw),
                 Err(err) => {
-                    if let Some(raw) = resolve_order_alias(mode.order_aliases, &name)? {
-                        return Ok(raw);
-                    }
                     if ident.quote_style.is_none()
                         && NILADIC_SESSION_FUNCTIONS.contains(&name.as_str())
                     {

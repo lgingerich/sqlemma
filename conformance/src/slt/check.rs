@@ -230,6 +230,130 @@ fn is_hash_line(line: &str) -> bool {
         && digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// Exact decimal rounding to 3 fractional places (round-half-to-even, matching `%.3f` without
+/// `f64` precision loss or overflow to `inf`).
+fn format_numeric_fixed3(s: &str) -> Option<String> {
+    match s {
+        "NaN" => return Some("NaN".to_owned()),
+        "Infinity" => return Some("inf".to_owned()),
+        "-Infinity" => return Some("-inf".to_owned()),
+        _ => {}
+    }
+    let (neg, rest) = if let Some(r) = s.strip_prefix('-') {
+        (true, r)
+    } else if let Some(r) = s.strip_prefix('+') {
+        (false, r)
+    } else {
+        (false, s)
+    };
+    let (int_part, frac_part) = match rest.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (rest, ""),
+    };
+    if int_part.is_empty()
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let frac_bytes = frac_part.as_bytes();
+    let mut digits: Vec<u8> = Vec::with_capacity(int_part.len() + 3);
+    digits.extend(int_part.bytes().map(|b| b - b'0'));
+    for idx in 0..3 {
+        digits.push(frac_bytes.get(idx).map_or(0, |b| b - b'0'));
+    }
+    let round_up = match frac_bytes.get(3) {
+        None => false,
+        Some(&b) if b < b'5' => false,
+        Some(&b) if b > b'5' => true,
+        Some(_) => {
+            if frac_bytes
+                .get(4..)
+                .is_some_and(|tail| tail.iter().any(|&b| b != b'0'))
+            {
+                true
+            } else {
+                // Exact half: round to even.
+                digits.last().is_some_and(|&d| d % 2 == 1)
+            }
+        }
+    };
+    if round_up {
+        let mut carry = 1u8;
+        for d in digits.iter_mut().rev() {
+            let sum = *d + carry;
+            if sum >= 10 {
+                *d = sum - 10;
+                carry = 1;
+            } else {
+                *d = sum;
+                carry = 0;
+                break;
+            }
+        }
+        if carry > 0 {
+            digits.insert(0, 1);
+        }
+    }
+    let int_len = digits.len().checked_sub(3)?;
+    let int_digits = digits.get(..int_len)?;
+    let frac_digits = digits.get(int_len..)?;
+    let first_nonzero = int_digits
+        .iter()
+        .position(|&d| d != 0)
+        .unwrap_or(int_len - 1);
+    let shown_int = int_digits.get(first_nonzero..)?;
+    let is_zero = shown_int.iter().all(|&d| d == 0) && frac_digits.iter().all(|&d| d == 0);
+    let mut out = String::with_capacity(digits.len() + 2);
+    if neg && !is_zero {
+        out.push('-');
+    }
+    for &d in shown_int {
+        out.push(char::from(b'0' + d));
+    }
+    out.push('.');
+    for &d in frac_digits {
+        out.push(char::from(b'0' + d));
+    }
+    Some(out)
+}
+
+/// Format an `IntervalParts` in PostgreSQL's default `intervalstyle = 'postgres'` text format.
+fn format_postgres_interval(months: i64, days: i64, usec: i64) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let years = months / 12;
+    let rem_months = months % 12;
+    if years != 0 {
+        let unit = if years.abs() == 1 { "year" } else { "years" };
+        parts.push(format!("{years} {unit}"));
+    }
+    if rem_months != 0 {
+        let unit = if rem_months.abs() == 1 { "mon" } else { "mons" };
+        parts.push(format!("{rem_months} {unit}"));
+    }
+    if days != 0 {
+        let unit = if days.abs() == 1 { "day" } else { "days" };
+        parts.push(format!("{days} {unit}"));
+    }
+    if usec != 0 || parts.is_empty() {
+        let sign = if usec < 0 { "-" } else { "" };
+        let abs_us = usec.unsigned_abs();
+        let total_secs = abs_us / 1_000_000;
+        let rem_us = abs_us % 1_000_000;
+        let hours = total_secs / 3600;
+        let mins = (total_secs % 3600) / 60;
+        let secs = total_secs % 60;
+        if rem_us == 0 {
+            parts.push(format!("{sign}{hours:02}:{mins:02}:{secs:02}"));
+        } else {
+            let frac = format!("{rem_us:06}");
+            let trimmed = frac.trim_end_matches('0');
+            parts.push(format!("{sign}{hours:02}:{mins:02}:{secs:02}.{trimmed}"));
+        }
+    }
+    parts.join(" ")
+}
+
 /// Renders a value of type `ty` under `letter`, or `None` if it is not one. `NULL` is `NULL`;
 /// the empty string is `(empty)`; in other strings every byte outside printable ASCII becomes
 /// `@`; reals (and `numeric` under `R`) are formatted to three decimal places (`%.3f`, matching
@@ -247,7 +371,7 @@ fn render_value(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<Strin
             Some(format!("{:.3}", f64::from_bits(*real)))
         }
         (Value::Numeric(NumericText { numeric }), TypeName::Numeric) => match letter {
-            TypeLetter::Real => numeric.parse::<f64>().ok().map(|f| format!("{f:.3}")),
+            TypeLetter::Real => format_numeric_fixed3(numeric),
             TypeLetter::Text => Some(numeric.clone()),
             TypeLetter::Integer => None,
         },
@@ -274,10 +398,9 @@ fn render_value(value: &Value, ty: TypeName, letter: TypeLetter) -> Option<Strin
         (Value::Timestamptz(TimestamptzText { timestamptz }), TypeName::Timestamptz) => {
             Some(timestamptz.clone())
         }
-        (Value::Interval(IntervalValue { interval }), TypeName::Interval) => Some(format!(
-            "{}m {}d {}us",
-            interval.months, interval.days, interval.usec
-        )),
+        (Value::Interval(IntervalValue { interval }), TypeName::Interval) => Some(
+            format_postgres_interval(interval.months, interval.days, interval.usec),
+        ),
         (
             Value::Int(_)
             | Value::Text(_)
@@ -622,6 +745,40 @@ mod tests {
         assert_eq!(
             compare(&record(&letters, SortMode::NoSort, ""), 8, &r),
             Status::fail("1 result columns, 2 expected")
+        );
+    }
+
+    #[test]
+    fn numeric_under_real_rounds_exactly_without_f64_loss() {
+        // 25-digit decimal beyond f64's 53-bit significand and 10^400 beyond f64::MAX.
+        assert_eq!(
+            format_numeric_fixed3("1000000000000000000000001.1234"),
+            Some("1000000000000000000000001.123".to_owned())
+        );
+        let huge = format!("1{}", "0".repeat(400));
+        assert_eq!(format_numeric_fixed3(&huge), Some(format!("{huge}.000")));
+        // Round half to even and carry across integer boundary.
+        assert_eq!(format_numeric_fixed3("0.0005"), Some("0.000".to_owned()));
+        assert_eq!(format_numeric_fixed3("0.0015"), Some("0.002".to_owned()));
+        assert_eq!(format_numeric_fixed3("0.00051"), Some("0.001".to_owned()));
+        assert_eq!(format_numeric_fixed3("9.9996"), Some("10.000".to_owned()));
+        assert_eq!(format_numeric_fixed3("-0.0001"), Some("0.000".to_owned()));
+        assert_eq!(format_numeric_fixed3("-1.2345"), Some("-1.234".to_owned()));
+        assert_eq!(format_numeric_fixed3("NaN"), Some("NaN".to_owned()));
+        assert_eq!(format_numeric_fixed3("Infinity"), Some("inf".to_owned()));
+        assert_eq!(format_numeric_fixed3("-Infinity"), Some("-inf".to_owned()));
+    }
+
+    #[test]
+    fn interval_formats_in_postgres_style() {
+        assert_eq!(format_postgres_interval(0, 0, 0), "00:00:00");
+        assert_eq!(
+            format_postgres_interval(14, 3, 4 * 3_600_000_000 + 5 * 60_000_000 + 6_500_000),
+            "1 year 2 mons 3 days 04:05:06.5"
+        );
+        assert_eq!(
+            format_postgres_interval(-1, -2, -1_000_000),
+            "-1 mon -2 days -00:00:01"
         );
     }
 }

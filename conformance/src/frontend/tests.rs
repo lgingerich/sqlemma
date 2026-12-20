@@ -1017,7 +1017,16 @@ fn char_columns_map_to_bpchar_and_pad_insert_literals() {
         panic!("not applied")
     };
     cat.apply(edit);
-    // Shorter literals are padded with spaces; trailing spaces beyond `n` are truncated.
+    // Shorter literals, trailing spaces, and over-length strings are wrapped in `PadBpchar`
+    // so runtime evaluation pads or raises a SQL runtime error uniformly across `VALUES`,
+    // `INSERT ... SELECT`, and `ORDER BY` / `LIMIT` sources.
+    let pad = |s: &str, len: u32| RawExpr::PadBpchar {
+        expr: Box::new(RawExpr::Cast {
+            expr: Box::new(RawExpr::Lit(Literal::Text(s.into()))),
+            ty: TypeName::Bpchar,
+        }),
+        len,
+    };
     assert_eq!(
         plan(
             &cat,
@@ -1032,16 +1041,8 @@ fn char_columns_map_to_bpchar_and_pad_insert_literals() {
                     RawPlan::Values {
                         arity: 3,
                         rows: vec![
-                            vec![
-                                int(1),
-                                RawExpr::Lit(Literal::Bpchar("ab  ".into())),
-                                RawExpr::Lit(Literal::Bpchar("x".into())),
-                            ],
-                            vec![
-                                int(2),
-                                RawExpr::Lit(Literal::Bpchar("ab  ".into())),
-                                RawExpr::Lit(Literal::Bpchar("y".into())),
-                            ],
+                            vec![int(1), pad("ab", 4), pad("x", 1)],
+                            vec![int(2), pad("ab    ", 4), pad("y  ", 1)],
                         ],
                     },
                     3
@@ -1050,12 +1051,24 @@ fn char_columns_map_to_bpchar_and_pad_insert_literals() {
             edit: Edit::Nothing,
         }
     );
-    // Non-space characters exceeding `n` are unsupported.
+    // Over-length strings are lowered to `PadBpchar` so `exec` raises a SQL runtime error
+    // rather than skipping as `unsupported`.
     assert_eq!(
         plan(&cat, "INSERT INTO c VALUES (1, 'abcde', 'x')").action,
-        skipped(Reject::Unsupported(
-            "string longer than its char(n) column".into()
-        ))
+        Action::Apply {
+            change: Some(Change::Insert {
+                table: "c".into(),
+                columns: vec![0, 1, 2],
+                query: root(
+                    RawPlan::Values {
+                        arity: 3,
+                        rows: vec![vec![int(1), pad("abcde", 4), pad("x", 1)]],
+                    },
+                    3
+                ),
+            }),
+            edit: Edit::Nothing,
+        }
     );
     // Explicit cast to `CHAR(n)` / `CHAR` stays unsupported ("cast with length limit").
     assert_eq!(
@@ -1065,6 +1078,53 @@ fn char_columns_map_to_bpchar_and_pad_insert_literals() {
         ),
         Err(Reject::Unsupported("cast with length limit".into()))
     );
+}
+
+#[test]
+fn char_columns_wrap_select_and_limit_inserts_with_pad_bpchar() {
+    let mut cat = catalog();
+    let StatementPlan {
+        action: Action::Apply { edit, .. },
+        ..
+    } = plan(&cat, "CREATE TABLE c(id INTEGER, code CHAR(4), flag CHAR)")
+    else {
+        panic!("not applied")
+    };
+    cat.apply(edit);
+    let StatementPlan {
+        action:
+            Action::Apply {
+                change: Some(Change::Insert { query: sel_q, .. }),
+                ..
+            },
+        ..
+    } = plan(&cat, "INSERT INTO c SELECT a, 'z', 'q' FROM t1")
+    else {
+        panic!("expected Apply Insert for INSERT ... SELECT into CHAR(n)");
+    };
+    let RawPlan::Project { exprs, .. } = &sel_q.plan else {
+        panic!("expected Project, got {:?}", sel_q.plan);
+    };
+    assert!(matches!(exprs[1], RawExpr::PadBpchar { len: 4, .. }));
+    assert!(matches!(exprs[2], RawExpr::PadBpchar { len: 1, .. }));
+
+    let StatementPlan {
+        action:
+            Action::Apply {
+                change: Some(Change::Insert { query: lim_q, .. }),
+                ..
+            },
+        ..
+    } = plan(&cat, "INSERT INTO c VALUES (1, 'ab', 'x') LIMIT 1")
+    else {
+        panic!("expected Apply Insert for INSERT ... VALUES ... LIMIT into CHAR(n)");
+    };
+    let RawPlan::Project { input, exprs } = &lim_q.plan else {
+        panic!("expected Project above Limit, got {:?}", lim_q.plan);
+    };
+    assert!(matches!(input.as_ref(), RawPlan::Limit { .. }));
+    assert!(matches!(exprs[1], RawExpr::PadBpchar { len: 4, .. }));
+    assert!(matches!(exprs[2], RawExpr::PadBpchar { len: 1, .. }));
 }
 
 /// PostgreSQL fills the trailing columns an `INSERT` without a column list leaves out with their
@@ -2010,16 +2070,28 @@ fn window_functions_lowering_and_errors() {
     let w3 = query("SELECT b, avg(sum(a)) OVER (PARTITION BY b) FROM t1 GROUP BY b").unwrap();
     assert_eq!(w3.width, 2);
 
-    // ROLLUP + rank() OVER + ORDER BY referencing SELECT alias inside CASE (TPC-DS Q36/Q70/Q86).
+    // ROLLUP + rank() OVER + standalone SELECT alias in ORDER BY succeeds, while referencing
+    // a SELECT alias inside a compound ORDER BY expression fails (PostgreSQL SQL92 rule).
     let w4 = query(
         "SELECT a, b, grouping(a) + grouping(b) AS lochierarchy, \
          rank() OVER (PARTITION BY grouping(a) + grouping(b), \
            CASE WHEN grouping(b) = 0 THEN a END ORDER BY sum(c) DESC) AS rnk \
          FROM t1 GROUP BY ROLLUP(a, b) \
-         ORDER BY lochierarchy DESC, CASE WHEN lochierarchy = 0 THEN a END, rnk",
+         ORDER BY lochierarchy DESC, CASE WHEN grouping(a) + grouping(b) = 0 THEN a END, rnk",
     )
     .unwrap();
     assert_eq!(w4.width, 4);
+    assert!(
+        matches!(
+            query(
+                "SELECT a, b, grouping(a) + grouping(b) AS lochierarchy \
+                 FROM t1 GROUP BY ROLLUP(a, b) \
+                 ORDER BY lochierarchy DESC, CASE WHEN lochierarchy = 0 THEN a END"
+            ),
+            Err(Reject::Fail(_))
+        ),
+        "compound ORDER BY expression must not resolve SELECT alias"
+    );
 
     // Unsupported window features report stable reasons.
     assert_eq!(
@@ -2931,7 +3003,16 @@ fn insert_enforces_numeric_mod_on_select_and_wrapped_values() {
         "expected CastNumeric(5, 2), got {:?}",
         rows[0][0]
     );
-    assert_eq!(rows[0][1], RawExpr::Lit(Literal::Bpchar("b  ".into())));
+    assert_eq!(
+        rows[0][1],
+        RawExpr::PadBpchar {
+            expr: Box::new(RawExpr::Cast {
+                expr: Box::new(RawExpr::Lit(Literal::Text("b".into()))),
+                ty: TypeName::Bpchar,
+            }),
+            len: 3,
+        }
+    );
 }
 
 #[test]
@@ -3107,4 +3188,50 @@ fn drop_index_refuses_unmodeled_modifiers() {
             ..
         }
     ));
+}
+
+#[test]
+fn order_by_and_distinct_on_aliases_are_standalone_only() {
+    // Bare standalone SELECT alias in ORDER BY and DISTINCT ON works.
+    assert!(query("SELECT a + 1 AS k FROM t1 ORDER BY k").is_ok());
+    assert!(query("SELECT DISTINCT ON (k) a + 1 AS k, b FROM t1 ORDER BY k, b").is_ok());
+    // SELECT alias inside a compound expression in ORDER BY or DISTINCT ON fails (PostgreSQL).
+    assert!(matches!(
+        query("SELECT a + 1 AS k FROM t1 ORDER BY k + 1"),
+        Err(Reject::Fail(_))
+    ));
+    assert!(matches!(
+        query("SELECT DISTINCT ON (k + 1) a + 1 AS k, b FROM t1"),
+        Err(Reject::Fail(_))
+    ));
+}
+
+#[test]
+fn distinct_on_validates_initial_order_by_prefix() {
+    // Valid: no ORDER BY, exact prefix, reordered prefix, shorter prefix.
+    assert!(query("SELECT DISTINCT ON (a) a, b FROM t1").is_ok());
+    assert!(query("SELECT DISTINCT ON (a, b) a, b, c FROM t1 ORDER BY b, a, c").is_ok());
+    assert!(query("SELECT DISTINCT ON (a, b) a, b, c FROM t1 ORDER BY a").is_ok());
+    // Invalid: ORDER BY starts with a non-DISTINCT-ON expression before matching all DISTINCT ONs.
+    assert!(matches!(
+        query("SELECT DISTINCT ON (a) a, b FROM t1 ORDER BY b"),
+        Err(Reject::Fail(ref msg)) if msg.contains("DISTINCT ON")
+    ));
+    assert!(matches!(
+        query("SELECT DISTINCT ON (a, b) a, b, c FROM t1 ORDER BY a, c, b"),
+        Err(Reject::Fail(ref msg)) if msg.contains("DISTINCT ON")
+    ));
+}
+
+#[test]
+fn group_by_resolves_outer_scope_before_select_alias() {
+    // `t1` has `(a, b, c)` and `t2` has `(d, e)`. In the correlated subquery, `GROUP BY a`
+    // must bind to outer `t1.a` (col depth 1) rather than the inner SELECT alias `d AS a`,
+    // making inner `d` ungrouped (matching PostgreSQL `colNameToVar`).
+    assert!(matches!(
+        query("SELECT (SELECT d AS a FROM t2 GROUP BY a) FROM t1"),
+        Err(Reject::Fail(ref msg)) if msg.contains("GROUP BY")
+    ));
+    // And when the SELECT list only aggregates inner columns, `GROUP BY a` groups by outer `t1.a`.
+    assert!(query("SELECT (SELECT COUNT(d) AS a FROM t2 GROUP BY a) FROM t1").is_ok());
 }

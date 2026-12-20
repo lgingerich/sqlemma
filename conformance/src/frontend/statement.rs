@@ -21,7 +21,7 @@ use super::{
     refuse, unsupported,
 };
 use crate::protocol::Change;
-use crate::raw::{Literal, RawExpr, RawPlan, RawQuery, TypeName};
+use crate::raw::{RawExpr, RawPlan, RawQuery, TypeName};
 use crate::util::variant_name;
 
 /// The tables a statement may change.
@@ -738,6 +738,36 @@ fn wrap_numeric_mod(expr: RawExpr, p: u64, s: u64) -> Result<RawExpr> {
     })
 }
 
+/// Wrap an expression in `PadBpchar(CAST(expr AS bpchar), n)` for a `CHAR(n)` column.
+fn wrap_bpchar_mod(expr: RawExpr, n: u64) -> Result<RawExpr> {
+    let len = u32::try_from(n).map_err(|_| Reject::Unsupported("char length too large".into()))?;
+    Ok(RawExpr::PadBpchar {
+        expr: Box::new(RawExpr::Cast {
+            expr: Box::new(expr),
+            ty: TypeName::Bpchar,
+        }),
+        len,
+    })
+}
+
+/// Wrap an expression with the target column's typmod (`NUMERIC(p, s)` or `CHAR(n)`), if any.
+fn wrap_column_mod(expr: RawExpr, col: Option<&Column>) -> Result<RawExpr> {
+    if let Some((p, s)) = col.and_then(|c| c.numeric_mod) {
+        return wrap_numeric_mod(expr, p, s);
+    }
+    if let Some(CharLimit::Bpchar(n)) = col.and_then(|c| c.char_limit) {
+        return wrap_bpchar_mod(expr, n);
+    }
+    Ok(expr)
+}
+
+/// Whether `col` requires a runtime typmod wrapper (`NUMERIC(p, s)` or `CHAR(n)`).
+fn has_column_mod(col: Option<&Column>) -> bool {
+    col.is_some_and(|c| {
+        c.numeric_mod.is_some() || matches!(c.char_limit, Some(CharLimit::Bpchar(_)))
+    })
+}
+
 /// Descend through `LetRel` / `LetRec` wrappers to reach an underlying `RawPlan::Values`.
 /// Does not descend through `RawPlan::Limit`, because `ORDER BY` / `LIMIT` / `OFFSET` must run
 /// before target-column `NUMERIC(p, s)` typmod casts or `CHAR`/`VARCHAR` literal checks.
@@ -776,17 +806,16 @@ fn unwrap_ast_values(mut body: &SetExpr) -> Option<&sqlparser::ast::Values> {
     }
 }
 
-/// Checks string literals in `INSERT ... VALUES` against `VARCHAR(n)` and `CHAR(n)` column
-/// limits, and enforces `NUMERIC(p, s)` precision/scale typmods on every `INSERT` source
-/// (`VALUES`, `SELECT`, `LIMIT`, `WITH`), column `i` going to `table_columns[positions[i]]`.
+/// Checks string literals in `INSERT ... VALUES` against `VARCHAR(n)` column limits, and enforces
+/// `NUMERIC(p, s)` and `CHAR(n)` typmods on every `INSERT` source (`VALUES`, `SELECT`, `LIMIT`,
+/// `WITH`), column `i` going to `table_columns[positions[i]]`.
 ///
 /// * `VARCHAR(n)`: refuses a string literal longer than `n` characters (`types.rs`).
-/// * `CHAR(n)`: strips trailing ASCII spaces; refuses if the remaining length exceeds `n`, else
-///   right-pads with ASCII spaces to `n` characters and rewrites the literal as `Literal::Bpchar`.
-/// * `NUMERIC(p, s)`: wraps target column `i` in `cast_numeric:p:s(CAST(... AS numeric))`.
-///
-/// Only literals of a `VALUES` source are checked/padded for `CHAR(n)`/`VARCHAR(n)`; a computed
-/// value is not (`types.rs`).
+/// * `CHAR(n)`: wraps target column `i` in `PadBpchar(CAST(... AS bpchar), n)`, so runtime
+///   execution strips trailing ASCII spaces, raises a SQL runtime error if length `> n`, and
+///   otherwise right-pads with ASCII spaces to `n` characters across `VALUES`, `SELECT`, and
+///   ordered/limited sources.
+/// * `NUMERIC(p, s)`: wraps target column `i` in `CastNumeric(CAST(... AS numeric), p, s)`.
 fn check_lengths(
     source: &Query,
     query: &mut RawQuery,
@@ -794,66 +823,43 @@ fn check_lengths(
     positions: &[usize],
 ) -> Result<()> {
     let has_tail = !query.order.is_empty() || query.fetch.is_some() || query.offset != 0;
-    let mut numeric_handled_in_values = false;
+    let mut mods_handled_in_values = false;
     if !has_tail
         && let (Some(values), Some(raw_rows)) = (
             unwrap_ast_values(source.body.as_ref()),
             unwrap_values_mut(&mut query.plan),
         )
     {
-        numeric_handled_in_values = true;
+        mods_handled_in_values = true;
         for (row, raw_row) in values.rows.iter().zip(raw_rows.iter_mut()) {
             for ((e, raw_e), position) in row.content.iter().zip(raw_row.iter_mut()).zip(positions)
             {
-                if let Some((p, s)) = table_columns.get(*position).and_then(|c| c.numeric_mod) {
-                    let inner = std::mem::replace(raw_e, RawExpr::Null(()));
-                    *raw_e = wrap_numeric_mod(inner, p, s)?;
+                let col = table_columns.get(*position);
+                if let Some(CharLimit::Varchar(n)) = col.and_then(|c| c.char_limit)
+                    && let Some(text) = string_literal(e)
+                    && usize::try_from(n).is_ok_and(|n| text.chars().count() > n)
+                {
+                    return unsupported("string longer than its varchar(n) column");
                 }
-                let limit = table_columns.get(*position).and_then(|c| c.char_limit);
-                let Some(text) = string_literal(e) else {
-                    continue;
-                };
-                match limit {
-                    Some(CharLimit::Varchar(n)) => {
-                        if usize::try_from(n).is_ok_and(|n| text.chars().count() > n) {
-                            return unsupported("string longer than its varchar(n) column");
-                        }
-                    }
-                    Some(CharLimit::Bpchar(n)) => {
-                        let Ok(n) = usize::try_from(n) else {
-                            return unsupported("char length too large");
-                        };
-                        let trimmed = text.trim_end_matches(' ');
-                        let len = trimmed.chars().count();
-                        if len > n {
-                            return unsupported("string longer than its char(n) column");
-                        }
-                        let mut padded = String::with_capacity(trimmed.len() + (n - len));
-                        padded.push_str(trimmed);
-                        for _ in 0..(n - len) {
-                            padded.push(' ');
-                        }
-                        *raw_e = RawExpr::Lit(Literal::Bpchar(padded));
-                    }
-                    None => {}
+                if has_column_mod(col) {
+                    let inner = std::mem::replace(raw_e, RawExpr::Null(()));
+                    *raw_e = wrap_column_mod(inner, col)?;
                 }
             }
         }
     }
-    let has_numeric_mod = positions.iter().any(|pos| {
-        table_columns
-            .get(*pos)
-            .and_then(|c| c.numeric_mod)
-            .is_some()
-    });
-    if has_numeric_mod && !numeric_handled_in_values {
+    let has_any_mod = positions
+        .iter()
+        .any(|pos| has_column_mod(table_columns.get(*pos)));
+    if has_any_mod && !mods_handled_in_values {
         if !has_tail && let RawPlan::Project { exprs, .. } = &mut query.plan {
             for (i, pos) in positions.iter().enumerate() {
-                if let Some((p, s)) = table_columns.get(*pos).and_then(|c| c.numeric_mod)
+                let col = table_columns.get(*pos);
+                if has_column_mod(col)
                     && let Some(e) = exprs.get_mut(i)
                 {
                     let inner = std::mem::replace(e, RawExpr::Null(()));
-                    *e = wrap_numeric_mod(inner, p, s)?;
+                    *e = wrap_column_mod(inner, col)?;
                 }
             }
         } else {
@@ -877,14 +883,7 @@ fn check_lengths(
             let exprs = positions
                 .iter()
                 .enumerate()
-                .map(|(i, pos)| {
-                    let col = RawExpr::col(i);
-                    if let Some((p, s)) = table_columns.get(*pos).and_then(|c| c.numeric_mod) {
-                        wrap_numeric_mod(col, p, s)
-                    } else {
-                        Ok(col)
-                    }
-                })
+                .map(|(i, pos)| wrap_column_mod(RawExpr::col(i), table_columns.get(*pos)))
                 .collect::<Result<Vec<_>>>()?;
             query.plan = RawPlan::Project {
                 input: Box::new(input),

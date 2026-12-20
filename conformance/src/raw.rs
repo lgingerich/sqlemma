@@ -145,6 +145,12 @@ pub enum RawExpr {
         precision: u32,
         scale: u32,
     },
+    /// A `CHAR(len)` assignment typmod cast (strips trailing spaces, errors on length `> len`,
+    /// else right-pads with ASCII spaces to `len`).
+    PadBpchar {
+        expr: Box<RawExpr>,
+        len: u32,
+    },
     And(Box<RawExpr>, Box<RawExpr>),
     Or(Box<RawExpr>, Box<RawExpr>),
     Not(Box<RawExpr>),
@@ -266,6 +272,7 @@ impl RawExpr {
             }
             RawExpr::Cast { expr: a, .. }
             | RawExpr::CastNumeric { expr: a, .. }
+            | RawExpr::PadBpchar { expr: a, .. }
             | RawExpr::Not(a)
             | RawExpr::IsNull(a) => a.refs_rel(target),
             RawExpr::And(a, b)
@@ -306,6 +313,7 @@ impl RawExpr {
             }
             RawExpr::Cast { expr: a, .. }
             | RawExpr::CastNumeric { expr: a, .. }
+            | RawExpr::PadBpchar { expr: a, .. }
             | RawExpr::Not(a)
             | RawExpr::IsNull(a) => {
                 a.walk(frames, f);
@@ -374,6 +382,7 @@ impl RawExpr {
             }
             RawExpr::Cast { expr: a, .. }
             | RawExpr::CastNumeric { expr: a, .. }
+            | RawExpr::PadBpchar { expr: a, .. }
             | RawExpr::Not(a)
             | RawExpr::IsNull(a) => {
                 a.walk_mut(frames, f);

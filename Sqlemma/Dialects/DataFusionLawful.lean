@@ -262,11 +262,13 @@ private theorem aggPermInvariant_spec {args : List Ty} {ret : Ty} (f : AggOp arg
   | max => exact aggDupInsensitive_spec (.max ret) hf env xs ys (fun _ => hperm.mem_iff)
 
 private theorem aggErrorFree_spec {args : List Ty} {ret : Ty} (f : AggOp args ret)
-    (hf : aggErrorFree f = true) (env : Env) (xs : List (Args args)) :
+    (_ : aggErrorFree f = true) (env : Env) (xs : List (Args args)) :
     evalAgg env f xs ≠ .error () := by
   cases f with
-  | sumInt _ | sumDec => cases hf
   | countStar | count _ | min | max => intro h; cases h
+  | sumInt _ | sumDec =>
+    simp only [evalAgg]
+    split <;> (intro h; cases h)
   | avgInt _ =>
     simp only [evalAgg]
     split <;> (intro h; cases h)

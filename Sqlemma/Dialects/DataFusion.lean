@@ -20,12 +20,15 @@ Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
   with one normalization: **`-0.0` is normalized to `+0.0`** before equality, scalar comparisons
   (`<`, `<=`, `>`, `>=`, `=`, `<>`, `IS [NOT] DISTINCT FROM`), hashing, `GROUP BY`, `DISTINCT`,
   and equijoins (`-NaN < -Infinity < -finite < -0.0 = +0.0 < +finite < +Infinity < +NaN`,
-  so `NaN = NaN` is `TRUE`, `-0.0 = +0.0` is `TRUE`, and `-0.0 < +0.0` is `FALSE`).
+  so `-0.0 = +0.0` is `TRUE`, `-0.0 < +0.0` is `FALSE`, and identical `NaN` bit patterns compare
+  equal while distinct `NaN` sign/payload bits — e.g. `-NaN` vs `+NaN` — remain distinct under
+  `total_cmp`, matching `float_semantics::normalize_float`).
   `ORDER BY` / `MIN` / `MAX` (`cmp`) still follow unnormalized `totalOrder` (`compare_floats`),
   sorting `-0.0` before `+0.0`.
   `eqIsKeyEq` and `keyIsId` are kept conservatively `false` on `float32`/`float64`
   (strictly weaker than `true`, so rewrites remain sound even under engines or
-  configurations that use IEEE-754 `==` on floats).
+  configurations that use IEEE-754 `==` on floats, and architecture-independent with respect to
+  CPU-produced `NaN` sign bits).
 * **Non-trapping IEEE-754 floating-point arithmetic (`float32`, `float64`):**
   In DataFusion / Arrow, floating-point `+`, `-`, `*`, `/`, `%`, unary `-`, and
   `abs` follow IEEE-754 non-trapping arithmetic: `1.0 / 0.0 = +Infinity`,
@@ -45,8 +48,13 @@ Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
   by zero and `MIN / -1` / `MIN % -1`). `opErrorFree` is kept conservatively `false`
   on all integer arithmetic operators so rewrites stay sound even if
   `fail_on_overflow = true` is enabled.
-  `SUM` on signed integers returns `int64` and on unsigned integers returns `uint64`
-  (checked for overflow); `AVG` on integers returns `float64` (`aggErrorFree = true`).
+  `SUM` on signed integers returns `int64`, on unsigned integers returns `uint64`, and on
+  `decimal128` returns `decimal128`; in Apache DataFusion 56 (`datafusion-functions-aggregate`
+  `src/sum.rs`, `PrimitiveGroupsAccumulator`, `SumAccumulator`, `SlidingSumAccumulator`,
+  `DistinctSumAccumulator`, and `arrow::compute::sum`), `SUM` has no `fail_on_overflow` mode and
+  unconditionally accumulates via two's-complement `add_wrapping` (`i64`/`u64` mod `2^64`,
+  `i128` mod `2^128`), which is total (`aggErrorFree = true`) and abelian (`aggPermInvariant = true`).
+  `AVG` on integers returns `float64` (`aggErrorFree = true`).
   Window ranking (`rankTy`) is `uint64` (`UInt64`).
 * **Exact decimals (`decimal128`):**
   Arrow `Decimal128` stores a signed 128-bit coefficient (`|coeff| ≤ 10^38 - 1`)
@@ -60,6 +68,12 @@ Key semantic differences from `Postgres` (`Sqlemma/Dialects/Postgres.lean`):
 * **Strings (`utf8`):**
   UTF-8 strings compared lexicographically by Unicode scalar value (`keyIsId = true`,
   `eqIsKeyEq = true`). `concat`, `upper`, and `lower` are strict and error-free.
+  Simplification ceiling for `upper`/`lower`: `DataFusion.evalOp` implements ASCII-only case
+  mapping (`asciiUpper`/`asciiLower`), whereas DataFusion 56 uses Rust's Unicode
+  `str::to_uppercase`/`str::to_lowercase`; `sqlemma-datafusion` therefore lowers SQL
+  `UPPER`/`LOWER` as `opaqueOp` with `errorFree`/`strict`/`deterministic` flags, and
+  `DataFusion.constFoldOp` must not fold `.upper`/`.lower`. Upgrade path: implement full Unicode
+  case mapping in `Dialects/Common.lean`.
 -/
 
 @[expose] public section
@@ -671,9 +685,30 @@ def floatToIntTrunc (x : Float) : Option Int :=
         else sig >>> (52 - exp)
       some (if sign then -(Int.ofNat mag) else Int.ofNat mag)
 
-/-- Whether `cast src dst` is total (widening or identity, never fails). -/
+/-- Two's-complement 128-bit signed wrap (`[-2^127, 2^127 - 1]`), matching Arrow's
+`i128::add_wrapping` used by DataFusion 56 `SUM` accumulators on `Decimal128`. -/
+def wrappingI128 (n : Int) : Int :=
+  let m : Int := Int.ofNat (2 ^ 128)
+  let r := n % m
+  if r ≥ Int.ofNat (2 ^ 127) then r - m else r
+
+/-- Correctly-rounded `Decimal128 → Float` conversion (single rounding via `Float.ofScientific`,
+matching Arrow 60 `cast_decimal_to_f64` without intermediate double-rounding at scale ≥ 23). -/
+def decimal128ToFloat64 (d : Decimal128) : Float :=
+  let v := Float.ofScientific d.coeff.natAbs true d.scale
+  if d.coeff < 0 then -v else v
+
+/-- Correctly-rounded `Decimal128 → Float32` conversion (single rounding via `Float32.ofScientific`,
+matching Arrow 60 `cast_decimal_to_f32` without intermediate double-rounding). -/
+def decimal128ToFloat32 (d : Decimal128) : Float32 :=
+  let v := Float32.ofScientific d.coeff.natAbs true d.scale
+  if d.coeff < 0 then -v else v
+
+/-- Whether `cast src dst` is total (widening or identity, never fails).
+`decimal128 → decimal128` is `false` because `Ty.decimal128` erases Arrow `(precision, scale)`,
+and rescaling `Decimal128(p1, s1)` to `Decimal128(p2, s2)` can overflow. -/
 def isTotalCast (src dst : Ty) : Bool :=
-  if src == dst then true
+  if src == dst then src != .decimal128
   else
     match src, dst with
     | .int8, .int16 | .int8, .int32 | .int8, .int64 => true
@@ -688,9 +723,8 @@ def isTotalCast (src dst : Ty) : Bool :=
     | .int8, .float64 | .int16, .float64 | .int32, .float64 | .int64, .float64
     | .uint8, .float64 | .uint16, .float64 | .uint32, .float64 | .uint64, .float64 => true
     | .float32, .float64 => true
-    -- Note: `int*`/`uint* → decimal128` is NOT total in Arrow/DataFusion because
-    -- `Decimal128(p, s)` can trap for narrow `(p, s)`; only `.decimal128 → .decimal128`
-    -- (handled by `src == dst` above) is total.
+    -- Note: `int*`/`uint* → decimal128` and `decimal128 → decimal128` are NOT total in
+    -- Arrow/DataFusion because narrowing or rescaling `Decimal128(p, s)` can trap on overflow.
     | _, _ => false
 
 /-- Evaluate a cast `src → dst` on a non-null value. Every pair with `isTotalCast src dst = true`
@@ -818,11 +852,11 @@ def evalCast : (src dst : Ty) → Val src → Except Unit (Option (Val dst))
   | .float64, .uint16, x => match floatToIntTrunc x with | some n => checkedInt .u16 n | none => .error ()
   | .float64, .uint32, x => match floatToIntTrunc x with | some n => checkedInt .u32 n | none => .error ()
   | .float64, .uint64, x => match floatToIntTrunc x with | some n => checkedInt .u64 n | none => .error ()
-  -- Decimal128 to float / int
+  -- Decimal128 to float / int (single-rounding `ofScientific` for floats)
   | .decimal128, .float64, d =>
-    .ok (some (intToFloat d.coeff / Float.ofNat (10 ^ d.scale)))
+    .ok (some (decimal128ToFloat64 d))
   | .decimal128, .float32, d =>
-    .ok (some (intToFloat d.coeff / Float.ofNat (10 ^ d.scale)).toFloat32)
+    .ok (some (decimal128ToFloat32 d))
   | .decimal128, .int8, d => checkedInt .i8 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
   | .decimal128, .int16, d => checkedInt .i16 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
   | .decimal128, .int32, d => checkedInt .i32 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
@@ -831,7 +865,9 @@ def evalCast : (src dst : Ty) → Val src → Except Unit (Option (Val dst))
   | .decimal128, .uint16, d => checkedInt .u16 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
   | .decimal128, .uint32, d => checkedInt .u32 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
   | .decimal128, .uint64, d => checkedInt .u64 (d.coeff.tdiv (Int.ofNat (10 ^ d.scale)))
-  -- All other casts are fallible / unmodeled
+  -- Unmodeled cast pairs (e.g., string/date/timestamp/bool conversions) evaluate to `.error ()`
+  -- in `evalCast` and have `isTotalCast = false`. `sqlemma-datafusion` keeps them as `opaqueOp`;
+  -- direct `sqlemma-api --dialect datafusion` callers should only emit modeled cast pairs.
   | _, _, _ => .error ()
 
 /-- An argument list for a `DataFusion` operator. -/
@@ -1022,11 +1058,13 @@ def aggOpDecEq {args : List Ty} {ret : Ty} (a b : AggOp args ret) : Decidable (a
 
 instance {args : List Ty} {ret : Ty} : DecidableEq (AggOp args ret) := aggOpDecEq
 
-/-- Checked conversion of an integer sum to `Val (sumIntRet w)`. -/
-def checkedSumInt (w : IntTy) (s : Int) : Except Unit (Option (Val (sumIntRet w))) :=
+/-- Two's-complement wrapping conversion of an integer sum to `Val (sumIntRet w)`, matching
+DataFusion 56 `SumAccumulator` / `PrimitiveGroupsAccumulator` / `DistinctSumAccumulator`
+(`add_wrapping` in `i64`/`u64`, with no overflow check in any DataFusion 56 execution path). -/
+def wrappingSumInt (w : IntTy) (s : Int) : Val (sumIntRet w) :=
   match w with
-  | .i8 | .i16 | .i32 | .i64 => checkedInt .i64 s
-  | .u8 | .u16 | .u32 | .u64 => checkedInt .u64 s
+  | .i8 | .i16 | .i32 | .i64 => wrappingInt .i64 s
+  | .u8 | .u16 | .u32 | .u64 => wrappingInt .u64 s
 
 /-- Exact `Decimal128` sum and non-`NULL` count. -/
 def sumCountDec : List (Args [.decimal128]) → Decimal128 × Nat
@@ -1076,7 +1114,7 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Env) :
   | .count _, xs => .ok (some (Int64.ofInt (Int.ofNat (countNonNull xs))))
   | .sumInt w, xs =>
     let (s, n) := sumCountInt (intValToInt w) xs
-    if n == 0 then .ok none else checkedSumInt w s
+    if n == 0 then .ok none else .ok (some (wrappingSumInt w s))
   | .sumFloat .f32, xs =>
     match sumCountFloat32 xs with
     | none => .ok none
@@ -1087,7 +1125,7 @@ def evalAgg {args : List Ty} {ret : Ty} (_ : Env) :
     | some (s, _) => .ok (some s)
   | .sumDec, xs =>
     let (s, n) := sumCountDec xs
-    if n == 0 then .ok none else Decimal128.checked s
+    if n == 0 then .ok none else .ok (some ⟨wrappingI128 s.coeff, s.scale⟩)
   | .avgInt w, xs =>
     match sumCountFloat64 (widenIntArgs w xs) with
     | none => .ok none
@@ -1119,10 +1157,11 @@ def aggDupInsensitive {args : List Ty} {ret : Ty} : AggOp args ret → Bool
   | .min t | .max t => keyIsId t
   | .countStar | .count _ | .sumInt _ | .sumFloat _ | .sumDec | .avgInt _ | .avgFloat _ => false
 
-/-- Whether `evalAgg` never fails. -/
+/-- Whether `evalAgg` never fails. Every modeled DataFusion 56 aggregate is total: `SUM` on
+integers and `Decimal128` unconditionally accumulates via two's-complement `add_wrapping`. -/
 def aggErrorFree {args : List Ty} {ret : Ty} : AggOp args ret → Bool
-  | .countStar | .count _ | .sumFloat _ | .avgInt _ | .avgFloat _ | .min _ | .max _ => true
-  | .sumInt _ | .sumDec => false
+  | .countStar | .count _ | .sumInt _ | .sumFloat _ | .sumDec
+  | .avgInt _ | .avgFloat _ | .min _ | .max _ => true
 
 /-- Whether an operator is `<>` (the Kleene negation of `=`). -/
 def isNotEqOp {t : Ty} (f : Op [t, t] .bool) : Bool :=

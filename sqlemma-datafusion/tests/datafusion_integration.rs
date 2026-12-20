@@ -816,8 +816,8 @@ async fn e2e_native_scalar_exprs_case_between_inlist_is_truth_and_udfs() {
         // IN list / NOT IN list
         "SELECT a, b FROM t WHERE (a IN (1, 3, 5)) AND TRUE",
         "SELECT a, b FROM t WHERE (a NOT IN (1, 3, 5)) AND TRUE",
-        // COALESCE, NVL, NULLIF, ABS, UPPER, LOWER
-        "SELECT COALESCE(NULL, a, 0), NVL(a, 99), NULLIF(a, 2), ABS(a - 3), ABS(x), UPPER('abC'), LOWER('XyZ') FROM t WHERE (a IS NOT NULL) AND TRUE",
+        // COALESCE, NVL, NULLIF, ABS (UPPER/LOWER stay opaqueOp for Unicode fidelity, tested below)
+        "SELECT COALESCE(NULL, a, 0), NVL(a, 99), NULLIF(a, 2), ABS(a - 3), ABS(x) FROM t WHERE (a IS NOT NULL) AND TRUE",
     ];
 
     for sql in queries {
@@ -1979,5 +1979,166 @@ async fn adversarial_wave2b_letrec_and_quant_regressions() {
         )
         .is_err(),
         "reconstruct_quant must refuse fallible LHS rather than emitting eager InSubquery"
+    );
+}
+
+#[tokio::test]
+async fn wave4b_unicode_upper_lower_and_decimal_arith_regressions() {
+    use datafusion::arrow::array::StringArray;
+
+    let (base_ctx, opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+
+    // 1. Unicode UPPER/LOWER lower as opaqueOp with errorFree=true, strict=true, deterministic=true,
+    // preserving Unicode results (`UPPER('café') = 'CAFÉ'`, `UPPER('ß') = 'SS'`) while still
+    // enabling strictness-based rewrites.
+    let u_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, false),
+        Field::new("s", DataType::Utf8, true),
+    ]));
+    let u_batch = RecordBatch::try_new(
+        Arc::clone(&u_schema),
+        vec![
+            Arc::new(Int64Array::from(vec![1, 2, 3])),
+            Arc::new(StringArray::from(vec![Some("café"), Some("ß"), None])),
+        ],
+    )
+    .expect("u_batch");
+    let u_tbl: Arc<dyn datafusion::datasource::TableProvider> =
+        Arc::new(MemTable::try_new(u_schema, vec![vec![u_batch]]).expect("u_tbl"));
+    base_ctx
+        .register_table("u", Arc::clone(&u_tbl))
+        .expect("reg u");
+    opt_ctx.register_table("u", u_tbl).expect("reg u");
+
+    let sql_unicode = "SELECT UPPER(s), LOWER(UPPER(s)) FROM u WHERE UPPER(s) IS NOT NULL AND TRUE";
+    let raw_u = base_ctx
+        .state()
+        .create_logical_plan(sql_unicode)
+        .await
+        .expect("plan unicode");
+    let mut u_ctx = sqlemma_datafusion::TranslationContext::new();
+    let (u_json, _) = sqlemma_datafusion::lower_plan(&mut u_ctx, &raw_u).expect("lower unicode");
+    let u_str = u_json.as_value().to_string();
+    assert!(
+        u_str.contains("\"df.upper\"") && u_str.contains("\"df.lower\""),
+        "UPPER/LOWER must lower as Unicode-safe opaqueOp, got: {u_str}"
+    );
+    let (_opt_u, rows_u) = assert_query_equiv(&base_ctx, &opt_ctx, sql_unicode).await;
+    assert_eq!(rows_u.len(), 2);
+    assert!(
+        rows_u
+            .iter()
+            .any(|r| r.contains("CAFÉ") && r.contains("café"))
+            && rows_u.iter().any(|r| r.contains("SS") && r.contains("ss")),
+        "Unicode UPPER/LOWER results must match DataFusion: {rows_u:?}"
+    );
+
+    // 2. Decimal128(10, 1) division and p < 38 arithmetic stay opaqueOp (preserving Arrow scale).
+    let d_schema = Arc::new(Schema::new(vec![
+        Field::new("x", DataType::Decimal128(10, 1), false),
+        Field::new("y", DataType::Decimal128(10, 1), false),
+    ]));
+    let d_batch = RecordBatch::try_new(
+        Arc::clone(&d_schema),
+        vec![
+            Arc::new(
+                Decimal128Array::from(vec![10])
+                    .with_precision_and_scale(10, 1)
+                    .expect("d_x"),
+            ),
+            Arc::new(
+                Decimal128Array::from(vec![30])
+                    .with_precision_and_scale(10, 1)
+                    .expect("d_y"),
+            ),
+        ],
+    )
+    .expect("d_batch");
+    let d_tbl: Arc<dyn datafusion::datasource::TableProvider> =
+        Arc::new(MemTable::try_new(d_schema, vec![vec![d_batch]]).expect("d_tbl"));
+    base_ctx
+        .register_table("d10", Arc::clone(&d_tbl))
+        .expect("reg d10");
+    opt_ctx.register_table("d10", d_tbl).expect("reg d10");
+
+    let sql_dec = "SELECT x / y, x + y FROM d10 WHERE (x > CAST(0 AS DECIMAL(10, 1))) AND TRUE";
+    let raw_d = base_ctx
+        .state()
+        .create_logical_plan(sql_dec)
+        .await
+        .expect("plan dec");
+    let mut d_ctx = sqlemma_datafusion::TranslationContext::new();
+    let (d_json, _) = sqlemma_datafusion::lower_plan(&mut d_ctx, &raw_d).expect("lower dec");
+    let d_str = d_json.as_value().to_string();
+    assert!(
+        !d_str.contains("\"divDec\"") && !d_str.contains("\"addDec\""),
+        "divDec and p<38 Decimal128 arithmetic must stay opaqueOp, got: {d_str}"
+    );
+    let (_opt_d, rows_d) = assert_query_equiv(&base_ctx, &opt_ctx, sql_dec).await;
+    assert_eq!(rows_d.len(), 1);
+    assert!(
+        rows_d[0].contains("0.33333"),
+        "Decimal128(10, 1) division must keep Arrow scale, got: {:?}",
+        rows_d[0]
+    );
+
+    // 3. Live DataFusion 56 SUM(Int64) wraps on overflow (`i64::MAX + 1 = i64::MIN`), matching
+    // Lean `DataFusion.evalAgg .sumInt` (`aggErrorFree = true`, `aggPermInvariant = true`).
+}
+
+#[tokio::test]
+async fn wave4b_wrapping_sum_overflow_matches_live_datafusion() {
+    use sqlemma_client::{Client, ExecOutcome, TableData};
+
+    let (base_ctx, opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+    let o_schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
+    let o_batch = RecordBatch::try_new(
+        Arc::clone(&o_schema),
+        vec![Arc::new(Int64Array::from(vec![i64::MAX, 1]))],
+    )
+    .expect("o_batch");
+    let o_tbl: Arc<dyn datafusion::datasource::TableProvider> =
+        Arc::new(MemTable::try_new(o_schema, vec![vec![o_batch]]).expect("o_tbl"));
+    base_ctx
+        .register_table("ovf", Arc::clone(&o_tbl))
+        .expect("reg ovf");
+    opt_ctx.register_table("ovf", o_tbl).expect("reg ovf");
+
+    let sql_sum = "SELECT SUM(v) FROM ovf";
+    let (_opt_s, rows_s) = assert_query_equiv(&base_ctx, &opt_ctx, sql_sum).await;
+    assert_eq!(rows_s.len(), 1);
+    assert!(
+        rows_s[0].contains(&i64::MIN.to_string()),
+        "live DataFusion SUM(Int64) must wrap to i64::MIN, got: {:?}",
+        rows_s[0]
+    );
+
+    // Verify `sqlemma-api --dialect datafusion` `exec` agrees bit-for-bit on SUM(Int64) overflow
+    // and statically certifies `error_free = true`.
+    let raw_sum = base_ctx
+        .state()
+        .create_logical_plan(sql_sum)
+        .await
+        .expect("plan sum");
+    let mut s_ctx = sqlemma_datafusion::TranslationContext::new();
+    let (sum_json, _) = sqlemma_datafusion::lower_plan(&mut s_ctx, &raw_sum).expect("lower sum");
+    let mut client =
+        Client::spawn_with_dialect(api_bin(), "datafusion").expect("spawn datafusion api");
+    let tables = vec![TableData {
+        name: "ovf".to_owned(),
+        schema: vec!["int64".to_owned()],
+        rows: vec![
+            vec![serde_json::json!(i64::MAX)],
+            vec![serde_json::json!(1)],
+        ],
+    }];
+    let exec_res = client.exec(&tables, &sum_json).expect("exec sum overflow");
+    assert_eq!(
+        exec_res,
+        ExecOutcome::Ok {
+            rows: vec![vec![serde_json::json!(i64::MIN)]],
+            error_free: true,
+        },
+        "Lean DataFusion exec must match live DataFusion 56 wrapping SUM(Int64)"
     );
 }

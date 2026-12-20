@@ -128,7 +128,7 @@ pub(crate) fn lower_expr(
                 json!({ "name": "negInt", "ty": wire_ty })
             } else if is_float_wire_ty(wire_ty) {
                 json!({ "name": "negFloat", "ty": wire_ty })
-            } else if wire_ty == "decimal128" {
+            } else if matches!(inner_dt, DataType::Decimal128(38, s) if s >= 0) {
                 json!({ "name": "negDec" })
             } else {
                 return lower_opaque_expr(ctx, schema, expr, col_offset);
@@ -703,7 +703,7 @@ fn lower_scalar_function(
                 json!({ "name": "absInt", "ty": wire_ty })
             } else if is_float_wire_ty(wire_ty) {
                 json!({ "name": "absFloat", "ty": wire_ty })
-            } else if wire_ty == "decimal128" {
+            } else if matches!(arg_dt, DataType::Decimal128(38, s) if s >= 0) {
                 json!({ "name": "absDec" })
             } else {
                 return lower_opaque_expr(ctx, schema, full_expr, col_offset);
@@ -711,27 +711,37 @@ fn lower_scalar_function(
             let arg = lower_expr(ctx, schema, arg_expr, col_offset, scope, constraints)?;
             Ok(sq_expr::call(op_json, vec![arg]))
         }
-        "upper" if func.args.len() == 1 => {
+        // DataFusion 56's `upper`/`lower` perform full Unicode case mapping
+        // (`str::to_uppercase`/`str::to_lowercase`), whereas `DataFusion.Op.upper`/`lower`
+        // are ASCII-only. Lower as an `opaqueOp` carrying `error_free`/`strict`/`deterministic`
+        // flags so Unicode semantics are preserved while structural rewrites still fire.
+        "upper" | "lower" if func.args.len() == 1 => {
             let Some(arg_expr) = func.args.first() else {
                 return lower_opaque_expr(ctx, schema, full_expr, col_offset);
             };
             let arg_dt = arg_expr.get_type(schema)?;
-            if arrow_to_wire_ty(&arg_dt)? != "utf8" {
+            let out_dt = full_expr.get_type(schema)?;
+            if arrow_to_wire_ty(&arg_dt)? != "utf8" || arrow_to_wire_ty(&out_dt)? != "utf8" {
                 return lower_opaque_expr(ctx, schema, full_expr, col_offset);
             }
-            let arg = lower_expr(ctx, schema, arg_expr, col_offset, scope, constraints)?;
-            Ok(sq_expr::call(json!({ "name": "upper" }), vec![arg]))
-        }
-        "lower" if func.args.len() == 1 => {
-            let Some(arg_expr) = func.args.first() else {
-                return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+            let op_name = if func.func.name() == "upper" {
+                "df.upper"
+            } else {
+                "df.lower"
             };
-            let arg_dt = arg_expr.get_type(schema)?;
-            if arrow_to_wire_ty(&arg_dt)? != "utf8" {
-                return lower_opaque_expr(ctx, schema, full_expr, col_offset);
-            }
-            let arg = lower_expr(ctx, schema, arg_expr, col_offset, scope, constraints)?;
-            Ok(sq_expr::call(json!({ "name": "lower" }), vec![arg]))
+            let error_free = expr_is_statically_error_free(arg_expr, schema);
+            let strict = expr_is_strict_in_cols(arg_expr);
+            let deterministic = expr_is_deterministic(arg_expr);
+            lower_opaque_expr_with_flags(
+                ctx,
+                schema,
+                full_expr,
+                col_offset,
+                op_name,
+                error_free,
+                strict,
+                deterministic,
+            )
         }
         _ => lower_opaque_expr(ctx, schema, full_expr, col_offset),
     }
@@ -1049,6 +1059,33 @@ fn lower_arith_bin_call(
     } else if is_float_wire_ty(ty) {
         json!({ "name": float_op, "ty": ty })
     } else if ty == "decimal128" {
+        // `DataFusion.Decimal128` models precision-38 non-negative-scale arithmetic and does not
+        // model Arrow's precision/scale-dependent `divDec` result scale. Keep `divDec`, `p < 38`,
+        // negative scales, and mismatched output precision/scale as `opaqueOp`.
+        if dec_op == "divDec" {
+            return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+        }
+        let DataType::Decimal128(38, s) = bin.left.get_type(schema)? else {
+            return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+        };
+        if s < 0 {
+            return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+        }
+        let out_dt = full_expr.get_type(schema)?;
+        let expected_scale = if dec_op == "mulDec" {
+            let Some(doubled) = s.checked_mul(2) else {
+                return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+            };
+            if doubled > 38 {
+                return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+            }
+            doubled
+        } else {
+            s
+        };
+        if out_dt != DataType::Decimal128(38, expected_scale) {
+            return lower_opaque_expr(ctx, schema, full_expr, col_offset);
+        }
         json!({ "name": dec_op })
     } else {
         return lower_opaque_expr(ctx, schema, full_expr, col_offset);

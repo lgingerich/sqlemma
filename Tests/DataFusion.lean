@@ -143,14 +143,46 @@ private def decDb : DB DF := ⟨fun t =>
 #guard DataFusion.opErrorFree (.cast .int32 .float64) = true
 #guard DataFusion.opErrorFree (.cast .int32 .uint8) = false
 #guard DataFusion.opErrorFree (.cast .int32 .decimal128) = false
-#guard DataFusion.opErrorFree (.cast .decimal128 .decimal128) = true
+#guard DataFusion.opErrorFree (.cast .decimal128 .decimal128) = false
 
 #guard isOkSome (DataFusion.evalOp env (.cast .int8 .int64) (.cons (some (-5 : Int8)) .nil)) (-5 : Int64)
 #guard isErr (DataFusion.evalOp env (.cast .int32 .uint8) (.cons (some (-1 : Int32)) .nil))
 
+-- Single-rounding `Decimal128 → Float64/Float32` casts at scale ≥ 23 (exact `3.0` / `-3.0`).
+#guard match DataFusion.evalOp env (.cast .decimal128 .float64)
+    (.cons (some (⟨3 * (10 : Int) ^ 23, 23⟩ : DataFusion.Decimal128)) .nil) with
+  | .ok (some (v : Float)) => v.toBits == 0x4008000000000000
+  | _ => false
+#guard match DataFusion.evalOp env (.cast .decimal128 .float64)
+    (.cons (some (⟨-(3 * (10 : Int) ^ 23), 23⟩ : DataFusion.Decimal128)) .nil) with
+  | .ok (some (v : Float)) => v.toBits == 0xc008000000000000
+  | _ => false
+#guard match DataFusion.evalOp env (.cast .decimal128 .float32)
+    (.cons (some (⟨3 * (10 : Int) ^ 23, 23⟩ : DataFusion.Decimal128)) .nil) with
+  | .ok (some (v : Float32)) => v.toBits == (3.0 : Float32).toBits
+  | _ => false
+
 #guard isOkSome (DataFusion.evalAgg env .countStar []) (0 : Int64)
 #guard isOkSome (DataFusion.evalAgg env (.sumInt .u8)
     [.cons (some (200 : UInt8)) .nil, .cons (some (100 : UInt8)) .nil]) (300 : UInt64)
+
+-- Wrapping `SUM` on `int64`, `uint64`, and `decimal128` matches DataFusion 56 `add_wrapping`
+-- and is total (`aggErrorFree = true`) and abelian (`aggPermInvariant = true`).
+#guard DataFusion.aggErrorFree (.sumInt .i64) = true
+#guard DataFusion.aggPermInvariant (.sumInt .i64) = true
+#guard DataFusion.aggErrorFree .sumDec = true
+#guard DataFusion.aggPermInvariant .sumDec = true
+#guard isOkSome (DataFusion.evalAgg env (.sumInt .i64)
+    [.cons (some Int64.maxValue) .nil, .cons (some (1 : Int64)) .nil]) Int64.minValue
+#guard isOkSome (DataFusion.evalAgg env (.sumInt .i64)
+    [.cons (some Int64.maxValue) .nil, .cons (some (1 : Int64)) .nil, .cons (some (-1 : Int64)) .nil])
+    Int64.maxValue
+#guard isOkSome (DataFusion.evalAgg env (.sumInt .u64)
+    [.cons (some (UInt64.ofNat (2 ^ 64 - 1))) .nil, .cons (some (1 : UInt64)) .nil]) (0 : UInt64)
+#guard isOkSome (DataFusion.evalAgg env .sumDec
+    [.cons (some (⟨Int.ofNat (2 ^ 127 - 1), 2⟩ : DataFusion.Decimal128)) .nil,
+     .cons (some (⟨1, 2⟩ : DataFusion.Decimal128)) .nil])
+    (⟨-(Int.ofNat (2 ^ 127)), 2⟩ : DataFusion.Decimal128)
 
 /-! ## Rewrites and `normalize` on `DataFusion` -/
 

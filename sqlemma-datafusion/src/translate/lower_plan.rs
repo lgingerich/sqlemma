@@ -749,9 +749,11 @@ pub(crate) fn lower_agg_op(
                 Ok(Some((json!({ "name": "sumInt", "ty": arg_ty }), false)))
             } else if is_float_wire_ty(arg_ty) && *out_dt == arg_dt {
                 Ok(Some((json!({ "name": "sumFloat", "ty": arg_ty }), false)))
-            } else if matches!(arg_dt, DataType::Decimal128(_, _))
-                && matches!(out_dt, DataType::Decimal128(_, _))
-            {
+            } else if matches!(
+                (&arg_dt, out_dt),
+                (DataType::Decimal128(_, s1), DataType::Decimal128(_, s2))
+                    if *s1 >= 0 && s1 == s2
+            ) {
                 Ok(Some((json!({ "name": "sumDec" }), false)))
             } else {
                 Ok(None)

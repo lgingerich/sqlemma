@@ -161,24 +161,143 @@ where
       ((c.rename ((Ren.weaken Γ (.rel a)).lift (.row (a ++ b)))).selectRight (Cols.dropDomain a b))
       .falseLit
 
-/-- Rewrite `l ⋈dep[c] r` of any kind, with `r` reading the left row, to
-`depJoinOverDomain k l r c`: the dependent join over the domain of `l`'s distinct
-rows, joined back to `l`. Fires when every column type of `l` has `keyIsId`
-(grouping equality is equality, so the domain row equal to a left row is that
-row) and `r` is deterministic (each left row with the same values gets the same
-right rows); certifies `.equiv` (`depJoinDomain_sound`). It does not fire when
-the join is already an `inner` dependent join on `TRUE` whose left input is
-unique on all its columns, where the domain form would be a no-op and could
-loop.
-*Ceiling:* the domain holds every column of `l`, not only the ones `r` reads, so
-`keyIsId` is required of every column and the domain is no smaller than `δ(l)`.
-*Upgrade path:* the columns `r` reads, through `Plan.renameOpt`. -/
+/-- Zero-based column position in a schema. -/
+def Col.idx {s : Schema D} {t : D.Ty} : Col s t → Nat
+  | .here => 0
+  | .there c => c.idx + 1
+
+/-- If `v` refers to a column in the frame at depth `d` (`0` = head frame),
+return its zero-based column position. -/
+def Var.colIdxAt? {Γ : Ctx D} {t : D.Ty} : Nat → Var Γ t → Option Nat
+  | 0, .here c => some c.idx
+  | 0, .there _ => none
+  | _ + 1, .here _ => none
+  | d + 1, .there v => v.colIdxAt? d
+
+mutual
+
+/-- Collect the zero-based column indices of the frame at depth `d` read by `e`. -/
+def Expr.usedColsAt (d : Nat) {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → List Nat
+  | _, .var v => match v.colIdxAt? d with | some i => [i] | none => []
+  | _, .lit _ => []
+  | _, .call _ es | _, .opaqueOp _ es => Exprs.usedColsAt d es
+  | _, .and a b | _, .or a b | _, .coalesce a b | _, .eq a b | _, .notDistinct a b =>
+    Expr.usedColsAt d a ++ Expr.usedColsAt d b
+  | _, .not a | _, .isNull a => Expr.usedColsAt d a
+  | _, .ite c a b => Expr.usedColsAt d c ++ Expr.usedColsAt d a ++ Expr.usedColsAt d b
+  | _, .scalar _ q => Plan.usedColsAt d q
+  | _, .quant _ q e => Plan.usedColsAt d q ++ Expr.usedColsAt (d + 1) e
+
+/-- `Expr.usedColsAt` over an expression list. -/
+def Exprs.usedColsAt (d : Nat) {Γ : Ctx D} : {ts : Schema D} → Exprs D Γ ts → List Nat
+  | _, .nil => []
+  | _, .cons e es => Expr.usedColsAt d e ++ Exprs.usedColsAt d es
+
+/-- `Expr.usedColsAt` over `values` rows. -/
+def Rows.usedColsAt (d : Nat) {Γ : Ctx D} : {s : Schema D} → Rows D Γ s → List Nat
+  | _, .nil => []
+  | _, .cons es rs => Exprs.usedColsAt d es ++ Rows.usedColsAt d rs
+
+/-- Collect the zero-based column indices of the frame at depth `d` read by `p`. -/
+def Plan.usedColsAt (d : Nat) {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → List Nat
+  | _, .scan _ => []
+  | _, .values rs => Rows.usedColsAt d rs
+  | _, .filter p e => Plan.usedColsAt d p ++ Expr.usedColsAt (d + 1) e
+  | _, .project p es => Plan.usedColsAt d p ++ Exprs.usedColsAt (d + 1) es
+  | _, .distinct p | _, .limit p _ _ _ | _, .aggregate p _ _ | _, .window p _ =>
+    Plan.usedColsAt d p
+  | _, .join _ l r c =>
+    Plan.usedColsAt d l ++ Plan.usedColsAt d r ++ Expr.usedColsAt (d + 1) c
+  | _, .depJoin _ l r c =>
+    Plan.usedColsAt d l ++ Plan.usedColsAt (d + 1) r ++ Expr.usedColsAt (d + 1) c
+  | _, .setOp _ _ l r => Plan.usedColsAt d l ++ Plan.usedColsAt d r
+  | _, .letRel b body => Plan.usedColsAt d b ++ Plan.usedColsAt (d + 1) body
+  | _, .letRec _ b st body =>
+    Plan.usedColsAt d b ++ Plan.usedColsAt (d + 1) st ++ Plan.usedColsAt (d + 1) body
+  | _, .relRef _ => []
+  | _, .opaquePlan _ ps => Plans.usedColsAt d ps
+
+/-- `Plan.usedColsAt` over a list of plans. -/
+def Plans.usedColsAt (d : Nat) {Γ : Ctx D} : {ss : List (Schema D)} → Plans D Γ ss → List Nat
+  | _, .nil => []
+  | _, .cons p ps => Plan.usedColsAt d p ++ Plans.usedColsAt d ps
+
+end
+
+/-- Filter a column selection `cols` to those columns whose index satisfies `keep`. -/
+def Cols.filterByIdx {a : Schema D} (keep : Nat → Bool) :
+    {a' : Schema D} → Cols a a' → Σ d, Cols a d
+  | _, .nil => ⟨[], .nil⟩
+  | _, .cons c cs =>
+    let rest := cs.filterByIdx keep
+    if keep c.idx then ⟨_ :: rest.1, .cons c rest.2⟩ else rest
+
+/-- Find the position of `c : Col a t` in `cols : Cols a d`, if present. -/
+def Cols.findCol? {a : Schema D} :
+    {d : Schema D} → Cols a d → {t : D.Ty} → Col a t → Option (Col d t)
+  | [], .nil, _, _ => none
+  | u :: _, .cons col cols, t, c =>
+    if h : u = t then
+      if (h ▸ col).sameAs c then some (h ▸ .here)
+      else (cols.findCol? c).map .there
+    else (cols.findCol? c).map .there
+
+/-- The projected-domain plan `depJoinDomain` rewrites `l ⋈dep[c] r` to when `r`
+reads only a proper subset `domCols : Cols a d` of `l`'s columns (`r = r'.rename
+(Ren.mapHead domCols.get)`):
+`π(L ⋈[CASE WHEN L.domCols IS NOT DISTINCT FROM dv THEN c ELSE FALSE END]
+    (δ(π[domCols](L)) ⋈dep[TRUE] r'))`.
+Only the correlated columns `d` need `keyIsId`, and the domain is `δ(π[domCols](L))`
+rather than `δ(L)`. -/
+def depJoinOverDomainProj {Γ : Ctx D} {a d b : Schema D} (k : DepKind) (l : Plan D Γ a)
+    (domCols : Cols a d) (r' : Plan D (.row d :: Γ) b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+    Plan D Γ (k.toJoin.out D a b) :=
+  .letRel l (.project (.join k.toJoin (.relRef .here) (domainJoinProj domCols r')
+      (domainCondProj domCols c))
+    (Exprs.ofCols (DepKind.keepCols (Cols.dropDomain d b) k)))
+where
+  /-- The dependent join of the projected domain `δ(π[domCols](L))` with `r'`. -/
+  domainJoinProj {Γ : Ctx D} {a d b : Schema D} (domCols : Cols a d)
+      (r' : Plan D (.row d :: Γ) b) : Plan D (.rel a :: Γ) (d ++ b) :=
+    .depJoin .inner (.distinct (.project (.relRef .here) (Exprs.ofCols domCols)))
+      (r'.rename ((Ren.weaken Γ (.rel a)).lift (.row d))) .trueLit
+  /-- The condition joining a left row `x` back to a row `dv ++ y` of `domainJoinProj`:
+  `CASE WHEN x.domCols IS NOT DISTINCT FROM dv THEN c(x, y) ELSE FALSE END`. -/
+  domainCondProj {Γ : Ctx D} {a d b : Schema D} (domCols : Cols a d)
+      (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) :
+      Expr D (.row (a ++ (d ++ b)) :: .rel a :: Γ) D.boolTy :=
+    .ite (Expr.colsNotDistinct (domCols.map Col.inl) ((Cols.id d).map fun x => Col.inr (Col.inl x)))
+      ((c.rename ((Ren.weaken Γ (.rel a)).lift (.row (a ++ b)))).selectRight (Cols.dropDomain d b))
+      .falseLit
+
+/-- Rewrite `l ⋈dep[c] r` of any kind, with `r` reading the left row, to its
+domain form: `depJoinOverDomainProj k l domCols r' c` when `r` reads a proper
+subset `domCols : Cols a d` of `l`'s columns (requiring `keyIsId` only on `d`),
+or `depJoinOverDomain k l r c` when `r` reads every column of `l` (requiring
+`keyIsId` on `a`). Fires when `r` (or `r'`) is deterministic and either error-free
+or `c` terminates; certifies `.equiv` (`depJoinDomain_sound`). It does not fire
+when the join is already an `inner` dependent join on `TRUE` whose left input is
+unique on all its columns, where the domain form would be a no-op and could loop. -/
 def depJoinDomain (C : List (Constraint D)) : Rule D
   | _, _, .depJoin (a := a) k l r c =>
-    if r.strengthen.isNone && a.all D.keyIsId && r.deterministic &&
-        (r.errorFree || c.terminates) &&
+    if r.strengthen.isNone &&
         !(k == .inner && c.boolLit? == some true && l.uniqueKeys C (Cols.id a)) then
-      some (depJoinOverDomain k l r c, .equiv)
+      let used := r.usedColsAt 0
+      let ⟨d, domCols⟩ := (Cols.id a).filterByIdx (used.contains ·)
+      if d.length < a.length then
+        match r.renameOpt (PRen.mapHead (Cols.findCol? domCols)) with
+        | some r' =>
+          if d.all D.keyIsId && r'.deterministic && (r'.errorFree || c.terminates) then
+            some (depJoinOverDomainProj k l domCols r' c, .equiv)
+          else none
+        | none =>
+          if a.all D.keyIsId && r.deterministic && (r.errorFree || c.terminates) then
+            some (depJoinOverDomain k l r c, .equiv)
+          else none
+      else if a.all D.keyIsId && r.deterministic && (r.errorFree || c.terminates) then
+        some (depJoinOverDomain k l r c, .equiv)
+      else none
     else none
   | _, _, _ => none
 

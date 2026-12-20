@@ -663,14 +663,9 @@ expressions are deterministic, and it has no `distinct` or `UNION` without
 (`D.keyIsId t = false`), no order-dependent `limit`, and no aggregate whose
 result depends on the order of its input. A join of any kind, dependent or not,
 is deterministic when its inputs and condition are: its output depends on each
-left row's right rows and truth values only as a bag.
-
-Deliberately conservative: `letRel` is answered `false`. Its body is evaluated
-on every list presentation of the bound bag, and showing that the body's
-outcomes do not depend on the presentation needs a lemma that `eval` reads a
-relation variable only as a bag. The upgrade is that lemma (a renaming
-agreement that compares relation frames as bags), after which `letRel` is
-deterministic when its two plans are. -/
+left row's right rows and truth values only as a bag. `letRel` is deterministic
+when both its bound plan and body are, since `eval` reads every relation binding
+only as a bag (`eval_bagEq`). -/
 def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
   | _, .scan _ => true
   | _, .values rs => rs.deterministic
@@ -690,7 +685,7 @@ def Plan.deterministic {Γ : Ctx D} : {s : Schema D} → Plan D Γ s → Bool
       | .keys _ => ks.all D.keyIsId
   | _, .window _ _ => false
   | _, .depJoin _ l r c => l.deterministic && r.deterministic && c.deterministic
-  | _, .letRel _ _ => false
+  | _, .letRel b body => b.deterministic && body.deterministic
   | _, .letRec _ _ _ _ => false
   | _, .relRef _ => true
   | _, .opaquePlan op ps => op.deterministic && ps.deterministic

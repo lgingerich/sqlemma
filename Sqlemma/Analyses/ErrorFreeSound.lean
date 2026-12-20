@@ -1123,7 +1123,9 @@ theorem Plan.deterministic_terminates {Γ : Ctx D} :
     simp only [Plan.deterministic, Bool.and_eq_true] at h
     exact p.deterministic_terminates h.1.1
   | _, .window _ _, h => by cases h
-  | _, .letRel _ _, h => by cases h
+  | _, .letRel b body, h => by
+    simp only [Plan.deterministic, Plan.terminates, Bool.and_eq_true] at h ⊢
+    exact ⟨b.deterministic_terminates h.1, body.deterministic_terminates h.2⟩
   | _, .letRec _ _ _ _, h => by cases h
   | _, .relRef _, _ => rfl
   | _, .opaquePlan _ ps, h => by

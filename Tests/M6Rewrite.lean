@@ -628,4 +628,32 @@ private def semi3B : Plan P [] I1 := .join .semi nums nums (.and (.and jGt2 jGt3
     (.depJoin .antiNA nums (nums.rename (Ren.weaken [] (.row I1)))
       (.ite jGt1 (bool true) (bool false)))
 
+-- Wave 6A-2: order-insensitive and arbitrarily parenthesized `matchesExactFKCond`
+private def fkChild : Table P := ⟨"ch", [.int, .int, .int]⟩
+private def fkParent : Table P := ⟨"pa", [.int, .int, .int]⟩
+private def fkC : List (Constraint P) :=
+  [.notNull fkChild .here,
+   .notNull fkChild (.there .here),
+   .notNull fkChild (.there (.there .here)),
+   .primaryKey fkParent (.cons .here (.cons (.there .here) (.cons (.there (.there .here)) .nil))),
+   .foreignKey fkChild fkParent
+     (.cons .here (.cons (.there .here) (.cons (.there (.there .here)) .nil)))
+     (.cons .here (.cons (.there .here) (.cons (.there (.there .here)) .nil)))]
+
+private def fkEq0 : Expr P [.row (fkChild.schema ++ fkParent.schema)] P.boolTy :=
+  .eq (.var (.here .here)) (.var (.here (.there (.there (.there .here)))))
+private def fkEq1 : Expr P [.row (fkChild.schema ++ fkParent.schema)] P.boolTy :=
+  .eq (.var (.here (.there .here))) (.var (.here (.there (.there (.there (.there .here))))))
+private def fkEq2 : Expr P [.row (fkChild.schema ++ fkParent.schema)] P.boolTy :=
+  .eq (.var (.here (.there (.there .here)))) (.var (.here (.there (.there (.there (.there (.there .here)))))))
+
+-- Reversed order, left-nested conjunction, and redundant TRUE all fire `leftJoinToInnerFK`.
+#guard (leftJoinToInnerFK fkC (.join .left (.scan fkChild) (.scan fkParent)
+    (.and (.and fkEq2 fkEq0) (.and (bool true) fkEq1)))).isSome == true
+-- Extra non-FK conjunct or missing FK pair is rejected.
+#guard (leftJoinToInnerFK fkC (.join .left (.scan fkChild) (.scan fkParent)
+    (.and (.and fkEq0 fkEq1) (.and fkEq2 (bool false))))).isNone == true
+#guard (leftJoinToInnerFK fkC (.join .left (.scan fkChild) (.scan fkParent)
+    (.and fkEq0 fkEq1))).isNone == true
+
 end Sqlemma.Tests.M6Rewrite

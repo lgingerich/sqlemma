@@ -882,7 +882,12 @@ def cols01 : Cols IT IT := Cols.id IT
 #guard (Plan.project scanT (.cons c1 (.cons c0 .nil))).uniqueKeys cPk0 (.cons .here .nil) = false
 #guard (Plan.join .left scanT scanT (.eq key0 key2)).uniqueKeys cPk0
   (.cons .here (.cons (.there (.there .here)) .nil)) = true
-#guard (Plan.join .left scanT scanT (.eq key0 key2)).uniqueKeys cPk0 (.cons .here .nil) = false
+-- Wave 6A-2: PK/FK equi-join propagates left uniqueness when right join key is unique,
+-- and stays false when joining on a non-unique right column.
+#guard (Plan.join .left scanT scanT (.eq key0 key2)).uniqueKeys cPk0 (.cons .here .nil) = true
+#guard (Plan.join .inner scanT scanT (.eq key0 key2)).uniqueKeys cPk0 (.cons .here .nil) = true
+#guard (Plan.join .inner scanT scanT (.eq key0 key2)).uniqueKeys cPk0 (.cons (.there (.there .here)) .nil) = true
+#guard (Plan.join .left scanT scanT (.eq (.var (.here (.there .here))) (.var (.here (.there (.there (.there .here))))))).uniqueKeys cPk0 (.cons .here .nil) = false
 
 -- `funcDeps`: reflexivity, key implication, constant projection, inner/left join propagation
 #guard scanT.funcDeps [] cols0 cols0 = true

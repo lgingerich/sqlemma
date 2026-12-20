@@ -683,7 +683,261 @@ theorem depJoin_domain [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} 
   exact overLists_eq bl fun b => evalPerLeftRow k b (fun x => eval M (.row x ρ) r) fun x y =>
     (evalE M (.row (Row.append x y) ρ) c).map truthOf
 
-/-- `depJoinDomain C` is sound: `Equiv` (`depJoin_domain`). -/
+/-- `Cols.findCol?` is a right inverse of `Cols.get`. -/
+theorem Cols.get_of_findCol? {a : Schema D} :
+    {d : Schema D} → (cols : Cols a d) → {t : D.Ty} → (c : Col a t) → {c' : Col d t} →
+    cols.findCol? c = some c' → cols.get c' = c
+  | [], .nil, _, _, _, h => by cases h
+  | u :: _, .cons col cols, t, c, c', h => by
+    simp only [Cols.findCol?] at h
+    split at h
+    · rename_i hty; subst hty
+      split at h
+      · rename_i hsame
+        cases Option.some.inj h
+        exact Col.eq_of_sameAs col c hsame
+      · obtain ⟨d', hd', rfl⟩ := Option.map_eq_some_iff.mp h
+        exact Cols.get_of_findCol? cols c hd'
+    · obtain ⟨d', hd', rfl⟩ := Option.map_eq_some_iff.mp h
+      exact Cols.get_of_findCol? cols c hd'
+
+private theorem pren_findCol?_rightInv {Γ : Ctx D} {a d : Schema D} (domCols : Cols a d) :
+    (PRen.mapHead (Γ := Γ) (Cols.findCol? domCols)).RightInv
+      (Ren.mapHead (Γ := Γ) (Cols.get domCols)) where
+  var x y hx := by
+    cases x with
+    | here c =>
+      simp only [PRen.mapHead, Option.map_eq_some_iff] at hx
+      obtain ⟨c', hc', rfl⟩ := hx
+      exact congrArg Var.here (Cols.get_of_findCol? domCols c hc')
+    | there w =>
+      simp only [PRen.mapHead, Option.some.injEq] at hx
+      subst hx; rfl
+  rel r q hr := by
+    cases r with
+    | there w =>
+      simp only [PRen.mapHead, Option.some.injEq] at hr
+      subst hr; rfl
+
+private theorem evalE_domainCondProj [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {a d b : Schema D} (domCols : Cols a d) (hkey : d.all D.keyIsId = true)
+    (xs : List (Row D a)) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (x : Row D a) (dv : Row D d) (y : Row D b) :
+    (evalE M (.row (Row.append x (Row.append dv y)) (.rel xs ρ))
+        (depJoinOverDomainProj.domainCondProj domCols c)).map truthOf =
+      if x.select domCols = dv then (evalE M (.row (Row.append x y) ρ) c).map truthOf
+      else Outcomes.pure (some false) := by
+  have hx : (Row.append x (Row.append dv y)).select (domCols.map Col.inl) = x.select domCols :=
+    Row.select_map_eq x (Row.append x (Row.append dv y)) Col.inl
+      (fun z => Row.get_append_inl x (Row.append dv y) z) domCols
+  have hd : (Row.append x (Row.append dv y)).select
+      ((Cols.id d).map fun z => Col.inr (Col.inl z)) = dv := by
+    rw [Row.select_map_eq dv _ (fun z => Col.inr (Col.inl z))
+      (fun z => by rw [Row.get_append_inr, Row.get_append_inl]), Row.select_id]
+  have hy : (Row.append dv y).select (Cols.dropDomain d b) = y := by
+    rw [Cols.dropDomain, Row.select_map_eq y _ Col.inr (fun z => Row.get_append_inr dv y z),
+      Row.select_id]
+  rw [depJoinOverDomainProj.domainCondProj, evalE, evalE_colsNotDistinct, hx, hd,
+    Outcomes.bind_pure, truthOf_ofBool]
+  by_cases hxd : x.select domCols = dv
+  · rw [hxd]
+    have hkx : Row.keyEq dv dv = true := (Row.keyEq_iff_key_eq dv dv).mpr rfl
+    simp only [hkx, ↓reduceIte]
+    rw [evalE_selectRight, hy, evalE_rename M (RenAgrees.lift_row ⟨fun _ => rfl, fun _ => rfl⟩ _) c]
+  · have hkx : Row.keyEq (x.select domCols) dv = false := by
+      cases h : Row.keyEq (x.select domCols) dv
+      · rfl
+      · exact absurd (Row.eq_of_key_eq hkey ((Row.keyEq_iff_key_eq _ _).mp h)) hxd
+    simp only [hkx, hxd, Option.some.injEq, Bool.false_eq_true, ↓reduceIte]
+    rw [Expr.falseLit, evalE, Outcomes.map_pure, truthOf_ofBool]
+
+private theorem domain_pairs_otherProj [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {a d b : Schema D} (domCols : Cols a d) (hkey : d.all D.keyIsId = true)
+    (xs : List (Row D a)) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (bb : Bag D b)
+    {x : Row D a} {dv : Row D d} (hxd : x.select domCols ≠ dv) :
+    (evalBagMap (bb.map (Row.append dv)) fun z =>
+        (((evalE M (.row (Row.append x z) (.rel xs ρ))
+            (depJoinOverDomainProj.domainCondProj domCols c)).map
+          truthOf).map (z, ·)).map fun m => (m.1.select (Cols.dropDomain d b), m.2)).map
+        (fun m => m.filter fun p => p.2 ≠ some false) =
+      Outcomes.pure 0 := by
+  rw [evalBagMap_map]
+  simp only [evalE_domainCondProj M ρ domCols hkey xs c x dv, hxd, ↓reduceIte, Outcomes.map_pure,
+    evalBagMap_pure]
+  refine congrArg Outcomes.pure (Multiset.filter_eq_nil.mpr fun p hp => ?_)
+  obtain ⟨y, _, rfl⟩ := Multiset.mem_map.mp hp
+  exact not_not.mpr rfl
+
+private theorem perLeftRow_domainProj [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (k : DepKind) {a d b : Schema D} (domCols : Cols a d)
+    (hkey : d.all D.keyIsId = true) (xs : List (Row D a))
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (bb : Row D d → Bag D b)
+    {dom : Bag D d} {x : Row D a}
+    (hdom : dom = x.select domCols ::ₘ dom.erase (x.select domCols))
+    (hne : ∀ dv ∈ dom.erase (x.select domCols), dv ≠ x.select domCols) :
+    (perLeftRow k (fun _ => Outcomes.pure (dom.map fun dv => (bb dv).map (Row.append dv)).join)
+        (fun x z => (evalE M (.row (Row.append x z) (.rel xs ρ))
+          (depJoinOverDomainProj.domainCondProj domCols c)).map truthOf) x).map
+        (Multiset.map fun z => z.select (k.keepCols (Cols.dropDomain d b))) =
+      perLeftRow k (fun _ => Outcomes.pure (bb (x.select domCols)))
+        (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) x := by
+  rw [perLeftRow_eq_bag, perLeftRow_eq_bag, Outcomes.bind_pure, Outcomes.bind_pure,
+    Outcomes.map_bind]
+  simp only [← DepKind.joinBag_map_select]
+  rw [← Outcomes.bind_map, map_evalBagMap, bind_joinBag_filter,
+    bind_joinBag_filter k x (evalBagMap (bb (x.select domCols)) _)]
+  congr 1
+  have hG : ∀ z : Row D (d ++ b), (((evalE M (.row (Row.append x z) (.rel xs ρ))
+      (depJoinOverDomainProj.domainCondProj domCols c)).map truthOf).map (z, ·) |>.map
+        fun m => (m.1.select (Cols.dropDomain d b), m.2)).Nonempty :=
+    fun z => Outcomes.map_nonempty _ (Outcomes.map_nonempty _ (evalE_map_truthOf_nonempty M _ _))
+  have hjoin : (fun m : Multiset (Multiset (Row D b × Option Bool)) =>
+      m.join.filter fun p => p.2 ≠ some false) =
+      fun m => (m.map fun n => n.filter fun p => p.2 ≠ some false).join :=
+    funext fun m => Multiset.filter_join m _
+  have hcomp : (fun m : Multiset (Multiset (Row D b × Option Bool)) =>
+      (m.map fun n => n.filter fun p => p.2 ≠ some false).join) =
+      Multiset.join ∘ Multiset.map (fun n => n.filter fun p => p.2 ≠ some false) := rfl
+  rw [evalBagMap_join _ hG, Outcomes.map_map, Function.comp_def, hjoin, hcomp, ← Outcomes.map_map,
+    map_evalBagMap, evalBagMap_map, hdom,
+    evalBagMap_cons_rest fun dv hdv => domain_pairs_otherProj M ρ domCols hkey xs c (bb dv) (hne dv hdv).symm,
+    evalBagMap_map]
+  congr 1
+  refine evalBagMap_congr fun y _ => ?_
+  have hy : (Row.append (x.select domCols) y).select (Cols.dropDomain d b) = y := by
+    rw [Cols.dropDomain, Row.select_map_eq y _ Col.inr (fun z => Row.get_append_inr _ y z),
+      Row.select_id]
+  simp only [evalE_domainCondProj M ρ domCols hkey xs c x (x.select domCols), ↓reduceIte,
+    Outcomes.map_map]
+  congr 1
+  funext t
+  simp only [Function.comp_apply, hy]
+
+private theorem eval_domainBodyProj [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (k : DepKind) {a d b : Schema D} (domCols : Cols a d)
+    (r' : Plan D (.row d :: Γ) b) (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (hkey : d.all D.keyIsId = true)
+    (rr : Row D d → Outcome (Bag D b)) (hrr : ∀ dv, eval M (.row dv ρ) r' = {rr dv})
+    (hnd : ∀ dv, rr dv ≠ .diverge)
+    (hcond : (∀ dv, rr dv ≠ .err) ∨ ∀ x y, .diverge ∉ evalE M (.row (Row.append x y) ρ) c)
+    (xs : List (Row D a)) :
+    eval M (.rel xs ρ) (.project (.join k.toJoin (.relRef .here)
+        (depJoinOverDomainProj.domainJoinProj domCols r')
+        (depJoinOverDomainProj.domainCondProj domCols c))
+      (Exprs.ofCols (DepKind.keepCols (Cols.dropDomain d b) k))) =
+      evalPerLeftRow k (xs : Bag D a) (fun x => eval M (.row (x.select domCols) ρ) r') fun x y =>
+        (evalE M (.row (Row.append x y) ρ) c).map truthOf := by
+  let projBag : Bag D d := (xs : Bag D a).map (·.select domCols)
+  have hDist : eval M (.rel xs ρ) (.distinct (.project (.relRef (s := a) .here) (Exprs.ofCols domCols))) =
+      distinctOutcomes projBag := by
+    change (eval M (.rel xs ρ) (.project (.relRef (s := a) .here) (Exprs.ofCols domCols))).bind
+      distinctOutcomes = distinctOutcomes projBag
+    rw [eval_project_ofCols]
+    simp only [eval, Valuation.lookupRel, Outcomes.map_pure, Outcomes.bind_pure, projBag]
+  have hDJ : eval M (.rel xs ρ) (depJoinOverDomainProj.domainJoinProj domCols r') =
+      (distinctOutcomes projBag).bind fun dom =>
+        evalPerLeftRow .inner dom (fun dv => {rr dv}) fun _ _ => Outcomes.pure (some true) := by
+    change (eval M (.rel xs ρ) (.distinct (.project (.relRef (s := a) .here) (Exprs.ofCols domCols)))).bind
+      (fun dom => evalPerLeftRow .inner dom _ _) = _
+    rw [hDist]
+    congr 1; funext dom
+    congr 1
+    · funext dv; rw [eval_rename M (RenAgrees.lift_row ⟨fun _ => rfl, fun _ => rfl⟩ dv) r', hrr]
+    · funext dv y; simp only [Expr.trueLit, evalE, Outcomes.map_pure, truthOf_ofBool]
+  have hdne : (distinctOutcomes projBag).Nonempty := by
+    rw [← hDist]
+    exact eval_nonempty M (.rel xs ρ) (.distinct (.project (.relRef (s := a) .here) (Exprs.ofCols domCols)))
+  rw [eval_project_ofCols, eval_join_toJoin,
+    show eval M (.rel xs ρ) (.relRef .here) = Outcomes.pure (xs : Bag D a) from rfl,
+    Outcomes.both_pure_left, hDJ, Outcomes.bind_assoc, Outcomes.map_bind]
+  by_cases herr : ∃ x ∈ (xs : Bag D a), rr (x.select domCols) = .err
+  · obtain ⟨x, hx, hex⟩ := herr
+    have hc_nd : ∀ x y, .diverge ∉ evalE M (.row (Row.append x y) ρ) c :=
+      hcond.resolve_left fun hne => hne (x.select domCols) hex
+    have hr_nd : ∀ x : Row D a, .diverge ∉ eval M (.row (x.select domCols) ρ) r' := fun x hd =>
+      hnd (x.select domCols) (by rw [hrr] at hd; exact (Set.mem_singleton_iff.mp hd).symm)
+    rw [evalPerLeftRow_eq_err k (fun _ => eval_nonempty M _ r')
+      (fun _ _ => evalE_map_truthOf_nonempty M _ c) hr_nd
+      (fun x y => diverge_not_mem_map_truthOf (hc_nd x y)) hx (by rw [hrr, hex]; rfl)]
+    refine (Outcomes.bind_congr_mem (f₂ := fun _ => Outcomes.err) fun dom hdom => ?_).trans
+      (Outcomes.bind_const hdne (error_not_mem_distinctOutcomes _) (diverge_not_mem_distinctOutcomes _))
+    obtain ⟨out, hrep, hout⟩ := hdom
+    cases hout
+    have hxd : x.select domCols ∈ projBag := Multiset.mem_map.mpr ⟨x, hx, rfl⟩
+    have hxo : x.select domCols ∈ dom := by
+      rw [(domain_eq_cons hkey hrep hxd).1]; exact Multiset.mem_cons_self _ _
+    rw [evalPerLeftRow_eq_err .inner (fun _ => ⟨_, rfl⟩) (fun _ _ => ⟨_, rfl⟩)
+      (fun dv hd => hnd dv (Set.mem_singleton_iff.mp hd).symm)
+      (fun _ _ => Outcomes.diverge_not_mem_pure _) hxo
+      (by rw [hex]; rfl), Outcomes.bind_err, Outcomes.map_err]
+  · have hok : ∀ dv ∈ projBag, ∃ br, rr dv = .ok br := fun dv hdv => by
+      obtain ⟨x, hx, rfl⟩ := Multiset.mem_map.mp hdv
+      cases h : rr (x.select domCols) with
+      | err => exact absurd ⟨x, hx, h⟩ herr
+      | diverge => exact absurd h (hnd _)
+      | ok br => exact ⟨br, rfl⟩
+    let bb : Row D d → Bag D b := fun dv => match rr dv with
+      | .ok br => br
+      | .err => 0
+      | .diverge => 0
+    have hbb : ∀ dv ∈ projBag, rr dv = .ok (bb dv) := fun dv hdv => by
+      obtain ⟨br, hbr⟩ := hok dv hdv
+      simp only [bb, hbr]
+    refine (Outcomes.bind_congr_mem (f₂ := fun _ => _) fun dom hdom => ?_).trans
+      (Outcomes.bind_const hdne (error_not_mem_distinctOutcomes _) (diverge_not_mem_distinctOutcomes _))
+    obtain ⟨out, hrep, hout⟩ := hdom
+    cases hout
+    rw [evalPerLeftRow_inner_true dom bb fun dv hdv => by rw [hbb dv (hrep.1 dv hdv)]; rfl,
+      Outcomes.bind_pure, evalPerLeftRow_eq, evalPerLeftRow_eq, Outcomes.map_map]
+    have hjoin : ((Multiset.map fun z : Row D (k.toJoin.out D a (d ++ b)) =>
+          z.select (k.keepCols (Cols.dropDomain d b))) ∘ Multiset.join) =
+        Multiset.join ∘ Multiset.map (Multiset.map fun z : Row D (k.toJoin.out D a (d ++ b)) =>
+          z.select (k.keepCols (Cols.dropDomain d b))) :=
+      funext fun _ => Multiset.map_join _ _
+    rw [hjoin, ← Outcomes.map_map, map_evalBagMap]
+    congr 1
+    refine evalBagMap_congr fun x hx => ?_
+    have hxd : x.select domCols ∈ projBag := Multiset.mem_map.mpr ⟨x, hx, rfl⟩
+    obtain ⟨h₁, h₂⟩ := domain_eq_cons hkey hrep hxd
+    rw [perLeftRow_domainProj M ρ k domCols hkey xs c bb h₁ h₂]
+    simp only [perLeftRow, hrr, hbb (x.select domCols) hxd]
+    rfl
+
+/-- Projected-domain form of `depJoin_domain`: when `r` reads only the columns
+`domCols : Cols a d` of `l` (`r = r'.rename (Ren.mapHead domCols.get)`), `l ⋈dep[c] r`
+equals `depJoinOverDomainProj k l domCols r' c`, requiring `keyIsId` only on `d`
+rather than all of `a`. -/
+theorem depJoin_domain_proj [LawfulDialect D] (C : List (Constraint D)) {Γ : Ctx D} (k : DepKind)
+    {a d b : Schema D} (l : Plan D Γ a) (domCols : Cols a d) (r' : Plan D (.row d :: Γ) b)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (hkey : d.all D.keyIsId = true)
+    (hdet : Plan.Deterministic C r') (ht : Plan.Terminates C r')
+    (hcond : Plan.ErrorFree C r' ∨ Expr.Terminates C c) :
+    Equiv C (.depJoin k l (r'.rename (Ren.mapHead domCols.get)) c)
+      (depJoinOverDomainProj k l domCols r' c) := by
+  intro M hM ρ
+  obtain ⟨rr, hrr⟩ : ∃ rr : Row D d → Outcome (Bag D b), ∀ dv, eval M (.row dv ρ) r' = {rr dv} :=
+    Classical.axiomOfChoice fun dv =>
+      outcomes_eq_singleton_of_nonempty_subsingleton (eval_nonempty M _ r') (hdet M hM _)
+  have hnd : ∀ dv, rr dv ≠ .diverge := fun dv hd =>
+    ht M hM (.row dv ρ) (by rw [hrr dv, hd]; rfl)
+  have hcond' : (∀ dv, rr dv ≠ .err) ∨ ∀ x y, .diverge ∉ evalE M (.row (Row.append x y) ρ) c :=
+    hcond.imp
+      (fun hef dv he => hef M hM (.row dv ρ) (by rw [hrr dv, he]; rfl))
+      (fun hct x y => hct M hM (.row (Row.append x y) ρ))
+  have hren : ∀ x : Row D a,
+      eval M (.row x ρ) (r'.rename (Ren.mapHead domCols.get)) =
+        eval M (.row (x.select domCols) ρ) r' := fun x =>
+    eval_rename M (RenAgrees.mapHead domCols.get ρ fun col => (Row.get_select x domCols col).symm) r'
+  show ((eval M ρ l).bind fun bl => overLists bl fun xs => eval M (.rel xs ρ) _) =
+    (eval M ρ l).bind fun bl => evalPerLeftRow k bl _ _
+  congr 1; funext bl
+  simp only [eval_domainBodyProj M ρ k domCols r' c hkey rr hrr hnd hcond']
+  rw [show (fun x => eval M (.row x ρ) (r'.rename (Ren.mapHead domCols.get))) =
+      (fun x => eval M (.row (x.select domCols) ρ) r') from funext hren]
+  exact overLists_eq bl fun b => evalPerLeftRow k b (fun x => eval M (.row (x.select domCols) ρ) r')
+    fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf
+
+/-- `depJoinDomain C` is sound: `Equiv` (`depJoin_domain` and `depJoin_domain_proj`). -/
 theorem depJoinDomain_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ctx D}
     {s : Schema D} {p q : Plan D Γ s} {g : Guarantee}
     (h : depJoinDomain C p = some (q, g)) : Rel g C p q := by
@@ -691,12 +945,39 @@ theorem depJoinDomain_sound [LawfulDialect D] {C : List (Constraint D)} {Γ : Ct
   | depJoin k l r c =>
     simp only [depJoinDomain] at h
     split at h
-    · rename_i hc
-      cases h
-      simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
-      exact depJoin_domain C k l r c hc.1.1.1.2 (Plan.deterministic_sound hc.1.1.2)
-        (Plan.terminates_sound (r.deterministic_terminates hc.1.1.2))
-        (hc.1.2.imp Plan.errorFree_sound Expr.terminates_sound)
+    · split at h
+      · split at h
+        · rename_i _ _ r' hren
+          split at h
+          · rename_i hc
+            cases h
+            simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
+            have hreq : r'.rename (Ren.mapHead _) = r :=
+              Plan.rename_renameOpt (pren_findCol?_rightInv _) r hren
+            have hgoal := depJoin_domain_proj C k l
+              ((Cols.id _).filterByIdx (fun x => (Plan.usedColsAt 0 r).contains x)).2
+              r' c hc.1.1 (Plan.deterministic_sound hc.1.2)
+              (Plan.terminates_sound (r'.deterministic_terminates hc.1.2))
+              (hc.2.imp Plan.errorFree_sound Expr.terminates_sound)
+            rw [hreq] at hgoal
+            exact hgoal
+          · cases h
+        · split at h
+          · rename_i hc
+            cases h
+            simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
+            exact depJoin_domain C k l r c hc.1.1 (Plan.deterministic_sound hc.1.2)
+              (Plan.terminates_sound (r.deterministic_terminates hc.1.2))
+              (hc.2.imp Plan.errorFree_sound Expr.terminates_sound)
+          · cases h
+      · split at h
+        · rename_i hc
+          cases h
+          simp only [Bool.and_eq_true, Bool.or_eq_true] at hc
+          exact depJoin_domain C k l r c hc.1.1 (Plan.deterministic_sound hc.1.2)
+            (Plan.terminates_sound (r.deterministic_terminates hc.1.2))
+            (hc.2.imp Plan.errorFree_sound Expr.terminates_sound)
+        · cases h
     · cases h
   | _ => cases h
 
@@ -734,5 +1015,21 @@ example [LawfulDialect D] (t₁ t₂ : Table D) (hkey : t₁.schema.all D.keyIsI
       (depJoinOverDomain .left (.scan t₁) (.scan t₂) c) :=
   depJoin_domain [] .left (.scan t₁) (.scan t₂) c hkey (Plan.deterministic_sound rfl)
     (Plan.terminates_sound rfl) (Or.inl (Plan.errorFree_sound rfl))
+
+/-- `depJoin_domain_proj` on a two-column left table where only the first column
+has `keyIsId`, and the right side reads only that first column. -/
+example [LawfulDialect D] (u v : D.Ty) (hu : D.keyIsId u = true) (t₂ : Table D)
+    (r' : Plan D [.row [u]] t₂.schema) (hrdet : r'.deterministic = true)
+    (href : r'.errorFree = true)
+    (c : Expr D [.row ([u, v] ++ t₂.schema)] D.boolTy) :
+    Equiv (Γ := []) []
+      (.depJoin .left (.scan ⟨"t₁", [u, v]⟩)
+        (r'.rename (Ren.mapHead (Cols.get (.cons .here .nil)))) c)
+      (depJoinOverDomainProj .left (.scan ⟨"t₁", [u, v]⟩) (.cons .here .nil) r' c) :=
+  depJoin_domain_proj [] .left (.scan ⟨"t₁", [u, v]⟩) (.cons .here .nil) r' c
+    (by simp only [List.all_cons, List.all_nil, Bool.and_true, hu])
+    (Plan.deterministic_sound hrdet)
+    (Plan.terminates_sound (r'.deterministic_terminates hrdet))
+    (Or.inl (Plan.errorFree_sound href))
 
 end Sqlemma

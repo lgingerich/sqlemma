@@ -42,52 +42,11 @@ def Expr.asHeadCol? {Γ : Ctx D} {s : Schema D} {t : D.Ty} :
   | .var (.here c) => some c
   | _ => none
 
-/-- Extract the variable when an expression is `.var v`. -/
-def Expr.asVar? {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Option (Var Γ t)
-  | .var v => some v
-  | _ => none
-
-/-- Generic helper for `extractEquiRightCols` with unconstrained context and type
-indices (`SPEC.md` §4.3). -/
-def extractEquiRightColsAux {Γ : Ctx D} {a b : Schema D}
-    (splitVar : {t : D.Ty} → Var Γ t → Option (Sum (Col a t) (Col b t))) :
-    {t : D.Ty} → Expr D Γ t → Σ ks, Cols b ks
-  | _, .and c₁ c₂ =>
-    let r₁ := extractEquiRightColsAux splitVar c₁
-    let r₂ := extractEquiRightColsAux splitVar c₂
-    ⟨r₁.1 ++ r₂.1, r₁.2.append r₂.2⟩
-  | _, .eq (t := t) e₁ e₂ =>
-    if D.eqIsKeyEq t then
-      match e₁.asVar?, e₂.asVar? with
-      | some v₁, some v₂ =>
-        match splitVar v₁, splitVar v₂ with
-        | some (.inl _), some (.inr cb) => ⟨[t], .cons cb .nil⟩
-        | some (.inr cb), some (.inl _) => ⟨[t], .cons cb .nil⟩
-        | _, _ => ⟨[], .nil⟩
-      | _, _ => ⟨[], .nil⟩
-    else ⟨[], .nil⟩
-  | _, _ => ⟨[], .nil⟩
-
-/-- Split a variable in `.row (a ++ b) :: Γ` into left/right head columns, or
-`none` for outer variables. -/
-def splitHeadJoinVar {Γ : Ctx D} {a b : Schema D} {t : D.Ty} :
-    Var (.row (a ++ b) :: Γ) t → Option (Sum (Col a t) (Col b t))
-  | .here c => some c.split
-  | .there _ => none
-
-/-- Collect every right column `cb : Col b t` equated to some left column
-`ca : Col a t` via `.eq` (in either operand order) at a type with `D.eqIsKeyEq t = true`
-among the top-level `.and` conjuncts of `c`. Returns the collected right columns
-as a `Cols b ks` selection. -/
-def extractEquiRightCols {Γ : Ctx D} {a b : Schema D}
-    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) : Σ ks, Cols b ks :=
-  extractEquiRightColsAux splitHeadJoinVar c
-
-/-- Check whether `e` is a single equality between `Col.inl ca` and `Col.inr cb`
-(in either order) at a type with `D.eqIsKeyEq t = true`. -/
-def isEquiPair {Γ : Ctx D} {a b : Schema D} {t : D.Ty}
-    (ca : Col a t) (cb : Col b t) : Expr D (.row (a ++ b) :: Γ) D.boolTy → Bool
-  | .eq (t := t') e₁ e₂ =>
+/-- Check whether `e` (at any type `t'`) is a single equality between `Col.inl ca`
+and `Col.inr cb` (in either order) at a type with `D.eqIsKeyEq t = true`. -/
+def isEquiPairAny {Γ : Ctx D} {a b : Schema D} {t : D.Ty}
+    (ca : Col a t) (cb : Col b t) : {t' : D.Ty} → Expr D (.row (a ++ b) :: Γ) t' → Bool
+  | _, .eq (t := t') e₁ e₂ =>
     if h : t' = t then
       match e₁.asHeadCol?, e₂.asHeadCol? with
       | some c₁, some c₂ =>
@@ -96,25 +55,60 @@ def isEquiPair {Γ : Ctx D} {a b : Schema D} {t : D.Ty}
          (c₁.sameAs (Col.inr (a := a) (h ▸ cb)) && c₂.sameAs (Col.inl (b := b) (h ▸ ca))))
       | _, _ => false
     else false
-  | _ => false
+  | _, _ => false
 
-/-- Check whether `c` is the exact right-nested conjunction matching each pair
-`(ca, cb)` in `(childCols, parentCols)` via `isEquiPair`, with `TRUE` for `.nil`.
-Also accepts a single equality directly for a 1-column key. -/
-def matchesExactFKCond {Γ : Ctx D} {a b : Schema D} :
+/-- Check whether `e` is a single equality between `Col.inl ca` and `Col.inr cb`
+(in either order) at a type with `D.eqIsKeyEq t = true`. -/
+abbrev isEquiPair {Γ : Ctx D} {a b : Schema D} {t : D.Ty}
+    (ca : Col a t) (cb : Col b t) (e : Expr D (.row (a ++ b) :: Γ) D.boolTy) : Bool :=
+  isEquiPairAny ca cb e
+
+/-- Whether `e` (at any type `t'`) is a Boolean `TRUE` literal. -/
+def Expr.isTrueLitAny {Γ : Ctx D} : {t : D.Ty} → Expr D Γ t → Bool
+  | t, .lit v =>
+    if h : t = D.boolTy then
+      match h ▸ v with
+      | some b => D.toBool b
+      | none => false
+    else false
+  | _, _ => false
+
+/-- Check predicate `p` on every atomic top-level `.and` conjunct of `e` (structural,
+allocation-free, unconstrained type index per `SPEC.md` §4.3). -/
+def Expr.allConjuncts {Γ : Ctx D} (p : {t : D.Ty} → Expr D Γ t → Bool) :
+    {t : D.Ty} → Expr D Γ t → Bool
+  | _, .and e₁ e₂ => Expr.allConjuncts p e₁ && Expr.allConjuncts p e₂
+  | _, e => p e
+
+/-- Check whether predicate `p` holds on some atomic top-level `.and` conjunct of `e`. -/
+def Expr.anyConjunct {Γ : Ctx D} (p : {t : D.Ty} → Expr D Γ t → Bool) :
+    {t : D.Ty} → Expr D Γ t → Bool
+  | _, .and e₁ e₂ => Expr.anyConjunct p e₁ || Expr.anyConjunct p e₂
+  | _, e => p e
+
+/-- Whether `e` is either `TRUE` or an exact equi-pair equality matching some
+`(ca, cb)` pair in `(chCols, paCols)`. -/
+def isFKPairOrTrue {Γ : Ctx D} {a b : Schema D} :
+    {ks : Schema D} → Cols a ks → Cols b ks →
+    {t' : D.Ty} → Expr D (.row (a ++ b) :: Γ) t' → Bool
+  | _, .nil, .nil, _, e => e.isTrueLitAny
+  | _, .cons ca cas, .cons cb cbs, _, e => isEquiPairAny ca cb e || isFKPairOrTrue cas cbs e
+
+/-- Whether every `(ca, cb)` pair in `(chCols, paCols)` is matched by at least
+one atomic `.and` conjunct of `c`. -/
+def allFKPairsPresent {Γ : Ctx D} {a b : Schema D} :
     {ks : Schema D} → Cols a ks → Cols b ks → Expr D (.row (a ++ b) :: Γ) D.boolTy → Bool
-  | _, .nil, .nil, e => e.boolLit? == some true
-  | _, .cons ca cas, .cons cb cbs, e =>
-    match cas, cbs with
-    | .nil, .nil =>
-      isEquiPair ca cb e ||
-      match e with
-      | .and e₁ e₂ => isEquiPair ca cb e₁ && (e₂.boolLit? == some true)
-      | _ => false
-    | .cons _ _, .cons _ _ =>
-      match e with
-      | .and e₁ e₂ => isEquiPair ca cb e₁ && matchesExactFKCond cas cbs e₂
-      | _ => false
+  | _, .nil, .nil, _ => true
+  | _, .cons ca cas, .cons cb cbs, c =>
+    c.anyConjunct (isEquiPairAny ca cb) && allFKPairsPresent cas cbs c
+
+/-- Check whether `c` is a conjunction (in any order or parenthesization, with
+optional redundant `TRUE`s or duplicate conjuncts) whose atomic conjuncts match
+exactly the pairs `(ca, cb)` in `(childCols, parentCols)` via `isEquiPair`. -/
+def matchesExactFKCond {Γ : Ctx D} {a b : Schema D} {ks : Schema D}
+    (chCols : Cols a ks) (paCols : Cols b ks)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) : Bool :=
+  c.allConjuncts (isFKPairOrTrue chCols paCols) && allFKPairsPresent chCols paCols c
 
 /-- Eliminate a `LEFT OUTER JOIN` under a projection that reads only left columns,
 when the join condition equates a unique key of the right input (under `C`, at

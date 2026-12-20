@@ -154,6 +154,25 @@ def showX : Plan P [.row [.real]] [.real] :=
 #guard run (depJoinOverDomain .inner zeros showX (bool true)) =
   some [["0.000000", "0.000000"], ["-0.000000", "0.000000"]]
 
+-- Wave 6A-2: projected `depJoinDomain` fires even when `l` contains a non-`keyIsId` column
+-- (`.real`), as long as `r` reads only the `keyIsId` column (`.int`), and still misses if `r`
+-- reads the `.real` column.
+private def intRealLeft : Plan P [] [.int, .real] :=
+  .values (.cons (.cons (int 1) (.cons (real 0.0) .nil))
+    (.cons (.cons (int 1) (.cons (real (-0.0)) .nil))
+      (.cons (.cons (int 2) (.cons (real 3.5) .nil)) .nil)))
+
+private def corrOnlyInt : Plan P [.row [.int, .real]] [.int] :=
+  .filter (vals [vi 1, vi 2]) (.eq c0 (.var (.there (.here .here))))
+
+private def corrReadsReal : Plan P [.row [.int, .real]] [.real] :=
+  .project (vals [vi 0]) (.cons (.var (.there (.here (.there .here)))) .nil)
+
+#guard agrees (depJoinDomain []) (.depJoin .inner intRealLeft corrOnlyInt (bool true)) .equiv
+#guard agrees (depJoinDomain []) (.depJoin .left intRealLeft corrOnlyInt (bool true)) .equiv
+#guard agrees (depJoinDomain []) (.depJoin .semi intRealLeft corrOnlyInt (bool true)) .equiv
+#guard misses (depJoinDomain []) (.depJoin .inner intRealLeft corrReadsReal (bool true))
+
 /-! ## `depJoinAggregate` -/
 
 /-- Scalar aggregate call lists over a one-column right side: `COUNT(*)`, `COUNT(y)`

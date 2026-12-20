@@ -81,8 +81,6 @@ private theorem pren_dropRight_rightInv {Γ : Ctx D} {a b : Schema D} :
       subst hr
       rfl
 
-/-! ## `extractEquiRightCols` specification -/
-
 private theorem expr_asHeadCol?_eq {Γ : Ctx D} {s : Schema D} {t : D.Ty}
     {e : Expr D (.row s :: Γ) t} {c : Col s t} (h : e.asHeadCol? = some c) :
     e = .var (.here c) := by
@@ -92,67 +90,6 @@ private theorem expr_asHeadCol?_eq {Γ : Ctx D} {s : Schema D} {t : D.Ty}
     | here c' => simp only [Expr.asHeadCol?, Option.some.injEq] at h; subst h; rfl
     | there _ => cases h
   | _ => cases h
-
-private theorem row_select_append {s ks₁ ks₂ : Schema D} (r : Row D s)
-    (cs₁ : Cols s ks₁) (cs₂ : Cols s ks₂) :
-    r.select (cs₁.append cs₂) = Row.append (r.select cs₁) (r.select cs₂) := by
-  induction cs₁ with
-  | nil => rfl
-  | cons c cs₁ ih =>
-    simp only [Cols.append, Row.select, Row.append, HList.append, ih]
-
-private theorem row_key_append {s₁ s₂ : Schema D} (r₁ : Row D s₁) (r₂ : Row D s₂) :
-    Row.key (Row.append r₁ r₂) = HList.append (Row.key r₁) (Row.key r₂) := by
-  induction r₁ with
-  | nil => rfl
-  | cons x xs ih =>
-    simp only [Row.append, Row.key, HList.append, ih]
-
-private theorem evalE_eq_head_key_eq [LawfulDialect D] (M : Model D) {Γ : Ctx D}
-    (ρ : Valuation D Γ) {a b : Schema D} {t : D.Ty} (ht : D.eqIsKeyEq t = true)
-    (ca : Col a t) (cb : Col b t) (x : Row D a) (y₁ y₂ : Row D b)
-    (h₁ : .ok (some true) ∈
-      (evalE M (.row (Row.append x y₁) ρ) (.eq (.var (.here (Col.inl ca))) (.var (.here (Col.inr cb))))).map truthOf)
-    (h₂ : .ok (some true) ∈
-      (evalE M (.row (Row.append x y₂) ρ) (.eq (.var (.here (Col.inl ca))) (.var (.here (Col.inr cb))))).map truthOf) :
-    (y₁.get cb).map (D.gkey t) = (y₂.get cb).map (D.gkey t) := by
-  simp only [evalE, Valuation.lookup, Row.get_append_inl, Row.get_append_inr,
-    Outcomes.both_pure_left, Outcomes.bind_pure] at h₁ h₂
-  cases hx : x.get ca with
-  | none =>
-    rw [hx] at h₁
-    dsimp only at h₁
-    rw [Outcomes.map_pure] at h₁
-    cases Outcomes.ok_mem_pure.mp h₁
-  | some vx =>
-    rw [hx] at h₁ h₂
-    cases hy₁ : y₁.get cb with
-    | none =>
-      rw [hy₁] at h₁
-      dsimp only at h₁
-      rw [Outcomes.map_pure] at h₁
-      cases Outcomes.ok_mem_pure.mp h₁
-    | some vy₁ =>
-      cases hy₂ : y₂.get cb with
-      | none =>
-        rw [hy₂] at h₂
-        dsimp only at h₂
-        rw [Outcomes.map_pure] at h₂
-        cases Outcomes.ok_mem_pure.mp h₂
-      | some vy₂ =>
-        rw [hy₁] at h₁; dsimp only at h₁
-        rw [hy₂] at h₂; dsimp only at h₂
-        rw [LawfulDialect.eqIsKeyEq_spec t ht vx vy₁] at h₁
-        rw [LawfulDialect.eqIsKeyEq_spec t ht vx vy₂] at h₂
-        simp only [Except.map, Outcomes.ofExcept] at h₁ h₂
-        change _ ∈ Outcomes.map truthOf (Outcomes.pure _) at h₁ h₂
-        rw [Outcomes.map_pure, truthOf_ofTruth] at h₁ h₂
-        have hk₁ := Outcomes.ok_mem_pure.mp h₁
-        have hk₂ := Outcomes.ok_mem_pure.mp h₂
-        simp only [Option.some.injEq] at hk₁ hk₂
-        have h1 := of_decide_eq_true hk₁.symm
-        have h2 := of_decide_eq_true hk₂.symm
-        simp only [Option.map_some, h1.symm, h2]
 
 private theorem evalE_eq_comm_sym [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) {s : Schema D} {t : D.Ty} (ht : D.eqIsKeyEq t = true)
@@ -169,132 +106,6 @@ private theorem evalE_eq_comm_sym [LawfulDialect D] (M : Model D) {Γ : Ctx D}
       dsimp only
       rw [LawfulDialect.eqIsKeyEq_spec t ht v₁ v₂, LawfulDialect.eqIsKeyEq_spec t ht v₂ v₁]
       simp only [Except.map, Outcomes.ofExcept, eq_comm]
-
-private theorem kleeneAnd_eq_some_true {a b : Option Bool} (h : some true = kleeneAnd a b) :
-    a = some true ∧ b = some true := by
-  cases a with
-  | none =>
-    cases b with
-    | none => cases h
-    | some bb => cases bb <;> cases h
-  | some ba =>
-    cases ba with
-    | false =>
-      cases b with
-      | none => cases h
-      | some bb => cases bb <;> cases h
-    | true =>
-      cases b with
-      | none => cases h
-      | some bb =>
-        cases bb with
-        | false => cases h
-        | true => exact ⟨rfl, rfl⟩
-
-/-- If a join condition `c` evaluates to `TRUE` on both `(x, y₁)` and `(x, y₂)`,
-then `y₁` and `y₂` agree on every right column collected by `extractEquiRightCols c`. -/
-private theorem expr_asVar?_eq {Γ : Ctx D} {t : D.Ty} {e : Expr D Γ t} {v : Var Γ t}
-    (h : e.asVar? = some v) : e = .var v := by
-  cases e with
-  | var v' => simp only [Expr.asVar?, Option.some.injEq] at h; subst h; rfl
-  | _ => cases h
-
-private theorem splitHeadJoinVar_eq_inl {Γ : Ctx D} {a b : Schema D} {t : D.Ty}
-    {v : Var (.row (a ++ b) :: Γ) t} {ca : Col a t}
-    (h : splitHeadJoinVar v = some (.inl ca)) : v = .here (Col.inl ca) := by
-  cases v with
-  | here c =>
-    simp only [splitHeadJoinVar, Option.some.injEq] at h
-    exact congrArg Var.here (Col.eq_inl_of_split c h).symm
-  | there _ => cases h
-
-private theorem splitHeadJoinVar_eq_inr {Γ : Ctx D} {a b : Schema D} {t : D.Ty}
-    {v : Var (.row (a ++ b) :: Γ) t} {cb : Col b t}
-    (h : splitHeadJoinVar v = some (.inr cb)) : v = .here (Col.inr cb) := by
-  cases v with
-  | here c =>
-    simp only [splitHeadJoinVar, Option.some.injEq] at h
-    exact congrArg Var.here (Col.eq_inr_of_split c h).symm
-  | there _ => cases h
-
-private theorem extractEquiRightCols_spec [LawfulDialect D] (M : Model D) {Γ : Ctx D}
-    (ρ : Valuation D Γ) {a b : Schema D} (x : Row D a) (y₁ y₂ : Row D b) :
-    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) →
-    .ok (some true) ∈ (evalE M (.row (Row.append x y₁) ρ) c).map truthOf →
-    .ok (some true) ∈ (evalE M (.row (Row.append x y₂) ρ) c).map truthOf →
-    Row.key (y₁.select (extractEquiRightCols c).2) =
-      Row.key (y₂.select (extractEquiRightCols c).2) := by
-  intro c h₁ h₂
-  unfold extractEquiRightCols
-  cases c with
-  | and c₁ c₂ =>
-    rw [evalE_and_map_truthOf] at h₁ h₂
-    obtain ⟨v₁a, v₁b, hv₁a, hv₁b, hka₁⟩ := Outcomes.ok_mem_both.mp h₁
-    obtain ⟨v₂a, v₂b, hv₂a, hv₂b, hka₂⟩ := Outcomes.ok_mem_both.mp h₂
-    have h₁t := kleeneAnd_eq_some_true (Outcomes.ok_mem_pure.mp hka₁)
-    have h₂t := kleeneAnd_eq_some_true (Outcomes.ok_mem_pure.mp hka₂)
-    rw [h₁t.1] at hv₁a; rw [h₁t.2] at hv₁b
-    rw [h₂t.1] at hv₂a; rw [h₂t.2] at hv₂b
-    have ih₁ := extractEquiRightCols_spec M ρ x y₁ y₂ c₁ hv₁a hv₂a
-    have ih₂ := extractEquiRightCols_spec M ρ x y₁ y₂ c₂ hv₁b hv₂b
-    unfold extractEquiRightCols at ih₁ ih₂
-    simp only [extractEquiRightColsAux, row_select_append, row_key_append, ih₁, ih₂]
-  | eq e₁ e₂ =>
-    rename_i t
-    generalize hr : extractEquiRightColsAux splitHeadJoinVar (e₁.eq e₂) = res
-    simp only [extractEquiRightColsAux] at hr
-    cases ht : D.eqIsKeyEq t with
-    | false =>
-      simp only [ht, Bool.false_eq_true, ↓reduceIte] at hr
-      subst hr; rfl
-    | true =>
-      simp only [ht, ↓reduceIte] at hr
-      cases he₁ : e₁.asVar? with
-      | none => simp only [he₁] at hr; subst hr; rfl
-      | some v₁ =>
-        cases he₂ : e₂.asVar? with
-        | none => simp only [he₁, he₂] at hr; subst hr; rfl
-        | some v₂ =>
-          simp only [he₁, he₂] at hr
-          have h1eq := expr_asVar?_eq he₁
-          have h2eq := expr_asVar?_eq he₂
-          subst h1eq; subst h2eq
-          cases hs₁ : splitHeadJoinVar v₁ with
-          | none => simp only [hs₁] at hr; subst hr; rfl
-          | some s₁ =>
-            cases s₁ with
-            | inl ca =>
-              cases hs₂ : splitHeadJoinVar v₂ with
-              | none => simp only [hs₁, hs₂] at hr; subst hr; rfl
-              | some s₂ =>
-                cases s₂ with
-                | inl _ => simp only [hs₁, hs₂] at hr; subst hr; rfl
-                | inr cb =>
-                  simp only [hs₁, hs₂] at hr
-                  subst hr
-                  have hv₁ := splitHeadJoinVar_eq_inl hs₁
-                  have hv₂ := splitHeadJoinVar_eq_inr hs₂
-                  subst hv₁; subst hv₂
-                  simp only [Row.select, Row.key, HList.cons.injEq, and_true]
-                  exact evalE_eq_head_key_eq M ρ ht ca cb x y₁ y₂ h₁ h₂
-            | inr cb =>
-              cases hs₂ : splitHeadJoinVar v₂ with
-              | none => simp only [hs₁, hs₂] at hr; subst hr; rfl
-              | some s₂ =>
-                cases s₂ with
-                | inl ca =>
-                  simp only [hs₁, hs₂] at hr
-                  subst hr
-                  have hv₁ := splitHeadJoinVar_eq_inr hs₁
-                  have hv₂ := splitHeadJoinVar_eq_inl hs₂
-                  subst hv₁; subst hv₂
-                  rw [evalE_eq_comm_sym M ρ ht] at h₁ h₂
-                  simp only [Row.select, Row.key, HList.cons.injEq, and_true]
-                  exact evalE_eq_head_key_eq M ρ ht ca cb x y₁ y₂ h₁ h₂
-                | inr _ => simp only [hs₁, hs₂] at hr; subst hr; rfl
-  | var _ | lit _ | call _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _ | isNull _ | notDistinct _ _
-  | scalar _ _ | quant _ _ _ | opaqueOp _ _ =>
-    simp only [extractEquiRightColsAux]; rfl
 
 /-! ## `LEFT JOIN` cardinality collapse under at-most-one match per left row -/
 
@@ -724,7 +535,7 @@ private theorem isEquiPair_spec [LawfulDialect D] (M : Model D) {Γ : Ctx D}
   cases e with
   | eq e₁ e₂ =>
     rename_i t'
-    simp only [isEquiPair] at he
+    simp only [isEquiPair, isEquiPairAny] at he
     split at he
     · rename_i ht'
       subst ht'
@@ -770,88 +581,123 @@ private theorem isEquiPair_spec [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     · cases he
   | _ => cases he
 
-/-- If `matchesExactFKCond chCols paCols c = true` and `Row.allNotNull (x.select chCols) = true`,
-then under `Row.append x y`, `c` evaluates deterministically (and error-free) to `v : Option Bool`
-with `v = some true ↔ Row.key (x.select chCols) = Row.key (y.select paCols)`. -/
-private theorem matchesExactFKCond_spec [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+private theorem evalE_isTrueLitAny [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) (e : Expr D Γ D.boolTy) (h : e.isTrueLitAny = true) :
+    (evalE M ρ e).map truthOf = Outcomes.pure (some true) := by
+  cases e with
+  | lit v =>
+    simp only [Expr.isTrueLitAny, ↓reduceDIte] at h
+    cases v with
+    | none => cases h
+    | some b =>
+      simp only [evalE, Outcomes.map_pure, truthOf, Option.map_some, h]
+  | _ => cases h
+
+private theorem isFKPairOrTrue_spec [LawfulDialect D] (M : Model D) {Γ : Ctx D}
     (ρ : Valuation D Γ) {a b : Schema D} :
     {ks : Schema D} → (chCols : Cols a ks) → (paCols : Cols b ks) →
-    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) →
-    matchesExactFKCond chCols paCols c = true →
+    (e : Expr D (.row (a ++ b) :: Γ) D.boolTy) →
+    isFKPairOrTrue chCols paCols e = true →
     (x : Row D a) → Row.allNotNull (x.select chCols) = true → (y : Row D b) →
     ∃ v : Option Bool,
+      (evalE M (.row (Row.append x y) ρ) e).map truthOf = Outcomes.pure v ∧
+      (Row.key (x.select chCols) = Row.key (y.select paCols) → v = some true)
+  | [], .nil, .nil, e, he, x, _, y => by
+    exact ⟨some true, evalE_isTrueLitAny M (.row (Row.append x y) ρ) e he, fun _ => rfl⟩
+  | _ :: _, .cons ca cas, .cons cb cbs, e, he, x, hnn, y => by
+    simp only [isFKPairOrTrue, Bool.or_eq_true] at he
+    simp only [Row.select, Row.allNotNull, Bool.and_eq_true] at hnn
+    rcases he with hpair | hrest
+    · have hx : x.get ca ≠ none := by
+        cases h : x.get ca with
+        | none => rw [h] at hnn; cases hnn.1
+        | some _ => simp
+      obtain ⟨v, hv, hiff⟩ := isEquiPair_spec M ρ ca cb e hpair x hx y
+      refine ⟨v, hv, fun hkey => ?_⟩
+      simp only [Row.select, Row.key, HList.cons.injEq] at hkey
+      exact hiff.mpr hkey.1
+    · obtain ⟨v, hv, himp⟩ := isFKPairOrTrue_spec M ρ cas cbs e hrest x hnn.2 y
+      refine ⟨v, hv, fun hkey => ?_⟩
+      simp only [Row.select, Row.key, HList.cons.injEq] at hkey
+      exact himp hkey.2
+
+private theorem allConjuncts_eval [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {a b ks : Schema D} (chCols : Cols a ks) (paCols : Cols b ks)
+    (x : Row D a) (hnn : Row.allNotNull (x.select chCols) = true) (y : Row D b) :
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) →
+    c.allConjuncts (isFKPairOrTrue chCols paCols) = true →
+    ∃ v : Option Bool,
       (evalE M (.row (Row.append x y) ρ) c).map truthOf = Outcomes.pure v ∧
-      (v = some true ↔ Row.key (x.select chCols) = Row.key (y.select paCols))
-  | [], .nil, .nil, c, hc, x, _, y => by
-    simp only [matchesExactFKCond, beq_iff_eq] at hc
-    exact ⟨some true, evalE_boolLit?_true M (.row (Row.append x y) ρ) hc, by simp [Row.select, Row.key]⟩
-  | _, .cons ca .nil, .cons cb .nil, c, hc, x, hnn, y => by
-    have hx : x.get ca ≠ none := by
-      simp only [Row.select, Row.allNotNull, Bool.and_true] at hnn
-      cases h : x.get ca with
-      | none => rw [h] at hnn; cases hnn
-      | some _ => simp
-    cases c with
-    | and e₁ e₂ =>
-      simp only [matchesExactFKCond, isEquiPair, Bool.false_or, Bool.and_eq_true, beq_iff_eq] at hc
-      obtain ⟨v₁, hv₁, hiff₁⟩ := isEquiPair_spec M ρ ca cb e₁ hc.1 x hx y
-      have hv₂ := evalE_boolLit?_true M (.row (Row.append x y) ρ) hc.2
-      rw [evalE_and_map_truthOf, hv₁, hv₂, Outcomes.both_pure_left, Outcomes.bind_pure]
-      refine ⟨kleeneAnd v₁ (some true), rfl, ?_⟩
-      simp only [Row.select, Row.key, HList.cons.injEq, and_true, ← hiff₁]
-      cases v₁ with
-      | none => simp [kleeneAnd]
-      | some b₁ => cases b₁ <;> simp [kleeneAnd]
-    | eq e₁ e₂ =>
-      simp only [matchesExactFKCond, Bool.or_false] at hc
-      obtain ⟨v, hv, hiff⟩ := isEquiPair_spec M ρ ca cb (.eq e₁ e₂) hc x hx y
-      refine ⟨v, hv, ?_⟩
-      simp only [Row.select, Row.key, HList.cons.injEq, and_true]
-      exact hiff
-    | var _ | lit _ | call _ _ | or _ _ | not _ | ite _ _ _ | coalesce _ _ | isNull _ | notDistinct _ _
-    | scalar _ _ | quant _ _ _ | opaqueOp _ _ =>
-      simp only [matchesExactFKCond, isEquiPair, Bool.or_self, Bool.false_eq_true] at hc
-  | _, .cons ca (.cons ca' cas'), .cons cb (.cons cb' cbs'), .and e₁ e₂, hc, x, hnn, y => by
-    simp only [matchesExactFKCond, Bool.and_eq_true] at hc
+      (Row.key (x.select chCols) = Row.key (y.select paCols) → v = some true) ∧
+      (∀ {t : D.Ty} (ca : Col a t) (cb : Col b t),
+        x.get ca ≠ none → c.anyConjunct (isEquiPairAny ca cb) = true → v = some true →
+        (x.get ca).map (D.gkey t) = (y.get cb).map (D.gkey t))
+  | .and e₁ e₂, hc => by
+    simp only [Expr.allConjuncts, Bool.and_eq_true] at hc
+    obtain ⟨v₁, hv₁, himp₁, hany₁⟩ := allConjuncts_eval M ρ chCols paCols x hnn y e₁ hc.1
+    obtain ⟨v₂, hv₂, himp₂, hany₂⟩ := allConjuncts_eval M ρ chCols paCols x hnn y e₂ hc.2
+    rw [evalE_and_map_truthOf, hv₁, hv₂, Outcomes.both_pure_left, Outcomes.bind_pure]
+    refine ⟨kleeneAnd v₁ v₂, rfl, fun hkey => ?_, fun ca cb hx hany hka => ?_⟩
+    · rw [himp₁ hkey, himp₂ hkey]; rfl
+    · have h12 : v₁ = some true ∧ v₂ = some true := by
+        cases v₁ with
+        | none => cases v₂ with | none => cases hka | some b₂ => cases b₂ <;> cases hka
+        | some b₁ =>
+          cases b₁ with
+          | false => cases v₂ with | none => cases hka | some b₂ => cases b₂ <;> cases hka
+          | true => cases v₂ with | none => cases hka | some b₂ => cases b₂ with | false => cases hka | true => exact ⟨rfl, rfl⟩
+      simp only [Expr.anyConjunct, Bool.or_eq_true] at hany
+      rcases hany with h₁ | h₂
+      · exact hany₁ ca cb hx h₁ h12.1
+      · exact hany₂ ca cb hx h₂ h12.2
+  | .var _, hc | .lit _, hc | .call _ _, hc | .or _ _, hc | .not _, hc | .ite _ _ _, hc
+  | .coalesce _ _, hc | .isNull _, hc | .eq _ _, hc | .notDistinct _ _, hc
+  | .scalar _ _, hc | .quant _ _ _, hc | .opaqueOp _ _, hc => by
+    simp only [Expr.allConjuncts] at hc
+    obtain ⟨v, hv, himp⟩ := isFKPairOrTrue_spec M ρ chCols paCols _ hc x hnn y
+    refine ⟨v, hv, himp, fun ca cb hx hany hvt => ?_⟩
+    simp only [Expr.anyConjunct] at hany
+    obtain ⟨v', hv', hiff'⟩ := isEquiPair_spec M ρ ca cb _ hany x hx y
+    rw [hv] at hv'
+    have heq : v = v' := Outcomes.ok_mem_pure.mp (by rw [← hv']; rfl)
+    exact hiff'.mp (heq ▸ hvt)
+
+private theorem allFKPairsPresent_key_eq [LawfulDialect D] {Γ : Ctx D}
+    {a b : Schema D} (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) (x : Row D a) (y : Row D b)
+    (hany : ∀ {t : D.Ty} (ca : Col a t) (cb : Col b t),
+      x.get ca ≠ none → c.anyConjunct (isEquiPairAny ca cb) = true →
+      (x.get ca).map (D.gkey t) = (y.get cb).map (D.gkey t)) :
+    {ks : Schema D} → (chCols : Cols a ks) → (paCols : Cols b ks) →
+    Row.allNotNull (x.select chCols) = true →
+    allFKPairsPresent chCols paCols c = true →
+    Row.key (x.select chCols) = Row.key (y.select paCols)
+  | [], .nil, .nil, _, _ => rfl
+  | _ :: _, .cons ca cas, .cons cb cbs, hnn, hpres => by
+    simp only [allFKPairsPresent, Bool.and_eq_true] at hpres
     simp only [Row.select, Row.allNotNull, Bool.and_eq_true] at hnn
     have hx : x.get ca ≠ none := by
       cases h : x.get ca with
       | none => rw [h] at hnn; cases hnn.1
       | some _ => simp
-    obtain ⟨v₁, hv₁, hiff₁⟩ := isEquiPair_spec M ρ ca cb e₁ hc.1 x hx y
-    obtain ⟨v₂, hv₂, hiff₂⟩ := matchesExactFKCond_spec M ρ (.cons ca' cas') (.cons cb' cbs') e₂ hc.2 x
-      (by simp only [Row.select, Row.allNotNull, Bool.and_eq_true]; exact hnn.2) y
-    rw [evalE_and_map_truthOf, hv₁, hv₂, Outcomes.both_pure_left, Outcomes.bind_pure]
-    refine ⟨kleeneAnd v₁ v₂, rfl, ?_⟩
-    simp only [Row.select, Row.key, HList.cons.injEq] at hiff₂ ⊢
-    rw [← hiff₁, ← hiff₂]
-    cases v₁ with
-    | none =>
-      cases v₂ with
-      | none => simp [kleeneAnd]
-      | some b₂ => cases b₂ <;> simp [kleeneAnd]
-    | some b₁ =>
-      cases b₁ with
-      | false =>
-        cases v₂ with
-        | none => simp [kleeneAnd]
-        | some b₂ => cases b₂ <;> simp [kleeneAnd]
-      | true =>
-        cases v₂ with
-        | none => simp [kleeneAnd]
-        | some b₂ => cases b₂ <;> simp [kleeneAnd]
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .var _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .lit _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .call _ _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .or _ _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .not _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .ite _ _ _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .coalesce _ _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .isNull _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .eq _ _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .notDistinct _ _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .scalar _ _, hc, _, _, _ => by cases hc
-  | _, .cons _ (.cons _ _), .cons _ (.cons _ _), .quant _ _ _, hc, _, _, _ => by cases hc
+    simp only [Row.select, Row.key, HList.cons.injEq]
+    exact ⟨hany ca cb hx hpres.1, allFKPairsPresent_key_eq c x y hany cas cbs hnn.2 hpres.2⟩
+
+/-- If `matchesExactFKCond chCols paCols c = true` and `Row.allNotNull (x.select chCols) = true`,
+then under `Row.append x y`, `c` evaluates deterministically (and error-free) to `v : Option Bool`
+with `v = some true ↔ Row.key (x.select chCols) = Row.key (y.select paCols)`. -/
+private theorem matchesExactFKCond_spec [LawfulDialect D] (M : Model D) {Γ : Ctx D}
+    (ρ : Valuation D Γ) {a b : Schema D}
+    {ks : Schema D} (chCols : Cols a ks) (paCols : Cols b ks)
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy)
+    (hc : matchesExactFKCond chCols paCols c = true)
+    (x : Row D a) (hnn : Row.allNotNull (x.select chCols) = true) (y : Row D b) :
+    ∃ v : Option Bool,
+      (evalE M (.row (Row.append x y) ρ) c).map truthOf = Outcomes.pure v ∧
+      (v = some true ↔ Row.key (x.select chCols) = Row.key (y.select paCols)) := by
+  simp only [matchesExactFKCond, Bool.and_eq_true] at hc
+  obtain ⟨v, hv, himp, hany⟩ := allConjuncts_eval M ρ chCols paCols x hnn y c hc.1
+  exact ⟨v, hv, ⟨fun hvt => allFKPairsPresent_key_eq c x y (fun ca cb hx h => hany ca cb hx h hvt)
+    chCols paCols hnn hc.2, himp⟩⟩
 
 /-- For a single `x` matching a unique element `y₀` in `br`, filtering `br.map (Row.append x ·)`
 by a deterministic predicate satisfied iff `y` has `y₀`'s key yields `Outcomes.pure {Row.append x y₀}`. -/

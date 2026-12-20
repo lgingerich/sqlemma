@@ -269,17 +269,19 @@ def agrees {s : Schema P}
 #guard (Plan.depJoin .inner (vals [vi 1]) (vals [vi 2]) eqXY : Plan P [] _).atMostOneRow [] = true
 #guard (Plan.depJoin .inner (vals [vi 1]) R eqXY : Plan P [] _).atMostOneRow [] = false
 #guard (Plan.letRel R (.relRef .here) : Plan P [] [.int]).atMostOneRow [] = false
--- `uniqueKeys`: a `semi`, `anti` or `antiNA` join keeps its left input's keys; the
--- other kinds answer `false`.
+-- `uniqueKeys`: `semi`, `anti`, `antiNA`, `mark`, `mark2`, and `single` joins
+-- (dependent or not) preserve their left input's unique keys.
 #guard (Plan.join .semi (vals [vi 1]) R eqXY : Plan P [] [.int]).uniqueKeys [] (.cons .here .nil)
 #guard (Plan.depJoin .antiNA (vals [vi 1]) R eqXY : Plan P [] [.int]).uniqueKeys []
   (.cons .here .nil)
-#guard !(Plan.join .mark (vals [vi 1]) R eqXY : Plan P [] _).uniqueKeys [] (.cons .here .nil)
--- `deterministic`: a join of any kind is deterministic when its parts are; `letRel`
--- is answered `false` (ceiling: no lemma that `eval` reads a relation frame as a bag).
+#guard (Plan.join .mark (vals [vi 1]) R eqXY : Plan P [] _).uniqueKeys [] (.cons .here .nil)
+#guard (Plan.depJoin .single (vals [vi 1]) R eqXY : Plan P [] _).uniqueKeys [] (.cons .here .nil)
+#guard !(Plan.join .mark L R eqXY : Plan P [] _).uniqueKeys [] (.cons .here .nil)
+-- `deterministic`: joins and `letRel` are deterministic when their parts are.
 #guard (Plan.join .mark L R eqXY : Plan P [] _).deterministic = true
 #guard (Plan.depJoin .single L R eqXY : Plan P [] _).deterministic = true
-#guard (Plan.letRel L (.relRef .here) : Plan P [] [.int]).deterministic = false
+#guard (Plan.letRel L (.relRef .here) : Plan P [] [.int]).deterministic = true
+#guard (Plan.letRel (.limit L [] (some 1) 0) (.relRef .here) : Plan P [] [.int]).deterministic = false
 
 /-! ## The runner's row bound
 

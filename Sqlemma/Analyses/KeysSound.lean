@@ -269,6 +269,137 @@ theorem Exprs.respectsKeys_sound [LawfulDialect D] {C : List (Constraint D)} {Γ
     {ts : Schema D} {es : Exprs D Γ ts} (h : es.respectsKeys = true) : Exprs.RespectsKeys C es :=
   fun M _ _ _ hρ => evalEs_respectsKeys M hρ es h
 
+/-! ## Bag-equivalence of valuations (relation frames compared as bags) -/
+
+/-- Two valuations have identical row frames and bag-equal relation frames. -/
+inductive Valuation.BagEq : {Γ : Ctx D} → Valuation D Γ → Valuation D Γ → Prop where
+  | nil : BagEq .nil .nil
+  | row {Γ : Ctx D} {s : Schema D} (r : Row D s) {ρ ρ' : Valuation D Γ} :
+      BagEq ρ ρ' → BagEq (.row r ρ) (.row r ρ')
+  | rel {Γ : Ctx D} {s : Schema D} {xs xs' : List (Row D s)} {ρ ρ' : Valuation D Γ} :
+      (xs : Bag D s) = (xs' : Bag D s) → BagEq ρ ρ' → BagEq (.rel xs ρ) (.rel xs' ρ')
+
+theorem Valuation.BagEq.refl : {Γ : Ctx D} → (ρ : Valuation D Γ) → ρ.BagEq ρ
+  | _, .nil => .nil
+  | _, .row r ρ => .row r (refl ρ)
+  | _, .rel _ ρ => .rel rfl (refl ρ)
+
+theorem Valuation.BagEq.lookup {Γ : Ctx D} {ρ ρ' : Valuation D Γ} (h : ρ.BagEq ρ')
+    {t : D.Ty} (v : Var Γ t) : ρ.lookup v = ρ'.lookup v := by
+  induction h with
+  | nil => cases v
+  | row _ _ ih => cases v with | here _ => rfl | there w => exact ih w
+  | rel _ _ ih => cases v with | there w => exact ih w
+
+theorem Valuation.BagEq.lookupRel {Γ : Ctx D} {ρ ρ' : Valuation D Γ} (h : ρ.BagEq ρ')
+    {s : Schema D} (v : RelVar Γ s) :
+    (ρ.lookupRel v : Bag D s) = (ρ'.lookupRel v : Bag D s) := by
+  induction h with
+  | nil => cases v
+  | row _ _ ih => cases v with | there w => exact ih w
+  | rel hxs _ ih => cases v with | here => exact hxs | there w => exact ih w
+
+mutual
+
+/-- `evalE` reads relation bindings only as bags. -/
+theorem evalE_bagEq (M : Model D) {Γ : Ctx D} {ρ ρ' : Valuation D Γ} (h : ρ.BagEq ρ') :
+    {t : D.Ty} → (e : Expr D Γ t) → evalE M ρ e = evalE M ρ' e
+  | _, .var v => by simp only [evalE, h.lookup v]
+  | _, .lit _ => rfl
+  | _, .call f es => by simp only [evalE, evalEs_bagEq M h es]
+  | _, .and a b => by simp only [evalE, evalE_bagEq M h a, evalE_bagEq M h b]
+  | _, .or a b => by simp only [evalE, evalE_bagEq M h a, evalE_bagEq M h b]
+  | _, .not a => by simp only [evalE, evalE_bagEq M h a]
+  | _, .ite c a b => by
+    simp only [evalE, evalE_bagEq M h c, evalE_bagEq M h a, evalE_bagEq M h b]
+  | _, .coalesce a b => by simp only [evalE, evalE_bagEq M h a, evalE_bagEq M h b]
+  | _, .isNull a => by simp only [evalE, evalE_bagEq M h a]
+  | _, .eq a b => by simp only [evalE, evalE_bagEq M h a, evalE_bagEq M h b]
+  | _, .notDistinct a b => by simp only [evalE, evalE_bagEq M h a, evalE_bagEq M h b]
+  | _, .scalar mode q => by simp only [evalE, eval_bagEq M h q]
+  | _, .quant k q e => by
+    simp only [evalE, eval_bagEq M h q]
+    congr 1; funext b
+    exact congrArg (Outcomes.map ofTruth) (congrArg (evalQuant k b) (funext fun r =>
+      congrArg (Outcomes.map truthOf) (evalE_bagEq M (.row r h) e)))
+  | _, .opaqueOp op es => by simp only [evalE, evalEs_bagEq M h es]
+
+/-- `evalEs` reads relation bindings only as bags. -/
+theorem evalEs_bagEq (M : Model D) {Γ : Ctx D} {ρ ρ' : Valuation D Γ} (h : ρ.BagEq ρ') :
+    {ts : Schema D} → (es : Exprs D Γ ts) → evalEs M ρ es = evalEs M ρ' es
+  | _, .nil => rfl
+  | _, .cons e es => by simp only [evalEs, evalE_bagEq M h e, evalEs_bagEq M h es]
+
+/-- `evalRows` reads relation bindings only as bags. -/
+theorem evalRows_bagEq (M : Model D) {Γ : Ctx D} {ρ ρ' : Valuation D Γ} (h : ρ.BagEq ρ') :
+    {s : Schema D} → (rs : Rows D Γ s) → evalRows M ρ rs = evalRows M ρ' rs
+  | _, .nil => rfl
+  | _, .cons es rs => by simp only [evalRows, evalEs_bagEq M h es, evalRows_bagEq M h rs]
+
+/-- `eval` reads relation bindings only as bags. -/
+theorem eval_bagEq (M : Model D) {Γ : Ctx D} {ρ ρ' : Valuation D Γ} (h : ρ.BagEq ρ') :
+    {s : Schema D} → (p : Plan D Γ s) → eval M ρ p = eval M ρ' p
+  | _, .scan _ => rfl
+  | _, .values rs => evalRows_bagEq M h rs
+  | _, .filter p e => by
+    simp only [eval, eval_bagEq M h p]
+    congr 1; funext b; congr 1; funext r
+    exact congrArg (Outcomes.map truthOf) (evalE_bagEq M (.row r h) e)
+  | _, .project p es => by
+    simp only [eval, eval_bagEq M h p]
+    congr 1; funext b; congr 1; funext r
+    exact evalEs_bagEq M (.row r h) es
+  | _, .distinct p => by simp only [eval, eval_bagEq M h p]
+  | _, .join k l r c => by
+    cases k with
+    | inner =>
+      simp only [eval, eval_bagEq M h l, eval_bagEq M h r]
+      congr 1; funext bl; funext br; congr 1; funext xy
+      exact congrArg (Outcomes.map truthOf) (evalE_bagEq M (.row xy h) c)
+    | left | full | semi | anti | antiNA | mark | mark2 | single =>
+      simp only [eval, eval_bagEq M h l, eval_bagEq M h r]
+      congr 1; funext bl; funext br; congr 1; funext x; funext y
+      exact congrArg (Outcomes.map truthOf) (evalE_bagEq M (.row (Row.append x y) h) c)
+  | _, .depJoin k l r c => by
+    simp only [eval, eval_bagEq M h l]
+    congr 1; funext bl
+    have hr : (fun x => eval M (.row x ρ) r) = (fun x => eval M (.row x ρ') r) :=
+      funext fun x => eval_bagEq M (.row x h) r
+    have hc : (fun x y => (evalE M (.row (Row.append x y) ρ) c).map truthOf) =
+        (fun x y => (evalE M (.row (Row.append x y) ρ') c).map truthOf) :=
+      funext fun x => funext fun y =>
+        congrArg (Outcomes.map truthOf) (evalE_bagEq M (.row (Row.append x y) h) c)
+    rw [hr, hc]
+  | _, .letRel b body => by
+    simp only [eval, eval_bagEq M h b]
+    congr 1; funext bb; congr 1; funext xs
+    exact eval_bagEq M (.rel rfl h) body
+  | _, .letRec all base step body => by
+    simp only [eval, eval_bagEq M h base]
+    have hstep : (fun w => overLists w fun xs => eval M (.rel xs ρ) step) =
+        (fun w => overLists w fun xs => eval M (.rel xs ρ') step) := by
+      funext w; congr 1; funext xs; exact eval_bagEq M (.rel rfl h) step
+    have hbody : (fun res => overLists res fun xs => eval M (.rel xs ρ) body) =
+        (fun res => overLists res fun xs => eval M (.rel xs ρ') body) := by
+      funext res; congr 1; funext xs; exact eval_bagEq M (.rel rfl h) body
+    rw [hstep, hbody]
+  | _, .relRef v => by simp only [eval, h.lookupRel v]
+  | _, .setOp op all l r => by
+    cases op <;> simp only [eval, eval_bagEq M h l, eval_bagEq M h r]
+  | _, .limit p _ _ _ => by simp only [eval, eval_bagEq M h p]
+  | _, .aggregate p g _ => by
+    cases g <;> simp only [eval, eval_bagEq M h p]
+  | _, .window p _ => by simp only [eval, eval_bagEq M h p]
+  | _, .opaquePlan _ ps => by simp only [eval, evalPlans_bagEq M h ps]
+
+/-- `evalPlans` reads relation bindings only as bags. -/
+theorem evalPlans_bagEq (M : Model D) {Γ : Ctx D} {ρ ρ' : Valuation D Γ} (h : ρ.BagEq ρ') :
+    {ss : List (Schema D)} → (ps : Plans D Γ ss) → evalPlans M ρ ps = evalPlans M ρ' ps
+  | _, .nil => rfl
+  | _, .cons p ps => by simp only [evalPlans, eval_bagEq M h p, evalPlans_bagEq M h ps]
+
+end
+
 /-! ## Soundness of `Plan.deterministic` -/
 
 /-- When every column type has injective grouping keys, `distinctOutcomes b`
@@ -617,7 +748,13 @@ theorem eval_subsingleton_of_deterministic [LawfulDialect D] (M : Model D) {Γ :
         (fun x => eval_terminates M (.row x ρ) r (r.deterministic_terminates h.1.2))
         (fun x y => subsingleton_map (evalE_subsingleton_of_deterministic M (.row (Row.append x y) ρ) c h.2))
         (fun x y => Outcomes.diverge_not_mem_map (evalE_terminates M (.row (Row.append x y) ρ) c (c.deterministic_terminates h.2)))
-  | _, .letRel _ _, h => by cases h
+  | _, .letRel b body, h => by
+    simp only [Plan.deterministic, Bool.and_eq_true] at h
+    refine Outcomes.subsingleton_bind (eval_subsingleton_of_deterministic M ρ b h.1) fun bb => ?_
+    rintro o₁ ⟨xs₁, h₁, ho₁⟩ o₂ ⟨xs₂, h₂, ho₂⟩
+    dsimp only at ho₁ ho₂
+    rw [eval_bagEq M (.rel (h₁.trans h₂.symm) (.refl ρ)) body] at ho₁
+    exact eval_subsingleton_of_deterministic M (.rel xs₂ ρ) body h.2 ho₁ ho₂
   | _, .letRec _ _ _ _, h => by cases h
   | _, .relRef _, _ => Set.subsingleton_singleton
   | _, .setOp .union all l r, h => by

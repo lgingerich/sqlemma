@@ -24,6 +24,58 @@ namespace Sqlemma
 
 variable {D : Dialect}
 
+/-- Extract the variable when an expression is `.var v`. -/
+def Expr.asVar? {Γ : Ctx D} {t : D.Ty} : Expr D Γ t → Option (Var Γ t)
+  | .var v => some v
+  | _ => none
+
+/-- Generic helper for `extractEquiRightCols` and `extractEquiLeftCols` with
+unconstrained context and type indices (`SPEC.md` §4.3). -/
+def extractEquiRightColsAux {Γ : Ctx D} {a b : Schema D}
+    (splitVar : {t : D.Ty} → Var Γ t → Option (Sum (Col a t) (Col b t))) :
+    {t : D.Ty} → Expr D Γ t → Σ ks, Cols b ks
+  | _, .and c₁ c₂ =>
+    let r₁ := extractEquiRightColsAux splitVar c₁
+    let r₂ := extractEquiRightColsAux splitVar c₂
+    ⟨r₁.1 ++ r₂.1, r₁.2.append r₂.2⟩
+  | _, .eq (t := t) e₁ e₂ =>
+    if D.eqIsKeyEq t then
+      match e₁.asVar?, e₂.asVar? with
+      | some v₁, some v₂ =>
+        match splitVar v₁, splitVar v₂ with
+        | some (.inl _), some (.inr cb) => ⟨[t], .cons cb .nil⟩
+        | some (.inr cb), some (.inl _) => ⟨[t], .cons cb .nil⟩
+        | _, _ => ⟨[], .nil⟩
+      | _, _ => ⟨[], .nil⟩
+    else ⟨[], .nil⟩
+  | _, _ => ⟨[], .nil⟩
+
+/-- Split a variable in `.row (a ++ b) :: Γ` into left/right head columns, or
+`none` for outer variables. -/
+def splitHeadJoinVar {Γ : Ctx D} {a b : Schema D} {t : D.Ty} :
+    Var (.row (a ++ b) :: Γ) t → Option (Sum (Col a t) (Col b t))
+  | .here c => some c.split
+  | .there _ => none
+
+/-- Swap the two sides of a `Sum`. -/
+def swapSum {α β : Type} : Sum α β → Sum β α
+  | .inl x => .inr x
+  | .inr y => .inl y
+
+/-- Collect every right column `cb : Col b t` equated to some left column
+`ca : Col a t` via `.eq` (in either operand order) at a type with `D.eqIsKeyEq t = true`
+among the top-level `.and` conjuncts of `c`. -/
+def extractEquiRightCols {Γ : Ctx D} {a b : Schema D}
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) : Σ ks, Cols b ks :=
+  extractEquiRightColsAux splitHeadJoinVar c
+
+/-- Collect every left column `ca : Col a t` equated to some right column
+`cb : Col b t` via `.eq` (in either operand order) at a type with `D.eqIsKeyEq t = true`
+among the top-level `.and` conjuncts of `c`. -/
+def extractEquiLeftCols {Γ : Ctx D} {a b : Schema D}
+    (c : Expr D (.row (a ++ b) :: Γ) D.boolTy) : Σ ks, Cols a ks :=
+  extractEquiRightColsAux (fun v => (splitHeadJoinVar v).map swapSum) c
+
 /-- If every column selected by `cols` in `es` is a direct column reference
 `.var (.here orig)` of the input row, recover the corresponding input columns. -/
 def Exprs.extractCols {Γ : Ctx D} {s ts : Schema D} (es : Exprs D (.row s :: Γ) ts) :
@@ -105,15 +157,16 @@ grouping-key equality.
 Conservative simplifications:
 * `project` tracks only direct column references (`Exprs.extractCols`), not
   injective expressions.
-* `join` checks only that `cols` contains a unique key of each side (`inner`/`left`),
-  not equi-join key transfer across the join condition; `full` returns `false` unless
-  the input is empty/singleton.
-* `semi`, `anti` and `antiNA` joins, dependent or not, output a sub-bag of their
-  left input, so a key of the left input is one of theirs. The other M3.2 kinds
-  and dependent `inner`/`left` answer `false`; the upgrade for `mark`, `mark2` and
-  `single` is that each outputs one row per left row extending it, so a key of the
-  left columns carries over, as `join .left` checks with `Cols.filterLeft`.
-  `relRef` answers `false`, as in `Plan.atMostOneRow`. -/
+* `join .inner` propagates keys when `cols` contains keys of both sides, or
+  when `cols` contains a unique key of one side and `c` equates a unique key of
+  the other side to columns of the first (`extractEquiRightCols` /
+  `extractEquiLeftCols`). `join .left` propagates keys when `cols` contains a
+  left key and either a right key or `c` equates a right unique key to left
+  columns. `full` returns `false`.
+* `semi`, `anti`, `antiNA`, `mark`, `mark2`, and `single` joins (dependent or
+  not) emit at most one output row per left row, so any unique key of the left
+  input carries over (`cols` or `cols.filterLeft.2`). Dependent `inner`/`left`
+  and `relRef` answer `false`. -/
 def Plan.uniqueKeys (C : List (Constraint D)) {Γ : Ctx D} :
     {s ks : Schema D} → Plan D Γ s → Cols s ks → Bool
   | _, _, .scan t, cols => Constraint.tableHasUnique C t cols
@@ -127,25 +180,31 @@ def Plan.uniqueKeys (C : List (Constraint D)) {Γ : Ctx D} :
     | some origs => Plan.uniqueKeys C p origs
     | none => false
   | s, _, .distinct p, cols => (Cols.id s).subset cols || Plan.uniqueKeys C p cols
-  | _, _, .join .inner l r _, cols =>
-    Plan.uniqueKeys C l cols.filterLeft.2 && Plan.uniqueKeys C r cols.filterRight.2
-  | _, _, .join .left l r _, cols =>
-    Plan.uniqueKeys C l cols.filterLeft.2 && Plan.uniqueKeys C r cols.filterRight.2
+  | _, _, .join .inner l r c, cols =>
+    (Plan.uniqueKeys C l cols.filterLeft.2 &&
+      (Plan.uniqueKeys C r cols.filterRight.2 ||
+        Plan.uniqueKeys C r (extractEquiRightCols c).2)) ||
+    (Plan.uniqueKeys C r cols.filterRight.2 &&
+      Plan.uniqueKeys C l (extractEquiLeftCols c).2)
+  | _, _, .join .left l r c, cols =>
+    Plan.uniqueKeys C l cols.filterLeft.2 &&
+      (Plan.uniqueKeys C r cols.filterRight.2 ||
+        Plan.uniqueKeys C r (extractEquiRightCols c).2)
   | _, _, .join .full _ _ _, _ => false
   | _, _, .join .semi l _ _, cols => Plan.uniqueKeys C l cols
   | _, _, .join .anti l _ _, cols => Plan.uniqueKeys C l cols
   | _, _, .join .antiNA l _ _, cols => Plan.uniqueKeys C l cols
-  | _, _, .join .mark _ _ _, _ => false
-  | _, _, .join .mark2 _ _ _, _ => false
-  | _, _, .join .single _ _ _, _ => false
+  | _, _, .join .mark l _ _, cols => Plan.uniqueKeys C l cols.filterLeft.2
+  | _, _, .join .mark2 l _ _, cols => Plan.uniqueKeys C l cols.filterLeft.2
+  | _, _, .join .single l _ _, cols => Plan.uniqueKeys C l cols.filterLeft.2
   | _, _, .depJoin .semi l _ _, cols => Plan.uniqueKeys C l cols
   | _, _, .depJoin .anti l _ _, cols => Plan.uniqueKeys C l cols
   | _, _, .depJoin .antiNA l _ _, cols => Plan.uniqueKeys C l cols
   | _, _, .depJoin .inner _ _ _, _ => false
   | _, _, .depJoin .left _ _ _, _ => false
-  | _, _, .depJoin .mark _ _ _, _ => false
-  | _, _, .depJoin .mark2 _ _ _, _ => false
-  | _, _, .depJoin .single _ _ _, _ => false
+  | _, _, .depJoin .mark l _ _, cols => Plan.uniqueKeys C l cols.filterLeft.2
+  | _, _, .depJoin .mark2 l _ _, cols => Plan.uniqueKeys C l cols.filterLeft.2
+  | _, _, .depJoin .single l _ _, cols => Plan.uniqueKeys C l cols.filterLeft.2
   | _, _, .letRel _ body, cols => Plan.uniqueKeys C body cols
   | _, _, .letRec _ _ _ body, cols => Plan.uniqueKeys C body cols
   | _, _, .relRef _, _ => false
@@ -167,90 +226,69 @@ def Plan.uniqueKeys (C : List (Constraint D)) {Γ : Ctx D} :
   | _, _, .window p _, cols => Plan.uniqueKeys C p cols.filterLeft.2
   | _, _, .opaquePlan _ _, _ => false
 
+/-- Structural core of `Plan.funcDepCol` that descends through wrappers without
+re-checking `Plan.uniqueKeys` at every unary node (keeping `funcDepCol` linear on
+operator chains). `Plan.uniqueKeys` is checked once at the entry point and when
+an inner/left join projects `lhs` to a single input side. -/
+def Plan.funcDepColCore (C : List (Constraint D)) {Γ : Ctx D} :
+    {s ls : Schema D} → {t : D.Ty} → Plan D Γ s → Cols s ls → Col s t → Bool
+  | _, _, _, .scan _, _, _ => false
+  | _, _, _, .values _, _, _ => false
+  | _, _, _, .filter p' _, lhs, col => Plan.funcDepColCore C p' lhs col
+  | _, _, _, .distinct p', lhs, col => Plan.funcDepColCore C p' lhs col
+  | _, _, _, .limit p' _ _ _, lhs, col => Plan.funcDepColCore C p' lhs col
+  | _, _, _, .setOp .except _ l _, lhs, col => Plan.funcDepColCore C l lhs col
+  | _, _, _, .setOp .intersect _ l r, lhs, col =>
+    Plan.funcDepColCore C l lhs col || Plan.funcDepColCore C r lhs col
+  | _, _, _, .setOp .union _ _ _, _, _ => false
+  | _, _, _, .project p' es, lhs, col =>
+    match es.get col with
+    | .lit _ => true
+    | .var (.here orig) =>
+      match Exprs.extractCols es lhs with
+      | some origLhs => origLhs.contains orig || Plan.funcDepColCore C p' origLhs orig
+      | none => false
+    | _ => false
+  | _, _, _, .join .inner l r _, lhs, col =>
+    match col.split with
+    | .inl ca =>
+      let lLhs := lhs.filterLeft.2
+      Plan.uniqueKeys C l lLhs || Plan.funcDepColCore C l lLhs ca
+    | .inr cb =>
+      let rLhs := lhs.filterRight.2
+      Plan.uniqueKeys C r rLhs || Plan.funcDepColCore C r rLhs cb
+  | _, _, _, .join .left l _ _, lhs, col =>
+    match col.split with
+    | .inl ca =>
+      let lLhs := lhs.filterLeft.2
+      Plan.uniqueKeys C l lLhs || Plan.funcDepColCore C l lLhs ca
+    | .inr _ => false
+  | _, _, _, .join .full _ _ _, _, _ => false
+  | _, _, _, .join .semi l _ _, lhs, col => Plan.funcDepColCore C l lhs col
+  | _, _, _, .join .anti l _ _, lhs, col => Plan.funcDepColCore C l lhs col
+  | _, _, _, .join .antiNA l _ _, lhs, col => Plan.funcDepColCore C l lhs col
+  | _, _, _, .join .mark _ _ _, _, _ => false
+  | _, _, _, .join .mark2 _ _ _, _, _ => false
+  | _, _, _, .join .single _ _ _, _, _ => false
+  | _, _, _, .aggregate _ _ _, _, _ => false
+  | _, _, _, .window p' _, lhs, col =>
+    match col.split with
+    | .inl ca => Plan.funcDepColCore C p' lhs.filterLeft.2 ca
+    | .inr _ => false
+  | _, _, _, .depJoin .semi l _ _, lhs, col => Plan.funcDepColCore C l lhs col
+  | _, _, _, .depJoin .anti l _ _, lhs, col => Plan.funcDepColCore C l lhs col
+  | _, _, _, .depJoin .antiNA l _ _, lhs, col => Plan.funcDepColCore C l lhs col
+  | _, _, _, .depJoin _ _ _ _, _, _ => false
+  | _, _, _, .letRel _ body, lhs, col => Plan.funcDepColCore C body lhs col
+  | _, _, _, .letRec _ _ _ body, lhs, col => Plan.funcDepColCore C body lhs col
+  | _, _, _, .relRef _, _, _ => false
+  | _, _, _, .opaquePlan _ _, _, _ => false
+
 /-- Whether `lhs` functionally determines single column `col` on plan `p` under
 constraints `C`. -/
-def Plan.funcDepCol (C : List (Constraint D)) {Γ : Ctx D} :
-    {s ls : Schema D} → {t : D.Ty} → Plan D Γ s → Cols s ls → Col s t → Bool
-  | _, _, _, .scan t, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.scan (Γ := Γ) t) lhs
-  | _, _, _, .values rs, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.values rs) lhs
-  | _, _, _, .filter p' e, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.filter p' e) lhs || Plan.funcDepCol C p' lhs col
-  | _, _, _, .distinct p', lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.distinct p') lhs || Plan.funcDepCol C p' lhs col
-  | _, _, _, .limit p' ks fetch off, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.limit p' ks fetch off) lhs ||
-      Plan.funcDepCol C p' lhs col
-  | _, _, _, .setOp .except all l r, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.setOp .except all l r) lhs ||
-      Plan.funcDepCol C l lhs col
-  | _, _, _, .setOp .intersect all l r, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.setOp .intersect all l r) lhs ||
-      Plan.funcDepCol C l lhs col || Plan.funcDepCol C r lhs col
-  | _, _, _, .setOp .union all l r, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.setOp .union all l r) lhs
-  | _, _, _, .project p' es, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.project p' es) lhs ||
-      match es.get col with
-      | .lit _ => true
-      | .var (.here orig) =>
-        match Exprs.extractCols es lhs with
-        | some origLhs => Plan.funcDepCol C p' origLhs orig
-        | none => false
-      | _ => false
-  | _, _, _, .join .inner l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .inner l r c) lhs ||
-      match col.split with
-      | .inl ca => Plan.funcDepCol C l lhs.filterLeft.2 ca
-      | .inr cb => Plan.funcDepCol C r lhs.filterRight.2 cb
-  | _, _, _, .join .left l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .left l r c) lhs ||
-      match col.split with
-      | .inl ca => Plan.funcDepCol C l lhs.filterLeft.2 ca
-      | .inr _ => false
-  | _, _, _, .join .full l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .full l r c) lhs
-  | _, _, _, .join .semi l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .semi l r c) lhs || Plan.funcDepCol C l lhs col
-  | _, _, _, .join .anti l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .anti l r c) lhs || Plan.funcDepCol C l lhs col
-  | _, _, _, .join .antiNA l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .antiNA l r c) lhs ||
-      Plan.funcDepCol C l lhs col
-  | _, _, _, .join .mark l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .mark l r c) lhs
-  | _, _, _, .join .mark2 l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .mark2 l r c) lhs
-  | _, _, _, .join .single l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.join .single l r c) lhs
-  | _, _, _, .aggregate p' g aggs, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.aggregate p' g aggs) lhs
-  | _, _, _, .window p' calls, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.window p' calls) lhs ||
-      match col.split with
-      | .inl ca => Plan.funcDepCol C p' lhs.filterLeft.2 ca
-      | .inr _ => false
-  | _, _, _, .depJoin .semi l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.depJoin .semi l r c) lhs ||
-      Plan.funcDepCol C l lhs col
-  | _, _, _, .depJoin .anti l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.depJoin .anti l r c) lhs ||
-      Plan.funcDepCol C l lhs col
-  | _, _, _, .depJoin .antiNA l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.depJoin .antiNA l r c) lhs ||
-      Plan.funcDepCol C l lhs col
-  | _, _, _, .depJoin k l r c, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.depJoin k l r c) lhs
-  | _, _, _, .letRel b body, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.letRel b body) lhs || Plan.funcDepCol C body lhs col
-  | _, _, _, .letRec all base step body, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.letRec all base step body) lhs ||
-      Plan.funcDepCol C body lhs col
-  | _, _, _, .relRef v, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.relRef v) lhs
-  | _, _, _, .opaquePlan op ps, lhs, col =>
-    lhs.contains col || Plan.uniqueKeys C (.opaquePlan op ps) lhs
+def Plan.funcDepCol (C : List (Constraint D)) {Γ : Ctx D} {s ls : Schema D} {t : D.Ty}
+    (p : Plan D Γ s) (lhs : Cols s ls) (col : Col s t) : Bool :=
+  lhs.contains col || Plan.uniqueKeys C p lhs || Plan.funcDepColCore C p lhs col
 
 /-- Whether functional dependency `lhs → rhs` is guaranteed on plan `p` under
 constraints `C` (`SPEC.md` §7): any two rows agreeing on `lhs` by grouping-key

@@ -111,10 +111,16 @@ macro_rules! expect_response {
     }};
 }
 
+struct LivePipes {
+    stdin: BufWriter<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+}
+
 struct Process {
     child: Child,
-    stdin: Option<BufWriter<ChildStdin>>,
-    stdout: Option<BufReader<ChildStdout>>,
+    /// `Some` while the subprocess pipes are open; `None` once closed or killed so half-open
+    /// `(stdin, stdout)` states are unrepresentable.
+    pipes: Option<LivePipes>,
 }
 
 impl Process {
@@ -148,14 +154,15 @@ impl Process {
 
         Ok(Self {
             child,
-            stdin: Some(BufWriter::new(stdin)),
-            stdout: Some(BufReader::new(stdout)),
+            pipes: Some(LivePipes {
+                stdin: BufWriter::new(stdin),
+                stdout: BufReader::new(stdout),
+            }),
         })
     }
 
     fn kill_and_wait(&mut self) {
-        drop(self.stdin.take());
-        drop(self.stdout.take());
+        drop(self.pipes.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -167,23 +174,17 @@ impl Process {
         buf.push(b'\n');
 
         let io_result = (|| -> Result<String, ClientError> {
-            let stdin = self.stdin.as_mut().ok_or_else(|| {
+            let pipes = self.pipes.as_mut().ok_or_else(|| {
                 ClientError::Io(std::io::Error::new(
                     std::io::ErrorKind::BrokenPipe,
-                    "sqlemma-api stdin is closed",
+                    "sqlemma-api pipes are closed",
                 ))
             })?;
-            stdin.write_all(&buf)?;
-            stdin.flush()?;
+            pipes.stdin.write_all(&buf)?;
+            pipes.stdin.flush()?;
 
-            let stdout = self.stdout.as_mut().ok_or_else(|| {
-                ClientError::Io(std::io::Error::new(
-                    std::io::ErrorKind::BrokenPipe,
-                    "sqlemma-api stdout is closed",
-                ))
-            })?;
             let mut line = String::new();
-            let n = stdout.read_line(&mut line)?;
+            let n = pipes.stdout.read_line(&mut line)?;
             if n == 0 {
                 return Err(ClientError::Io(std::io::Error::new(
                     std::io::ErrorKind::UnexpectedEof,
@@ -221,8 +222,7 @@ impl Drop for Process {
     fn drop(&mut self) {
         // Closing stdin signals EOF to sqlemma-api's main loop so it exits cleanly;
         // closing stdout prevents a child blocked on writing to a full pipe from hanging wait.
-        drop(self.stdin.take());
-        drop(self.stdout.take());
+        drop(self.pipes.take());
         for _ in 0..20 {
             match self.child.try_wait() {
                 Ok(Some(_)) => return,

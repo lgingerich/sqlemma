@@ -34,6 +34,31 @@ impl fmt::Debug for SqlemmaOptimizerRule {
     }
 }
 
+/// Verify that `client` is connected to a `sqlemma-api --dialect datafusion` server.
+pub(crate) fn ensure_datafusion_dialect(client: &Client) -> Result<(), AdapterError> {
+    if client.hello().dialect != "datafusion" {
+        return Err(AdapterError::Client(ClientError::DialectMismatch {
+            expected: "datafusion".to_owned(),
+            got: client.hello().dialect.clone(),
+        }));
+    }
+    Ok(())
+}
+
+/// Explicit outcome of running `sqlemma` normalization on a `DataFusion` [`LogicalPlan`].
+#[derive(Debug)]
+pub enum OptimizeOutcome {
+    /// Plan contains an unsupported Arrow type, expression, or unrepresentable rewritten shape.
+    Skipped,
+    /// Plan lowered cleanly, but no rewrite changed it.
+    Unchanged(NormalizeResult),
+    /// Plan was rewritten and reconstructed into a new [`LogicalPlan`].
+    Rewritten {
+        plan: LogicalPlan,
+        report: NormalizeResult,
+    },
+}
+
 impl SqlemmaOptimizerRule {
     /// Wrap an existing `sqlemma-client` [`Client`] (spawned with `--dialect datafusion`).
     pub fn new(client: Client, level: Guarantee, fuel: u64) -> Self {
@@ -65,26 +90,18 @@ impl SqlemmaOptimizerRule {
     }
 
     /// Shared optimization pipeline using a caller-owned [`Client`].
-    ///
-    /// Returns `Ok(None)` when the plan contains an unsupported Arrow type or correlated
-    /// expression, or `Ok(Some((plan, norm, changed)))` otherwise.
     pub fn optimize_with_client(
         client: &mut Client,
         plan: &LogicalPlan,
         level: Guarantee,
         fuel: u64,
-    ) -> Result<Option<(LogicalPlan, NormalizeResult, bool)>, AdapterError> {
-        if client.hello().dialect != "datafusion" {
-            return Err(AdapterError::Client(ClientError::DialectMismatch {
-                expected: "datafusion".to_owned(),
-                got: client.hello().dialect.clone(),
-            }));
-        }
+    ) -> Result<OptimizeOutcome, AdapterError> {
+        ensure_datafusion_dialect(client)?;
         let mut ctx = TranslationContext::new();
         let (plan_json, constraints) = match lower_plan(&mut ctx, plan) {
             Ok(pair) => pair,
             Err(AdapterError::UnsupportedType(_) | AdapterError::UnsupportedExpr(_)) => {
-                return Ok(None);
+                return Ok(OptimizeOutcome::Skipped);
             }
             Err(err) => return Err(err),
         };
@@ -92,23 +109,21 @@ impl SqlemmaOptimizerRule {
         let norm = client.normalize(&constraints, &plan_json, level, fuel)?;
 
         if norm.trace.is_empty() || norm.plan == plan_json {
-            return Ok(Some((plan.clone(), norm, false)));
+            return Ok(OptimizeOutcome::Unchanged(norm));
         }
 
         let rebuilt = match reconstruct_plan(&ctx, &norm.plan, plan.schema().as_ref()) {
             Ok(p) => p,
-            Err(AdapterError::UnrepresentablePlan(_)) => return Ok(None),
+            Err(AdapterError::UnrepresentablePlan(_)) => return Ok(OptimizeOutcome::Skipped),
             Err(err) => return Err(err),
         };
-        Ok(Some((rebuilt, norm, true)))
+        Ok(OptimizeOutcome::Rewritten {
+            plan: rebuilt,
+            report: norm,
+        })
     }
 
-    /// Shared optimization pipeline returning `Ok(None)` when the plan contains an unsupported
-    /// Arrow type or correlated expression, or `Ok(Some((plan, norm, changed)))` otherwise.
-    fn optimize_core(
-        &self,
-        plan: &LogicalPlan,
-    ) -> Result<Option<(LogicalPlan, NormalizeResult, bool)>, AdapterError> {
+    fn optimize_core(&self, plan: &LogicalPlan) -> Result<OptimizeOutcome, AdapterError> {
         let mut client = self.client.lock().map_err(|_| {
             AdapterError::DataFusion(DataFusionError::Internal(
                 "sqlemma client mutex poisoned".to_owned(),
@@ -126,14 +141,22 @@ impl SqlemmaOptimizerRule {
         &self,
         plan: &LogicalPlan,
     ) -> Result<Option<(LogicalPlan, NormalizeResult)>, AdapterError> {
-        Ok(self
-            .optimize_core(plan)?
-            .map(|(rebuilt, norm, _changed)| (rebuilt, norm)))
+        match self.optimize_core(plan)? {
+            OptimizeOutcome::Skipped => Ok(None),
+            OptimizeOutcome::Unchanged(norm) => Ok(Some((plan.clone(), norm))),
+            OptimizeOutcome::Rewritten {
+                plan: rebuilt,
+                report,
+            } => Ok(Some((rebuilt, report))),
+        }
     }
 }
 
 impl OptimizerRule for SqlemmaOptimizerRule {
-    #[allow(clippy::unnecessary_literal_bound)]
+    #[expect(
+        clippy::unnecessary_literal_bound,
+        reason = "OptimizerRule::name trait signature returns &str"
+    )]
     fn name(&self) -> &str {
         "sqlemma_verified_optimizer"
     }
@@ -144,8 +167,10 @@ impl OptimizerRule for SqlemmaOptimizerRule {
         _config: &dyn OptimizerConfig,
     ) -> DfResult<Transformed<LogicalPlan>> {
         match self.optimize_core(&plan) {
-            Ok(Some((rebuilt, _norm, true))) => Ok(Transformed::yes(rebuilt)),
-            Ok(Some((_, _, false)) | None) => Ok(Transformed::no(plan)),
+            Ok(OptimizeOutcome::Rewritten { plan: rebuilt, .. }) => Ok(Transformed::yes(rebuilt)),
+            Ok(OptimizeOutcome::Unchanged(_) | OptimizeOutcome::Skipped) => {
+                Ok(Transformed::no(plan))
+            }
             Err(AdapterError::DataFusion(err)) => Err(err),
             Err(err) => Err(DataFusionError::External(Box::new(err))),
         }

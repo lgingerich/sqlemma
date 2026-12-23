@@ -115,22 +115,26 @@ pub(crate) enum ScopeEntry {
     RecursiveCte { name: String },
 }
 
+#[derive(Clone, Debug)]
+struct ScopeFrame {
+    entry: ScopeEntry,
+    prev_min_outer_depth: usize,
+}
+
 /// Active binding stack mirroring `sqlemma`'s `Ctx D` (`Binding.row` / `Binding.rel`).
 #[derive(Clone, Debug)]
 pub(crate) struct LoweringScope {
-    entries: Vec<ScopeEntry>,
+    frames: Vec<ScopeFrame>,
     /// Minimum depth at which `OuterReferenceColumn` is resolved (`1` when a local row frame is
     /// pushed at depth 0; `0` inside `Plan.values`, which evaluates in `Γ` without pushing a row).
     min_outer_depth: usize,
-    saved_min_outer_depths: Vec<usize>,
 }
 
 impl Default for LoweringScope {
     fn default() -> Self {
         Self {
-            entries: Vec::new(),
+            frames: Vec::new(),
             min_outer_depth: 1,
-            saved_min_outer_depths: Vec::new(),
         }
     }
 }
@@ -141,25 +145,32 @@ impl LoweringScope {
     }
 
     pub(crate) fn push_row(&mut self, schema: DFSchema, col_offset: usize) {
-        self.entries.push(ScopeEntry::Row { schema, col_offset });
-        self.saved_min_outer_depths.push(self.min_outer_depth);
+        self.frames.push(ScopeFrame {
+            entry: ScopeEntry::Row { schema, col_offset },
+            prev_min_outer_depth: self.min_outer_depth,
+        });
         self.min_outer_depth = 1;
     }
 
     pub(crate) fn push_mat_cte(&mut self, id: u64) {
-        self.entries.push(ScopeEntry::MaterializedCte { id });
-        self.saved_min_outer_depths.push(self.min_outer_depth);
+        self.frames.push(ScopeFrame {
+            entry: ScopeEntry::MaterializedCte { id },
+            prev_min_outer_depth: self.min_outer_depth,
+        });
     }
 
     pub(crate) fn push_rec_cte(&mut self, name: String) {
-        self.entries.push(ScopeEntry::RecursiveCte { name });
-        self.saved_min_outer_depths.push(self.min_outer_depth);
+        self.frames.push(ScopeFrame {
+            entry: ScopeEntry::RecursiveCte { name },
+            prev_min_outer_depth: self.min_outer_depth,
+        });
     }
 
     pub(crate) fn pop(&mut self) {
-        self.entries.pop();
-        if let Some(prev) = self.saved_min_outer_depths.pop() {
-            self.min_outer_depth = prev;
+        let popped = self.frames.pop();
+        debug_assert!(popped.is_some(), "LoweringScope push/pop imbalance");
+        if let Some(frame) = popped {
+            self.min_outer_depth = frame.prev_min_outer_depth;
         }
     }
 
@@ -171,12 +182,15 @@ impl LoweringScope {
     /// Resolve an `OuterReferenceColumn` against enclosing row frames (starting at
     /// `self.min_outer_depth`), returning `(depth, col_idx)`.
     pub(crate) fn resolve_outer_col(&self, col: &Column) -> Option<(usize, usize)> {
-        let len = self.entries.len();
+        let len = self.frames.len();
         if len <= self.min_outer_depth {
             return None;
         }
         for pos in (0..len - self.min_outer_depth).rev() {
-            if let Some(ScopeEntry::Row { schema, col_offset }) = self.entries.get(pos)
+            if let Some(ScopeFrame {
+                entry: ScopeEntry::Row { schema, col_offset },
+                ..
+            }) = self.frames.get(pos)
                 && let Ok(idx) = schema.index_of_column(col)
             {
                 let depth = (len - 1) - pos;
@@ -188,9 +202,12 @@ impl LoweringScope {
 
     /// Resolve a `MaterializedCteScan` id to its `relRef` depth.
     pub(crate) fn resolve_mat_cte(&self, target_id: u64) -> Option<usize> {
-        let len = self.entries.len();
+        let len = self.frames.len();
         for pos in (0..len).rev() {
-            if let Some(ScopeEntry::MaterializedCte { id }) = self.entries.get(pos)
+            if let Some(ScopeFrame {
+                entry: ScopeEntry::MaterializedCte { id },
+                ..
+            }) = self.frames.get(pos)
                 && *id == target_id
             {
                 return Some((len - 1) - pos);
@@ -201,9 +218,12 @@ impl LoweringScope {
 
     /// Resolve a `CteWorkTable` name to its `relRef` depth.
     pub(crate) fn resolve_rec_cte(&self, target_name: &str) -> Option<usize> {
-        let len = self.entries.len();
+        let len = self.frames.len();
         for pos in (0..len).rev() {
-            if let Some(ScopeEntry::RecursiveCte { name }) = self.entries.get(pos)
+            if let Some(ScopeFrame {
+                entry: ScopeEntry::RecursiveCte { name },
+                ..
+            }) = self.frames.get(pos)
                 && name == target_name
             {
                 return Some((len - 1) - pos);

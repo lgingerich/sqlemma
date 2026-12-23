@@ -277,16 +277,31 @@ enum Slot<F> {
     Done(FileRun<F>),
 }
 
+struct FileEntry<F> {
+    slot: Slot<F>,
+    /// Worker seconds spent on this file, including earlier runs.
+    seconds: f64,
+    /// When this run took the file up.
+    started: Option<Instant>,
+}
+
+impl<F> FileEntry<F> {
+    fn from_partial(partial: Option<Partial<F>>) -> Self {
+        let seconds = partial.as_ref().map_or(0.0, |p| p.progress.seconds);
+        Self {
+            slot: Slot::Waiting(partial),
+            seconds,
+            started: None,
+        }
+    }
+}
+
 struct State<F> {
     units: VecDeque<Unit>,
     /// Units taken and not yet finished. A worker that finds no unit waits while any is
     /// running, since a `Read` adds units.
     running: usize,
-    slots: Vec<Slot<F>>,
-    /// Worker seconds per file, including earlier runs.
-    seconds: Vec<f64>,
-    /// When this run took each file up.
-    started: Vec<Option<Instant>>,
+    entries: Vec<FileEntry<F>>,
     /// Whether the observer said to stop.
     stopped: bool,
     /// The first error the observer returned.
@@ -365,15 +380,13 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
             };
             if let Some(unit) = unit {
                 state.running += 1;
-                if let Unit::Read(file) = &unit {
-                    if let Some(slot) = state.slots.get_mut(*file)
-                        && let Slot::Waiting(resume) = slot
-                    {
-                        *slot = Slot::Reading(resume.take());
+                if let Unit::Read(file) = &unit
+                    && let Some(entry) = state.entries.get_mut(*file)
+                {
+                    if let Slot::Waiting(resume) = &mut entry.slot {
+                        entry.slot = Slot::Reading(resume.take());
                     }
-                    if let Some(at) = state.started.get_mut(*file) {
-                        *at = Some(Instant::now());
-                    }
+                    entry.started = Some(Instant::now());
                 }
                 return Ok(Some(unit));
             }
@@ -390,8 +403,8 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
 
     /// Adds worker time to a file.
     fn spend(state: &mut State<F>, file: usize, spent: Duration) {
-        if let Some(s) = state.seconds.get_mut(file) {
-            *s += spent.as_secs_f64();
+        if let Some(entry) = state.entries.get_mut(file) {
+            entry.seconds += spent.as_secs_f64();
         }
     }
 
@@ -420,8 +433,8 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
         {
             state.failed = Some(e);
         }
-        if let Some(slot) = state.slots.get_mut(file) {
-            *slot = Slot::Done(run);
+        if let Some(entry) = state.entries.get_mut(file) {
+            entry.slot = Slot::Done(run);
         }
     }
 
@@ -429,7 +442,7 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
     fn unreadable(&self, file: usize, error: String, spent: Duration) -> Result<(), ScheduleError> {
         let mut state = self.lock()?;
         Self::spend(&mut state, file, spent);
-        let seconds = state.seconds.get(file).copied().unwrap_or_default();
+        let seconds = state.entries.get(file).map_or(0.0, |e| e.seconds);
         let progress = Progressed {
             jobs: 0,
             signature: signature(&[]),
@@ -461,7 +474,7 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
         let signature = signature(&jobs);
         let mut state = self.lock()?;
         Self::spend(&mut state, file, spent);
-        let resume = match state.slots.get_mut(file) {
+        let resume = match state.entries.get_mut(file).map(|e| &mut e.slot) {
             Some(Slot::Reading(resume)) => resume.take(),
             Some(Slot::Waiting(_) | Slot::Querying(_) | Slot::Done(_)) | None => None,
         };
@@ -502,7 +515,7 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
             dirty: false,
         };
         if todo.is_empty() {
-            let seconds = state.seconds.get(file).copied().unwrap_or_default();
+            let seconds = state.entries.get(file).map_or(0.0, |e| e.seconds);
             let progress = pending.progress(seconds);
             self.finish(&mut state, file, pending.result, pending.found, progress);
             return Ok(());
@@ -519,8 +532,8 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
                 jobs,
             });
         }
-        if let Some(slot) = state.slots.get_mut(file) {
-            *slot = Slot::Querying(Box::new(pending));
+        if let Some(entry) = state.entries.get_mut(file) {
+            entry.slot = Slot::Querying(Box::new(pending));
         }
         drop(state);
         self.wake.notify_all();
@@ -540,7 +553,10 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
     ) -> Result<(), ScheduleError> {
         let mut state = self.lock()?;
         Self::spend(&mut state, file, spent);
-        let Some(Slot::Querying(pending)) = state.slots.get_mut(file) else {
+        let Some(entry) = state.entries.get_mut(file) else {
+            return Ok(());
+        };
+        let Slot::Querying(pending) = &mut entry.slot else {
             return Ok(());
         };
         match pending.counted.get_mut(index) {
@@ -551,9 +567,8 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
         pending.remaining = pending.remaining.saturating_sub(1);
         pending.dirty = true;
         if pending.remaining == 0 {
-            let seconds = state.seconds.get(file).copied().unwrap_or_default();
-            if let Some(slot) = state.slots.get_mut(file)
-                && let Slot::Querying(pending) = std::mem::replace(slot, Slot::Waiting(None))
+            let seconds = entry.seconds;
+            if let Slot::Querying(pending) = std::mem::replace(&mut entry.slot, Slot::Waiting(None))
             {
                 let progress = pending.progress(seconds);
                 self.finish(&mut state, file, pending.result, pending.found, progress);
@@ -565,19 +580,18 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
     /// Tells the observer how far every unfinished file that moved got.
     fn record_partials(&self, state: &mut State<F>) {
         let mut failed = None;
-        for (file, slot) in state.slots.iter_mut().enumerate() {
-            let Slot::Querying(pending) = slot else {
+        for (file, entry) in state.entries.iter_mut().enumerate() {
+            let Slot::Querying(pending) = &mut entry.slot else {
                 continue;
             };
             if !pending.dirty {
                 continue;
             }
-            let seconds = state.seconds.get(file).copied().unwrap_or_default();
             let told = self.observer.record(&FileState {
                 file: self.name(file),
                 result: &pending.result,
                 found: &pending.found,
-                progress: pending.progress(seconds),
+                progress: pending.progress(entry.seconds),
             });
             match told {
                 Ok(()) => pending.dirty = false,
@@ -670,13 +684,12 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
         self.record_partials(&mut state);
         let now = Instant::now();
         let files = state
-            .slots
+            .entries
             .iter()
-            .enumerate()
-            .map(|(file, slot)| {
-                let (phase, counted, jobs) = match slot {
+            .map(|entry| {
+                let (phase, counted, jobs) = match &entry.slot {
                     Slot::Waiting(resume) | Slot::Reading(resume) => {
-                        let phase = if matches!(slot, Slot::Reading(_)) {
+                        let phase = if matches!(entry.slot, Slot::Reading(_)) {
                             Phase::Reading
                         } else {
                             Phase::Waiting
@@ -696,14 +709,11 @@ impl<F: Default, O: Observer<F> + ?Sized> Shared<'_, F, O> {
                     phase,
                     counted,
                     jobs,
-                    seconds: state.seconds.get(file).copied().unwrap_or_default(),
+                    seconds: entry.seconds,
                     running_for: match phase {
-                        Phase::Reading | Phase::Querying => state
-                            .started
-                            .get(file)
-                            .copied()
-                            .flatten()
-                            .map(|t| now.saturating_duration_since(t)),
+                        Phase::Reading | Phase::Querying => {
+                            entry.started.map(|t| now.saturating_duration_since(t))
+                        }
                         Phase::Waiting | Phase::Done => None,
                     },
                 }
@@ -763,19 +773,15 @@ where
     O: Observer<M::Found> + ?Sized,
 {
     let mut resume = resume.into_iter();
-    let resume: Vec<Option<Partial<M::Found>>> =
-        files.iter().map(|_| resume.next().flatten()).collect();
-    let seconds = resume
+    let entries = files
         .iter()
-        .map(|p| p.as_ref().map_or(0.0, |p| p.progress.seconds))
+        .map(|_| FileEntry::from_partial(resume.next().flatten()))
         .collect();
     let shared = Shared {
         state: Mutex::new(State {
             units: (0..files.len()).map(Unit::Read).collect(),
             running: 0,
-            slots: resume.into_iter().map(Slot::Waiting).collect(),
-            seconds,
-            started: files.iter().map(|_| None).collect(),
+            entries,
             stopped: false,
             failed: None,
         }),
@@ -851,8 +857,8 @@ where
     }
     let mut runs = Vec::new();
     let mut unfinished = Vec::new();
-    for (file, slot) in files.iter().zip(state.slots) {
-        match slot {
+    for (file, entry) in files.iter().zip(state.entries) {
+        match entry.slot {
             Slot::Done(run) => runs.push(run),
             Slot::Waiting(_) | Slot::Reading(_) | Slot::Querying(_) => {
                 unfinished.push(file.clone());

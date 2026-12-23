@@ -42,21 +42,24 @@ pub(crate) enum RecBinding {
     },
 }
 
+struct RecFrame {
+    binding: RecBinding,
+    prev_has_local_row_frame: bool,
+}
+
 pub(crate) struct RecState {
-    scope: Vec<RecBinding>,
+    frames: Vec<RecFrame>,
     alias_counter: usize,
     has_local_row_frame: bool,
-    saved_local_row_frames: Vec<bool>,
     outer_ref_collectors: Vec<(usize, Vec<Expr>)>,
 }
 
 impl RecState {
     pub(crate) fn new() -> Self {
         Self {
-            scope: Vec::new(),
+            frames: Vec::new(),
             alias_counter: 0,
             has_local_row_frame: true,
-            saved_local_row_frames: Vec::new(),
             outer_ref_collectors: Vec::new(),
         }
     }
@@ -68,20 +71,25 @@ impl RecState {
     }
 
     fn push_row(&mut self, schema: DFSchema) {
-        self.scope.push(RecBinding::Row(schema));
-        self.saved_local_row_frames.push(self.has_local_row_frame);
+        self.frames.push(RecFrame {
+            binding: RecBinding::Row(schema),
+            prev_has_local_row_frame: self.has_local_row_frame,
+        });
         self.has_local_row_frame = true;
     }
 
     fn push_binding(&mut self, binding: RecBinding) {
-        self.scope.push(binding);
-        self.saved_local_row_frames.push(self.has_local_row_frame);
+        self.frames.push(RecFrame {
+            binding,
+            prev_has_local_row_frame: self.has_local_row_frame,
+        });
     }
 
     fn pop(&mut self) {
-        self.scope.pop();
-        if let Some(prev) = self.saved_local_row_frames.pop() {
-            self.has_local_row_frame = prev;
+        let popped = self.frames.pop();
+        debug_assert!(popped.is_some(), "RecState push/pop imbalance");
+        if let Some(frame) = popped {
+            self.has_local_row_frame = frame.prev_has_local_row_frame;
         }
     }
 
@@ -91,13 +99,13 @@ impl RecState {
 
     fn push_outer_ref_collector(&mut self) {
         self.outer_ref_collectors
-            .push((self.scope.len(), Vec::new()));
+            .push((self.frames.len(), Vec::new()));
     }
 
     fn pop_outer_ref_collector(&mut self) -> Vec<Expr> {
-        self.outer_ref_collectors
-            .pop()
-            .map_or_else(Vec::new, |(_, refs)| refs)
+        let popped = self.outer_ref_collectors.pop();
+        debug_assert!(popped.is_some(), "RecState outer_ref_collectors imbalance");
+        popped.map_or_else(Vec::new, |(_, refs)| refs)
     }
 
     fn record_outer_ref(&mut self, target_pos: usize, expr: &Expr) {
@@ -323,7 +331,7 @@ pub(crate) fn reconstruct_plan_inner(
         "window" => reconstruct_window(ctx, body, state),
         "letRel" => reconstruct_let_rel(ctx, body, state),
         "letRec" => reconstruct_let_rec(ctx, body, state),
-        "relRef" => reconstruct_rel_ref(body, &state.scope),
+        "relRef" => reconstruct_rel_ref(body, &state.frames),
         "depJoin" => Err(AdapterError::UnrepresentablePlan(
             "depJoin has no direct DataFusion LogicalPlan equivalent".to_owned(),
         )),
@@ -598,26 +606,23 @@ fn count_rel_ref_in_expr(v: &Value, target_depth: usize) -> usize {
     }
 }
 
-fn reconstruct_rel_ref(
-    body: &Value,
-    rec_scope: &[RecBinding],
-) -> Result<LogicalPlan, AdapterError> {
+fn reconstruct_rel_ref(body: &Value, rec_frames: &[RecFrame]) -> Result<LogicalPlan, AdapterError> {
     let depth = usize::try_from(body.as_u64().ok_or_else(|| {
         AdapterError::Reconstruction("relRef depth must be non-negative integer".to_owned())
     })?)
     .map_err(|_| AdapterError::Reconstruction("relRef depth overflows usize".to_owned()))?;
-    let len = rec_scope.len();
+    let len = rec_frames.len();
     if depth >= len {
         return Err(AdapterError::Reconstruction(format!(
             "relRef depth {depth} out of range (scope len {len})"
         )));
     }
-    let Some(binding) = rec_scope.get(len - 1 - depth) else {
+    let Some(frame) = rec_frames.get(len - 1 - depth) else {
         return Err(AdapterError::Reconstruction(format!(
             "relRef depth {depth} out of range"
         )));
     };
-    match binding {
+    match &frame.binding {
         RecBinding::LetRel { id, name, schema } => Ok(LogicalPlan::MaterializedCte(
             MaterializedCtePlan::Scan(MaterializedCteScan {
                 id: *id,
@@ -1626,14 +1631,18 @@ fn outer_ref_expr_at(
     depth: usize,
     col_idx: usize,
 ) -> Result<Expr, AdapterError> {
-    let len = state.scope.len();
+    let len = state.frames.len();
     if depth >= len {
         return Err(AdapterError::Reconstruction(format!(
             "outer variable depth {depth} out of range (scope len {len})"
         )));
     }
     let target_pos = len - 1 - depth;
-    let Some(RecBinding::Row(outer_schema)) = state.scope.get(target_pos) else {
+    let Some(RecFrame {
+        binding: RecBinding::Row(outer_schema),
+        ..
+    }) = state.frames.get(target_pos)
+    else {
         return Err(AdapterError::Reconstruction(format!(
             "outer variable depth {depth} does not point to a row frame"
         )));

@@ -890,10 +890,14 @@ impl SqlEngine for DataFusionEngine {
             .map_err(map_adapter_err)?
         };
 
-        let Some((target_plan, norm, rewritten)) = opt_res else {
-            return Ok(RewriteCheckOutcome::Unsupported(
-                "unsupported Arrow type or expression".to_owned(),
-            ));
+        let (target_plan, norm, rewritten) = match opt_res {
+            sqlemma_datafusion::OptimizeOutcome::Skipped => {
+                return Ok(RewriteCheckOutcome::Unsupported(
+                    "unsupported Arrow type or expression".to_owned(),
+                ));
+            }
+            sqlemma_datafusion::OptimizeOutcome::Unchanged(norm) => (unoptimized, norm, false),
+            sqlemma_datafusion::OptimizeOutcome::Rewritten { plan, report } => (plan, report, true),
         };
 
         let has_opaque = value_has_opaque(norm.plan.as_value());

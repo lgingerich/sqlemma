@@ -21,7 +21,8 @@ use conformance::diff::runner::{SuiteConfig, SuiteKind, execute_suite};
 use conformance::runner::default_api_bin;
 use conformance::runner::{Runner, default_program, start_runner};
 use conformance::slt::driver::{
-    DEFAULT_FALSIFY_ROWS, FalsifyOutcome, RunConfig, run_check, run_falsify, run_falsify_fuzz,
+    BaselineMode, DEFAULT_FALSIFY_ROWS, FalsifyOutcome, RunConfig, run_check, run_falsify,
+    run_falsify_fuzz,
 };
 
 /// The crate's directory, where the baseline, exclusions and smoke list live.
@@ -163,44 +164,48 @@ enum Command {
     /// Opt-in differential test against a live PostgreSQL instance (`--pg-url` or `DATABASE_URL`).
     /// Runs boundary tests, `opErrorFree`/`aggErrorFree` soundness checks, and/or seeded grammar
     /// fuzzing through both `sqlemma-run` and `psql`, exiting nonzero on any discrepancy.
-    DiffPg {
-        #[command(flatten)]
-        engine: EngineArgs,
-        /// PostgreSQL connection URL (falls back to `DATABASE_URL`).
-        #[arg(long)]
-        pg_url: Option<String>,
-        /// Which suite to run: `all`, `boundary`, `error-free`, `fuzz`, `error-free-fuzz`, or `regress`.
-        #[arg(long, default_value = "all")]
-        suite: DiffSuite,
-        /// PRNG seed for the `fuzz` suite.
-        #[arg(long, default_value_t = 1)]
-        seed: u64,
-        /// Number of random queries to generate for the `fuzz` suite.
-        #[arg(long, default_value_t = 100)]
-        count: usize,
-        /// Path to the `psql` executable.
-        #[arg(long, default_value_os_t = postgres::default_psql())]
-        psql: PathBuf,
-        /// Path to PostgreSQL's `src/test/regress` directory (for `--suite regress`).
-        #[arg(
-            long,
-            default_value = "/tmp/sqlemma-scratch/pg-regress/src/test/regress"
-        )]
-        regress_dir: PathBuf,
-        /// Comma-separated list of `.sql` files under `<regress-dir>/sql/` (for `--suite regress`).
-        #[arg(long, conflicts_with = "all_regress")]
-        regress_files: Option<String>,
-        /// Replay every `.sql` file under `<regress-dir>/sql/` (for `--suite regress`).
-        #[arg(long)]
-        all_regress: bool,
-        /// Also evaluate each query after `.equiv` normalization (`normalize: true`) and check
-        /// `exec(P)`, `exec(normalize(P))`, and `PG(P)` together.
-        #[arg(long)]
-        rewrite: bool,
-    },
+    DiffPg(DiffPgArgs),
     /// Unified multi-engine differential, fuzzing, optimizer-bisection, per-rule falsification,
     /// translation validation, TPC-H, and `sqllogictest` runner.
     Diff(DiffArgs),
+}
+
+/// CLI arguments for `conformance diff-pg`.
+#[derive(Args)]
+struct DiffPgArgs {
+    #[command(flatten)]
+    engine: EngineArgs,
+    /// PostgreSQL connection URL (falls back to `DATABASE_URL`).
+    #[arg(long)]
+    pg_url: Option<String>,
+    /// Which suite to run: `all`, `boundary`, `error-free`, `fuzz`, `error-free-fuzz`, or `regress`.
+    #[arg(long, default_value = "all")]
+    suite: DiffSuite,
+    /// PRNG seed for the `fuzz` suite.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// Number of random queries to generate for the `fuzz` suite.
+    #[arg(long, default_value_t = 100)]
+    count: usize,
+    /// Path to the `psql` executable.
+    #[arg(long, default_value_os_t = postgres::default_psql())]
+    psql: PathBuf,
+    /// Path to PostgreSQL's `src/test/regress` directory (for `--suite regress`).
+    #[arg(
+        long,
+        default_value = "/tmp/sqlemma-scratch/pg-regress/src/test/regress"
+    )]
+    regress_dir: PathBuf,
+    /// Comma-separated list of `.sql` files under `<regress-dir>/sql/` (for `--suite regress`).
+    #[arg(long, conflicts_with = "all_regress")]
+    regress_files: Option<String>,
+    /// Replay every `.sql` file under `<regress-dir>/sql/` (for `--suite regress`).
+    #[arg(long)]
+    all_regress: bool,
+    /// Also evaluate each query after `.equiv` normalization (`normalize: true`) and check
+    /// `exec(P)`, `exec(normalize(P))`, and `PG(P)` together.
+    #[arg(long)]
+    rewrite: bool,
 }
 
 /// Target SQL engine for `conformance diff`.
@@ -338,11 +343,14 @@ fn main() -> Result<ExitCode> {
             run,
             update_baseline,
             allow_reason_shift,
-        } => Ok(exit_code(run_check(
-            &run.as_config(),
-            update_baseline,
-            allow_reason_shift,
-        )?)),
+        } => {
+            let mode = if update_baseline {
+                BaselineMode::Update { allow_reason_shift }
+            } else {
+                BaselineMode::CheckOnly
+            };
+            Ok(exit_code(run_check(&run.as_config(), mode)?))
+        }
         Command::Falsify {
             run,
             stratified,
@@ -382,67 +390,44 @@ fn main() -> Result<ExitCode> {
         }
         Command::Sqltest { engine } => run_sqltest(&engine),
         Command::Tpc { engine } => run_tpc(&engine),
-        Command::DiffPg {
-            engine,
-            pg_url,
-            suite,
-            seed,
-            count,
-            psql,
-            regress_dir,
-            regress_files,
-            all_regress,
-            rewrite,
-        } => run_diff_pg(
-            &engine,
-            pg_url,
-            suite,
-            seed,
-            count,
-            &psql,
-            &regress_dir,
-            regress_files.as_deref(),
-            all_regress,
-            rewrite,
-        ),
+        Command::DiffPg(args) => run_diff_pg(&args),
         Command::Diff(args) => run_unified_diff(&args),
     }
 }
 
 /// `diff-pg`: runs differential checks against a live PostgreSQL instance via `psql`.
-#[expect(clippy::too_many_arguments, reason = "CLI subcommand dispatch")]
-fn run_diff_pg(
-    args: &EngineArgs,
-    pg_url: Option<String>,
-    suite: DiffSuite,
-    seed: u64,
-    count: usize,
-    psql: &Path,
-    regress_dir: &Path,
-    regress_files: Option<&str>,
-    all_regress: bool,
-    rewrite: bool,
-) -> Result<ExitCode> {
-    let pg_url = pg_url.or_else(|| std::env::var("DATABASE_URL").ok());
+fn run_diff_pg(args: &DiffPgArgs) -> Result<ExitCode> {
+    let pg_url = args
+        .pg_url
+        .clone()
+        .or_else(|| std::env::var("DATABASE_URL").ok());
     let Some(url) = pg_url.filter(|u| !u.trim().is_empty()) else {
         bail!("diff-pg requires --pg-url <URL> or DATABASE_URL (opt-in live PostgreSQL oracle)");
     };
     let started = Instant::now();
-    let mut engine = args.start()?;
-    let mut oracle = PsqlOracle::new(psql.to_path_buf(), url.clone());
+    let mut engine = args.engine.start()?;
+    let mut oracle = PsqlOracle::new(args.psql.clone(), url.clone());
     oracle.warn_if_non_c_locale();
-    if suite == DiffSuite::Regress {
-        let files = pg_regress::resolve_regress_files(regress_dir, regress_files, all_regress)?;
-        let report = pg_regress::run_regress_files(&mut engine, psql, &url, &files, rewrite)?;
-        print!("{}", pg_regress::format_report(suite, &report, rewrite));
+    if args.suite == DiffSuite::Regress {
+        let files = pg_regress::resolve_regress_files(
+            &args.regress_dir,
+            args.regress_files.as_deref(),
+            args.all_regress,
+        )?;
+        let report =
+            pg_regress::run_regress_files(&mut engine, &args.psql, &url, &files, args.rewrite)?;
+        print!(
+            "{}",
+            pg_regress::format_report(args.suite, &report, args.rewrite)
+        );
         print_wall_time(started);
         return Ok(exit_code(report.findings.is_empty()));
     }
-    let cases = postgres::collect_cases(suite, seed, count);
-    let report = postgres::run_cases(&mut engine, &mut oracle, &cases, rewrite)?;
+    let cases = postgres::collect_cases(args.suite, args.seed, args.count);
+    let report = postgres::run_cases(&mut engine, &mut oracle, &cases, args.rewrite)?;
     print!(
         "{}",
-        postgres::format_report(suite, cases.len(), &report, rewrite)
+        postgres::format_report(args.suite, cases.len(), &report, args.rewrite)
     );
     print_wall_time(started);
     Ok(exit_code(

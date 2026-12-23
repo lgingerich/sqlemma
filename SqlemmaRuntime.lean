@@ -42,8 +42,8 @@ public import Sqlemma.EquivSearch
 /-!
 # The compute layer
 
-Every compute module (`SPEC.md` §11): syntax, the `Postgres` dialect, static
-analyses, rewrite rules and the evaluator. This file is the one list of them:
+Every compute module (`SPEC.md` §11): syntax, the `Postgres` and `DataFusion`
+dialects, static analyses, rewrite rules and the evaluator. This file is the one list of them:
 `lakefile.lean` builds the layer from it, `Tests/AxiomCheck.lean` imports it, and
 `lake test` assigns each file under `Sqlemma/` to its layer by reading it and
 `SqlemmaProofs.lean` (`SPEC.md` §13).

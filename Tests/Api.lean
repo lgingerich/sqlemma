@@ -595,7 +595,7 @@ private def dfRichOpaque : Plan DF [] [.uint64] :=
 #guard roundTripDFPlan dfRichOpaque
 #guard roundTripDFConstraint (.primaryKey dfTbl (.cons .here .nil))
 
--- 4. `handleLine dataFusionCodec`: `hello` reports `"dialect": "datafusion"` and `ruleCount: 100`
+-- 4. `handleLine dataFusionCodec`: `hello` reports `"dialect": "datafusion"` and `ruleCount: 138`
 #guard match parseObj (handleLine dataFusionCodec "{\"op\":\"hello\"}") with
   | some j =>
     match j.getObjVal? "hello" with

@@ -3,12 +3,9 @@ module
 /-!
 # Dialects
 
-A dialect is data: its types, values, grouping keys, ordering, equality and
-scalar functions (`SPEC.md` §5). Whether a dialect is lawful is a separate
-proposition, proved in a proof module.
-
-This module holds the Core (M1) fields only. The aggregate fields of `SPEC.md` §5
-arrive with M2.
+A dialect is data: its types, values, grouping keys, ordering, equality,
+scalar functions, aggregates, and window functions (`SPEC.md` §5). Whether a
+dialect is lawful is a separate proposition, proved in a proof module.
 -/
 
 @[expose] public section

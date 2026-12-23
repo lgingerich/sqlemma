@@ -9,7 +9,7 @@ The core Lean 4 library of `sqlemma`: SQL query IR, concrete dialects, static an
 - [`Analyses/`](Analyses/README.md) — computable static analyses, semantic properties, and soundness proofs.
 - [`Rewrite/`](Rewrite/README.md) — computable, dialect-polymorphic rewrite rules (`SqlemmaRuntime`).
 - [`Laws/`](Laws/README.md) — machine-checked rewrite laws and rule soundness proofs (`SqlemmaProofs`).
-- `Catalog.lean` / `CatalogSound.lean` and `Normalize.lean` / `NormalizeSound.lean` — verified rule catalog, trace verification, multi-phase normalizer, and syntactic equivalence checker.
+- `Catalog.lean` / `CatalogSound.lean`, `Normalize.lean` / `NormalizeSound.lean`, and `EquivSearch.lean` / `EquivSearchSound.lean` — verified rule catalog, trace verification, multi-phase normalizer, and bidirectional equivalence checker.
 
 ## Module inventory & layering
 

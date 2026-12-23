@@ -7,6 +7,7 @@ anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 datafusion = { version = "56", default-features = false, features = ["datetime_expressions", "math_expressions", "sql", "string_expressions", "unicode_expressions"] }
 md-5 = { version = "0.10", default-features = false }
+proptest = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }
 sqlemma-client = { path = "sqlemma-client" }

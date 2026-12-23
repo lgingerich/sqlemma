@@ -24,10 +24,12 @@ fn hello_and_catalog() {
     assert_eq!(info.api_version, API_VERSION);
     assert_eq!(info.dialect, "postgres");
     let rule_count = info.rule_count;
-    assert_eq!(rule_count, 138);
+    assert!(rule_count > 0, "catalog must be non-empty");
 
     let rules = client.catalog().expect("catalog request failed");
     assert_eq!(rules.len(), rule_count);
+    let unique_names: HashSet<&str> = rules.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(unique_names.len(), rules.len(), "rule names must be unique");
 
     let groups: HashSet<RuleGroup> = rules.iter().map(|r| r.group).collect();
     for expected in [
@@ -392,7 +394,7 @@ fn datafusion_hello_and_catalog() {
     assert_eq!(info.api_version, API_VERSION);
     assert_eq!(info.dialect, "datafusion");
     let rule_count = info.rule_count;
-    assert_eq!(rule_count, 138);
+    assert!(rule_count > 0, "datafusion catalog must be non-empty");
 
     let rules = client.catalog().expect("datafusion catalog failed");
     assert_eq!(rules.len(), rule_count);

@@ -850,7 +850,55 @@ fn disambiguate_join_right(
     Ok(right)
 }
 
-#[allow(clippy::wildcard_enum_match_arm)]
+/// Attempt to promote `(l, r)` (or swapped `(r, l)`) into a `Join::on` equijoin key pair when
+/// both sides are statically error-free and have matching Arrow `DataType`s (aligning a default
+/// wire type on an `EmptyRelation` child via a cast on 0 rows).
+fn try_promote_equijoin_keys(
+    left: &LogicalPlan,
+    right: &LogicalPlan,
+    l: &Expr,
+    r: &Expr,
+) -> Option<(Expr, Expr)> {
+    let try_dir = |k_l: &Expr, k_r: &Expr| -> Option<(Expr, Expr)> {
+        if !(expr_refs_only_schema(k_l, left.schema().as_ref())
+            && expr_refs_only_schema(k_r, right.schema().as_ref())
+            && expr_is_statically_error_free(k_l, left.schema().as_ref())
+            && expr_is_statically_error_free(k_r, right.schema().as_ref()))
+        {
+            return None;
+        }
+        let l_dt = k_l.get_type(left.schema().as_ref()).ok()?;
+        let r_dt = k_r.get_type(right.schema().as_ref()).ok()?;
+        if l_dt == r_dt {
+            return Some((k_l.clone(), k_r.clone()));
+        }
+        if matches!(right, LogicalPlan::EmptyRelation(_))
+            && let Some(r_wire) = is_default_parameterized_dt(&r_dt)
+            && arrow_to_wire_ty(&l_dt).ok() == Some(r_wire)
+        {
+            return Some((
+                k_l.clone(),
+                Expr::Cast(Cast::new(Box::new(k_r.clone()), l_dt)),
+            ));
+        }
+        if matches!(left, LogicalPlan::EmptyRelation(_))
+            && let Some(l_wire) = is_default_parameterized_dt(&l_dt)
+            && arrow_to_wire_ty(&r_dt).ok() == Some(l_wire)
+        {
+            return Some((
+                Expr::Cast(Cast::new(Box::new(k_l.clone()), r_dt)),
+                k_r.clone(),
+            ));
+        }
+        None
+    };
+    try_dir(l, r).or_else(|| try_dir(r, l))
+}
+
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only Literal(true) and Eq/IsNotDistinctFrom promote to Join::on; all other Expr variants stay in filter"
+)]
 fn reconstruct_join(
     ctx: &TranslationContext,
     body: &Value,
@@ -906,29 +954,11 @@ fn reconstruct_join(
             }) => {
                 let is_null_eq = op == Operator::IsNotDistinctFrom;
                 let mode_compatible = null_eq_mode.is_none() || null_eq_mode == Some(is_null_eq);
-                let l_in_left = expr_refs_only_schema(&l, left.schema().as_ref());
-                let r_in_right = expr_refs_only_schema(&r, right.schema().as_ref());
-                let r_in_left = expr_refs_only_schema(&r, left.schema().as_ref());
-                let l_in_right = expr_refs_only_schema(&l, right.schema().as_ref());
-                // Only promote equijoin keys into `Join::on` (`HashJoinExec`) when both sides are
-                // statically error-free; otherwise a fallible key like `10 / l.a` would be eagerly
-                // evaluated even when the other side is empty or another conjunct guards it.
                 if mode_compatible
-                    && l_in_left
-                    && r_in_right
-                    && expr_is_statically_error_free(&l, left.schema().as_ref())
-                    && expr_is_statically_error_free(&r, right.schema().as_ref())
+                    && let Some((kl, kr)) = try_promote_equijoin_keys(&left, &right, &l, &r)
                 {
                     null_eq_mode = Some(is_null_eq);
-                    on.push((*l, *r));
-                } else if mode_compatible
-                    && r_in_left
-                    && l_in_right
-                    && expr_is_statically_error_free(&r, left.schema().as_ref())
-                    && expr_is_statically_error_free(&l, right.schema().as_ref())
-                {
-                    null_eq_mode = Some(is_null_eq);
-                    on.push((*r, *l));
+                    on.push((kl, kr));
                 } else {
                     filter_parts.push(Expr::BinaryExpr(BinaryExpr::new(l, op, r)));
                 }

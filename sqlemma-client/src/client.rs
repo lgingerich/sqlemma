@@ -407,3 +407,132 @@ impl Client {
         expect_response!(self.process.roundtrip(&req)?, Exec, "exec")
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    fn write_stub(script: &str) -> std::io::Result<PathBuf> {
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("sqlemma-client-stub-{}-{id}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("stub.sh");
+        fs::write(&path, format!("#!/bin/sh\n{script}\n"))?;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755))?;
+        Ok(path)
+    }
+
+    #[test]
+    fn spawn_rejects_protocol_version_mismatch() {
+        let stub = write_stub(
+            r#"read line; echo '{"hello":{"apiVersion":999,"dialect":"postgres","ruleCount":1}}'"#,
+        )
+        .unwrap();
+        let Err(err) = Client::spawn(&stub) else {
+            panic!("expected protocol version mismatch");
+        };
+        assert!(
+            matches!(
+                err,
+                ClientError::ProtocolVersionMismatch {
+                    expected: API_VERSION,
+                    got: 999
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = fs::remove_dir_all(stub.parent().unwrap());
+    }
+
+    #[test]
+    fn spawn_with_dialect_rejects_dialect_mismatch() {
+        let stub = write_stub(
+            r#"read line; echo '{"hello":{"apiVersion":1,"dialect":"postgres","ruleCount":1}}'"#,
+        )
+        .unwrap();
+        let Err(err) = Client::spawn_with_dialect(&stub, "datafusion") else {
+            panic!("expected dialect mismatch");
+        };
+        assert!(
+            matches!(
+                err,
+                ClientError::DialectMismatch {
+                    ref expected,
+                    ref got
+                } if expected == "datafusion" && got == "postgres"
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = fs::remove_dir_all(stub.parent().unwrap());
+    }
+
+    #[test]
+    fn unexpected_response_variant_returns_typed_error() {
+        let stub = write_stub(
+            r#"read line; echo '{"hello":{"apiVersion":1,"dialect":"postgres","ruleCount":1}}'
+read line; echo '{"hello":{"apiVersion":1,"dialect":"postgres","ruleCount":1}}'"#,
+        )
+        .unwrap();
+        let mut client = Client::spawn(&stub).unwrap();
+        let err = client.catalog().unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ClientError::UnexpectedResponse {
+                    expected: "catalog",
+                    ref got
+                } if got == "hello"
+            ),
+            "unexpected error: {err:?}"
+        );
+        let _ = fs::remove_dir_all(stub.parent().unwrap());
+    }
+
+    #[test]
+    fn malformed_json_kills_process_and_subsequent_calls_fail_cleanly() {
+        let stub = write_stub(
+            r#"read line; echo '{"hello":{"apiVersion":1,"dialect":"postgres","ruleCount":1}}'
+read line; echo 'not-valid-json'
+sleep 30"#,
+        )
+        .unwrap();
+        let mut client = Client::spawn(&stub).unwrap();
+        let err = client.catalog().unwrap_err();
+        assert!(matches!(err, ClientError::Json(_)), "got {err:?}");
+        // After killing the desynced child, subsequent requests must immediately fail with BrokenPipe.
+        let err2 = client.catalog().unwrap_err();
+        assert!(
+            matches!(err2, ClientError::Io(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+            "expected BrokenPipe after crash cleanup, got {err2:?}"
+        );
+        let _ = fs::remove_dir_all(stub.parent().unwrap());
+    }
+
+    #[test]
+    fn mid_request_eof_kills_process_and_prevents_hang() {
+        let stub = write_stub(
+            r#"read line; echo '{"hello":{"apiVersion":1,"dialect":"postgres","ruleCount":1}}'
+read line; exit 0"#,
+        )
+        .unwrap();
+        let mut client = Client::spawn(&stub).unwrap();
+        let err = client.catalog().unwrap_err();
+        assert!(
+            matches!(err, ClientError::Io(ref e) if e.kind() == std::io::ErrorKind::UnexpectedEof),
+            "expected UnexpectedEof, got {err:?}"
+        );
+        let err2 = client.catalog().unwrap_err();
+        assert!(
+            matches!(err2, ClientError::Io(ref e) if e.kind() == std::io::ErrorKind::BrokenPipe),
+            "expected BrokenPipe on closed pipes, got {err2:?}"
+        );
+        let _ = fs::remove_dir_all(stub.parent().unwrap());
+    }
+}

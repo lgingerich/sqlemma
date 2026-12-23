@@ -25,7 +25,7 @@ def handle {D : Dialect} (C : DialectCodec D) : Request D → Response D
     .catalog items
   | .normalize cs ⟨s, p⟩ level fuel =>
     let (p', trace) := normalize cs level fuel p
-    let g := trace.foldl (fun acc t => acc.weaker t.guarantee) .equiv
+    let g := traceGuarantee trace
     let analyses : PlanAnalyses := {
       errorFree := p'.errorFree
       deterministic := p'.deterministic

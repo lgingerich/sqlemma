@@ -2,7 +2,7 @@ use std::path::Path;
 
 use datafusion::common::DFSchema;
 use datafusion::logical_expr::LogicalPlan;
-use sqlemma_client::{Client, ClientError, EquivResult, TraceStep};
+use sqlemma_client::{Client, EquivResult, TraceStep};
 
 use crate::error::AdapterError;
 use crate::translate::{TranslationContext, lower_plan};
@@ -58,12 +58,7 @@ impl TranslationValidator {
         after: &LogicalPlan,
         fuel: u64,
     ) -> Result<ValidationReport, AdapterError> {
-        if client.hello().dialect != "datafusion" {
-            return Err(AdapterError::Client(ClientError::DialectMismatch {
-                expected: "datafusion".to_owned(),
-                got: client.hello().dialect.clone(),
-            }));
-        }
+        crate::optimizer::ensure_datafusion_dialect(client)?;
         // Wire types erase Arrow type parameters such as `Decimal128(p, s)`, `Timestamp(u, tz)`,
         // and `LargeUtf8`/`Utf8View`; require exact Arrow `DataType` equality before certifying.
         if !schemas_have_matching_arrow_types(before.schema().as_ref(), after.schema().as_ref()) {

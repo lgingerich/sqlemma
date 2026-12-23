@@ -19,7 +19,7 @@ mod translate;
 mod validator;
 
 pub use error::AdapterError;
-pub use optimizer::SqlemmaOptimizerRule;
+pub use optimizer::{OptimizeOutcome, SqlemmaOptimizerRule};
 pub use sqlemma_client::{EquivResult, Guarantee, NormalizeResult, TraceStep};
 pub use translate::{TranslationContext, arrow_to_wire_ty, lower_plan, reconstruct_plan};
 pub use validator::{TranslationValidator, ValidationReport};

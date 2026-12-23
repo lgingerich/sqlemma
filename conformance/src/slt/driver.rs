@@ -104,12 +104,15 @@ pub enum FalsifyOutcome {
     Unfinished,
 }
 
+/// Whether `conformance check` only verifies `baseline.toml` or also ratchets it upward.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaselineMode {
+    CheckOnly,
+    Update { allow_reason_shift: bool },
+}
+
 /// Run `conformance check` and return whether all checks and baseline ratchets passed.
-pub fn run_check(
-    run: &RunConfig<'_>,
-    update_baseline: bool,
-    allow_reason_shift: bool,
-) -> Result<bool, DriverError> {
+pub fn run_check(run: &RunConfig<'_>, baseline_mode: BaselineMode) -> Result<bool, DriverError> {
     let started = Instant::now();
     start_runner(run.runner, run.timeout, run.max_rows)?;
     let selection = Selection::of(run, false)?;
@@ -150,14 +153,19 @@ pub fn run_check(
     runs.sort_by(|a, b| a.file.cmp(&b.file));
     let baseline_path = Path::new(CRATE_DIR).join("baseline.toml");
     let baseline = Baseline::load(&baseline_path)?;
-    let regressions = baseline.regressions_with(&runs, run.full, allow_reason_shift);
+    let allow_reason_shift = match baseline_mode {
+        BaselineMode::CheckOnly => false,
+        BaselineMode::Update { allow_reason_shift } => allow_reason_shift,
+    };
+    let is_full = selection.is_full();
+    let regressions = baseline.regressions_with(&runs, is_full, allow_reason_shift);
     print!("{}", check::render(&runs, &regressions));
     print_wall_time(started);
     // A fail does not stop the update: the baseline is a ratchet whatever else fails, and the run
     // still exits nonzero below.
-    if update_baseline {
+    if matches!(baseline_mode, BaselineMode::Update { .. }) {
         baseline
-            .raised(&runs, run.full, allow_reason_shift)?
+            .raised(&runs, is_full, allow_reason_shift)?
             .save(&baseline_path)?;
         println!("baseline updated");
     }
@@ -577,14 +585,35 @@ where
 
 /// The files a run selected: named on the command line, the smoke set, the stratified
 /// falsification corpus, or the whole corpus.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SelectionKind {
+    Smoke,
+    Full,
+    Stratified,
+    Explicit,
+}
+
+impl SelectionKind {
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Smoke => "smoke",
+            Self::Full => "full",
+            Self::Stratified => "stratified",
+            Self::Explicit => "files",
+        }
+    }
+}
+
 struct Selection {
     files: Vec<String>,
-    /// `full`, `stratified`, `smoke` or `files`, for the default results file's name.
-    kind: &'static str,
-    full: bool,
+    kind: SelectionKind,
 }
 
 impl Selection {
+    fn is_full(&self) -> bool {
+        self.kind == SelectionKind::Full
+    }
+
     fn of(run: &RunConfig<'_>, stratified: bool) -> Result<Selection, DriverError> {
         let crate_dir = Path::new(CRATE_DIR);
         let (files, kind) = if !run.files.is_empty() {
@@ -593,28 +622,30 @@ impl Selection {
                 .iter()
                 .map(|f| normalize(f))
                 .collect::<Result<Vec<_>, _>>()?;
-            (files, "files")
+            (files, SelectionKind::Explicit)
         } else if run.full {
-            (corpus_files(&suite_root())?, "full")
+            (corpus_files(&suite_root())?, SelectionKind::Full)
         } else if stratified {
-            (list_file(&crate_dir.join("falsify.txt"))?, "stratified")
+            (
+                list_file(&crate_dir.join("falsify.txt"))?,
+                SelectionKind::Stratified,
+            )
         } else {
-            (list_file(&crate_dir.join("smoke.txt"))?, "smoke")
+            (
+                list_file(&crate_dir.join("smoke.txt"))?,
+                SelectionKind::Smoke,
+            )
         };
         if files.is_empty() {
             return Err(DriverError::Invalid("no test files to run".to_owned()));
         }
-        Ok(Selection {
-            files,
-            kind,
-            full: run.full,
-        })
+        Ok(Selection { files, kind })
     }
 
     /// `exclusions.toml`, checked against the corpus on a full run.
     fn exclusions(&self) -> Result<Exclusions, DriverError> {
         let exclusions = load_exclusions(&exclusions_path())?;
-        if self.full
+        if self.is_full()
             && let Some(file) = exclusions.keys().find(|f| !self.files.contains(f))
         {
             return Err(DriverError::Invalid(format!(
@@ -658,8 +689,8 @@ fn plan(files: &[String]) -> Vec<(Planned, Work)> {
 /// and probe filter, under the workspace's `target/`.
 fn default_results_path(selection: &Selection, filter: Option<&[String]>) -> PathBuf {
     let short = |hash: String| hash.chars().take(8).collect::<String>();
-    let mut name = selection.kind.to_owned();
-    if selection.kind == "files" {
+    let mut name = selection.kind.label().to_owned();
+    if selection.kind == SelectionKind::Explicit {
         name.push('-');
         name.push_str(&short(md5_of_names(&selection.files)));
     }

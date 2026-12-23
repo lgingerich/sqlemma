@@ -3235,3 +3235,75 @@ fn group_by_resolves_outer_scope_before_select_alias() {
     // And when the SELECT list only aggregates inner columns, `GROUP BY a` groups by outer `t1.a`.
     assert!(query("SELECT (SELECT COUNT(d) AS a FROM t2 GROUP BY a) FROM t1").is_ok());
 }
+
+mod proptest_frontend {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn arb_expr() -> impl Strategy<Value = String> {
+        let leaf = prop_oneof![
+            Just("t1.a".to_owned()),
+            Just("t1.b".to_owned()),
+            Just("0".to_owned()),
+            Just("1".to_owned()),
+            Just("NULL".to_owned()),
+        ];
+        leaf.prop_recursive(2, 8, 2, |inner| {
+            prop_oneof![
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("({l} + {r})")),
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("COALESCE({l}, {r})")),
+                (inner.clone(), inner.clone())
+                    .prop_map(|(l, r)| format!("CASE WHEN {l} IS NULL THEN {r} ELSE {l} END")),
+            ]
+        })
+    }
+
+    fn arb_pred() -> impl Strategy<Value = String> {
+        let leaf = prop_oneof![
+            Just("TRUE".to_owned()),
+            Just("FALSE".to_owned()),
+            Just("NULL".to_owned()),
+            (arb_expr(), arb_expr()).prop_map(|(l, r)| format!("({l} = {r})")),
+            arb_expr().prop_map(|e| format!("({e} IS NULL)")),
+        ];
+        leaf.prop_recursive(2, 8, 2, |inner| {
+            prop_oneof![
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("({l} AND {r})")),
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("({l} OR {r})")),
+                inner.prop_map(|e| format!("(NOT {e})")),
+            ]
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+        #[test]
+        fn frontend_never_panics_and_shift_unshift_roundtrips(
+            proj in arb_expr(),
+            pred in arb_pred(),
+            use_exists in any::<bool>(),
+            use_lateral_sibling in any::<bool>(),
+            shift_delta in 1usize..4,
+        ) {
+            let sql = if use_lateral_sibling {
+                format!(
+                    "SELECT {proj}, sub.x FROM t1, LATERAL (SELECT t1.a AS x) AS sub WHERE {pred}"
+                )
+            } else if use_exists {
+                format!(
+                    "SELECT {proj} FROM t1 WHERE {pred} AND EXISTS (SELECT 1 FROM (SELECT t1.a) AS sub)"
+                )
+            } else {
+                format!("SELECT {proj} FROM t1 WHERE {pred}")
+            };
+            let rq = query(&sql).unwrap_or_else(|e| panic!("expected Ok for `{sql}`, got {e:?}"));
+            let orig = rq.plan.clone();
+            let mut shifted = rq.plan;
+            shifted.shift_by(0, shift_delta);
+            for _ in 0..shift_delta {
+                shifted.unshift(0);
+            }
+            prop_assert_eq!(orig, shifted, "shift_by/unshift must roundtrip for `{}`", sql);
+        }
+    }
+}

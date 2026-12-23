@@ -2142,3 +2142,297 @@ async fn wave4b_wrapping_sum_overflow_matches_live_datafusion() {
         "Lean DataFusion exec must match live DataFusion 56 wrapping SUM(Int64)"
     );
 }
+
+#[tokio::test]
+async fn full_outer_join_empty_decimal_preserves_equijoin_types() {
+    use datafusion::arrow::array::Decimal128Array;
+    use datafusion::common::tree_node::{TreeNode, TreeNodeRecursion};
+    use datafusion::logical_expr::ExprSchemable;
+
+    let (base_ctx, opt_ctx, rule) = make_contexts(Guarantee::Equiv);
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "d",
+        DataType::Decimal128(10, 2),
+        true,
+    )]));
+    let col_arr = Decimal128Array::from(vec![Some(100), Some(250), None])
+        .with_precision_and_scale(10, 2)
+        .expect("decimal array");
+    let batch = RecordBatch::try_new(Arc::clone(&schema), vec![Arc::new(col_arr)]).expect("batch");
+    let tbl: Arc<dyn datafusion::datasource::TableProvider> =
+        Arc::new(MemTable::try_new(schema, vec![vec![batch]]).expect("memtable"));
+    base_ctx
+        .register_table("dec_t", Arc::clone(&tbl))
+        .expect("reg base");
+    opt_ctx.register_table("dec_t", tbl).expect("reg opt");
+
+    // `WHERE FALSE` simplifies the right side to an empty `Plan.values` (`EmptyRelation` with
+    // default `Decimal128(38, 0)` wire type). `reconstruct_join` must not emit mismatched
+    // `Join::on` equijoin key types (`Decimal128(10, 2)` vs `Decimal128(38, 0)`).
+    let sql = "SELECT l.d, r.d FROM dec_t l FULL OUTER JOIN (SELECT d FROM dec_t WHERE FALSE) r ON l.d = r.d";
+    let raw = base_ctx
+        .state()
+        .create_logical_plan(sql)
+        .await
+        .expect("plan");
+    let (rebuilt, report) = rule
+        .optimize_with_report(&raw)
+        .expect("optimize_with_report")
+        .expect("plan must be supported");
+    assert!(
+        !report.trace.is_empty(),
+        "expected sqlemma to simplify WHERE FALSE in FULL OUTER JOIN"
+    );
+    // Verify every Join::on equijoin pair in `rebuilt` has identical Arrow DataTypes.
+    rebuilt
+        .apply(|node| {
+            if let LogicalPlan::Join(j) = node {
+                for (l, r) in &j.on {
+                    let lt = l.get_type(j.left.schema().as_ref()).expect("left type");
+                    let rt = r.get_type(j.right.schema().as_ref()).expect("right type");
+                    assert_eq!(
+                        lt, rt,
+                        "Join::on equijoin keys must have identical Arrow DataTypes, got {lt:?} vs {rt:?} in:\n{rebuilt}"
+                    );
+                }
+            }
+            Ok(TreeNodeRecursion::Continue)
+        })
+        .expect("walk rebuilt");
+    // Execute `rebuilt` directly without DataFusion's optimizer hiding broken Join::on types.
+    let mut cfg = datafusion::prelude::SessionConfig::new();
+    cfg.options_mut().optimizer.max_passes = 0;
+    let unopt_ctx = SessionContext::new_with_config(cfg);
+    unopt_ctx
+        .register_table("dec_t", base_ctx.table_provider("dec_t").await.expect("tp"))
+        .expect("reg unopt");
+    let batches = unopt_ctx
+        .execute_logical_plan(rebuilt)
+        .await
+        .expect("execute rebuilt")
+        .collect()
+        .await
+        .expect("collect rebuilt");
+    assert_eq!(
+        batches.iter().map(RecordBatch::num_rows).sum::<usize>(),
+        3,
+        "FULL OUTER JOIN with empty right side must preserve all 3 left rows"
+    );
+    assert_query_equiv(&base_ctx, &opt_ctx, sql).await;
+}
+
+/// Force `lower_plan` -> `reconstruct_plan` unconditionally (even when `sqlemma-api` makes no
+/// rewrite) across diverse SQL operators and verify Arrow output types and execution results match
+/// unoptimized `DataFusion` 56.
+#[tokio::test]
+async fn unconditional_roundtrip_differential_oracle() {
+    // Register an extra table with Decimal128(10, 2) to stress parameterized Arrow types.
+    let d_schema = Arc::new(Schema::new(vec![
+        Field::new("id", DataType::Int64, true),
+        Field::new("d", DataType::Decimal128(10, 2), true),
+    ]));
+    let d_batch = RecordBatch::try_new(
+        Arc::clone(&d_schema),
+        vec![
+            Arc::new(Int64Array::from(vec![Some(1), Some(2), Some(3), None])) as ArrayRef,
+            Arc::new(
+                Decimal128Array::from(vec![Some(100), Some(-250), None, Some(0)])
+                    .with_precision_and_scale(10, 2)
+                    .expect("dec"),
+            ) as ArrayRef,
+        ],
+    )
+    .expect("d_batch");
+    let exec_ctx = SessionContext::new();
+    exec_ctx
+        .register_table("t1", make_t_table())
+        .expect("reg t1");
+    exec_ctx
+        .register_table("t2", make_t2_table())
+        .expect("reg t2");
+    exec_ctx
+        .register_table(
+            "t_dec",
+            Arc::new(MemTable::try_new(d_schema, vec![vec![d_batch]]).expect("mem")),
+        )
+        .expect("reg t_dec");
+
+    let queries = [
+        "SELECT a, b FROM t1 WHERE a > 1 AND b IS NOT NULL",
+        "SELECT a, CASE WHEN a > 2 THEN b ELSE COALESCE(a, 0) END FROM t1",
+        "SELECT a, b BETWEEN 10 AND 30, a IN (1, 2, NULL) FROM t1",
+        "SELECT x, y, x = y, x IS DISTINCT FROM y FROM t1",
+        "SELECT a, (a > 2) IS TRUE, (a > 2) IS FALSE, (a > 2) IS UNKNOWN FROM t1",
+        "SELECT t1.a, t2.b FROM t1 INNER JOIN t2 ON t1.a = t2.a",
+        "SELECT t1.a, t2.b FROM t1 LEFT JOIN t2 ON t1.a = t2.a",
+        "SELECT t1.a, t2.b FROM t1 RIGHT JOIN t2 ON t1.a = t2.a",
+        "SELECT t1.a, t2.b FROM t1 FULL OUTER JOIN t2 ON t1.a = t2.a",
+        "SELECT a FROM t1 UNION ALL SELECT a FROM t2",
+        "SELECT a FROM t1 UNION SELECT a FROM t2",
+        "SELECT a FROM t1 INTERSECT SELECT a FROM t2",
+        "SELECT a FROM t1 EXCEPT SELECT a FROM t2",
+        "SELECT b, COUNT(*), COUNT(a), SUM(a), MIN(a), MAX(a) FROM t1 GROUP BY b HAVING COUNT(*) >= 1",
+        "SELECT a, b, ROW_NUMBER() OVER (PARTITION BY b ORDER BY a) FROM t1",
+        "SELECT a, SUM(b) OVER (PARTITION BY a ORDER BY b ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) FROM t1",
+        "WITH c AS (SELECT a, b FROM t1 WHERE a IS NOT NULL) SELECT c.a, t2.b FROM c LEFT JOIN t2 ON c.a = t2.a",
+        "SELECT a FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.a = t1.a)",
+        "SELECT a FROM t1 WHERE a IN (SELECT a FROM t2)",
+        "SELECT a, (SELECT MAX(b) FROM t2 WHERE t2.a = t1.a) FROM t1",
+        "SELECT id, d, d + d FROM t_dec WHERE d IS NOT NULL",
+        "SELECT l.id, l.d, r.b FROM t_dec l LEFT JOIN t2 r ON l.id = r.a",
+    ];
+
+    for sql in queries {
+        let raw = exec_ctx
+            .state()
+            .create_logical_plan(sql)
+            .await
+            .unwrap_or_else(|e| panic!("plan failed for `{sql}`: {e}"));
+        let mut ctx = sqlemma_datafusion::TranslationContext::new();
+        let (plan_json, _) = sqlemma_datafusion::lower_plan(&mut ctx, &raw)
+            .unwrap_or_else(|e| panic!("lower_plan failed for `{sql}`: {e}"));
+        let rebuilt = sqlemma_datafusion::reconstruct_plan(&ctx, &plan_json, raw.schema().as_ref())
+            .unwrap_or_else(|e| panic!("reconstruct_plan failed for `{sql}`: {e}"));
+
+        // Verify output Arrow DataTypes match column-for-column.
+        let raw_dts: Vec<&DataType> = raw
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.data_type())
+            .collect();
+        let rebuilt_dts: Vec<&DataType> = rebuilt
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.data_type())
+            .collect();
+        assert_eq!(
+            raw_dts, rebuilt_dts,
+            "roundtrip Arrow schema mismatch for `{sql}`"
+        );
+
+        let expected = exec_ctx
+            .execute_logical_plan(raw)
+            .await
+            .expect("exec raw")
+            .collect()
+            .await
+            .expect("collect raw");
+        let actual = exec_ctx
+            .execute_logical_plan(rebuilt)
+            .await
+            .unwrap_or_else(|e| panic!("exec rebuilt failed for `{sql}`: {e}"))
+            .collect()
+            .await
+            .unwrap_or_else(|e| panic!("collect rebuilt failed for `{sql}`: {e}"));
+        assert_eq!(
+            sorted_rows(&expected),
+            sorted_rows(&actual),
+            "roundtrip row mismatch for `{sql}`"
+        );
+    }
+}
+
+mod proptest_roundtrip {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn arb_int_expr() -> impl Strategy<Value = String> {
+        let leaf = prop_oneof![
+            Just("t1.a".to_owned()),
+            Just("t1.b".to_owned()),
+            Just("0".to_owned()),
+            Just("1".to_owned()),
+            Just("-1".to_owned()),
+            Just("10".to_owned()),
+            Just("CAST(NULL AS BIGINT)".to_owned()),
+        ];
+        leaf.prop_recursive(2, 8, 3, |inner| {
+            prop_oneof![
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("({l} + {r})")),
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("({l} - {r})")),
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("COALESCE({l}, {r})")),
+                (inner.clone(), inner).prop_map(|(l, r)| format!("NULLIF({l}, {r})")),
+            ]
+        })
+    }
+
+    fn arb_bool_expr() -> impl Strategy<Value = String> {
+        let leaf = prop_oneof![
+            Just("TRUE".to_owned()),
+            Just("FALSE".to_owned()),
+            Just("CAST(NULL AS BOOLEAN)".to_owned()),
+            (arb_int_expr(), arb_int_expr()).prop_map(|(l, r)| format!("({l} = {r})")),
+            (arb_int_expr(), arb_int_expr()).prop_map(|(l, r)| format!("({l} < {r})")),
+            (arb_int_expr(), arb_int_expr())
+                .prop_map(|(l, r)| format!("({l} IS DISTINCT FROM {r})")),
+            arb_int_expr().prop_map(|e| format!("({e} IS NULL)")),
+            arb_int_expr().prop_map(|e| format!("({e} BETWEEN 1 AND 20)")),
+        ];
+        leaf.prop_recursive(2, 8, 2, |inner| {
+            prop_oneof![
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("({l} AND {r})")),
+                (inner.clone(), inner.clone()).prop_map(|(l, r)| format!("({l} OR {r})")),
+                inner.clone().prop_map(|e| format!("(NOT {e})")),
+                inner.clone().prop_map(|e| format!("({e} IS TRUE)")),
+                inner.prop_map(|e| format!("({e} IS UNKNOWN)")),
+            ]
+        })
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+        #[test]
+        fn lower_reconstruct_roundtrip_preserves_3vl_and_results(
+            pred in arb_bool_expr(),
+            proj_a in arb_int_expr(),
+            proj_b in arb_bool_expr(),
+            use_join in any::<bool>(),
+        ) {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("tokio rt");
+            rt.block_on(async move {
+                let (base_ctx, _opt_ctx, _rule) = make_contexts(Guarantee::Equiv);
+                let sql = if use_join {
+                    format!(
+                        "SELECT ({proj_a}) AS p1, ({proj_b}) AS p2, t2.b \
+                         FROM t1 LEFT JOIN t2 ON t1.a = t2.a WHERE {pred}"
+                    )
+                } else {
+                    format!("SELECT ({proj_a}) AS p1, ({proj_b}) AS p2 FROM t1 WHERE {pred}")
+                };
+                let raw = base_ctx
+                    .state()
+                    .create_logical_plan(&sql)
+                    .await
+                    .unwrap_or_else(|e| panic!("plan failed for `{sql}`: {e}"));
+                let mut ctx = sqlemma_datafusion::TranslationContext::new();
+                let (plan_json, _) = sqlemma_datafusion::lower_plan(&mut ctx, &raw)
+                    .unwrap_or_else(|e| panic!("lower_plan failed for `{sql}`: {e}"));
+                let rebuilt =
+                    sqlemma_datafusion::reconstruct_plan(&ctx, &plan_json, raw.schema().as_ref())
+                        .unwrap_or_else(|e| panic!("reconstruct_plan failed for `{sql}`: {e}"));
+
+                let expected = base_ctx
+                    .execute_logical_plan(raw)
+                    .await
+                    .expect("exec raw")
+                    .collect()
+                    .await
+                    .expect("collect raw");
+                let actual = base_ctx
+                    .execute_logical_plan(rebuilt)
+                    .await
+                    .unwrap_or_else(|e| panic!("exec rebuilt failed for `{sql}`: {e}"))
+                    .collect()
+                    .await
+                    .unwrap_or_else(|e| panic!("collect rebuilt failed for `{sql}`: {e}"));
+                prop_assert_eq!(sorted_rows(&expected), sorted_rows(&actual));
+                Ok(())
+            })?;
+        }
+    }
+}

@@ -36,39 +36,13 @@ open Lean (Json)
 open Sqlemma.Postgres
 
 /-- The canonical type names of the wire protocol. -/
-def ty : String → ElabM Ty
-  | "int" => pure .int
-  | "int2" => pure .int2
-  | "int4" => pure .int4
-  | "text" => pure .text
-  | "bool" => pure .bool
-  | "float4" => pure .float4
-  | "real" => pure .real
-  | "bpchar" => pure .bpchar
-  | "numeric" => pure .numeric
-  | "date" => pure .date
-  | "time" => pure .time
-  | "timestamp" => pure .timestamp
-  | "timestamptz" => pure .timestamptz
-  | "interval" => pure .interval
-  | n => throw (.fail s!"unknown type name {n}")
+def ty (n : String) : ElabM Ty :=
+  match Ty.ofName? n with
+  | some t => pure t
+  | none => throw (.fail s!"unknown type name {n}")
 
 /-- The canonical name of a type. -/
-def tyName : Ty → String
-  | .int => "int"
-  | .int2 => "int2"
-  | .int4 => "int4"
-  | .text => "text"
-  | .bool => "bool"
-  | .float4 => "float4"
-  | .real => "real"
-  | .bpchar => "bpchar"
-  | .numeric => "numeric"
-  | .date => "date"
-  | .time => "time"
-  | .timestamp => "timestamp"
-  | .timestamptz => "timestamptz"
-  | .interval => "interval"
+def tyName (t : Ty) : String := t.name
 
 /-- Parsed components of a decimal or scientific literal
 `[+-]? (d+ ('.' d*)? | '.' d+) ([eE] [+-]? d+)?`. -/

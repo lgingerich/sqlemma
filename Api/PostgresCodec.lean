@@ -17,40 +17,14 @@ namespace PostgresCodec
 open Sqlemma.Postgres
 
 /-- Encode a `Postgres.Ty` to its canonical JSON string. -/
-def encodeTy : Ty → Json
-  | .int => .str "int"
-  | .int2 => .str "int2"
-  | .int4 => .str "int4"
-  | .text => .str "text"
-  | .bool => .str "bool"
-  | .float4 => .str "float4"
-  | .real => .str "real"
-  | .bpchar => .str "bpchar"
-  | .numeric => .str "numeric"
-  | .date => .str "date"
-  | .time => .str "time"
-  | .timestamp => .str "timestamp"
-  | .timestamptz => .str "timestamptz"
-  | .interval => .str "interval"
+def encodeTy (t : Ty) : Json := .str t.name
 
 /-- Decode a canonical `Postgres.Ty` name. -/
 def decodeTy (j : Json) : DecodeM Ty := do
-  match ← j.getStr? with
-  | "int" => pure .int
-  | "int2" => pure .int2
-  | "int4" => pure .int4
-  | "text" => pure .text
-  | "bool" => pure .bool
-  | "float4" => pure .float4
-  | "real" => pure .real
-  | "bpchar" => pure .bpchar
-  | "numeric" => pure .numeric
-  | "date" => pure .date
-  | "time" => pure .time
-  | "timestamp" => pure .timestamp
-  | "timestamptz" => pure .timestamptz
-  | "interval" => pure .interval
-  | s => throw s!"unknown Postgres type `{s}`"
+  let s ← j.getStr?
+  match Ty.ofName? s with
+  | some t => pure t
+  | none => throw s!"unknown Postgres type `{s}`"
 
 /-- Encode a non-null `Postgres.Val t` losslessly to JSON. -/
 def encodeVal : (t : Ty) → Val t → Json

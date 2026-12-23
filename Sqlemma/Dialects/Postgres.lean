@@ -214,6 +214,41 @@ inductive Ty where
   | interval
   deriving DecidableEq, Repr
 
+/-- Canonical wire-protocol name for a `Postgres.Ty`. -/
+def Ty.name : Ty → String
+  | .int => "int"
+  | .int2 => "int2"
+  | .int4 => "int4"
+  | .text => "text"
+  | .bool => "bool"
+  | .float4 => "float4"
+  | .real => "real"
+  | .bpchar => "bpchar"
+  | .numeric => "numeric"
+  | .date => "date"
+  | .time => "time"
+  | .timestamp => "timestamp"
+  | .timestamptz => "timestamptz"
+  | .interval => "interval"
+
+/-- Parse a canonical wire-protocol `Postgres.Ty` name. -/
+def Ty.ofName? : String → Option Ty
+  | "int" => some .int
+  | "int2" => some .int2
+  | "int4" => some .int4
+  | "text" => some .text
+  | "bool" => some .bool
+  | "float4" => some .float4
+  | "real" => some .real
+  | "bpchar" => some .bpchar
+  | "numeric" => some .numeric
+  | "date" => some .date
+  | "time" => some .time
+  | "timestamp" => some .timestamp
+  | "timestamptz" => some .timestamptz
+  | "interval" => some .interval
+  | _ => none
+
 /-- Non-null values: 64-bit integers, strings, Booleans, 16-bit integers, 32-bit integers,
 32-bit IEEE-754 floats, 64-bit IEEE-754 floats, blank-padded strings, exact decimals,
 proleptic Gregorian days since `2000-01-01`, microseconds since `00:00:00` (`time`),

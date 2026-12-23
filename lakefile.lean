@@ -153,7 +153,8 @@ script test do
   let lake := (← getLakeInstall).lake.toString
   let s1 ← (← IO.Process.spawn {
     cmd := lake
-    args := #["build", "Tests.AxiomCheck", "Tests.RegistrySound", "sqlemma-test", "--wfail"]
+    args := #["build", "Tests.AxiomCheck", "Tests.RegistrySound", "Tests.M6Counterexamples",
+      "sqlemma-test", "--wfail"]
   }).wait
   if s1 != 0 then return s1
   let pkg ← getRootPackage

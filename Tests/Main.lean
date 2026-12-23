@@ -22,12 +22,9 @@ import Tests.DataFusion
 /-!
 # `lake test`
 
-Importing `Tests.Guards`, `Tests.Runner`, `Tests.Falsify`, `Tests.Boolean`, `Tests.Support`,
-`Tests.Filter`, `Tests.FilterPush`, `Tests.Project`, `Tests.JoinUnionDistinct`,
-`Tests.M2Rewrite`, `Tests.Subquery`, `Tests.JoinKinds`, `Tests.Decorrelate`,
-`Tests.DepJoinPush` and `Tests.DecorrelateDriver` makes Lake
-build them first, which runs every `#guard`. This executable then
-checks the sources under `Sqlemma/` and `Runner/` (`SPEC.md` §11, §13, `AGENTS.md`):
+Importing the `#guard` test suites above makes Lake build them first, which
+runs every `#guard`. This executable then checks the sources under `Sqlemma/`,
+`Runner/`, and `Api/` (`SPEC.md` §11, §13, `AGENTS.md`):
 
 * **Layers.** `SqlemmaRuntime.lean` and `SqlemmaProofs.lean` import every module of
   the compute and of the proof layer. They are the only record of which layer a
@@ -35,10 +32,10 @@ checks the sources under `Sqlemma/` and `Runner/` (`SPEC.md` §11, §13, `AGENTS
   them, every module they import must exist under `Sqlemma/`, and they hold nothing
   but imports.
 * **Imports.** A compute module imports only core (`Init`, `Std`, `Lean`) and compute
-  modules; a `Runner/` module may also import `Runner` modules and `SqlemmaRuntime`.
-  So neither reaches Mathlib or a proof module, even through another import.
-* **Words.** No file under `Sqlemma/` or `Runner/` contains a word of
-  `forbiddenEverywhere` or a `#` command. Compute and `Runner/` files also contain no
+  modules; a `Runner/` or `Api/` module may also import its own modules and `SqlemmaRuntime`.
+  So none of them reaches Mathlib or a proof module, even through another import.
+* **Words.** No file under `Sqlemma/`, `Runner/`, or `Api/` contains a word of
+  `forbiddenEverywhere` or a `#` command. Compute, `Runner/`, and `Api/` files also contain no
   word of `forbiddenInCompute` and no panicking `!` accessor (`head!`, `xs[i]!`).
 
 `Tests/` as a whole is not scanned because the axiom check is a metaprogram

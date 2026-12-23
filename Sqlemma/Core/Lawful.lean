@@ -12,11 +12,9 @@ semantics to hold (`SPEC.md` §5):
 * `ofBool` and `toBool` are inverse;
 * `cmp t` is a total preorder at every type `t` (oriented and transitive on
   `≤ := (· ≠ .gt)`);
-* each Boolean flag (`opStrict`, `opErrorFree`, `eqIsKeyEq`, `keyIsId`) implies
-  its corresponding semantic property.
-
-This module holds the Core (M1) obligations only; the aggregate obligations of
-`SPEC.md` §5 arrive with M2.
+* each Boolean flag (`opStrict`, `opErrorFree`, `aggErrorFree`,
+  `aggPermInvariant`, `eqIsKeyEq`, `keyIsId`, `isTotalCast`) implies its
+  corresponding semantic property.
 -/
 
 @[expose] public section

@@ -23,9 +23,9 @@ file is in exactly one (`SPEC.md` §11, §13). -/
 lean_lib Sqlemma where
   globs := #[.submodules `Sqlemma]
 
-/-- The compute layer (`SPEC.md` §11): syntax, the `Postgres` dialect, static
-analyses, rewrite rules and the evaluator, as listed by `SqlemmaRuntime.lean`. It
-imports no Mathlib and no proof module. -/
+/-- The compute layer (`SPEC.md` §11): syntax, the `Postgres` and `DataFusion`
+dialects, static analyses, rewrite rules and the evaluator, as listed by
+`SqlemmaRuntime.lean`. It imports no Mathlib and no proof module. -/
 @[default_target]
 lean_lib SqlemmaRuntime
 

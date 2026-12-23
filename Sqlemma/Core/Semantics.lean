@@ -27,8 +27,9 @@ Key design points (`SPEC.md` §6):
   for non-termination (an infinite `WITH RECURSIVE` trace). Operators absorb
   both and evaluate all children and expressions; `and`, `or`, `eq`,
   `notDistinct`, `Exprs.cons`, `Rows.cons`, `join` and `setOp` evaluate both
-  operands symmetrically via `Outcomes.both` (where `.err` takes precedence over
-  `.diverge`); only `ite` and `coalesce` are lazy via `Outcomes.bind`.
+  operands symmetrically via `Outcomes.both` (where pairing `.err` with
+  `.diverge` yields both `{.err, .diverge}`); only `ite` and `coalesce` are
+  lazy via `Outcomes.bind`.
 * **Relations:** `Equiv` (`O₂ = O₁`), `Refines` (`O₂ ⊆ O₁`) and
   `RefinesRemoveErr` (`.err ∉ O₁ → O₂ ⊆ O₁`), all parameterized by a list of
   integrity constraints `C`. Because `.diverge ≠ .err`, `RefinesRemoveErr`

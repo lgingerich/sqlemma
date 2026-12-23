@@ -55,31 +55,39 @@ The suites under `testdata/` are the evidence that the semantics is SQL (`SPEC.m
 - **Document dialect behaviours:** Document every dialect behaviour in the dialect file with the engine specification or ISO SQL clause it follows. Do not guess silently.
 
 ## Tests
+See [`docs/TESTING_PHILOSOPHY.md`](docs/TESTING_PHILOSOPHY.md) for the full 6-layer testing philosophy and unit-test discipline.
 - `#guard` tests pin `exec` for every constructor on `NULL`s, duplicates, empty inputs and erroring rows. Errors need these most: the suites barely exercise them.
 - Every rule has `#guard` tests showing it fires on a matching plan and returns `none` on a near miss.
 - A new constructor needs the conformance records that exercise it passing before any law about it is merged.
 - A bug gets a behaviour-named regression test before its fix.
 
-## Rust (`conformance/`)
-- The crate is test tooling: suite readers, the `sqlparser` front end, result comparison. No proof depends on it.
-- Lints come from `Cargo.toml` and `clippy.toml`; do not weaken them. Typed `thiserror` errors in the library, `anyhow` in the binary; no `unsafe`; no panics on suite input.
-- `match` on `sqlparser` AST enums exhaustively, with no catch-all arm that returns a result. An unhandled variant returns `unsupported` naming the variant, so a parser upgrade surfaces every new case.
+## Rust Workspace (`conformance/`, `sqlemma-client/`, `sqlemma-datafusion/`)
+- The root `Cargo.toml` unifies `conformance`, `sqlemma-client`, and `sqlemma-datafusion`. No Lean proof depends on any Rust crate.
+- Lints come from root `Cargo.toml` (`[workspace.lints]`) and `clippy.toml`; do not weaken them. Typed `thiserror` errors in libraries, `anyhow` in binaries; `unsafe_code = "forbid"`; no panics on untrusted SQL, DataFusion plans, or wire JSON.
+- `match` on `sqlparser` and DataFusion AST/plan enums exhaustively, with no catch-all arm that returns a result. An unhandled variant returns `unsupported` naming the variant, so an upstream upgrade surfaces every new case.
 - Never discard `sqlparser` AST payload modifiers with `_` or `..` in an accepted (`Ok(...)`) arm; destructure every modifier field explicitly and refuse unmodeled modifiers as `unsupported`.
-- Keep live-Postgres differential checks (`conformance diff-pg`) opt-in behind `--pg-url` / `DATABASE_URL` so `cargo test` and default CI stay zero-dependency.
+- Keep live-Postgres differential checks (`conformance diff-pg`) opt-in behind `--pg-url` / `DATABASE_URL` so `cargo nextest run --workspace` and default CI stay zero-dependency.
+
+## TigerStyle Qualitative Rules
+- **Explicit state machines over boolean soup:** Never encode mutually exclusive states with multiple `bool`s, `Option` tuples, or `&'static str` + `bool` pairs. Use explicit enums or typestates so invalid states are unrepresentable (e.g., `LivePipes`, `OptimizeOutcome`, `CorpusSelection`, `BaselineMode`).
+- **No parallel index-coupled vectors:** Group per-entry state into a single `Vec<Entry>` instead of maintaining separate `Vec`s that must stay length-equal.
+- **Unit-bearing names and types:** Prefer typed units (`std::time::Duration`) in APIs, and suffix raw numeric quantities with their unit (`timeout_secs`, `delay_ms`, `max_bytes`).
+- **Paired internal assertions vs. external input validation:** Use `debug_assert!` for internal invariants (such as balanced push/pop stacks) that cannot be violated by external input; validate all untrusted SQL, wire JSON, and user plans with typed `Result` errors — never panic on untrusted input.
+- **Document every lint suppression:** Use `#[expect(clippy::..., reason = "...")]` rather than bare `#[allow(...)]` so every exception explains why and stale suppressions are caught automatically.
 
 ## Verification
-The Lake package, the test driver and the conformance harness exist under these names. Run after every change:
+The Lake package, the test driver and the Rust workspace exist under these names. Run after every change:
 
 ```bash
 lake exe cache get      # after a clone or a dependency bump
 lake build --wfail      # warnings are errors
 lake test               # #guard tests, axiom check, registry soundness, escape-hatch scan, leanchecker
 
-cd conformance
 cargo fmt --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo run --release -- check          # smoke set against baseline.toml; add --full before closing a milestone
-cargo run --release -- falsify        # every registered rule and law probe over the smoke set; add --stratified before closing a milestone (and use --probes for pre-proof candidate laws)
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo nextest run --workspace --all-features
+cargo run --release -p conformance -- check          # smoke set against baseline.toml; add --full before closing a milestone
+cargo run --release -p conformance -- falsify        # every registered rule and law probe over the smoke set; add --stratified before closing a milestone (and use --probes for pre-proof candidate laws)
 ```
 
 - **Never compile Mathlib from source.** If `lake build` starts building Mathlib files, stop and fetch the cache.

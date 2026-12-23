@@ -8,7 +8,7 @@ The three nested semantic guarantees a rewrite rule can certify (`SPEC.md` §6.5
 * `equiv`: the rewritten outcome set equals the original (`O₂ = O₁`);
 * `refines`: the rewritten outcome set is a subset of the original (`O₂ ⊆ O₁`);
 * `refinesRemoveErr`: whenever the original cannot fail, the rewritten outcome
-  set is a subset of the original (`.error () ∉ O₁ → O₂ ⊆ O₁`).
+  set is a subset of the original (`.err ∉ O₁ → O₂ ⊆ O₁`).
 
 `Guarantee` lives in the compute layer (`SqlemmaRuntime`) so rewrite rules can
 return the strongest guarantee they certify (`Plan → Option (Plan × Guarantee)`)
@@ -27,7 +27,7 @@ inductive Guarantee where
   /-- Choice refinement: the rewritten outcome set is a subset of the original (`O₂ ⊆ O₁`). -/
   | refines
   /-- Error-removing refinement: whenever the original cannot fail, the rewritten
-  outcome set is a subset of the original (`.error () ∉ O₁ → O₂ ⊆ O₁`). -/
+  outcome set is a subset of the original (`.err ∉ O₁ → O₂ ⊆ O₁`). -/
   | refinesRemoveErr
   deriving DecidableEq, Repr
 
